@@ -395,7 +395,8 @@ with that space's `h` tag, and MUST ignore plaintext content it receives there. 
 decides this **from the id** (§5.4), never from stored state, so it holds with the feature
 off, before anything has loaded, and when local storage can't be read, and it never blocks a
 plain space. Allowed in the
-clear: 5, 9000–9022, 4290, 4291, 1984, 30078 layout overlays.
+clear: 5, 9000, 9001, 9002, 9005, 9007, 9008, 9009, 9021, 9022, 4290, 4291, 1984,
+30078 layout overlays, 10312 and 30312 (voice-room presence and metadata).
 
 ### 6.2 Space key grant: kind 4291
 
