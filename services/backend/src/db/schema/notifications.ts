@@ -14,6 +14,13 @@ export const pushSubscriptions = appSchema.table("push_subscriptions", {
 export type PushProvider = "expo" | "apns" | "fcm";
 export type PushPlatform = "ios" | "android";
 
+/** Capability flags a device may register with.
+ *  - `dm-headless`: an Android build with the background dm task. Its dm
+ *    pushes are sent data-only, and the app decrypts them and posts the
+ *    notification itself (who and what, no entry for a receipt). */
+export const DEVICE_CAPS = ["dm-headless"] as const;
+export type DeviceCap = (typeof DEVICE_CAPS)[number];
+
 /** Mobile push devices. `token` is UNIQUE on purpose: a device belongs to
  *  whoever is signed in on it, and a re-register rebinds the pubkey. */
 export const pushDevices = appSchema.table(
@@ -28,6 +35,14 @@ export const pushDevices = appSchema.table(
     locale: text("locale"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+    /** The unread count the app showed when it last reported in (POST
+     *  /push/seen); a push's badge is this plus what was queued since. */
+    badgeBase: integer("badge_base").notNull().default(0),
+    /** When badge_base was reported; null = never (an older build), and the
+     *  badge then counts from last_seen_at with a baseline of zero. */
+    badgeAt: timestamp("badge_at", { withTimezone: true }),
+    /** What this install can do with a push beyond showing it (DEVICE_CAPS). */
+    caps: jsonb("caps").$type<string[]>().notNull().default([]),
   },
   (t) => [index("idx_push_devices_pubkey").on(t.pubkey)],
 );

@@ -50,8 +50,11 @@ interface TicketEntry {
 
 /** At most one dm push per recipient per this window. Rows that arrive
  *  inside it stay unsent and fold into the next push (one push naming every
- *  wrap) — they are deferred, never dropped. */
-export const DM_SEND_GATE_SEC = 5;
+ *  wrap) — they are deferred, never dropped. Short on purpose: the server
+ *  cannot tell a receipt wrap from a message, so a receipt shuts the gate
+ *  for the reply typed right after it, and every second here is a second
+ *  that reply arrives late. */
+export const DM_SEND_GATE_SEC = 2;
 const dmSentKey = (pubkey: string) => `notif:dmsent:${pubkey}`;
 
 /** Targets (web-push endpoint or Expo token) that already took a queued
@@ -66,10 +69,19 @@ const pushedToKey = (rowId: string) => `notif:pushed:${rowId}`;
  *  extension would show the loud, empty server copy. Also the margin taken
  *  off the push's own TTL. */
 export const DM_DELIVERY_MARGIN_SEC = 10;
-/** A dm enqueue asks for a pass this soon instead of waiting for the tick;
- *  the second lets a burst (a message and the receipt wraps around it)
- *  land in one pass. */
-export const DM_DISPATCH_KICK_MS = 1000;
+/** A dm enqueue asks for a pass this soon instead of waiting for the tick.
+ *  Long enough for wraps published together (a message to several devices'
+ *  relays, a receipt beside it) to land in one pass, short enough not to be
+ *  felt: this is latency added to every message. */
+export const DM_DISPATCH_KICK_MS = 250;
+/** Every other enqueue (reply, mention, reaction, zap, space mention,
+ *  release, report) asks for a pass this soon. Before, only a dm kicked and
+ *  these waited for the 30 s tick. The couple of seconds lets a burst of
+ *  likes fold into one push (rows collapse within a pass). */
+export const DISPATCH_KICK_MS = 2000;
+/** The capability an Android build registers when it runs the background dm
+ *  task (schema DEVICE_CAPS): its dm pushes go data-only. */
+export const CAP_DM_HEADLESS = "dm-headless";
 /** The wrap ids a dm push names for the iOS extension to fetch. */
 export const DM_PUSH_MAX_EVENT_IDS = 10;
 const DISPATCH_INTERVAL_MS = 30 * 1000;
@@ -341,7 +353,10 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       }
     }
 
-    // 4b. Expo devices — badge = rows newer than the device's last foreground.
+    // 4b. Expo devices. The badge counts from what the app showed when it
+    //     last reported in (POST /push/seen: badge_base at badge_at), plus
+    //     the rows queued since. A build that never reported counts from its
+    //     last heartbeat with a baseline of zero, as before.
     const expoDevices = devices.filter((d) => d.provider === "expo" && !alreadyGot(d.token));
     if (expoDevices.length > 0) {
       const messages: ExpoPushMessage[] = [];
@@ -349,18 +364,27 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       for (const device of expoDevices) {
         // Unseen = still pending, or actually delivered (sent_at set). Rows
         // retired undelivered — expired, suppressed self-wraps, nobody to
-        // tell — must not inflate the badge.
-        const [{ count }] = await db
-          .select({ count: sql<number>`count(*)::int` })
+        // tell — must not inflate the badge. dm rows are counted apart: the
+        // server cannot tell a message from a receipt, so that number is
+        // only a fallback (see `badgeRows` below).
+        const [counts] = await db
+          .select({
+            dm: sql<number>`count(*) filter (where ${notificationQueue.type} = 'dm')::int`,
+            other: sql<number>`count(*) filter (where ${notificationQueue.type} <> 'dm')::int`,
+          })
           .from(notificationQueue)
           .where(
             and(
               eq(notificationQueue.pubkey, pubkey),
-              gt(notificationQueue.createdAt, device.lastSeenAt),
+              gt(notificationQueue.createdAt, device.badgeAt ?? device.lastSeenAt),
               or(eq(notificationQueue.sent, false), isNotNull(notificationQueue.sentAt)),
             ),
           );
+        const dmRows = Number(counts?.dm) || 0;
+        const otherRows = Number(counts?.other) || 0;
+        const badge = Math.max(1, device.badgeBase + otherRows + dmRows);
         const isDm = folded.type === "dm";
+        const isIos = device.platform === "ios";
         // DM data carries DMPushData (eventId + relay) so the iOS Notification
         // Service Extension can fetch + decrypt on device; mutableContent wakes
         // it (docs/DM_WIRE_CONTRACT.md §8). eventIds names every wrap the
@@ -370,17 +394,40 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
         const newestData =
           isDm || folded.type === "report" ? (parseData(group[group.length - 1]) ?? {}) : {};
         if (isDm && dmIds.length > 0) newestData.eventIds = dmIds;
+        const data: Record<string, unknown> = { ...newestData, type: folded.type, url: folded.url ?? undefined };
+        const ttl = wrapTtlSec !== undefined ? Math.min(PUSH_TTL_SEC, wrapTtlSec) : PUSH_TTL_SEC;
+
+        // Android with the background dm task: data-only. FCM then hands the
+        // message to the app instead of drawing it, and the app decrypts,
+        // decides (a receipt gets no entry, a muted thread no sound) and
+        // posts the notification itself — who and what, like the iOS
+        // extension. A title or body here would make the system draw
+        // "new message" before the app ever ran (contract §8.3).
+        if (isDm && device.platform === "android" && (device.caps ?? []).includes(CAP_DM_HEADLESS)) {
+          messages.push({ to: device.token, data, priority: "high", ttl });
+          continue;
+        }
+
+        // iOS: every push wakes the extension (mutableContent). For a dm it
+        // decrypts; for all of them it owns the badge — it knows how many
+        // real messages arrived while the app was closed, which this server
+        // cannot. `badgeRows` is the part only the server knows: what else
+        // was queued since the app reported in. The extension shows
+        // (app's count) + badgeRows + (messages it rendered); `badge` is the
+        // fallback when it does not run.
+        if (isIos) data.badgeRows = otherRows;
         messages.push({
           to: device.token,
           title: folded.title,
           body: folded.body,
-          data: { ...newestData, type: folded.type, url: folded.url ?? undefined },
+          data,
           sound: "default",
-          badge: Math.max(1, Number(count) || 0),
+          badge,
           priority: "high",
-          ttl: wrapTtlSec !== undefined ? Math.min(PUSH_TTL_SEC, wrapTtlSec) : PUSH_TTL_SEC,
+          ttl,
           channelId: channelFor(folded.type),
-          ...(isDm ? { mutableContent: true, categoryId: "dm" } : {}),
+          ...(isIos || isDm ? { mutableContent: true } : {}),
+          ...(isDm ? { categoryId: "dm" } : {}),
         });
       }
       try {

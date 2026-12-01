@@ -1,7 +1,9 @@
 import { db } from "../db/connection.js";
 import {
+  DEVICE_CAPS,
   pushDevices,
   pushSubscriptions,
+  type DeviceCap,
   type PushPlatform,
   type PushProvider,
 } from "../db/schema/notifications.js";
@@ -117,6 +119,20 @@ export interface RegisterDeviceParams {
   platform: PushPlatform;
   appVersion?: string;
   locale?: string;
+  /** Capability flags; unknown ones are dropped (DEVICE_CAPS). */
+  caps?: string[];
+}
+
+/** The largest badge a device may report (a baseline is a count of unread
+ *  things on one phone, not a number worth trusting past this). */
+export const MAX_BADGE_BASE = 9999;
+
+/** Pure: the known capability flags in `raw`, deduplicated, in DEVICE_CAPS
+ *  order. A build that names a flag this server does not know loses only
+ *  that flag. */
+export function normalizeCaps(raw: readonly string[] | null | undefined): DeviceCap[] {
+  if (!raw) return [];
+  return DEVICE_CAPS.filter((cap) => raw.includes(cap));
 }
 
 export const pushService = {
@@ -171,6 +187,17 @@ export const pushService = {
     }
     const id = nanoid();
     const now = new Date();
+    const caps = normalizeCaps(params.caps);
+    // A rebind to another account starts that account's badge from zero: the
+    // baseline is the PREVIOUS account's unread count. The same account
+    // re-registering (the heartbeat) keeps it and its timestamp — POST
+    // /push/seen owns both.
+    const rebound = await db
+      .select({ pubkey: pushDevices.pubkey })
+      .from(pushDevices)
+      .where(eq(pushDevices.token, params.token))
+      .limit(1);
+    const keepBadge = rebound[0]?.pubkey === params.pubkey;
     const rows = await db
       .insert(pushDevices)
       .values({
@@ -182,6 +209,7 @@ export const pushService = {
         appVersion: params.appVersion ?? null,
         locale: params.locale ?? null,
         lastSeenAt: now,
+        caps,
       })
       .onConflictDoUpdate({
         target: pushDevices.token,
@@ -192,10 +220,26 @@ export const pushService = {
           appVersion: params.appVersion ?? null,
           locale: params.locale ?? null,
           lastSeenAt: now,
+          caps,
+          ...(keepBadge ? {} : { badgeBase: 0, badgeAt: null }),
         },
       })
       .returning({ id: pushDevices.id });
     return { id: rows[0]?.id ?? id };
+  },
+
+  /** The app reported in (it left or returned to the foreground): what it
+   *  shows on its icon right now is the baseline the next push counts from.
+   *  Own pubkey only. Returns whether a device row matched. */
+  async markSeen(pubkey: string, token: string, badge: number): Promise<boolean> {
+    const base = Math.max(0, Math.min(MAX_BADGE_BASE, Math.floor(Number.isFinite(badge) ? badge : 0)));
+    const now = new Date();
+    const rows = await db
+      .update(pushDevices)
+      .set({ lastSeenAt: now, badgeBase: base, badgeAt: now })
+      .where(and(eq(pushDevices.token, token), eq(pushDevices.pubkey, pubkey)))
+      .returning({ id: pushDevices.id });
+    return rows.length > 0;
   },
 
   /** Only the owning pubkey may remove a token. Returns whether a row went. */
