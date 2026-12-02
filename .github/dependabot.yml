@@ -41,17 +41,24 @@ updates:
       vitest:
         patterns: ["vitest", "@vitest/*"]
         update-types: ["major"]
+      # Each @tauri-apps package has to be on the same major.minor as its
+      # crate (`tauri build` refuses to start otherwise, and the Tauri Shell
+      # Tests job checks it). Dependabot cannot put npm and cargo updates in
+      # one pull request, so these stay out of the weekly group and land
+      # together with the `tauri` group of /client/src-tauri below.
+      tauri:
+        patterns: ["@tauri-apps/*"]
+        update-types: ["minor", "patch"]
       npm-minor-patch:
         update-types: ["minor", "patch"]
-    # Planned migrations, not drop-in bumps: zod 4 and tiptap 3 change their
-    # APIs, and @noble/curves 2 renames its subpaths (`/secp256k1` →
-    # `/secp256k1.js`) and drops hex inputs across the published core package
-    # and the client. The @types/node major follows the Node runtime
-    # (`node:22-slim` images, CI `node-version: 22`), like the Docker rule
-    # below.
+    # Planned migrations, not drop-in bumps: tiptap 3 changes its API.
+    # @noble/curves 2 renames its subpaths (`/secp256k1` → `/secp256k1.js`)
+    # and drops hex inputs, and @noble/hashes 2 drops the subpaths the code
+    # imports (`/sha256`, `/utils`, `/hkdf`), across the published core
+    # package, the client and the backend; the two move together. The
+    # @types/node major follows the Node runtime (`node:22-slim` images, CI
+    # `node-version: 22`), like the Docker rule below.
     ignore:
-      - dependency-name: zod
-        update-types: ["version-update:semver-major"]
       - dependency-name: "@tiptap/*"
         update-types: ["version-update:semver-major"]
       # tiptap-markdown 0.9 is its Tiptap v3 release (peer @tiptap/core ^3);
@@ -59,6 +66,8 @@ updates:
       - dependency-name: tiptap-markdown
         versions: [">= 0.9.0"]
       - dependency-name: "@noble/curves"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@noble/hashes"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
@@ -103,13 +112,23 @@ updates:
     groups:
       crypto:
         patterns: ["sha2", "hmac", "hkdf", "chacha20", "secp256k1", "rand"]
+      # The crates behind the npm `tauri` group above: the two pull requests
+      # land together, or the version parity test fails on each.
+      tauri:
+        patterns: ["tauri", "tauri-build", "tauri-plugin-*"]
+        update-types: ["minor", "patch"]
       cargo-minor-patch:
         update-types: ["minor", "patch"]
     # rfd stays on the version tauri-plugin-dialog uses, so the tree carries
-    # one copy; raise both together.
+    # one copy; raise both together. sysinfo changed the calls the AI engine's
+    # hardware probe and process supervisor are written against after 0.36
+    # (`System::new` returns a Result, the disk calls no longer type-check);
+    # a deliberate migration, not a weekly bump.
     ignore:
       - dependency-name: rfd
         versions: [">= 0.17.0"]
+      - dependency-name: sysinfo
+        versions: [">= 0.37.0"]
     commit-message:
       prefix: chore(deps)
 
