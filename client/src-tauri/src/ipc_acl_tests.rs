@@ -89,11 +89,13 @@ fn every_declared_command_is_granted_to_the_main_window() {
 
 /// Window commands the webview calls that are in no default set:
 /// `setContentProtected` keeps the window out of screen captures while a
-/// secret key is shown (`features/settings/SecuritySettingsTab.tsx`), and
-/// Tauri's drag script calls `start_dragging` for `data-tauri-drag-region`
-/// (`components/layout/TopBar.tsx`).
-const WINDOW_PERMISSIONS: [&str; 2] = [
+/// secret key is shown (`features/settings/SecuritySettingsTab.tsx`),
+/// `setFullscreen` backs the window-fullscreen button in calls and voice
+/// channels (`lib/tauriWindow.ts`), and Tauri's drag script calls
+/// `start_dragging` for `data-tauri-drag-region` (`components/layout/TopBar.tsx`).
+const WINDOW_PERMISSIONS: [&str; 3] = [
     "core:window:allow-set-content-protected",
+    "core:window:allow-set-fullscreen",
     "core:window:allow-start-dragging",
 ];
 
