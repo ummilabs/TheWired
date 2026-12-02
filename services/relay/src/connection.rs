@@ -839,6 +839,7 @@ pub async fn handle_connection(
         live_wraps_would_deny = (gates.live_wraps_would_deny > 0).then_some(gates.live_wraps_would_deny),
         wrap_intake_would_refuse = gates.wrap_intake_would_refuse.nonzero(),
         wrap_intake_refused = gates.wrap_intake_refused.nonzero(),
+        blocked_kind_refused = gates.blocked_kind_refused.nonzero(),
         "Client disconnected"
     );
 }

@@ -52,6 +52,15 @@ fn log_prefix(s: &str) -> &str {
     &s[..end]
 }
 
+/// `["OK", <id>, <accepted>, <message>]`, JSON-escaped. For the answers sent
+/// before an event is verified, while its id is still client text that may
+/// hold a quote, a backslash or a control character. For a 64-hex id and a
+/// plain message the bytes are those of the `format!` spelling used after
+/// verification.
+pub fn ok_frame(id: &str, accepted: bool, message: &str) -> String {
+    serde_json::json!(["OK", id, accepted, message]).to_string()
+}
+
 /// How many times one connection writes a log line for each kind of gate
 /// decision. Past that the decision is only counted: on the connection (its
 /// `Client disconnected` line carries the totals) and relay-wide (`/metrics`).
@@ -97,6 +106,8 @@ pub struct GateTally {
     pub wrap_intake_would_refuse: GateCount,
     /// Published wraps the intake gate refused.
     pub wrap_intake_refused: GateCount,
+    /// Published events refused for their kind (`RELAY_BLOCKED_KINDS`).
+    pub blocked_kind_refused: GateCount,
 }
 
 /// Route one client frame for a caller with no connection to account to
@@ -285,18 +296,44 @@ async fn handle_event(
         Err(_) => return vec![r#"["NOTICE","invalid event"]"#.to_string()],
     };
 
+    // Until the signature check below passes, `event.id` is whatever the
+    // client sent: every answer up to and including that check's own goes
+    // through `ok_frame`.
+
+    // Kinds the operator refuses from clients (`RELAY_BLOCKED_KINDS`). Decided
+    // from the kind alone and before the (CPU-bound) signature check, so
+    // refusing an event costs one set lookup however many arrive. Counted like
+    // the other gates; the line is debug-only because a refused kind tends to
+    // come in volume. Events the relay signs itself never pass through here.
+    if state.config.blocked_kinds.contains(&event.kind) {
+        state.metrics.blocked_kind_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if gates.blocked_kind_refused.record() {
+            tracing::debug!(
+                event_id = log_prefix(&event.id),
+                kind = event.kind,
+                "Rejected publish: blocked kind"
+            );
+        }
+        return vec![ok_frame(
+            &event.id,
+            false,
+            &format!("blocked: kind {} is not accepted by this relay", event.kind),
+        )];
+    }
+
     // created_at bounds (audit 2026-10): negative or far-future timestamps are
     // refused before the (CPU-bound) signature check.
     if !crate::nostr::event::created_at_in_bounds(event.created_at, wrap_gate::unix_now()) {
-        return vec![format!(
-            r#"["OK","{}",false,"invalid: created_at is negative or too far in the future"]"#,
-            event.id
+        return vec![ok_frame(
+            &event.id,
+            false,
+            "invalid: created_at is negative or too far in the future",
         )];
     }
 
     // NIP-40: an already-expired event is dropped on receipt.
     if wrap_gate::is_expired(&event, wrap_gate::unix_now()) {
-        return vec![format!(r#"["OK","{}",false,"invalid: event expired"]"#, event.id)];
+        return vec![ok_frame(&event.id, false, "invalid: event expired")];
     }
 
     // NIP-17 self-wrap detection: a gift wrap published by a socket that is
@@ -316,16 +353,13 @@ async fn handle_event(
             pubkey = log_prefix(&event.pubkey),
             "Rejected: invalid signature"
         );
-        return vec![format!(
-            r#"["OK","{}",false,"invalid: signature verification failed"]"#,
-            event.id
-        )];
+        return vec![ok_frame(&event.id, false, "invalid: signature verification failed")];
     }
 
     // NIP-29 group metadata (39000-39009) is RELAY-generated: the relay signs and
     // writes its own group state directly (never accepting it over EVENT), so any
     // inbound one is a forgery trying to spoof the admin/member lists (#112).
-    if (39000..=39009).contains(&event.kind) {
+    if crate::nostr::event::is_relay_generated_kind(event.kind) {
         return vec![format!(
             r#"["OK","{}",false,"restricted: kind {} is relay-generated"]"#,
             event.id, event.kind

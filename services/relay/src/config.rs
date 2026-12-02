@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+
+use crate::nostr::event::is_relay_generated_kind;
 use crate::nostr::firehose::FirehosePolicy;
 use crate::nostr::wrap_gate::{WrapAuthGate, WrapIntakeGate};
 
@@ -49,6 +52,16 @@ pub struct Config {
     /// recognise this relay in stored kind-10002/10050 lists for the
     /// community set. `PUBLIC_RELAY_URL`.
     pub public_relay_url: Option<String>,
+
+    // ── Refused kinds ──
+    /// Kinds this relay refuses from clients. An event of a listed kind that
+    /// a client publishes is answered `OK false blocked:` and is neither
+    /// stored nor broadcast; REQs are untouched. Events the relay signs
+    /// itself are not affected, so listing one of their kinds changes
+    /// nothing the relay carries ([`Config::ineffective_blocked_kinds`]).
+    /// Empty (default) refuses nothing. `RELAY_BLOCKED_KINDS`,
+    /// comma-separated integers.
+    pub blocked_kinds: BTreeSet<i32>,
 
     // ── Rate limits (always on; the Caddy proxy routes the relay around the
     //    gateway, so nothing else limits WebSocket traffic) ──
@@ -120,6 +133,7 @@ impl Default for Config {
             report_read_gate: true,
             firehose_policy: FirehosePolicy::All,
             public_relay_url: None,
+            blocked_kinds: BTreeSet::new(),
             rate_max_msgs: 300,
             rate_window_secs: 10,
             rate_cold_start_max_msgs: 900,
@@ -149,6 +163,34 @@ fn env_bool(name: &str) -> bool {
         std::env::var(name).unwrap_or_default().trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
+}
+
+/// Split a `RELAY_BLOCKED_KINDS` value into the kinds it names and the
+/// entries that are not a kind. Spaces and empty items are skipped; a kind
+/// listed twice counts once. An entry is a kind when it parses as the
+/// integer type events carry (`Event::kind`), so anything the relay can
+/// receive can be listed.
+pub fn parse_blocked_kinds(raw: &str) -> (BTreeSet<i32>, Vec<String>) {
+    let mut kinds = BTreeSet::new();
+    let mut rejected = Vec::new();
+    for entry in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match entry.parse::<i32>() {
+            Ok(kind) => {
+                kinds.insert(kind);
+            }
+            Err(_) => rejected.push(entry.to_string()),
+        }
+    }
+    (kinds, rejected)
+}
+
+/// `RELAY_BLOCKED_KINDS`, with one warning per entry that was ignored.
+fn blocked_kinds_from_env() -> BTreeSet<i32> {
+    let (kinds, rejected) = parse_blocked_kinds(&std::env::var("RELAY_BLOCKED_KINDS").unwrap_or_default());
+    for entry in &rejected {
+        tracing::warn!(entry = entry.as_str(), "RELAY_BLOCKED_KINDS: ignoring an entry that is not a kind");
+    }
+    kinds
 }
 
 impl Config {
@@ -187,6 +229,7 @@ impl Config {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            blocked_kinds: blocked_kinds_from_env(),
             rate_max_msgs: env_or("RELAY_RATE_MAX_MSGS", d.rate_max_msgs),
             rate_window_secs: env_or("RELAY_RATE_WINDOW_SECS", d.rate_window_secs),
             rate_cold_start_max_msgs: env_or("RELAY_RATE_COLD_START_MAX_MSGS", d.rate_cold_start_max_msgs),
@@ -221,5 +264,62 @@ impl Config {
     /// Does this pubkey hold the ingest role?
     pub fn is_ingest(&self, pubkey: &str) -> bool {
         self.ingest_pubkeys.iter().any(|p| p == pubkey)
+    }
+
+    /// The listed kinds whose listing changes nothing the relay carries: the
+    /// ones only the relay signs. A client can never publish them, listed or
+    /// not, and the list does not apply to what the relay writes itself.
+    pub fn ineffective_blocked_kinds(&self) -> Vec<i32> {
+        self.blocked_kinds.iter().copied().filter(|kind| is_relay_generated_kind(*kind)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(raw: &str) -> Vec<i32> {
+        parse_blocked_kinds(raw).0.into_iter().collect()
+    }
+
+    #[test]
+    fn blocked_kinds_default_and_empty_values_block_nothing() {
+        assert!(Config::default().blocked_kinds.is_empty());
+        for raw in ["", " ", ",", " , ,, "] {
+            let (kinds, rejected) = parse_blocked_kinds(raw);
+            assert!(kinds.is_empty(), "{raw:?}");
+            assert!(rejected.is_empty(), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn blocked_kinds_tolerate_spaces_and_empty_items() {
+        assert_eq!(kinds("20000"), vec![20000]);
+        let (parsed, rejected) = parse_blocked_kinds(" 20000 ,\t20001,,4 , ");
+        assert_eq!(parsed.into_iter().collect::<Vec<_>>(), vec![4, 20000, 20001]);
+        assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
+    #[test]
+    fn blocked_kinds_list_a_duplicate_once() {
+        assert_eq!(kinds("20000,1,20000, 1"), vec![1, 20000]);
+    }
+
+    #[test]
+    fn blocked_kinds_ignore_and_report_what_is_not_a_kind() {
+        let (parsed, rejected) = parse_blocked_kinds("20000, wraps, 20001x, 2 0, 20000.5, 99999999999, 7");
+        assert_eq!(parsed.into_iter().collect::<Vec<_>>(), vec![7, 20000]);
+        assert_eq!(rejected, vec!["wraps", "20001x", "2 0", "20000.5", "99999999999"]);
+    }
+
+    #[test]
+    fn ineffective_blocked_kinds_are_the_listed_relay_generated_ones() {
+        let listing = |raw: &str| Config { blocked_kinds: parse_blocked_kinds(raw).0, ..Config::default() };
+        assert!(Config::default().ineffective_blocked_kinds().is_empty());
+        assert!(listing("4, 9007, 20000, 38999, 39010").ineffective_blocked_kinds().is_empty());
+        assert_eq!(
+            listing("39002, 4, 39000, 20000, 39009, 38999, 39010").ineffective_blocked_kinds(),
+            vec![39000, 39002, 39009]
+        );
     }
 }

@@ -170,6 +170,8 @@ pub struct Metrics {
     pub wrap_gate_would_deny: AtomicU64,
     /// Anonymous REQs for kind 1059 answered under `warn` (`enforce` closes them).
     pub wrap_gate_would_deny_reqs: AtomicU64,
+    /// Events from clients refused because their kind is in `RELAY_BLOCKED_KINDS`.
+    pub blocked_kind_refused: AtomicU64,
 }
 
 /// NIP-40 sweep cadence.
@@ -266,6 +268,15 @@ pub async fn run(config: Config, pool: Db) -> anyhow::Result<()> {
         );
     }
     tracing::info!(gate = ?config.wrap_auth_gate, "Gift-wrap AUTH gate mode");
+    if !config.blocked_kinds.is_empty() {
+        tracing::info!(kinds = ?config.blocked_kinds, "Refusing events of blocked kinds from clients");
+        for kind in config.ineffective_blocked_kinds() {
+            tracing::warn!(
+                kind,
+                "RELAY_BLOCKED_KINDS lists a relay-generated kind: clients can never publish it and the relay still writes its own"
+            );
+        }
+    }
 
     let mut auth_relay_urls = vec![relay_url.clone()];
     auth_relay_urls.extend(config.auth_relay_urls.iter().cloned());
@@ -725,7 +736,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     // Community size: 0 while no set is loaded (policy `all`, or not yet primed).
     let community = state.community.read().map(|c| c.as_ref().map_or(0, |s| s.len())).unwrap_or(0);
     format!(
-        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\n",
+        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\n",
         state.active_connections.load(Ordering::Relaxed),
         m.broadcast_lagged_connections.load(Ordering::Relaxed),
         m.broadcast_skipped_events.load(Ordering::Relaxed),
@@ -735,5 +746,6 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         community,
         m.wrap_gate_would_deny.load(Ordering::Relaxed),
         m.wrap_gate_would_deny_reqs.load(Ordering::Relaxed),
+        m.blocked_kind_refused.load(Ordering::Relaxed),
     )
 }

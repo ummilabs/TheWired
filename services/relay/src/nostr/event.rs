@@ -58,6 +58,12 @@ pub fn is_ephemeral_kind(kind: i32) -> bool {
     (20000..30000).contains(&kind)
 }
 
+/// Kinds only the relay itself signs: NIP-29 group state (39000–39009). The
+/// relay writes these directly and never accepts one a client publishes.
+pub fn is_relay_generated_kind(kind: i32) -> bool {
+    (39000..=39009).contains(&kind)
+}
+
 /// How far into the future an event's `created_at` may lie (seconds). Covers
 /// honest clock skew; a timestamp beyond it would sit at the top of every
 /// newest-first feed and win every replaceable-event race forever (audit
@@ -207,5 +213,17 @@ mod tests {
         assert!(!is_ephemeral_kind(30000)); // addressable range starts here
         assert!(!is_ephemeral_kind(1));
         assert!(!is_ephemeral_kind(1059));
+    }
+
+    #[test]
+    fn relay_generated_kind_range_is_39000_to_39009() {
+        assert!(is_relay_generated_kind(39000)); // group metadata
+        assert!(is_relay_generated_kind(39001)); // admins
+        assert!(is_relay_generated_kind(39002)); // members
+        assert!(is_relay_generated_kind(39009));
+        assert!(!is_relay_generated_kind(38999));
+        assert!(!is_relay_generated_kind(39010));
+        assert!(!is_relay_generated_kind(9007)); // a client's create-group
+        assert!(!is_relay_generated_kind(30000));
     }
 }
