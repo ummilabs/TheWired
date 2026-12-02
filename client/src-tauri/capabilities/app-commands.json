@@ -47,6 +47,9 @@
     "allow-llm-server-stop",
     "allow-llm-server-status",
     "allow-llm-request",
-    "allow-llm-request-cancel"
+    "allow-llm-request-cancel",
+    "allow-os-notifications-trim",
+    "allow-background-set-keep-running",
+    "allow-background-set-live-session"
   ]
 }

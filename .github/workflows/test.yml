@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27"
           cache-dependency-path: services/gateway/go.sum
@@ -164,6 +164,9 @@ jobs:
   # (downloads, archive filter, supervisor, request forwarding; no model or
   # engine binary is fetched). The keystore tests need an OS keychain and are
   # left to local runs.
+  # `version_parity_tests` compares each Tauri crate in Cargo.lock with its npm
+  # package in pnpm-lock.yaml: `tauri build` refuses to start when the two are
+  # on different minors, and no job here runs `tauri build`.
   tauri:
     name: Tauri Shell Tests
     runs-on: ubuntu-latest
@@ -187,7 +190,7 @@ jobs:
       # against an empty one, the web build is not under test here. The second
       # check builds the release configuration (`tauri build` turns on
       # custom-protocol), which compiles the `cfg(not(dev))` code paths.
-      - name: Check, and run the NIP-44, IPC permission and AI engine tests
+      - name: Check, and run the NIP-44, IPC permission, version parity, background mode and AI engine tests
         working-directory: client/src-tauri
         run: |
           mkdir -p ../dist
@@ -195,6 +198,8 @@ jobs:
           cargo check --locked --features tauri/custom-protocol
           cargo test --locked --lib nip44::
           cargo test --locked --lib ipc_acl_tests::
+          cargo test --locked --lib version_parity_tests::
+          cargo test --locked --lib background::
           cargo test --locked --lib llm::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
@@ -287,13 +292,8 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
-      # Known exception, tracked for removal:
-      #   GHSA-26w7-cxv4-gfx2 - astro AVIF image optimisation RCE. Build-time
-      #   only (the landing site is prerendered; nothing user-supplied reaches
-      #   the image pipeline) and the fix is in a new astro major. Drop the
-      #   --ignore once the landing moves to astro >= 7.2.8.
       - name: npm audit (production deps, blocking at critical)
-        run: pnpm audit --prod --audit-level=critical --ignore GHSA-26w7-cxv4-gfx2
+        run: pnpm audit --prod --audit-level=critical
 
       - name: npm audit (full report, informational)
         continue-on-error: true
@@ -321,7 +321,7 @@ jobs:
           (cd client/src-tauri && cargo audit)
           echo "::endgroup::"
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache-dependency-path: services/gateway/go.sum

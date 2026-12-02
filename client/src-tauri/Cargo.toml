@@ -17,7 +17,9 @@ tauri-build = { version = "2", features = [] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 log = "0.4"
-tauri = { version = "2", features = [] }
+# `tray-icon`: where a window closed to the background is found again on
+# Windows and Linux (src/background/tray.rs).
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-log = "2"
 secp256k1 = "0.33"
 sha2 = "0.11"
@@ -32,6 +34,10 @@ tauri-plugin-http = "2.5.7"
 tauri-plugin-fs = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# Native OS notifications: Notification Center on macOS, toasts on Windows,
+# the D-Bus notification service on Linux. The webview's own `Notification`
+# cannot get permission on macOS, so the client goes through this instead.
+tauri-plugin-notification = "2"
 
 # Embedded NIP-29 relay engine (Decentralized Spaces M6). The SAME relay crate
 # that runs the production Postgres server, compiled with its `embedded` feature
@@ -56,10 +62,15 @@ serde_yaml_ng = "0.10"
 # Managed AI engine (llm.rs): total memory + free disk space for the
 # "will it run / will it fit" checks, and reaping a leftover engine process.
 sysinfo = { version = "0.36.1", default-features = false, features = ["system", "disk"] }
+# Starting the app again brings back the running copy's window (it may be
+# closed to the background) instead of failing on the fixed asset port.
+tauri-plugin-single-instance = "2"
 
 # macOS: native keychain with Touch ID biometric access control
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", features = ["OSX_10_15"] }
+# Objective-C messages for os_notifications.rs (trimming Notification Center).
+objc2 = "0.6"
 
 # Windows/Linux: keyring fallback
 [target.'cfg(not(target_os = "macos"))'.dependencies]

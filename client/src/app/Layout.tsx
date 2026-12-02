@@ -34,6 +34,12 @@ const CallController = lazyView(
   () => import("../features/calling/CallController").then((m) => ({ default: m.CallController })),
   null,
 );
+// Dock / taskbar badge and click-through from OS notifications. Renders
+// nothing; lazy so the OS layer is not part of the startup bundle.
+const OsIntegration = lazyView(
+  () => import("../features/notifications/OsIntegration").then((m) => ({ default: m.OsIntegration })),
+  null,
+);
 
 /**
  * Drives the audio element for the current track. Mounted here, not inside
@@ -121,6 +127,9 @@ export function Layout() {
         </ErrorBoundary>
         <ErrorBoundary variant="inline" scope="overlay" label="toasts" fallback={null}>
           <NotificationToastStack />
+        </ErrorBoundary>
+        <ErrorBoundary variant="inline" scope="overlay" label="os-integration" fallback={null}>
+          <OsIntegration />
         </ErrorBoundary>
       </div>
       </UserPopoverProvider>

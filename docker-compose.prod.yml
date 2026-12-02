@@ -115,6 +115,11 @@ services:
       # Kind-1984 reports are served only to their author and the ingest role
       # (App Store 1.2). "off" only as an emergency lever.
       RELAY_REPORT_READ_GATE: ${RELAY_REPORT_READ_GATE:-on}
+      # Kinds the relay refuses from clients, comma-separated (e.g. 4,20001):
+      # an event of a listed kind that a client publishes gets OK false
+      # "blocked:" and is neither stored nor broadcast. Events the relay signs
+      # itself are not affected. Empty (default) refuses nothing.
+      RELAY_BLOCKED_KINDS: ${RELAY_BLOCKED_KINDS:-}
       RELAY_TRUST_PROXY: "1"
       # Abuse caps (docs/DM_WIRE_CONTRACT.md §7): messages per 10 s window per
       # connection and concurrent sockets per client IP. 0 disables either one —

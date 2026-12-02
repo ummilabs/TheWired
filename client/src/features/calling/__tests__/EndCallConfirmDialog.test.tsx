@@ -76,7 +76,8 @@ const CHANNEL = {
   id: "c1",
   spaceId: "s1",
   type: "video",
-  label: "standup",
+  // Stored with its "#", as every channel label is; only chat shows it.
+  label: "#standup",
   position: 0,
   isDefault: false,
   adminOnly: false,
@@ -116,7 +117,7 @@ describe("useEndCallConfirm", () => {
     fireEvent.click(screen.getByText("do switch"));
     expect(run).not.toHaveBeenCalled();
     expect(screen.getByText("Switch accounts?")).toBeInTheDocument();
-    expect(screen.getByText("You're in #standup in Night Shift.")).toBeInTheDocument();
+    expect(screen.getByText("You're in standup in Night Shift.")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("Stay in call"));
     expect(run).not.toHaveBeenCalled();
@@ -157,7 +158,7 @@ describe("CallDropNotice (add-account forms)", () => {
     expect(screen.getByText("no call")).toBeInTheDocument();
     act(() => joinChannel(store));
     expect(screen.getByRole("status")).toHaveTextContent(
-      "You're in #standup in Night Shift. Adding an account ends the call.",
+      "You're in standup in Night Shift. Adding an account ends the call.",
     );
   });
 });

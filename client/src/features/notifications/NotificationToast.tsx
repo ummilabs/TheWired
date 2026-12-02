@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification, type NotificationType } from "@/store/slices/notificationSlice";
 import { useInAppNotifications } from "./useNotifications";
-import { showBrowserNotification } from "./browserNotify";
 import { navigateToNotification } from "./navigateToNotification";
 import { followUser } from "@/lib/nostr/follow";
 import { acceptFriendRequestAction } from "@/lib/nostr/friendRequest";
@@ -126,9 +125,6 @@ function Toast({
     notification.actionType === "follow_back";
 
   useEffect(() => {
-    // Fire browser notification once on mount
-    showBrowserNotification(notification.title, notification.body);
-
     const timeout = isActionable ? AUTO_DISMISS_MS * 3 : AUTO_DISMISS_MS;
 
     if (isPersistent) {
@@ -146,7 +142,7 @@ function Toast({
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     };
-  }, [dispatch, notification.id, notification.title, notification.body, isPersistent, isActionable, onHideToast]);
+  }, [dispatch, notification.id, isPersistent, isActionable, onHideToast]);
 
   const handleClick = () => {
     if (isPersistent) {

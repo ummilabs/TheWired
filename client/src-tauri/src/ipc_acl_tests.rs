@@ -1,4 +1,5 @@
-//! Keeps the three places an app command is declared in step.
+//! Keeps the three places an app command is declared in step, and the two
+//! capability files that grant plugin permissions.
 //!
 //! A built app serves its UI from an origin Tauri treats as remote, where a
 //! command with no granted permission is refused (see `app_commands.rs`).
@@ -37,6 +38,23 @@ fn strings(value: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+/// Identifiers of the permissions a capability file grants. A scoped entry (an
+/// object, like `http:default` with its URL list) counts by its identifier.
+fn permission_ids(file: &str) -> BTreeSet<String> {
+    capability(file)["permissions"]
+        .as_array()
+        .expect("permissions is a JSON array")
+        .iter()
+        .map(|permission| {
+            permission
+                .as_str()
+                .or_else(|| permission["identifier"].as_str())
+                .expect("a permission is a string or an object with an identifier")
+                .to_string()
+        })
+        .collect()
+}
+
 #[test]
 fn every_registered_command_is_declared_for_the_acl() {
     let registered = registered_commands();
@@ -69,6 +87,53 @@ fn every_declared_command_is_granted_to_the_main_window() {
     assert_eq!(strings(&cap["windows"]), ["main"]);
 }
 
+/// Window commands the webview calls that are in no default set:
+/// `setContentProtected` keeps the window out of screen captures while a
+/// secret key is shown (`features/settings/SecuritySettingsTab.tsx`),
+/// `setFullscreen` backs the window-fullscreen button in calls and voice
+/// channels (`lib/tauriWindow.ts`), and Tauri's drag script calls
+/// `start_dragging` for `data-tauri-drag-region` (`components/layout/TopBar.tsx`).
+const WINDOW_PERMISSIONS: [&str; 3] = [
+    "core:window:allow-set-content-protected",
+    "core:window:allow-set-fullscreen",
+    "core:window:allow-start-dragging",
+];
+
+#[test]
+fn window_permissions_are_granted_on_both_origins() {
+    for file in [
+        include_str!("../capabilities/default.json"),
+        include_str!("../capabilities/localhost.json"),
+    ] {
+        let granted = permission_ids(file);
+        for permission in WINDOW_PERMISSIONS {
+            assert!(
+                granted.contains(permission),
+                "capability {} does not grant {permission}",
+                capability(file)["identifier"]
+            );
+        }
+    }
+}
+
+#[test]
+fn the_dev_and_production_origins_get_the_same_plugin_permissions() {
+    // `default.json` has no `remote` block, so it covers `tauri dev` only, and
+    // `localhost.json` covers the built app. A permission granted in just the
+    // first works in development and is refused in a release build, usually
+    // without a visible error. Scopes may differ (dev may fetch loopback URLs).
+    let dev = permission_ids(include_str!("../capabilities/default.json"));
+    let production = permission_ids(include_str!("../capabilities/localhost.json"));
+
+    let dev_only: Vec<&String> = dev.difference(&production).collect();
+    let production_only: Vec<&String> = production.difference(&dev).collect();
+    assert!(
+        dev_only.is_empty() && production_only.is_empty(),
+        "capabilities/default.json and capabilities/localhost.json must grant the same permissions; \
+         only in default.json (refused in built apps): {dev_only:?}; only in localhost.json: {production_only:?}"
+    );
+}
+
 #[test]
 fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
     let cap = capability(include_str!("../capabilities/app-commands.json"));
@@ -85,4 +150,43 @@ fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
         strings(&plugins["remote"]["urls"]),
         "app commands and plugin commands must be granted to the same production origin"
     );
+}
+
+/// What the client's OS notification code calls: the notification plugin and
+/// its click listener (`features/notifications/osNotify.ts`), bringing the
+/// window forward on a click, and the dock / taskbar badge and attention
+/// request (`osBadge.ts`). None of these are in a default set.
+const OS_NOTIFICATION_PERMISSIONS: [&str; 11] = [
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener",
+    "core:window:allow-set-badge-count",
+    "core:window:allow-set-overlay-icon",
+    "core:window:allow-request-user-attention",
+    "core:window:allow-show",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+];
+
+#[test]
+fn os_notification_permissions_are_granted_on_both_origins() {
+    // `default.json` is the `tauri dev` origin, `localhost.json` the built
+    // app's. Granted in only the first, notifications work in development and
+    // are refused in a release build.
+    for file in [
+        include_str!("../capabilities/default.json"),
+        include_str!("../capabilities/localhost.json"),
+    ] {
+        let cap = capability(file);
+        let granted: BTreeSet<String> = strings(&cap["permissions"]).into_iter().collect();
+        for permission in OS_NOTIFICATION_PERMISSIONS {
+            assert!(
+                granted.contains(permission),
+                "capability {} does not grant {permission}",
+                cap["identifier"]
+            );
+        }
+    }
 }

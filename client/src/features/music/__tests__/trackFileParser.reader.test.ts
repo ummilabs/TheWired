@@ -26,7 +26,7 @@ beforeEach(() => {
   reader.offline = false;
   reader.parseBlob.mockReset();
   reader.parseBlob.mockResolvedValue({
-    common: { title: "Night Drive", artist: "Luna", album: "Roads", genre: ["Synthwave"], year: 2024, track: { no: 1 }, disk: { no: 1 } },
+    common: { title: "Night Drive", artist: "Luna", album: "Roads", genres: ["Synthwave"], year: 2024, trackNumber: 1, discNumber: 1 },
     format: { duration: 201.5 },
   });
 });

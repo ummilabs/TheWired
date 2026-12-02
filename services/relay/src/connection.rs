@@ -249,6 +249,111 @@ impl RateLimiter {
     }
 }
 
+/// Longest request-header value kept for a log line.
+pub const LOG_HEADER_MAX_CHARS: usize = 120;
+
+/// A request header as it may appear in a log line. The value comes from an
+/// untrusted client, so only printable ASCII is kept (header values are ASCII
+/// by specification; control characters and anything else that could dress up
+/// a log line are dropped) and at most [`LOG_HEADER_MAX_CHARS`] of it. `None`
+/// when the header is missing or nothing printable is left.
+pub fn header_for_log(headers: &axum::http::HeaderMap, name: &str) -> Option<String> {
+    let kept: String = headers
+        .get(name)?
+        .as_bytes()
+        .iter()
+        .copied()
+        .filter(|b| (0x20..=0x7e).contains(b))
+        .map(char::from)
+        .skip_while(|c| *c == ' ')
+        .take(LOG_HEADER_MAX_CHARS)
+        .collect();
+    let kept = kept.trim_end();
+    (!kept.is_empty()).then(|| kept.to_string())
+}
+
+/// What the upgrade request says about the client, for the two log lines a
+/// connection writes. A missing header is left out of the line.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ClientHeaders {
+    pub user_agent: Option<String>,
+    /// Set by browsers; a native client usually sends none.
+    pub origin: Option<String>,
+    /// `Cf-Worker`: the zone a request made from a Cloudflare Worker belongs to.
+    pub cf_worker: Option<String>,
+}
+
+impl ClientHeaders {
+    pub fn from_headers(headers: &axum::http::HeaderMap) -> Self {
+        Self {
+            user_agent: header_for_log(headers, "user-agent"),
+            origin: header_for_log(headers, "origin"),
+            cf_worker: header_for_log(headers, "cf-worker"),
+        }
+    }
+}
+
+/// Bytes sent on one connection before it is worth a log line of its own
+/// while still open; the next line comes at ten times that, and so on.
+pub const HEAVY_CONNECTION_FIRST_MARK: u64 = 100_000_000;
+
+/// Payload bytes of the text frames sent on one connection, and the next
+/// total at which the connection is reported as heavy. Counting is separate
+/// from reporting so a burst of frames is counted without a decision per
+/// frame; the connection loop asks [`take_passed_mark`](Self::take_passed_mark)
+/// once per turn.
+#[derive(Debug)]
+pub struct SentBytes {
+    total: u64,
+    next_mark: Option<u64>,
+}
+
+impl Default for SentBytes {
+    fn default() -> Self {
+        Self { total: 0, next_mark: Some(HEAVY_CONNECTION_FIRST_MARK) }
+    }
+}
+
+impl SentBytes {
+    pub fn add(&mut self, len: usize) {
+        self.total = self.total.saturating_add(len as u64);
+    }
+
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// The highest mark the total has passed since the last call, if any.
+    /// Each mark is returned once, so a connection writes one line per
+    /// tenfold step however many frames it took to get there.
+    pub fn take_passed_mark(&mut self) -> Option<u64> {
+        let mut passed = None;
+        while let Some(mark) = self.next_mark {
+            if self.total < mark {
+                break;
+            }
+            passed = Some(mark);
+            self.next_mark = mark.checked_mul(10);
+        }
+        passed
+    }
+}
+
+type WsSink = futures::stream::SplitSink<WebSocket, Message>;
+
+/// Send one text frame and count its payload toward the connection's total.
+async fn send_text(sender: &mut WsSink, sent: &mut SentBytes, frame: String) -> Result<(), axum::Error> {
+    let len = frame.len();
+    sender.send(Message::Text(frame.into())).await?;
+    sent.add(len);
+    Ok(())
+}
+
+/// Is this outgoing frame an `["EVENT", <sub>, …]`?
+fn is_event_frame(frame: &str) -> bool {
+    frame.starts_with(r#"["EVENT","#)
+}
+
 /// More resync frames than this and the connection missed more than it can
 /// plausibly drain on top of what it is already behind on: close it (1013)
 /// instead of pushing a resync it will lag through again.
@@ -256,7 +361,7 @@ const RESYNC_MAX_FRAMES: usize = 2048;
 
 /// Close a socket that cannot keep up: a NOTICE the client logs, then a
 /// 1013 (Try Again Later) close so its reconnect logic re-REQs.
-async fn close_too_slow(sender: &mut futures::stream::SplitSink<WebSocket, Message>) {
+async fn close_too_slow(sender: &mut WsSink) {
     let notice = serde_json::json!(["NOTICE", "resync: too slow, reconnect"]).to_string();
     let _ = sender.send(Message::Text(notice.into())).await;
     let _ = sender
@@ -336,13 +441,21 @@ pub fn live_matching_subs(
     }
 }
 
-/// Per-client WebSocket connection handler
+/// Per-client WebSocket connection handler. `addr` is the socket's peer (the
+/// proxy, behind one); `client_ip` is the address the connection is counted
+/// and logged under, and `client` what its upgrade request said about it.
+///
+/// A connection writes two info lines, `Client connected` and `Client
+/// disconnected`; the second carries what it was sent and what the gates
+/// decided for it. No line is written per frame or per event: a decision that
+/// repeats is counted and reported there.
 pub async fn handle_connection(
     socket: WebSocket,
     state: Arc<AppState>,
     mut broadcast_rx: broadcast::Receiver<Event>,
     addr: SocketAddr,
     client_ip: std::net::IpAddr,
+    client: ClientHeaders,
 ) {
     // Per-IP connection cap (docs/DM_WIRE_CONTRACT.md §7.6). Counted on the
     // proxy-resolved client IP; released on disconnect below.
@@ -374,10 +487,18 @@ pub async fn handle_connection(
     let conn_count = state.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
     let connected_at = std::time::Instant::now();
     let mut events_received: u64 = 0;
+    // EVENT frames sent: stored events answering a REQ, live ones, resyncs.
     let mut events_sent: u64 = 0;
+    let mut sent = SentBytes::default();
+    // Gate decisions made for this connection; reported once, on disconnect.
+    let mut gates = handler::GateTally::default();
 
     tracing::info!(
         remote = %addr,
+        client = %client_ip,
+        user_agent = client.user_agent.as_deref(),
+        origin = client.origin.as_deref(),
+        cf_worker = client.cf_worker.as_deref(),
         connections = conn_count,
         "Client connected"
     );
@@ -435,9 +556,26 @@ pub async fn handle_connection(
 
     // Send NIP-42 AUTH challenge on connect
     let auth_msg = format!(r#"["AUTH","{}"]"#, auth_challenge);
-    let _ = sender.send(Message::Text(auth_msg.into())).await;
+    let _ = send_text(&mut sender, &mut sent, auth_msg).await;
 
     loop {
+        // A connection that has been sent a lot says so while it is still
+        // open: one line at the first mark and one per tenfold step after.
+        if let Some(mark) = sent.take_passed_mark() {
+            tracing::warn!(
+                remote = %addr,
+                client = %client_ip,
+                user_agent = client.user_agent.as_deref(),
+                origin = client.origin.as_deref(),
+                cf_worker = client.cf_worker.as_deref(),
+                authed = authed_pubkey.is_some(),
+                duration_secs = connected_at.elapsed().as_secs(),
+                events_sent,
+                bytes_sent = sent.total(),
+                mark_bytes = mark,
+                "Connection passed a sent-bytes mark"
+            );
+        }
         tokio::select! {
             // Handle incoming WebSocket messages from the client
             ws_msg = receiver.next() => {
@@ -452,7 +590,7 @@ pub async fn handle_connection(
                                 r#"["NOTICE","message too large: {} bytes (max {})"]"#,
                                 text.len(), MAX_MESSAGE_SIZE
                             );
-                            let _ = sender.send(Message::Text(notice.into())).await;
+                            let _ = send_text(&mut sender, &mut sent, notice).await;
                             continue;
                         }
                         // Rate limit on counted frames. A refused frame is NOT
@@ -472,11 +610,12 @@ pub async fn handle_connection(
                                 if first {
                                     tracing::info!(
                                         remote = %addr,
+                                        client = %client_ip,
                                         limit = limiter.limit_at(Instant::now()),
                                         "Rate limit reached; refusing counted frames for the rest of the window"
                                     );
                                     let notice = serde_json::json!(["NOTICE", RATE_LIMITED]).to_string();
-                                    if sender.send(Message::Text(notice.into())).await.is_err() {
+                                    if send_text(&mut sender, &mut sent, notice).await.is_err() {
                                         break;
                                     }
                                 }
@@ -484,7 +623,7 @@ pub async fn handle_connection(
                                     if let Some(sub_id) = &refusal.closed_sub {
                                         subscriptions.lock().await.remove(sub_id);
                                     }
-                                    if sender.send(Message::Text(refusal.reply.into())).await.is_err() {
+                                    if send_text(&mut sender, &mut sent, refusal.reply).await.is_err() {
                                         break;
                                     }
                                 }
@@ -493,7 +632,7 @@ pub async fn handle_connection(
                         }
                         events_received += 1;
                         let was_authed = authed_pubkey.is_some();
-                        let responses = handler::handle_message(
+                        let responses = handler::handle_message_tallied(
                             &text,
                             &state,
                             &subscriptions,
@@ -501,6 +640,7 @@ pub async fn handle_connection(
                             &mut space_memberships,
                             &auth_challenge,
                             &state.broadcast_tx,
+                            &mut gates,
                         )
                         .await;
                         // AUTH success transitions None → Some(pubkey) AND
@@ -512,8 +652,12 @@ pub async fn handle_connection(
                         }
 
                         for response in responses {
-                            if sender.send(Message::Text(response.into())).await.is_err() {
+                            let is_event = is_event_frame(&response);
+                            if send_text(&mut sender, &mut sent, response).await.is_err() {
                                 break;
+                            }
+                            if is_event {
+                                events_sent += 1;
                             }
                         }
                     }
@@ -522,7 +666,7 @@ pub async fn handle_connection(
                     // protocol violation): the stream is unusable, so end the
                     // connection rather than spin on repeated errors.
                     Some(Err(e)) => {
-                        tracing::debug!(remote = %addr, error = %e, "WebSocket error; closing");
+                        tracing::debug!(remote = %addr, client = %client_ip, error = %e, "WebSocket error; closing");
                         let _ = sender.send(Message::Close(None)).await;
                         break;
                     }
@@ -535,6 +679,7 @@ pub async fn handle_connection(
                 if should_reap(last_activity, idle_timeout, ping_every, pings_unanswered) {
                     tracing::info!(
                         remote = %addr,
+                        client = %client_ip,
                         idle_secs = last_activity.elapsed().as_secs(),
                         pings_unanswered,
                         "Dropping idle connection"
@@ -581,26 +726,34 @@ pub async fn handle_connection(
                         if state.is_shadowed_for(&event.pubkey, ctx.authed) {
                             continue;
                         }
-                        // Gate in `warn` mode: the wrap is being served to a
-                        // non-recipient; count it so we know when to enforce.
-                        if event.kind == wrap_gate::KIND_GIFT_WRAP
-                            && state.config.wrap_auth_gate == WrapAuthGate::Warn
-                            && !wrap_gate::wrap_visible(&event, &ReadCtx { serve_all_wraps: false, ..ctx })
-                        {
-                            tracing::info!(remote = %addr, "wrap gate (warn): live wrap would be denied");
-                        }
-
                         let subs = subscriptions.lock().await;
                         let matching = live_matching_subs(&state, &subs, &event, &ctx);
                         drop(subs);
 
+                        // Gate in `warn` mode: a wrap about to be sent to a
+                        // connection `enforce` would not serve it to. Counted
+                        // (per connection and relay-wide), never logged per
+                        // wrap: a busy relay forwards wraps all day, and a
+                        // line for each crowds everything else out of the log.
+                        if !matching.is_empty()
+                            && event.kind == wrap_gate::KIND_GIFT_WRAP
+                            && state.config.wrap_auth_gate == WrapAuthGate::Warn
+                        {
+                            // The ingest role reads every wrap in every mode.
+                            let ingest = ctx.authed.is_some_and(|pk| state.config.is_ingest(pk));
+                            if !wrap_gate::wrap_visible(&event, &ReadCtx { serve_all_wraps: ingest, ..ctx }) {
+                                gates.live_wraps_would_deny += 1;
+                                state.metrics.wrap_gate_would_deny.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+
                         for sub_id in matching {
                             let event_json = serde_json::to_string(&event).unwrap_or_default();
                             let msg = format!(r#"["EVENT","{sub_id}",{event_json}]"#);
-                            events_sent += 1;
-                            if sender.send(Message::Text(msg.into())).await.is_err() {
+                            if send_text(&mut sender, &mut sent, msg).await.is_err() {
                                 break;
                             }
+                            events_sent += 1;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -618,6 +771,7 @@ pub async fn handle_connection(
                         let too_slow = last_resync_at.is_some_and(|t| now.duration_since(t) < resync_cooldown);
                         tracing::warn!(
                             remote = %addr,
+                            client = %client_ip,
                             skipped = n,
                             closing = too_slow,
                             "Broadcast receiver lagged"
@@ -628,7 +782,7 @@ pub async fn handle_connection(
                         }
                         last_resync_at = Some(now);
                         let notice = serde_json::json!(["NOTICE", format!("resync: {n} events skipped")]).to_string();
-                        if sender.send(Message::Text(notice.into())).await.is_err() {
+                        if send_text(&mut sender, &mut sent, notice).await.is_err() {
                             break;
                         }
                         // The watermark stays put: the receiver now sits at the
@@ -637,17 +791,17 @@ pub async fn handle_connection(
                         let resync_from = last_kept_up_at;
                         let frames = handler::resync_subscriptions(&state, &subscriptions, &authed_pubkey, resync_from).await;
                         if frames.len() > RESYNC_MAX_FRAMES {
-                            tracing::warn!(remote = %addr, frames = frames.len(), "Resync too large; closing");
+                            tracing::warn!(remote = %addr, client = %client_ip, frames = frames.len(), "Resync too large; closing");
                             close_too_slow(&mut sender).await;
                             break;
                         }
                         let mut failed = false;
                         for frame in frames {
-                            events_sent += 1;
-                            if sender.send(Message::Text(frame.into())).await.is_err() {
+                            if send_text(&mut sender, &mut sent, frame).await.is_err() {
                                 failed = true;
                                 break;
                             }
+                            events_sent += 1;
                         }
                         if failed {
                             break;
@@ -671,11 +825,21 @@ pub async fn handle_connection(
             }
         }
     }
+    // The gate fields appear only when the gate decided something for this
+    // connection, so an ordinary disconnect stays one short line.
     tracing::info!(
         remote = %addr,
+        client = %client_ip,
+        authed = authed_pubkey.is_some(),
         duration_secs = connected_at.elapsed().as_secs(),
         events_received,
         events_sent,
+        bytes_sent = sent.total(),
+        wrap_reqs_would_deny = gates.wrap_reqs_would_deny.nonzero(),
+        live_wraps_would_deny = (gates.live_wraps_would_deny > 0).then_some(gates.live_wraps_would_deny),
+        wrap_intake_would_refuse = gates.wrap_intake_would_refuse.nonzero(),
+        wrap_intake_refused = gates.wrap_intake_refused.nonzero(),
+        blocked_kind_refused = gates.blocked_kind_refused.nonzero(),
         "Client disconnected"
     );
 }
@@ -1136,5 +1300,132 @@ mod tests {
         if let Some(borderline) = Instant::now().checked_sub(Duration::from_secs(90)) {
             assert!(idle_expired(borderline, Duration::from_secs(90)), "the 3rd unanswered ping drops");
         }
+    }
+}
+
+#[cfg(test)]
+mod client_log_tests {
+    use super::*;
+    use axum::http::{HeaderMap, HeaderValue};
+
+    fn headers(pairs: &[(&'static str, &[u8])]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(*name, HeaderValue::from_bytes(value).expect("header value"));
+        }
+        map
+    }
+
+    #[test]
+    fn reads_the_three_headers_whatever_their_case() {
+        let mut map = headers(&[("user-agent", b"nostr-client/1.2 (linux)"), ("origin", b"https://app.example")]);
+        map.insert("Cf-Worker".parse::<axum::http::HeaderName>().unwrap(), HeaderValue::from_static("example.workers.dev"));
+        assert_eq!(
+            ClientHeaders::from_headers(&map),
+            ClientHeaders {
+                user_agent: Some("nostr-client/1.2 (linux)".into()),
+                origin: Some("https://app.example".into()),
+                cf_worker: Some("example.workers.dev".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_headers_are_none() {
+        assert_eq!(ClientHeaders::from_headers(&HeaderMap::new()), ClientHeaders::default());
+        let only_ua = ClientHeaders::from_headers(&headers(&[("user-agent", b"curl/8")]));
+        assert_eq!(only_ua.user_agent.as_deref(), Some("curl/8"));
+        assert_eq!(only_ua.origin, None);
+        assert_eq!(only_ua.cf_worker, None);
+    }
+
+    #[test]
+    fn long_values_are_cut_to_the_limit() {
+        let long = "a".repeat(LOG_HEADER_MAX_CHARS * 40);
+        let got = header_for_log(&headers(&[("user-agent", long.as_bytes())]), "user-agent").unwrap();
+        assert_eq!(got.len(), LOG_HEADER_MAX_CHARS);
+
+        let exact = "b".repeat(LOG_HEADER_MAX_CHARS);
+        assert_eq!(header_for_log(&headers(&[("user-agent", exact.as_bytes())]), "user-agent").unwrap(), exact);
+    }
+
+    #[test]
+    fn control_characters_and_non_ascii_bytes_are_dropped() {
+        // A tab is the one control character a header value may carry; the
+        // bytes above 0x7f are what a UTF-8 bidi override or a C1 control
+        // looks like on the wire. None of it reaches the log line.
+        let raw = b"good\tclient\xe2\x80\xae/1.0 \xc2\x85level=ERROR";
+        let got = header_for_log(&headers(&[("user-agent", raw)]), "user-agent").unwrap();
+        assert_eq!(got, "goodclient/1.0 level=ERROR");
+        assert!(got.bytes().all(|b| (0x20..=0x7e).contains(&b)));
+    }
+
+    #[test]
+    fn dropped_bytes_do_not_use_up_the_limit() {
+        let mut raw = vec![0xffu8; 500];
+        raw.extend_from_slice(b"tail");
+        assert_eq!(header_for_log(&headers(&[("origin", &raw)]), "origin").as_deref(), Some("tail"));
+    }
+
+    #[test]
+    fn a_value_with_nothing_printable_is_none() {
+        assert_eq!(header_for_log(&headers(&[("user-agent", b"")]), "user-agent"), None);
+        assert_eq!(header_for_log(&headers(&[("user-agent", b"  \t ")]), "user-agent"), None);
+        assert_eq!(header_for_log(&headers(&[("user-agent", b"\xff\xfe")]), "user-agent"), None);
+    }
+
+    #[test]
+    fn surrounding_spaces_are_trimmed() {
+        assert_eq!(
+            header_for_log(&headers(&[("user-agent", b"  spaced out  ")]), "user-agent").as_deref(),
+            Some("spaced out")
+        );
+    }
+
+    #[test]
+    fn sent_bytes_reports_each_tenfold_mark_once() {
+        let mut sent = SentBytes::default();
+        assert_eq!(sent.take_passed_mark(), None);
+
+        sent.add((HEAVY_CONNECTION_FIRST_MARK - 1) as usize);
+        assert_eq!(sent.take_passed_mark(), None, "one byte short of the first mark");
+
+        sent.add(1);
+        assert_eq!(sent.take_passed_mark(), Some(HEAVY_CONNECTION_FIRST_MARK));
+        assert_eq!(sent.take_passed_mark(), None, "a mark is reported once");
+
+        sent.add((HEAVY_CONNECTION_FIRST_MARK * 5) as usize);
+        assert_eq!(sent.take_passed_mark(), None, "600 MB: between marks");
+
+        sent.add((HEAVY_CONNECTION_FIRST_MARK * 4) as usize);
+        assert_eq!(sent.take_passed_mark(), Some(HEAVY_CONNECTION_FIRST_MARK * 10));
+        assert_eq!(sent.total(), HEAVY_CONNECTION_FIRST_MARK * 10);
+    }
+
+    #[test]
+    fn sent_bytes_reports_only_the_highest_mark_a_burst_passed() {
+        let mut sent = SentBytes::default();
+        sent.add((HEAVY_CONNECTION_FIRST_MARK * 250) as usize);
+        assert_eq!(sent.take_passed_mark(), Some(HEAVY_CONNECTION_FIRST_MARK * 100));
+        assert_eq!(sent.take_passed_mark(), None);
+        sent.add((HEAVY_CONNECTION_FIRST_MARK * 750) as usize);
+        assert_eq!(sent.take_passed_mark(), Some(HEAVY_CONNECTION_FIRST_MARK * 1000));
+    }
+
+    #[test]
+    fn sent_bytes_saturates_and_stops_reporting() {
+        let mut sent = SentBytes { total: u64::MAX - 1, next_mark: Some(HEAVY_CONNECTION_FIRST_MARK) };
+        sent.add(10);
+        assert_eq!(sent.total(), u64::MAX);
+        assert!(sent.take_passed_mark().is_some());
+        assert_eq!(sent.take_passed_mark(), None, "no mark is left past the last power of ten");
+    }
+
+    #[test]
+    fn event_frames_are_told_apart_from_other_answers() {
+        assert!(is_event_frame(r#"["EVENT","sub",{"id":"x"}]"#));
+        assert!(!is_event_frame(r#"["EOSE","sub"]"#));
+        assert!(!is_event_frame(r#"["OK","id",true,""]"#));
+        assert!(!is_event_frame(r#"["NOTICE","EVENT"]"#));
     }
 }

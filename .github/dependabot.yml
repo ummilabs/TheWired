@@ -1,11 +1,27 @@
 # Dependabot configuration.
 #
-# Weekly version updates per ecosystem, with minor/patch releases grouped into
-# one PR per ecosystem so the queue stays reviewable. Majors open as their own
-# PRs, except crates that only build when bumped together (grouped below) and
-# majors that are planned migrations (ignored below, with the reason). Security
-# updates are separate and are enabled in the repository's Security settings
-# (Dependabot alerts + security updates).
+# Version updates are deliberately slow. They run weekly, and a release is only
+# proposed once it has been out for a while (`cooldown`: 7 days for a patch, 14
+# for a minor, 30 for a major), so a broken or compromised release has time to
+# be noticed before it is offered here. Minor and patch releases are grouped
+# into one PR per ecosystem.
+#
+# Majors are opt-in for the code ecosystems (npm, cargo, Go): the `"*"` major
+# rule in each `ignore` list holds them back. To take majors on purpose, remove
+# that rule for one run, or bump by hand. The major groups and the per-package
+# rules below still say what has to move together and what is a planned
+# migration, for that pass.
+#
+# Security updates are enabled in the repository's Security settings. They skip
+# the cooldown, and an `update-types` rule does not stop them either: zod 4
+# arrived as a security fix past the major rule that was here. Each ecosystem's
+# `security` group puts them in one PR instead of one per package.
+#
+# How groups are matched, because the documented "first group wins" is not what
+# happens: Dependabot gives a dependency to the most specific group. A group
+# with no `patterns` outranks a wildcard pattern, so a catch-all group takes a
+# package away from a `name-*` group listed above it. Every catch-all group
+# therefore lists the packages of the special groups in `exclude-patterns`.
 version: 2
 
 updates:
@@ -16,8 +32,15 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Only `default-days` is supported for actions.
+    cooldown:
+      default-days: 7
     groups:
       actions:
+        patterns: ["*"]
+      # One PR for this ecosystem's security fixes.
+      security:
+        applies-to: security-updates
         patterns: ["*"]
     commit-message:
       prefix: ci
@@ -30,6 +53,11 @@ updates:
       day: monday
     open-pull-requests-limit: 10
     versioning-strategy: increase
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
     groups:
       # @vitejs/plugin-react 6 imports vite 7 internals, so the two majors
       # only build together.
@@ -41,16 +69,33 @@ updates:
       vitest:
         patterns: ["vitest", "@vitest/*"]
         update-types: ["major"]
+      # Each @tauri-apps package has to be on the same major.minor as its
+      # crate (`tauri build` refuses to start otherwise, and the Tauri Shell
+      # Tests job checks it), so these stay out of the weekly group and land
+      # together with the `tauri` group of /client/src-tauri below. A
+      # multi-ecosystem group could put both sides in one PR, but an entry
+      # assigned to one no longer gets ungrouped updates, and how it combines
+      # with the `groups` here is not documented, so it is not used.
+      tauri:
+        patterns: ["@tauri-apps/*"]
+        update-types: ["minor", "patch"]
       npm-minor-patch:
         update-types: ["minor", "patch"]
-    # Planned migrations, not drop-in bumps: zod 4 and tiptap 3 change their
-    # APIs, astro 7 moves the landing site's sharp/vite with it, and
-    # @noble/curves 2 renames its subpaths (`/secp256k1` → `/secp256k1.js`) and
-    # drops hex inputs across the published core package and the client. The
+        exclude-patterns: ["@tauri-apps/*"]
+      # One PR for this ecosystem's security fixes.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    # Planned migrations, not drop-in bumps: tiptap 3 changes its API.
+    # @noble/curves 2 renames its subpaths (`/secp256k1` → `/secp256k1.js`)
+    # and drops hex inputs, and @noble/hashes 2 drops the subpaths the code
+    # imports (`/sha256`, `/utils`, `/hkdf`), across the published core
+    # package, the client and the backend; the two move together. The
     # @types/node major follows the Node runtime (`node:22-slim` images, CI
     # `node-version: 22`), like the Docker rule below.
     ignore:
-      - dependency-name: zod
+      # Majors are opt-in (see the top of the file).
+      - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@tiptap/*"
         update-types: ["version-update:semver-major"]
@@ -58,11 +103,9 @@ updates:
       # it moves with the tiptap major above.
       - dependency-name: tiptap-markdown
         versions: [">= 0.9.0"]
-      - dependency-name: astro
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@astrojs/*"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "@noble/curves"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@noble/hashes"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
@@ -75,24 +118,36 @@ updates:
       prefix-development: chore(deps-dev)
 
   # ── Cargo: relay + Tauri shell ───────────────────────────────────────────
-  # The `crypto` groups come first so these crates never land in the
-  # minor/patch group: the RustCrypto crates share one `digest`/`cipher`
-  # generation and secp256k1 pins its `rand` major, so a lone bump of any of
-  # them does not compile.
+  # The `crypto` crates stay out of the minor/patch group: the RustCrypto
+  # crates share one `digest`/`cipher` generation and secp256k1 pins its `rand`
+  # major, so a lone bump of any of them does not compile.
   - package-ecosystem: cargo
     directory: /services/relay
     schedule:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
     groups:
       crypto:
         patterns: ["sha2", "secp256k1", "rand"]
       cargo-minor-patch:
         update-types: ["minor", "patch"]
+        exclude-patterns: ["sha2", "secp256k1", "rand"]
+      # One PR for this ecosystem's security fixes.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
     # sqlx 0.9 changes the query/migrate API the relay is written against; a
     # deliberate migration, not a weekly bump.
     ignore:
+      # Majors are opt-in (see the top of the file).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: sqlx
         versions: [">= 0.9.0"]
     commit-message:
@@ -104,16 +159,48 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
     groups:
       crypto:
         patterns: ["sha2", "hmac", "hkdf", "chacha20", "secp256k1", "rand"]
+      # The crates behind the npm `tauri` group above: the two pull requests
+      # land together, or the version parity test fails on each.
+      tauri:
+        patterns: ["tauri", "tauri-build", "tauri-plugin-*"]
+        update-types: ["minor", "patch"]
       cargo-minor-patch:
         update-types: ["minor", "patch"]
+        exclude-patterns:
+          - "sha2"
+          - "hmac"
+          - "hkdf"
+          - "chacha20"
+          - "secp256k1"
+          - "rand"
+          - "tauri"
+          - "tauri-build"
+          - "tauri-plugin-*"
+      # One PR for this ecosystem's security fixes.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
     # rfd stays on the version tauri-plugin-dialog uses, so the tree carries
-    # one copy; raise both together.
+    # one copy; raise both together. sysinfo changed the calls the AI engine's
+    # hardware probe and process supervisor are written against after 0.36
+    # (`System::new` returns a Result, the disk calls no longer type-check);
+    # a deliberate migration, not a weekly bump.
     ignore:
+      # Majors are opt-in (see the top of the file).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
       - dependency-name: rfd
         versions: [">= 0.17.0"]
+      - dependency-name: sysinfo
+        versions: [">= 0.37.0"]
     commit-message:
       prefix: chore(deps)
 
@@ -124,9 +211,22 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+      semver-patch-days: 7
+      semver-minor-days: 14
+      semver-major-days: 30
     groups:
       go-minor-patch:
         update-types: ["minor", "patch"]
+      # One PR for this ecosystem's security fixes.
+      security:
+        applies-to: security-updates
+        patterns: ["*"]
+    ignore:
+      # Majors are opt-in (see the top of the file).
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: chore(deps)
 
@@ -142,6 +242,9 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Only `default-days` is supported for Docker.
+    cooldown:
+      default-days: 7
     groups:
       docker-minor-patch:
         update-types: ["minor", "patch"]

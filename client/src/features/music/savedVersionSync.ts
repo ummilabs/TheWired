@@ -16,7 +16,6 @@ import { getApiBaseUrl } from "@/lib/api/client";
 import { buildAuthHeaders } from "@/lib/api/nip98";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { showBrowserNotification } from "@/features/notifications/browserNotify";
 import { buildVersionFilters, hasPendingUpdate, needsFetch, newestKnownVersion } from "./savedVersions";
 import { planMusicUpdateNotification } from "./musicUpdateNotifier";
 
@@ -72,13 +71,7 @@ export function notifyMusicUpdate(addressableId: string): void {
   });
   if (!notif) return;
 
-  const before = state.notifications.notifications.length;
   store.dispatch(addNotification(notif));
-  // Only fire the OS notification when this was genuinely new (not deduped).
-  const after = store.getState().notifications;
-  if (after.notifications.length > before && after.preferences.browserNotifications) {
-    showBrowserNotification(notif.title, notif.body);
-  }
 }
 
 /** Ask relays for the versions the ingester saw but the client doesn't hold. */

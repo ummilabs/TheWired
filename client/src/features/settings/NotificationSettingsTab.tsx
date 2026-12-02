@@ -4,7 +4,7 @@ import { useAppDispatch } from "../../store/hooks";
 import { getDMPrefs, setDMPrefs, subscribeDMPrefs } from "../dm/dmPrefs";
 import { setPreferences } from "../../store/slices/notificationSlice";
 import { useNotificationPreferences } from "../notifications/useNotifications";
-import { requestBrowserPermission } from "../notifications/browserNotify";
+import { requestOsNotificationPermission } from "../notifications/osNotify";
 import { savePreferences } from "../notifications/notificationPersistence";
 
 const DND_DURATIONS = [
@@ -60,7 +60,7 @@ export function NotificationSettingsTab() {
 
   async function handleBrowserToggle(enabled: boolean) {
     if (enabled) {
-      const granted = await requestBrowserPermission();
+      const granted = await requestOsNotificationPermission();
       if (!granted) return;
     }
     update("browserNotifications", enabled);

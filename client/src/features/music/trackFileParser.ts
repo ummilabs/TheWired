@@ -190,10 +190,10 @@ export async function readAudioMetadata(file: File): Promise<{
       title: common.title || undefined,
       artist: common.artist || undefined,
       album: common.album || undefined,
-      genre: common.genre?.[0] || undefined,
+      genre: common.genres?.[0] || undefined,
       year: common.year ? String(common.year) : undefined,
-      trackNumber: common.track?.no ?? undefined,
-      discNumber: common.disk?.no ?? undefined,
+      trackNumber: common.trackNumber ?? undefined,
+      discNumber: common.discNumber ?? undefined,
       duration: metadata.format.duration,
       coverArt: extractCoverArt(
         common.picture as Array<{ format: string; data: Uint8Array; type?: string }> | undefined,

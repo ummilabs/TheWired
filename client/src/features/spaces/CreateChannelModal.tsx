@@ -5,20 +5,34 @@ import { Modal, ModalTitle } from "../../components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useSpaceChannels } from "./useSpaceChannels";
 import { CategorySelect, categoryChoiceError, choiceForCategory, type CategoryChoice } from "./CategorySelect";
+import { CHANNEL_KINDS, channelKindName, channelKindSummary, type ChannelGroup } from "./channelKinds";
+import { useAppSelector } from "../../store/hooks";
+import { cn } from "@/lib/utils";
 import type { SpaceChannelType, ChannelFeedMode } from "../../types/space";
 
 /** Feed types that only allow one channel per space */
 const UNIQUE_FEED_TYPES = new Set<SpaceChannelType>(["notes", "media", "articles"]);
 
-const ALL_TYPES: { value: SpaceChannelType; label: string }[] = [
-  { value: "chat", label: "Chat" },
-  { value: "voice", label: "Voice" },
-  { value: "video", label: "Video" },
-  { value: "notes", label: "Notes" },
-  { value: "media", label: "Media" },
-  { value: "articles", label: "Articles" },
-  { value: "music", label: "Music" },
+/** The two kinds of channel, each said in a line, so the choice is made knowing which one it is. */
+const TYPE_GROUPS: { group: ChannelGroup; title: string; blurb: string; sourcedBlurb?: string }[] = [
+  { group: "room", title: "Rooms", blurb: "People post or talk in them. What they post belongs to the space." },
+  {
+    group: "feed",
+    title: "Feeds",
+    blurb: "They show what members post publicly, wherever they post it.",
+    sourcedBlurb: "They show what this space's feed sources post publicly, wherever they post it.",
+  },
 ];
+
+const NAME_PLACEHOLDERS: Record<SpaceChannelType, string> = {
+  chat: "general",
+  voice: "lounge",
+  video: "hangout",
+  notes: "member-feed",
+  media: "media",
+  articles: "articles",
+  music: "music",
+};
 
 interface CreateChannelModalProps {
   open: boolean;
@@ -47,13 +61,15 @@ function CreateChannelModalBody({ open, onClose, spaceId, defaultCategoryId }: C
   const [creating, setCreating] = useState(false);
 
   const isVoiceOrVideo = type === "voice" || type === "video";
+  // A read-only space: its feeds come from chosen accounts, not from members.
+  const sourced = useAppSelector((s) => s.spaces.list.find((sp) => sp.id === spaceId)?.mode === "read");
 
   // Determine which types are disabled (already exist for unique feed types)
   const existingTypes = new Set(channels.map((c) => c.type));
   const disabledTypes = new Set(
-    ALL_TYPES
-      .filter((t) => UNIQUE_FEED_TYPES.has(t.value) && existingTypes.has(t.value))
-      .map((t) => t.value),
+    CHANNEL_KINDS
+      .filter((k) => UNIQUE_FEED_TYPES.has(k.type) && existingTypes.has(k.type))
+      .map((k) => k.type),
   );
 
   const categoryError = categoryChoiceError(category, tree);
@@ -103,42 +119,84 @@ function CreateChannelModalBody({ open, onClose, spaceId, defaultCategoryId }: C
         </div>
 
         <div className="space-y-4">
+          <fieldset>
+            <legend className="mb-1 block text-xs font-medium text-soft">Type</legend>
+            <div className="space-y-2.5">
+              {TYPE_GROUPS.map(({ group, title, blurb, sourcedBlurb }) => (
+                <div key={group}>
+                  <p className="mb-1.5 text-[11px] leading-snug text-muted">
+                    <span className="font-semibold text-soft">{title}</span>{" "}
+                    {(sourced && sourcedBlurb) || blurb}
+                  </p>
+                  <div className={cn("grid gap-1.5", group === "room" ? "grid-cols-3" : "grid-cols-4")}>
+                    {CHANNEL_KINDS.filter((k) => k.group === group).map((k) => {
+                      const taken = disabledTypes.has(k.type);
+                      const selected = type === k.type;
+                      const Icon = k.icon;
+                      const about = taken ? "This space already has one" : channelKindSummary(k.type, { sourced });
+                      return (
+                        <label
+                          key={k.type}
+                          title={about}
+                          className={cn(
+                            "flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-center transition-colors",
+                            "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+                            selected
+                              ? "border-primary/40 bg-primary/10"
+                              : "border-border bg-surface hover:bg-surface-hover",
+                            taken ? "cursor-not-allowed opacity-50" : "cursor-pointer",
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name="create-channel-type"
+                            value={k.type}
+                            checked={selected}
+                            disabled={taken}
+                            onChange={() => setType(k.type)}
+                            className="sr-only"
+                          />
+                          <Icon
+                            size={16}
+                            className={cn("shrink-0", selected ? "text-primary" : "text-muted")}
+                            aria-hidden="true"
+                          />
+                          <span className="text-xs font-medium leading-tight text-heading">
+                            {channelKindName(k.type, { sourced })}
+                            {/* Read out with the option; sighted readers get it below, or on hover. */}
+                            <span className="sr-only">: {about}</span>
+                          </span>
+                          {taken && <span className="text-[10px] leading-none text-muted">Added</span>}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-muted" data-testid="channel-type-summary">
+              {channelKindSummary(type, { sourced, feedMode: type === "music" ? feedMode : undefined })}.
+            </p>
+          </fieldset>
+
           <div>
             <label htmlFor="create-channel-name" className="mb-1 block text-xs font-medium text-soft">
               Channel Name *
             </label>
             <div className="flex items-center gap-1">
-              <span className="text-sm text-muted">#</span>
+              {/* "#" marks a chat room, here and in the channel list. */}
+              {type === "chat" && <span className="text-sm text-muted">#</span>}
               <input
                 id="create-channel-name"
                 type="text"
                 value={name.replace(/^#/, "")}
                 onChange={(e) => setName(e.target.value.replace(/\s+/g, "-").toLowerCase())}
                 onKeyDown={(e) => e.key === "Enter" && handleCreate()}
-                placeholder="general"
+                placeholder={NAME_PLACEHOLDERS[type]}
                 maxLength={99}
                 className="w-full rounded-xl bg-field border border-border px-3 py-1.5 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none transition-colors"
               />
             </div>
-          </div>
-
-          <div>
-            <label htmlFor="create-channel-type" className="mb-1 block text-xs font-medium text-soft">
-              Type
-            </label>
-            <select
-              id="create-channel-type"
-              value={type}
-              onChange={(e) => setType(e.target.value as SpaceChannelType)}
-              className="w-full rounded-xl bg-field border border-border px-3 py-1.5 text-sm text-heading focus:border-primary focus:outline-none transition-colors"
-            >
-              {ALL_TYPES.map((t) => (
-                <option key={t.value} value={t.value} disabled={disabledTypes.has(t.value)}>
-                  {t.label}
-                  {disabledTypes.has(t.value) ? " (already exists)" : ""}
-                </option>
-              ))}
-            </select>
           </div>
 
           {type === "music" && (

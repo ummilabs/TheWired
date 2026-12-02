@@ -44,7 +44,7 @@ beforeEach(() => {
   reader.offline = false;
   reader.parseBlob.mockReset();
   reader.parseBlob.mockResolvedValue({
-    common: { title: "Night Drive (Remaster)", artist: "Luna Vega", genre: ["Synthwave"] },
+    common: { title: "Night Drive (Remaster)", artist: "Luna Vega", genres: ["Synthwave"] },
     format: { duration: 201 },
   });
 });

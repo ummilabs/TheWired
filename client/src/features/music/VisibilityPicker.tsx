@@ -1,6 +1,7 @@
 import { Globe, Lock, Users, HardDrive } from "lucide-react";
 import type { MusicVisibility } from "@/types/music";
 import { useAppSelector } from "@/store/hooks";
+import { channelDisplayName } from "@/features/spaces/channelKinds";
 
 interface VisibilityPickerProps {
   value: MusicVisibility;
@@ -87,7 +88,7 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
               <option value="">Default music channel</option>
               {musicChannels.map((ch) => (
                 <option key={ch.id} value={ch.id}>
-                  {ch.label} {ch.feedMode === "curated" ? "(Curated)" : ""}
+                  {channelDisplayName(ch)} {ch.feedMode === "curated" ? "(Curated)" : ""}
                 </option>
               ))}
             </select>

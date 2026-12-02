@@ -89,6 +89,7 @@ export function cancelPendingSave(): void {
 export function scheduleSaveNotificationState(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
+    debounceTimer = null;
     saveNotificationStateToDB();
   }, DEBOUNCE_MS);
 }
@@ -119,6 +120,12 @@ export function flushPendingSave(): void {
     debounceTimer = null;
   }
   saveNotificationStateToDB();
+}
+
+/** Write a save that is still waiting on its debounce; do nothing otherwise.
+ *  For moments that come often, like the window going out of sight. */
+export function flushIfPending(): void {
+  if (debounceTimer) flushPendingSave();
 }
 
 /** Subscribe to Redux store changes and auto-persist */

@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, memo, useMemo } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
-import { MessageSquare, FileText, Image, BookOpen, Music, Plus, BellOff, Headphones, Video, Users, ChevronRight, FolderPlus } from "lucide-react";
+import { Plus, BellOff, Users, ChevronRight, FolderPlus } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useSpace } from "./useSpace";
 import { useSpaceChannels } from "./useSpaceChannels";
 import { useAppSelector } from "../../store/hooks";
@@ -28,17 +29,8 @@ import { VoiceChannelPreview } from "../voice/VoiceChannelPreview";
 import { useVoiceRoomPresence } from "../voice/useVoiceRoomPresence";
 import { selectIsInChannel, selectVoiceParticipantCount, selectChannelPresence } from "../voice/voiceSelectors";
 import { FRIENDS_FEED_ID, FRIENDS_FEED_CHANNELS } from "../friends/friendsFeedConstants";
-import type { SpaceChannel, SpaceChannelType } from "../../types/space";
-
-const CHANNEL_ICONS: Record<SpaceChannelType, typeof MessageSquare> = {
-  chat: MessageSquare,
-  notes: FileText,
-  media: Image,
-  articles: BookOpen,
-  music: Music,
-  voice: Headphones,
-  video: Video,
-};
+import { channelDisplayName, channelKind, channelKindLabel, channelKindSummary } from "./channelKinds";
+import type { SpaceChannel } from "../../types/space";
 
 export function ChannelList() {
   const { activeSpace, activeChannelId, selectChannel } = useSpace();
@@ -336,6 +328,7 @@ export function ChannelList() {
               spaceId={spaceId}
               activeChannelId={activeChannelId}
               isFriendsFeed={isFriendsFeed}
+              sourced={activeSpace?.mode === "read"}
               onSelect={handleSelectChannel}
               onContextMenu={handleChannelContextMenu}
               dragHandle={ctx.handle}
@@ -401,7 +394,7 @@ export function ChannelList() {
           )}
           <ConfirmDialog
             open={!!deleteTarget}
-            title={`Delete ${deleteTarget?.label ?? "channel"}?`}
+            title={`Delete ${deleteTarget ? channelDisplayName(deleteTarget) : "channel"}?`}
             body="The channel is removed for everyone. Its messages stay on the relay but won't be shown here."
             confirmLabel="Delete channel"
             danger
@@ -528,6 +521,7 @@ function ChannelItem({
   spaceId,
   activeChannelId,
   isFriendsFeed,
+  sourced,
   onSelect,
   onContextMenu,
   dragHandle,
@@ -537,6 +531,8 @@ function ChannelItem({
   spaceId: string;
   activeChannelId: string | null;
   isFriendsFeed: boolean;
+  /** A read-only space: its feeds come from chosen accounts. */
+  sourced: boolean;
   onSelect: (channelId: string) => void;
   onContextMenu: (e: React.MouseEvent, channelId: string) => void;
   /** The whole row starts a drag (pointer only, after a short move — clicks still select). */
@@ -548,8 +544,13 @@ function ChannelItem({
   // profile the channel is remembered, not shown.
   const onSpaceView = useLocation().pathname === "/";
   const isActive = onSpaceView && channelActiveId === activeChannelId;
-  const Icon = CHANNEL_ICONS[ch.type] ?? MessageSquare;
+  const Icon = channelKind(ch.type).icon;
   const isVoice = ch.type === "voice" || ch.type === "video";
+  // The Feed's own rows are not a space's channels: no type to explain.
+  const kindCtx = { sourced, feedMode: ch.feedMode };
+  const hint = isFriendsFeed
+    ? undefined
+    : `${channelKindLabel(ch.type, kindCtx)}: ${channelKindSummary(ch.type, kindCtx)}`;
 
   return (
     <div
@@ -561,7 +562,8 @@ function ChannelItem({
         channelId={channelActiveId}
         spaceId={spaceId}
         rawChannelId={ch.id}
-        label={ch.label}
+        label={channelDisplayName(ch)}
+        hint={hint}
         isActive={isActive}
         slowModeSeconds={ch.slowModeSeconds}
         isVoiceType={isVoice}
@@ -582,6 +584,7 @@ const ChannelButton = memo(function ChannelButton({
   spaceId,
   rawChannelId,
   label,
+  hint,
   isActive,
   slowModeSeconds,
   isVoiceType,
@@ -593,10 +596,12 @@ const ChannelButton = memo(function ChannelButton({
   spaceId: string;
   rawChannelId: string;
   label: string;
+  /** What kind of channel this is, as a tooltip. */
+  hint?: string;
   isActive: boolean;
   slowModeSeconds: number;
   isVoiceType: boolean;
-  Icon: typeof MessageSquare;
+  Icon: LucideIcon;
   onClick: () => void;
   onContextMenu?: (e: React.MouseEvent) => void;
 }) {
@@ -620,6 +625,7 @@ const ChannelButton = memo(function ChannelButton({
     <button
       onClick={onClick}
       onContextMenu={onContextMenu}
+      title={hint}
       className={cn(
         "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[13px] transition-colors duration-150",
         isActive

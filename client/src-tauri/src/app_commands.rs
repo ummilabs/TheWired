@@ -56,4 +56,7 @@ pub const APP_COMMANDS: &[&str] = &[
     "llm_server_status",
     "llm_request",
     "llm_request_cancel",
+    "os_notifications_trim",
+    "background_set_keep_running",
+    "background_set_live_session",
 ];

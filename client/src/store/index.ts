@@ -26,6 +26,7 @@ import { mediaPrefsSlice } from "./slices/mediaPrefsSlice";
 import { spaceE2eeSlice } from "./slices/spaceE2eeSlice";
 import { onboardingSlice } from "../features/onboarding/onboardingSlice";
 import { listenTogetherMiddleware } from "@/features/listenTogether/listenTogetherMiddleware";
+import { osNotifyMiddleware } from "@/features/notifications/osNotifyMiddleware";
 
 const RESET_ALL = "store/RESET_ALL";
 
@@ -76,7 +77,7 @@ function rootReducer(state: ReturnType<typeof appReducer> | undefined, action: U
 export const store = configureStore({
   reducer: rootReducer,
   middleware: (getDefaultMiddleware) =>
-    getDefaultMiddleware().concat(listenTogetherMiddleware),
+    getDefaultMiddleware().concat(listenTogetherMiddleware, osNotifyMiddleware),
 });
 
 export type RootState = ReturnType<typeof store.getState>;
