@@ -59,4 +59,5 @@ pub const APP_COMMANDS: &[&str] = &[
     "os_notifications_trim",
     "background_set_keep_running",
     "background_set_live_session",
+    "app_relaunch",
 ];

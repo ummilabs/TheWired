@@ -276,6 +276,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - **`tunnel.rs` / `cloudflared.rs`** -- Cloudflare tunnel: `tunnel_start`, `tunnel_stop`, `tunnel_status`, `tunnel_named_identity`, `tunnel_set_custom`.
 - **`os_notifications.rs`** -- `os_notifications_trim` (macOS: removes this app's older notifications from Notification Center; a no-op elsewhere).
 - **`background.rs`** (+ `background/tray.rs`) -- keep running when the window is closed: `background_set_keep_running` (answers whether closing will now hide), `background_set_live_session`.
+- **`relaunch.rs`** -- `app_relaunch`: restart the app (after an update). Use this, never the process plugin's `relaunch`: on macOS Tauri restarts with `open -n` while the old instance is still running, and the Dock then shows the app twice with the pinned icon looking closed. `app_relaunch` exits normally and a detached helper opens the app once the old process is gone. `useAppUpdater.relaunch.test.tsx` fails on a plugin `relaunch` import.
 - **`llm.rs`** (+ `llm/`) -- managed AI engine (`llama-server` child process): `llm_hardware_info`, `llm_models_list`, `llm_model_download`, `llm_download_cancel`, `llm_model_delete`, `llm_engine_ensure`, `llm_server_start`, `llm_server_stop`, `llm_server_status`, `llm_request`, `llm_request_cancel`. Every new command must also be added to `app_commands.rs` and `capabilities/app-commands.json` (`ipc_acl_tests.rs` enforces it).
 
 ## Coding Conventions
