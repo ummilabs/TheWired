@@ -29,7 +29,9 @@ interface UpdateChannelParams {
 
 const DEFAULT_CHANNELS: Array<{ type: string; label: string }> = [
   { type: "chat", label: "#chat" },
-  { type: "notes", label: "#notes" },
+  // A feed of members' public posts, named for what it is: "#notes" read as a
+  // room to post in.
+  { type: "notes", label: "#member-feed" },
   { type: "media", label: "#media" },
   { type: "articles", label: "#articles" },
   { type: "music", label: "#music" },
