@@ -7,10 +7,14 @@ import {
   GiftWrapRejectedError,
   isTransientCodecFailure,
   SEAL_TTL_SLACK_SEC,
+  isQuietRumor,
+  isQuietWrap,
   type GiftWrapContext,
 } from "../giftWrap";
 import { verifyEventSync } from "../verifyEvent";
 import { KIND_GIFT_WRAP } from "../../kinds";
+import { controlRumorTags, receiptRumorTags } from "../../nostr/dmWire";
+import { DM_KINDS, DM_QUIET_TAG, type DMControlType } from "@ishtarservices/shared-types";
 import { makeTestIdentity } from "./testSigner";
 
 function ctxOf(id: ReturnType<typeof makeTestIdentity>): GiftWrapContext {
@@ -336,5 +340,112 @@ describe("wire_version 1 hardening", () => {
       expect(dm.expiration).toBe(t0 + 30 + 45);
       await expect(unwrapGiftWrap(bob.signer, wrap, { now: t0 + 30 + 45 })).rejects.toThrow(/expired/);
     });
+  });
+});
+
+describe("quiet marker (contract 1.7.0)", () => {
+  const TARGET = "a".repeat(64);
+  const QUIET_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = [
+    "dm_edit",
+    "dm_delete",
+    "dm_reaction_remove",
+    "friend_request_accept",
+    "friend_request_remove",
+    "call_decline",
+    "call_missed",
+  ];
+  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "friend_request"];
+
+  it("a receipt's recipient wrap carries [\"quiet\"] after p and expiration, and unwraps unchanged", async () => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const now = Math.floor(Date.now() / 1000);
+    const rumor = await buildRumor(alice.pubkey, bob.pubkey, "", receiptRumorTags("delivered", [TARGET]), {
+      kind: DM_KINDS.RECEIPT,
+    });
+    const { wrap } = await createGiftWrappedDM(ctxOf(alice), "", bob.pubkey, undefined, rumor, {
+      expiration: now + 7 * 86400,
+    });
+
+    expect(wrap.tags).toEqual([["p", bob.pubkey], ["expiration", String(now + 7 * 86400)], [DM_QUIET_TAG]]);
+    expect(isQuietWrap(wrap)).toBe(true);
+    // The tag is under the wrap's signature: a relay can neither add nor strip it.
+    expect(verifyEventSync(wrap)).toBe(true);
+    expect(verifyEventSync({ ...wrap, tags: wrap.tags.slice(0, 2) })).toBe(false);
+
+    // Receivers ignore it: same rumor, and nothing of it reaches the seal or the rumor.
+    const dm = await unwrapGiftWrap(bob.signer, wrap);
+    expect(dm.kind).toBe(DM_KINDS.RECEIPT);
+    expect(dm.rumorId).toBe(rumor.id);
+    expect(dm.tags).toEqual(rumor.tags);
+    const seal = JSON.parse(await bob.signer.nip44Decrypt(wrap.pubkey, wrap.content));
+    expect(seal.tags).toEqual([["expiration", String(now + 7 * 86400)]]);
+  });
+
+  it.each(QUIET_TYPES)("a %s rumor is quiet for the recipient, never on the self-wrap", async (type) => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const rumor = await buildRumor(alice.pubkey, bob.pubkey, "", controlRumorTags(type, { targetRumorId: TARGET }));
+    expect(isQuietRumor(rumor)).toBe(true);
+
+    const { wrap } = await createGiftWrappedDM(ctxOf(alice), "", bob.pubkey, undefined, rumor);
+    expect(wrap.tags).toEqual([["p", bob.pubkey], [DM_QUIET_TAG]]);
+
+    const self = await createSelfWrap(ctxOf(alice), "", bob.pubkey, undefined, rumor);
+    expect(self.wrap.tags).toEqual([["p", alice.pubkey]]);
+    // …not even when the caller shares one options object between the two.
+    const forced = await createSelfWrap(ctxOf(alice), "", bob.pubkey, undefined, rumor, { quiet: true });
+    expect(isQuietWrap(forced.wrap)).toBe(false);
+  });
+
+  it("typing and media-key rumors are quiet; text, file and reaction never are", async () => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const wrapOf = async (kind: number, tags: string[][] = []) => {
+      const rumor = await buildRumor(alice.pubkey, bob.pubkey, "x", tags, { kind });
+      return (await createGiftWrappedDM(ctxOf(alice), "x", bob.pubkey, undefined, rumor)).wrap;
+    };
+    expect(isQuietWrap(await wrapOf(DM_KINDS.TYPING))).toBe(true);
+    expect(isQuietWrap(await wrapOf(DM_KINDS.MEDIA_KEY))).toBe(true);
+
+    expect(isQuietWrap(await wrapOf(DM_KINDS.MESSAGE))).toBe(false);
+    expect(isQuietWrap(await wrapOf(DM_KINDS.FILE))).toBe(false);
+    expect(isQuietWrap(await wrapOf(DM_KINDS.REACTION, [["e", TARGET], ["k", "14"]]))).toBe(false);
+    // A `type` tag means something only on a kind 14: a reaction that happens
+    // to carry one is still a reaction.
+    expect(isQuietWrap(await wrapOf(DM_KINDS.REACTION, [["type", "dm_delete"], ["e", TARGET]]))).toBe(false);
+    // The no-rumor form (plain text) too.
+    const { wrap: plain } = await createGiftWrappedDM(ctxOf(alice), "hello", bob.pubkey);
+    expect(plain.tags).toEqual([["p", bob.pubkey]]);
+  });
+
+  it.each(LOUD_TYPES)("a %s is what a push is for: never quiet", async (type) => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const rumor = await buildRumor(alice.pubkey, bob.pubkey, "", controlRumorTags(type));
+    expect(isQuietRumor(rumor)).toBe(false);
+    const { wrap } = await createGiftWrappedDM(ctxOf(alice), "", bob.pubkey, undefined, rumor);
+    expect(isQuietWrap(wrap)).toBe(false);
+  });
+
+  it("`quiet` overrides the rumor's default both ways", async () => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    // A rumor kind core does not know (a client-level kind): the caller says so.
+    const custom = await buildRumor(alice.pubkey, bob.pubkey, "{}", [], { kind: 20017 });
+    expect(isQuietRumor(custom)).toBe(false);
+    const marked = await createGiftWrappedDM(ctxOf(alice), "{}", bob.pubkey, undefined, custom, { quiet: true });
+    expect(marked.wrap.tags).toEqual([["p", bob.pubkey], [DM_QUIET_TAG]]);
+
+    const edit = await buildRumor(alice.pubkey, bob.pubkey, "new", controlRumorTags("dm_edit", { targetRumorId: TARGET }));
+    const loud = await createGiftWrappedDM(ctxOf(alice), "new", bob.pubkey, undefined, edit, { quiet: false });
+    expect(loud.wrap.tags).toEqual([["p", bob.pubkey]]);
+  });
+
+  it("a note to self is the sender's own copy: never marked", async () => {
+    const alice = makeTestIdentity();
+    const rumor = await buildRumor(alice.pubkey, alice.pubkey, "", controlRumorTags("dm_delete", { targetRumorId: TARGET }));
+    const { wrap } = await createGiftWrappedDM(ctxOf(alice), "", alice.pubkey, undefined, rumor);
+    expect(isQuietWrap(wrap)).toBe(false);
   });
 });

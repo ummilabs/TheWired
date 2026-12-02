@@ -8,7 +8,9 @@ import {
   roomIdOf,
   subjectOf,
 } from "../nip17Room";
-import { unwrapGiftWrap } from "../giftWrap";
+import { isQuietWrap, unwrapGiftWrap } from "../giftWrap";
+import { controlRumorTags, receiptRumorTags } from "../../nostr/dmWire";
+import { DM_KINDS } from "@ishtarservices/shared-types";
 import { makeTestIdentity } from "./testSigner";
 
 describe("roomKeyFromParticipants", () => {
@@ -107,5 +109,55 @@ describe("roomIdOf / subjectOf", () => {
   it("reads the subject tag", () => {
     expect(subjectOf({ sender: "s", tags: [["subject", "Hi"]] })).toBe("Hi");
     expect(subjectOf({ sender: "s", tags: [] })).toBeUndefined();
+  });
+});
+
+describe("quiet marker in rooms (contract 1.7.0)", () => {
+  const TARGET = "b".repeat(64);
+
+  it("an edit marks every recipient wrap and leaves the self-wrap bare", async () => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const carol = makeTestIdentity();
+    const { wraps } = await createGroupMessageWraps(
+      { myPubkey: alice.pubkey, signer: alice.signer },
+      "fixed",
+      [alice.pubkey, bob.pubkey, carol.pubkey],
+      { roomId: "room-1", extraTags: controlRumorTags("dm_edit", { targetRumorId: TARGET }) },
+    );
+    expect(wraps.map((w) => [w.to, isQuietWrap(w.wrap)])).toEqual([
+      [bob.pubkey, true],
+      [carol.pubkey, true],
+      [alice.pubkey, false],
+    ]);
+    // Receivers read the same rumor either way.
+    const dm = await unwrapGiftWrap(bob.signer, wraps[0].wrap);
+    expect(dm.content).toBe("fixed");
+  });
+
+  it("a room receipt keeps its expiration beside the mark; a room message has neither", async () => {
+    const alice = makeTestIdentity();
+    const bob = makeTestIdentity();
+    const carol = makeTestIdentity();
+    const ctx = { myPubkey: alice.pubkey, signer: alice.signer };
+    const members = [alice.pubkey, bob.pubkey, carol.pubkey];
+    const expiration = Math.floor(Date.now() / 1000) + 7 * 86400;
+
+    const receipt = await createGroupMessageWraps(ctx, "", members, {
+      kind: DM_KINDS.RECEIPT,
+      extraTags: receiptRumorTags("read", [TARGET]),
+      expiration,
+      noSelfWrap: true,
+    });
+    expect(receipt.wraps).toHaveLength(2);
+    for (const { to, wrap } of receipt.wraps) {
+      expect(wrap.tags).toEqual([["p", to], ["expiration", String(expiration)], ["quiet"]]);
+    }
+
+    const message = await createGroupMessageWraps(ctx, "hi all", members);
+    expect(message.wraps.some((w) => isQuietWrap(w.wrap))).toBe(false);
+    // The explicit option reaches room wraps too (a client-level kind).
+    const forced = await createGroupMessageWraps(ctx, "hi all", members, { quiet: true });
+    expect(forced.wraps.map((w) => isQuietWrap(w.wrap))).toEqual([true, true, false]);
   });
 });
