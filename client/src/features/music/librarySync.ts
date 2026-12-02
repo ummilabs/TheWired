@@ -60,6 +60,7 @@ import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { nip44Decrypt, nip44Encrypt } from "@/lib/nostr/nip44";
 import { signWithAccount } from "@/lib/nostr/publish";
 import { persistMusicFoldersFrom, persistMusicLibraryFrom } from "@/lib/db/musicStore";
+import { onWindowHidden } from "@/lib/windowHidden";
 import { fetchMissingLibraryItems } from "./libraryFill";
 import { parsePlaylistEvent } from "./playlistParser";
 import { EVENT_KINDS, type NostrEvent, type UnsignedEvent } from "@/types/nostr";
@@ -143,6 +144,7 @@ interface Session {
   unsubscribeStore: () => void;
   onFocus: () => void;
   onUnload: () => void;
+  stopWindowHidden: () => void;
   disabledReason: string | null;
 }
 
@@ -648,6 +650,7 @@ export function startMusicLibrarySync(pubkey: string): () => void {
     onUnload: () => {
       void publishDirty(s);
     },
+    stopWindowHidden: () => {},
     disabledReason: null,
   };
   session = s;
@@ -684,6 +687,8 @@ export function startMusicLibrarySync(pubkey: string): () => void {
   });
   window.addEventListener("focus", s.onFocus);
   window.addEventListener("beforeunload", s.onUnload);
+  // A window closed to the background never unloads: publish what is waiting.
+  s.stopWindowHidden = onWindowHidden(s.onUnload);
   subscribe(s);
   return () => {
     if (session === s) stopSession(false);
@@ -705,6 +710,7 @@ function stopSession(flush: boolean): void {
   s.unsubscribeStore();
   window.removeEventListener("focus", s.onFocus);
   window.removeEventListener("beforeunload", s.onUnload);
+  s.stopWindowHidden();
 }
 
 /** Account switch or sign-out, before anything is torn down: publish pending

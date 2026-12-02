@@ -9,6 +9,7 @@ import {
 } from "@/store/slices/dmSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
+import { onWindowHidden } from "@/lib/windowHidden";
 import { EVENT_KINDS } from "@/types/nostr";
 
 const DM_STATE_KEY = "dm_state";
@@ -74,6 +75,7 @@ export async function loadDMState(): Promise<void> {
 function scheduleSaveDMState(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
+    debounceTimer = null;
     saveUserState(DM_STATE_KEY, buildPersistedState()).catch(() => {});
   }, DEBOUNCE_MS);
 }
@@ -110,10 +112,15 @@ export function startDMPersistence(): () => void {
   // Flush pending save on app close to prevent debounce loss
   const handleBeforeUnload = () => flushPendingSave();
   window.addEventListener("beforeunload", handleBeforeUnload);
+  // A window closed to the background never unloads: write what is waiting.
+  const stopWindowHidden = onWindowHidden(() => {
+    if (debounceTimer) flushPendingSave();
+  });
 
   return () => {
     unsubscribe();
     window.removeEventListener("beforeunload", handleBeforeUnload);
+    stopWindowHidden();
   };
 }
 

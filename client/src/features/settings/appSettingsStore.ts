@@ -10,6 +10,8 @@ export interface AppSettings {
   memberListDefaultVisible: boolean;
   autoUpdates: boolean;
   developerMode: boolean;
+  /** Desktop: closing the window leaves the app running (see `backgroundMode.ts`). */
+  keepRunningInBackground: boolean;
 }
 
 const defaults: AppSettings = {
@@ -17,6 +19,7 @@ const defaults: AppSettings = {
   memberListDefaultVisible: true,
   autoUpdates: true,
   developerMode: false,
+  keepRunningInBackground: false,
 };
 
 export function loadSettings(): AppSettings {

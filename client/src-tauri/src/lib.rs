@@ -1,3 +1,4 @@
+mod background;
 mod cloudflared;
 #[cfg(test)]
 mod ipc_acl_tests;
@@ -185,6 +186,8 @@ pub fn run() {
         .manage(relay::EmbeddedRelayState::default())
         .manage(tunnel::TunnelState::default())
         .manage(llm::LlmState::default())
+        .manage(background::BackgroundState::default())
+        .on_window_event(background::on_window_event)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(move |_webview, url| {
@@ -301,10 +304,12 @@ pub fn run() {
             llm::llm_request,
             llm::llm_request_cancel,
             os_notifications::os_notifications_trim,
+            background::background_set_keep_running,
         ])
         .build(context)
         .expect("error while running tauri application")
         .run(|app, event| {
+            background::on_run_event(app, &event);
             // The managed AI engine is a child process: never leave it running
             // after the app has gone.
             if let tauri::RunEvent::Exit = event {

@@ -1,6 +1,7 @@
 import { store } from "@/store";
 import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification } from "@/store/slices/notificationSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
+import { onWindowHidden } from "@/lib/windowHidden";
 
 const PREFS_KEY = "notification_preferences";
 const STATE_KEY = "notification_unread_state";
@@ -89,6 +90,7 @@ export function cancelPendingSave(): void {
 export function scheduleSaveNotificationState(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
+    debounceTimer = null;
     saveNotificationStateToDB();
   }, DEBOUNCE_MS);
 }
@@ -139,9 +141,14 @@ export function startNotificationPersistence(): () => void {
   // Flush pending save on app close to prevent debounce loss
   const handleBeforeUnload = () => flushPendingSave();
   window.addEventListener("beforeunload", handleBeforeUnload);
+  // A window closed to the background never unloads: write what is waiting.
+  const stopWindowHidden = onWindowHidden(() => {
+    if (debounceTimer) flushPendingSave();
+  });
 
   return () => {
     unsubscribe();
     window.removeEventListener("beforeunload", handleBeforeUnload);
+    stopWindowHidden();
   };
 }

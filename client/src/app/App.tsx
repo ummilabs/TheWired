@@ -31,6 +31,7 @@ import { UpdateOverlay } from "../components/UpdateOverlay";
 import { ZoomIndicator } from "../components/ZoomIndicator";
 import { NavigationLogger } from "../lib/debug/NavigationLogger";
 import { getAutoUpdatesEnabled } from "../features/settings/appSettingsStore";
+import { applyStoredKeepRunningInBackground } from "../features/settings/backgroundMode";
 import { useAppUpdater } from "../hooks/useAppUpdater";
 import { useZoomShortcuts } from "../hooks/useZoomShortcuts";
 import { useEmbeddedRelayAutostart } from "../features/settings/useEmbeddedRelayAutostart";
@@ -226,6 +227,10 @@ function AutoUpdateGate({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   useZoomShortcuts();
+  // The native close handler only knows the setting once it has been told.
+  useEffect(() => {
+    void applyStoredKeepRunningInBackground();
+  }, []);
   return (
     <ThemeProvider>
       <BrowserRouter>

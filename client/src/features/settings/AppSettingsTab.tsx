@@ -25,6 +25,7 @@ import {
   subscribeZoom,
 } from "../../lib/zoom";
 import { loadSettings, saveSettings, type AppSettings } from "./appSettingsStore";
+import { applyKeepRunningInBackground, canKeepRunningInBackground } from "./backgroundMode";
 
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -76,6 +77,9 @@ export function AppSettingsTab() {
     if (key === "sidebarDefaultExpanded") {
       dispatch(setSidebarExpanded(value));
     }
+    if (key === "keepRunningInBackground") {
+      void applyKeepRunningInBackground(value);
+    }
   };
 
   return (
@@ -108,6 +112,14 @@ export function AppSettingsTab() {
               description="Download and install updates automatically on startup"
               checked={settings.autoUpdates}
               onChange={(v) => update("autoUpdates", v)}
+            />
+          )}
+          {canKeepRunningInBackground && (
+            <Toggle
+              label="Keep running in the background"
+              description="Closing the window leaves The Wired running, so notifications and calls still reach you. Quit with ⌘Q."
+              checked={settings.keepRunningInBackground}
+              onChange={(v) => update("keepRunningInBackground", v)}
             />
           )}
           <Toggle
