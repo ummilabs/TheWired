@@ -1,7 +1,6 @@
 import { store } from "@/store";
 import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification } from "@/store/slices/notificationSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
-import { onWindowHidden } from "@/lib/windowHidden";
 
 const PREFS_KEY = "notification_preferences";
 const STATE_KEY = "notification_unread_state";
@@ -123,6 +122,12 @@ export function flushPendingSave(): void {
   saveNotificationStateToDB();
 }
 
+/** Write a save that is still waiting on its debounce; do nothing otherwise.
+ *  For moments that come often, like the window going out of sight. */
+export function flushIfPending(): void {
+  if (debounceTimer) flushPendingSave();
+}
+
 /** Subscribe to Redux store changes and auto-persist */
 export function startNotificationPersistence(): () => void {
   // Track the keys we care about via a simple fingerprint
@@ -141,14 +146,9 @@ export function startNotificationPersistence(): () => void {
   // Flush pending save on app close to prevent debounce loss
   const handleBeforeUnload = () => flushPendingSave();
   window.addEventListener("beforeunload", handleBeforeUnload);
-  // A window closed to the background never unloads: write what is waiting.
-  const stopWindowHidden = onWindowHidden(() => {
-    if (debounceTimer) flushPendingSave();
-  });
 
   return () => {
     unsubscribe();
     window.removeEventListener("beforeunload", handleBeforeUnload);
-    stopWindowHidden();
   };
 }

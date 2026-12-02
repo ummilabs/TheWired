@@ -130,11 +130,6 @@ async function settle(ms = 100) {
   await vi.advanceTimersByTimeAsync(ms);
 }
 
-function setVisibility(state: "visible" | "hidden") {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-  document.dispatchEvent(new Event("visibilitychange"));
-}
-
 beforeEach(() => {
   vi.useFakeTimers();
   h.sk = generateSecretKey();
@@ -163,7 +158,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cancelMusicLibrarySync();
-  setVisibility("visible");
   vi.useRealTimers();
 });
 
@@ -428,37 +422,6 @@ describe("library sync driver — review fixes", () => {
     expect(h.published).toHaveLength(1);
     expect(h.published[0].event.pubkey).toBe(h.pk);
     expect(decryptOwn(h.published[0].event.content)).toContain('"31683:pending"');
-  });
-
-  // A desktop window closed to the background never unloads its page.
-  it("publishes pending edits when the window is hidden, without waiting for the debounce", async () => {
-    startMusicLibrarySync(h.pk);
-    h.subs[0].onEOSE?.("sub-0", "wss://app.test");
-    await settle();
-    store.dispatch(addSavedTrack(t("pending")));
-    expect(h.published).toHaveLength(0);
-
-    setVisibility("hidden");
-    await settle(100);
-
-    expect(h.published).toHaveLength(1);
-    expect(decryptOwn(h.published[0].event.content)).toContain('"31683:pending"');
-    // The debounce firing afterwards has nothing left to send.
-    await settle(3000);
-    expect(h.published).toHaveLength(1);
-  });
-
-  it("a hidden window publishes nothing once sync has stopped", async () => {
-    startMusicLibrarySync(h.pk);
-    h.subs[0].onEOSE?.("sub-0", "wss://app.test");
-    await settle();
-    store.dispatch(addSavedTrack(t("pending")));
-    cancelMusicLibrarySync();
-
-    setVisibility("hidden");
-    await settle(3000);
-
-    expect(h.published).toHaveLength(0);
   });
 
   it("publishFolderDocNow waits for the app relay's answer instead of failing", async () => {

@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   endRequest: null as null | (() => void),
   stopListening: vi.fn(),
   endSessions: vi.fn(async () => {}),
+  saves: [] as string[],
 }));
 
 vi.mock("@/store", async () => {
@@ -24,6 +25,16 @@ vi.mock("../backgroundMode", () => ({
     h.endRequest = onRequest;
     return h.stopListening;
   },
+}));
+vi.mock("@/features/dm/dmPersistence", () => ({ flushIfPending: () => h.saves.push("dms") }));
+vi.mock("@/features/notifications/notificationPersistence", () => ({
+  flushIfPending: () => h.saves.push("notifications"),
+}));
+vi.mock("@/features/music/librarySync", () => ({
+  drainMusicLibrarySync: async () => {
+    h.saves.push("music: publish");
+  },
+  flushMusicLibrarySync: () => h.saves.push("music: persist"),
 }));
 vi.mock("@/features/calling/accountChangeMedia", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/calling/accountChangeMedia")>()),
@@ -53,6 +64,11 @@ const room = () =>
 
 const reported = () => h.reportLiveSession.mock.calls.map((c) => c[0]);
 
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
 let stop: () => void = () => {};
 function start() {
   stop = startBackgroundMode();
@@ -70,10 +86,12 @@ beforeEach(() => {
   h.endSessions.mockResolvedValue(undefined);
   h.stopListening.mockClear();
   h.endRequest = null;
+  h.saves = [];
 });
 
 afterEach(() => {
   stop();
+  setVisibility("visible");
 });
 
 describe("startBackgroundMode", () => {
@@ -94,13 +112,31 @@ describe("startBackgroundMode", () => {
     expect(reported()).toEqual([null, "call"]);
   });
 
-  it("stops reporting and listening when stopped", () => {
+  it("stops reporting, listening and saving when stopped", () => {
     start();
     stop();
     expect(h.stopListening).toHaveBeenCalledTimes(1);
 
     store.dispatch(call());
     expect(reported()).toEqual([null]);
+
+    setVisibility("hidden");
+    expect(h.saves).toEqual([]);
+  });
+
+  // A window closed to the background never unloads its page.
+  it("writes what is waiting to be saved each time the window goes out of sight", () => {
+    start();
+    expect(h.saves).toEqual([]);
+
+    setVisibility("hidden");
+    expect(h.saves).toEqual(["dms", "notifications", "music: publish", "music: persist"]);
+
+    setVisibility("visible");
+    expect(h.saves).toHaveLength(4);
+
+    setVisibility("hidden");
+    expect(h.saves).toHaveLength(8);
   });
 
   it("reports a call from the moment it rings until it ends", async () => {

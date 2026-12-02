@@ -738,7 +738,7 @@ Backend (relayIngester)
 - `src-tauri/src/os_notifications.rs` -- macOS: caps how many of the app's notifications stay in Notification Center (each one waiting for a click costs a thread and a timer)
 - `src-tauri/src/background.rs` (+ `background/tray.rs`) -- Keep running when the window is closed: the native close handler (hide, ask first during a call, first-close hint), the Dock reopen, the Windows / Linux tray icon
 - `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `App` after the first paint)
-- `lib/windowHidden.ts` -- Runs pending saves when the window goes out of sight (a hidden window never unloads its page)
+- `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
 - `store/slices/notificationSlice.ts` -- Redux state: unread counts, mentions, mutes, preferences, in-app notifications
 

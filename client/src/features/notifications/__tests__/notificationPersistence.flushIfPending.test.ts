@@ -1,7 +1,8 @@
 /**
  * A desktop window closed to the background never unloads its page, so the
- * debounced notification save must also be written when the window goes out
- * of sight.
+ * debounced notification save is also written when the window goes out of
+ * sight (`backgroundStartup.ts` calls `flushIfPending`). That happens on
+ * every switch to another app, so it must write only what is actually waiting.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -14,12 +15,7 @@ vi.mock("@/lib/db/userStateStore", () => ({
 
 import { store, resetAll } from "@/store";
 import { addNotification } from "@/store/slices/notificationSlice";
-import { cancelPendingSave, startNotificationPersistence } from "../notificationPersistence";
-
-function setVisibility(state: "visible" | "hidden") {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-  document.dispatchEvent(new Event("visibilitychange"));
-}
+import { cancelPendingSave, flushIfPending, startNotificationPersistence } from "../notificationPersistence";
 
 function savedKeys(): string[] {
   return h.saveUserState.mock.calls.map((call) => call[0] as string);
@@ -48,16 +44,15 @@ beforeEach(() => {
 afterEach(() => {
   stop();
   cancelPendingSave();
-  setVisibility("visible");
   vi.useRealTimers();
 });
 
-describe("notification persistence when the window is hidden", () => {
+describe("notification persistence: flushIfPending", () => {
   it("writes a waiting save at once", () => {
     store.dispatch(notify());
     expect(savedKeys()).toEqual([]);
 
-    setVisibility("hidden");
+    flushIfPending();
 
     expect(savedKeys()).toContain("notification_items");
     expect(savedKeys()).toContain("notification_unread_state");
@@ -65,7 +60,7 @@ describe("notification persistence when the window is hidden", () => {
 
   it("does not write it a second time when the debounce would have fired", () => {
     store.dispatch(notify());
-    setVisibility("hidden");
+    flushIfPending();
     const written = savedKeys().length;
     vi.advanceTimersByTime(10_000);
 
@@ -73,15 +68,8 @@ describe("notification persistence when the window is hidden", () => {
   });
 
   it("writes nothing when nothing is waiting", () => {
-    setVisibility("hidden");
-    expect(savedKeys()).toEqual([]);
-  });
-
-  it("stops listening when persistence stops", () => {
-    store.dispatch(notify());
-    stop();
-    setVisibility("hidden");
-
+    flushIfPending();
+    flushIfPending();
     expect(savedKeys()).toEqual([]);
   });
 });

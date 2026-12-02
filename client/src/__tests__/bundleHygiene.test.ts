@@ -256,6 +256,9 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/discover/SpacePreviewPanel",
     "features/spaces/JoinSpaceModal",
     "features/settings/AppSettingsTab",
+    // Desktop background mode: loaded by `App` after the first paint.
+    "features/settings/backgroundStartup",
+    "features/settings/backgroundMode",
   ];
 
   it.each(SHELL)("%s has no static import of a lazy route", (rel) => {

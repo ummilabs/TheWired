@@ -1,6 +1,8 @@
 /**
  * A desktop window closed to the background never unloads its page, so the
- * debounced DM save must also be written when the window goes out of sight.
+ * debounced DM save is also written when the window goes out of sight
+ * (`backgroundStartup.ts` calls `flushIfPending`). That happens on every
+ * switch to another app, so it must write only what is actually waiting.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
@@ -13,12 +15,7 @@ vi.mock("@/lib/db/userStateStore", () => ({
 
 import { store, resetAll } from "@/store";
 import { setConversationFlag } from "@/store/slices/dmSlice";
-import { cancelPendingSave, startDMPersistence } from "../dmPersistence";
-
-function setVisibility(state: "visible" | "hidden") {
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-  document.dispatchEvent(new Event("visibilitychange"));
-}
+import { cancelPendingSave, flushIfPending, startDMPersistence } from "../dmPersistence";
 
 /** Any change the DM slice counts as one to persist. */
 function pin() {
@@ -42,46 +39,37 @@ beforeEach(() => {
 afterEach(() => {
   stop();
   cancelPendingSave();
-  setVisibility("visible");
   vi.useRealTimers();
 });
 
-describe("DM persistence when the window is hidden", () => {
+describe("DM persistence: flushIfPending", () => {
   it("writes a waiting save at once", () => {
     store.dispatch(pin());
     expect(savedKeys()).toEqual([]);
 
-    setVisibility("hidden");
+    flushIfPending();
 
     expect(savedKeys()).toEqual(["dm_state"]);
   });
 
   it("does not write it a second time when the debounce would have fired", () => {
     store.dispatch(pin());
-    setVisibility("hidden");
+    flushIfPending();
     vi.advanceTimersByTime(10_000);
 
     expect(savedKeys()).toEqual(["dm_state"]);
   });
 
   it("writes nothing when nothing is waiting", () => {
-    setVisibility("hidden");
+    flushIfPending();
     expect(savedKeys()).toEqual([]);
 
-    // Saved by the debounce already: hiding afterwards has nothing to add.
+    // Saved by the debounce already: there is nothing left to add.
     store.dispatch(pin());
     vi.advanceTimersByTime(10_000);
-    setVisibility("visible");
-    setVisibility("hidden");
+    flushIfPending();
+    flushIfPending();
 
     expect(savedKeys()).toEqual(["dm_state"]);
-  });
-
-  it("stops listening when persistence stops", () => {
-    store.dispatch(pin());
-    stop();
-    setVisibility("hidden");
-
-    expect(savedKeys()).toEqual([]);
   });
 });

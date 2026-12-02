@@ -9,7 +9,6 @@ import {
 } from "@/store/slices/dmSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
-import { onWindowHidden } from "@/lib/windowHidden";
 import { EVENT_KINDS } from "@/types/nostr";
 
 const DM_STATE_KEY = "dm_state";
@@ -97,6 +96,12 @@ export function flushPendingSave(): void {
   saveUserState(DM_STATE_KEY, buildPersistedState()).catch(() => {});
 }
 
+/** Write a save that is still waiting on its debounce; do nothing otherwise.
+ *  For moments that come often, like the window going out of sight. */
+export function flushIfPending(): void {
+  if (debounceTimer) flushPendingSave();
+}
+
 /** Subscribe to Redux store changes and auto-persist DM state */
 export function startDMPersistence(): () => void {
   let lastCounter = -1;
@@ -112,15 +117,10 @@ export function startDMPersistence(): () => void {
   // Flush pending save on app close to prevent debounce loss
   const handleBeforeUnload = () => flushPendingSave();
   window.addEventListener("beforeunload", handleBeforeUnload);
-  // A window closed to the background never unloads: write what is waiting.
-  const stopWindowHidden = onWindowHidden(() => {
-    if (debounceTimer) flushPendingSave();
-  });
 
   return () => {
     unsubscribe();
     window.removeEventListener("beforeunload", handleBeforeUnload);
-    stopWindowHidden();
   };
 }
 
