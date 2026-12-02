@@ -10,6 +10,8 @@ mod nip44;
 mod os_notifications;
 mod relay;
 mod tunnel;
+#[cfg(test)]
+mod version_parity_tests;
 
 /// Top-level navigation guard for the privileged webview.
 ///

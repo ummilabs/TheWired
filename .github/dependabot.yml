@@ -44,11 +44,11 @@ updates:
       npm-minor-patch:
         update-types: ["minor", "patch"]
     # Planned migrations, not drop-in bumps: zod 4 and tiptap 3 change their
-    # APIs, astro 7 moves the landing site's sharp/vite with it, and
-    # @noble/curves 2 renames its subpaths (`/secp256k1` → `/secp256k1.js`) and
-    # drops hex inputs across the published core package and the client. The
-    # @types/node major follows the Node runtime (`node:22-slim` images, CI
-    # `node-version: 22`), like the Docker rule below.
+    # APIs, and @noble/curves 2 renames its subpaths (`/secp256k1` →
+    # `/secp256k1.js`) and drops hex inputs across the published core package
+    # and the client. The @types/node major follows the Node runtime
+    # (`node:22-slim` images, CI `node-version: 22`), like the Docker rule
+    # below.
     ignore:
       - dependency-name: zod
         update-types: ["version-update:semver-major"]
@@ -58,10 +58,6 @@ updates:
       # it moves with the tiptap major above.
       - dependency-name: tiptap-markdown
         versions: [">= 0.9.0"]
-      - dependency-name: astro
-        update-types: ["version-update:semver-major"]
-      - dependency-name: "@astrojs/*"
-        update-types: ["version-update:semver-major"]
       - dependency-name: "@noble/curves"
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
