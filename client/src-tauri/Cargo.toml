@@ -32,6 +32,10 @@ tauri-plugin-http = "2.5.7"
 tauri-plugin-fs = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+# Native OS notifications: Notification Center on macOS, toasts on Windows,
+# the D-Bus notification service on Linux. The webview's own `Notification`
+# cannot get permission on macOS, so the client goes through this instead.
+tauri-plugin-notification = "2"
 
 # Embedded NIP-29 relay engine (Decentralized Spaces M6). The SAME relay crate
 # that runs the production Postgres server, compiled with its `embedded` feature
@@ -60,6 +64,8 @@ sysinfo = { version = "0.36.1", default-features = false, features = ["system", 
 # macOS: native keychain with Touch ID biometric access control
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", features = ["OSX_10_15"] }
+# Objective-C messages for os_notifications.rs (trimming Notification Center).
+objc2 = "0.6"
 
 # Windows/Linux: keyring fallback
 [target.'cfg(not(target_os = "macos"))'.dependencies]

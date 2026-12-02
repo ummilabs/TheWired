@@ -6,6 +6,8 @@ import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
 import { NotificationToastStack } from "../features/notifications/NotificationToast";
+import { useOsBadge } from "../features/notifications/useOsBadge";
+import { useOsNotificationClicks } from "../features/notifications/useOsNotificationClicks";
 import { WalletProvider } from "../features/wallet/WalletProvider";
 import { AIProvider } from "../features/ai/AIProvider";
 import { IncomingCallBanner } from "../features/calling/IncomingCallBanner";
@@ -48,6 +50,8 @@ function AudioEngine() {
 export function Layout() {
   useExternalLinkHandler();
   useCallShortcuts();
+  useOsBadge();
+  useOsNotificationClicks();
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const hasTrack = useAppSelector((s) => !!s.music?.player.currentTrackId);
   const hasActiveCall = useAppSelector((s) => !!s.call.activeCall);
