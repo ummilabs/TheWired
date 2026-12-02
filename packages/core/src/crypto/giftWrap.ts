@@ -17,7 +17,13 @@ import { nip44EncryptWithKey } from "./nip44";
 import { verifyEventSync } from "./verifyEvent";
 import { KIND_SEAL, KIND_DM_MESSAGE, KIND_GIFT_WRAP, DM_RUMOR_KINDS } from "../kinds";
 import type { SignerAdapter } from "../adapters";
-import type { NostrEvent, UnsignedEvent } from "@ishtarservices/shared-types";
+import {
+  DM_QUIET_CONTROL_TYPES,
+  DM_QUIET_RUMOR_KINDS,
+  DM_QUIET_TAG,
+  type NostrEvent,
+  type UnsignedEvent,
+} from "@ishtarservices/shared-types";
 
 const TWO_DAYS = 2 * 24 * 60 * 60;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
@@ -165,6 +171,36 @@ export interface WrapOptions {
    *  for a receiver that judges expiry without a skew allowance. Takes
    *  precedence over `expiration`. */
   ttl?: number;
+  /** Mark the recipient wrap `["quiet"]` (§1, 1.7.0): the backend queues no
+   *  push for it. Left unset, the rumor decides (`isQuietRumor`): receipts,
+   *  edits, deletes, un-reacts, friend accept / remove and the short-lived
+   *  signals are marked, messages never. `true` marks a rumor core does not
+   *  know; `false` opts a wrap out. A wrap addressed to the sender (the
+   *  self-wrap) never carries it, whatever this says: the relay already
+   *  knows it is the sender's own copy and nothing pushes for it. */
+  quiet?: boolean;
+}
+
+// A core build paired with an older shared-types (one without the quiet
+// constants) must degrade to "marks nothing" — what every sender did before
+// 1.7.0 — never throw inside the one function every DM send goes through.
+const QUIET_TAG: string = DM_QUIET_TAG ?? "quiet";
+const QUIET_RUMOR_KINDS: readonly number[] = DM_QUIET_RUMOR_KINDS ?? [];
+const QUIET_CONTROL_TYPES: readonly string[] = DM_QUIET_CONTROL_TYPES ?? [];
+
+/** Does this rumor's recipient wrap get the quiet tag by default (§2)? The
+ *  rule lives here, on the rumor, so no call site can forget it. */
+export function isQuietRumor(rumor: { kind: number; tags: string[][] }): boolean {
+  if (QUIET_RUMOR_KINDS.includes(rumor.kind)) return true;
+  if (rumor.kind !== KIND_DM_MESSAGE) return false;
+  const type = rumor.tags.find((t) => t[0] === "type")?.[1];
+  return type !== undefined && QUIET_CONTROL_TYPES.includes(type);
+}
+
+/** Does this kind-1059 event carry the quiet tag? For senders' tests and
+ *  push planners only: a receiver MUST NOT treat the wrap differently. */
+export function isQuietWrap(wrap: { tags: string[][] }): boolean {
+  return wrap.tags.some((t) => t[0] === QUIET_TAG);
 }
 
 /** Extra lifetime of a `ttl` seal over its wrap: the signer timeout a NIP-46
@@ -178,6 +214,12 @@ function expirationTagFor(opts?: WrapOptions, slackSec = 0): string[][] {
   }
   if (opts?.expiration !== undefined) return [["expiration", String(Math.floor(opts.expiration))]];
   return [];
+}
+
+/** The quiet tag for a wrap of `rumor` to `wrapTo`, or nothing. */
+function quietTagFor(ctx: GiftWrapContext, rumor: Rumor, wrapTo: string, opts?: WrapOptions): string[][] {
+  if (wrapTo === ctx.myPubkey) return [];
+  return (opts?.quiet ?? isQuietRumor(rumor)) ? [[QUIET_TAG]] : [];
 }
 
 /**
@@ -239,7 +281,7 @@ async function sealAndWrap(
     kind: KIND_GIFT_WRAP,
     // Stamped again after the seal was signed: the wrap is what relays sweep
     // and what the backend reads, so it leaves with its whole lifetime.
-    tags: [["p", wrapTo], ...expirationTagFor(opts)],
+    tags: [["p", wrapTo], ...expirationTagFor(opts), ...quietTagFor(ctx, rumor, wrapTo, opts)],
     content: encryptedSeal,
   };
   return finalizeEvent(wrapEvent, ephemeralSk) as unknown as NostrEvent;

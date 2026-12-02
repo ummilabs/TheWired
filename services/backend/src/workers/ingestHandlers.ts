@@ -11,7 +11,7 @@ import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
 import { pushService } from "../services/pushService.js";
 import {
-  isSignalWrap,
+  isSilentWrap,
   KIND_GIFT_WRAP,
   planNotifications,
   preview,
@@ -417,10 +417,11 @@ export async function emitNotifications(event: NostrEvent, ctx: IngestContext): 
   try {
     if (event.kind === KIND_GIFT_WRAP) {
       if (await isSelfPublishedWrap(event.id)) return;
-      // A typing wrap never pushes (planNotifications agrees); say so for
-      // the recipient's diagnostics and skip the plan lookups.
+      // A typing wrap, or one its sender marked quiet (a receipt, an edit, a
+      // delete), never pushes (planNotifications agrees); say so for the
+      // recipient's diagnostics and skip the plan lookups.
       const recipient = getTagValue(event, "p");
-      if (recipient && isSignalWrap(event, Math.floor(Date.now() / 1000))) {
+      if (recipient && isSilentWrap(event, Math.floor(Date.now() / 1000))) {
         await pushService.recordDmOutcome(recipient, "signal");
         return;
       }

@@ -74,10 +74,16 @@ export const KIND_GIFT_WRAP = 1059;
 export const RELEASE_KINDS = new Set([31683, 33123]);
 /** A wrap that expires within this many seconds is a signal, not a message:
  *  typing (20014) wraps carry `expiration = created_at + 30`. A call invite
- *  (+120) still pushes; so does a receipt (+7 d) — the server cannot see
- *  kinds, and the phone's extension demotes those (docs/DM_WIRE_CONTRACT.md
- *  §8). */
+ *  (+120) still pushes; so does a receipt (+7 d) from a sender that does not
+ *  mark it quiet (below) — the server cannot see kinds, and the phone
+ *  discards those (docs/DM_WIRE_CONTRACT.md §8). */
 export const SIGNAL_WRAP_MAX_TTL_SEC = 60;
+/** The tag a sender puts on the outer kind-1059 event of a wrap that must
+ *  never alert — a receipt, an edit, a delete (contract §1, 1.7.0;
+ *  shared-types `DM_QUIET_TAG`). It is the sender's word, covered only by
+ *  the wrap's ephemeral signature: read it as "send nothing", never as a
+ *  reason to trust or drop the wrap. */
+export const QUIET_WRAP_TAG = "quiet";
 
 const tagValue = (event: NostrEvent, name: string): string | undefined =>
   event.tags.find((t) => t[0] === name)?.[1];
@@ -89,6 +95,19 @@ export function isSignalWrap(event: NostrEvent, nowSec: number): boolean {
   const raw = tagValue(event, "expiration");
   if (!raw || !/^\d+$/.test(raw)) return false;
   return Number(raw) - nowSec <= SIGNAL_WRAP_MAX_TTL_SEC;
+}
+
+/** Pure: did the sender mark this gift wrap quiet? The name alone decides
+ *  (`["quiet"]`; anything after it is ignored), so a later version of the
+ *  tag that carries a value still reads as quiet here. */
+export function isQuietWrap(event: NostrEvent): boolean {
+  return event.tags.some((t) => t[0] === QUIET_WRAP_TAG);
+}
+
+/** Pure: a wrap that never pushes — marked quiet by its sender, or
+ *  short-lived. The one question both the planner and the emitter ask. */
+export function isSilentWrap(event: NostrEvent, nowSec: number): boolean {
+  return isQuietWrap(event) || isSignalWrap(event, nowSec);
 }
 
 /** Distinct `p` recipients other than the author. */
@@ -297,8 +316,10 @@ export function planNotifications(
       if (!recipient) return out;
       // Typing, call control and media keys (≤ 60 s) would buzz the phone
       // for nothing — a room fans a key wrap to every co-participant on each
-      // join, leave and reconnect.
-      if (isSignalWrap(event, deps.nowSec ?? Math.floor(Date.now() / 1000))) return out;
+      // join, leave and reconnect. Same for a wrap its sender marked quiet
+      // (receipt, edit, delete, un-react): before the mark, each of those
+      // went out as a "new message" the phone then had to throw away.
+      if (isSilentWrap(event, deps.nowSec ?? Math.floor(Date.now() / 1000))) return out;
       // data = DMPushData (shared-types): the NSE fetches `eventId` from
       // `relay` over an authenticated socket and decrypts on device.
       // `expiresAt` lets the dispatcher retire a wrap nobody can decrypt any
