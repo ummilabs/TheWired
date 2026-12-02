@@ -307,5 +307,6 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - `nostr-tools` -- protocol utils + NIP-46 `BunkerSigner`. NOTE: `./nip04`/`./nip47` are not exported subpaths; import `nip04`/`nip47` from the package root.
 - `livekit-client` -- voice/video SFU client; value imports ONLY in `lib/webrtc/livekitClient.ts` and its E2EE helpers (type-only elsewhere). That module is itself loaded on demand through `lib/webrtc/livekit.ts`, so the SDK is not in the startup bundle
 - `marked` + `highlight.js` -- AI chat markdown + code highlighting; `recharts` -- AI artifact charts (lazy-loaded, code-split — keep it out of the main bundle)
+- Tauri crates and their npm packages -- `tauri` with `@tauri-apps/api` and `@tauri-apps/cli`, `tauri-plugin-<name>` with `@tauri-apps/plugin-<name>` must be on the same major.minor, or `tauri build` stops at its version check. Move both sides in one change (`client/src-tauri/Cargo.lock` and `pnpm-lock.yaml`); `version_parity_tests.rs` compares the two lockfiles
 - Tailwind v4 -- uses `@import "tailwindcss"` in CSS, NOT `@tailwind` directives
 - Vite Web Workers -- use `new Worker(new URL("...", import.meta.url), { type: "module" })`
