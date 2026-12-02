@@ -30,7 +30,9 @@ import { MusicEmbedCard } from "../../components/content/MusicEmbedCard";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
 import { RepostHeader } from "../profile/RepostHeader";
 import { useRepostedEvent } from "../profile/useRepostedEvent";
-import { NoteComposer } from "../profile/NoteComposer";
+import { NoteComposer, type NoteComposerHandle } from "../profile/NoteComposer";
+import { Button } from "../../components/ui/Button";
+import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import { PollNoteCard } from "../polls/PollNoteCard";
 import {
   selectFriendsFeedNotes,
@@ -240,6 +242,24 @@ export function NotesFeed() {
   const { meta, refresh, loadMore } = useFeedPagination("notes");
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
+  // A space's feed has no content of its own: it shows the public notes of its
+  // authors (members, or a read-only space's chosen sources). So the composer
+  // is offered to someone whose note would show up here, and it says that the
+  // note is public, because a composer inside a space reads as "post to this
+  // space".
+  // An encrypted space gets no public composer at all: nothing typed inside
+  // one should be able to leave it in the clear.
+  const myPubkey = useAppSelector((s) => s.identity.pubkey);
+  const sourced = activeSpace?.mode === "read";
+  const feedAuthors = sourced ? activeSpace?.feedPubkeys : activeSpace?.memberPubkeys;
+  const postsShowHere =
+    !isFriendsFeed &&
+    !!myPubkey &&
+    !!feedAuthors?.includes(myPubkey) &&
+    !isEncryptedSpaceId(activeSpace?.id);
+  const composerRef = useRef<NoteComposerHandle>(null);
+  const spaceName = activeSpace?.name ?? "this space";
+
   // The feed is virtualized: only the cards around the viewport are mounted,
   // each still carrying its own profile sub, media and engagement subtree.
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
@@ -320,17 +340,48 @@ export function NotesFeed() {
         rightSlot={isFriendsFeed ? <FeedPrefsButton channelType="notes" /> : undefined}
       />
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-5 ${scrollPaddingClass}`}>
-        {isFriendsFeed && <NoteComposer className="mb-4 w-full" />}
+        {/* One composer for the Feed and for spaces, so a draft survives
+            moving between them: it is the same public note either way. */}
+        {(isFriendsFeed || postsShowHere) && (
+          <NoteComposer
+            handleRef={composerRef}
+            className="mb-4 w-full"
+            prompt={postsShowHere ? "Write a public post" : undefined}
+            notice={
+              !postsShowHere
+                ? undefined
+                : sourced
+                  ? `Public post. It goes on your profile, and shows here because you are one of ${spaceName}'s feed sources.`
+                  : `Public post. It goes on your profile, and shows here because you are a member of ${spaceName}.`
+            }
+          />
+        )}
         {notes.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
-            <p className="text-sm text-muted">
-              {isFriendsFeed
-                ? "No notes yet from people you follow"
-                : activeSpace?.mode === "read"
-                  ? "No notes yet -- add feed sources to see content here"
-                  : "No notes yet from space members"}
-            </p>
-          </div>
+          postsShowHere ? (
+            <div className="flex flex-col items-center gap-3 py-16 text-center">
+              <div>
+                <p className="text-sm font-medium text-heading">No posts here yet</p>
+                <p className="mt-1 max-w-sm text-sm text-muted">
+                  {sourced
+                    ? `This feed shows public posts from ${spaceName}'s feed sources. Yours show up here too.`
+                    : `This feed shows public posts from people in ${spaceName}. Yours show up here too.`}
+                </p>
+              </div>
+              <Button variant="accent" size="sm" onClick={() => composerRef.current?.open()}>
+                Write a post
+              </Button>
+            </div>
+          ) : (
+            <div className="flex h-full items-center justify-center">
+              <p className="text-sm text-muted">
+                {isFriendsFeed
+                  ? "No notes yet from people you follow"
+                  : sourced
+                    ? "No notes yet -- add feed sources to see content here"
+                    : "No notes yet from space members"}
+              </p>
+            </div>
+          )
         ) : (
           <>
             <VirtualFeed

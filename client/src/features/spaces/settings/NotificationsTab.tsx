@@ -13,6 +13,7 @@ import {
   useChannelNotifMode as useChannelMode,
 } from "../../notifications/useNotifications";
 import { useSpaceChannels } from "../useSpaceChannels";
+import { channelDisplayName } from "../channelKinds";
 
 const MUTE_DURATIONS = [
   { label: "1 hour", ms: 60 * 60 * 1000 },
@@ -139,7 +140,7 @@ export function NotificationsTab({ spaceId }: NotificationsTabProps) {
         <Section title="Channel Overrides" description="Override notification settings for individual channels.">
           <div className="space-y-1">
             {tree.uncategorized.map((ch) => (
-              <ChannelOverrideRow key={ch.id} channelId={`${spaceId}:${ch.id}`} label={ch.label} />
+              <ChannelOverrideRow key={ch.id} channelId={`${spaceId}:${ch.id}`} label={channelDisplayName(ch)} />
             ))}
             {tree.categories
               .filter((node) => node.channels.length > 0)
@@ -149,7 +150,7 @@ export function NotificationsTab({ spaceId }: NotificationsTabProps) {
                     {node.category.name}
                   </div>
                   {node.channels.map((ch) => (
-                    <ChannelOverrideRow key={ch.id} channelId={`${spaceId}:${ch.id}`} label={ch.label} />
+                    <ChannelOverrideRow key={ch.id} channelId={`${spaceId}:${ch.id}`} label={channelDisplayName(ch)} />
                   ))}
                 </div>
               ))}

@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback, lazy, Suspense } from "react";
-import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music } from "lucide-react";
+import { useState, useRef, useCallback, useImperativeHandle, lazy, Suspense, type Ref } from "react";
+import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
 import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
@@ -46,12 +46,35 @@ function detectEmojiQuery(value: string, cursorPos: number): string | null {
   return match ? match[2] : null;
 }
 
+export interface NoteComposerHandle {
+  /** Open the composer and put the cursor in it. */
+  open: () => void;
+}
+
 interface NoteComposerProps {
   /** Outer margin classes — override when embedding outside the profile page. */
   className?: string;
+  /** Prompt on the closed composer and in the empty text box. */
+  prompt?: string;
+  /**
+   * Where the post goes, shown above the Post button. For a composer that
+   * sits somewhere other than the author's own profile or feed, where a reader
+   * could take the post to be limited to that place. It never is: this
+   * composer only publishes public notes.
+   */
+  notice?: string;
+  /** Lets the view around it open the composer (an empty state's "Write a post"). */
+  handleRef?: Ref<NoteComposerHandle>;
 }
 
-export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
+const DEFAULT_PROMPT = "What's on your mind?";
+
+export function NoteComposer({
+  className = "mx-6 mt-4",
+  prompt = DEFAULT_PROMPT,
+  notice,
+  handleRef,
+}: NoteComposerProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const profile = useAppSelector((s) => s.identity.profile);
   const [expanded, setExpanded] = useState(false);
@@ -101,6 +124,12 @@ export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
     : undefined;
 
   useAutoResize(textareaRef, value, 200);
+
+  const openComposer = useCallback(() => {
+    setExpanded(true);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+  useImperativeHandle(handleRef, () => ({ open: openComposer }), [openComposer]);
 
   const updateAutocompleteState = useCallback((val: string, cursor: number) => {
     setMentionQuery(detectMentionQuery(val, cursor));
@@ -361,10 +390,7 @@ export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
     return (
       <button
         type="button"
-        onClick={() => {
-          setExpanded(true);
-          requestAnimationFrame(() => textareaRef.current?.focus());
-        }}
+        onClick={openComposer}
         className={`${className} flex items-center gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-faint hover:bg-surface-hover`}
       >
         <Avatar
@@ -373,7 +399,7 @@ export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
           size="sm"
           className="h-8 w-8 shrink-0"
         />
-        <span className="text-sm text-muted">What's on your mind?</span>
+        <span className="text-sm text-muted">{prompt}</span>
       </button>
     );
   }
@@ -500,7 +526,7 @@ export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
           onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
           onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
           onPaste={handlePaste}
-          placeholder={tracks.hasTracks ? "Say something about it…" : "What's on your mind?"}
+          placeholder={tracks.hasTracks ? "Say something about it…" : prompt}
           rows={3}
           spellCheck
           autoCorrect="on"
@@ -560,6 +586,13 @@ export function NoteComposer({ className = "mx-6 mt-4" }: NoteComposerProps) {
       )}
 
       {status && <p className="px-4 pb-2 text-xs text-red-400">{status}</p>}
+
+      {notice && (
+        <p className="flex items-start gap-1.5 px-4 pb-2 text-xs text-muted">
+          <Globe size={12} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span>{notice}</span>
+        </p>
+      )}
 
       {/* Toolbar */}
       <div className="flex items-center justify-between border-t border-border px-3 py-2">

@@ -18,6 +18,7 @@ import { useOnboarding } from "../useOnboarding";
 import { useRoles } from "../useRoles";
 import { useSpaceChannels } from "../useSpaceChannels";
 import type { OnboardingQuestion, OnboardingAnswer } from "@/types/space";
+import { channelDisplayName } from "../channelKinds";
 
 interface OnboardingTabProps {
   spaceId: string;
@@ -644,7 +645,7 @@ function MappingEditor({
                     : "border-border text-muted hover:border-faint",
                 )}
               >
-                {ch.label}
+                {channelDisplayName(ch)}
               </button>
             ))}
           </div>

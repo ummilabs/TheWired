@@ -11,6 +11,7 @@ import { lazyWithRetry } from "@/lib/lazyWithRetry";
 import { preloadable, preloadOnIntent } from "@/lib/lazyPreload";
 import { parseChannelIdPart } from "./spaceSelectors";
 import { selectIsEncryptedSpace } from "../../store/slices/spaceE2eeSlice";
+import { channelDisplayName, channelKind, channelKindLabel, describeChannel } from "./channelKinds";
 import type { MessageSearchResult } from "../search/useMessageSearch";
 
 // Message search loads when the search button is hovered, focused or pressed.
@@ -56,7 +57,16 @@ export function ChannelHeader() {
   if (!activeSpace || !activeChannelId) return null;
 
   const channel = resolveActiveChannel();
-  const channelName = channel?.label ?? `#${getActiveChannelType()}`;
+  const channelType = getActiveChannelType();
+  const channelName = channel ? channelDisplayName(channel) : `#${channelType}`;
+  // What kind of channel this is, said in words: a feed looks like a room
+  // until something says it collects public posts.
+  const KindIcon = channelKind(channelType).icon;
+  const kindLabel = channelKindLabel(channelType, {
+    sourced: activeSpace.mode === "read",
+    feedMode: channel?.feedMode,
+  });
+  const description = describeChannel({ type: channelType, feedMode: channel?.feedMode }, activeSpace);
   const canManage = can("MANAGE_SPACE") || (!!currentPubkey && activeSpace.adminPubkeys.includes(currentPubkey));
 
   const searchButton = (
@@ -73,15 +83,20 @@ export function ChannelHeader() {
 
   return (
     <div className="flex h-12 shrink-0 items-center border-b border-border px-5">
-      <span className="text-[13px] font-semibold text-heading">
+      <KindIcon size={15} className="mr-2 shrink-0 text-muted" aria-hidden="true" />
+      {/* The name keeps its room; the description is what gives way. */}
+      <span className="max-w-[50%] shrink-0 truncate text-[13px] font-semibold text-heading">
         {channelName}
       </span>
-      <span className="ml-2 text-xs text-muted">
-        in {activeSpace.name}
+      <span className="ml-2 shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] font-medium text-soft">
+        {kindLabel}
+      </span>
+      <span className="ml-2 min-w-0 truncate text-xs text-muted" title={description}>
+        {description}
       </span>
       {encrypted && (
         <span
-          className="ml-2 flex items-center gap-1 rounded bg-card px-1.5 py-0.5 text-[10px] text-muted"
+          className="ml-2 flex shrink-0 items-center gap-1 rounded bg-card px-1.5 py-0.5 text-[10px] text-muted"
           title="Messages here are end-to-end encrypted. The relay stores only ciphertext."
         >
           <Lock size={10} />
@@ -89,11 +104,11 @@ export function ChannelHeader() {
         </span>
       )}
       {channel && channel.slowModeSeconds > 0 && (
-        <span className="ml-2 rounded bg-card px-1.5 py-0.5 text-[10px] text-muted">
+        <span className="ml-2 shrink-0 rounded bg-card px-1.5 py-0.5 text-[10px] text-muted">
           Slow mode: {channel.slowModeSeconds}s
         </span>
       )}
-      <div className="ml-auto flex items-center gap-1">
+      <div className="ml-auto flex shrink-0 items-center gap-1 pl-2">
         {searchOpen ? (
           // The button stays in place until the panel has loaded, so the
           // header does not shift.

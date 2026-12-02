@@ -26,6 +26,7 @@ import { useAppSelector } from "../../store/hooks";
 import { useNavigationHistory } from "../../hooks/useNavigationHistory";
 import { useProfile } from "../../features/profile/useProfile";
 import { useRightPanelContext } from "./useRightPanelContext";
+import { channelDisplayName } from "../../features/spaces/channelKinds";
 import type { MusicView } from "../../types/music";
 
 /** macOS with overlay titlebar needs top padding for traffic lights */
@@ -188,7 +189,7 @@ function TopBarInner({
           <LayoutGrid size={16} />
         ),
         title: space.name,
-        subtitle: channel ? channel.label : undefined,
+        subtitle: channel ? channelDisplayName(channel) : undefined,
       };
     }
 
