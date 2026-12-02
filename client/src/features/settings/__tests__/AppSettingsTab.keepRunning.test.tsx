@@ -9,6 +9,11 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock("../backgroundMode", () => h.mode);
+vi.mock("../backgroundCopy", () => ({
+  backgroundPlatform: "macos",
+  backgroundSettingDescription: (platform: string) => `description for ${platform}`,
+  backgroundUnavailableReason: (platform: string) => `unavailable on ${platform}`,
+}));
 
 import { AppSettingsTab } from "../AppSettingsTab";
 import { loadSettings } from "../appSettingsStore";
@@ -36,12 +41,18 @@ beforeEach(() => {
   localStorage.clear();
   h.mode.canKeepRunningInBackground = true;
   h.mode.applyKeepRunningInBackground.mockReset();
+  h.mode.applyKeepRunningInBackground.mockImplementation(async (enabled: boolean) => enabled);
 });
 
+const store = (value: boolean) =>
+  localStorage.setItem("thewired_app_settings", JSON.stringify({ keepRunningInBackground: value }));
+
 describe("Settings → App: keep running in the background", () => {
-  it("starts off, and turning it on stores the choice and tells the native side", async () => {
+  it("turning it on stores the choice and tells the native side", async () => {
+    store(false);
     renderTab();
     expect(toggle()).toHaveAttribute("aria-checked", "false");
+    expect(h.mode.applyKeepRunningInBackground).not.toHaveBeenCalled();
 
     fireEvent.click(toggle());
 
@@ -50,24 +61,49 @@ describe("Settings → App: keep running in the background", () => {
     await waitFor(() => expect(loadSettings().keepRunningInBackground).toBe(true));
   });
 
-  it("turning it off again is sent as well", () => {
-    localStorage.setItem("thewired_app_settings", JSON.stringify({ keepRunningInBackground: true }));
+  it("turning it off again is sent as well", async () => {
+    store(true);
     renderTab();
     expect(toggle()).toHaveAttribute("aria-checked", "true");
 
     fireEvent.click(toggle());
 
-    expect(h.mode.applyKeepRunningInBackground).toHaveBeenCalledWith(false);
+    expect(h.mode.applyKeepRunningInBackground).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(loadSettings().keepRunningInBackground).toBe(false));
   });
 
-  it("says how to quit", () => {
+  it("explains it in this desktop's terms", () => {
+    store(false);
     renderTab();
-    expect(screen.getByText(/Quit with ⌘Q/)).toBeInTheDocument();
+    expect(screen.getByText("description for macos")).toBeInTheDocument();
+  });
+
+  it("goes back off, and says why, when the native side cannot keep the app running", async () => {
+    store(false);
+    h.mode.applyKeepRunningInBackground.mockResolvedValue(false);
+    renderTab();
+
+    fireEvent.click(toggle());
+
+    await waitFor(() => expect(toggle()).toHaveAttribute("aria-checked", "false"));
+    expect(screen.getByText("unavailable on macos")).toBeInTheDocument();
+    await waitFor(() => expect(loadSettings().keepRunningInBackground).toBe(false));
+  });
+
+  it("does not show a stored 'on' that the native side could not honour at startup", async () => {
+    store(true);
+    h.mode.applyKeepRunningInBackground.mockResolvedValue(false);
+    renderTab();
+
+    await waitFor(() => expect(toggle()).toHaveAttribute("aria-checked", "false"));
+    expect(screen.getByText("unavailable on macos")).toBeInTheDocument();
   });
 
   it("is not shown where the app cannot stay in the background", () => {
     h.mode.canKeepRunningInBackground = false;
+    store(true);
     renderTab();
     expect(screen.queryByText(LABEL)).not.toBeInTheDocument();
+    expect(h.mode.applyKeepRunningInBackground).not.toHaveBeenCalled();
   });
 });

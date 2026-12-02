@@ -10,7 +10,6 @@
  * another app), so `onHidden` should do nothing when nothing is pending.
  */
 export function onWindowHidden(onHidden: () => void): () => void {
-  if (typeof document === "undefined") return () => {};
   const onVisibilityChange = () => {
     if (document.visibilityState === "hidden") onHidden();
   };

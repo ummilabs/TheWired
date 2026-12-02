@@ -3,6 +3,8 @@
  * startup code can read a preference (auto-updates) without importing the
  * settings UI.
  */
+import { isMacOS, isTauri, isWindows } from "@/lib/platform";
+
 const STORAGE_KEY = "thewired_app_settings";
 
 export interface AppSettings {
@@ -19,7 +21,9 @@ const defaults: AppSettings = {
   memberListDefaultVisible: true,
   autoUpdates: true,
   developerMode: false,
-  keepRunningInBackground: false,
+  // On where a closed window has an obvious way back: the Dock on macOS, the
+  // tray on Windows. Opt-in on Linux, where some desktops show no tray.
+  keepRunningInBackground: isTauri && (isMacOS || isWindows),
 };
 
 export function loadSettings(): AppSettings {
