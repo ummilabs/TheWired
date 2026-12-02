@@ -1,6 +1,5 @@
 import type { Middleware } from "@reduxjs/toolkit";
 import { addNotification, type NotificationPreferences } from "@/store/slices/notificationSlice";
-import { showOsNotification } from "./osNotify";
 
 interface NotificationsState {
   notifications: {
@@ -37,7 +36,10 @@ export const osNotifyMiddleware: Middleware<object, NotificationsState> =
     const state = storeApi.getState();
 
     if (!wasListed && isListed(state, id) && wantsOsNotifications(state.notifications.preferences)) {
-      showOsNotification({ id, title, body });
+      // Loaded on first use: the OS layer is not part of the startup bundle.
+      void import("./osNotify")
+        .then((os) => os.showOsNotification({ id, title, body }))
+        .catch(() => {});
     }
     return result;
   };

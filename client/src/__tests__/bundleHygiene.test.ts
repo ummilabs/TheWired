@@ -201,6 +201,31 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("the OS notification layer stays out of the startup bundle", () => {
+  // osNotify.ts and osBadge.ts are reached through the lazy OsIntegration
+  // chunk (hooks) and through import() in the store middleware. The settings
+  // tab is itself a lazy route.
+  const MAY_IMPORT = new Set([
+    "features/notifications/osBadge.ts",
+    "features/notifications/useOsBadge.ts",
+    "features/notifications/useOsNotificationClicks.ts",
+    "features/settings/NotificationSettingsTab.tsx",
+  ]);
+
+  it("osNotify and osBadge are imported statically only by the lazy pieces", () => {
+    expect(offenders((s) => /(^|\/)os(Notify|Badge)$/.test(s), (rel) => MAY_IMPORT.has(rel))).toEqual([]);
+  });
+
+  it("the hooks are imported statically only by OsIntegration", () => {
+    expect(
+      offenders(
+        (s) => /(^|\/)useOs(Badge|NotificationClicks)$/.test(s),
+        (rel) => rel === "features/notifications/OsIntegration.tsx",
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [
@@ -224,6 +249,7 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/onboarding/ProfileWizard",
     "features/onboarding/AppTour",
     "features/calling/CallController",
+    "features/notifications/OsIntegration",
     "features/ai/AIChatView",
     "features/ai/AISidebar",
     "features/ai/artifacts/ArtifactsPanel",

@@ -40,82 +40,100 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** The middleware loads the OS layer with `import()`, so its call lands a tick later. */
+const settled = async () => {
+  await vi.dynamicImportSettled();
+  await Promise.resolve();
+};
+
 describe("osNotifyMiddleware", () => {
-  it("raises one OS notification for a new notification", () => {
+  it("raises one OS notification for a new notification", async () => {
     store.dispatch(addNotification(note()));
+    await settled();
 
     expect(shown).toHaveBeenCalledTimes(1);
     expect(shown).toHaveBeenCalledWith({ id: "n1", title: "Ada: you were mentioned", body: "hey" });
   });
 
-  it("stays silent while system notifications are off, which is the default", () => {
+  it("stays silent while system notifications are off, which is the default", async () => {
     store.dispatch(resetAll());
     expect(store.getState().notifications.preferences.browserNotifications).toBe(false);
 
     store.dispatch(addNotification(note()));
+    await settled();
 
     expect(shown).not.toHaveBeenCalled();
     expect(store.getState().notifications.notifications).toHaveLength(1);
   });
 
-  it("does not raise a second one when the same notification is added again", () => {
+  it("does not raise a second one when the same notification is added again", async () => {
     store.dispatch(addNotification(note()));
     store.dispatch(addNotification(note()));
+    await settled();
 
     expect(shown).toHaveBeenCalledTimes(1);
   });
 
-  it("does not raise one the person already dismissed", () => {
+  it("does not raise one the person already dismissed", async () => {
     store.dispatch(addNotification(note()));
     store.dispatch(removeNotification("n1"));
+    await settled();
     shown.mockClear();
 
     store.dispatch(addNotification(note()));
+    await settled();
 
     expect(store.getState().notifications.notifications).toHaveLength(0);
     expect(shown).not.toHaveBeenCalled();
   });
 
-  it("stays silent when notifications are switched off entirely", () => {
+  it("stays silent when notifications are switched off entirely", async () => {
     store.dispatch(setPreferences({ enabled: false }));
 
     store.dispatch(addNotification(note()));
+    await settled();
 
     expect(shown).not.toHaveBeenCalled();
   });
 
-  it("stays silent during Do Not Disturb and speaks again once it has run out", () => {
-    vi.useFakeTimers();
+  it("stays silent during Do Not Disturb and speaks again once it has run out", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_000_000);
 
     store.dispatch(setPreferences({ dnd: true, dndUntil: undefined }));
     store.dispatch(addNotification(note({ id: "permanent" })));
+    await settled();
     expect(shown).not.toHaveBeenCalled();
 
     store.dispatch(setPreferences({ dnd: true, dndUntil: 1_000_000 + 60_000 }));
     store.dispatch(addNotification(note({ id: "timed" })));
+    await settled();
     expect(shown).not.toHaveBeenCalled();
 
     vi.setSystemTime(1_000_000 + 60_001);
     store.dispatch(addNotification(note({ id: "after" })));
+    await settled();
     expect(shown).toHaveBeenCalledTimes(1);
     expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "after" }));
   });
 
-  it("ignores every other action", () => {
+  it("ignores every other action", async () => {
     store.dispatch(addNotification(note()));
+    await settled();
     shown.mockClear();
 
     store.dispatch(markNotificationRead("n1"));
     store.dispatch(setPreferences({ sound: true }));
+    await settled();
 
     expect(shown).not.toHaveBeenCalled();
   });
 
-  it("raises exactly one for an incoming DM", () => {
+  it("raises exactly one for an incoming DM", async () => {
     store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
 
     evaluateDMNotification(OTHER, "are you around?");
+    await settled();
 
     expect(shown).toHaveBeenCalledTimes(1);
     expect(shown).toHaveBeenCalledWith(
