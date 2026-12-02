@@ -21,7 +21,7 @@ use thewired_relay::nostr::wrap_gate::{
     IntakeRefuse, WrapIntakeGate, KIND_DM_RELAY_LIST, KIND_RELAY_LIST, MAX_WRAP_RECIPIENTS,
     WRAP_INTAKE_BLOCKED_PREFIX,
 };
-use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::handler::{handle_message_tallied, GateTally, GATE_LOG_LINES_PER_CONNECTION};
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
 use tokio::sync::{broadcast, Mutex};
@@ -50,6 +50,8 @@ struct Conn {
     subs: Arc<Mutex<SubscriptionManager>>,
     authed: Option<String>,
     memberships: HashSet<String>,
+    /// What the gates decided for this connection, as the relay tallies it.
+    gates: GateTally,
 }
 
 impl Conn {
@@ -58,11 +60,12 @@ impl Conn {
             subs: Arc::new(Mutex::new(SubscriptionManager::new())),
             authed: authed.map(str::to_string),
             memberships: HashSet::new(),
+            gates: GateTally::default(),
         }
     }
 
     async fn send(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<serde_json::Value> {
-        handle_message(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx)
+        handle_message_tallied(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx, &mut self.gates)
             .await
             .into_iter()
             .map(|r| serde_json::from_str(&r).expect("json frame"))
@@ -203,6 +206,10 @@ async fn enforce_refuses_with_blocked_prefix_stores_nothing_and_counts() {
     assert_eq!(publish(&state, &tx, &mut anon, &note).await[2], true);
 
     assert_eq!(counters(&state), (2, 0));
+    // The refusals are also on the publishing connection's own tally.
+    assert_eq!(anon.gates.wrap_intake_refused.get(), 2);
+    assert_eq!(anon.gates.wrap_intake_would_refuse.get(), 0);
+    assert_eq!(as_bob.gates.wrap_intake_refused.get(), 0, "another connection's tally is its own");
 }
 
 #[tokio::test]
@@ -228,6 +235,32 @@ async fn warn_stores_everything_and_counts_what_enforce_would_refuse() {
     let again = wrap_for(&bob.pubkey, 142, now(), vec![]);
     assert_eq!(publish(&state, &tx, &mut anon, &again).await[2], true);
     assert_eq!(counters(&state), (0, 2));
+    assert_eq!(anon.gates.wrap_intake_would_refuse.get(), 2);
+    assert_eq!(anon.gates.wrap_intake_refused.get(), 0);
+}
+
+/// A connection that keeps publishing refused wraps is counted in full, on
+/// its own tally and relay-wide, long after it has used up its log lines; a
+/// second connection starts from zero.
+#[tokio::test]
+async fn refusals_are_counted_per_connection_past_the_log_line_budget() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool, enforce);
+    let bob = TestIdentity::from_seed(2);
+    let many = GATE_LOG_LINES_PER_CONNECTION as u8 * 4;
+
+    let mut flooder = Conn::new(None);
+    for i in 0..many {
+        let wrap = wrap_for(&bob.pubkey, 160 + i, now(), vec![]);
+        assert_blocked(&publish(&state, &tx, &mut flooder, &wrap).await, IntakeRefuse::NoListHere);
+    }
+    assert_eq!(flooder.gates.wrap_intake_refused.get(), many as u64);
+
+    let mut other = Conn::new(None);
+    let wrap = wrap_for(&bob.pubkey, 190, now(), vec![]);
+    assert_blocked(&publish(&state, &tx, &mut other, &wrap).await, IntakeRefuse::NoListHere);
+    assert_eq!(other.gates.wrap_intake_refused.get(), 1);
+    assert_eq!(counters(&state), (many as u64 + 1, 0));
 }
 
 #[tokio::test]

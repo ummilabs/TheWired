@@ -165,6 +165,11 @@ pub struct Metrics {
     pub wrap_intake_refused: AtomicU64,
     /// Kind-1059 wraps stored under `warn` that `enforce` would have refused.
     pub wrap_intake_would_refuse: AtomicU64,
+    /// Live kind-1059 wraps sent under the read gate's `warn` to a connection
+    /// `enforce` would not have served them to.
+    pub wrap_gate_would_deny: AtomicU64,
+    /// Anonymous REQs for kind 1059 answered under `warn` (`enforce` closes them).
+    pub wrap_gate_would_deny_reqs: AtomicU64,
 }
 
 /// NIP-40 sweep cadence.
@@ -624,10 +629,13 @@ async fn root_handler(
         return nip11_response(&state).into_response();
     }
 
-    // The client's IP for the per-IP connection cap: behind the Caddy proxy
-    // every socket arrives from the proxy, so trust the first hop of
-    // X-Forwarded-For only when RELAY_TRUST_PROXY is set.
+    // The client's IP for the per-IP connection cap and the connection log
+    // lines: behind the Caddy proxy every socket arrives from the proxy, so
+    // trust the first hop of X-Forwarded-For only when RELAY_TRUST_PROXY is set.
     let client_ip = client_ip_of(&req, addr, state.config.trust_proxy);
+    // What the client says it is, for the same log lines (read before the
+    // upgrade consumes the request).
+    let client = connection::ClientHeaders::from_headers(req.headers());
 
     // Otherwise, attempt WebSocket upgrade
     match WebSocketUpgrade::from_request(req, &*state).await {
@@ -643,7 +651,7 @@ async fn root_handler(
                 .max_message_size(connection::MAX_MESSAGE_SIZE)
                 .max_frame_size(connection::MAX_MESSAGE_SIZE)
                 .on_upgrade(move |socket| {
-                    connection::handle_connection(socket, state, broadcast_rx, addr, client_ip)
+                    connection::handle_connection(socket, state, broadcast_rx, addr, client_ip, client)
                 })
                 .into_response();
             resp
@@ -717,7 +725,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     // Community size: 0 while no set is loaded (policy `all`, or not yet primed).
     let community = state.community.read().map(|c| c.as_ref().map_or(0, |s| s.len())).unwrap_or(0);
     format!(
-        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\n",
+        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\n",
         state.active_connections.load(Ordering::Relaxed),
         m.broadcast_lagged_connections.load(Ordering::Relaxed),
         m.broadcast_skipped_events.load(Ordering::Relaxed),
@@ -725,5 +733,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         m.wrap_intake_refused.load(Ordering::Relaxed),
         m.wrap_intake_would_refuse.load(Ordering::Relaxed),
         community,
+        m.wrap_gate_would_deny.load(Ordering::Relaxed),
+        m.wrap_gate_would_deny_reqs.load(Ordering::Relaxed),
     )
 }

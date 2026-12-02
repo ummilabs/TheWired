@@ -304,7 +304,7 @@ pub struct ReadCtx<'a> {
     pub serve_all_wraps: bool,
     /// True when the connection may read EVERY kind-1984 report: the ingest
     /// role (the backend files them into the moderation queue), or the report
-    /// gate turned off. Independent of the wrap gate mode — production runs
+    /// gate turned off. Independent of the wrap gate mode — a relay may run
     /// wraps in `warn`, and reports must not leak with them (`report_gate`).
     pub serve_all_reports: bool,
     /// True when the connection may read EVERY `h`-only (space-scoped) event

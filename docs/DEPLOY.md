@@ -94,8 +94,9 @@ Storage=persistent
 # rotate files daily and expire at 29 days: nothing outlives 30.
 MaxFileSec=1day
 MaxRetentionSec=29day
-# Disk cap; whichever limit is hit first wins.
-SystemMaxUse=1G
+# Disk cap; whichever limit is hit first wins. Sized so that one day of
+# unusually heavy logging cannot push the rest of the 30 days out.
+SystemMaxUse=4G
 # Keep entries out of rsyslog's /var/log/syslog, which rotates on its own
 # (longer) schedule. Read logs with journalctl or `docker compose logs`.
 ForwardToSyslog=no

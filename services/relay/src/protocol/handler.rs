@@ -52,7 +52,56 @@ fn log_prefix(s: &str) -> &str {
     &s[..end]
 }
 
-/// Route incoming client messages to appropriate handlers
+/// How many times one connection writes a log line for each kind of gate
+/// decision. Past that the decision is only counted: on the connection (its
+/// `Client disconnected` line carries the totals) and relay-wide (`/metrics`).
+/// A gate decides once per event or per REQ, so a line for every decision
+/// grows with traffic and crowds the rest out of a size-capped log; the first
+/// few still show what a connection is doing and why it was refused.
+pub const GATE_LOG_LINES_PER_CONNECTION: u64 = 3;
+
+/// One kind of gate decision, counted on one connection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct GateCount(u64);
+
+impl GateCount {
+    /// Count one decision. True while it should still get a log line, i.e.
+    /// for the first [`GATE_LOG_LINES_PER_CONNECTION`] on this connection.
+    pub fn record(&mut self) -> bool {
+        self.0 = self.0.saturating_add(1);
+        self.0 <= GATE_LOG_LINES_PER_CONNECTION
+    }
+
+    pub fn get(self) -> u64 {
+        self.0
+    }
+
+    /// The count as a log field that is left out while it is zero.
+    pub fn nonzero(self) -> Option<u64> {
+        (self.0 > 0).then_some(self.0)
+    }
+}
+
+/// What the gates decided for one connection. The connection owns it, hands
+/// it to [`handle_message_tallied`] with every frame and reports it when the
+/// socket closes. Any new gate follows the same rule: count here and in
+/// [`Metrics`](crate::server::Metrics), log through [`GateCount::record`].
+#[derive(Debug, Default)]
+pub struct GateTally {
+    /// Anonymous REQs for kind 1059 answered under `warn` (`enforce` closes them).
+    pub wrap_reqs_would_deny: GateCount,
+    /// Live wraps sent under `warn` that `enforce` would have withheld.
+    /// Counted in the connection loop and never logged per wrap.
+    pub live_wraps_would_deny: u64,
+    /// Published wraps stored under intake `warn` that `enforce` would refuse.
+    pub wrap_intake_would_refuse: GateCount,
+    /// Published wraps the intake gate refused.
+    pub wrap_intake_refused: GateCount,
+}
+
+/// Route one client frame for a caller with no connection to account to
+/// (tests, tools): gate decisions are counted relay-wide only. A connection
+/// calls [`handle_message_tallied`].
 pub async fn handle_message(
     text: &str,
     state: &Arc<AppState>,
@@ -61,6 +110,33 @@ pub async fn handle_message(
     space_memberships: &mut HashSet<String>,
     auth_challenge: &str,
     broadcast_tx: &broadcast::Sender<Event>,
+) -> Vec<String> {
+    let mut gates = GateTally::default();
+    handle_message_tallied(
+        text,
+        state,
+        subscriptions,
+        authed_pubkey,
+        space_memberships,
+        auth_challenge,
+        broadcast_tx,
+        &mut gates,
+    )
+    .await
+}
+
+/// Route incoming client messages to appropriate handlers, counting gate
+/// decisions on the connection's tally.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_message_tallied(
+    text: &str,
+    state: &Arc<AppState>,
+    subscriptions: &Arc<Mutex<SubscriptionManager>>,
+    authed_pubkey: &mut Option<String>,
+    space_memberships: &mut HashSet<String>,
+    auth_challenge: &str,
+    broadcast_tx: &broadcast::Sender<Event>,
+    gates: &mut GateTally,
 ) -> Vec<String> {
     let msg: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
@@ -72,8 +148,8 @@ pub async fn handle_message(
     tracing::debug!(msg_type, "Received");
 
     match msg_type {
-        "EVENT" => handle_event(msg, state, broadcast_tx, authed_pubkey).await,
-        "REQ" => handle_req(msg, state, subscriptions, authed_pubkey).await,
+        "EVENT" => handle_event(msg, state, broadcast_tx, authed_pubkey, gates).await,
+        "REQ" => handle_req(msg, state, subscriptions, authed_pubkey, gates).await,
         "CLOSE" => handle_close(msg, subscriptions).await,
         "AUTH" => handle_auth(msg, state, authed_pubkey, space_memberships, auth_challenge).await,
         // NIP-77 negentropy set reconciliation (docs/DM_WIRE_CONTRACT.md §7.5).
@@ -202,6 +278,7 @@ async fn handle_event(
     state: &Arc<AppState>,
     broadcast_tx: &broadcast::Sender<Event>,
     authed_pubkey: &Option<String>,
+    gates: &mut GateTally,
 ) -> Vec<String> {
     let event: Event = match serde_json::from_value(msg.get(1).cloned().unwrap_or_default()) {
         Ok(e) => e,
@@ -297,7 +374,7 @@ async fn handle_event(
     // when a recipient has a relay list stored here that admits it (a 10050
     // naming this relay, or a 10002 with no 10050), or when its recipient is
     // the authenticated publisher. Postgres only; the embedded relay skips it.
-    if let Some(frame) = wrap_intake_refusal(state, &event, authed_pubkey.as_deref()).await {
+    if let Some(frame) = wrap_intake_refusal(state, &event, authed_pubkey.as_deref(), gates).await {
         return vec![frame];
     }
 
@@ -601,11 +678,18 @@ async fn handle_event(
 /// The `OK false` frame for a kind-1059 the intake gate refuses, or `None`
 /// when the event is to be stored (every non-wrap, gate off, embedded relay,
 /// a recipient with a qualifying list here, a self-wrap, or `warn` mode —
-/// which logs and counts the would-be refusal instead). One list lookup per
+/// which counts the would-be refusal instead). One list lookup per
 /// wrap, never per recipient; none at all for a self-wrap or an over-cap
 /// wrap. Like the moderation gate, `enforce` fails closed on a lookup error;
-/// `warn` keeps accepting.
-async fn wrap_intake_refusal(state: &Arc<AppState>, event: &Event, authed: Option<&str>) -> Option<String> {
+/// `warn` keeps accepting. Every decision is counted (relay-wide and on the
+/// connection); only a connection's first few are logged
+/// ([`GATE_LOG_LINES_PER_CONNECTION`]).
+async fn wrap_intake_refusal(
+    state: &Arc<AppState>,
+    event: &Event,
+    authed: Option<&str>,
+    gates: &mut GateTally,
+) -> Option<String> {
     let gate = state.config.wrap_intake_gate;
     if !wrap_gate::intake_needs_dm_relay_lookup(gate, event, authed) {
         return None;
@@ -638,24 +722,28 @@ async fn wrap_intake_refusal(state: &Arc<AppState>, event: &Event, authed: Optio
         WrapIntake::Store => None,
         WrapIntake::StoreAndLog(why) => {
             state.metrics.wrap_intake_would_refuse.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            tracing::info!(
-                event_id = log_prefix(&event.id),
-                recipient,
-                recipients = recipients.len(),
-                reason = why.label(),
-                "wrap intake (warn): enforce would refuse this kind 1059"
-            );
+            if gates.wrap_intake_would_refuse.record() {
+                tracing::info!(
+                    event_id = log_prefix(&event.id),
+                    recipient,
+                    recipients = recipients.len(),
+                    reason = why.label(),
+                    "wrap intake (warn): enforce would refuse this kind 1059"
+                );
+            }
             None
         }
         WrapIntake::Refuse(why) => {
             state.metrics.wrap_intake_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            tracing::info!(
-                event_id = log_prefix(&event.id),
-                recipient,
-                recipients = recipients.len(),
-                reason = why.label(),
-                "Rejected publish: wrap intake"
-            );
+            if gates.wrap_intake_refused.record() {
+                tracing::info!(
+                    event_id = log_prefix(&event.id),
+                    recipient,
+                    recipients = recipients.len(),
+                    reason = why.label(),
+                    "Rejected publish: wrap intake"
+                );
+            }
             Some(format!(r#"["OK","{}",false,"{}"]"#, event.id, why.message()))
         }
     }
@@ -666,6 +754,7 @@ async fn handle_req(
     state: &Arc<AppState>,
     subscriptions: &Arc<Mutex<SubscriptionManager>>,
     authed_pubkey: &Option<String>,
+    gates: &mut GateTally,
 ) -> Vec<String> {
     let sub_id = match msg.get(1).and_then(|v| v.as_str()) {
         Some(id) => id.to_string(),
@@ -711,7 +800,8 @@ async fn handle_req(
     // NIP-17: gift wraps are served only to their authenticated recipient
     // (docs/DM_WIRE_CONTRACT.md §7.1). An anonymous REQ that explicitly asks
     // for kind 1059 gets an `auth-required` CLOSED so the client AUTHs and
-    // retries; in `warn` mode we serve as before and log the would-be denial.
+    // retries; in `warn` mode we serve as before and count the would-be
+    // denial (a connection's first few are also logged).
     if authed_pubkey.is_none() && wrap_gate::filters_want_wraps(&filters) {
         match state.config.wrap_auth_gate {
             WrapAuthGate::Enforce => {
@@ -721,7 +811,10 @@ async fn handle_req(
                 )];
             }
             WrapAuthGate::Warn => {
-                tracing::info!(sub_id, "wrap gate (warn): anonymous REQ for kind 1059 would be denied");
+                state.metrics.wrap_gate_would_deny_reqs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if gates.wrap_reqs_would_deny.record() {
+                    tracing::info!(sub_id, "wrap gate (warn): anonymous REQ for kind 1059 would be denied");
+                }
             }
             WrapAuthGate::Off => {}
         }
@@ -1077,6 +1170,47 @@ async fn handle_auth(
     }
 
     vec![format!(r#"["OK","{}",true,""]"#, event.id)]
+}
+
+#[cfg(test)]
+mod gate_tally_tests {
+    use super::*;
+
+    /// A connection logs its first few decisions of a kind and counts the
+    /// rest: the count keeps going after the lines stop.
+    #[test]
+    fn gate_count_logs_the_first_few_and_counts_them_all() {
+        let mut count = GateCount::default();
+        assert_eq!(count.nonzero(), None, "nothing counted: the field is left out of the log line");
+        let logged: Vec<bool> = (0..10).map(|_| count.record()).collect();
+        let cap = GATE_LOG_LINES_PER_CONNECTION as usize;
+        assert!(logged[..cap].iter().all(|l| *l), "{logged:?}");
+        assert!(logged[cap..].iter().all(|l| !*l), "{logged:?}");
+        assert_eq!(count.get(), 10);
+        assert_eq!(count.nonzero(), Some(10));
+    }
+
+    /// Each kind of decision has its own budget: a connection that used up
+    /// its lines for one still logs its first of another.
+    #[test]
+    fn each_gate_decision_has_its_own_line_budget() {
+        let mut tally = GateTally::default();
+        for _ in 0..(GATE_LOG_LINES_PER_CONNECTION * 5) {
+            tally.wrap_intake_refused.record();
+        }
+        assert!(!tally.wrap_intake_refused.record());
+        assert!(tally.wrap_intake_would_refuse.record());
+        assert!(tally.wrap_reqs_would_deny.record());
+    }
+
+    /// The count cannot wrap around and start logging again.
+    #[test]
+    fn gate_count_saturates() {
+        let mut count = GateCount(u64::MAX - 1);
+        assert!(!count.record());
+        assert!(!count.record());
+        assert_eq!(count.get(), u64::MAX);
+    }
 }
 
 #[cfg(test)]

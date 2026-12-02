@@ -72,8 +72,8 @@ mod tests {
 
     #[test]
     fn the_wrap_gate_mode_does_not_open_reports() {
-        // Production runs the wrap gate in `warn` (serve_all_wraps = true for
-        // everyone); reports must stay closed regardless.
+        // The wrap gate in `warn` serves every wrap to everyone
+        // (serve_all_wraps = true); reports must stay closed regardless.
         let r = report(&"a".repeat(64));
         let warn_mode = ReadCtx { authed: None, serve_all_wraps: true, serve_all_reports: false, serve_all_spaces: false, now: 0, firehose_policy: Default::default() };
         assert!(!report_visible(&r, &warn_mode));
