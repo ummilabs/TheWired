@@ -9,6 +9,7 @@ import type { RootState } from "@/store";
 import { useProfile } from "@/features/profile/useProfile";
 import { cn } from "@/lib/utils";
 import { selectActiveMediaSession, type ActiveMediaSession } from "./accountChangeMedia";
+import { channelDisplayName } from "@/features/spaces/channelKinds";
 
 /**
  * Asking before an account change ends a call.
@@ -53,7 +54,7 @@ function useSessionSentence(session: ActiveMediaSession): string {
       return `You're in a ${session.callType === "video" ? "video" : "voice"} call with ${partnerName}.`;
     case "voice": {
       const kind = channel?.type === "video" ? "video channel" : "voice channel";
-      const where = channel?.label ? `#${channel.label}` : `a ${kind}`;
+      const where = channel?.label ? channelDisplayName(channel) : `a ${kind}`;
       return spaceName ? `You're in ${where} in ${spaceName}.` : `You're in ${where}.`;
     }
     case "voice_connecting":

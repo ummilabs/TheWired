@@ -10,6 +10,7 @@ import { usePermissions } from "./usePermissions";
 import { CategorySelect, categoryChoiceError, choiceForCategory, type CategoryChoice } from "./CategorySelect";
 import { ChannelOverridesPanel } from "./settings/ChannelOverridesPanel";
 import { NATIVE_DEFAULT_CHAT_ID } from "./channelLayout";
+import { channelDisplayName, channelKindLabel, channelKindSummary } from "./channelKinds";
 import type { ChannelFeedMode, SpaceChannel } from "../../types/space";
 import type { ChannelPatch } from "../../store/thunks/channelLayout";
 
@@ -49,6 +50,8 @@ function EditChannelModalBody({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const sourced = useAppSelector((s) => s.spaces.list.find((sp) => sp.id === spaceId)?.mode === "read");
+  const kindCtx = { sourced, feedMode };
   const isNativeMainChat = native && (channel.isDefault || channel.id === NATIVE_DEFAULT_CHAT_ID);
   const categoryError = categoryChoiceError(category, tree);
   const cleanName = name.trim().replace(/^#+/, "");
@@ -100,12 +103,16 @@ function EditChannelModalBody({
           </div>
 
           <div className="space-y-4">
+            <p className="text-xs text-muted">
+              <span className="font-medium text-soft">{channelKindLabel(channel.type, kindCtx)}.</span>{" "}
+              {channelKindSummary(channel.type, kindCtx)}.
+            </p>
             <div>
               <label htmlFor="edit-channel-name" className="mb-1 block text-xs font-medium text-soft">
                 Channel Name
               </label>
               <div className="flex items-center gap-1">
-                <span className="text-sm text-muted">#</span>
+                {channel.type === "chat" && <span className="text-sm text-muted">#</span>}
                 <input
                   id="edit-channel-name"
                   type="text"
@@ -208,7 +215,7 @@ function EditChannelModalBody({
 
       <ConfirmDialog
         open={confirmDelete}
-        title={`Delete ${channel.label}?`}
+        title={`Delete ${channelDisplayName(channel)}?`}
         body="The channel is removed for everyone. Its messages stay on the relay but won't be shown here."
         confirmLabel="Delete channel"
         danger

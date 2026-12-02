@@ -23,6 +23,7 @@ import { ChannelTreeView, type DragHandle } from "../ChannelTreeView";
 import { moveCategory, moveChannel, removeCategory, renameCategory, MAX_CATEGORY_NAME_LENGTH, type CategoryNode } from "../channelTree";
 import { NATIVE_DEFAULT_CHAT_ID } from "../channelLayout";
 import type { SpaceChannel } from "../../../types/space";
+import { channelDisplayName, channelKindLabel } from "../channelKinds";
 
 interface ChannelsTabProps {
   spaceId: string;
@@ -194,17 +195,17 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
                 )}
               >
                 <div className="flex items-center gap-2 px-2 py-2 hover:bg-surface-hover transition-colors group">
-                  <Grip handle={ctx.handle} label={ch.label} />
+                  <Grip handle={ctx.handle} label={channelDisplayName(ch)} />
                   <button
                     className="flex-1 min-w-0 truncate text-left text-sm text-body hover:text-heading"
                     onClick={() => setEditChannelId(ch.id)}
                     title="Edit channel"
                   >
-                    {ch.label}
+                    {channelDisplayName(ch)}
                   </button>
 
                   <div className="flex items-center gap-1 shrink-0">
-                    <span className="text-[10px] text-muted">{ch.type}</span>
+                    <span className="text-[10px] text-muted">{channelKindLabel(ch.type, { feedMode: ch.feedMode })}</span>
                     {inCategory && !native && ch.permissionsSynced && (
                       <span title="Permissions synced with its subfolder" className="text-primary/70">
                         <Link2 size={12} />
@@ -246,7 +247,7 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
                             : "text-muted/0 group-hover:text-muted hover:text-amber-400 focus:text-muted"
                         }`}
                         title={ch.isDefault ? "Home channel" : "Set as home channel"}
-                        aria-label={ch.isDefault ? "Home channel" : `Set ${ch.label} as home channel`}
+                        aria-label={ch.isDefault ? "Home channel" : `Set ${channelDisplayName(ch)} as home channel`}
                       >
                         <Home size={14} />
                       </button>
@@ -256,7 +257,7 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
                       onClick={() => setEditChannelId(ch.id)}
                       className="shrink-0 rounded p-1 text-muted hover:bg-card/50 hover:text-heading"
                       title="Edit channel"
-                      aria-label={`Edit ${ch.label}`}
+                      aria-label={`Edit ${channelDisplayName(ch)}`}
                     >
                       <Pencil size={14} />
                     </button>
@@ -267,7 +268,7 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
                         className="inline-flex items-center shrink-0 rounded p-1 text-muted hover:bg-card/50 hover:text-heading transition-colors"
                         title="Channel permissions"
                         aria-expanded={isPermsExpanded}
-                        aria-label={`Permissions for ${ch.label}`}
+                        aria-label={`Permissions for ${channelDisplayName(ch)}`}
                       >
                         <Shield size={14} />
                         {isPermsExpanded ? <ChevronDown size={10} className="ml-0.5" /> : <ChevronRight size={10} className="ml-0.5" />}
@@ -279,7 +280,7 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
                       disabled={isNativeMain}
                       className="shrink-0 rounded p-1 text-muted/0 group-hover:text-muted hover:text-red-400 hover:bg-red-500/10 focus:text-muted transition-colors disabled:hidden"
                       title="Delete channel"
-                      aria-label={`Delete ${ch.label}`}
+                      aria-label={`Delete ${channelDisplayName(ch)}`}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -317,7 +318,7 @@ export function ChannelsTab({ spaceId }: ChannelsTabProps) {
       />
       <ConfirmDialog
         open={!!deleteChannelTarget}
-        title={`Delete ${deleteChannelTarget?.label ?? "channel"}?`}
+        title={`Delete ${deleteChannelTarget ? channelDisplayName(deleteChannelTarget) : "channel"}?`}
         body="The channel is removed for everyone. Its messages stay on the relay but won't be shown here."
         confirmLabel="Delete channel"
         danger
