@@ -6,6 +6,7 @@ import { isNip29Native } from "./spaceType";
 import { loadChannels, loadCategories } from "../../lib/db/channelStore";
 import { buildChannelTree, type TreeOp } from "./channelTree";
 import { defaultNativeChannels } from "./channelLayout";
+import { channelKind } from "./channelKinds";
 import {
   hydrateChannelLayout,
   loadChannelLayout,
@@ -22,13 +23,9 @@ const EMPTY_CHANNELS: SpaceChannel[] = [];
 
 /** Hardcoded defaults used when backend is unavailable */
 function makeDefaultChannels(spaceId: string, mode: Space["mode"]): SpaceChannel[] {
-  const types: Array<{ type: SpaceChannelType; label: string }> = [
-    { type: "chat", label: "#chat" },
-    { type: "notes", label: "#notes" },
-    { type: "media", label: "#media" },
-    { type: "articles", label: "#articles" },
-    { type: "music", label: "#music" },
-  ];
+  const types = (["chat", "notes", "media", "articles", "music"] satisfies SpaceChannelType[]).map(
+    (type) => ({ type, label: channelKind(type).defaultLabel }),
+  );
   // Read-only spaces don't have chat
   const filtered = mode === "read" ? types.filter((t) => t.type !== "chat") : types;
   return filtered.map((ch, i) => ({

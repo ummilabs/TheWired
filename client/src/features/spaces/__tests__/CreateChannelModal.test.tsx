@@ -104,6 +104,38 @@ describe("CreateChannelModal", () => {
     expect(screen.queryByLabelText(/Slow Mode/)).toBeNull();
   });
 
+  it("offers types as rooms and feeds, each saying what it holds", () => {
+    renderWithProviders(<CreateChannelModal open onClose={() => {}} spaceId="s" />);
+    const types = screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value);
+    expect(types).toEqual(["chat", "voice", "video", "notes", "media", "articles", "music"]);
+    expect(screen.getByText("Rooms")).toBeTruthy();
+    expect(screen.getByText("Feeds")).toBeTruthy();
+    expect((screen.getByRole("radio", { name: /^Chat/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getByRole("radio", { name: /Media.*Public photos and videos from people in this space/ })).toBeTruthy();
+  });
+
+  it("a feed type that may exist once is not offered again", () => {
+    renderWithProviders(<CreateChannelModal open onClose={() => {}} spaceId="s" />);
+    // The fixture space already has a notes channel.
+    const memberFeed = screen.getByRole("radio", { name: /Member feed.*already has one/ }) as HTMLInputElement;
+    expect(memberFeed.disabled).toBe(true);
+    expect((screen.getByRole("radio", { name: /^Music/ }) as HTMLInputElement).disabled).toBe(false);
+  });
+
+  it("creates the picked type, and shows '#' on the name for chat only", async () => {
+    const onClose = vi.fn();
+    renderWithProviders(<CreateChannelModal open onClose={onClose} spaceId="s" />);
+    const name = screen.getByLabelText(/Channel Name/);
+    expect(name.parentElement?.textContent).toBe("#");
+    fireEvent.click(screen.getByRole("radio", { name: /^Media/ }));
+    expect(name.parentElement?.textContent).toBe("");
+    fireEvent.change(name, { target: { value: "Gallery" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Channel" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    // Stored as every label is; only how it is shown differs by type.
+    expect(h.createChannel).toHaveBeenCalledWith(expect.objectContaining({ type: "media", label: "#gallery" }));
+  });
+
   it("starts fresh every time it opens", () => {
     const { rerender } = renderWithProviders(<CreateChannelModal open onClose={() => {}} spaceId="s" />);
     fireEvent.change(screen.getByLabelText(/Channel Name/), { target: { value: "draft" } });

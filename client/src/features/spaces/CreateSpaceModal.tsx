@@ -25,6 +25,7 @@ import { relayManager } from "../../lib/nostr/relayManager";
 import { probeRelayNip11 } from "../../lib/nostr/relayInfo";
 import { buildCreateGroup, buildEditGroupMetadata } from "../../lib/nostr/eventBuilder";
 import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
+import { channelKind, channelKindName, channelKindSummary, isFeedChannel } from "./channelKinds";
 
 /** A creation step that failed in a way the user must be told about. */
 class EncryptedCreateError extends Error {}
@@ -50,43 +51,8 @@ interface CreateSpaceModalProps {
   onCreate: (space: Space) => void;
 }
 
-const CHANNEL_TYPE_OPTIONS = [
-  {
-    type: "chat",
-    label: "Chat",
-    isFeed: false,
-    description: "Real-time messaging",
-    feedDescription: "Real-time messaging",
-  },
-  {
-    type: "notes",
-    label: "Notes",
-    isFeed: true,
-    description: "Short-form posts from members",
-    feedDescription: "Short-form posts from feed sources",
-  },
-  {
-    type: "media",
-    label: "Media",
-    isFeed: true,
-    description: "Images & videos from members",
-    feedDescription: "Images & videos from feed sources",
-  },
-  {
-    type: "articles",
-    label: "Articles",
-    isFeed: true,
-    description: "Long-form posts from members",
-    feedDescription: "Articles from feed sources",
-  },
-  {
-    type: "music",
-    label: "Music",
-    isFeed: true,
-    description: "Music shared by members",
-    feedDescription: "Music shared by feed sources",
-  },
-] as const;
+/** What a new space can start with. Voice and video rooms are added afterwards. */
+const STARTER_CHANNEL_TYPES = ["chat", "notes", "media", "articles", "music"] as const;
 
 function generateId(): string {
   const bytes = new Uint8Array(6);
@@ -393,7 +359,7 @@ function CreateSpaceModalInner({
         ? [{ type: "chat", label: "#chat" }]
         : Array.from(selectedChannels).map((type) => ({
             type,
-            label: `#${type}`,
+            label: channelKind(type).defaultLabel,
           }));
 
       try {
@@ -766,9 +732,15 @@ function CreateSpaceModalInner({
                 : "Feed channels aggregate content members post in each format. You can add more later in settings."}
             </p>
             <div className="space-y-1">
-              {CHANNEL_TYPE_OPTIONS.map((opt) => {
-                const disabled = opt.type === "chat" && mode === "read";
-                const description = mode === "read" ? opt.feedDescription : opt.description;
+              {STARTER_CHANNEL_TYPES.map((type) => {
+                const disabled = type === "chat" && mode === "read";
+                const sourced = mode === "read";
+                const opt = {
+                  type,
+                  label: channelKindName(type, { sourced }),
+                  isFeed: isFeedChannel(type),
+                };
+                const description = channelKindSummary(type, { sourced });
                 return (
                   <label
                     key={opt.type}
