@@ -61,7 +61,7 @@ rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
 serde_yaml_ng = "0.10"
 # Managed AI engine (llm.rs): total memory + free disk space for the
 # "will it run / will it fit" checks, and reaping a leftover engine process.
-sysinfo = { version = "0.36.1", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40.4", default-features = false, features = ["system", "disk"] }
 # Starting the app again brings back the running copy's window (it may be
 # closed to the background) instead of failing on the fixed asset port.
 tauri-plugin-single-instance = "2"
