@@ -25,6 +25,8 @@ import {
   subscribeZoom,
 } from "../../lib/zoom";
 import { loadSettings, saveSettings, type AppSettings } from "./appSettingsStore";
+import { applyKeepRunningInBackground, canKeepRunningInBackground } from "./backgroundMode";
+import { backgroundPlatform, backgroundSettingDescription, backgroundUnavailableReason } from "./backgroundCopy";
 
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -65,16 +67,35 @@ export function AppSettingsTab() {
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
+  // Turned on, but the native side could not honour it (see `backgroundCopy.ts`).
+  const [backgroundUnavailable, setBackgroundUnavailable] = useState(false);
 
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
+
+  const applyBackground = (enabled: boolean) => {
+    void applyKeepRunningInBackground(enabled).then((active) => {
+      const refused = enabled && !active;
+      setBackgroundUnavailable(refused);
+      if (refused) setSettings((prev) => ({ ...prev, keepRunningInBackground: false }));
+    });
+  };
+
+  // The switch must not claim what the native side could not do at startup.
+  useEffect(() => {
+    if (canKeepRunningInBackground && loadSettings().keepRunningInBackground) applyBackground(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const update = (key: keyof AppSettings, value: boolean) => {
     setSettings((prev) => ({ ...prev, [key]: value }));
 
     if (key === "sidebarDefaultExpanded") {
       dispatch(setSidebarExpanded(value));
+    }
+    if (key === "keepRunningInBackground") {
+      applyBackground(value);
     }
   };
 
@@ -108,6 +129,18 @@ export function AppSettingsTab() {
               description="Download and install updates automatically on startup"
               checked={settings.autoUpdates}
               onChange={(v) => update("autoUpdates", v)}
+            />
+          )}
+          {canKeepRunningInBackground && (
+            <Toggle
+              label="Keep running in the background"
+              description={
+                backgroundUnavailable
+                  ? backgroundUnavailableReason(backgroundPlatform)
+                  : backgroundSettingDescription(backgroundPlatform)
+              }
+              checked={settings.keepRunningInBackground}
+              onChange={(v) => update("keepRunningInBackground", v)}
             />
           )}
           <Toggle

@@ -1,3 +1,4 @@
+mod background;
 mod cloudflared;
 #[cfg(test)]
 mod ipc_acl_tests;
@@ -181,10 +182,26 @@ pub fn run() {
     let nav_origins = nav_guard::app_origins(context.config());
 
     #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+
+    // Starting the app while it is already running (its window may be closed
+    // to the background) brings that window back instead of starting a second
+    // copy. Must be the first plugin: it ends a second copy before anything
+    // else is set up. Built apps only, where the fixed asset port already
+    // rules out two copies; `tauri dev` instances stay independent.
+    #[cfg(not(dev))]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show_main_window(app);
+        }));
+    }
+
+    let builder = builder
         .manage(relay::EmbeddedRelayState::default())
         .manage(tunnel::TunnelState::default())
         .manage(llm::LlmState::default())
+        .manage(background::BackgroundState::default())
+        .on_window_event(background::on_window_event)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(move |_webview, url| {
@@ -211,25 +228,16 @@ pub fn run() {
     // so that third-party iframes (YouTube embeds) get a valid HTTP Referer header.
     // Fixed port so localStorage/IndexedDB persist across launches (storage is origin-scoped).
     // The port is bound BEFORE the window is pointed at it (see localhost.rs).
+    // A failure is only reported after `build` below: when the port is held
+    // by this app's own first copy, the single-instance plugin has handed
+    // over to it and ended this one by then.
     #[cfg(not(dev))]
-    let asset_listeners = match localhost::bind() {
-        Ok(l) => l,
-        Err(e) => {
-            log::error!("refusing to start: {e}");
-            rfd::MessageDialog::new()
-                .set_level(rfd::MessageLevel::Error)
-                .set_title("The Wired can't start")
-                .set_description(format!(
-                    "Another program is using local port {}, which The Wired needs to show its interface safely.\n\n{}\n\nClose that program and open The Wired again.",
-                    localhost::PORT, e
-                ))
-                .set_buttons(rfd::MessageButtons::Ok)
-                .show();
-            std::process::exit(1);
-        }
+    let (asset_listeners, asset_port_error) = match localhost::bind() {
+        Ok(listeners) => (listeners, None),
+        Err(e) => (Vec::new(), Some(e)),
     };
 
-    builder
+    let app = builder
         .setup(move |app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -301,14 +309,34 @@ pub fn run() {
             llm::llm_request,
             llm::llm_request_cancel,
             os_notifications::os_notifications_trim,
+            background::background_set_keep_running,
+            background::background_set_live_session,
         ])
         .build(context)
-        .expect("error while running tauri application")
-        .run(|app, event| {
-            // The managed AI engine is a child process: never leave it running
-            // after the app has gone.
-            if let tauri::RunEvent::Exit = event {
-                llm::shutdown(app);
-            }
-        });
+        .expect("error while running tauri application");
+
+    // Some other program holds the port. No window exists yet.
+    #[cfg(not(dev))]
+    if let Some(e) = asset_port_error {
+        log::error!("refusing to start: {e}");
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("The Wired can't start")
+            .set_description(format!(
+                "Another program is using local port {}, which The Wired needs to show its interface safely.\n\n{}\n\nClose that program and open The Wired again.",
+                localhost::PORT, e
+            ))
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        std::process::exit(1);
+    }
+
+    app.run(|app, event| {
+        background::on_run_event(app, &event);
+        // The managed AI engine is a child process: never leave it running
+        // after the app has gone.
+        if let tauri::RunEvent::Exit = event {
+            llm::shutdown(app);
+        }
+    });
 }

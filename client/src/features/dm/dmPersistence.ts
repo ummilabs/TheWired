@@ -74,6 +74,7 @@ export async function loadDMState(): Promise<void> {
 function scheduleSaveDMState(): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
+    debounceTimer = null;
     saveUserState(DM_STATE_KEY, buildPersistedState()).catch(() => {});
   }, DEBOUNCE_MS);
 }
@@ -93,6 +94,12 @@ export function flushPendingSave(): void {
     debounceTimer = null;
   }
   saveUserState(DM_STATE_KEY, buildPersistedState()).catch(() => {});
+}
+
+/** Write a save that is still waiting on its debounce; do nothing otherwise.
+ *  For moments that come often, like the window going out of sight. */
+export function flushIfPending(): void {
+  if (debounceTimer) flushPendingSave();
 }
 
 /** Subscribe to Redux store changes and auto-persist DM state */
