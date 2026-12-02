@@ -77,7 +77,13 @@ export function preferencesAllow(
       if (!p.releases) return false;
       break;
     case "chat":
-      if (!p.chatMessages) return false;
+      // Every space-chat push is a mention — by name, a reply, or an
+      // `@everyone` — so it answers to the "mentions" switch, which both
+      // clients describe as "when someone tags you in a space". This used to
+      // read `chatMessages`, which both clients use for something else
+      // (plain traffic lighting an unread badge): turning mentions off did
+      // not stop these pushes, and turning the badge switch off did.
+      if (!p.mentions) return false;
       break;
     case "music_update":
       if (!p.musicUpdates) return false;
@@ -93,7 +99,18 @@ export function preferencesAllow(
     if (spaceId && (p.everyoneMutedSpaces ?? []).includes(spaceId)) return false;
   }
   if (spaceId) {
-    if ((p.mutedSpaces ?? []).includes(spaceId)) return false; // desktop's legacy mute
+    // A mute with an end time (unix seconds; null = until unmuted) expires
+    // HERE. A client can only tell us a mute ended while it is running, and
+    // a "mute for an hour" that outlived the app session used to block the
+    // space's pushes until some other setting was edited. When the map
+    // names the space it is the whole answer — an expired entry is not
+    // muted even if the list below still carries it.
+    const until = (p.spaceMuteUntil ?? {})[spaceId];
+    if (until !== undefined) {
+      if (until === null || until * 1000 > nowMs) return false;
+    } else if ((p.mutedSpaces ?? []).includes(spaceId)) {
+      return false; // a mute with no end time on record (the desktop's list)
+    }
     const mode = (p.spaceModes ?? {})[spaceId];
     if (mode === "nothing") return false;
     // "mentions" (the default) and "all" both let a mention through; v1 only

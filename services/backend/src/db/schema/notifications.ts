@@ -86,6 +86,10 @@ export const notificationPreferences = appSchema.table("notification_preferences
   everyone: boolean("everyone").notNull().default(true),
   /** Spaces whose `@everyone` pings this account turned off. */
   everyoneMutedSpaces: jsonb("everyone_muted_spaces").$type<string[]>().notNull().default([]),
+  /** spaceId → when its mute ends (unix seconds), or null for "until
+   *  unmuted". The server reads the clock itself, so a timed mute lifts on
+   *  time whether or not the app that set it is running. */
+  spaceMuteUntil: jsonb("space_mute_until").$type<Record<string, number | null>>().notNull().default({}),
   spaceModes: jsonb("space_modes").$type<Record<string, SpaceNotifMode>>().notNull().default({}),
   watchedPubkeys: jsonb("watched_pubkeys").$type<string[]>().notNull().default([]),
   /** unix ms; null = off. */

@@ -77,6 +77,7 @@ describe("preferencesAllow (pure)", () => {
     musicUpdates: true,
     everyone: true,
     everyoneMutedSpaces: [] as string[],
+    spaceMuteUntil: {} as Record<string, number | null>,
     spaceModes: {} as Record<string, "all" | "mentions" | "nothing">,
     watchedPubkeys: [] as string[],
     dndUntil: null as number | null,
@@ -117,8 +118,40 @@ describe("preferencesAllow (pure)", () => {
     expect(preferencesAllow({ ...base, releases: false }, "post", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, musicUpdates: false }, "music_update", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, releases: false }, "music_update", undefined)).toBe(true);
-    expect(preferencesAllow({ ...base, chatMessages: false }, "chat", { spaceId: "s1" })).toBe(false);
     expect(preferencesAllow(base, "chat", { spaceId: "s1" })).toBe(true);
+  });
+
+  it("a space-chat push answers to the mentions switch, not to the unread-badge one", () => {
+    const mention = { spaceId: "s1" };
+    // Both clients label `mentions` "when someone tags you in a space" and
+    // `chatMessages` "unread badges for new chat messages". The gate used to
+    // read the second: mentions off still pushed, badges off silenced them.
+    expect(preferencesAllow({ ...base, mentions: false }, "chat", mention)).toBe(false);
+    expect(preferencesAllow({ ...base, chatMessages: false }, "chat", mention)).toBe(true);
+    // An @everyone ping is a mention too.
+    expect(preferencesAllow({ ...base, mentions: false }, "chat", { spaceId: "s1", everyone: true })).toBe(false);
+    // A reaction to a space message keeps its own switch.
+    expect(preferencesAllow({ ...base, mentions: false }, "reaction", mention)).toBe(true);
+  });
+
+  it("a mute with an end time lifts on the server's clock", () => {
+    const NOW = 1_800_000_000_000;
+    const sec = Math.floor(NOW / 1000);
+    const mention = { spaceId: "s1" };
+    const muted = (spaceMuteUntil: Record<string, number | null>, mutedSpaces: string[] = []) =>
+      preferencesAllow({ ...base, spaceMuteUntil, mutedSpaces }, "chat", mention, NOW);
+    // Muted for another hour; muted until unmuted.
+    expect(muted({ s1: sec + 3600 })).toBe(false);
+    expect(muted({ s1: null })).toBe(false);
+    // The hour passed while the app was closed. The list a client sent when
+    // the mute started still names the space — the end time wins.
+    expect(muted({ s1: sec - 1 }, ["s1"])).toBe(true);
+    expect(muted({ s1: sec }, ["s1"])).toBe(true);
+    // No end time on record (the desktop's list): muted as before.
+    expect(muted({}, ["s1"])).toBe(false);
+    expect(muted({ s2: sec + 3600 }, ["s1"])).toBe(false);
+    // Another space's mute is not this one's.
+    expect(muted({ s2: null })).toBe(true);
   });
 
   it("space modes and the legacy mute list gate space-scoped intents", () => {
