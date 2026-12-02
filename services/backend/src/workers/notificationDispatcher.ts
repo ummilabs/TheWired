@@ -55,7 +55,27 @@ interface TicketEntry {
  *  for the reply typed right after it, and every second here is a second
  *  that reply arrives late. */
 export const DM_SEND_GATE_SEC = 2;
+/** …but a recipient who is being sprayed gets the wider gate back. Once
+ *  DM_BURST_PUSHES dm pushes have gone to one recipient with no
+ *  DM_BURST_WINDOW_SEC of quiet between them, the gate is this (the value
+ *  it had before the short gate): a sender that still stamps its room key
+ *  or call-control wraps past the 60-s signal line fans one to every
+ *  participant on each join, leave and reconnect, and those must not reach
+ *  a phone any faster than they used to. */
+export const DM_SEND_GATE_BUSY_SEC = 5;
+export const DM_BURST_PUSHES = 4;
+export const DM_BURST_WINDOW_SEC = 30;
 const dmSentKey = (pubkey: string) => `notif:dmsent:${pubkey}`;
+const dmBurstKey = (pubkey: string) => `notif:dmburst:${pubkey}`;
+
+/** Every other collapse group (activity, a space, releases, reports) sends
+ *  at most one push per recipient per this window. The first row goes out
+ *  DISPATCH_KICK_MS after it is queued; rows that arrive inside the window
+ *  wait and fold into the next push ("4 new reactions"). This is the cadence
+ *  the 30-s tick used to impose — without it the per-row kick would turn a
+ *  note that collects likes over a minute into one push per like. */
+export const GROUP_SEND_GATE_SEC = 30;
+const groupSentKey = (pubkey: string, collapseKey: string) => `notif:groupsent:${pubkey}:${collapseKey}`;
 
 /** Targets (web-push endpoint or Expo token) that already took a queued
  *  row. A retry goes only to the targets that missed it, so a device that
@@ -284,10 +304,31 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     const isDmGroup = group[0].collapseKey === `dm:${pubkey}`;
     const redis = getRedis();
     if (isDmGroup) {
-      const open = await redis.set(dmSentKey(pubkey), "1", "EX", DM_SEND_GATE_SEC, "NX");
+      const recent = Number(await redis.get(dmBurstKey(pubkey))) || 0;
+      const gateSec = recent >= DM_BURST_PUSHES ? DM_SEND_GATE_BUSY_SEC : DM_SEND_GATE_SEC;
+      const open = await redis.set(dmSentKey(pubkey), "1", "EX", gateSec, "NX");
       if (open !== "OK") {
         const left = await redis.pttl(dmSentKey(pubkey));
-        requestDispatchSoon((left > 0 ? left : DM_SEND_GATE_SEC * 1000) + GATE_SLACK_MS);
+        requestDispatchSoon((left > 0 ? left : gateSec * 1000) + GATE_SLACK_MS);
+        stats.deferred += ids.length;
+        continue;
+      }
+      // Sliding: the count only clears after DM_BURST_WINDOW_SEC without a
+      // dm push to this recipient.
+      await redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec();
+    }
+
+    // 4''. Every other collapse group: one push per window. A group that
+    //      carries a retry is not held — the push it retries already went
+    //      out once, and the targets that took it are skipped below.
+    const groupGate =
+      !isDmGroup && group[0].collapseKey && group[0].type !== "test" && group.every((r) => r.attempts === 0)
+        ? groupSentKey(pubkey, group[0].collapseKey)
+        : null;
+    if (groupGate) {
+      const left = await redis.pttl(groupGate);
+      if (left > 0) {
+        requestDispatchSoon(left + GATE_SLACK_MS);
         stats.deferred += ids.length;
         continue;
       }
@@ -479,6 +520,8 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     }
 
     if (tookIt.length > 0) {
+      // The window starts when a push actually went out.
+      if (groupGate) await redis.set(groupGate, "1", "EX", GROUP_SEND_GATE_SEC);
       const ttl = Math.ceil(QUEUE_TTL_MS / 1000) + 60;
       const multi = redis.multi();
       for (const id of ids) multi.sadd(pushedToKey(id), ...tookIt).expire(pushedToKey(id), ttl);

@@ -25,7 +25,10 @@ import {
   collapseGroup,
   DISPATCH_KICK_MS,
   dispatchOnce,
+  DM_BURST_PUSHES,
   DM_DISPATCH_KICK_MS,
+  DM_SEND_GATE_BUSY_SEC,
+  GROUP_SEND_GATE_SEC,
   DM_DELIVERY_MARGIN_SEC,
   DM_PUSH_MAX_EVENT_IDS,
   DM_SEND_GATE_SEC,
@@ -273,6 +276,89 @@ describe("dispatchOnce", () => {
     expect(sent[0][0].badge).toBe(5);
     // What only the server knows, for the extension: the non-dm rows.
     expect(sent[0][0].data!.badgeRows).toBe(1);
+  });
+
+  it("likes that trickle in fold into one push per window instead of one push each", async () => {
+    await device();
+    const gate = `notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`;
+    await seed({ type: "reaction", title: "ana liked your note" });
+    const first = fakeSender();
+    await dispatchOnce({ sender: first.sender });
+    expect(first.sent).toHaveLength(1);
+    const ttl = await getRedis().ttl(gate);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(GROUP_SEND_GATE_SEC);
+
+    // Two more land seconds later. Each asks for a pass (the per-row kick);
+    // without the window that would be a push per like, where the 30-s tick
+    // used to send one for all of them.
+    await seed({ type: "reaction", title: "ben liked your note" });
+    await seed({ type: "reaction", title: "cy liked your note" });
+    const second = fakeSender();
+    const held = await dispatchOnce({ sender: second.sender });
+    expect(second.sent).toHaveLength(0);
+    expect(held.deferred).toBe(2);
+    // Held, never dropped.
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => !r.sent)).toHaveLength(2);
+
+    // A different group is not held by it: a space mention goes out now.
+    await seed({ type: "chat", title: "ana in the cellar", body: "mentioned you", collapseKey: `space:cellar:${LUNA.pubkey}` });
+    const other = fakeSender();
+    await dispatchOnce({ sender: other.sender });
+    expect(other.sent).toHaveLength(1);
+    expect(other.sent[0][0].title).toBe("ana in the cellar");
+
+    // The window lapses: the two that waited go out as one.
+    await getRedis().del(gate);
+    const third = fakeSender();
+    await dispatchOnce({ sender: third.sender });
+    expect(third.sent).toHaveLength(1);
+    expect(third.sent[0][0].body).toBe("2 new reactions");
+    expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("the window never holds a retry, and only starts when a push went out", async () => {
+    await device();
+    const gate = `notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`;
+    // The whole Expo request fails: nothing went out, so no window.
+    await seed({ type: "reply", title: "reply from ana" });
+    const failing: ExpoSender = { send: vi.fn(async () => { throw new Error("expo down"); }), receipts: vi.fn(async () => ({})) };
+    await dispatchOnce({ sender: failing });
+    expect(await getRedis().exists(gate)).toBe(0);
+    expect((await rowsFor(LUNA.pubkey))[0]).toMatchObject({ sent: false, attempts: 1 });
+    // The retry goes out even with a window open from some other push.
+    await getRedis().set(gate, "1", "EX", GROUP_SEND_GATE_SEC);
+    const ok = fakeSender();
+    await dispatchOnce({ sender: ok.sender });
+    expect(ok.sent).toHaveLength(1);
+  });
+
+  it("a recipient who is being sprayed with dm pushes gets the wider gate back", async () => {
+    await device();
+    const gate = `notif:dmsent:${LUNA.pubkey}`;
+    // A sender that still stamps room-key wraps past the signal line fans one
+    // out on every join and leave of a call. The first few go at the short
+    // gate; after that the recipient is back on the pre-1.6 spacing.
+    for (let i = 0; i < DM_BURST_PUSHES; i++) {
+      await seed({ ...dmRow(wrap(100 + i)) });
+      const { sender, sent } = fakeSender();
+      await dispatchOnce({ sender });
+      expect(sent).toHaveLength(1);
+      expect(await getRedis().ttl(gate)).toBeLessThanOrEqual(DM_SEND_GATE_SEC);
+      await getRedis().del(gate); // the short gate lapsed
+    }
+    await seed({ ...dmRow(wrap(200)) });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent).toHaveLength(1);
+    const busy = await getRedis().ttl(gate);
+    expect(busy).toBeGreaterThan(DM_SEND_GATE_SEC);
+    expect(busy).toBeLessThanOrEqual(DM_SEND_GATE_BUSY_SEC);
+    // Quiet for the window: the short gate is back.
+    await getRedis().del(gate, `notif:dmburst:${LUNA.pubkey}`);
+    await seed({ ...dmRow(wrap(201)) });
+    await dispatchOnce({ sender: fakeSender().sender });
+    expect(await getRedis().ttl(gate)).toBeLessThanOrEqual(DM_SEND_GATE_SEC);
   });
 
   it("a device that never reported in counts from its last heartbeat, baseline zero", async () => {

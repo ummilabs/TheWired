@@ -79,6 +79,11 @@ export function preferencesAllow(
   }
 
   const spaceId = typeof data?.spaceId === "string" ? data.spaceId : undefined;
+  // An `@everyone` ping: off for the account, or off for this one space.
+  if (data?.everyone === true) {
+    if (p.everyone === false) return false;
+    if (spaceId && (p.everyoneMutedSpaces ?? []).includes(spaceId)) return false;
+  }
   if (spaceId) {
     if ((p.mutedSpaces ?? []).includes(spaceId)) return false; // desktop's legacy mute
     const mode = (p.spaceModes ?? {})[spaceId];
@@ -110,6 +115,12 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       if (isDm) await pushService.recordDmOutcome(pubkey, "prefs");
       return false;
     }
+
+    // Nobody to tell: no phone and no browser registered. Most people an
+    // event tags never installed anything, and a row for each of them would
+    // only be read back and retired by the dispatcher — after asking it for
+    // a pass. (A dm says so in its own words just below.)
+    if (!isDm && !(await pushService.hasTargets(pubkey))) return false;
 
     if (isDm) {
       // Content-free pushes are only worth sending to a phone; desktop has

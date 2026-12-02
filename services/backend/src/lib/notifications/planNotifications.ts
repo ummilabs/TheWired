@@ -67,7 +67,16 @@ export interface PlanDeps {
   spaceName(spaceId: string): string | undefined;
   /** Pubkeys subscribed to this author (app.watched_by). */
   watchersOf(author: string): string[];
+  /** Who an `@everyone` in this space's chat reaches: the space's members
+   *  that have somewhere to push to — and nobody unless the author holds
+   *  MENTION_EVERYONE there (the emitter checks; absent = nobody). */
+  everyoneRecipients?(spaceId: string): string[];
 }
+
+/** `@everyone` in a chat message — word-bounded so "@everyoneelse" and
+ *  email-ish runs don't match. The mobile and desktop clients light their
+ *  in-app badge on the same pattern; keep the three in step. */
+export const EVERYONE_RE = /(^|[^\w@])@everyone(?![\w-])/i;
 
 export const PREVIEW_MAX = 120;
 export const KIND_GIFT_WRAP = 1059;
@@ -277,16 +286,36 @@ export function planNotifications(
       // Content-free, like DM pushes: space chat (private spaces included)
       // must not transit Expo/APNs/FCM. The app fetches the message on open.
       const body = "mentioned you";
-      for (const recipient of mentionedPubkeys(event)) {
+      const url = channel ? `soot://space/${spaceId}/channel/${channel}` : `soot://space/${spaceId}`;
+      const tagged = mentionedPubkeys(event);
+      for (const recipient of tagged) {
         out.push({
           recipient,
           type: "chat",
           title: `${name()} in ${spaceName}`,
           body,
-          url: channel ? `soot://space/${spaceId}/channel/${channel}` : `soot://space/${spaceId}`,
+          url,
           collapseKey: `space:${spaceId}:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey, spaceId, channelId: channel },
         });
+      }
+      // `@everyone`: every member the emitter hands us (it only does when
+      // the author may ping everyone here). Someone tagged by name already
+      // has the personal push above. `data.everyone` is what the preference
+      // gate keys the per-user and per-space "@everyone off" switches on.
+      if (EVERYONE_RE.test(event.content)) {
+        for (const recipient of deps.everyoneRecipients?.(spaceId) ?? []) {
+          if (recipient === event.pubkey || tagged.includes(recipient)) continue;
+          out.push({
+            recipient,
+            type: "chat",
+            title: `${name()} in ${spaceName}`,
+            body: "mentioned everyone",
+            url,
+            collapseKey: `space:${spaceId}:${recipient}`,
+            data: { eventId: event.id, actor: event.pubkey, spaceId, channelId: channel, everyone: true },
+          });
+        }
       }
       return out;
     }

@@ -9,8 +9,10 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
 import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
+import { permissionService } from "../services/permissionService.js";
 import { pushService } from "../services/pushService.js";
 import {
+  EVERYONE_RE,
   isSignalWrap,
   KIND_GIFT_WRAP,
   planNotifications,
@@ -307,6 +309,9 @@ async function indexReport(event: NostrEvent) {
 }
 
 // ─── Push notifications ──────────────────────────────────────────────
+/** An `@everyone` reaches at most this many members with a device. */
+export const EVERYONE_FANOUT_MAX = 2000;
+
 // The kinds that can produce a push (lib/notifications/planNotifications).
 // Own relay only — planNotifications re-checks, this just skips the lookups.
 const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...RELEASE_KINDS]);
@@ -370,6 +375,29 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
     }
   }
 
+  // `@everyone` in space chat: only when the author holds MENTION_EVERYONE
+  // in that space (and channel) — it is a role permission, off for ordinary
+  // members — and only the members who have somewhere to push to.
+  let everyone: string[] = [];
+  if (event.kind === 9 && spaceId && EVERYONE_RE.test(event.content)) {
+    try {
+      const channelId = getTagValue(event, "channel");
+      const may = await permissionService.check(spaceId, event.pubkey, "MENTION_EVERYONE", channelId);
+      if (may.allowed) {
+        const rows = (await db.execute(sql`
+          SELECT m.pubkey FROM app.space_members m
+          WHERE m.space_id = ${spaceId}
+            AND (EXISTS (SELECT 1 FROM app.push_devices d WHERE d.pubkey = m.pubkey)
+              OR EXISTS (SELECT 1 FROM app.push_subscriptions s WHERE s.pubkey = m.pubkey))
+          LIMIT ${EVERYONE_FANOUT_MAX}
+        `)) as unknown as Array<{ pubkey: string }>;
+        everyone = rows.map((r) => r.pubkey);
+      }
+    } catch {
+      everyone = []; // unknown space or a lookup failure → no fan-out
+    }
+  }
+
   let watchers: string[] = [];
   const fansOut = RELEASE_KINDS.has(event.kind) || (event.kind === 1 && !threadParentId(event));
   if (fansOut) {
@@ -391,6 +419,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
     displayName: (pk) => names.get(pk) ?? `${pk.slice(0, 8)}…`,
     spaceName: () => spaceName,
     watchersOf: () => watchers,
+    everyoneRecipients: (id) => (id === spaceId ? everyone : []),
   };
 }
 

@@ -251,6 +251,51 @@ describe("planNotifications", () => {
     expect(planNotifications(ev({ kind: 9, tags: [["h", "s1"]] }), own, deps())).toEqual([]);
   });
 
+  it("kind 9: @everyone reaches the members the emitter hands over, once each, and says so", () => {
+    const CAROL = "d".repeat(64);
+    const members = deps({ everyoneRecipients: (id) => (id === "s1" ? [ME, ALICE, BOB, CAROL] : []) });
+    const ping = ev({
+      kind: 9,
+      tags: [["h", "s1"], ["channel", "general"], ["p", BOB]],
+      content: "@everyone doors at ten, the secret plan",
+    });
+    const out = planNotifications(ping, own, members);
+    // Bob was tagged by name: the personal push, not a second one. The
+    // author (alice) never pings herself.
+    expect(out.map((i) => [i.recipient, i.body]).sort()).toEqual(
+      [
+        [BOB, "mentioned you"],
+        [ME, "mentioned everyone"],
+        [CAROL, "mentioned everyone"],
+      ].sort(),
+    );
+    const mine = out.find((i) => i.recipient === ME)!;
+    expect(mine).toMatchObject({
+      type: "chat",
+      title: "alice in neon",
+      url: "soot://space/s1/channel/general",
+      collapseKey: `space:s1:${ME}`,
+      data: { spaceId: "s1", channelId: "general", everyone: true },
+    });
+    // Content-free like every space push.
+    expect(JSON.stringify(out)).not.toContain("secret");
+    // The personal mention carries no everyone flag: its switches differ.
+    expect(out.find((i) => i.recipient === BOB)!.data.everyone).toBeUndefined();
+  });
+
+  it("kind 9: no fan-out without the emitter's say, for look-alikes, or from another relay", () => {
+    const members = deps({ everyoneRecipients: () => [ME, BOB] });
+    const chat = (content: string) => ev({ kind: 9, tags: [["h", "s1"]], content });
+    // The emitter hands over nobody when the author may not ping everyone.
+    expect(planNotifications(chat("@everyone hi"), own, deps())).toEqual([]);
+    expect(planNotifications(chat("@everyone hi"), own, members)).toHaveLength(2);
+    expect(planNotifications(chat("hey @Everyone!"), own, members)).toHaveLength(2);
+    for (const text of ["@everyoneelse hi", "mail me@everyone.example", "everyone hi", "@every one"]) {
+      expect(planNotifications(chat(text), own, members)).toEqual([]);
+    }
+    expect(planNotifications(chat("@everyone hi"), ext, members)).toEqual([]);
+  });
+
   it("kind 1059: content-free 'new message' for the recipient only", () => {
     const wrap = ev({ kind: 1059, pubkey: "9".repeat(64), tags: [["p", ME]], content: "ciphertext" });
     const [d] = planNotifications(wrap, own, deps());

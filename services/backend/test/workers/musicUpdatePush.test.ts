@@ -17,6 +17,7 @@ import { processEvent, type IngestContext, type NostrEvent } from "../../src/wor
 import { savedVersionService } from "../../src/services/savedVersionService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 
 const own: IngestContext = { relayUrl: "ws://own", isOwnRelay: true, allowedSpaceIds: null };
 const ext: IngestContext = { relayUrl: "wss://ext", isOwnRelay: false, allowedSpaceIds: new Set(["x"]) };
@@ -44,6 +45,8 @@ beforeEach(async () => {
   const redis = getRedis();
   const keys = await redis.keys("notif:*");
   if (keys.length > 0) await redis.del(...keys);
+  // A push is only queued for someone with somewhere to send it.
+  await givePhone(LUNA.pubkey, MARCUS.pubkey, SAGE.pubkey);
 });
 
 describe("music_update push through processEvent", () => {

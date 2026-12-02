@@ -11,6 +11,7 @@ import { eq, sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 import { LUNA, MARCUS, SAGE, JAYDEE, ZARA } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent, resetRelayModeration } from "../helpers/relayEvents.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { reports, accountDeletions } from "../../src/db/schema/reports.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
@@ -128,8 +129,9 @@ describe("foreign reports", () => {
     );
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     mutableConfig.adminPubkeys = [SAGE.pubkey];
+    await givePhone(SAGE.pubkey);
   });
   // relay.events is not truncated by the harness: content another file, or
   // the previous test, gave the outsiders must not shape this footprint.
@@ -327,6 +329,7 @@ describe("per-reporter cap at ingest", () => {
 
   beforeEach(async () => {
     mutableConfig.adminPubkeys = [SAGE.pubkey];
+    await givePhone(SAGE.pubkey);
     await db.insert(nip05Identities).values({ username: "luna", pubkey: LUNA.pubkey });
   });
   afterEach(() => {

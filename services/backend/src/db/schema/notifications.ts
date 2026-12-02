@@ -82,6 +82,10 @@ export const notificationPreferences = appSchema.table("notification_preferences
   friendRequests: boolean("friend_requests").notNull().default(true),
   /** A saved track / project got a newer version (music_update pushes). */
   musicUpdates: boolean("music_updates").notNull().default(true),
+  /** `@everyone` pings in spaces (off = none, anywhere). */
+  everyone: boolean("everyone").notNull().default(true),
+  /** Spaces whose `@everyone` pings this account turned off. */
+  everyoneMutedSpaces: jsonb("everyone_muted_spaces").$type<string[]>().notNull().default([]),
   spaceModes: jsonb("space_modes").$type<Record<string, SpaceNotifMode>>().notNull().default({}),
   watchedPubkeys: jsonb("watched_pubkeys").$type<string[]>().notNull().default([]),
   /** unix ms; null = off. */

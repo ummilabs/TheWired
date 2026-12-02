@@ -13,6 +13,7 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { enqueueNotification, preferencesAllow } from "../../src/services/notificationEnqueue.js";
@@ -74,12 +75,31 @@ describe("preferencesAllow (pure)", () => {
     releases: true,
     friendRequests: true,
     musicUpdates: true,
+    everyone: true,
+    everyoneMutedSpaces: [] as string[],
     spaceModes: {} as Record<string, "all" | "mentions" | "nothing">,
     watchedPubkeys: [] as string[],
     dndUntil: null as number | null,
     createdAt: null,
     updatedAt: null,
   };
+
+  it("an @everyone ping has its own two switches, on top of the space's", () => {
+    const ping = { spaceId: "s1", everyone: true };
+    expect(preferencesAllow(base, "chat", ping)).toBe(true);
+    // Off for the account: no @everyone anywhere…
+    expect(preferencesAllow({ ...base, everyone: false }, "chat", ping)).toBe(false);
+    // …off for one space: only there.
+    expect(preferencesAllow({ ...base, everyoneMutedSpaces: ["s1"] }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, everyoneMutedSpaces: ["s2"] }, "chat", ping)).toBe(true);
+    // Neither switch touches a personal mention in the same space.
+    const personal = { spaceId: "s1" };
+    expect(preferencesAllow({ ...base, everyone: false, everyoneMutedSpaces: ["s1"] }, "chat", personal)).toBe(true);
+    // The space's own settings still apply to a ping.
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "nothing" } }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, mutedSpaces: ["s1"] }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "mentions" } }, "chat", ping)).toBe(true);
+  });
 
   it("missing row allows; enabled=false and active dnd block everything", () => {
     expect(preferencesAllow(undefined, "reply", undefined)).toBe(true);
@@ -111,6 +131,7 @@ describe("preferencesAllow (pure)", () => {
 
 describe("enqueueNotification", () => {
   it("writes a row with url and collapse key by default", async () => {
+    await givePhone(LUNA.pubkey);
     expect(await enqueueNotification(intent("reply", { eventId: "x" }))).toBe(true);
     const rows = await queued();
     expect(rows).toHaveLength(1);
@@ -125,6 +146,7 @@ describe("enqueueNotification", () => {
   });
 
   it("honours the stored preferences", async () => {
+    await givePhone(LUNA.pubkey);
     await putPrefs({ zaps: false, spaceModes: { s1: "nothing" } });
     expect(await enqueueNotification(intent("zap"))).toBe(false);
     expect(await enqueueNotification(intent("chat", { spaceId: "s1" }))).toBe(false);
@@ -133,6 +155,7 @@ describe("enqueueNotification", () => {
   });
 
   it("an edited release never pushes the same watcher twice", async () => {
+    await givePhone(LUNA.pubkey);
     const address = `31683:${"b".repeat(64)}:midnight`;
     await getRedis().del(`notif:release:${LUNA.pubkey}:${address}`);
     expect(await enqueueNotification(intent("release", { address }))).toBe(true);
