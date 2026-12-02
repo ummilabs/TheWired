@@ -224,6 +224,12 @@ Implementation status of the "client MUST" column (2026-10-24): relay ships all 
 
 Also: the idle reaper (`RELAY_WS_PING_SECS` 30 / `RELAY_WS_IDLE_TIMEOUT_SECS` 90) no longer cuts a socket that is only *receiving* — it drops a connection only after the pings the idle period has room for were actually sent and unanswered. Live matching ignores `since` for kind 1059 (NIP-59 backdates a wrap's `created_at` by up to two days; a wrap published now would otherwise miss a subscription whose `since` is near "now"); stored queries honour `since` unchanged. Counters: `GET /metrics` (plain text, unauthenticated like `/health` — aggregate totals only, nothing per user) — `relay_broadcast_lagged_connections_total`, `relay_broadcast_skipped_events_total`, `relay_rate_limited_frames_total`.
 
+### 7.8 Refused kinds (`RELAY_BLOCKED_KINDS`)
+- An operator can list kinds the relay does not carry: `RELAY_BLOCKED_KINDS`, comma-separated integers, empty by default (nothing refused). Spaces and empty items are skipped; each entry that is not a kind is ignored with a `warn` line at startup, and a non-empty list is logged once at startup. The embedded (personal) relay never has a list.
+- An `EVENT` of a listed kind → `["OK", <id>, false, "blocked: kind <n> is not accepted by this relay"]`; it is neither stored nor broadcast. The `blocked:` prefix is the stable part. The answer depends on the kind alone (it comes before the signature check), so re-sending the event gets the same answer: do not retry.
+- `REQ` is unchanged. A subscription naming a listed kind is accepted and receives none published from then on; events of that kind stored before it was listed are still served.
+- Refusals are counted, not logged per event (a `debug` line for a connection's first three): per connection on its `Client disconnected` line (`blocked_kind_refused`) and relay-wide on `/metrics` (`relay_blocked_kind_refused_total`).
+
 ## 8. Push (backend ≥ this contract)
 
 ### 8.1 Payload

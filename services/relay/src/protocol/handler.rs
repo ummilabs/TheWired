@@ -97,6 +97,8 @@ pub struct GateTally {
     pub wrap_intake_would_refuse: GateCount,
     /// Published wraps the intake gate refused.
     pub wrap_intake_refused: GateCount,
+    /// Published events refused for their kind (`RELAY_BLOCKED_KINDS`).
+    pub blocked_kind_refused: GateCount,
 }
 
 /// Route one client frame for a caller with no connection to account to
@@ -284,6 +286,26 @@ async fn handle_event(
         Ok(e) => e,
         Err(_) => return vec![r#"["NOTICE","invalid event"]"#.to_string()],
     };
+
+    // Kinds the operator refuses (`RELAY_BLOCKED_KINDS`). Decided from the
+    // kind alone and before the (CPU-bound) signature check, so refusing an
+    // event costs one set lookup however many arrive. Counted like the other
+    // gates; the line is debug-only because a refused kind tends to come in
+    // volume.
+    if state.config.blocked_kinds.contains(&event.kind) {
+        state.metrics.blocked_kind_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if gates.blocked_kind_refused.record() {
+            tracing::debug!(
+                event_id = log_prefix(&event.id),
+                kind = event.kind,
+                "Rejected publish: blocked kind"
+            );
+        }
+        return vec![format!(
+            r#"["OK","{}",false,"blocked: kind {} is not accepted by this relay"]"#,
+            event.id, event.kind
+        )];
+    }
 
     // created_at bounds (audit 2026-10): negative or far-future timestamps are
     // refused before the (CPU-bound) signature check.
