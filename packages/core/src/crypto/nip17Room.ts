@@ -110,8 +110,11 @@ export async function createGroupMessageWraps(
     extraTags: opts?.extraTags,
     kind: opts?.kind,
   });
+  // `quiet` unset = the rumor decides (giftWrap isQuietRumor), as in 1:1.
   const wrapOpts: WrapOptions | undefined =
-    opts?.expiration !== undefined ? { expiration: opts.expiration } : undefined;
+    opts?.expiration !== undefined || opts?.quiet !== undefined
+      ? { expiration: opts.expiration, quiet: opts.quiet }
+      : undefined;
 
   const wraps: GroupWrap[] = [];
   for (const recipient of others) {

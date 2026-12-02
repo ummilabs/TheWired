@@ -68,6 +68,33 @@ export const DM_CONTROL_TYPES: readonly DMControlType[] = [
   "call_missed",
 ];
 
+/** Name of the tag a sender puts on the OUTER kind-1059 event of a recipient
+ *  wrap whose rumor must never alert: `["quiet"]` (DM_WIRE_CONTRACT §1,
+ *  1.7.0). The backend queues no push for such a wrap; receivers ignore it.
+ *  Multi-letter on purpose: relays index only single-letter tags, so it can
+ *  be read on a wrap someone already holds but never queried for. */
+export const DM_QUIET_TAG = "quiet" as const;
+
+/** Rumor kinds whose recipient wrap is always marked quiet. */
+export const DM_QUIET_RUMOR_KINDS: readonly number[] = [
+  DM_KINDS.TYPING,
+  DM_KINDS.RECEIPT,
+  DM_KINDS.MEDIA_KEY,
+];
+
+/** Kind-14 `type` values whose recipient wrap is marked quiet. Everything
+ *  else is what a push is for: text, file, reaction, `call_invite` (the
+ *  ring) and `friend_request`. */
+export const DM_QUIET_CONTROL_TYPES: readonly DMControlType[] = [
+  "dm_edit",
+  "dm_delete",
+  "dm_reaction_remove",
+  "friend_request_accept",
+  "friend_request_remove",
+  "call_decline",
+  "call_missed",
+];
+
 /** Seconds of `expiration` (seal + wrap) per rumor class. `undefined` = none.
  *  The backend pushes any wrap that expires more than 60 s after ingest as
  *  a content-free "new message" (DM_WIRE_CONTRACT §8.1): everything that
