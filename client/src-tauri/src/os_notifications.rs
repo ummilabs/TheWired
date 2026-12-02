@@ -131,6 +131,18 @@ mod tests {
         assert_eq!(oldest_beyond(&[100.0, 0.0, 200.0], 2), vec![1]);
     }
 
+    /// Without this the macOS webview stops running about four minutes after
+    /// the window is minimised or hidden (measured: no relay messages, no
+    /// timers, until it is shown again), so nothing could raise a notification.
+    #[test]
+    fn the_main_window_keeps_running_while_hidden() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json is valid JSON");
+        let windows = config["app"]["windows"].as_array().expect("app.windows is a list");
+        assert_eq!(windows.len(), 1, "one main window is expected");
+        assert_eq!(windows[0]["backgroundThrottling"], "disabled");
+    }
+
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_command_does_nothing_off_macos() {
