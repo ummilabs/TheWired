@@ -1,13 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "enables the default permissions",
+  "description": "Plugin permissions for the `tauri dev` origin. It has no `remote` block, so it does not apply to a built app, which is served from the origin in localhost.json: grant every permission in both files.",
   "windows": [
     "main"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-fullscreen",
     "core:window:allow-set-content-protected",
     "opener:default",
     "updater:default",
