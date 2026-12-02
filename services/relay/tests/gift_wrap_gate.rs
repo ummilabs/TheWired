@@ -8,12 +8,13 @@ mod common;
 
 use common::{make_app_state_with, setup_test_pool, sign_event, TestIdentity};
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use thewired_relay::config::Config;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::nostr::filter::Filter;
 use thewired_relay::nostr::wrap_gate::{ReadCtx, WrapAuthGate};
-use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::handler::{handle_message_tallied, GateTally};
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
 use tokio::sync::{broadcast, Mutex};
@@ -37,6 +38,8 @@ struct Conn {
     subs: Arc<Mutex<SubscriptionManager>>,
     authed: Option<String>,
     memberships: HashSet<String>,
+    /// What the gates decided for this connection, as the relay tallies it.
+    gates: GateTally,
 }
 
 impl Conn {
@@ -45,6 +48,7 @@ impl Conn {
             subs: Arc::new(Mutex::new(SubscriptionManager::new())),
             authed: authed.map(str::to_string),
             memberships: HashSet::new(),
+            gates: GateTally::default(),
         }
     }
 
@@ -54,7 +58,7 @@ impl Conn {
         tx: &broadcast::Sender<Event>,
         msg: &str,
     ) -> Vec<serde_json::Value> {
-        handle_message(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx)
+        handle_message_tallied(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx, &mut self.gates)
             .await
             .into_iter()
             .map(|r| serde_json::from_str(&r).expect("json frame"))
@@ -159,6 +163,53 @@ async fn warn_mode_serves_wraps_to_anonymous_but_enforce_does_not() {
         .send(&state, &tx, &format!(r##"["REQ","s1",{{"kinds":[1059],"#p":["{}"]}}]"##, bob.pubkey))
         .await;
     assert_eq!(event_ids(&frames), vec![wrap.id.clone()], "warn mode must keep serving: {frames:?}");
+}
+
+/// Under `warn` an anonymous REQ for wraps is answered and counted, on the
+/// connection and relay-wide, however many of them there are. REQs the gate
+/// has no say over are not counted.
+#[tokio::test]
+async fn warn_mode_counts_anonymous_wrap_reqs_per_connection_and_relay_wide() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool, |c: &mut Config| c.wrap_auth_gate = WrapAuthGate::Warn);
+    let bob = TestIdentity::from_seed(2);
+    let relay_wide = |state: &AppState| state.metrics.wrap_gate_would_deny_reqs.load(Ordering::Relaxed);
+
+    let mut anon = Conn::new(None);
+    for i in 0..10 {
+        let frames = anon
+            .send(&state, &tx, &format!(r##"["REQ","w{i}",{{"kinds":[1059],"#p":["{}"]}}]"##, bob.pubkey))
+            .await;
+        assert_eq!(frame_type(frames.last().unwrap()), "EOSE", "{frames:?}");
+    }
+    anon.send(&state, &tx, r#"["REQ","notes",{"kinds":[1],"limit":1}]"#).await;
+    assert_eq!(anon.gates.wrap_reqs_would_deny.get(), 10);
+    assert_eq!(relay_wide(&state), 10);
+
+    // Its recipient asking is what `enforce` allows: not a would-be denial.
+    let mut as_bob = Conn::new(Some(&bob.pubkey));
+    as_bob
+        .send(&state, &tx, &format!(r##"["REQ","mine",{{"kinds":[1059],"#p":["{}"]}}]"##, bob.pubkey))
+        .await;
+    assert_eq!(as_bob.gates.wrap_reqs_would_deny.get(), 0);
+
+    let mut other = Conn::new(None);
+    other.send(&state, &tx, r#"["REQ","w",{"kinds":[1059]}]"#).await;
+    assert_eq!(other.gates.wrap_reqs_would_deny.get(), 1, "a second connection starts from zero");
+    assert_eq!(relay_wide(&state), 11);
+}
+
+/// Under `enforce` the REQ is closed, which the client is told; there is no
+/// would-be denial to count.
+#[tokio::test]
+async fn enforce_mode_counts_no_would_be_denials() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool, |_| {});
+    let mut anon = Conn::new(None);
+    let frames = anon.send(&state, &tx, r#"["REQ","w",{"kinds":[1059]}]"#).await;
+    assert_eq!(frame_type(&frames[0]), "CLOSED", "{frames:?}");
+    assert_eq!(anon.gates.wrap_reqs_would_deny.get(), 0);
+    assert_eq!(state.metrics.wrap_gate_would_deny_reqs.load(Ordering::Relaxed), 0);
 }
 
 #[tokio::test]
