@@ -18,7 +18,7 @@ import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { enqueueNotification, preferencesAllow } from "../../src/services/notificationEnqueue.js";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
-import { DM_DISPATCH_KICK_MS, requestDispatchSoon } from "../../src/workers/notificationDispatcher.js";
+import { DISPATCH_KICK_MS, DM_DISPATCH_KICK_MS, requestDispatchSoon } from "../../src/workers/notificationDispatcher.js";
 
 vi.mock("../../src/workers/notificationDispatcher.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/workers/notificationDispatcher.js")>()),
@@ -187,21 +187,24 @@ describe("enqueueNotification", () => {
     expect(await queued()).toHaveLength(1);
   });
 
-  it("a queued dm kicks the dispatcher; other types wait for the tick", async () => {
+  it("every queued row kicks the dispatcher: a dm at once, other types a beat later", async () => {
     await pushService.registerDevice({
       pubkey: LUNA.pubkey,
       provider: "expo",
       token: "ExponentPushToken[lunakick]",
       platform: "ios",
     });
+    // Before, a reply waited for the 30 s tick.
     await enqueueNotification(intent("reply", { eventId: "r" }));
-    expect(requestDispatchSoon).not.toHaveBeenCalled();
-    await enqueueNotification(intent("dm", { eventId: "f6".repeat(32) }));
     expect(requestDispatchSoon).toHaveBeenCalledTimes(1);
-    expect(requestDispatchSoon).toHaveBeenCalledWith(DM_DISPATCH_KICK_MS);
+    expect(requestDispatchSoon).toHaveBeenLastCalledWith(DISPATCH_KICK_MS);
+    await enqueueNotification(intent("dm", { eventId: "f6".repeat(32) }));
+    expect(requestDispatchSoon).toHaveBeenCalledTimes(2);
+    expect(requestDispatchSoon).toHaveBeenLastCalledWith(DM_DISPATCH_KICK_MS);
+    expect(DM_DISPATCH_KICK_MS).toBeLessThan(DISPATCH_KICK_MS);
     // Nothing queued, nothing to kick for.
     await enqueueNotification(intent("dm", { eventId: "f6".repeat(32) }));
-    expect(requestDispatchSoon).toHaveBeenCalledTimes(1);
+    expect(requestDispatchSoon).toHaveBeenCalledTimes(2);
   });
 
   it("records the dm decision per recipient for GET /push/devices", async () => {

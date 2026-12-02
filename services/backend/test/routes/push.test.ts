@@ -164,6 +164,63 @@ describe("pushService housekeeping", () => {
   });
 });
 
+describe("device capabilities + POST /push/seen", () => {
+  const deviceRow = async () => (await db.select().from(pushDevices).where(eq(pushDevices.token, TOKEN)))[0];
+
+  it("keeps the capability flags it knows, drops the rest, and lists them", async () => {
+    const res = await register(LUNA.pubkey, { platform: "android", caps: ["dm-headless", "from-the-future", "dm-headless"] });
+    expect(res.statusCode).toBe(200);
+    expect((await deviceRow()).caps).toEqual(["dm-headless"]);
+    const listed = await server.inject({ method: "GET", url: "/push/devices", headers: { "x-auth-pubkey": LUNA.pubkey } });
+    expect(listed.json().data.devices[0].caps).toEqual(["dm-headless"]);
+
+    // A build that no longer has the task registers without the flag: it goes.
+    await register(LUNA.pubkey, { platform: "android" });
+    expect((await deviceRow()).caps).toEqual([]);
+
+    const junk = await register(LUNA.pubkey, { caps: "dm-headless" });
+    expect(junk.statusCode).toBe(400);
+  });
+
+  it("records the badge baseline for the caller's own token only", async () => {
+    await register(LUNA.pubkey);
+    expect(await deviceRow()).toMatchObject({ badgeBase: 0, badgeAt: null });
+
+    const seen = (pubkey: string | null, payload: Record<string, unknown>) =>
+      server.inject({
+        method: "POST",
+        url: "/push/seen",
+        headers: pubkey ? { "x-auth-pubkey": pubkey } : {},
+        payload,
+      });
+
+    expect((await seen(null, { token: TOKEN, badge: 2 })).statusCode).toBe(401);
+    expect((await seen(LUNA.pubkey, { token: TOKEN, badge: -1 })).statusCode).toBe(400);
+    expect((await seen(LUNA.pubkey, { token: TOKEN, badge: 1.5 })).statusCode).toBe(400);
+    expect((await seen(LUNA.pubkey, { token: TOKEN })).statusCode).toBe(400);
+
+    // Someone else naming this token changes nothing.
+    const foreign = await seen(MARCUS.pubkey, { token: TOKEN, badge: 9 });
+    expect(foreign.statusCode).toBe(200);
+    expect(foreign.json().data).toEqual({ known: false });
+    expect((await deviceRow()).badgeBase).toBe(0);
+
+    const before = Date.now();
+    const ok = await seen(LUNA.pubkey, { token: TOKEN, badge: 4 });
+    expect(ok.json().data).toEqual({ known: true });
+    const row = await deviceRow();
+    expect(row.badgeBase).toBe(4);
+    expect(row.badgeAt!.getTime()).toBeGreaterThanOrEqual(before - 1000);
+
+    // The heartbeat (same account re-registering) keeps the baseline…
+    await register(LUNA.pubkey);
+    expect((await deviceRow()).badgeBase).toBe(4);
+    // …a rebind to another account starts that account from zero.
+    await register(MARCUS.pubkey);
+    expect(await deviceRow()).toMatchObject({ pubkey: MARCUS.pubkey, badgeBase: 0, badgeAt: null });
+  });
+});
+
 describe("GET /push/devices (diagnostics)", () => {
   it("lists the caller's devices with a token suffix and the last delivery error", async () => {
     const anon = await server.inject({ method: "GET", url: "/push/devices" });

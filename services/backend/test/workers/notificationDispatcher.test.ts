@@ -21,8 +21,11 @@ import * as webPush from "web-push";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import {
+  CAP_DM_HEADLESS,
   collapseGroup,
+  DISPATCH_KICK_MS,
   dispatchOnce,
+  DM_DISPATCH_KICK_MS,
   DM_DELIVERY_MARGIN_SEC,
   DM_PUSH_MAX_EVENT_IDS,
   DM_SEND_GATE_SEC,
@@ -242,12 +245,73 @@ describe("dispatchOnce", () => {
       data: { type: "dm", url: "soot://dm?segment=messages", eventId: wrapId, relay: "wss://relay.test" },
     });
     expect(sent[0][0].data!.eventIds).toEqual([wrapId]);
-    // Non-dm pushes never carry the extension flags.
+    // Any other push to an iPhone wakes the extension too (it owns the
+    // badge) but is not a dm: no category, nothing to fetch.
     await seed({ type: "reply" });
     const second = fakeSender();
     await dispatchOnce({ sender: second.sender });
-    expect(second.sent[0][0].mutableContent).toBeUndefined();
+    expect(second.sent[0][0].mutableContent).toBe(true);
     expect(second.sent[0][0].categoryId).toBeUndefined();
+    expect(second.sent[0][0].data!.eventIds).toBeUndefined();
+  });
+
+  it("the badge starts from what the app reported (POST /push/seen), plus rows queued since", async () => {
+    await device(LUNA.pubkey, TOKEN, new Date(Date.now() - 6 * 3600_000));
+    // Read in the app before it reported in: must not count again.
+    await seed({ type: "reply", createdAt: new Date(Date.now() - 3600_000), sent: true, sentAt: new Date(Date.now() - 3600_000) });
+    // The app left the foreground showing 3 unread.
+    expect(await pushService.markSeen(LUNA.pubkey, TOKEN, 3)).toBe(true);
+    await db.update(pushDevices).set({ badgeAt: new Date(Date.now() - 60_000) }).where(eq(pushDevices.token, TOKEN));
+    // Since then: a delivered dm row (a message or a receipt — the server
+    // cannot tell) and a new reply.
+    await seed({ ...dmRow(wrap(40), 30_000), sent: true, sentAt: new Date(Date.now() - 30_000) });
+    await seed({ type: "reply" });
+
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    // Fallback badge: baseline 3 + the reply + the dm row.
+    expect(sent[0][0].badge).toBe(5);
+    // What only the server knows, for the extension: the non-dm rows.
+    expect(sent[0][0].data!.badgeRows).toBe(1);
+  });
+
+  it("a device that never reported in counts from its last heartbeat, baseline zero", async () => {
+    await device(LUNA.pubkey, TOKEN, new Date(Date.now() - 60_000));
+    await seed({ type: "reply", createdAt: new Date(Date.now() - 3600_000), sent: true, sentAt: new Date(Date.now() - 3600_000) });
+    await seed({ type: "reply" });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent[0][0].badge).toBe(1);
+  });
+
+  it("an Android build with the background dm task gets its dm data-only; everything else stays visible", async () => {
+    const ANDROID = "ExponentPushToken[lunadroid]";
+    const OLD_ANDROID = "ExponentPushToken[lunaolddroid]";
+    await pushService.registerDevice({ pubkey: LUNA.pubkey, provider: "expo", token: ANDROID, platform: "android", caps: [CAP_DM_HEADLESS] });
+    await pushService.registerDevice({ pubkey: LUNA.pubkey, provider: "expo", token: OLD_ANDROID, platform: "android" });
+    await seed({ ...dmRow(wrap(50)) });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const byToken = new Map(sent[0].map((m) => [m.to, m]));
+
+    // Data-only: no title, body, sound, badge or channel — FCM hands it to
+    // the app, which decrypts and posts the notification itself.
+    const headless = byToken.get(ANDROID)!;
+    expect(Object.keys(headless).sort()).toEqual(["data", "priority", "to", "ttl"]);
+    expect(headless.priority).toBe("high");
+    expect(headless.data).toMatchObject({ type: "dm", eventId: wrap(50), eventIds: [wrap(50)], relay: "wss://relay.test" });
+
+    // A build without the task keeps the visible generic push.
+    expect(byToken.get(OLD_ANDROID)).toMatchObject({ title: "soot", body: "new message", channelId: "dms", sound: "default" });
+
+    // A reply to the same headless device is an ordinary visible push.
+    await seed({ type: "reply", title: "reply from alice" });
+    const second = fakeSender();
+    await dispatchOnce({ sender: second.sender });
+    const reply = second.sent[0].find((m) => m.to === ANDROID)!;
+    expect(reply).toMatchObject({ title: "reply from alice", channelId: "activity", sound: "default" });
+    expect(reply.mutableContent).toBeUndefined();
+    expect(reply.data!.badgeRows).toBeUndefined();
   });
 
   it("a report push carries { type: report, reportId } for the admin inbox and nothing else", async () => {
@@ -262,8 +326,13 @@ describe("dispatchOnce", () => {
     });
     const { sender, sent } = fakeSender();
     await dispatchOnce({ sender });
-    expect(sent[0][0].data).toEqual({ reportId: "rep123", type: "report", url: "soot://admin/reports/rep123" });
-    expect(sent[0][0].mutableContent).toBeUndefined();
+    expect(sent[0][0].data).toEqual({
+      reportId: "rep123",
+      type: "report",
+      url: "soot://admin/reports/rep123",
+      badgeRows: 1,
+    });
+    expect(sent[0][0].categoryId).toBeUndefined();
   });
 
   it("deletes a device on DeviceNotRegistered and still marks the row sent", async () => {
@@ -517,18 +586,42 @@ describe("dm send gate (defer + fold, never drop)", () => {
 });
 
 describe("running dispatcher: dm kick", () => {
-  it("a queued dm is pushed ~1 s after enqueue, not at the next tick", async () => {
+  it("a queued dm is pushed a moment after enqueue, not at the next tick", async () => {
     await device();
     const { sender, sent } = fakeSender();
     // Tick far away: only the kick can send within this test.
     running = startNotificationDispatcher({ sender, initialDelayMs: 60_000, intervalMs: 60_000 });
     const t0 = Date.now();
     expect(await enqueueNotification({ ...dmRow(wrap(1)), data: { type: "dm", eventId: wrap(1), relay: "wss://r" } })).toBe(true);
-    await sleep(500);
+    await sleep(Math.floor(DM_DISPATCH_KICK_MS / 3));
     expect(sent).toHaveLength(0); // coalescing window: not instantly
     await until(() => sent.length === 1);
-    expect(Date.now() - t0).toBeLessThan(2500);
+    expect(Date.now() - t0).toBeLessThan(DM_DISPATCH_KICK_MS + 1200);
     expect(sent[0][0].data!.eventIds).toEqual([wrap(1)]);
+  });
+
+  it("a queued reply is pushed a couple of seconds after enqueue, not at the next tick", async () => {
+    await device();
+    const { sender, sent } = fakeSender();
+    running = startNotificationDispatcher({ sender, initialDelayMs: 60_000, intervalMs: 60_000 });
+    const t0 = Date.now();
+    const reply = {
+      pubkey: LUNA.pubkey,
+      type: "reply",
+      title: "reply from alice",
+      body: "nice",
+      url: "soot://note/x",
+      collapseKey: `activity:${LUNA.pubkey}`,
+    };
+    expect(await enqueueNotification(reply)).toBe(true);
+    // A like right behind it folds into the same push.
+    await sleep(300);
+    expect(await enqueueNotification({ ...reply, type: "reaction", title: "bob liked your note", body: "" })).toBe(true);
+    expect(sent).toHaveLength(0);
+    await until(() => sent.length === 1, DISPATCH_KICK_MS + 3000);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(DISPATCH_KICK_MS - 50);
+    expect(Date.now() - t0).toBeLessThan(DISPATCH_KICK_MS + 2500);
+    expect(sent[0][0]).toMatchObject({ body: "2 new notifications" });
   });
 
   it("a dm deferred by the gate is re-requested when the gate lapses", async () => {

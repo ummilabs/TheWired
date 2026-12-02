@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import { getRedis } from "../lib/redis.js";
 import { pushService } from "./pushService.js";
 import type { NotificationType } from "../lib/notifications/planNotifications.js";
-import { DM_DISPATCH_KICK_MS, requestDispatchSoon } from "../workers/notificationDispatcher.js";
+import { DISPATCH_KICK_MS, DM_DISPATCH_KICK_MS, requestDispatchSoon } from "../workers/notificationDispatcher.js";
 
 export interface EnqueueParams {
   pubkey: string;
@@ -91,9 +91,11 @@ export function preferencesAllow(
 
 /**
  * Enqueue a push notification for a user, gated by their server-side
- * preferences. Resolves true when a row was written. A dm records its
- * decision for GET /push/devices and asks the dispatcher for a pass in
- * ~1 s rather than at the next 30 s tick.
+ * preferences. Resolves true when a row was written. Every row asks the
+ * dispatcher for a pass instead of waiting for the next 30 s tick: a dm (and
+ * a test push) almost at once, anything else a couple of seconds later so a
+ * burst of likes or replies folds into one push. A dm also records its
+ * decision for GET /push/devices.
  */
 export async function enqueueNotification(params: EnqueueParams): Promise<boolean> {
   const { pubkey, type, title, body, url, collapseKey, data } = params;
@@ -151,10 +153,8 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       collapseKey: collapseKey ?? null,
       data: data ? JSON.stringify(data) : null,
     });
-    if (isDm) {
-      await pushService.recordDmOutcome(pubkey, "queued");
-      requestDispatchSoon(DM_DISPATCH_KICK_MS);
-    }
+    if (isDm) await pushService.recordDmOutcome(pubkey, "queued");
+    requestDispatchSoon(isDm || type === "test" ? DM_DISPATCH_KICK_MS : DISPATCH_KICK_MS);
     return true;
   } catch (err) {
     console.error("[notificationEnqueue] Failed to enqueue:", err);

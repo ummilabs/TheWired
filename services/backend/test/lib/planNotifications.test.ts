@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import type { IngestContext, NostrEvent } from "../../src/workers/ingestHandlers.js";
 import {
+  isQuietWrap,
   isSignalWrap,
+  isSilentWrap,
   planNotifications,
   preview,
   SIGNAL_WRAP_MAX_TTL_SEC,
@@ -289,6 +291,50 @@ describe("planNotifications", () => {
     expect(planNotifications(wrapExpiring(7 * 86_400), own, deps({ nowSec: now }))).toHaveLength(1);
     // A late-ingested call invite (70 s old) is a stale ring: no push.
     expect(planNotifications(wrapExpiring(120 - 70), own, deps({ nowSec: now }))).toEqual([]);
+  });
+
+  it("kind 1059: a wrap its sender marked quiet plans no push, whatever its expiration", () => {
+    const now = 1_700_000_000;
+    const wrap = (...tags: string[][]) => ev({ kind: 1059, pubkey: "9".repeat(64), tags: [["p", ME], ...tags] });
+    const plan = (e: ReturnType<typeof ev>) => planNotifications(e, own, deps({ nowSec: now }));
+    const week = ["expiration", String(now + 7 * 86_400)];
+
+    // receipt (20015): +7 d, far past the 60-s line — only the mark stops it
+    expect(plan(wrap(week, ["quiet"]))).toEqual([]);
+    // edit / delete / un-react / friend accept: no expiration at all
+    expect(plan(wrap(["quiet"]))).toEqual([]);
+    // a disappearing chat's edit (any lifetime), and the mark ahead of the other tags
+    expect(plan(wrap(["quiet"], ["expiration", String(now + 3600)]))).toEqual([]);
+    expect(plan(ev({ kind: 1059, pubkey: "9".repeat(64), tags: [["quiet"], ["p", ME]] }))).toEqual([]);
+    // a later form that carries a value still reads as quiet
+    expect(plan(wrap(["quiet", "1"]))).toEqual([]);
+
+    // The same wraps from a sender that does not mark (an older app, another
+    // NIP-17 client) push as before; the phone discards them.
+    expect(plan(wrap(week))).toHaveLength(1);
+    expect(plan(wrap())).toHaveLength(1);
+    // Look-alikes are not the mark.
+    expect(plan(wrap(["quieter"]))).toHaveLength(1);
+    expect(plan(wrap(["q", "quiet"]))).toHaveLength(1);
+    expect(plan(wrap(["t", "quiet"]))).toHaveLength(1);
+    expect(plan(wrap(["Quiet"]))).toHaveLength(1);
+  });
+
+  it("isQuietWrap / isSilentWrap: the mark or a short lifetime, either is enough", () => {
+    const now = 1_700_000_000;
+    const w = (tags: string[][]) => ev({ kind: 1059, tags: [["p", ME], ...tags] });
+    expect(isQuietWrap(w([]))).toBe(false);
+    expect(isQuietWrap(w([["quiet"]]))).toBe(true);
+    expect(isQuietWrap(w([[]]))).toBe(false);
+
+    expect(isSilentWrap(w([]), now)).toBe(false);
+    expect(isSilentWrap(w([["expiration", String(now + 7 * 86_400)]]), now)).toBe(false);
+    expect(isSilentWrap(w([["expiration", String(now + 7 * 86_400)], ["quiet"]]), now)).toBe(true);
+    expect(isSilentWrap(w([["expiration", String(now + 30)]]), now)).toBe(true);
+    // A marked signal whose sender's clock runs a minute fast: the lifetime
+    // rule alone would have pushed it.
+    expect(isSignalWrap(w([["expiration", String(now + 45 + 60)]]), now)).toBe(false);
+    expect(isSilentWrap(w([["expiration", String(now + 45 + 60)], ["quiet"]]), now)).toBe(true);
   });
 
   it("isSignalWrap: no or malformed expiration is a message", () => {

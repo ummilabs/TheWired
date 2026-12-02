@@ -291,6 +291,47 @@ describe("kind 1059 wrap through processEvent", () => {
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(2);
   });
 
+  it("a wrap marked quiet never queues and records 'signal'; an unmarked one still pushes", async () => {
+    await pushService.registerDevice({
+      pubkey: LUNA.pubkey,
+      provider: "expo",
+      token: "ExponentPushToken[emitluna4]",
+      platform: "ios",
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const wrap = (content: string, ...tags: string[][]) =>
+      finalizeEvent(
+        { kind: 1059, created_at: now - 3600, tags: [["p", LUNA.pubkey], ...tags], content },
+        MARCUS.secretKey,
+      ) as NostrEvent;
+    const week = ["expiration", String(now + 7 * 86_400)];
+
+    // A receipt (20015, +7 d) from a sender that marks it.
+    const receipt = wrap("r", week, ["quiet"]);
+    await processEvent(receipt, own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    expect(await pushService.lastDmOutcome(LUNA.pubkey)).toMatchObject({ outcome: "signal" });
+    // Nothing was spent on it: no once-per-wrap marker, so no state to expire.
+    expect(await getRedis().exists(`notif:wrap:${receipt.id}`)).toBe(0);
+
+    // An edit / delete / un-react: no expiration, only the mark.
+    await processEvent(wrap("e", ["quiet"]), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    // The message behind them queues, and is the newest decision.
+    const message = wrap("m");
+    await processEvent(message, own);
+    const rows = await rowsFor(LUNA.pubkey);
+    expect(rows).toHaveLength(1);
+    expect(JSON.parse(rows[0].data!)).toMatchObject({ type: "dm", eventId: message.id });
+    expect(await pushService.lastDmOutcome(LUNA.pubkey)).toMatchObject({ outcome: "queued" });
+
+    // The same receipt from a sender that does not mark (an older app) still
+    // pushes: the phone discards it, as before the mark existed.
+    await processEvent(wrap("r2", week), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(2);
+  });
+
   it("stamps ingest:lastwrap for every own-relay wrap, not for an external relay's", async () => {
     await getRedis().del("ingest:lastwrap");
     const wrap = finalizeEvent(

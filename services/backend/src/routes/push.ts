@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { isAllowedPushEndpoint, pushService } from "../services/pushService.js";
+import { isAllowedPushEndpoint, MAX_BADGE_BASE, pushService } from "../services/pushService.js";
 import { validate, nonEmptyString } from "../lib/validation.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
@@ -46,6 +46,9 @@ const registerDeviceBody = z
     platform: z.enum(["ios", "android"]),
     appVersion: z.string().max(64).optional(),
     locale: z.string().max(32).optional(),
+    // Capability flags (schema DEVICE_CAPS). Unknown ones are dropped, not
+    // refused, so a newer build still registers against an older server.
+    caps: z.array(z.string().min(1).max(32)).max(8).optional(),
   })
   .refine((b) => b.provider !== "expo" || EXPO_TOKEN_RE.test(b.token), {
     path: ["token"],
@@ -56,6 +59,12 @@ const registerDeviceBody = z
 // already takes a body — one convention for the plugin.
 const unregisterDeviceBody = z.object({
   token: z.string().min(1).max(512),
+});
+
+const seenBody = z.object({
+  token: z.string().min(1).max(512),
+  /** What the app's icon shows right now. */
+  badge: z.number().int().min(0).max(MAX_BADGE_BASE),
 });
 
 
@@ -126,12 +135,30 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
           tokenSuffix: d.token.slice(-8),
           appVersion: d.appVersion,
           lastSeenAt: d.lastSeenAt.toISOString(),
+          caps: d.caps ?? [],
         })),
         lastError,
         lastDm,
         ingestLastWrapAt,
       },
     };
+  });
+
+  /** POST /push/seen — the app left or returned to the foreground: `badge`
+   *  is the unread count on its icon, the baseline the next push's badge
+   *  counts from (pushService.markSeen). Cheap on purpose — one UPDATE —
+   *  because the app calls it on every such transition (throttled there). */
+  server.post("/seen", async (request, reply) => {
+    const pubkey = (request as any).pubkey;
+    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+
+    const body = validate(seenBody, request.body, reply);
+    if (!body) return;
+
+    const known = await pushService.markSeen(pubkey, body.token, body.badge);
+    // An unknown token is not an error the app can act on here; it
+    // re-registers through POST /push/devices on its own schedule.
+    return { data: { known } };
   });
 
   /** POST /push/test — queue one push to the caller's own devices through
