@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "localhost",
-  "description": "Grants IPC access to the production asset origin (localhost.rs serves the bundle on a fixed port). Exactly that origin — any other local port is some other program and must never get IPC.",
+  "description": "Grants IPC access to the production asset origin (localhost.rs serves the bundle on a fixed port). Exactly that origin — any other local port is some other program and must never get IPC. default.json covers only the `tauri dev` origin, so a permission granted there and not here is refused in built apps: keep the two lists in step.",
   "remote": {
     "urls": ["http://localhost:14420"]
   },
   "windows": ["main"],
   "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-content-protected",
     "core:default",
     "opener:default",
     "updater:default",
