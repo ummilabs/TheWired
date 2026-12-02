@@ -28,6 +28,14 @@ export const RELEASE_DEDUPE_SEC = 86_400;
  *  them and the emitter skips them.) */
 export const WRAP_SEEN_SEC = 3 * 86_400;
 
+/** One push per recipient per event, for every type that names its event.
+ *  The ingester resubscribes from its cursor on every reconnect and restart,
+ *  and the relay answers with the newest events it already sent — so the
+ *  last mention, reply or like before a restart was pushed a second time.
+ *  (Wraps had their own marker; releases dedupe by address.) Outlives any
+ *  replay window. */
+export const EVENT_SEEN_SEC = 3 * 86_400;
+
 type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
@@ -145,6 +153,18 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       // send gate (DM_SEND_GATE_SEC), which defers and folds rows instead of
       // dropping them — a drop could swallow the real message that follows
       // a receipt wrap.
+    }
+
+    // The same event, replayed (an ingester reconnect): already pushed.
+    if (!isDm && typeof data?.eventId === "string" && data.eventId) {
+      const first = await getRedis().set(
+        `notif:evt:${pubkey}:${type}:${data.eventId}`,
+        "1",
+        "EX",
+        EVENT_SEEN_SEC,
+        "NX",
+      );
+      if (first !== "OK") return false;
     }
 
     // Releases AND saved-version updates are addressable: a tag fix republishes

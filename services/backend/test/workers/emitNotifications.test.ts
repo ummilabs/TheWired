@@ -88,6 +88,25 @@ afterAll(async () => {
 describe("kind 1 through processEvent (own relay)", () => {
   beforeEach(() => givePhone(LUNA.pubkey));
 
+  it("an event the relay replays after a reconnect is pushed once, not again", async () => {
+    // The ingester resubscribes from its cursor on every reconnect and
+    // restart; the newest events come back. Seen live: one mention, two
+    // pushes — the second 40 minutes later, when the backend restarted.
+    const note = signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "tagging you" });
+    await processEvent(note, own);
+    await processEvent(note, own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+    // A like of Luna's note, replayed: the same.
+    const noteId = await seedRelayRow({ pubkey: LUNA.pubkey, content: "mine" });
+    const like = signed(MARCUS.secretKey, { kind: 7, tags: [["e", noteId], ["p", LUNA.pubkey]], content: "+" });
+    await processEvent(like, own);
+    await processEvent(like, own);
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => r.type === "reaction")).toHaveLength(1);
+    // A different note from the same person still pushes.
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "and again" }), own);
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => r.type === "mention")).toHaveLength(2);
+  });
+
   it("tagging someone with no phone and no browser queues nothing", async () => {
     // Most people a note tags never installed anything: on the public relay
     // that was 9,273 of 9,278 queued rows in one week, each read back and
