@@ -10,7 +10,6 @@ import {
   type NotificationType,
 } from "../../store/slices/notificationSlice";
 import { addKnownFollower } from "../../store/slices/identitySlice";
-import { showBrowserNotification } from "../../features/notifications/browserNotify";
 import { profileCache } from "./profileCache";
 
 /**
@@ -80,11 +79,6 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
       timestamp: Date.now(),
     }),
   );
-
-  // Fire browser/OS notification immediately (only shows when app is not focused)
-  if (prefs.browserNotifications) {
-    showBrowserNotification("New direct message", preview);
-  }
 }
 
 /**
@@ -122,11 +116,6 @@ export function evaluateFriendRequestNotification(
       actionTarget: senderPubkey,
     }),
   );
-
-  // Fire browser/OS notification (only shows when app is not focused)
-  if (prefs.browserNotifications) {
-    showBrowserNotification("Friend request", body);
-  }
 }
 
 /**
@@ -155,10 +144,6 @@ export function evaluateFriendAcceptNotification(
       timestamp: Date.now(),
     }),
   );
-
-  if (prefs.browserNotifications) {
-    showBrowserNotification("Friend request accepted", body);
-  }
 }
 
 /**
@@ -202,13 +187,6 @@ export function evaluateCollaboratorNotification(
       timestamp: Date.now(),
     }),
   );
-
-  if (prefs.browserNotifications) {
-    showBrowserNotification(
-      "New collaboration",
-      `${senderName} added you to "${contentTitle}"`,
-    );
-  }
 }
 
 // ── Private helpers ─────────────────────────────────────────────

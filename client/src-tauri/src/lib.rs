@@ -6,6 +6,7 @@ mod llm;
 #[cfg(not(dev))]
 mod localhost;
 mod nip44;
+mod os_notifications;
 mod relay;
 mod tunnel;
 
@@ -200,6 +201,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         // Native dialogs are used from Rust only (secret-key reveal confirm,
         // startup errors). Deliberately NOT granted to the webview in
         // capabilities/*.json, so injected script cannot drive them.
@@ -298,6 +300,7 @@ pub fn run() {
             llm::llm_server_status,
             llm::llm_request,
             llm::llm_request_cancel,
+            os_notifications::os_notifications_trim,
         ])
         .build(context)
         .expect("error while running tauri application")

@@ -731,7 +731,11 @@ Backend (relayIngester)
 - `features/notifications/notificationPersistence.ts` -- IndexedDB persistence (debounced 5s)
 - `features/notifications/NotificationToast.tsx` -- Toast stack (max 5, bottom-right)
 - `features/notifications/NotificationBell.tsx` -- Bell icon with unread badge + dropdown
-- `features/notifications/browserNotify.ts` -- Browser notification API (fires when unfocused)
+- `features/notifications/osNotify.ts` -- OS notifications when unfocused: the Tauri notification plugin in the desktop app, the web `Notification` API in a browser
+- `features/notifications/osNotifyMiddleware.ts` -- The one place an OS notification is raised: on `addNotification`, behind the preference and Do Not Disturb
+- `features/notifications/useOsNotificationClicks.ts` -- A click on an OS notification opens its DM / channel / profile / track (same path as the bell)
+- `features/notifications/osBadge.ts` + `useOsBadge.ts` -- Unread count on the dock / taskbar icon (desktop app)
+- `src-tauri/src/os_notifications.rs` -- macOS: caps how many of the app's notifications stay in Notification Center (each one waiting for a click costs a thread and a timer)
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
 - `store/slices/notificationSlice.ts` -- Redux state: unread counts, mentions, mutes, preferences, in-app notifications
 

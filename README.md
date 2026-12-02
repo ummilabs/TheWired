@@ -642,7 +642,7 @@ Custom channels, roles/permissions, moderation tools, Space Settings UI, encrypt
 **Notification System:**
 - Client-side evaluation: checks preferences, space mutes, DND, mute lists before dispatching
 - Toast stack (max 5, auto-dismiss 6s), bell dropdown with read/unread state
-- Browser notifications (when unfocused), notification settings with per-type toggles + DND
+- System notifications when unfocused (native in the desktop app, web `Notification` in a browser), unread badge on the dock / taskbar icon, notification settings with per-type toggles + DND
 - Backend push pipeline: `relayIngester` → `notification_queue` → `notificationDispatcher` → web-push VAPID
 - Unread/mention badges on spaces and channels, cleared on navigation
 

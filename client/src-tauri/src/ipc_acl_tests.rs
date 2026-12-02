@@ -151,3 +151,42 @@ fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
         "app commands and plugin commands must be granted to the same production origin"
     );
 }
+
+/// What the client's OS notification code calls: the notification plugin and
+/// its click listener (`features/notifications/osNotify.ts`), bringing the
+/// window forward on a click, and the dock / taskbar badge and attention
+/// request (`osBadge.ts`). None of these are in a default set.
+const OS_NOTIFICATION_PERMISSIONS: [&str; 11] = [
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener",
+    "core:window:allow-set-badge-count",
+    "core:window:allow-set-overlay-icon",
+    "core:window:allow-request-user-attention",
+    "core:window:allow-show",
+    "core:window:allow-unminimize",
+    "core:window:allow-set-focus",
+];
+
+#[test]
+fn os_notification_permissions_are_granted_on_both_origins() {
+    // `default.json` is the `tauri dev` origin, `localhost.json` the built
+    // app's. Granted in only the first, notifications work in development and
+    // are refused in a release build.
+    for file in [
+        include_str!("../capabilities/default.json"),
+        include_str!("../capabilities/localhost.json"),
+    ] {
+        let cap = capability(file);
+        let granted: BTreeSet<String> = strings(&cap["permissions"]).into_iter().collect();
+        for permission in OS_NOTIFICATION_PERMISSIONS {
+            assert!(
+                granted.contains(permission),
+                "capability {} does not grant {permission}",
+                cap["identifier"]
+            );
+        }
+    }
+}

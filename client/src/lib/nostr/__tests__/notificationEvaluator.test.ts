@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
 
-vi.mock("@/features/notifications/browserNotify", () => ({ showBrowserNotification: vi.fn() }));
+vi.mock("@/features/notifications/osNotify", () => ({ showOsNotification: vi.fn() }));
 
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
