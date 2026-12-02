@@ -1,16 +1,17 @@
-//! `RELAY_BLOCKED_KINDS`: a published event whose kind the operator lists is
-//! answered `OK false blocked:` and is neither stored nor broadcast. The
-//! refusal is decided from the kind alone, before the signature check and
+//! `RELAY_BLOCKED_KINDS`: an event a client publishes whose kind the operator
+//! lists is answered `OK false blocked:` and is neither stored nor broadcast.
+//! The refusal is decided from the kind alone, before the signature check and
 //! before any database work, and it is counted. Every other kind, every REQ
-//! and a relay with an empty list behave as before.
+//! and a relay with an empty list behave as before, and so do the events the
+//! relay signs itself, whatever the list says.
 //!
-//! The first two tests run anywhere (their store can never be reached, which
-//! is the point). The rest need the test Postgres (`pnpm dev:infra`) and skip
-//! with a warning otherwise.
+//! The tests whose store can never be reached run anywhere (that is their
+//! point). The rest need the test Postgres (`pnpm dev:infra`) and skip with a
+//! warning otherwise.
 
 mod common;
 
-use common::{make_app_state_with, setup_test_pool, sign_event, test_db_url, TestIdentity};
+use common::{make_app_state_with, setup_test_pool, sign_event, test_db_url, unreachable_pool, TestIdentity};
 use futures::{SinkExt, StreamExt};
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -36,18 +37,8 @@ fn now() -> i64 {
 }
 
 /// A config tweak that lists `kinds` as blocked.
-fn block(kinds: &[i32]) -> impl FnOnce(&mut Config) + '_ {
+fn block(kinds: &[i32]) -> impl Fn(&mut Config) + '_ {
     move |c| c.blocked_kinds = kinds.iter().copied().collect()
-}
-
-/// A store nothing can reach: every acquire fails at once, so an answer that
-/// is not an `error:` was produced without touching the database.
-async fn unreachable_pool() -> sqlx::PgPool {
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .connect_lazy(&test_db_url())
-        .expect("lazy pool");
-    pool.close().await;
-    pool
 }
 
 /// One client connection as the relay tracks it.
@@ -266,34 +257,164 @@ async fn empty_list_broadcasts_kind_20000_as_before() {
     assert_eq!(refused_total(&state), 0);
 }
 
+// ── the relay's own events ──────────────────────────────────────────────
+
+/// The list governs what clients publish. The group state the relay signs
+/// itself (39000/39001/39002) is written, broadcast and served as ever when
+/// those kinds are listed; listing them changes only the answer a client
+/// gets for trying to publish one, which was refused already.
+#[tokio::test]
+async fn relay_signed_events_of_a_listed_kind_are_still_written_and_served() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state_with(pool.clone(), block(&[39000, 39001, 39002]));
+    assert_eq!(state.config.ineffective_blocked_kinds(), vec![39000, 39001, 39002]);
+    let relay = state.relay_identity.pubkey.clone();
+    let owner = TestIdentity::from_seed(11);
+    let group = "listed-kinds-group";
+    let mut conn = Conn::new();
+    let mut live = tx.subscribe();
+
+    // Creating a group makes the relay sign and write that group's state.
+    let create = sign_event(&owner, 9007, vec![vec!["h".into(), group.into()]], "A group", now());
+    assert_accepted(&conn.publish(&state, &tx, &create).await, &create);
+
+    // Stored, signed by the relay…
+    for kind in [39000, 39001, 39002] {
+        let author: Option<String> =
+            sqlx::query_scalar("SELECT pubkey FROM relay.events WHERE kind = $1 AND d_tag = $2")
+                .bind(kind)
+                .bind(group)
+                .fetch_optional(&pool)
+                .await
+                .expect("query");
+        assert_eq!(author.as_deref(), Some(relay.as_str()), "the relay's own kind {kind} is stored");
+    }
+
+    // …broadcast…
+    let mut broadcast_kinds = Vec::new();
+    while let Ok(ev) = live.try_recv() {
+        if ev.pubkey == relay {
+            broadcast_kinds.push(ev.kind);
+        }
+    }
+    broadcast_kinds.sort_unstable();
+    assert_eq!(broadcast_kinds, vec![39000, 39001, 39002], "the relay's own events are broadcast");
+
+    // …and served.
+    let req = serde_json::json!(["REQ", "state", { "kinds": [39000, 39001, 39002], "#d": [group] }]).to_string();
+    let frames = conn.send(&state, &tx, &req).await;
+    let mut served: Vec<(i64, &str)> = frames
+        .iter()
+        .filter(|f| f[0] == "EVENT")
+        .map(|f| (f[2]["kind"].as_i64().unwrap(), f[2]["pubkey"].as_str().unwrap()))
+        .collect();
+    served.sort_unstable();
+    assert_eq!(served, vec![(39000, relay.as_str()), (39001, relay.as_str()), (39002, relay.as_str())], "{frames:?}");
+    assert_eq!(frames.last().unwrap()[0], "EOSE", "{frames:?}");
+    assert_eq!(refused_total(&state), 0, "nothing the relay wrote was counted as refused");
+
+    // A client still cannot publish one. Listed, it is refused for its kind
+    // before the relay-generated check is reached.
+    let forged = sign_event(&owner, 39000, vec![vec!["d".into(), group.into()]], "", now());
+    assert_refused(&conn.publish(&state, &tx, &forged).await, &forged);
+    assert_eq!(stored_count(&pool, &forged.id).await, 0);
+    assert_eq!(refused_total(&state), 1);
+}
+
 // ── over a real socket ──────────────────────────────────────────────────
 
-/// Boot the production server (`server::run`) on a free loopback port with a
-/// tweaked config; returns the port once it accepts connections.
-async fn boot(pool: sqlx::PgPool, tweak: impl FnOnce(&mut Config)) -> u16 {
-    let port = {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        l.local_addr().unwrap().port()
+/// Body of a `200` answer to `GET path` on the loopback `port`. `None` for
+/// anything else: nothing listening, no answer within `within`, another
+/// status.
+async fn http_get(port: u16, path: &str, within: Duration) -> Option<String> {
+    let request =
+        format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nAccept: application/nostr+json\r\nConnection: close\r\n\r\n");
+    let exchange = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.ok()?;
+        stream.write_all(request.as_bytes()).await.ok()?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.ok()?;
+        Some(response)
     };
+    let response = timeout(within, exchange).await.ok()??;
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
+}
+
+/// Start the production server (`server::run`) on `port` and wait up to
+/// `wait` for it to answer there. `false` when it did not: its task exited
+/// (the port was taken, so it could not bind) or whatever answers on the port
+/// is something else.
+///
+/// Callers pick a free port and release it before the server binds it, so
+/// another process can take it in between; a plain "does the port accept?"
+/// probe would then report somebody else's listener as the relay. The server
+/// is therefore started under a name of its own and counts as up only once
+/// the port serves a NIP-11 document carrying that name.
+async fn start_on(port: u16, pool: sqlx::PgPool, tweak: &impl Fn(&mut Config), wait: Duration) -> bool {
+    let name = format!("blocked-kinds-test-{}-{port}", std::process::id());
     let mut config = Config {
         port,
         database_url: test_db_url(),
         rust_env: "test".to_string(),
+        relay_name: name.clone(),
         ..Config::default()
     };
     tweak(&mut config);
-    tokio::spawn(async move {
-        if let Err(e) = server::run(config, Db::Pg(pool)).await {
-            eprintln!("relay server exited: {e}");
+    let server = tokio::spawn(server::run(config, Db::Pg(pool)));
+    let deadline = Instant::now() + wait;
+    while !server.is_finished() && Instant::now() < deadline {
+        let served_name = http_get(port, "/", Duration::from_millis(500))
+            .await
+            .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok())
+            .and_then(|info| info["name"].as_str().map(str::to_string));
+        if served_name.as_deref() == Some(name.as_str()) {
+            return true;
         }
-    });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
-            Ok(_) => return port,
-            Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(50)).await,
-            Err(e) => panic!("could not connect to the relay on port {port}: {e}"),
+        sleep(Duration::from_millis(25)).await;
+    }
+    if server.is_finished() {
+        // Why it exited (a bind error names the address), for the test that
+        // ends up without a server.
+        eprintln!("relay on port {port} exited: {:?}", server.await);
+    } else {
+        // Up, but the port answers as something else: stop it so it does not
+        // go on holding the port beside the listener that got there first.
+        server.abort();
+    }
+    false
+}
+
+/// Boot the production server on a free loopback port with a tweaked config;
+/// returns the port once this server answers on it. A port lost to another
+/// process between picking and binding costs one attempt, not the test.
+async fn boot(pool: sqlx::PgPool, tweak: impl Fn(&mut Config)) -> u16 {
+    const ATTEMPTS: usize = 5;
+    for _ in 0..ATTEMPTS {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        if start_on(port, pool.clone(), &tweak, Duration::from_secs(5)).await {
+            return port;
         }
+        eprintln!("relay did not come up on port {port}; trying another");
+    }
+    panic!("relay did not come up on any of {ATTEMPTS} ports");
+}
+
+/// The harness itself: a port another listener holds is never reported as
+/// the relay, whether the relay failed to bind it (the wildcard address is
+/// held) or bound beside it (loopback alone is held, which some systems
+/// allow; there only the name check tells the two apart). Needs no database:
+/// the server gets to its bind without one.
+#[tokio::test]
+async fn a_port_another_listener_holds_is_not_taken_for_the_relay() {
+    for held in ["0.0.0.0:0", "127.0.0.1:0"] {
+        let other = std::net::TcpListener::bind(held).expect("bind");
+        let port = other.local_addr().unwrap().port();
+        let up = start_on(port, unreachable_pool().await, &|_: &mut Config| {}, Duration::from_secs(1)).await;
+        assert!(!up, "a listener on {held} was taken for the relay");
     }
 }
 
@@ -316,23 +437,6 @@ where
             other => panic!("no {typ} frame: {other:?}"),
         }
     }
-}
-
-/// `GET /metrics` as the relay prints it (body only).
-async fn metrics_body(port: u16) -> String {
-    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.expect("connect");
-    stream
-        .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .await
-        .expect("request");
-    let mut response = String::new();
-    timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
-        .await
-        .expect("metrics response")
-        .expect("read");
-    let (head, body) = response.split_once("\r\n\r\n").expect("http response");
-    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
-    body.to_string()
 }
 
 #[tokio::test]
@@ -365,7 +469,7 @@ async fn live_subscriber_gets_no_blocked_kind_and_metrics_count_the_refusal() {
     assert_eq!(first[1], "live", "{first}");
     assert_eq!(first[2]["id"], carried.id, "the blocked kind reached a live subscriber: {first}");
 
-    let body = metrics_body(port).await;
+    let body = http_get(port, "/metrics", Duration::from_secs(5)).await.expect("GET /metrics");
     assert!(
         body.lines().any(|l| l == "relay_blocked_kind_refused_total 1"),
         "refusal not counted in /metrics:\n{body}"

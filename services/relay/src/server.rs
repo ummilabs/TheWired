@@ -170,7 +170,7 @@ pub struct Metrics {
     pub wrap_gate_would_deny: AtomicU64,
     /// Anonymous REQs for kind 1059 answered under `warn` (`enforce` closes them).
     pub wrap_gate_would_deny_reqs: AtomicU64,
-    /// Published events refused because their kind is in `RELAY_BLOCKED_KINDS`.
+    /// Events from clients refused because their kind is in `RELAY_BLOCKED_KINDS`.
     pub blocked_kind_refused: AtomicU64,
 }
 
@@ -269,7 +269,13 @@ pub async fn run(config: Config, pool: Db) -> anyhow::Result<()> {
     }
     tracing::info!(gate = ?config.wrap_auth_gate, "Gift-wrap AUTH gate mode");
     if !config.blocked_kinds.is_empty() {
-        tracing::info!(kinds = ?config.blocked_kinds, "Refusing published events of blocked kinds");
+        tracing::info!(kinds = ?config.blocked_kinds, "Refusing events of blocked kinds from clients");
+        for kind in config.ineffective_blocked_kinds() {
+            tracing::warn!(
+                kind,
+                "RELAY_BLOCKED_KINDS lists a relay-generated kind: clients can never publish it and the relay still writes its own"
+            );
+        }
     }
 
     let mut auth_relay_urls = vec![relay_url.clone()];

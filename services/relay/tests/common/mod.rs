@@ -61,6 +61,18 @@ pub async fn try_connect_pool() -> Result<PgPool, String> {
         .map_err(|e| format!("failed to connect to {}: {e}", test_db_url()))
 }
 
+/// A store nothing can reach: the pool never connects and every acquire
+/// fails at once. For tests of what the relay answers before its first
+/// lookup; they need no Postgres, and an answer that is not an `error:` was
+/// produced without touching the database.
+pub async fn unreachable_pool() -> PgPool {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy(&test_db_url())
+        .expect("lazy pool");
+    pool.close().await;
+    pool
+}
+
 /// Apply migrations once per test process, then TRUNCATE per-test state.
 ///
 /// We apply BOTH the relay's own migrations (`relay.events` etc.) AND a small

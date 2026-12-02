@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::nostr::event::is_relay_generated_kind;
 use crate::nostr::firehose::FirehosePolicy;
 use crate::nostr::wrap_gate::{WrapAuthGate, WrapIntakeGate};
 
@@ -53,10 +54,13 @@ pub struct Config {
     pub public_relay_url: Option<String>,
 
     // ── Refused kinds ──
-    /// Kinds this relay does not carry. A published event of a listed kind is
-    /// answered `OK false blocked:` and is neither stored nor broadcast; REQs
-    /// are untouched. Empty (default) refuses nothing.
-    /// `RELAY_BLOCKED_KINDS`, comma-separated integers.
+    /// Kinds this relay refuses from clients. An event of a listed kind that
+    /// a client publishes is answered `OK false blocked:` and is neither
+    /// stored nor broadcast; REQs are untouched. Events the relay signs
+    /// itself are not affected, so listing one of their kinds changes
+    /// nothing the relay carries ([`Config::ineffective_blocked_kinds`]).
+    /// Empty (default) refuses nothing. `RELAY_BLOCKED_KINDS`,
+    /// comma-separated integers.
     pub blocked_kinds: BTreeSet<i32>,
 
     // ── Rate limits (always on; the Caddy proxy routes the relay around the
@@ -261,6 +265,13 @@ impl Config {
     pub fn is_ingest(&self, pubkey: &str) -> bool {
         self.ingest_pubkeys.iter().any(|p| p == pubkey)
     }
+
+    /// The listed kinds whose listing changes nothing the relay carries: the
+    /// ones only the relay signs. A client can never publish them, listed or
+    /// not, and the list does not apply to what the relay writes itself.
+    pub fn ineffective_blocked_kinds(&self) -> Vec<i32> {
+        self.blocked_kinds.iter().copied().filter(|kind| is_relay_generated_kind(*kind)).collect()
+    }
 }
 
 #[cfg(test)]
@@ -299,5 +310,16 @@ mod tests {
         let (parsed, rejected) = parse_blocked_kinds("20000, wraps, 20001x, 2 0, 20000.5, 99999999999, 7");
         assert_eq!(parsed.into_iter().collect::<Vec<_>>(), vec![7, 20000]);
         assert_eq!(rejected, vec!["wraps", "20001x", "2 0", "20000.5", "99999999999"]);
+    }
+
+    #[test]
+    fn ineffective_blocked_kinds_are_the_listed_relay_generated_ones() {
+        let listing = |raw: &str| Config { blocked_kinds: parse_blocked_kinds(raw).0, ..Config::default() };
+        assert!(Config::default().ineffective_blocked_kinds().is_empty());
+        assert!(listing("4, 9007, 20000, 38999, 39010").ineffective_blocked_kinds().is_empty());
+        assert_eq!(
+            listing("39002, 4, 39000, 20000, 39009, 38999, 39010").ineffective_blocked_kinds(),
+            vec![39000, 39002, 39009]
+        );
     }
 }
