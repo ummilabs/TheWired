@@ -14,8 +14,8 @@
       "gzip": 23552
     },
     "chunk:livekitClient.js": {
-      "raw": 611328,
-      "gzip": 156672
+      "raw": 619520,
+      "gzip": 160768
     },
     "chunk:hls.js": {
       "raw": 612352,
