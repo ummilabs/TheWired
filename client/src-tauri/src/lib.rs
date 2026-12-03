@@ -230,14 +230,14 @@ pub fn run() {
     // so that third-party iframes (YouTube embeds) get a valid HTTP Referer header.
     // Fixed port so localStorage/IndexedDB persist across launches (storage is origin-scoped).
     // The port is bound BEFORE the window is pointed at it (see localhost.rs).
-    // A failure is only reported after `build` below: when the port is held
-    // by this app's own first copy, the single-instance plugin has handed
-    // over to it and ended this one by then.
+    // It is bound after `build` below: by then the single-instance plugin has
+    // handed a second launch over to the copy already running and ended it,
+    // and the window does not exist yet (it is created in `setup`, when the
+    // event loop starts), so waiting for a busy port shows nothing half-made.
     #[cfg(not(dev))]
-    let (asset_listeners, asset_port_error) = match localhost::bind() {
-        Ok(listeners) => (listeners, None),
-        Err(e) => (Vec::new(), Some(e)),
-    };
+    let asset_listeners: std::sync::Arc<std::sync::Mutex<Option<Vec<std::net::TcpListener>>>> = Default::default();
+    #[cfg(not(dev))]
+    let listeners_for_setup = asset_listeners.clone();
 
     let app = builder
         .setup(move |app| {
@@ -258,11 +258,17 @@ pub fn run() {
             llm::reap_on_startup(app.handle());
 
             // In production, serve the bundle on the port we already own and
-            // navigate to it for IPC access.
+            // navigate to it for IPC access. Never navigate without owning it:
+            // whatever else listens there would get the window and its IPC.
             #[cfg(not(dev))]
             {
                 use tauri::Manager;
-                localhost::serve(app.handle(), asset_listeners);
+                let listeners = listeners_for_setup
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("the asset port is acquired before the app runs");
+                localhost::serve(app.handle(), listeners);
                 let main_window = app.get_webview_window("main")
                     .expect("main window not found");
                 let url: tauri::Url = format!("http://localhost:{}", localhost::PORT).parse().unwrap();
@@ -317,20 +323,13 @@ pub fn run() {
         .build(context)
         .expect("error while running tauri application");
 
-    // Some other program holds the port. No window exists yet.
+    // Take the asset port: waited for while it is busy (an old copy still
+    // closing after an update), then asked about with Try Again. No window
+    // exists yet. Ends the process if the person chooses Quit.
     #[cfg(not(dev))]
-    if let Some(e) = asset_port_error {
-        log::error!("refusing to start: {e}");
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("The Wired can't start")
-            .set_description(format!(
-                "Another program is using local port {}, which The Wired needs to show its interface safely.\n\n{}\n\nClose that program and open The Wired again.",
-                localhost::PORT, e
-            ))
-            .set_buttons(rfd::MessageButtons::Ok)
-            .show();
-        std::process::exit(1);
+    {
+        let listeners = localhost::acquire();
+        *asset_listeners.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(listeners);
     }
 
     app.run(|app, event| {

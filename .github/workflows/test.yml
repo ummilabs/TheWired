@@ -189,13 +189,15 @@ jobs:
       # generate_context! needs frontendDist to exist; the shell compiles
       # against an empty one, the web build is not under test here. The second
       # check builds the release configuration (`tauri build` turns on
-      # custom-protocol), which compiles the `cfg(not(dev))` code paths.
+      # custom-protocol), which compiles the `cfg(not(dev))` code paths, and runs
+      # the tests that only exist there (the production asset port).
       - name: Check, and run the NIP-44, IPC permission, version parity, background mode and AI engine tests
         working-directory: client/src-tauri
         run: |
           mkdir -p ../dist
           cargo check --locked --all-targets
           cargo check --locked --features tauri/custom-protocol
+          cargo test --locked --features tauri/custom-protocol --lib localhost::
           cargo test --locked --lib nip44::
           cargo test --locked --lib ipc_acl_tests::
           cargo test --locked --lib version_parity_tests::
