@@ -47,7 +47,7 @@ export function UpdateOverlay({
               Updating to v{version}
             </p>
             <p className="mt-1 text-xs text-muted">
-              Downloading... {progress ?? 0}%
+              {progress === 100 ? "Installing..." : `Downloading... ${progress ?? 0}%`}
             </p>
           </>
         ) : status === "ready" ? (

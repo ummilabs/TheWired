@@ -448,7 +448,7 @@ function UpdateSection() {
         {status === "downloading" && (
           <div className="flex w-full flex-col gap-1">
             <div className="flex items-center justify-between text-sm text-muted">
-              <span>Downloading...</span>
+              <span>{progress === 100 ? "Installing..." : "Downloading..."}</span>
               <span>{progress ?? 0}%</span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-faint">

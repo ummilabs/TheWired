@@ -80,10 +80,14 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
             }));
           }
         } else if (event.event === "Finished") {
-          setState((s) => ({ ...s, status: "ready", progress: 100 }));
+          // The download is done, the install is not: the update is unpacked
+          // and put in place after this event. Restarting now would kill that
+          // half way, and the app would come back as the old version.
+          setState((s) => ({ ...s, progress: 100 }));
         }
       });
 
+      // Only now is the new version in place.
       setState((s) => ({ ...s, status: "ready", progress: 100 }));
     } catch (err) {
       setState((s) => ({
