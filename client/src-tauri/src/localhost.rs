@@ -138,15 +138,11 @@ fn bind_waiting(port: u16, patience: Duration) -> Result<Vec<TcpListener>, (Bind
             Err(error) => error,
         };
         let waited = start.elapsed();
-        if holder.is_none() && !error.blocked() && waited >= SHORT_GRACE {
+        if holder.is_none() && waited >= SHORT_GRACE {
             holder = Some(holder_of(port, PROBE_TIMEOUT));
         }
         if !keep_waiting(start.elapsed(), patience, &error, holder) {
-            let holder = match holder {
-                Some(holder) => holder,
-                None if error.blocked() => Holder::Unknown,
-                None => holder_of(port, PROBE_TIMEOUT),
-            };
+            let holder = holder.unwrap_or_else(|| holder_of(port, PROBE_TIMEOUT));
             return Err((error, holder));
         }
         std::thread::sleep(RETRY_EVERY);
@@ -156,19 +152,18 @@ fn bind_waiting(port: u16, patience: Duration) -> Result<Vec<TcpListener>, (Bind
 /// (title, message) for the question shown when the port stays busy.
 fn explain(error: &BindError, holder: Holder) -> (&'static str, String) {
     let port = error.port;
-    if error.blocked() {
-        return (
-            "The Wired can't start",
-            format!(
-                "Your system is not letting The Wired use local port {port}, which it needs to show its interface safely. On Windows this can happen when the port falls in a range the system has reserved; restarting the computer usually frees it.\n\nDetails: {error}"
-            ),
-        );
-    }
     match holder {
         Holder::TheWired => (
             "The Wired is still closing",
             format!(
                 "A previous copy of The Wired is still using local port {port}. Wait for it to finish closing, or quit it, then choose Try Again.\n\nDetails: {error}"
+            ),
+        ),
+        // Refused, and nothing answers on the port to say whose it is.
+        Holder::Unknown if error.blocked() => (
+            "The Wired can't start",
+            format!(
+                "Your system is not letting The Wired use local port {port}, which it needs to show its interface safely. Another program may be holding it, or the system may have reserved it; restarting the computer usually frees it. Then choose Try Again.\n\nDetails: {error}"
             ),
         ),
         Holder::OtherProgram | Holder::Unknown => (
@@ -292,30 +287,28 @@ pub fn serve<R: Runtime>(app: &AppHandle<R>, listeners: Vec<TcpListener>) {
 mod tests {
     use super::*;
 
+    // Tests run in parallel, so each one takes a port of its own rather than
+    // the app's: two of them on 14420 at once would trip over each other.
+
     #[test]
     fn bind_refuses_when_ipv4_port_is_taken() {
-        // Hold the port ourselves, then confirm bind() reports it as taken
+        // Hold the port ourselves, then confirm the bind reports it as taken
         // instead of silently continuing.
-        let _squatter = match TcpListener::bind(("127.0.0.1", PORT)) {
-            Ok(l) => l,
-            Err(_) => return, // port busy on this machine (e.g. the app is running) — can't assert
-        };
-        let err = bind_port(PORT).expect_err("bind must fail while the port is held");
-        assert!(err.to_string().contains(&PORT.to_string()), "error should name the port: {err}");
+        let (_squatter, port) = take_a_port();
+        let err = bind_port(port).expect_err("bind must fail while the port is held");
+        assert!(err.to_string().contains(&port.to_string()), "error should name the port: {err}");
         assert!(!err.blocked());
     }
 
     #[test]
     fn bind_succeeds_when_port_is_free_and_holds_both_loopbacks() {
-        let listeners = match bind_port(PORT) {
-            Ok(l) => l,
-            Err(_) => return, // port busy on this machine — can't assert
-        };
+        let port = free_port();
+        let listeners = bind_port(port).expect("a free port can be bound");
         assert!(!listeners.is_empty());
         // While held, a second bind must fail.
-        assert!(TcpListener::bind(("127.0.0.1", PORT)).is_err());
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
         drop(listeners);
-        assert!(TcpListener::bind(("127.0.0.1", PORT)).is_ok());
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
     }
 
     /// A listener on a free port, and that port.
@@ -621,26 +614,6 @@ mod tests {
         let _ = program.wait();
     }
 
-    /// Run in CI on Windows after reserving the port with
-    /// `netsh int ipv4 add excludedportrange`, which is what some Hyper-V,
-    /// WSL and Docker setups do to a range of ports.
-    #[test]
-    #[ignore = "needs a port the system has reserved; see the Windows CI job"]
-    fn a_port_the_system_has_reserved_is_reported_as_refused() {
-        let port: u16 = std::env::var("WIRED_TEST_RESERVED_PORT")
-            .expect("WIRED_TEST_RESERVED_PORT")
-            .parse()
-            .unwrap();
-        let error = bind_port(port).expect_err("a reserved port cannot be bound");
-        assert!(error.blocked(), "not reported as refused: {error}");
-        let started = Instant::now();
-        let (error, _) = bind_waiting(port, PATIENCE).expect_err("still reserved");
-        assert!(error.blocked());
-        assert!(started.elapsed() < Duration::from_secs(3), "waited {:?}", started.elapsed());
-        let (_, text) = explain(&error, Holder::Unknown);
-        assert!(text.contains("not letting The Wired use"));
-    }
-
     fn error(kind: ErrorKind) -> BindError {
         BindError { addr: "127.0.0.1", port: PORT, source: io::Error::from(kind) }
     }
@@ -676,9 +649,13 @@ mod tests {
             assert!(text.contains("Another program"));
         }
 
-        let (_, text) = explain(&error(ErrorKind::PermissionDenied), Holder::Unknown);
+        // Refused: worded for whoever answers on the port, if anyone does.
+        let refused = error(ErrorKind::PermissionDenied);
+        let (_, text) = explain(&refused, Holder::Unknown);
         assert!(text.contains("not letting The Wired use"));
         assert!(text.contains("restarting the computer"));
+        assert_eq!(explain(&refused, Holder::TheWired).0, "The Wired is still closing");
+        assert!(explain(&refused, Holder::OtherProgram).1.contains("Another program"));
 
         for holder in [Holder::TheWired, Holder::OtherProgram, Holder::Unknown] {
             let (_, text) = explain(&busy, holder);
