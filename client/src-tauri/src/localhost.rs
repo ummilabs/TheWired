@@ -183,31 +183,64 @@ fn explain(error: &BindError, holder: Holder) -> (&'static str, String) {
 /// How many times Try Again is offered before giving up.
 const MAX_ASKS: u32 = 20;
 
-/// The port, waited for and, if it stays busy, asked about. Called before the
-/// app's window exists. Ends the process when the person chooses Quit.
-pub fn acquire() -> Vec<TcpListener> {
-    let mut patience = PATIENCE;
+const TRY_AGAIN: &str = "Try Again";
+const QUIT: &str = "Quit";
+
+/// What the person chose in the question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    TryAgain,
+    Quit,
+}
+
+/// Reads the dialog's result. Anything but Try Again (closing the dialog
+/// included) means Quit.
+fn answer_from(result: &rfd::MessageDialogResult) -> Answer {
+    match result {
+        rfd::MessageDialogResult::Ok => Answer::TryAgain,
+        rfd::MessageDialogResult::Custom(label) if label == TRY_AGAIN => Answer::TryAgain,
+        _ => Answer::Quit,
+    }
+}
+
+fn ask_with_dialog(title: &str, message: &str) -> Answer {
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title(title)
+        .set_description(message)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(TRY_AGAIN.into(), QUIT.into()))
+        .show();
+    answer_from(&result)
+}
+
+/// `port`, waited for and, while it stays busy, asked about through `ask`.
+/// `None` when the person chose Quit, or after `MAX_ASKS` questions.
+fn acquire_port(
+    port: u16,
+    first_patience: Duration,
+    retry_patience: Duration,
+    mut ask: impl FnMut(&str, &str) -> Answer,
+) -> Option<Vec<TcpListener>> {
+    let mut patience = first_patience;
     for _ in 0..MAX_ASKS {
-        let (error, holder) = match bind_waiting(PORT, patience) {
-            Ok(listeners) => return listeners,
+        let (error, holder) = match bind_waiting(port, patience) {
+            Ok(listeners) => return Some(listeners),
             Err(failure) => failure,
         };
         log::error!("asset port busy ({holder:?}): {error}");
         let (title, message) = explain(&error, holder);
-        let answer = rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title(title)
-            .set_description(message)
-            .set_buttons(rfd::MessageButtons::OkCancelCustom("Try Again".into(), "Quit".into()))
-            .show();
-        let again = matches!(&answer, rfd::MessageDialogResult::Ok)
-            || matches!(&answer, rfd::MessageDialogResult::Custom(label) if label == "Try Again");
-        if !again {
-            break;
+        if ask(title, &message) == Answer::Quit {
+            return None;
         }
-        patience = RETRY_PATIENCE;
+        patience = retry_patience;
     }
-    std::process::exit(1);
+    None
+}
+
+/// The port, waited for and, if it stays busy, asked about. Called before the
+/// app's window exists. Ends the process when the person chooses Quit.
+pub fn acquire() -> Vec<TcpListener> {
+    acquire_port(PORT, PATIENCE, RETRY_PATIENCE, ask_with_dialog).unwrap_or_else(|| std::process::exit(1))
 }
 
 /// Serve the bundled frontend on each listener (one thread per listener).
@@ -382,6 +415,230 @@ mod tests {
 
         assert_eq!(holder, Holder::TheWired);
         assert!(started.elapsed() >= Duration::from_millis(1800));
+    }
+
+    // ── the question ───────────────────────────────────────────────────────
+
+    #[test]
+    fn only_try_again_tries_again() {
+        use rfd::MessageDialogResult as R;
+        assert_eq!(answer_from(&R::Custom(TRY_AGAIN.into())), Answer::TryAgain);
+        assert_eq!(answer_from(&R::Ok), Answer::TryAgain);
+        assert_eq!(answer_from(&R::Custom(QUIT.into())), Answer::Quit);
+        // Closing the dialog, or anything unexpected, quits.
+        assert_eq!(answer_from(&R::Cancel), Answer::Quit);
+        assert_eq!(answer_from(&R::No), Answer::Quit);
+        assert_eq!(answer_from(&R::Custom("something else".into())), Answer::Quit);
+    }
+
+    #[test]
+    fn a_free_port_is_taken_without_asking() {
+        let (listener, port) = take_a_port();
+        drop(listener);
+        let mut asked = 0;
+        let got = acquire_port(port, Duration::from_secs(1), Duration::from_secs(1), |_, _| {
+            asked += 1;
+            Answer::Quit
+        });
+        assert!(got.is_some());
+        assert_eq!(asked, 0);
+    }
+
+    #[test]
+    fn try_again_takes_the_port_once_the_other_program_has_closed() {
+        let (listener, port) = take_a_port();
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        // Another program on the port, until told to close.
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            loop {
+                if stopped.try_recv().is_ok() {
+                    return; // drops the listener: the port is free
+                }
+                if let Ok((mut stream, _)) = listener.accept() {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut request = [0u8; 1024];
+                    let _ = stream.read(&mut request);
+                    let _ = stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 13\r\n\r\nnot the wired");
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+
+        let mut questions: Vec<(String, String)> = Vec::new();
+        let got = acquire_port(port, Duration::from_secs(10), Duration::from_secs(3), |title, message| {
+            questions.push((title.to_string(), message.to_string()));
+            // The person closes the other program, then chooses Try Again.
+            stop.send(()).unwrap();
+            Answer::TryAgain
+        });
+
+        let listeners = got.expect("Try Again took the port");
+        assert_eq!(listeners[0].local_addr().unwrap().port(), port);
+        assert_eq!(questions.len(), 1);
+        assert_eq!(questions[0].0, "The Wired can't start");
+        assert!(questions[0].1.contains("Another program"), "{}", questions[0].1);
+    }
+
+    #[test]
+    fn quit_gives_up_after_one_question() {
+        let (listener, port) = take_a_port();
+        answer_with(listener, "<html>not the wired</html>");
+        let mut asked = 0;
+        let got = acquire_port(port, Duration::from_millis(300), Duration::from_millis(300), |_, _| {
+            asked += 1;
+            Answer::Quit
+        });
+        assert!(got.is_none());
+        assert_eq!(asked, 1);
+    }
+
+    #[test]
+    fn try_again_is_not_offered_forever() {
+        let (listener, port) = take_a_port();
+        answer_with(listener, "<html>not the wired</html>");
+        let mut asked = 0;
+        let got = acquire_port(port, Duration::from_millis(50), Duration::from_millis(50), |_, _| {
+            asked += 1;
+            Answer::TryAgain
+        });
+        assert!(got.is_none());
+        assert_eq!(asked, MAX_ASKS);
+    }
+
+    // ── another process on the port ────────────────────────────────────────
+    //
+    // The cases that matter happen across processes: an old copy of the app,
+    // or the installer that started this one, letting go of the port. These
+    // tests start this test binary again as that other process.
+
+    const HOLD_PORT: &str = "WIRED_TEST_HOLD_PORT";
+    const HOLD_MS: &str = "WIRED_TEST_HOLD_MS";
+    const HOLD_PAGE: &str = "WIRED_TEST_HOLD_PAGE";
+
+    /// Not a test of its own: the body of the other process. It holds the
+    /// port, answers every connection with the page and closes it first (so
+    /// the closed connections linger on its side), then exits.
+    #[test]
+    #[ignore = "run by the tests below as a separate process"]
+    fn hold_port_in_another_process() {
+        let Ok(port) = std::env::var(HOLD_PORT) else { return };
+        let port: u16 = port.parse().unwrap();
+        let hold = Duration::from_millis(std::env::var(HOLD_MS).unwrap().parse().unwrap());
+        let page = std::env::var(HOLD_PAGE).unwrap_or_default();
+        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the holder could not take the port");
+        listener.set_nonblocking(true).unwrap();
+        let until = Instant::now() + hold;
+        while Instant::now() < until {
+            if let Ok((mut stream, _)) = listener.accept() {
+                stream.set_nonblocking(false).unwrap();
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let mut request = [0u8; 1024];
+                let _ = stream.read(&mut request);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.0 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{page}",
+                    page.len()
+                );
+                drop(stream);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Start the other process holding `port` for `hold`, and wait until it has it.
+    fn another_process_holds(port: u16, hold: Duration, page: &str) -> std::process::Child {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "localhost::tests::hold_port_in_another_process", "--test-threads=1"])
+            .env(HOLD_PORT, port.to_string())
+            .env(HOLD_MS, hold.as_millis().to_string())
+            .env(HOLD_PAGE, page)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            assert!(Instant::now() < deadline, "the other process never took the port");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        child
+    }
+
+    fn free_port() -> u16 {
+        let (listener, port) = take_a_port();
+        drop(listener);
+        port
+    }
+
+    #[test]
+    fn waits_for_another_copy_of_the_app_to_let_go_of_the_port() {
+        let port = free_port();
+        let mut old_copy = another_process_holds(port, Duration::from_millis(2500), "<title>The Wired</title>");
+        let started = Instant::now();
+
+        let listeners = bind_waiting(port, PATIENCE).expect("taken once the old copy exited");
+
+        assert!(started.elapsed() >= Duration::from_millis(1500), "took it too early: {:?}", started.elapsed());
+        assert!(started.elapsed() < PATIENCE);
+        assert_eq!(listeners[0].local_addr().unwrap().port(), port);
+        old_copy.wait().unwrap();
+    }
+
+    #[test]
+    fn the_port_is_free_the_moment_the_previous_holder_has_exited() {
+        // The previous holder served pages and closed those connections
+        // itself, so they linger on its side for a while (TIME_WAIT). That
+        // must not keep the port from being taken again: if it did, a few
+        // seconds of waiting would not be enough.
+        let port = free_port();
+        let mut holder = another_process_holds(port, Duration::from_millis(1500), "<title>The Wired</title>");
+        for _ in 0..3 {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            stream.write_all(b"GET / HTTP/1.0\r\n\r\n").unwrap();
+            let mut page = Vec::new();
+            let _ = stream.read_to_end(&mut page);
+            assert!(!page.is_empty(), "the holder answered");
+        }
+        holder.wait().unwrap();
+
+        let listeners = bind_port(port).expect("the port is free once its holder has exited");
+        assert_eq!(listeners[0].local_addr().unwrap().port(), port);
+    }
+
+    #[test]
+    fn another_program_in_another_process_is_recognised_quickly() {
+        let port = free_port();
+        let mut program = another_process_holds(port, Duration::from_secs(8), "<html>some other server</html>");
+        let started = Instant::now();
+
+        let (_, holder) = bind_waiting(port, PATIENCE).expect_err("the port stays busy");
+
+        assert_eq!(holder, Holder::OtherProgram);
+        assert!(started.elapsed() < Duration::from_secs(4), "waited {:?}", started.elapsed());
+        let _ = program.kill();
+        let _ = program.wait();
+    }
+
+    /// Run in CI on Windows after reserving the port with
+    /// `netsh int ipv4 add excludedportrange`, which is what some Hyper-V,
+    /// WSL and Docker setups do to a range of ports.
+    #[test]
+    #[ignore = "needs a port the system has reserved; see the Windows CI job"]
+    fn a_port_the_system_has_reserved_is_reported_as_refused() {
+        let port: u16 = std::env::var("WIRED_TEST_RESERVED_PORT")
+            .expect("WIRED_TEST_RESERVED_PORT")
+            .parse()
+            .unwrap();
+        let error = bind_port(port).expect_err("a reserved port cannot be bound");
+        assert!(error.blocked(), "not reported as refused: {error}");
+        let started = Instant::now();
+        let (error, _) = bind_waiting(port, PATIENCE).expect_err("still reserved");
+        assert!(error.blocked());
+        assert!(started.elapsed() < Duration::from_secs(3), "waited {:?}", started.elapsed());
+        let (_, text) = explain(&error, Holder::Unknown);
+        assert!(text.contains("not letting The Wired use"));
     }
 
     fn error(kind: ErrorKind) -> BindError {

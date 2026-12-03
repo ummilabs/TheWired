@@ -204,6 +204,44 @@ jobs:
           cargo test --locked --lib background::
           cargo test --locked --lib llm::
 
+  # ── Tauri shell on Windows ─────────────────────
+  # The production asset port (localhost.rs) follows Windows' socket rules on
+  # Windows, where an update is installed by an installer that starts the new
+  # version itself while the old one may still be letting go of the port.
+  # These tests take the port across processes, check that the previous
+  # holder's closed connections do not keep it busy, and that a port Windows
+  # has reserved is reported as refused. The background-mode tests run here
+  # too, for their Windows branches (tray, wording).
+  tauri-windows:
+    name: Tauri Shell Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10)
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client/src-tauri
+
+      - name: Asset port and background mode tests
+        working-directory: client/src-tauri
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests::
+
+      - name: A port Windows has reserved is reported as refused
+        working-directory: client/src-tauri
+        shell: pwsh
+        run: |
+          netsh int ipv4 add excludedportrange protocol=tcp startport=14899 numberofports=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:WIRED_TEST_RESERVED_PORT = "14899"
+          cargo test --locked --features tauri/custom-protocol --lib -- --ignored --exact localhost::tests::a_port_the_system_has_reserved_is_reported_as_refused
+
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:
     name: Backend Tests
