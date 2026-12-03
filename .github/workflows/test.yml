@@ -189,18 +189,48 @@ jobs:
       # generate_context! needs frontendDist to exist; the shell compiles
       # against an empty one, the web build is not under test here. The second
       # check builds the release configuration (`tauri build` turns on
-      # custom-protocol), which compiles the `cfg(not(dev))` code paths.
+      # custom-protocol), which compiles the `cfg(not(dev))` code paths, and runs
+      # the tests that only exist there (the production asset port).
       - name: Check, and run the NIP-44, IPC permission, version parity, background mode and AI engine tests
         working-directory: client/src-tauri
         run: |
           mkdir -p ../dist
           cargo check --locked --all-targets
           cargo check --locked --features tauri/custom-protocol
+          cargo test --locked --features tauri/custom-protocol --lib localhost::
           cargo test --locked --lib nip44::
           cargo test --locked --lib ipc_acl_tests::
           cargo test --locked --lib version_parity_tests::
           cargo test --locked --lib background::
           cargo test --locked --lib llm::
+
+  # ── Tauri shell on Windows ─────────────────────
+  # The production asset port (localhost.rs) follows Windows' socket rules on
+  # Windows, where an update is installed by an installer that starts the new
+  # version itself while the old one may still be letting go of the port.
+  # These tests take the port across processes and check that the previous
+  # holder's closed connections do not keep it busy. The background-mode
+  # tests run here too, for their Windows branches (tray, wording).
+  tauri-windows:
+    name: Tauri Shell Tests (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10)
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client/src-tauri
+
+      - name: Asset port and background mode tests
+        working-directory: client/src-tauri
+        shell: bash
+        run: |
+          mkdir -p ../dist
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:

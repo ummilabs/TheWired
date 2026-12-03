@@ -402,6 +402,17 @@ occluded-window capture quirks (`PrintWindow`), and no system audio through
 this path. Ship behind a "Custom window picker" toggle with the OS picker as the
 fallback. Estimate: 3–5 days for both platforms including permission prompts.
 
+**The floating "is sharing a window" bar on Windows** (checked 2026-12-02)
+also comes from `getDisplayMedia`: WebView2 shows Chromium's capture bar, and
+it names the page's origin, so it reads "http://localhost:14420 is sharing a
+window". WebView2 has no API to rename or hide it (`ScreenCaptureStarting` can
+only cancel the capture), and Chromium decides whether to show it per request,
+with no command-line switch or feature. Serving from another origin would wipe
+everyone's stored data and still show a URL. Its Stop sharing button works:
+LiveKit unpublishes the ended track and the app's own "You're sharing your
+screen" pill goes away with it. The native pipeline above is the only way to
+drop the bar.
+
 **Where:** `client/src-tauri/src/` (new `screencap.rs` + IPC commands),
 `client/src/features/voice/devices/` (picker UI), `lib/webrtc/livekitClient.ts`
 (`setScreenShareEnabled` gains a `source` option that publishes a canvas track
