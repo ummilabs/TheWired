@@ -200,6 +200,7 @@ jobs:
           cargo test --locked --lib ipc_acl_tests::
           cargo test --locked --lib version_parity_tests::
           cargo test --locked --lib background::
+          cargo test --locked --lib relaunch::
           cargo test --locked --lib llm::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────

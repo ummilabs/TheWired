@@ -80,10 +80,14 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
             }));
           }
         } else if (event.event === "Finished") {
-          setState((s) => ({ ...s, status: "ready", progress: 100 }));
+          // The download is done, the install is not: the update is unpacked
+          // and put in place after this event. Restarting now would kill that
+          // half way, and the app would come back as the old version.
+          setState((s) => ({ ...s, progress: 100 }));
         }
       });
 
+      // Only now is the new version in place.
       setState((s) => ({ ...s, status: "ready", progress: 100 }));
     } catch (err) {
       setState((s) => ({
@@ -96,8 +100,11 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
 
   const relaunch = useCallback(async () => {
     try {
-      const { relaunch: tauriRelaunch } = await import("@tauri-apps/plugin-process");
-      await tauriRelaunch();
+      // The app's own restart (`src-tauri/src/relaunch.rs`), not the process
+      // plugin's: on macOS that one starts the new copy while this one is
+      // still running, and the Dock then shows the app twice.
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("app_relaunch");
     } catch {
       // Fallback: exit the app
       const { exit } = await import("@tauri-apps/plugin-process");
