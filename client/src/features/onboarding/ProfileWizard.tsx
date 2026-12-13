@@ -261,6 +261,14 @@ export function ProfileWizard() {
     });
   };
 
+  // A domain picked under the address field moves the address without
+  // counting as a manual edit, so the name in front keeps following the
+  // username until the field itself is typed in.
+  const pickNip05Domain = (next: string) => {
+    setForm((prev) => ({ ...prev, nip05: next }));
+    scheduleNip05Check(next);
+  };
+
   const handleCopy = useCallback(() => {
     navigator.clipboard.writeText(npub);
     setCopied(true);
@@ -442,6 +450,7 @@ export function ProfileWizard() {
                 nip05Status={nip05Status}
                 nip05Domains={nip05Domains}
                 onUpdate={updateField}
+                onPickNip05Domain={pickNip05Domain}
                 onNext={goNext}
                 onBack={goBack}
               />
@@ -855,6 +864,7 @@ function AdvancedStep({
   nip05Status,
   nip05Domains,
   onUpdate,
+  onPickNip05Domain,
   onNext,
   onBack,
 }: {
@@ -862,6 +872,7 @@ function AdvancedStep({
   nip05Status: Nip05Status;
   nip05Domains: readonly string[];
   onUpdate: (field: keyof Kind0Profile, value: string) => void;
+  onPickNip05Domain: (next: string) => void;
   onNext: () => void;
   onBack: () => void;
 }) {
@@ -918,7 +929,7 @@ function AdvancedStep({
                 value={form.nip05 ?? ""}
                 domains={nip05Domains}
                 fallbackName={sanitizeNip05Username(form.name ?? "")}
-                onChange={(next) => onUpdate("nip05", next)}
+                onChange={onPickNip05Domain}
               />
             )}
           </div>
