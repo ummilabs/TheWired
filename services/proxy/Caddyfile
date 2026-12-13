@@ -68,9 +68,15 @@ thewired.app {
 	request_header -X-Client-Ip
 	request_header -X-Gateway-Auth
 
-	# NIP-05 identity verification — must be served from the root domain
+	# NIP-05 identity verification — must be served from the root domain.
+	# `defer` writes the CORS header after the backend answered, replacing the
+	# one the backend sets itself: set up front, the two were both sent, and a
+	# browser refuses a response that carries the header twice.
 	handle /.well-known/nostr.json {
-		header Access-Control-Allow-Origin "*"
+		header {
+			Access-Control-Allow-Origin "*"
+			defer
+		}
 		reverse_proxy backend:3002
 	}
 
@@ -128,12 +134,36 @@ thewired.app {
 # App Store privacy and support URLs can sit on the app's domain.
 soot.win {
 	import security_headers
+
+	# The nostr.json handle below reaches the backend directly, not through the
+	# gateway, so the identity headers only the gateway may set are stripped
+	# here too (see thewired.app above).
+	request_header -X-Auth-Pubkey
+	request_header -X-Client-Ip
+	request_header -X-Gateway-Auth
+
 	redir /privacy https://thewired.app/privacy
 	redir /terms https://thewired.app/terms
 	redir /community-guidelines https://thewired.app/community-guidelines
 	redir /dmca https://thewired.app/dmca
 	redir /support https://thewired.app/support
-	reverse_proxy landing:8080
+
+	# NIP-05: a claimed name is valid as name@soot.win as well as
+	# name@thewired.app (backend NIP05_DOMAINS). Clients fetch this path from
+	# the bare domain and must not be redirected, so it is answered here, ahead
+	# of the landing site. www.soot.win and getsoot.app redirect and are not
+	# NIP-05 hosts.
+	handle /.well-known/nostr.json {
+		header {
+			Access-Control-Allow-Origin "*"
+			defer
+		}
+		reverse_proxy backend:3002
+	}
+
+	handle {
+		reverse_proxy landing:8080
+	}
 }
 
 www.soot.win, getsoot.app, www.getsoot.app {
