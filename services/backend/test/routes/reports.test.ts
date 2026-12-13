@@ -385,7 +385,9 @@ describe("operator notification", () => {
       attempts: 0,
       sentAt: null,
     }));
-    expect(collapseGroup(rows).body).toBe("3 new reports");
+    // The newest report whole, and the ones behind it counted on their own
+    // line — the same folding every other push gets (never a bare count).
+    expect(collapseGroup(rows)).toMatchObject({ title: "new report", body: "spam · a post\n+2 more" });
     expect(collapseGroup(rows).url).toBe("soot://admin/reports/id3");
   });
 
