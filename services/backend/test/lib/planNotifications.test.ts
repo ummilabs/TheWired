@@ -298,6 +298,118 @@ describe("note previews (notePreview)", () => {
   });
 });
 
+// One row per kind of notification: the exact words a lock screen is handed.
+// (A gift wrap is content-free on purpose — the phone decrypts it and draws
+// the real text; those rows are in the apps' own push tests.)
+describe("every kind of notification, word for word", () => {
+  const now = 1_700_000_000;
+  const zsk = generateSecretKey();
+  const zapRequest = (comment: string) =>
+    finalizeEvent({ kind: 9734, created_at: 1, tags: [["amount", "21000"]], content: comment }, zsk);
+  const zap = (comment: string) =>
+    ev({
+      kind: 9735,
+      pubkey: BOB,
+      tags: [
+        ["p", ME],
+        ["e", NOTE],
+        ["bolt11", invoiceForSats(21)],
+        ["description", JSON.stringify(zapRequest(comment))],
+      ],
+    });
+  const wrap = (...tags: string[][]) =>
+    ev({ kind: 1059, pubkey: "9".repeat(64), tags: [["p", ME], ...tags], content: "ciphertext" });
+  const week = String(now + 7 * 86_400);
+
+  const rows: Array<{ kind: string; event: NostrEvent; type: string; title: string; body: string }> = [
+    {
+      kind: "like",
+      event: ev({ kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" }),
+      type: "reaction",
+      title: "alice liked your note",
+      body: "my original note",
+    },
+    {
+      kind: "repost",
+      event: ev({ kind: 6, tags: [["e", NOTE], ["p", ME]], content: "{}" }),
+      type: "reaction",
+      title: "alice reposted your note",
+      body: "my original note",
+    },
+    {
+      kind: "reply",
+      event: ev({ kind: 1, tags: [["e", NOTE, "", "root"], ["p", ME]], content: "on my way" }),
+      type: "reply",
+      title: "reply from alice",
+      body: "on my way",
+    },
+    {
+      kind: "mention",
+      event: ev({ kind: 1, tags: [["p", ME]], content: `you and nostr:${nip19.npubEncode(BOB)} should hear this` }),
+      type: "mention",
+      title: "alice mentioned you",
+      body: "you and @bob should hear this",
+    },
+    {
+      kind: "zap with a comment",
+      event: zap("great set"),
+      type: "zap",
+      title: "21 sats from zed",
+      body: "great set",
+    },
+    {
+      kind: "zap without one",
+      event: zap(""),
+      type: "zap",
+      title: "21 sats from zed",
+      body: "for your note",
+    },
+    { kind: "direct message", event: wrap(), type: "dm", title: "soot", body: "new message" },
+    // A friend request is a wrap like any message: the server cannot tell.
+    { kind: "friend request", event: wrap(), type: "dm", title: "soot", body: "new message" },
+    {
+      kind: "incoming call (the invite lives 120 s)",
+      event: wrap(["expiration", String(now + 120)]),
+      type: "dm",
+      title: "soot",
+      body: "new message",
+    },
+    {
+      kind: "missed call (lives a week, unmarked since contract 1.8.0)",
+      event: wrap(["expiration", week]),
+      type: "dm",
+      title: "soot",
+      body: "new message",
+    },
+  ];
+
+  it.each(rows)("$kind", ({ event, type, title, body }) => {
+    const out = planNotifications(event, own, deps({ nowSec: now, displayName: (pk) => (pk === ALICE ? "alice" : pk === BOB ? "bob" : "zed") }));
+    const mine = out.filter((i) => i.recipient === ME);
+    expect(mine).toHaveLength(1);
+    expect({ type: mine[0].type, title: mine[0].title, body: mine[0].body }).toEqual({ type, title, body });
+    const text = `${mine[0].title} ${mine[0].body}`;
+    // Never the placeholders, a bare "mention", an address or a piece of a key.
+    expect(text).not.toMatch(/\[link\]|@mention|https?:\/\/|npub1|[0-9a-f]{8}…/);
+    expect(mine[0].title).not.toBe("mention");
+    expect(mine[0].body).not.toBe("mention");
+  });
+
+  // Call signalling, as the wire carries it (§5): a short lifetime, the
+  // quiet mark, or both. None of it may ring a phone.
+  const signalling: Array<[string, string[][]]> = [
+    ["decline (+45 s, quiet)", [["expiration", String(now + 45)], ["quiet"]]],
+    ["media key (+45 s, quiet)", [["expiration", String(now + 45)], ["quiet"]]],
+    ["typing (+30 s, quiet)", [["expiration", String(now + 30)], ["quiet"]]],
+    ["delivered / read receipt (+7 d, quiet)", [["expiration", week], ["quiet"]]],
+    ["a decline from a build that does not mark (+45 s)", [["expiration", String(now + 45)]]],
+    ["a missed call from a build before 1.8.0 (+45 s, quiet)", [["expiration", String(now + 45)], ["quiet"]]],
+  ];
+  it.each(signalling)("call signalling never pushes: %s", (_name, tags) => {
+    expect(planNotifications(wrap(...tags), own, deps({ nowSec: now }))).toEqual([]);
+  });
+});
+
 describe("planNotifications", () => {
   it("never plans from an external relay", () => {
     expect(planNotifications(ev({ tags: [["p", ME]] }), ext, deps())).toEqual([]);
