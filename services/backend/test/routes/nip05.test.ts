@@ -99,6 +99,134 @@ describe("GET /.well-known/nostr.json", () => {
   });
 });
 
+/** The hosts the proxy sends here, plus the ways a Host header can vary. */
+const HOSTS = ["thewired.app", "soot.win", "www.soot.win", "SOOT.WIN", "soot.win:443", "localhost:3002"];
+
+/** A name as a registration from before soot.win left it: a bare row. */
+async function seedLegacyName(username: string, pubkey: string) {
+  await db.insert(nip05Identities).values({ username, pubkey });
+}
+
+describe("GET /.well-known/nostr.json: what was true before still is", () => {
+  it("a name registered before the change answers on thewired.app exactly as it did", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    const original = config.publicRelayUrl;
+    // Production sets PUBLIC_RELAY_URL to the relay the old literal named.
+    config.publicRelayUrl = "wss://relay.thewired.app";
+    try {
+      const res = await nostrJson("luna", "thewired.app");
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["access-control-allow-origin"]).toBe("*");
+      expect(res.headers["content-type"]).toContain("application/json");
+      // Byte for byte what the route returned when the domain was a literal.
+      expect(res.body).toBe(
+        JSON.stringify({ names: { luna: LUNA.pubkey }, relays: { [LUNA.pubkey]: ["wss://relay.thewired.app"] } }),
+      );
+    } finally {
+      config.publicRelayUrl = original;
+    }
+  });
+
+  it("that same name is valid on soot.win with no second claim", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    const onWired = await nostrJson("luna", "thewired.app");
+    const onSoot = await nostrJson("luna", "soot.win");
+    expect(onSoot.statusCode).toBe(200);
+    expect(onSoot.body).toBe(onWired.body);
+    expect(onSoot.json().names.luna).toBe(LUNA.pubkey);
+  });
+
+  it("gives the same name the same pubkey whatever the Host header says", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    await seedLegacyName("marcus", MARCUS.pubkey);
+    for (const host of HOSTS) {
+      const luna = await nostrJson("luna", host);
+      expect(luna.statusCode, host).toBe(200);
+      expect(luna.json().names, host).toEqual({ luna: LUNA.pubkey });
+      expect(Object.keys(luna.json().relays), host).toEqual([LUNA.pubkey]);
+      // Only the name asked for: nobody else's name rides along.
+      const marcus = await nostrJson("marcus", host);
+      expect(marcus.json().names, host).toEqual({ marcus: MARCUS.pubkey });
+    }
+  });
+
+  it("an unknown name is empty on every host, and never an error", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    for (const host of HOSTS) {
+      for (const name of ["nobody", "lun", "lunaa", "luna@thewired.app", "luna@soot.win", "_"]) {
+        const res = await nostrJson(name, host);
+        expect(res.statusCode, `${name} on ${host}`).toBe(200);
+        expect(res.json(), `${name} on ${host}`).toEqual({ names: {}, relays: {} });
+      }
+    }
+  });
+
+  it("folds the asked name to lowercase on both hosts", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    for (const host of ["thewired.app", "soot.win"]) {
+      for (const asked of ["luna", "Luna", "LUNA", "lUnA"]) {
+        const res = await nostrJson(asked, host);
+        expect(res.json().names, `${asked} on ${host}`).toEqual({ luna: LUNA.pubkey });
+      }
+    }
+  });
+
+  it("a released name stops answering on both hosts at once", async () => {
+    await register(LUNA.pubkey, "luna");
+    const del = await server.inject({ method: "DELETE", url: "/nip05/me", headers: as(LUNA.pubkey) });
+    expect(del.statusCode).toBe(200);
+    for (const host of ["thewired.app", "soot.win"]) {
+      expect((await nostrJson("luna", host)).json()).toEqual({ names: {}, relays: {} });
+    }
+  });
+
+  it("needs no auth and ignores a forged identity header", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    const res = await server.inject({
+      method: "GET",
+      url: "/.well-known/nostr.json?name=luna",
+      headers: { host: "soot.win", "x-auth-pubkey": MARCUS.pubkey },
+    });
+    expect(res.json().names).toEqual({ luna: LUNA.pubkey });
+  });
+});
+
+describe("answers older clients read are unchanged", () => {
+  it("/nip05/me for a name from before the change still carries name@thewired.app in nip05", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    const res = await server.inject({ method: "GET", url: "/nip05/me", headers: as(LUNA.pubkey) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ username: "luna", nip05: "luna@thewired.app" });
+    expect(res.json().data.addresses).toEqual(["luna@thewired.app", "luna@soot.win"]);
+  });
+
+  it("/nip05/register still answers username and nip05 on thewired.app", async () => {
+    const res = await register(LUNA.pubkey, "Luna");
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ username: "luna", nip05: "luna@thewired.app" });
+  });
+
+  it("/nip05/check keeps its shape: available, or not available with a reason", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    const check = (name: string) => server.inject({ method: "GET", url: `/nip05/check/${name}` });
+    expect((await check("free.name")).json()).toEqual({ data: { available: true } });
+    expect((await check("luna")).json()).toEqual({ data: { available: false } });
+    expect((await check("admin")).json()).toEqual({ data: { available: false, reason: "This username is reserved." } });
+    expect((await check("thewired")).json().data.available).toBe(false);
+    expect((await check("wired")).json().data.available).toBe(false);
+    expect((await check("_")).json().data.available).toBe(false);
+  });
+
+  it("the error codes clients switch on are the same four", async () => {
+    await seedLegacyName("luna", LUNA.pubkey);
+    expect((await register(null, "x")).json().code).toBe("UNAUTHORIZED");
+    expect((await register(MARCUS.pubkey, "luna")).json().code).toBe("USERNAME_TAKEN");
+    expect((await register(MARCUS.pubkey, "admin")).json().code).toBe("RESERVED_USERNAME");
+    expect((await register(MARCUS.pubkey, "no spaces")).json().code).toBe("INVALID_USERNAME");
+    expect((await register(LUNA.pubkey, "other")).json().code).toBe("ALREADY_REGISTERED");
+  });
+});
+
 describe("GET /nip05/check/:username", () => {
   it("says a free name is available and a claimed one is not", async () => {
     expect((await server.inject({ method: "GET", url: "/nip05/check/luna" })).json()).toEqual({
