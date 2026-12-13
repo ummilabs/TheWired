@@ -4,18 +4,15 @@
 import type { PersonHit } from "@/lib/api/people";
 import type { UserSearchResult } from "@/features/search/useUserSearch";
 import { getDisplayName } from "@/features/dm/dmUtils";
-
-/** The app's own nip05 domain. Everyone on it shares the suffix, so printing
- *  it on every row is pure repetition. */
-const OWN_NIP05_DOMAIN = "thewired.app";
+import { isOwnNip05Domain } from "@/lib/nip05Utils";
 
 /**
  * A handle earns its line only when it tells you something the name doesn't.
- * `gothicmonk@thewired.app` under "Gothic Monk" is the same word twice plus a
- * domain every row shares — so it is dropped; in browse the header says the
- * list is verified, in search the domain mark does (see verifierFor). A
- * foreign domain, or a local part that differs from the display name, is real
- * information and stays.
+ * `gothicmonk@thewired.app` (or `@soot.win`) under "Gothic Monk" is the same
+ * word twice plus a domain every row shares — so it is dropped; in browse the
+ * header says the list is verified, in search the domain mark does (see
+ * verifierFor). A foreign domain, or a local part that differs from the
+ * display name, is real information and stays.
  */
 export function handleFor(nip05: string | null, name: string): string | null {
   if (!nip05) return null;
@@ -23,7 +20,9 @@ export function handleFor(nip05: string | null, name: string): string | null {
   if (at < 1) return nip05;
   const local = nip05.slice(0, at);
   const domain = nip05.slice(at + 1).toLowerCase();
-  if (domain !== OWN_NIP05_DOMAIN) return nip05;
+  // The app's own domains (thewired.app, soot.win): everyone on them shares
+  // the suffix, so printing it on every row is pure repetition.
+  if (!isOwnNip05Domain(domain)) return nip05;
   const flat = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, "");
   return flat(local) === flat(name) ? null : local;
 }
