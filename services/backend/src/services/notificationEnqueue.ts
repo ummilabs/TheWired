@@ -28,6 +28,14 @@ export const RELEASE_DEDUPE_SEC = 86_400;
  *  them and the emitter skips them.) */
 export const WRAP_SEEN_SEC = 3 * 86_400;
 
+/** One push per recipient per event, for every type that names its event.
+ *  The ingester resubscribes from its cursor on every reconnect and restart,
+ *  and the relay answers with the newest events it already sent — so the
+ *  last mention, reply or like before a restart was pushed a second time.
+ *  (Wraps had their own marker; releases dedupe by address.) Outlives any
+ *  replay window. */
+export const EVENT_SEEN_SEC = 3 * 86_400;
+
 type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
@@ -69,7 +77,13 @@ export function preferencesAllow(
       if (!p.releases) return false;
       break;
     case "chat":
-      if (!p.chatMessages) return false;
+      // Every space-chat push is a mention — by name, a reply, or an
+      // `@everyone` — so it answers to the "mentions" switch, which both
+      // clients describe as "when someone tags you in a space". This used to
+      // read `chatMessages`, which both clients use for something else
+      // (plain traffic lighting an unread badge): turning mentions off did
+      // not stop these pushes, and turning the badge switch off did.
+      if (!p.mentions) return false;
       break;
     case "music_update":
       if (!p.musicUpdates) return false;
@@ -79,8 +93,24 @@ export function preferencesAllow(
   }
 
   const spaceId = typeof data?.spaceId === "string" ? data.spaceId : undefined;
+  // An `@everyone` ping: off for the account, or off for this one space.
+  if (data?.everyone === true) {
+    if (p.everyone === false) return false;
+    if (spaceId && (p.everyoneMutedSpaces ?? []).includes(spaceId)) return false;
+  }
   if (spaceId) {
-    if ((p.mutedSpaces ?? []).includes(spaceId)) return false; // desktop's legacy mute
+    // A mute with an end time (unix seconds; null = until unmuted) expires
+    // HERE. A client can only tell us a mute ended while it is running, and
+    // a "mute for an hour" that outlived the app session used to block the
+    // space's pushes until some other setting was edited. When the map
+    // names the space it is the whole answer — an expired entry is not
+    // muted even if the list below still carries it.
+    const until = (p.spaceMuteUntil ?? {})[spaceId];
+    if (until !== undefined) {
+      if (until === null || until * 1000 > nowMs) return false;
+    } else if ((p.mutedSpaces ?? []).includes(spaceId)) {
+      return false; // a mute with no end time on record (the desktop's list)
+    }
     const mode = (p.spaceModes ?? {})[spaceId];
     if (mode === "nothing") return false;
     // "mentions" (the default) and "all" both let a mention through; v1 only
@@ -111,6 +141,12 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       return false;
     }
 
+    // Nobody to tell: no phone and no browser registered. Most people an
+    // event tags never installed anything, and a row for each of them would
+    // only be read back and retired by the dispatcher — after asking it for
+    // a pass. (A dm says so in its own words just below.)
+    if (!isDm && !(await pushService.hasTargets(pubkey))) return false;
+
     if (isDm) {
       // Content-free pushes are only worth sending to a phone; desktop has
       // the relay open. Checked before the wrap marker so a wrap first seen
@@ -134,6 +170,18 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       // send gate (DM_SEND_GATE_SEC), which defers and folds rows instead of
       // dropping them — a drop could swallow the real message that follows
       // a receipt wrap.
+    }
+
+    // The same event, replayed (an ingester reconnect): already pushed.
+    if (!isDm && typeof data?.eventId === "string" && data.eventId) {
+      const first = await getRedis().set(
+        `notif:evt:${pubkey}:${type}:${data.eventId}`,
+        "1",
+        "EX",
+        EVENT_SEEN_SEC,
+        "NX",
+      );
+      if (first !== "OK") return false;
     }
 
     // Releases AND saved-version updates are addressable: a tag fix republishes

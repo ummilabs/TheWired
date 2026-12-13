@@ -23,6 +23,11 @@ const preferencesBody = z.object({
   releases: z.boolean().optional(),
   friendRequests: z.boolean().optional(),
   musicUpdates: z.boolean().optional(),
+  /** `@everyone` pings: the account-wide switch, and the spaces it is off for. */
+  everyone: z.boolean().optional(),
+  everyoneMutedSpaces: z.array(z.string().min(1).max(128)).max(MAX_SPACE_MODES).optional(),
+  /** spaceId → mute end (unix seconds) or null (until unmuted). */
+  spaceMuteUntil: z.record(z.string().min(1).max(128), z.number().int().nonnegative().nullable()).optional(),
   spaceModes: z.record(z.string().min(1).max(128), spaceMode).optional(),
   watchedPubkeys: z.array(hexId).max(MAX_WATCHED).optional(),
   /** unix ms; null clears. */
@@ -42,6 +47,9 @@ export const DEFAULT_PREFERENCES = {
   releases: true,
   friendRequests: true,
   musicUpdates: true,
+  everyone: true,
+  everyoneMutedSpaces: [] as string[],
+  spaceMuteUntil: {} as Record<string, number | null>,
   spaceModes: {} as Record<string, "all" | "mentions" | "nothing">,
   watchedPubkeys: [] as string[],
   dndUntil: null as number | null,
@@ -76,6 +84,9 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
         releases: p.releases,
         friendRequests: p.friendRequests,
         musicUpdates: p.musicUpdates,
+        everyone: p.everyone,
+        everyoneMutedSpaces: p.everyoneMutedSpaces ?? [],
+        spaceMuteUntil: p.spaceMuteUntil ?? {},
         spaceModes: p.spaceModes ?? {},
         watchedPubkeys: p.watchedPubkeys ?? [],
         dndUntil: p.dndUntil ?? null,
@@ -91,6 +102,11 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
 
     const body = validate(preferencesBody, request.body, reply);
     if (!body) return;
+    if (body.spaceMuteUntil && Object.keys(body.spaceMuteUntil).length > MAX_SPACE_MODES) {
+      return reply
+        .status(400)
+        .send({ error: "Validation error", details: [{ path: "spaceMuteUntil", message: "too many" }] });
+    }
     if (body.spaceModes && Object.keys(body.spaceModes).length > MAX_SPACE_MODES) {
       return reply
         .status(400)
@@ -116,6 +132,9 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
           releases: body.releases ?? true,
           friendRequests: body.friendRequests ?? true,
           musicUpdates: body.musicUpdates ?? true,
+          everyone: body.everyone ?? true,
+          everyoneMutedSpaces: body.everyoneMutedSpaces ?? [],
+          spaceMuteUntil: body.spaceMuteUntil ?? {},
           spaceModes: body.spaceModes ?? {},
           watchedPubkeys: watched ?? [],
           dndUntil: body.dndUntil ?? null,
@@ -135,6 +154,9 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
             ...(body.releases !== undefined && { releases: body.releases }),
             ...(body.friendRequests !== undefined && { friendRequests: body.friendRequests }),
             ...(body.musicUpdates !== undefined && { musicUpdates: body.musicUpdates }),
+            ...(body.everyone !== undefined && { everyone: body.everyone }),
+            ...(body.everyoneMutedSpaces !== undefined && { everyoneMutedSpaces: body.everyoneMutedSpaces }),
+            ...(body.spaceMuteUntil !== undefined && { spaceMuteUntil: body.spaceMuteUntil }),
             ...(body.spaceModes !== undefined && { spaceModes: body.spaceModes }),
             ...(watched !== undefined && { watchedPubkeys: watched }),
             ...(body.dndUntil !== undefined && { dndUntil: body.dndUntil }),

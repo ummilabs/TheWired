@@ -12,11 +12,12 @@
  *
  * Harness TRUNCATEs app.* between tests. Needs Postgres `thewired_test`.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, DECKARD } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { reports } from "../../src/db/schema/reports.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
@@ -262,6 +263,9 @@ describe("POST /reports — per-reporter cap", () => {
 });
 
 describe("operator notification", () => {
+  // A push is only queued for an account with somewhere to send it.
+  beforeEach(() => givePhone(DECKARD.pubkey, MARCUS.pubkey));
+
   it("pushes every admin with only the report id + category, and posts the webhook", async () => {
     mutableConfig.adminPubkeys = [DECKARD.pubkey, MARCUS.pubkey];
     mutableConfig.reportWebhookUrl = "https://hooks.example.test/report";

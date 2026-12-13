@@ -13,6 +13,7 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { enqueueNotification, preferencesAllow } from "../../src/services/notificationEnqueue.js";
@@ -74,12 +75,32 @@ describe("preferencesAllow (pure)", () => {
     releases: true,
     friendRequests: true,
     musicUpdates: true,
+    everyone: true,
+    everyoneMutedSpaces: [] as string[],
+    spaceMuteUntil: {} as Record<string, number | null>,
     spaceModes: {} as Record<string, "all" | "mentions" | "nothing">,
     watchedPubkeys: [] as string[],
     dndUntil: null as number | null,
     createdAt: null,
     updatedAt: null,
   };
+
+  it("an @everyone ping has its own two switches, on top of the space's", () => {
+    const ping = { spaceId: "s1", everyone: true };
+    expect(preferencesAllow(base, "chat", ping)).toBe(true);
+    // Off for the account: no @everyone anywhere…
+    expect(preferencesAllow({ ...base, everyone: false }, "chat", ping)).toBe(false);
+    // …off for one space: only there.
+    expect(preferencesAllow({ ...base, everyoneMutedSpaces: ["s1"] }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, everyoneMutedSpaces: ["s2"] }, "chat", ping)).toBe(true);
+    // Neither switch touches a personal mention in the same space.
+    const personal = { spaceId: "s1" };
+    expect(preferencesAllow({ ...base, everyone: false, everyoneMutedSpaces: ["s1"] }, "chat", personal)).toBe(true);
+    // The space's own settings still apply to a ping.
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "nothing" } }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, mutedSpaces: ["s1"] }, "chat", ping)).toBe(false);
+    expect(preferencesAllow({ ...base, spaceModes: { s1: "mentions" } }, "chat", ping)).toBe(true);
+  });
 
   it("missing row allows; enabled=false and active dnd block everything", () => {
     expect(preferencesAllow(undefined, "reply", undefined)).toBe(true);
@@ -97,8 +118,40 @@ describe("preferencesAllow (pure)", () => {
     expect(preferencesAllow({ ...base, releases: false }, "post", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, musicUpdates: false }, "music_update", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, releases: false }, "music_update", undefined)).toBe(true);
-    expect(preferencesAllow({ ...base, chatMessages: false }, "chat", { spaceId: "s1" })).toBe(false);
     expect(preferencesAllow(base, "chat", { spaceId: "s1" })).toBe(true);
+  });
+
+  it("a space-chat push answers to the mentions switch, not to the unread-badge one", () => {
+    const mention = { spaceId: "s1" };
+    // Both clients label `mentions` "when someone tags you in a space" and
+    // `chatMessages` "unread badges for new chat messages". The gate used to
+    // read the second: mentions off still pushed, badges off silenced them.
+    expect(preferencesAllow({ ...base, mentions: false }, "chat", mention)).toBe(false);
+    expect(preferencesAllow({ ...base, chatMessages: false }, "chat", mention)).toBe(true);
+    // An @everyone ping is a mention too.
+    expect(preferencesAllow({ ...base, mentions: false }, "chat", { spaceId: "s1", everyone: true })).toBe(false);
+    // A reaction to a space message keeps its own switch.
+    expect(preferencesAllow({ ...base, mentions: false }, "reaction", mention)).toBe(true);
+  });
+
+  it("a mute with an end time lifts on the server's clock", () => {
+    const NOW = 1_800_000_000_000;
+    const sec = Math.floor(NOW / 1000);
+    const mention = { spaceId: "s1" };
+    const muted = (spaceMuteUntil: Record<string, number | null>, mutedSpaces: string[] = []) =>
+      preferencesAllow({ ...base, spaceMuteUntil, mutedSpaces }, "chat", mention, NOW);
+    // Muted for another hour; muted until unmuted.
+    expect(muted({ s1: sec + 3600 })).toBe(false);
+    expect(muted({ s1: null })).toBe(false);
+    // The hour passed while the app was closed. The list a client sent when
+    // the mute started still names the space — the end time wins.
+    expect(muted({ s1: sec - 1 }, ["s1"])).toBe(true);
+    expect(muted({ s1: sec }, ["s1"])).toBe(true);
+    // No end time on record (the desktop's list): muted as before.
+    expect(muted({}, ["s1"])).toBe(false);
+    expect(muted({ s2: sec + 3600 }, ["s1"])).toBe(false);
+    // Another space's mute is not this one's.
+    expect(muted({ s2: null })).toBe(true);
   });
 
   it("space modes and the legacy mute list gate space-scoped intents", () => {
@@ -111,6 +164,7 @@ describe("preferencesAllow (pure)", () => {
 
 describe("enqueueNotification", () => {
   it("writes a row with url and collapse key by default", async () => {
+    await givePhone(LUNA.pubkey);
     expect(await enqueueNotification(intent("reply", { eventId: "x" }))).toBe(true);
     const rows = await queued();
     expect(rows).toHaveLength(1);
@@ -125,6 +179,7 @@ describe("enqueueNotification", () => {
   });
 
   it("honours the stored preferences", async () => {
+    await givePhone(LUNA.pubkey);
     await putPrefs({ zaps: false, spaceModes: { s1: "nothing" } });
     expect(await enqueueNotification(intent("zap"))).toBe(false);
     expect(await enqueueNotification(intent("chat", { spaceId: "s1" }))).toBe(false);
@@ -133,6 +188,7 @@ describe("enqueueNotification", () => {
   });
 
   it("an edited release never pushes the same watcher twice", async () => {
+    await givePhone(LUNA.pubkey);
     const address = `31683:${"b".repeat(64)}:midnight`;
     await getRedis().del(`notif:release:${LUNA.pubkey}:${address}`);
     expect(await enqueueNotification(intent("release", { address }))).toBe(true);
