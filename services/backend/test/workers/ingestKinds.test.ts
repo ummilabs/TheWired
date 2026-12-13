@@ -54,7 +54,8 @@ describe("the relay subscription covers every kind that can push", () => {
       };
       if (planNotifications(event, own, deps).length > 0) planned.push(kind);
     }
-    expect(planned.length).toBeGreaterThan(4);
+    // The probe really does reach the planner: notes, likes, both reposts and wraps answer.
+    expect(planned).toEqual(expect.arrayContaining([1, 6, 7, 16, KIND_GIFT_WRAP]));
     expect(planned.filter((k) => !NOTIFYING_KINDS.has(k))).toEqual([]);
   });
 });
