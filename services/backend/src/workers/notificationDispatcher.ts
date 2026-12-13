@@ -159,29 +159,23 @@ export function channelFor(type: string): ExpoChannel {
   }
 }
 
-const NOUN: Record<string, string> = {
-  reply: "replies",
-  mention: "mentions",
-  reaction: "reactions",
-  zap: "zaps",
-  chat: "mentions",
-  post: "posts",
-  release: "releases",
-  music_update: "music updates",
-  report: "reports",
-};
-
-/** Pure: fold a collapse group into one title/body. Exported for tests. */
+/** Pure: fold a collapse group into one title/body. Exported for tests.
+ *
+ *  The newest row is shown whole — who did what, and its preview — and the
+ *  rows folded behind it are counted on a line of their own ("+2 more"),
+ *  the way a dm push counts the messages behind the newest. This used to
+ *  keep the newest row's title and replace its body with a count ("3 new
+ *  reactions", "4 new notifications"), which named one person and then
+ *  described nothing. */
 export function collapseGroup(rows: QueueRow[]): { title: string; body: string; url: string | null; type: string } {
   const newest = rows[rows.length - 1];
   if (rows.length === 1 || newest.type === "dm") {
     return { title: newest.title, body: newest.body, url: newest.url, type: newest.type };
   }
-  const types = new Set(rows.map((r) => r.type));
-  const noun = types.size === 1 ? (NOUN[newest.type] ?? "notifications") : "notifications";
+  const more = `+${rows.length - 1} more`;
   return {
     title: newest.title,
-    body: `${rows.length} new ${noun}`,
+    body: newest.body ? `${newest.body}\n${more}` : more,
     url: newest.url,
     type: newest.type,
   };

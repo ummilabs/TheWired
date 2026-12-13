@@ -136,10 +136,21 @@ async function device(pubkey = LUNA.pubkey, token = TOKEN, lastSeenAt?: Date) {
 describe("collapseGroup (pure)", () => {
   const row = (type: string, title: string) =>
     ({ type, title, body: "b", url: "u" }) as unknown as typeof notificationQueue.$inferSelect;
-  it("single rows pass through; multiples fold to a count; dms never grow a count", () => {
+  it("single rows pass through; a fold shows the newest row whole and counts the rest; dms never grow a count", () => {
     expect(collapseGroup([row("reply", "a")])).toMatchObject({ title: "a", body: "b" });
-    expect(collapseGroup([row("reply", "a"), row("reply", "b")])).toMatchObject({ title: "b", body: "2 new replies" });
-    expect(collapseGroup([row("reply", "a"), row("zap", "b")]).body).toBe("2 new notifications");
+    // Was "2 new replies" / "2 new notifications" under the newest row's
+    // title: a name, then a number about nothing.
+    expect(collapseGroup([row("reply", "a"), row("reply", "b")])).toMatchObject({ title: "b", body: "b\n+1 more" });
+    expect(collapseGroup([row("reply", "a"), row("zap", "b"), row("reaction", "c")])).toMatchObject({
+      title: "c",
+      body: "b\n+2 more",
+    });
+    // A newest row with no body of its own (a like on a photo) is just the count line.
+    const bare = { type: "reaction", title: "c liked your photo", body: "", url: "u" } as unknown as typeof notificationQueue.$inferSelect;
+    expect(collapseGroup([row("reply", "a"), bare])).toMatchObject({ title: "c liked your photo", body: "+1 more" });
+    for (const folded of [collapseGroup([row("reply", "a"), row("zap", "b")]), collapseGroup([row("reply", "a"), bare])]) {
+      expect(folded.body).not.toMatch(/new (notifications|replies|reactions|mentions)/);
+    }
     expect(collapseGroup([row("dm", "soot"), row("dm", "soot")]).body).toBe("b");
   });
 });
@@ -159,7 +170,7 @@ describe("dispatchOnce", () => {
     expect(sent[0][0]).toMatchObject({
       to: TOKEN,
       title: "21 sats from bob",
-      body: "2 new notifications",
+      body: "nice\n+1 more",
       badge: 2,
       channelId: "activity",
       priority: "high",
@@ -313,7 +324,7 @@ describe("dispatchOnce", () => {
     const third = fakeSender();
     await dispatchOnce({ sender: third.sender });
     expect(third.sent).toHaveLength(1);
-    expect(third.sent[0][0].body).toBe("2 new reactions");
+    expect(third.sent[0][0].body).toBe("nice\n+1 more");
     expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
   });
 
@@ -707,7 +718,7 @@ describe("running dispatcher: dm kick", () => {
     await until(() => sent.length === 1, DISPATCH_KICK_MS + 3000);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(DISPATCH_KICK_MS - 50);
     expect(Date.now() - t0).toBeLessThan(DISPATCH_KICK_MS + 2500);
-    expect(sent[0][0]).toMatchObject({ body: "2 new notifications" });
+    expect(sent[0][0]).toMatchObject({ title: "bob liked your note", body: "+1 more" });
   });
 
   it("a dm deferred by the gate is re-requested when the gate lapses", async () => {

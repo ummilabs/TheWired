@@ -17,14 +17,15 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { WebSocketServer, type WebSocket as WsConn } from "ws";
-import { finalizeEvent, generateSecretKey } from "nostr-tools";
-import { eq } from "drizzle-orm";
+import { finalizeEvent, generateSecretKey, nip19 } from "nostr-tools";
+import { eq, sql } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { config } from "../../src/config.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { pushService } from "../../src/services/pushService.js";
+import { profileCacheService } from "../../src/services/profileCacheService.js";
 import { createExpoSender } from "../../src/services/expoPushSender.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
@@ -323,7 +324,10 @@ describe("push pipeline, relay socket to push service", () => {
     // short wait is what lets the like fold in.
     expect(took).toBeGreaterThan(1500);
     expect(took).toBeLessThan(4500);
-    expect(push.to(IOS)[0]).toMatchObject({ body: "2 new notifications", channelId: "activity" });
+    // The newest row whole (the like; its target is not ours to preview)
+    // and the mention behind it counted — not "2 new notifications".
+    expect(push.to(IOS)[0]).toMatchObject({ body: "+1 more", channelId: "activity" });
+    expect(push.to(IOS)[0].title).toMatch(/ liked your note$/);
     // A non-dm push still wakes the extension (it owns the badge) and tells
     // it how many such rows the server has queued.
     expect(push.to(IOS)[0]).toMatchObject({ mutableContent: true, data: { badgeRows: 2 } });
@@ -338,6 +342,35 @@ describe("push pipeline, relay socket to push service", () => {
     expect(push.to(IOS)).toHaveLength(1);
     const held = (await queueRows()).filter((r) => !r.sent);
     expect(held).toHaveLength(3);
+  });
+
+  it("a like on a photo says 'liked your photo', a mention names who it mentions, and nobody is a key stub", async () => {
+    // Luna's note is only a picture: its preview was the URL, pushed as "[link]".
+    const photo = event(LUNA.secretKey, 1, [], "https://blossom.e2e.test/7a7a7a.jpg");
+    await db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig)
+      VALUES (${photo.id}, ${photo.pubkey}, ${photo.created_at}, 1, '[]'::jsonb, ${photo.content}, ${photo.sig})
+      ON CONFLICT (id) DO NOTHING`);
+    await profileCacheService.upsert({ pubkey: MARCUS.pubkey, createdAt: nowSec(), content: JSON.stringify({ name: "marcus" }) });
+    try {
+      relay.publish(event(MARCUS.secretKey, 7, [["e", photo.id], ["p", LUNA.pubkey]], "+"));
+      await until(() => push.to(IOS).length === 1, 6000, "the like");
+      expect(push.to(IOS)[0]).toMatchObject({ title: "marcus liked your photo", body: "", channelId: "activity" });
+
+      // A stranger (no profile on record) mentions Sage and names Marcus in
+      // the text: "someone", never eight hex characters; "@marcus", never
+      // "@mention".
+      const stranger = generateSecretKey();
+      relay.publish(event(stranger, 1, [["p", SAGE.pubkey]], `cc nostr:${nip19.npubEncode(MARCUS.pubkey)} look https://example.com/a?b=1`));
+      const sage = "ExponentPushToken[e2e-sage]";
+      await until(() => push.to(sage).length === 1, 6000, "the mention");
+      expect(push.to(sage)[0]).toMatchObject({ title: "someone mentioned you", body: "cc @marcus look example.com" });
+      for (const m of push.messages()) {
+        expect(`${m.title} ${m.body}`).not.toMatch(/\[link\]|@mention|https?:|[0-9a-f]{8}…/);
+      }
+    } finally {
+      await db.execute(sql`DELETE FROM relay.events WHERE id = ${photo.id}`);
+    }
   });
 
   it("someone with no device is never queued for", async () => {

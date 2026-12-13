@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import type { IngestContext, NostrEvent } from "../../src/workers/ingestHandlers.js";
 import {
   isQuietWrap,
@@ -11,6 +11,14 @@ import {
   threadParentId,
   type PlanDeps,
 } from "../../src/lib/notifications/planNotifications.js";
+import {
+  mediaPhrase,
+  mentionedInContent,
+  noteLine,
+  summarizeNote,
+  targetNoun,
+  UNKNOWN_NAME,
+} from "../../src/lib/notifications/notePreview.js";
 import { invoiceForSats } from "../helpers/bolt11.js";
 
 const ME = "a".repeat(64);
@@ -58,9 +66,235 @@ describe("threadParentId (NIP-10)", () => {
 });
 
 describe("preview", () => {
-  it("collapses entities, links and whitespace, and caps length", () => {
-    expect(preview("yo nostr:npub1abc   check https://x.y/z\nnow")).toBe("yo @mention check [link] now");
+  it("names a link by its site and an unknown person as someone; collapses whitespace and caps length", () => {
+    // Was "yo @mention check [link] now": neither word told the reader anything.
+    expect(preview("yo nostr:npub1abc   check https://x.y/z\nnow")).toBe("yo @someone check x.y now");
     expect(preview("a".repeat(200)).length).toBe(120);
+  });
+});
+
+describe("note previews (notePreview)", () => {
+  const IMG = "https://blossom.test/aa11.jpg";
+  const VID = "https://cdn.test/clip.mp4?x=1";
+  const GIF = "https://media.test/party.gif";
+  const HASH_URL = "https://blossom.test/" + "9".repeat(64);
+  const nameOf = (pk: string) => (pk === ALICE ? "alice" : pk === BOB ? "bob" : undefined);
+
+  it("reads a note into words, media, links and quotes", () => {
+    expect(summarizeNote(`sunset ${IMG}`)).toMatchObject({ text: "sunset", words: "sunset", media: ["photo"], links: [] });
+    expect(summarizeNote(`${IMG}\n${IMG}`)).toMatchObject({ text: "", words: "", media: ["photo", "photo"] });
+    expect(summarizeNote(VID).media).toEqual(["video"]);
+    expect(summarizeNote(GIF).media).toEqual(["gif"]);
+    expect(summarizeNote("https://files.test/set.mp3").media).toEqual(["audio"]);
+    // A link that is not media is shown as its site; a trailing full stop is the sentence's.
+    expect(summarizeNote("read https://www.example.com/a/b?c=1.")).toMatchObject({
+      text: "read example.com.",
+      words: "read .",
+      links: ["example.com"],
+    });
+    expect(summarizeNote("https://example.com/a")).toMatchObject({ text: "example.com", words: "", links: ["example.com"] });
+    // A Blossom hash URL has no extension: the note's imeta tag says what it is.
+    expect(summarizeNote(HASH_URL).media).toEqual([]);
+    expect(summarizeNote(HASH_URL, { tags: [["imeta", `url ${HASH_URL}`, "m image/png"]] }).media).toEqual(["photo"]);
+    expect(summarizeNote(HASH_URL, { tags: [["imeta", `url ${HASH_URL}`, "m image/gif"]] }).media).toEqual(["gif"]);
+    // A quoted note is counted, never printed.
+    const quote = summarizeNote(`this nostr:${nip19.noteEncode(NOTE)}`);
+    expect(quote).toMatchObject({ text: "this", quotes: 1 });
+  });
+
+  it("names the people a note mentions, and never prints a key", () => {
+    const text = `cc nostr:${nip19.npubEncode(ALICE)} and nostr:${nip19.nprofileEncode({ pubkey: BOB })} and @${nip19.npubEncode(ME)} #[0]`;
+    const tags = [["p", BOB]];
+    expect(mentionedInContent(text, tags)).toEqual([ALICE, BOB, ME]);
+    const summary = summarizeNote(text, { nameOf, tags });
+    expect(summary.text).toBe(`cc @alice and @bob and @${UNKNOWN_NAME} @bob`);
+    expect(summary.text).not.toMatch(/npub1|nprofile1|[0-9a-f]{16}/);
+    // A truncated entity is still one token, not a name with a tail.
+    expect(summarizeNote("hi nostr:npub1abc!").text).toBe(`hi @${UNKNOWN_NAME}!`);
+  });
+
+  it("says what a wordless note carries", () => {
+    expect(mediaPhrase(["photo"])).toBe("a photo");
+    expect(mediaPhrase(["photo", "photo", "photo"])).toBe("3 photos");
+    expect(mediaPhrase(["audio"])).toBe("an audio clip");
+    expect(mediaPhrase(["photo", "video"])).toBe("2 attachments");
+    expect(noteLine(summarizeNote(IMG), 120)).toBe("a photo");
+    expect(noteLine(summarizeNote(IMG), 120, "posted")).toBe("posted a photo");
+    expect(noteLine(summarizeNote("https://example.com/x"), 120)).toBe("a link to example.com");
+    expect(noteLine(summarizeNote(`nostr:${nip19.noteEncode(NOTE)}`), 120)).toBe("a quoted note");
+    expect(noteLine(summarizeNote(`words ${IMG}`), 120)).toBe("words");
+    expect(targetNoun(summarizeNote(IMG))).toBe("photo");
+    expect(targetNoun(summarizeNote(`${IMG} ${IMG}`))).toBe("photos");
+    expect(targetNoun(summarizeNote(VID))).toBe("video");
+    expect(targetNoun(summarizeNote(GIF))).toBe("gif");
+    expect(targetNoun(summarizeNote(`${IMG} ${VID}`))).toBe("post");
+    expect(targetNoun(summarizeNote("https://example.com/x"))).toBe("link");
+    expect(targetNoun(summarizeNote(`caption ${IMG}`))).toBe("note");
+  });
+
+  // What the lock screen says, per situation. Every row here read "[link]"
+  // or "@mention" before.
+  const table: Array<{
+    name: string;
+    event: Partial<NostrEvent>;
+    target?: { content: string; tags?: string[][] };
+    title: string;
+    body: string;
+  }> = [
+    {
+      name: "like on a photo-only note",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: IMG },
+      title: "alice liked your photo",
+      body: "",
+    },
+    {
+      name: "like on a video-only note",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: VID },
+      title: "alice liked your video",
+      body: "",
+    },
+    {
+      name: "like on a gif",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: GIF },
+      title: "alice liked your gif",
+      body: "",
+    },
+    {
+      name: "like on several photos",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: `${IMG}\n${IMG}` },
+      title: "alice liked your photos",
+      body: "",
+    },
+    {
+      name: "like on a Blossom photo with no file extension (imeta)",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: HASH_URL, tags: [["imeta", `url ${HASH_URL}`, "m image/jpeg"]] },
+      title: "alice liked your photo",
+      body: "",
+    },
+    {
+      name: "like on a link-only note",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: "https://www.example.com/article" },
+      title: "alice liked your link",
+      body: "example.com",
+    },
+    {
+      name: "like on a captioned photo keeps the caption",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" },
+      target: { content: `first light ${IMG}` },
+      title: "alice liked your note",
+      body: "first light",
+    },
+    {
+      name: "emoji reaction to a photo",
+      event: { kind: 7, tags: [["e", NOTE], ["p", ME]], content: "🔥" },
+      target: { content: IMG },
+      title: "alice reacted 🔥",
+      body: "to your photo",
+    },
+    {
+      name: "repost of a photo",
+      event: { kind: 6, tags: [["e", NOTE], ["p", ME]], content: "{}" },
+      target: { content: IMG },
+      title: "alice reposted your photo",
+      body: "",
+    },
+    {
+      name: "repost of a note with words",
+      event: { kind: 6, tags: [["e", NOTE], ["p", ME]], content: "{}" },
+      target: { content: "the long way home" },
+      title: "alice reposted your note",
+      body: "the long way home",
+    },
+    {
+      name: "reply that is only a photo",
+      event: { kind: 1, tags: [["e", NOTE, "", "root"], ["p", ME]], content: IMG },
+      title: "reply from alice",
+      body: "a photo",
+    },
+    {
+      name: "mention that names people",
+      event: { kind: 1, tags: [["p", ME], ["p", BOB]], content: `cc nostr:${nip19.npubEncode(BOB)} look` },
+      title: "alice mentioned you",
+      body: "cc @bob look",
+    },
+    {
+      name: "mention with a link",
+      event: { kind: 1, tags: [["p", ME]], content: "this one https://example.com/a/b" },
+      title: "alice mentioned you",
+      body: "this one example.com",
+    },
+    {
+      name: "quote of my note",
+      event: {
+        kind: 1,
+        tags: [["q", NOTE, "", ME], ["p", ME]],
+        content: `true nostr:${nip19.noteEncode(NOTE)}`,
+      },
+      title: "alice quoted your note",
+      body: "true",
+    },
+  ];
+
+  it.each(table)("$name", ({ event, target, title, body }) => {
+    const out = planNotifications(
+      ev(event),
+      own,
+      deps({
+        notePreviewOf: (id) => (id === NOTE ? (target?.content ?? "my original note") : undefined),
+        noteTagsOf: (id) => (id === NOTE ? target?.tags : undefined),
+      }),
+    );
+    const mine = out.find((i) => i.recipient === ME)!;
+    expect({ title: mine.title, body: mine.body }).toEqual({ title, body });
+    expect(`${mine.title} ${mine.body}`).not.toMatch(/\[link\]|@mention|https?:\/\//);
+  });
+
+  it("a subscribed author's wordless post says what was posted", () => {
+    const post = ev({ kind: 1, tags: [], content: `${IMG}\n${IMG}` });
+    const [p] = planNotifications(post, own, deps({ watchersOf: () => [ME] }));
+    expect(p).toMatchObject({ type: "post", title: "alice", body: "posted 2 photos" });
+  });
+
+  it("a repost tells only the note's author, and a zap without a comment says what it was for", () => {
+    // BOB is p-tagged on a repost of MY note (a mention inside it): not his repost.
+    const repost = ev({ kind: 6, tags: [["e", NOTE], ["p", ME], ["p", BOB]], content: "{}" });
+    expect(planNotifications(repost, own, deps()).map((i) => i.recipient)).toEqual([ME]);
+    // A repost of a note we do not hold: the first p is its author (NIP-18).
+    const unknown = ev({ kind: 6, tags: [["e", OTHER_NOTE], ["p", ME]], content: "{}" });
+    expect(planNotifications(unknown, own, deps())[0]).toMatchObject({ title: "alice reposted your note", body: "" });
+
+    const zsk = generateSecretKey();
+    const request = finalizeEvent({ kind: 9734, created_at: 1, tags: [["amount", "21000"]], content: "" }, zsk);
+    const zap = ev({
+      kind: 9735,
+      pubkey: BOB,
+      tags: [
+        ["p", ME],
+        ["e", NOTE],
+        ["bolt11", invoiceForSats(21)],
+        ["description", JSON.stringify(request)],
+      ],
+    });
+    const [z] = planNotifications(
+      zap,
+      own,
+      deps({ notePreviewOf: (id) => (id === NOTE ? IMG : undefined), displayName: () => "zed" }),
+    );
+    expect(z).toMatchObject({ title: "21 sats from zed", body: "for your photo" });
+  });
+
+  it("an unknown sender is 'someone', never a key stub", () => {
+    const unknownName = deps({ displayName: () => UNKNOWN_NAME });
+    const reply = ev({ tags: [["e", NOTE, "", "root"], ["p", ME]], content: "nice" });
+    expect(planNotifications(reply, own, unknownName)[0].title).toBe("reply from someone");
+    const like = ev({ kind: 7, tags: [["e", NOTE], ["p", ME]], content: "+" });
+    expect(planNotifications(like, own, unknownName)[0].title).toBe("someone liked your note");
   });
 });
 
@@ -84,7 +318,7 @@ describe("planNotifications", () => {
 
     const mention = ev({ tags: [["e", OTHER_NOTE, "", "root"], ["p", ME]], content: "cc nostr:npub1zz" });
     const [m] = planNotifications(mention, own, deps());
-    expect(m).toMatchObject({ type: "mention", title: "alice mentioned you", body: "cc @mention" });
+    expect(m).toMatchObject({ type: "mention", title: "alice mentioned you", body: "cc @someone" });
     expect(m.url).toBe(`soot://note/${"1".repeat(64)}`);
   });
 
@@ -250,6 +484,12 @@ describe("planNotifications", () => {
     });
     const untagged = ev({ kind: 9, tags: [["h", "s1"], ["p", ME]] });
     expect(planNotifications(untagged, own, deps())[0].url).toBe("soot://space/s1");
+    // A space we cannot name is not called "a space" in the title.
+    const nameless = ev({ kind: 9, tags: [["h", "s9"], ["p", ME]] });
+    expect(planNotifications(nameless, own, deps())[0]).toMatchObject({
+      title: "alice mentioned you",
+      body: "in a space",
+    });
     expect(planNotifications(ev({ kind: 9, tags: [["h", "s1"]] }), own, deps())).toEqual([]);
   });
 
@@ -415,6 +655,9 @@ describe("planNotifications", () => {
     const scoped = ev({ kind: 31683, tags: [["d", "x"], ["title", "X"], ["h", "s1"]] });
     expect(planNotifications(scoped, own, deps({ watchersOf: () => [ME] }))).toEqual([]);
     expect(planNotifications(ev({ kind: 31683, tags: [] }), own, deps({ watchersOf: () => [ME] }))).toEqual([]);
+    // No title: "new track", not "new track: untitled".
+    const untitled = ev({ kind: 31683, tags: [["d", "x"]] });
+    expect(planNotifications(untitled, own, deps({ watchersOf: () => [ME] }))[0].body).toBe("new track");
   });
 
   it("other kinds are silent", () => {

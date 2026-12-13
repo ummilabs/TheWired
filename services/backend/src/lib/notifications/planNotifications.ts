@@ -13,8 +13,11 @@
  *    opaque; we only know the recipient (`p`). The sender's own self-wrap is
  *    skipped upstream (ingestHandlers.isSelfPublishedWrap — the relay flags
  *    it from the publisher's NIP-42 identity).
- *  - reply / mention / reaction / zap / chat / post pushes carry short
- *    previews of PUBLIC relay content only.
+ *  - reply / mention / reaction / repost / zap / post pushes carry short
+ *    previews of PUBLIC relay content only, written by ./notePreview: a
+ *    picture is "a photo", never its URL; a mentioned person is their name.
+ *  - nobody is ever named by a hex or npub stub: a person the profile cache
+ *    does not know is "someone".
  *  - release pushes carry the public title.
  * Every event here reached our own relay (the emitter gates on isOwnRelay);
  * anything published only elsewhere never pushes — best-effort by design.
@@ -25,6 +28,7 @@
 import type { IngestContext, NostrEvent } from "../../workers/ingestHandlers.js";
 import { parseZapSats } from "../nostr/zapAmount.js";
 import { verifyEvent } from "../nostr/eventVerifier.js";
+import { capLine, noteLine, summarizeNote, targetNoun, type NoteSummary } from "./notePreview.js";
 
 export type NotificationType =
   | "reply"
@@ -60,9 +64,14 @@ export interface PlanDeps {
   nowSec?: number;
   /** Author of a note id we have in relay.events (undefined = unknown). */
   parentAuthorOf(eventId: string): string | undefined;
-  /** Short public preview of a note we have (undefined = unknown). */
+  /** Public content of a note we have (undefined = unknown, or not
+   *  public). */
   notePreviewOf(eventId: string): string | undefined;
-  /** Display name, falling back to a short npub-ish handle. */
+  /** That note's tags (`imeta` says what a URL without an extension is). */
+  noteTagsOf?(eventId: string): string[][] | undefined;
+  /** Display name; `UNKNOWN_NAME` ("someone") when the profile cache has
+   *  none — never a hex or npub stub. Asked for the author, a zapper, and
+   *  everyone a previewed note mentions. */
   displayName(pubkey: string): string;
   spaceName(spaceId: string): string | undefined;
   /** Pubkeys subscribed to this author (app.watched_by). */
@@ -80,6 +89,8 @@ export const EVERYONE_RE = /(^|[^\w@])@everyone(?![\w-])/i;
 
 export const PREVIEW_MAX = 120;
 export const KIND_GIFT_WRAP = 1059;
+/** NIP-18 reposts: kind 6 of a note, kind 16 of anything else. */
+export const REPOST_KINDS = new Set([6, 16]);
 export const RELEASE_KINDS = new Set([31683, 33123]);
 /** A wrap that expires within this many seconds is a signal, not a message:
  *  typing (20014) wraps carry `expiration = created_at + 30`. A call invite
@@ -128,14 +139,12 @@ function mentionedPubkeys(event: NostrEvent): string[] {
   return out;
 }
 
-/** Collapse nostr entities, whitespace; cap length. Exported for tests. */
+/** One capped line of a note's content: its words, or what it carries
+ *  when it has none ("a photo", "a link to example.com"). Mentions read
+ *  "@someone" here — the planner passes names; this form is for callers
+ *  that have none (a release title, a search snippet). Exported for tests. */
 export function preview(content: string, max = PREVIEW_MAX): string {
-  const clean = content
-    .replace(/nostr:(npub|nprofile|nevent|naddr|note)1[a-z0-9]+/gi, "@mention")
-    .replace(/https?:\/\/\S+/gi, "[link]")
-    .replace(/\s+/g, " ")
-    .trim();
-  return clean.length > max ? clean.slice(0, max - 1) + "…" : clean;
+  return noteLine(summarizeNote(content), max);
 }
 
 /** NIP-10: the note this one replies to — `reply` marker, else `root`
@@ -174,19 +183,36 @@ export function planNotifications(
   if (!ctx.isOwnRelay) return [];
   const out: NotificationIntent[] = [];
   const name = () => deps.displayName(event.pubkey);
+  const nameOf = (pubkey: string) => deps.displayName(pubkey);
+  /** A note of the recipient's that this event points at (liked, reposted,
+   *  zapped), read for its words and media — or undefined when we do not
+   *  have it or it is not public. */
+  const targetSummary = (id: string): NoteSummary | undefined => {
+    const content = deps.notePreviewOf(id);
+    return content === undefined ? undefined : summarizeNote(content, { tags: deps.noteTagsOf?.(id), nameOf });
+  };
 
   switch (event.kind) {
     case 1: {
       const parentId = threadParentId(event);
       const parentAuthor = parentId ? deps.parentAuthorOf(parentId) : undefined;
-      const body = preview(event.content);
+      const summary = summarizeNote(event.content, { tags: event.tags, nameOf });
+      const body = noteLine(summary, PREVIEW_MAX);
       const tagged = mentionedPubkeys(event);
+      // A quote names the quoted note in a `q` tag (NIP-18) and its author
+      // in a `p`: say "quoted your note", not "mentioned you".
+      const quoted = event.tags.filter((t) => t[0] === "q" && t[1]);
       for (const recipient of tagged) {
         const isReply = !!parentId && parentAuthor === recipient;
+        const isQuote = !isReply && quoted.some((t) => t[3] === recipient);
         out.push({
           recipient,
           type: isReply ? "reply" : "mention",
-          title: isReply ? `reply from ${name()}` : `${name()} mentioned you`,
+          title: isReply
+            ? `reply from ${name()}`
+            : isQuote
+              ? `${name()} quoted your note`
+              : `${name()} mentioned you`,
           body,
           url: `soot://note/${isReply ? parentId : event.id}`,
           collapseKey: `activity:${recipient}`,
@@ -203,7 +229,7 @@ export function planNotifications(
             recipient: watcher,
             type: "post",
             title: name(),
-            body,
+            body: noteLine(summary, PREVIEW_MAX, "posted"),
             url: `soot://note/${event.id}`,
             collapseKey: `release:${watcher}`,
             data: { eventId: event.id, actor: event.pubkey },
@@ -244,15 +270,52 @@ export function planNotifications(
         }
         // The target's preview is only for its author — a p-tag doesn't
         // entitle an arbitrary recipient to another note's content.
-        const targetPreview = targetAuthor === recipient ? deps.notePreviewOf(target) : undefined;
+        const liked = targetAuthor === recipient ? targetSummary(target) : undefined;
+        // What was liked, by name: a note that is only a picture is "your
+        // photo" (its preview used to be the picture's URL, shown as
+        // "[link]"); one with words is "your note" and the words follow.
+        const noun = liked ? targetNoun(liked) : "note";
+        const words = liked?.words ? capLine(liked.text, 80) : "";
         out.push({
           recipient,
           type: "reaction",
-          title: emoji ? `${name()} reacted ${emoji}` : `${name()} liked your note`,
-          body: targetPreview ? preview(targetPreview, 80) : "",
+          title: emoji ? `${name()} reacted ${emoji}` : `${name()} liked your ${noun}`,
+          body: emoji ? words || (liked ? `to your ${noun}` : "") : words || (noun === "link" ? liked!.links[0] : ""),
           url: `soot://note/${target}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey, targetEventId: target },
+        });
+      }
+      return out;
+    }
+
+    case 6:
+    case 16: {
+      // A repost (NIP-18): `e` names the note, `p` its author. Pushed under
+      // the "reaction" type — it answers to the same switch and channel as a
+      // like, and the app lists both under activity. The content (a copy of
+      // the reposted event) is never read: the preview comes from our own
+      // copy of the note, for its author only.
+      const target = [...event.tags].reverse().find((t) => t[0] === "e")?.[1];
+      if (!target) return out;
+      const targetAuthor = deps.parentAuthorOf(target);
+      const k = tagValue(event, "k");
+      const music = k === "31683" ? "track" : k === "33123" ? "project" : undefined;
+      for (const recipient of mentionedPubkeys(event)) {
+        // Only the note's author is told; a `p` for anyone else is a mention
+        // inside the reposted note, not a repost of theirs. When we do not
+        // hold the note, the first `p` is the author by NIP-18.
+        const isAuthor = targetAuthor ? targetAuthor === recipient : recipient === tagValue(event, "p");
+        if (!isAuthor) continue;
+        const reposted = targetAuthor === recipient ? targetSummary(target) : undefined;
+        out.push({
+          recipient,
+          type: "reaction",
+          title: `${name()} reposted your ${music ?? (reposted ? targetNoun(reposted) : "note")}`,
+          body: reposted?.words ? capLine(reposted.text, 80) : "",
+          url: `soot://note/${target}`,
+          collapseKey: `activity:${recipient}`,
+          data: { eventId: event.id, actor: event.pubkey, targetEventId: target, repost: true },
         });
       }
       return out;
@@ -285,11 +348,14 @@ export function planNotifications(
       const sats = parseZapSats(event.tags);
       if (sats <= 0) return out;
       const target = tagValue(event, "e");
+      // The zapper's comment, else what was zapped — only for its author.
+      const zapped = target && deps.parentAuthorOf(target) === recipient ? targetSummary(target) : undefined;
+      const said = noteLine(summarizeNote(comment, { nameOf }), 80);
       out.push({
         recipient,
         type: "zap",
         title: `${sats} sats from ${deps.displayName(zapper)}`,
-        body: preview(comment, 80),
+        body: said || (zapped ? `for your ${targetNoun(zapped)}` : ""),
         url: target ? `soot://note/${target}` : `soot://profile/${zapper}`,
         collapseKey: `activity:${recipient}`,
         data: { eventId: event.id, actor: zapper, sats, targetEventId: target },
@@ -301,18 +367,22 @@ export function planNotifications(
       const spaceId = tagValue(event, "h");
       if (!spaceId) return out;
       const channel = tagValue(event, "channel");
-      const spaceName = deps.spaceName(spaceId) ?? "a space";
+      const knownSpace = deps.spaceName(spaceId);
+      // "<name> in <space>" / "mentioned you". A space we cannot name (no
+      // row yet, a lookup that failed) is not called "a space" in a title:
+      // the sentence moves to "<name> mentioned you" / "in a space".
+      const chatTitle = (verb: string) => (knownSpace ? `${name()} in ${knownSpace}` : `${name()} ${verb}`);
+      const chatBody = (verb: string) => (knownSpace ? verb : "in a space");
       // Content-free, like DM pushes: space chat (private spaces included)
       // must not transit Expo/APNs/FCM. The app fetches the message on open.
-      const body = "mentioned you";
       const url = channel ? `soot://space/${spaceId}/channel/${channel}` : `soot://space/${spaceId}`;
       const tagged = mentionedPubkeys(event);
       for (const recipient of tagged) {
         out.push({
           recipient,
           type: "chat",
-          title: `${name()} in ${spaceName}`,
-          body,
+          title: chatTitle("mentioned you"),
+          body: chatBody("mentioned you"),
           url,
           collapseKey: `space:${spaceId}:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey, spaceId, channelId: channel },
@@ -328,8 +398,8 @@ export function planNotifications(
           out.push({
             recipient,
             type: "chat",
-            title: `${name()} in ${spaceName}`,
-            body: "mentioned everyone",
+            title: chatTitle("mentioned everyone"),
+            body: chatBody("mentioned everyone"),
             url,
             collapseKey: `space:${spaceId}:${recipient}`,
             data: { eventId: event.id, actor: event.pubkey, spaceId, channelId: channel, everyone: true },
@@ -383,7 +453,8 @@ export function planNotifications(
       // Space-exclusive (h-tagged) releases are non-public everywhere else
       // (isNonPublicEvent); watchers may not be members of the space.
       if (tagValue(event, "h")) return out;
-      const title = tagValue(event, "title") ?? "untitled";
+      // A release without a title is "new track", not "new track: untitled".
+      const title = capLine(tagValue(event, "title") ?? "", 80);
       const noun = event.kind === 31683 ? "track" : "project";
       const tagged = mentionedPubkeys(event);
       for (const watcher of deps.watchersOf(event.pubkey)) {
@@ -392,7 +463,7 @@ export function planNotifications(
           recipient: watcher,
           type: "release",
           title: name(),
-          body: `new ${noun}: ${preview(title, 80)}`,
+          body: title ? `new ${noun}: ${title}` : `new ${noun}`,
           url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
           collapseKey: `release:${watcher}`,
           data: { address, actor: event.pubkey, kind: event.kind },

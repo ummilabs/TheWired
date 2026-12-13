@@ -15,12 +15,13 @@ import {
   EVERYONE_RE,
   isSilentWrap,
   KIND_GIFT_WRAP,
+  REPOST_KINDS,
   planNotifications,
-  preview,
   RELEASE_KINDS,
   threadParentId,
   type PlanDeps,
 } from "../lib/notifications/planNotifications.js";
+import { capLine, mentionedInContent, UNKNOWN_NAME } from "../lib/notifications/notePreview.js";
 import { watchedBy } from "../db/schema/notifications.js";
 import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
@@ -314,40 +315,80 @@ export const EVERYONE_FANOUT_MAX = 2000;
 
 // The kinds that can produce a push (lib/notifications/planNotifications).
 // Own relay only — planNotifications re-checks, this just skips the lookups.
-const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...RELEASE_KINDS]);
+const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...REPOST_KINDS, ...RELEASE_KINDS]);
 
-async function relayEvent(
-  id: string,
-): Promise<{ pubkey: string; content: string; is_public: boolean } | undefined> {
+interface RelayEventRow {
+  pubkey: string;
+  content: string;
+  tags: string[][];
+  is_public: boolean;
+}
+
+async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
   try {
     // is_public gates what may reach a push BODY: an h-tagged (space-scoped)
     // event's content must never leak to a recipient who may not be a member.
     // The author is still returned so reply detection works for space notes.
+    // tags: `imeta` says what a media URL without a file extension is.
     const rows = (await db.execute(
-      sql`SELECT pubkey, content, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
-    )) as unknown as Array<{ pubkey: string; content: string; is_public: boolean }>;
-    return rows[0];
+      sql`SELECT pubkey, content, tags, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
+    )) as unknown as Array<{ pubkey: string; content: string; tags: unknown; is_public: boolean }>;
+    const row = rows[0];
+    if (!row) return undefined;
+    let tags: unknown = row.tags;
+    if (typeof tags === "string") {
+      try {
+        tags = JSON.parse(tags);
+      } catch {
+        tags = [];
+      }
+    }
+    return {
+      pubkey: row.pubkey,
+      content: row.content,
+      is_public: row.is_public,
+      tags: Array.isArray(tags) ? (tags.filter((t) => Array.isArray(t)) as string[][]) : [],
+    };
   } catch {
     return undefined; // relay schema unavailable → degrade (mention, no preview)
   }
 }
 
+/** Names a push may show for one event, at most. */
+const PLAN_NAMES_MAX = 12;
+
 /** Gather everything the pure planner needs, each lookup best-effort. */
 async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   const lastE = [...event.tags].reverse().find((t) => t[0] === "e")?.[1];
+  // The note this event points at: a reply's parent, or the note a like, a
+  // repost or a zap is about (its words or its media go in the push).
   const referencedId =
-    event.kind === 1 ? threadParentId(event) : event.kind === 7 ? lastE : undefined;
+    event.kind === 1
+      ? threadParentId(event)
+      : event.kind === 7 || REPOST_KINDS.has(event.kind)
+        ? lastE
+        : event.kind === 9735
+          ? getTagValue(event, "e")
+          : undefined;
   const referenced = referencedId ? await relayEvent(referencedId) : undefined;
 
+  // Everyone the push may name: the author, and the people mentioned in the
+  // text it previews (its own for a note, the liked note's for a like) —
+  // "cc @mention" used to stand in for all of them.
   const namePubkeys = new Set<string>([event.pubkey]);
+  if (event.kind === 1) for (const pk of mentionedInContent(event.content, event.tags)) namePubkeys.add(pk);
+  if (referenced?.is_public) {
+    for (const pk of mentionedInContent(referenced.content, referenced.tags)) namePubkeys.add(pk);
+  }
   if (event.kind === 9735) {
     // Prefetched unconditionally; the planner only USES it after verifying
     // the embedded 9734's signature.
     const description = getTagValue(event, "description");
     if (description) {
       try {
-        const req = JSON.parse(description) as { pubkey?: string };
+        const req = JSON.parse(description) as { pubkey?: string; content?: string };
         if (typeof req.pubkey === "string") namePubkeys.add(req.pubkey);
+        if (typeof req.content === "string") for (const pk of mentionedInContent(req.content)) namePubkeys.add(pk);
       } catch {
         // malformed — planner drops the receipt
       }
@@ -355,7 +396,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   }
   const names = new Map<string, string>();
   try {
-    for (const p of await profileCacheService.getBatchProfiles([...namePubkeys])) {
+    for (const p of await profileCacheService.getBatchProfiles([...namePubkeys].slice(0, PLAN_NAMES_MAX))) {
       const name = p.displayName?.trim() || p.name?.trim();
       if (name) names.set(p.pubkey, name);
     }
@@ -416,7 +457,10 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
     publicRelayUrl: config.publicRelayUrl,
     parentAuthorOf: (id) => (id === referencedId ? referenced?.pubkey : undefined),
     notePreviewOf: (id) => (id === referencedId && referenced?.is_public ? referenced.content : undefined),
-    displayName: (pk) => names.get(pk) ?? `${pk.slice(0, 8)}…`,
+    noteTagsOf: (id) => (id === referencedId && referenced?.is_public ? referenced.tags : undefined),
+    // Never a hex stub: a person the profile cache has no name for is
+    // "someone" (the app shows who once it is opened).
+    displayName: (pk) => names.get(pk) ?? UNKNOWN_NAME,
     spaceName: () => spaceName,
     watchersOf: () => watchers,
     everyoneRecipients: (id) => (id === spaceId ? everyone : []),
@@ -839,7 +883,8 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
   const address = savedVersionAddress(event);
   if (!address) return;
   const noun = event.kind === 33123 ? "project" : "track";
-  const title = preview(getTagValue(event, "title") ?? "untitled", 80);
+  // A title is a name, not a note: capped, never rewritten.
+  const title = capLine(getTagValue(event, "title") ?? "", 80);
   let actorName: string | undefined;
   try {
     const [p] = await profileCacheService.getBatchProfiles([event.pubkey]);
@@ -848,14 +893,15 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
     // no name → tags
   }
   // No kind 0 (a project key has none unless the project is public): the
-  // artist credit, then the release title, never a hex stub.
+  // artist credit, then the release title, never a hex stub — and never the
+  // word "untitled": a release without a title is "updated track".
   const artist = getTagValue(event, "artist")?.trim();
   for (const recipient of recipients) {
     await enqueueNotification({
       pubkey: recipient,
       type: "music_update",
-      title: actorName ?? (artist ? preview(artist, 80) : title),
-      body: `updated ${noun}: ${title}`,
+      title: actorName ?? (artist ? capLine(artist, 80) : title || "soot"),
+      body: title ? `updated ${noun}: ${title}` : `updated ${noun}`,
       url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
       collapseKey: `music_update:${recipient}`,
       data: { address, actor: event.pubkey, kind: event.kind, eventId: event.id },
