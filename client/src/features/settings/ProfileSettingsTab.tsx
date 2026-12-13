@@ -7,9 +7,10 @@ import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { ProfileDisplaySection } from "./ProfileDisplaySection";
-import { registerNip05 } from "../../lib/api/nip05";
 import type { Kind0Profile } from "../../types/profile";
-import { sanitizeNip05Input } from "../../lib/nip05Utils";
+import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
+import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
+import { Nip05DomainChoice } from "../profile/Nip05DomainChoice";
 import {
   profileToForm,
   syncProfileForm,
@@ -56,6 +57,8 @@ export function ProfileSettingsTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  // The domains this server serves NIP-05 names on (thewired.app until it answers).
+  const nip05Domains = useNip05Domains();
 
   const updateField = (field: ProfileFormField, value: string) => {
     touched.current.add(field);
@@ -73,22 +76,13 @@ export function ProfileSettingsTab() {
     setSuccess(false);
 
     try {
-      // Register NIP-05 on backend if it's a @thewired.app identifier
-      const nip05Val = form.nip05?.trim() ?? "";
-      const nip05Match = nip05Val.match(/^(.+)@thewired\.app$/i);
-      if (nip05Match?.[1]) {
-        try {
-          await registerNip05(nip05Match[1]);
-        } catch (e: unknown) {
-          const code = (e as { code?: string }).code ?? "";
-          if (code !== "ALREADY_REGISTERED") {
-            setError(code === "USERNAME_TAKEN"
-              ? "That NIP-05 username is already taken."
-              : `NIP-05 registration failed: ${e instanceof Error ? e.message : String(e)}`);
-            setSaving(false);
-            return;
-          }
-        }
+      // Claim the name on the backend when the address is on one of its
+      // domains (thewired.app or soot.win; one name covers both).
+      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains);
+      if (claimError) {
+        setError(claimError);
+        setSaving(false);
+        return;
       }
 
       // Merge over the last-known profile so fields the form doesn't model
@@ -148,6 +142,14 @@ export function ProfileSettingsTab() {
                 value={form[key] ?? ""}
                 onChange={(e) => updateField(key, e.target.value)}
                 className="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-heading focus:border-primary focus:outline-none transition-colors"
+              />
+            )}
+            {key === "nip05" && (
+              <Nip05DomainChoice
+                value={form.nip05 ?? ""}
+                domains={nip05Domains}
+                fallbackName={sanitizeNip05Username(form.name ?? "")}
+                onChange={(next) => updateField("nip05", next)}
               />
             )}
           </div>

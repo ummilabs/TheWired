@@ -10,7 +10,9 @@ import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import type { Kind0Profile } from "../../types/profile";
-import { sanitizeNip05Input } from "../../lib/nip05Utils";
+import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
+import { claimNip05ForSave, useNip05Domains } from "./nip05Claim";
+import { Nip05DomainChoice } from "./Nip05DomainChoice";
 import {
   profileToForm,
   syncProfileForm,
@@ -45,6 +47,8 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
   useAutoResize(aboutRef, form.about ?? "", 200);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The domains this server serves NIP-05 names on (thewired.app until it answers).
+  const nip05Domains = useNip05Domains();
 
   const handleSave = async () => {
     if (!pubkey) return;
@@ -52,6 +56,15 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
     setError(null);
 
     try {
+      // Claim the name on the backend when the address is on one of its
+      // domains (thewired.app or soot.win; one name covers both) — an
+      // unclaimed name there never verifies.
+      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains);
+      if (claimError) {
+        setError(claimError);
+        return;
+      }
+
       // Merge over the last-known profile so unmodeled fields (lud06, custom
       // keys) survive the republish instead of being wiped.
       const unsigned = buildProfileEvent(pubkey, form, existingProfile ?? undefined);
@@ -129,6 +142,14 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
                   value={form[field] ?? ""}
                   onChange={(e) => updateField(field, e.target.value)}
                   className="w-full rounded-xl border border-border bg-field px-3 py-2 text-sm text-heading focus:border-primary/30 focus:outline-none transition-colors"
+                />
+              )}
+              {field === "nip05" && (
+                <Nip05DomainChoice
+                  value={form.nip05 ?? ""}
+                  domains={nip05Domains}
+                  fallbackName={sanitizeNip05Username(form.name ?? "")}
+                  onChange={(next) => updateField("nip05", next)}
                 />
               )}
             </div>
