@@ -34,6 +34,8 @@ import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
 import { mayViewEvent } from "../services/channelAccess.js";
+import { contentService } from "../services/contentService.js";
+import { feedService } from "../services/feedService.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -910,6 +912,77 @@ async function indexProposal(event: NostrEvent) {
   }
 }
 
+/**
+ * The author of a kind 5's `e` target, from the two places that can still
+ * say. The relay hard-deletes the target before it broadcasts the kind 5, so
+ * relay.events usually no longer has the row; a public event's search doc
+ * carries its author too. Undefined when neither knows the event: the
+ * sender's word alone proves nothing, and that target is left as it is.
+ */
+async function deletionTargetAuthor(targetId: string): Promise<string | undefined> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT pubkey FROM relay.events WHERE id = ${targetId} LIMIT 1`,
+    )) as unknown as { pubkey: string }[];
+    if (rows[0]?.pubkey) return rows[0].pubkey;
+  } catch {
+    // relay schema unavailable: the search doc may still know
+  }
+  try {
+    const doc = await getMeilisearchClient().index("events").getDocument<{ pubkey?: string }>(targetId);
+    return doc?.pubkey;
+  } catch {
+    return undefined; // no such doc
+  }
+}
+
+/**
+ * Ids of the search-indexed versions of one author's addressable events of
+ * `kind` (articles, short videos, playlists) whose d-tag is in `dTags`, dated
+ * at or before `upto`. The relay has dropped those rows by the time the kind 5
+ * arrives, so the public search docs are what still maps an address to event
+ * ids. One search answers for every d-tag of the kind: a kind 5 may name a
+ * hundred addresses, and each search can return a thousand docs.
+ */
+async function indexedAddressEventIds(
+  kind: number,
+  pubkey: string,
+  dTags: ReadonlySet<string>,
+  upto: number,
+): Promise<string[]> {
+  const results = await getMeilisearchClient()
+    .index("events")
+    .search("", {
+      filter: `kind = ${kind} AND pubkey = "${escapeMsFilter(pubkey)}"`,
+      attributesToRetrieve: ["id", "created_at", "tags"],
+      limit: 1000,
+    });
+  const dTagOf = (h: Record<string, unknown>) =>
+    ((h.tags as string[][] | undefined) ?? []).find((t) => t[0] === "d")?.[1] ?? "";
+  return results.hits
+    .filter((h: Record<string, unknown>) => (h.created_at as number) <= upto && dTags.has(dTagOf(h)))
+    .map((h: Record<string, unknown>) => h.id as string);
+}
+
+/**
+ * Take deleted events out of the stores that list events by id: pinned
+ * messages, the trending snapshots and every cached personalized feed. Each
+ * is attempted even when another fails; none may stop the deletion.
+ */
+async function clearDeletedEventReferences(deletion: NostrEvent, eventIds: string[]) {
+  if (eventIds.length === 0) return;
+  const results = await Promise.allSettled([
+    contentService.unpinEvents(eventIds),
+    feedService.removeFromTrending(eventIds),
+    feedService.removeFromPersonalizedFeeds(eventIds),
+  ]);
+  for (const result of results) {
+    if (result.status === "fulfilled") continue;
+    console.error("[ingester] Failed to clear a deleted event's references:", (result.reason as Error).message);
+    recordIngestError(deletion.kind, "deletion");
+  }
+}
+
 async function processDeletion(event: NostrEvent) {
   const ms = getMeilisearchClient();
 
@@ -917,6 +990,13 @@ async function processDeletion(event: NostrEvent) {
   const alreadyProcessed = await redis.get(dedupeKey);
   if (alreadyProcessed) return;
   await redis.set(dedupeKey, "1", "EX", 604800);
+
+  // Event ids this deletion has shown to be its sender's own: by address for
+  // an `a` tag, by deletionTargetAuthor for an `e` tag. Their references are
+  // cleared once, after every tag is read.
+  const deletedIds = new Set<string>();
+  // d-tags of the deleted addresses whose events live in the `events` index.
+  const searchableAddresses = new Map<number, Set<string>>();
 
   // A kind 5 may name many targets; each costs database and search calls,
   // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
@@ -949,15 +1029,16 @@ async function processDeletion(event: NostrEvent) {
       try {
         await inAddressOrder(addr, async () => {
           const docs = await findAddressDocs(index, addr, addrPubkey);
-          await dropMusicDocs(
-            index,
-            docs.filter((h) => (h.created_at as number) <= event.created_at),
-          );
+          const gone = docs.filter((h) => (h.created_at as number) <= event.created_at);
+          for (const h of gone) deletedIds.add(h.id as string);
+          await dropMusicDocs(index, gone);
         });
       } catch (err) {
         console.error(`[ingester] Failed to delete ${index} from Meilisearch:`, err);
         recordIngestError(event.kind, "search_index");
       }
+    } else if (kind >= 30000 && kind < 40000 && SEARCHABLE_KINDS.includes(kind)) {
+      searchableAddresses.set(kind, (searchableAddresses.get(kind) ?? new Set()).add(dTag));
     }
 
     try {
@@ -972,29 +1053,27 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+  for (const [kind, dTags] of searchableAddresses) {
     try {
-      // The relay hard-deletes the target before it broadcasts the kind 5,
-      // so relay.events usually no longer has the row; the search doc itself
-      // carries the author. Either source proves authorship.
-      const rows = (await db.execute(
-        sql`SELECT pubkey FROM relay.events WHERE id = ${tag[1]} LIMIT 1`,
-      )) as unknown as { pubkey: string }[];
-      let author: string | undefined = rows[0]?.pubkey;
-      if (!author) {
-        const doc = await ms
-          .index("events")
-          .getDocument<{ pubkey?: string }>(tag[1])
-          .catch(() => null);
-        author = doc?.pubkey;
-      }
-      if (author === event.pubkey) {
-        await ms.index("events").deleteDocument(tag[1]);
-      }
+      const ids = await indexedAddressEventIds(kind, event.pubkey, dTags, event.created_at);
+      for (const id of ids) deletedIds.add(id);
+    } catch (err) {
+      console.error("[ingester] Failed to look up deleted addresses in Meilisearch:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
+    }
+  }
+
+  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+    if ((await deletionTargetAuthor(tag[1])) !== event.pubkey) continue;
+    deletedIds.add(tag[1]);
+    try {
+      await ms.index("events").deleteDocument(tag[1]);
     } catch {
       // doc may not exist
     }
   }
+
+  await clearDeletedEventReferences(event, [...deletedIds]);
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
