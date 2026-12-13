@@ -1,8 +1,14 @@
 import { db } from "../db/connection.js";
 import { trendingSnapshots } from "../db/schema/feeds.js";
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import { getRedis } from "../lib/redis.js";
 import { suspensionService } from "./suspensionService.js";
+
+/** A viewer's cached feed: a sorted set of event ids, kept for an hour. */
+const personalizedFeedKey = (pubkey: string) => `personalized:${pubkey}:feed`;
+
+/** Keys looked at per SCAN step when an event has to leave every cached feed. */
+const FEED_SCAN_COUNT = 500;
 
 /** Drop trending entries authored by a suspended account (one lookup, and
  *  none at all while nobody is suspended). */
@@ -50,7 +56,7 @@ export const feedService = {
 
   async getPersonalized(pubkey: string, params: { page: number; pageSize: number }) {
     const redis = getRedis();
-    const cacheKey = `personalized:${pubkey}:feed`;
+    const cacheKey = personalizedFeedKey(pubkey);
 
     // Check Redis cache
     const cached = await redis.zrevrange(cacheKey, 0, -1, "WITHSCORES");
@@ -144,5 +150,33 @@ export const feedService = {
     // Paginate
     const start = (params.page - 1) * params.pageSize;
     return scored.slice(start, start + params.pageSize);
+  },
+
+  /**
+   * Take events out of the trending snapshots now, without waiting for the
+   * next recompute (trendingComputer rewrites a period every 30 minutes).
+   */
+  async removeFromTrending(eventIds: string[]): Promise<void> {
+    if (eventIds.length === 0) return;
+    await db.delete(trendingSnapshots).where(inArray(trendingSnapshots.eventId, eventIds));
+  },
+
+  /**
+   * Take events out of every viewer's cached feed now, without waiting for the
+   * caches to run out (an hour). Nothing indexes the caches by event, so they
+   * are found with SCAN: cursor steps of FEED_SCAN_COUNT keys, never KEYS.
+   */
+  async removeFromPersonalizedFeeds(eventIds: string[]): Promise<void> {
+    if (eventIds.length === 0) return;
+    const redis = getRedis();
+    let cursor = "0";
+    do {
+      const [next, keys] = await redis.scan(cursor, "MATCH", personalizedFeedKey("*"), "COUNT", FEED_SCAN_COUNT);
+      cursor = next;
+      if (keys.length === 0) continue;
+      const pipeline = redis.pipeline();
+      for (const key of keys) pipeline.zrem(key, ...eventIds);
+      await pipeline.exec();
+    } while (cursor !== "0");
   },
 };
