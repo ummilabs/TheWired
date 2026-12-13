@@ -228,6 +228,20 @@ describe("hangup semantics", () => {
     expect(call()).toBeNull();
   });
 
+  it("a missed call is built to reach the callee's phone: a week's lifetime and the call type (contract 1.8.0)", async () => {
+    await initiateCall(PARTNER, "video");
+    await hangupCall();
+    const [content, to, , , opts] = wrapsOfType("call_missed")[0] as [string, string, unknown, unknown, { ttl: number }];
+    expect(to).toBe(PARTNER);
+    expect(JSON.parse(content)).toEqual({ callType: "video" });
+    expect(opts.ttl).toBe(7 * 24 * 3600);
+    // A decline stays a 45-s signal: the caller is looking at the call.
+    seedIncoming();
+    await rejectCall();
+    const decline = wrapsOfType("call_decline")[0] as [string, string, unknown, unknown, { ttl: number }];
+    expect(decline[4].ttl).toBe(45);
+  });
+
   it("hanging up an active call only leaves the room — no gift wrap", async () => {
     await initiateCall(PARTNER, "audio");
     listener().onParticipantConnected?.(PARTNER);
