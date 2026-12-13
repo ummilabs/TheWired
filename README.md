@@ -746,7 +746,7 @@ Expanded from basic upload/playback into a full artist + release workflow.
 - **Native titlebar overlay:** macOS native titlebar for frameless feel
 - **Auto-updater:** Tauri updater with branded overlay, runs on startup
 - **GitHub Releases CI:** Multi-platform builds (macOS, Windows, Linux ARM/x64) + signed updates
-- **NIP-05 identities:** `app.nip05_identities` table (migration 0017), `.well-known/nostr.json` route
+- **NIP-05 identities:** `app.nip05_identities` table (migration 0017), `.well-known/nostr.json` route; one name is valid on thewired.app and soot.win (`NIP05_DOMAINS`), the profile's kind 0 picks which is shown
 - **Custom branding:** Logo assets, landing page (Astro) set in Space Grotesk + Geist
 - **Resizable panels:** Drag handles between Sidebar / Center / RightPanel
 - **Collapsible sidebar:** Compact + expanded modes

@@ -1,3 +1,5 @@
+import { parseNip05Domains } from "./lib/nip05.js";
+
 const nodeEnv = process.env.NODE_ENV ?? "development";
 const publicUrl = process.env.PUBLIC_URL ?? "http://localhost:9080";
 
@@ -66,6 +68,11 @@ export const config = {
    *  RELAY_URL names it) — goes into NIP-42 AUTH `relay` tags and DM push
    *  payloads. Defaults to RELAY_URL (identical in dev; differs behind Docker). */
   publicRelayUrl: process.env.PUBLIC_RELAY_URL ?? process.env.RELAY_URL ?? "ws://localhost:7777",
+  /** Hostnames a claimed NIP-05 name is valid on (NIP05_DOMAINS, comma list;
+   *  default thewired.app and soot.win). The proxy must route
+   *  `/.well-known/nostr.json` on each of them to this backend. The first is
+   *  the primary: the address the single `nip05` response field carries. */
+  nip05Domains: parseNip05Domains(process.env.NIP05_DOMAINS),
   /** Ingest-role secret key (64-hex or nsec). With it the ingester answers the
    *  relay's NIP-42 challenge so it can read kind-1059 gift wraps for the
    *  content-free DM push (docs/DM_WIRE_CONTRACT.md §7.2). Its pubkey must be
