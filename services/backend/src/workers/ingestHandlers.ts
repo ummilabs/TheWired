@@ -315,7 +315,7 @@ export const EVERYONE_FANOUT_MAX = 2000;
 
 // The kinds that can produce a push (lib/notifications/planNotifications).
 // Own relay only — planNotifications re-checks, this just skips the lookups.
-const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...REPOST_KINDS, ...RELEASE_KINDS]);
+export const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...REPOST_KINDS, ...RELEASE_KINDS]);
 
 interface RelayEventRow {
   pubkey: string;

@@ -68,6 +68,10 @@ const nowSec = () => Math.floor(Date.now() / 1000);
 function makeRelay() {
   const wss = new WebSocketServer({ port: 0 });
   const clients = new Set<WsConn>();
+  // What each socket asked for: a live event goes only to a subscription
+  // whose filter names its kind, as on the real relay. (Broadcasting every
+  // event on "ingester" hid that reposts were never subscribed to.)
+  const filters = new Map<WsConn, Map<string, { kinds?: number[] }>>();
   const stored: NostrEvent[] = [];
   const subs: string[] = [];
   let connections = 0;
@@ -75,8 +79,12 @@ function makeRelay() {
   wss.on("connection", (ws) => {
     connections += 1;
     clients.add(ws);
+    filters.set(ws, new Map());
     ws.send(JSON.stringify(["AUTH", `challenge-${connections}`]));
-    ws.on("close", () => clients.delete(ws));
+    ws.on("close", () => {
+      clients.delete(ws);
+      filters.delete(ws);
+    });
     ws.on("message", (raw) => {
       const frame = JSON.parse(String(raw)) as Frame;
       if (frame[0] === "AUTH") {
@@ -88,6 +96,7 @@ function makeRelay() {
       const sub = frame[1] as string;
       const filter = (frame[2] ?? {}) as { kinds?: number[]; since?: number };
       subs.push(sub);
+      filters.get(ws)?.set(sub, filter);
       for (const ev of stored) {
         if (filter.kinds && !filter.kinds.includes(ev.kind)) continue;
         // Wraps backdate created_at, so their REQ looks back two days.
@@ -103,8 +112,12 @@ function makeRelay() {
     /** A client published this: store it and broadcast it live. */
     publish(ev: NostrEvent) {
       stored.push(ev);
-      const sub = ev.kind === 1059 ? "ingester-wraps" : "ingester";
-      for (const ws of clients) ws.send(JSON.stringify(["EVENT", sub, ev]));
+      for (const ws of clients) {
+        for (const [sub, filter] of filters.get(ws) ?? []) {
+          if (filter.kinds && !filter.kinds.includes(ev.kind)) continue;
+          ws.send(JSON.stringify(["EVENT", sub, ev]));
+        }
+      }
     },
     /** The relay restarts (or the socket drops): the ingester reconnects. */
     dropClients() {
@@ -370,6 +383,29 @@ describe("push pipeline, relay socket to push service", () => {
       }
     } finally {
       await db.execute(sql`DELETE FROM relay.events WHERE id = ${photo.id}`);
+    }
+  });
+
+  it("a repost reaches its author's phone — the relay is asked for reposts at all", async () => {
+    const note = event(LUNA.secretKey, 1, [], "the long way home");
+    await db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig)
+      VALUES (${note.id}, ${note.pubkey}, ${note.created_at}, 1, '[]'::jsonb, ${note.content}, ${note.sig})
+      ON CONFLICT (id) DO NOTHING`);
+    await profileCacheService.upsert({ pubkey: MARCUS.pubkey, createdAt: nowSec(), content: JSON.stringify({ name: "marcus" }) });
+    try {
+      relay.publish(event(MARCUS.secretKey, 6, [["e", note.id], ["p", LUNA.pubkey]], "{}"));
+      await until(() => push.to(IOS).length === 1, 6000, "the repost");
+      expect(push.to(IOS)[0]).toMatchObject({
+        title: "marcus reposted your note",
+        body: "the long way home",
+        channelId: "activity",
+      });
+      // A generic repost (kind 16) is the same thing to its author.
+      relay.publish(event(SAGE.secretKey, 16, [["e", note.id], ["p", LUNA.pubkey], ["k", "1"]], ""));
+      await until(async () => (await queueRows()).length === 2, 6000, "the generic repost");
+    } finally {
+      await db.execute(sql`DELETE FROM relay.events WHERE id = ${note.id}`);
     }
   });
 

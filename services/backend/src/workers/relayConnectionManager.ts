@@ -166,6 +166,18 @@ function wrapsReq(): string {
  *  They look back an hour past the shared cursor: a report published while the
  *  ingester was reconnecting must still reach the queue, and a replay is
  *  absorbed by app.reports.report_event_id being unique. */
+/** The kinds the ingester asks its own relay for on the main subscription
+ *  (gift wraps and reports have their own gated REQs below).
+ *
+ *  A kind that is not listed here never reaches `processEvent`, whatever
+ *  the indexers or the push planner say about it: reposts (6, 16) were
+ *  planned as pushes and listed as notifying kinds while this list left
+ *  them out, so no repost was ever pushed. The planner's kinds are checked
+ *  against this list in test/workers/ingestKinds.test.ts. */
+export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
+  0, 1, 5, 6, 7, 9, 16, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
+];
+
 export const REPORT_LOOKBACK_SEC = 3600;
 
 function reportsReq(since: number): string {
@@ -396,13 +408,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
-        ws.send(
-          JSON.stringify([
-            "REQ",
-            "ingester",
-            { kinds: [0, 1, 5, 7, 9, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000], since },
-          ]),
-        );
+        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));
         // 1059 (NIP-59 gift wraps) is ingested for ONE reason: a content-free
         // "new message" push to the `p` recipient. Never indexed. Separate REQ:
