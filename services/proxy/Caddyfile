@@ -133,9 +133,15 @@ thewired.app {
 	import security_headers
 	import share_routes
 
-	# NIP-05 identity verification — must be served from the root domain
+	# NIP-05 identity verification — must be served from the root domain.
+	# `defer` writes the CORS header after the backend answered, replacing the
+	# one the backend sets itself: set up front, the two were both sent, and a
+	# browser refuses a response that carries the header twice.
 	handle /.well-known/nostr.json {
-		header Access-Control-Allow-Origin "*"
+		header {
+			Access-Control-Allow-Origin "*"
+			defer
+		}
 		reverse_proxy backend:3002
 	}
 
@@ -159,6 +165,21 @@ soot.win {
 	redir /community-guidelines https://thewired.app/community-guidelines
 	redir /dmca https://thewired.app/dmca
 	redir /support https://thewired.app/support
+
+	# NIP-05: a claimed name is valid as name@soot.win as well as
+	# name@thewired.app (backend NIP05_DOMAINS). Clients fetch this path from
+	# the bare domain and must not be redirected, so it is answered here, ahead
+	# of the landing site. www.soot.win and getsoot.app redirect and are not
+	# NIP-05 hosts. It reaches the backend without the gateway; share_routes
+	# above strips the identity headers for the whole site.
+	handle /.well-known/nostr.json {
+		header {
+			Access-Control-Allow-Origin "*"
+			defer
+		}
+		reverse_proxy backend:3002
+	}
+
 	handle {
 		reverse_proxy landing:8080
 	}
