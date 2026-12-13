@@ -162,6 +162,9 @@ services:
       # the ingest-role key whose pubkey the relay lists in RELAY_INGEST_PUBKEYS.
       PUBLIC_RELAY_URL: ${PUBLIC_RELAY_URL:?Set PUBLIC_RELAY_URL in .env}
       INGEST_SECRET_KEY: ${INGEST_SECRET_KEY:-}
+      # Hostnames a claimed NIP-05 name is valid on; the proxy routes
+      # /.well-known/nostr.json on each of them to this service.
+      NIP05_DOMAINS: ${NIP05_DOMAINS:-thewired.app,soot.win}
       PORT: 3002
       NODE_ENV: production
       LOG_LEVEL: info

@@ -63,7 +63,7 @@ UNION ALL SELECT 'relay: has kind 10050 (DM relay list; written on app login)', 
 UNION ALL SELECT 'relay: has kind 3 (follows)', count(DISTINCT pubkey) FROM relay.events WHERE kind = 3
 UNION ALL SELECT 'relay: posted a kind 1 note', count(DISTINCT pubkey) FROM relay.events WHERE kind = 1
 UNION ALL SELECT 'relay: sent a DM wrap (1059)', count(DISTINCT pubkey) FROM relay.events WHERE kind = 1059
-UNION ALL SELECT 'app: nip05 name@thewired.app', count(*) FROM app.nip05_identities
+UNION ALL SELECT 'app: nip05 name (thewired.app + soot.win)', count(*) FROM app.nip05_identities
 UNION ALL SELECT 'app: member of a space', count(DISTINCT pubkey) FROM app.space_members
 UNION ALL SELECT 'app: notification prefs row', count(*) FROM app.notification_preferences
 UNION ALL SELECT 'app: mobile push device (soot)', count(DISTINCT pubkey) FROM app.push_devices

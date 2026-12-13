@@ -950,7 +950,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `proposals` | Music proposal (draft edit) submission and review |
 | `revisions` | Track revision history |
 | `onboarding` | Profile wizard state, welcome checklist, app tour |
-| `nip05` | `.well-known/nostr.json` NIP-05 identity service |
+| `nip05` | `.well-known/nostr.json` NIP-05 identity service: one name on every served domain (`NIP05_DOMAINS`), `/nip05/domains` lists them |
 | `blossom` | BUD-01/02/06/11: `GET/HEAD /<sha256>`, `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>` |
 | `gif` | GIF search proxy (Tenor/Giphy wrapper) |
 | `voice` | LiveKit token generation, room/participant management |
@@ -1043,7 +1043,7 @@ app.music_plays             -- Per-user listening history
 app.listing_requests        -- Space listing request queue for /discover
 app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, user_count)
 app.onboarding_state        -- Profile wizard completion + app tour progress
-app.nip05_identities        -- `name@thewired.app` mappings served via `.well-known/nostr.json`
+app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
 app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
 app.temporary_channels      -- Ephemeral space channels
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
