@@ -104,6 +104,16 @@ export const DISPATCH_KICK_MS = 2000;
 export const CAP_DM_HEADLESS = "dm-headless";
 /** The wrap ids a dm push names for the iOS extension to fetch. */
 export const DM_PUSH_MAX_EVENT_IDS = 10;
+/** Push types whose events land in the mobile client's activity list (a
+ *  reaction on a space message included, which a space push can fold). A
+ *  push of these names the events it folds: the client fetches them by id
+ *  (the live subscription is windowed by the event's own date and misses one
+ *  that reached the relay late) and, when the push is tapped, marks exactly
+ *  those rows read — the url alone names only the newest row's target. */
+const NAMED_EVENT_TYPES = new Set(["reply", "mention", "reaction", "zap", "post", "music_update", "chat"]);
+/** The most event ids a non-dm push names. */
+export const PUSH_MAX_EVENT_IDS = 10;
+const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
 const DISPATCH_INTERVAL_MS = 30 * 1000;
 const DISPATCHER_LOCK = "notificationDispatcher";
 /** Run a gated group's re-request a beat after the gate's own expiry. */
@@ -210,6 +220,20 @@ function dmEventIds(rows: QueueRow[]): string[] {
   for (let i = rows.length - 1; i >= 0 && ids.length < DM_PUSH_MAX_EVENT_IDS; i--) {
     const id = parseData(rows[i])?.eventId;
     if (typeof id === "string" && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** Up to PUSH_MAX_EVENT_IDS distinct event ids a non-dm group folds,
+ *  newest first. Ids only: the planner's other data (who acted, which
+ *  space) stays on the server — the title already names the person, and a
+ *  space id is not something a push service needs to see. */
+export function groupEventIds(rows: QueueRow[]): string[] {
+  const ids: string[] = [];
+  for (let i = rows.length - 1; i >= 0 && ids.length < PUSH_MAX_EVENT_IDS; i--) {
+    if (!NAMED_EVENT_TYPES.has(rows[i].type)) continue;
+    const id = parseData(rows[i])?.eventId;
+    if (typeof id === "string" && HEX_EVENT_ID.test(id) && !ids.includes(id)) ids.push(id);
   }
   return ids;
 }
@@ -396,6 +420,7 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     if (expoDevices.length > 0) {
       const messages: ExpoPushMessage[] = [];
       const dmIds = isDmGroup ? dmEventIds(group) : [];
+      const namedIds = isDmGroup ? [] : groupEventIds(group);
       for (const device of expoDevices) {
         // Unseen = still pending, or actually delivered (sent_at set). Rows
         // retired undelivered — expired, suppressed self-wraps, nobody to
@@ -429,6 +454,12 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
         const newestData =
           isDm || folded.type === "report" ? (parseData(group[group.length - 1]) ?? {}) : {};
         if (isDm && dmIds.length > 0) newestData.eventIds = dmIds;
+        // Activity (and a space push folding a reaction): the events it is
+        // about, newest first, the same shape a dm push uses.
+        if (!isDm && namedIds.length > 0) {
+          newestData.eventId = namedIds[0];
+          newestData.eventIds = namedIds;
+        }
         const data: Record<string, unknown> = { ...newestData, type: folded.type, url: folded.url ?? undefined };
         const ttl = wrapTtlSec !== undefined ? Math.min(PUSH_TTL_SEC, wrapTtlSec) : PUSH_TTL_SEC;
 

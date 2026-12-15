@@ -31,6 +31,7 @@ import {
   GROUP_SEND_GATE_SEC,
   DM_DELIVERY_MARGIN_SEC,
   DM_PUSH_MAX_EVENT_IDS,
+  PUSH_MAX_EVENT_IDS,
   DM_SEND_GATE_SEC,
   housekeeping,
   HOUSEKEEPING_KEY,
@@ -430,6 +431,92 @@ describe("dispatchOnce", () => {
       badgeRows: 1,
     });
     expect(sent[0][0].categoryId).toBeUndefined();
+  });
+
+  it("an activity push names the events it folds, newest first — ids only, never who or where", async () => {
+    await device();
+    const note = "e".repeat(64);
+    await seed({
+      type: "reaction",
+      title: "ana liked your note",
+      url: `soot://note/${note}`,
+      data: JSON.stringify({ eventId: wrap(1), actor: "a".repeat(64), targetEventId: note }),
+    });
+    await seed({
+      type: "reply",
+      title: "reply from ben",
+      url: `soot://note/${note}`,
+      data: JSON.stringify({ eventId: wrap(2), actor: "b".repeat(64) }),
+      createdAt: new Date(Date.now() + 1),
+    });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const data = sent[0][0].data!;
+    expect(data).toMatchObject({
+      type: "reply",
+      url: `soot://note/${note}`,
+      eventId: wrap(2),
+      eventIds: [wrap(2), wrap(1)],
+    });
+    expect(Object.keys(data).sort()).toEqual(["badgeRows", "eventId", "eventIds", "type", "url"]);
+  });
+
+  it("a space push names a folded chat reaction's event but never the space", async () => {
+    await device();
+    const collapseKey = `space:cellar:${LUNA.pubkey}`;
+    await seed({
+      type: "reaction",
+      title: "ana reacted 🔥 to your message in the cellar",
+      body: "",
+      url: "soot://space/cellar",
+      collapseKey,
+      data: JSON.stringify({ eventId: wrap(3), actor: "a".repeat(64), targetEventId: wrap(9), spaceId: "cellar" }),
+    });
+    await seed({
+      type: "chat",
+      title: "ben in the cellar",
+      body: "mentioned you",
+      url: "soot://space/cellar/channel/general",
+      collapseKey,
+      data: JSON.stringify({ eventId: wrap(4), actor: "b".repeat(64), spaceId: "cellar", channelId: "general" }),
+      createdAt: new Date(Date.now() + 1),
+    });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const data = sent[0][0].data!;
+    expect(data.eventIds).toEqual([wrap(4), wrap(3)]);
+    expect(data.spaceId).toBeUndefined();
+    expect(data.channelId).toBeUndefined();
+    expect(data.actor).toBeUndefined();
+  });
+
+  it("a release push names no event (its url carries the address); a malformed id is never sent; ten ids at most", async () => {
+    await device();
+    await seed({
+      type: "release",
+      title: "ana",
+      body: "new track: night drive",
+      url: "soot://music/track/31683:x:y",
+      collapseKey: `release:${LUNA.pubkey}`,
+      data: JSON.stringify({ address: "31683:x:y", actor: "a".repeat(64), kind: 31683 }),
+    });
+    for (let i = 0; i < PUSH_MAX_EVENT_IDS + 2; i++) {
+      await seed({
+        type: "reaction",
+        data: JSON.stringify({ eventId: i === 0 ? "not-an-id" : wrap(100 + i) }),
+        createdAt: new Date(Date.now() + i),
+      });
+    }
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const all = sent.flat();
+    const release = all.find((m) => m.title === "ana")!;
+    expect(release.data!.eventId).toBeUndefined();
+    expect(release.data!.eventIds).toBeUndefined();
+    const likes = all.find((m) => m.title !== "ana")!;
+    expect(likes.data!.eventIds).toHaveLength(PUSH_MAX_EVENT_IDS);
+    expect(likes.data!.eventIds).not.toContain("not-an-id");
+    expect(likes.data!.eventId).toBe(wrap(100 + PUSH_MAX_EVENT_IDS + 1));
   });
 
   it("deletes a device on DeviceNotRegistered and still marks the row sent", async () => {
