@@ -132,6 +132,23 @@ describe("planNotifications", () => {
     expect(planNotifications(essay, own, deps())[0].title).toBe("alice liked your note");
   });
 
+  it("kind 7: any emoji is named by its first emoji; a downvote tells nobody; a custom emoji is a plain reaction", () => {
+    const title = (content: string, tags: string[][] = [["e", NOTE], ["p", ME]]) =>
+      planNotifications(ev({ kind: 7, tags, content }), own, deps()).map((i) => i.title);
+    expect(title("🔥🔥🔥")).toEqual(["alice reacted 🔥"]);
+    expect(title("so good 😭")).toEqual(["alice reacted 😭"]);
+    expect(title("👩‍🎤")).toEqual(["alice reacted 👩‍🎤"]);
+    expect(title("-")).toEqual([]);
+    expect(title("-", [["e", NOTE], ["p", ME], ["h", "s1"]])).toEqual([]);
+    expect(title(":lurk:", [["e", NOTE], ["p", ME], ["emoji", "lurk", "https://cdn.example/lurk.png"]])).toEqual([
+      "alice reacted to your note",
+    ]);
+    expect(title(":lurk:", [["e", NOTE], ["p", ME], ["h", "s1"]])).toEqual(["alice reacted to your message in neon"]);
+    // Old clients' text reactions are likes, never a title of their words.
+    expect(title("lol")).toEqual(["alice liked your note"]);
+    expect(title("")).toEqual(["alice liked your note"]);
+  });
+
   it("kind 7: an h-tagged chat reaction is worded and deep-linked as a space message, never a note", () => {
     const chatRx = ev({ kind: 7, tags: [["e", NOTE], ["p", ME], ["k", "9"], ["h", "s1"]], content: "🔥" });
     const [r] = planNotifications(chatRx, own, deps());

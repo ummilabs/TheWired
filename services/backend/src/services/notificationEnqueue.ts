@@ -28,6 +28,11 @@ export const RELEASE_DEDUPE_SEC = 86_400;
  *  them and the emitter skips them.) */
 export const WRAP_SEEN_SEC = 3 * 86_400;
 
+/** A person can react to one note with several emoji (the mobile client
+ *  allows it, as chat does): the first reaction pushes, more from the same
+ *  person on the same note inside this window stay in the activity feed. */
+export const REACTION_DEDUPE_SEC = 600;
+
 type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
@@ -134,6 +139,17 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       // send gate (DM_SEND_GATE_SEC), which defers and folds rows instead of
       // dropping them — a drop could swallow the real message that follows
       // a receipt wrap.
+    }
+
+    if (type === "reaction" && typeof data?.actor === "string" && typeof data?.targetEventId === "string") {
+      const ok = await getRedis().set(
+        `notif:reaction:${pubkey}:${data.actor}:${data.targetEventId}`,
+        "1",
+        "EX",
+        REACTION_DEDUPE_SEC,
+        "NX",
+      );
+      if (ok !== "OK") return false;
     }
 
     // Releases AND saved-version updates are addressable: a tag fix republishes

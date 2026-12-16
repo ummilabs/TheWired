@@ -15,7 +15,11 @@ import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
-import { enqueueNotification, preferencesAllow } from "../../src/services/notificationEnqueue.js";
+import {
+  REACTION_DEDUPE_SEC,
+  enqueueNotification,
+  preferencesAllow,
+} from "../../src/services/notificationEnqueue.js";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { DISPATCH_KICK_MS, DM_DISPATCH_KICK_MS, requestDispatchSoon } from "../../src/workers/notificationDispatcher.js";
@@ -140,6 +144,29 @@ describe("enqueueNotification", () => {
     expect(await enqueueNotification(intent("release", { address: `${address}-2` }))).toBe(true);
     expect(await queued()).toHaveLength(2);
     await getRedis().del(`notif:release:${LUNA.pubkey}:${address}`, `notif:release:${LUNA.pubkey}:${address}-2`);
+  });
+
+  it("several emoji from one person on one note push once", async () => {
+    const actor = "b".repeat(64);
+    const target = "e".repeat(64);
+    const key = `notif:reaction:${LUNA.pubkey}:${actor}:${target}`;
+    await getRedis().del(key);
+    expect(await enqueueNotification(intent("reaction", { eventId: "r1", actor, targetEventId: target }))).toBe(true);
+    expect(await enqueueNotification(intent("reaction", { eventId: "r2", actor, targetEventId: target }))).toBe(false);
+    // Someone else, or another note, still pushes.
+    expect(
+      await enqueueNotification(intent("reaction", { eventId: "r3", actor: "c".repeat(64), targetEventId: target })),
+    ).toBe(true);
+    expect(
+      await enqueueNotification(intent("reaction", { eventId: "r4", actor, targetEventId: "f".repeat(64) })),
+    ).toBe(true);
+    expect(await queued()).toHaveLength(3);
+    expect(await getRedis().ttl(key)).toBeLessThanOrEqual(REACTION_DEDUPE_SEC);
+    await getRedis().del(
+      key,
+      `notif:reaction:${LUNA.pubkey}:${"c".repeat(64)}:${target}`,
+      `notif:reaction:${LUNA.pubkey}:${actor}:${"f".repeat(64)}`,
+    );
   });
 
   it("a replayed wrap id never pushes twice", async () => {

@@ -186,6 +186,36 @@ describe("computeTrendingPeriod", () => {
     expect(await redis.zcard("trending:music:tracks")).toBe(0);
   });
 
+  it("reactions count people, not events, and a downvote never lifts a track", async () => {
+    const redis = getRedis();
+    const ids: string[] = [];
+    for (let i = 0; i < 12; i++) ids.push(await seedEvent({ kind: 31683, ageSeconds: 600 }));
+    const [stacked, people, downvoted] = ids;
+    let n = 0;
+    const react = async (target: string, pubkey: string, content: string) => {
+      n += 1;
+      await db.execute(sql`
+        INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig)
+        VALUES (${`rx${String(n).padStart(4, "0")}`.padEnd(64, "0")}, ${pubkey}, ${Math.floor(Date.now() / 1000) - 60}, 7,
+                ${JSON.stringify([["e", target], ["k", "31683"]])}::jsonb, ${content}, ${"0".repeat(128)})
+      `);
+    };
+    // One person, four emoji vs. two people, one each.
+    for (const e of ["🔥", "🖤", "😭", "💀"]) await react(stacked, "p1".padEnd(64, "0"), e);
+    await react(people, "p2".padEnd(64, "0"), "🔥");
+    await react(people, "p3".padEnd(64, "0"), "🔥");
+    // Ten downvotes.
+    for (let i = 0; i < 10; i++) await react(downvoted, `d${String(i).padStart(3, "0")}`.padEnd(64, "0"), "-");
+    // Everything else gets one reaction so trending uses engagement, not recency.
+    for (const id of ids.slice(3)) await react(id, "p4".padEnd(64, "0"), "+");
+
+    const result = await computeTrendingPeriod("24h", redis);
+    expect(result.usedFallback).toBe(false);
+    const ranked = await redis.zrevrange("trending:music:tracks", 0, -1);
+    expect(ranked[0]).toBe(people);
+    expect(ranked).not.toContain(downvoted);
+  });
+
   it("excludes catalog:none tracks from trending (public, but off the author's catalog)", async () => {
     const redis = getRedis();
     const listed = await seedEvent({ kind: 31683, genre: "Techno" });
