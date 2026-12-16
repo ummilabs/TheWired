@@ -128,7 +128,9 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        # Docker Hub's official image via AWS's public mirror: anonymous Docker
+        # Hub pulls from shared runners get rate-limited (429) and fail the job.
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: thewired
           POSTGRES_PASSWORD: thewired
@@ -239,7 +241,9 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16-alpine
+        # Docker Hub's official image via AWS's public mirror: anonymous Docker
+        # Hub pulls from shared runners get rate-limited (429) and fail the job.
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: thewired
           POSTGRES_PASSWORD: thewired

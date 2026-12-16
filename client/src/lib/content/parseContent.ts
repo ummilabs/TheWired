@@ -1,6 +1,7 @@
 import { parse } from "nostr-tools/nip27";
 import type { ProfilePointer, EventPointer, AddressPointer } from "nostr-tools/nip19";
 import { matchEmbed, type EmbedMatch } from "./embedPatterns";
+import { parsePlatformLink, type PlatformLink } from "./platformLinks";
 import {
   classifyEventMediaUrl,
   hasSpaceTag,
@@ -48,6 +49,8 @@ export type ContentSegment =
   | ({ type: "blob"; url: string } & MediaSource & MediaHints)
   | { type: "embed"; embed: EmbedMatch }
   | { type: "invite"; code: string; spaceId?: string }
+  /** A link to the platform's own web host that opens in the app (`path`). */
+  | { type: "app-link"; url: string; path: string }
   | { type: "hashtag"; value: string }
   | { type: "custom-emoji"; shortcode: string; url: string };
 
@@ -181,6 +184,33 @@ function extractInviteLinks(segments: ContentSegment[]): ContentSegment[] {
   return result;
 }
 
+/**
+ * A link to the platform's own web hosts (thewired.app, soot.win): a shared
+ * post becomes the same segment as its `nostr:` ref, so it renders as an
+ * embedded card everywhere a ref does; profile, space and music links open in
+ * the app.
+ */
+function platformSegment(link: PlatformLink, url: string): ContentSegment {
+  switch (link.type) {
+    case "event":
+      return { type: "event-ref", id: link.id, relays: link.relays, author: link.author, kind: link.kind };
+    case "address":
+      return {
+        type: "addr-ref",
+        identifier: link.identifier,
+        pubkey: link.pubkey,
+        kind: link.kind,
+        relays: link.relays,
+      };
+    case "invite":
+      return link.spaceId
+        ? { type: "invite", code: link.code, spaceId: link.spaceId }
+        : { type: "invite", code: link.code };
+    default:
+      return { type: "app-link", url, path: link.path };
+  }
+}
+
 /** A media segment for `url` (classified by the caller), tokenized for the
  *  event and carrying its fallback sources. */
 function mediaSegment(
@@ -259,6 +289,11 @@ export function parseContent(
 
       case "url": {
         const url = token.url;
+        const own = parsePlatformLink(url);
+        if (own) {
+          segments.push(platformSegment(own, url));
+          break;
+        }
         const info = imetaFor(imeta, url);
         const kind = classifyEventMediaUrl(url, info);
         if (kind) {

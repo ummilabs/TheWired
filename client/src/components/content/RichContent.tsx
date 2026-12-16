@@ -13,6 +13,7 @@ import { InlineMarkdown } from "./InlineMarkdown";
 import { EmbedRenderer } from "./EmbedRenderer";
 import { EmbeddedNote } from "./EmbeddedNote";
 import { InviteCard } from "./InviteCard";
+import { AppLink } from "./AppLink";
 import { MusicLinkCard } from "./MusicLinkCard";
 import { matchMusicEmbed } from "@/lib/content/musicEmbeds";
 import { MusicEmbedShapeContext, type MusicEmbedShape } from "./musicEmbedContext";
@@ -381,6 +382,9 @@ function RichSegment({
 
     case "invite":
       return <InviteCard code={segment.code} spaceId={segment.spaceId} />;
+
+    case "app-link":
+      return <AppLink url={segment.url} path={segment.path} />;
 
     case "embed":
       return <EmbedRenderer embed={segment.embed} />;
