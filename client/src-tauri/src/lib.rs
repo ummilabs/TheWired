@@ -8,6 +8,7 @@ mod llm;
 mod localhost;
 mod nip44;
 mod os_notifications;
+mod relaunch;
 mod relay;
 mod tunnel;
 #[cfg(test)]
@@ -313,6 +314,7 @@ pub fn run() {
             os_notifications::os_notifications_trim,
             background::background_set_keep_running,
             background::background_set_live_session,
+            relaunch::app_relaunch,
         ])
         .build(context)
         .expect("error while running tauri application");
