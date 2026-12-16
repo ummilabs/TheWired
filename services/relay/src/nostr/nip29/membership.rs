@@ -1,49 +1,89 @@
 use crate::db::Db;
 use crate::nostr::event::Event;
 
+/// What a 9021 / 9022 did: the OK frame(s), and whether a member row changed.
+/// Group state (39000-39002) is re-signed and broadcast only when it did.
+pub struct MembershipOutcome {
+    pub frames: Vec<String>,
+    pub changed: bool,
+}
+
+impl MembershipOutcome {
+    fn accepted(event: &Event, message: &str, changed: bool) -> Self {
+        MembershipOutcome {
+            frames: vec![format!(r#"["OK","{}",true,"{message}"]"#, event.id)],
+            changed,
+        }
+    }
+
+    fn refused(event: &Event, message: &str) -> Self {
+        MembershipOutcome {
+            frames: vec![format!(r#"["OK","{}",false,"{message}"]"#, event.id)],
+            changed: false,
+        }
+    }
+}
+
 /// Handle kind:9021 -- Join request
-pub async fn handle_join_request(db: &Db, event: &Event) -> anyhow::Result<Vec<String>> {
+pub async fn handle_join_request(db: &Db, event: &Event) -> anyhow::Result<MembershipOutcome> {
     let group_id = match event.get_tag_value("h") {
         Some(id) => id,
-        None => return Ok(vec![format!(r#"["OK","{}",false,"missing h tag"]"#, event.id)]),
+        None => return Ok(MembershipOutcome::refused(event, "missing h tag")),
     };
 
     // For open groups, auto-approve; closed groups defer to an admin.
     match db.group_is_closed(&group_id).await? {
         Some(false) => {
-            // Open group: auto-add member
-            db.add_member(&group_id, &event.pubkey).await?;
-            tracing::info!("{} joined group {}", event.pubkey, group_id);
-            Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])
+            // Open group: auto-add member. A repeat join by a member changes
+            // nothing.
+            let added = db.add_member(&group_id, &event.pubkey).await?;
+            if added {
+                tracing::info!("{} joined group {}", event.pubkey, group_id);
+            }
+            Ok(MembershipOutcome::accepted(event, "", added))
         }
         Some(true) => {
             // Closed group: store request, admin must approve
-            Ok(vec![format!(r#"["OK","{}",true,"join request pending"]"#, event.id)])
+            Ok(MembershipOutcome::accepted(
+                event,
+                "join request pending",
+                false,
+            ))
         }
-        None => Ok(vec![format!(
-            r#"["OK","{}",false,"group not found"]"#,
-            event.id
-        )]),
+        None => Ok(MembershipOutcome::refused(event, "group not found")),
     }
 }
 
 /// Handle kind:9022 -- Leave group
-pub async fn handle_leave(db: &Db, event: &Event) -> anyhow::Result<Vec<String>> {
+///
+/// Only a member has a leave to record. Membership is the unified one
+/// (`Db::is_member`: on Postgres the backend's `app.space_members` as well as
+/// `relay.group_members`), so a member of a platform space still leaves
+/// through here and the backend still ingests the stored 9022.
+pub async fn handle_leave(db: &Db, event: &Event) -> anyhow::Result<MembershipOutcome> {
     let group_id = match event.get_tag_value("h") {
         Some(id) => id,
-        None => return Ok(vec![format!(r#"["OK","{}",false,"missing h tag"]"#, event.id)]),
+        None => return Ok(MembershipOutcome::refused(event, "missing h tag")),
     };
+
+    if !db.is_member(&group_id, &event.pubkey).await? {
+        return Ok(MembershipOutcome::refused(
+            event,
+            "restricted: not a member of this group",
+        ));
+    }
 
     // The last admin cannot walk away from a group (audit 2026-10): it would
     // be left unmanageable and undeletable. Delete it (9008) instead.
-    if crate::nostr::nip29::moderation::would_remove_last_admin(db, &group_id, std::slice::from_ref(&event.pubkey)).await? {
-        return Ok(vec![format!(
-            r#"["OK","{}",false,"restricted: the last admin cannot leave; delete the group instead"]"#,
-            event.id
-        )]);
+    let leaving = std::slice::from_ref(&event.pubkey);
+    if crate::nostr::nip29::moderation::would_remove_last_admin(db, &group_id, leaving).await? {
+        return Ok(MembershipOutcome::refused(
+            event,
+            "restricted: the last admin cannot leave; delete the group instead",
+        ));
     }
 
-    db.remove_member(&group_id, &event.pubkey).await?;
+    let removed = db.remove_member(&group_id, &event.pubkey).await?;
     tracing::info!("{} left group {}", event.pubkey, group_id);
-    Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])
+    Ok(MembershipOutcome::accepted(event, "", removed))
 }

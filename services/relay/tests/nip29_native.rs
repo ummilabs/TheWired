@@ -279,6 +279,122 @@ async fn open_group_join_adds_member_and_republishes_39002() {
     assert!(members_tags.contains(&joiner.pubkey), "republished 39002 should include the joiner");
 }
 
+/// Group state (39000-39002) is re-signed and broadcast only when a 9021 or
+/// 9022 changed the member list. A repeat join, a pending request to a closed
+/// group and a leave by a non-member change nothing; the non-member's leave is
+/// refused outright.
+#[tokio::test]
+async fn join_and_leave_republish_group_state_only_on_a_change() {
+    let pool = pool_or_skip!();
+    let group_id = "native-grp-churn";
+    let closed_id = "native-grp-churn-closed";
+    let (state, tx) = make_app_state(pool.clone());
+    let creator = TestIdentity::from_seed(15);
+    let member = TestIdentity::from_seed(16);
+    let stranger = TestIdentity::from_seed(17);
+
+    assert!(
+        parse_ok(&send_event(&state, &tx, &create_group_event(&creator, group_id, "G")).await).0
+    );
+    assert!(
+        parse_ok(&send_event(&state, &tx, &create_group_event(&creator, closed_id, "C")).await).0
+    );
+    state
+        .pool
+        .set_group_flags(closed_id, false, true)
+        .await
+        .unwrap();
+
+    // Count the relay-signed group state broadcast while `event` is handled.
+    let republished = |event: thewired_relay::nostr::event::Event| {
+        let (state, tx) = (state.clone(), tx.clone());
+        async move {
+            let mut rx = tx.subscribe();
+            let reply = parse_ok(&send_event(&state, &tx, &event).await);
+            let mut kinds = Vec::new();
+            while let Ok(e) = rx.try_recv() {
+                if (39000..=39002).contains(&e.kind) {
+                    kinds.push(e.kind);
+                }
+            }
+            kinds.sort();
+            (reply, kinds)
+        }
+    };
+    let all = vec![39000, 39001, 39002];
+    let join = |who: &TestIdentity, gid: &str, ts: i64| {
+        sign_event(who, 9021, vec![vec!["h".into(), gid.into()]], "", ts)
+    };
+    let leave = |who: &TestIdentity, gid: &str, ts: i64| {
+        sign_event(who, 9022, vec![vec!["h".into(), gid.into()]], "", ts)
+    };
+
+    // First join adds the member: republished.
+    let ((ok, _), kinds) = republished(join(&member, group_id, 1_700_000_001)).await;
+    assert!(ok);
+    assert_eq!(kinds, all, "a new member republishes the group state");
+
+    // A repeat join by the same member: accepted, nothing republished.
+    let ((ok, msg), kinds) = republished(join(&member, group_id, 1_700_000_002)).await;
+    assert!(ok, "a repeat join is still answered OK, got {msg}");
+    assert!(
+        kinds.is_empty(),
+        "a repeat join must not republish, got {kinds:?}"
+    );
+
+    // A join request to a closed group is pending: nothing republished.
+    let ((ok, msg), kinds) = republished(join(&stranger, closed_id, 1_700_000_003)).await;
+    assert!(ok && msg == "join request pending", "got ok={ok} msg={msg}");
+    assert!(
+        kinds.is_empty(),
+        "a pending request must not republish, got {kinds:?}"
+    );
+
+    // A leave by someone who is not a member: refused, not stored, nothing
+    // republished.
+    let stray = leave(&stranger, group_id, 1_700_000_004);
+    let ((ok, msg), kinds) = republished(stray.clone()).await;
+    assert!(
+        !ok && msg.starts_with("restricted:"),
+        "got ok={ok} msg={msg}"
+    );
+    assert!(
+        kinds.is_empty(),
+        "a non-member's leave must not republish, got {kinds:?}"
+    );
+    assert!(state
+        .pool
+        .get_event_by_id(&stray.id)
+        .await
+        .unwrap()
+        .is_none());
+
+    // The member leaves: republished, and the 39002 no longer lists them.
+    let ((ok, _), kinds) = republished(leave(&member, group_id, 1_700_000_005)).await;
+    assert!(ok);
+    assert_eq!(kinds, all, "a member leaving republishes the group state");
+    assert!(
+        !membership_source::is_member(&pool, group_id, &member.pubkey)
+            .await
+            .unwrap()
+    );
+    let (members_tags,): (String,) = sqlx::query_as(
+        "SELECT tags::text FROM relay.events WHERE kind = 39002 AND d_tag = $1 ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(group_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !members_tags.contains(&member.pubkey),
+        "the republished 39002 drops the member"
+    );
+
+    // Leaving again: no longer a member, refused.
+    let ((ok, _), kinds) = republished(leave(&member, group_id, 1_700_000_006)).await;
+    assert!(!ok && kinds.is_empty());
+}
+
 /// Kinds of the EVENT frames a REQ with `filter` returns to a connection
 /// authenticated as `authed` (None = anonymous), plus the CLOSED reason if any.
 async fn req_kinds(

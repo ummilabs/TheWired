@@ -1,6 +1,15 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// Most values one filter list may hold: `ids`, `authors`, `kinds` and each
+/// `#x` tag filter. A REQ with a longer list is refused (`CLOSED` with an
+/// `invalid:` reason), which bounds what a subscription keeps in memory and
+/// what matching it costs. Clients split longer author lists across filters.
+/// 2,000 is above what a frame can carry as 64-hex values (about 1,950 in the
+/// 128 KiB message cap), so it only bounds lists of short values (`kinds`,
+/// `#t`, ...) and never refuses a hex list an existing client could send.
+pub const MAX_FILTER_VALUES: usize = 2000;
+
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
     pub ids: Vec<String>,
@@ -101,15 +110,42 @@ fn lowercase_all(values: Vec<String>) -> Vec<String> {
 }
 
 impl Filter {
-    /// Check if an event matches this filter (for live subscription matching)
+    /// The first value list longer than [`MAX_FILTER_VALUES`], named as on the
+    /// wire (`ids`, `authors`, `kinds`, `#p`, …), or `None` when all fit.
+    pub fn oversized_list(&self) -> Option<String> {
+        let named = [
+            ("ids", self.ids.len()),
+            ("authors", self.authors.len()),
+            ("kinds", self.kinds.len()),
+            ("#h", self.h_tags.len()),
+            ("#p", self.p_tags.len()),
+            ("#e", self.e_tags.len()),
+            ("#d", self.d_tags.len()),
+        ];
+        if let Some((name, _)) = named.iter().find(|(_, len)| *len > MAX_FILTER_VALUES) {
+            return Some(name.to_string());
+        }
+        self.generic_tags
+            .iter()
+            .find(|(_, values)| values.len() > MAX_FILTER_VALUES)
+            .map(|(name, _)| format!("#{name}"))
+    }
+
+    /// Check if an event matches this filter. Scans each value list; a live
+    /// subscription holds a [`LiveFilter`] instead, which matches the same
+    /// way over sorted lists.
     pub fn matches(&self, event: &super::event::Event) -> bool {
-        if !self.ids.is_empty() && !self.ids.contains(&event.id) {
+        self.matches_with(event, Lookup::Scan)
+    }
+
+    fn matches_with(&self, event: &super::event::Event, lookup: Lookup) -> bool {
+        if !self.ids.is_empty() && !lookup.has(&self.ids, &event.id) {
             return false;
         }
-        if !self.authors.is_empty() && !self.authors.contains(&event.pubkey) {
+        if !self.authors.is_empty() && !lookup.has(&self.authors, &event.pubkey) {
             return false;
         }
-        if !self.kinds.is_empty() && !self.kinds.contains(&event.kind) {
+        if !self.kinds.is_empty() && !lookup.has(&self.kinds, &event.kind) {
             return false;
         }
         if let Some(since) = self.since {
@@ -130,37 +166,98 @@ impl Filter {
             }
         }
         // Check h-tag filter
-        if !self.h_tags.is_empty() && !self.event_has_matching_tag(event, "h", &self.h_tags) {
+        if !self.h_tags.is_empty() && !event_has_matching_tag(event, "h", &self.h_tags, lookup) {
             return false;
         }
         // Check p-tag filter (critical for gift wraps / DMs)
-        if !self.p_tags.is_empty() && !self.event_has_matching_tag(event, "p", &self.p_tags) {
+        if !self.p_tags.is_empty() && !event_has_matching_tag(event, "p", &self.p_tags, lookup) {
             return false;
         }
         // Check e-tag filter
-        if !self.e_tags.is_empty() && !self.event_has_matching_tag(event, "e", &self.e_tags) {
+        if !self.e_tags.is_empty() && !event_has_matching_tag(event, "e", &self.e_tags, lookup) {
             return false;
         }
         // Check d-tag filter
-        if !self.d_tags.is_empty() && !self.event_has_matching_tag(event, "d", &self.d_tags) {
+        if !self.d_tags.is_empty() && !event_has_matching_tag(event, "d", &self.d_tags, lookup) {
             return false;
         }
         // Check any generic single-letter tag filters (#69).
         for (name, values) in &self.generic_tags {
-            if !self.event_has_matching_tag(event, name, values) {
+            if !event_has_matching_tag(event, name, values, lookup) {
                 return false;
             }
         }
         true
     }
+}
 
-    /// Check if any tag of the given name in the event has a value in the filter set
-    fn event_has_matching_tag(&self, event: &super::event::Event, tag_name: &str, filter_values: &[String]) -> bool {
-        event.tags.iter().any(|t| {
-            t.first().map(|s| s.as_str()) == Some(tag_name)
-                && t.get(1).map(|v| filter_values.contains(v)).unwrap_or(false)
-        })
+/// Does any tag of the given name in the event have a value in the filter's list?
+fn event_has_matching_tag(
+    event: &super::event::Event,
+    tag_name: &str,
+    filter_values: &[String],
+    lookup: Lookup,
+) -> bool {
+    event.tags.iter().any(|t| {
+        t.first().map(|s| s.as_str()) == Some(tag_name)
+            && t.get(1).is_some_and(|v| lookup.has(filter_values, v))
+    })
+}
+
+/// How a filter's value lists are searched while matching.
+#[derive(Clone, Copy)]
+enum Lookup {
+    /// Linear scan: the lists are in the client's order.
+    Scan,
+    /// Binary search: the lists are sorted and deduplicated ([`LiveFilter`]).
+    Sorted,
+}
+
+impl Lookup {
+    fn has<T: Ord>(self, values: &[T], value: &T) -> bool {
+        match self {
+            Lookup::Scan => values.contains(value),
+            Lookup::Sorted => values.binary_search(value).is_ok(),
+        }
     }
+}
+
+/// A filter held by a live subscription. Its value lists are sorted and
+/// deduplicated once, when the subscription is registered, so matching a
+/// broadcast event costs a binary search per event tag (and for its id,
+/// author and kind) instead of a scan of every value in the filter. The order
+/// of a filter's values carries no meaning, so the stored queries a
+/// subscription runs again later (lag resync) are unchanged.
+#[derive(Debug, Clone)]
+pub struct LiveFilter(Filter);
+
+impl LiveFilter {
+    pub fn new(mut filter: Filter) -> Self {
+        sort_dedup(&mut filter.ids);
+        sort_dedup(&mut filter.authors);
+        sort_dedup(&mut filter.kinds);
+        sort_dedup(&mut filter.h_tags);
+        sort_dedup(&mut filter.p_tags);
+        sort_dedup(&mut filter.e_tags);
+        sort_dedup(&mut filter.d_tags);
+        for (_, values) in &mut filter.generic_tags {
+            sort_dedup(values);
+        }
+        LiveFilter(filter)
+    }
+
+    pub fn filter(&self) -> &Filter {
+        &self.0
+    }
+
+    pub fn matches(&self, event: &super::event::Event) -> bool {
+        self.0.matches_with(event, Lookup::Sorted)
+    }
+}
+
+fn sort_dedup<T: Ord>(values: &mut Vec<T>) {
+    values.sort_unstable();
+    values.dedup();
 }
 
 #[cfg(test)]
@@ -500,5 +597,107 @@ mod tests {
         // an `#a` filter requiring a value the event lacks excludes it
         let miss2: Filter = serde_json::from_value(serde_json::json!({"#a": ["nope"]})).unwrap();
         assert!(!miss2.matches(&event));
+    }
+
+    /// Each value list is capped on its own: at the cap is fine, one more is
+    /// reported under its wire name.
+    #[test]
+    fn test_oversized_list_names_the_list() {
+        let values = |n: usize| (0..n).map(|i| format!("{i:064x}")).collect::<Vec<_>>();
+        let at_cap: Filter = serde_json::from_value(serde_json::json!({
+            "ids": values(MAX_FILTER_VALUES),
+            "authors": values(MAX_FILTER_VALUES),
+            "kinds": (0..MAX_FILTER_VALUES as i32).collect::<Vec<_>>(),
+            "#p": values(MAX_FILTER_VALUES),
+            "#t": values(MAX_FILTER_VALUES),
+        }))
+        .unwrap();
+        assert_eq!(at_cap.oversized_list(), None);
+
+        let over = |key: &str| -> Filter {
+            let list = if key == "kinds" {
+                serde_json::json!((0..=MAX_FILTER_VALUES as i32).collect::<Vec<_>>())
+            } else {
+                serde_json::json!(values(MAX_FILTER_VALUES + 1))
+            };
+            serde_json::from_value(serde_json::json!({ key: list })).unwrap()
+        };
+        for key in [
+            "ids", "authors", "kinds", "#h", "#p", "#e", "#d", "#t", "#a",
+        ] {
+            assert_eq!(over(key).oversized_list().as_deref(), Some(key), "{key}");
+        }
+    }
+
+    /// A live filter (sorted, deduplicated lists) matches exactly what the
+    /// filter it was built from matches, whatever order the client sent.
+    #[test]
+    fn test_live_filter_matches_like_the_filter() {
+        let event = |id: &str, pubkey: &str, kind: i32, tags: Vec<Vec<&str>>| Event {
+            id: id.to_string(),
+            pubkey: pubkey.to_string(),
+            created_at: 1000,
+            kind,
+            tags: tags
+                .into_iter()
+                .map(|t| t.into_iter().map(String::from).collect())
+                .collect(),
+            content: String::new(),
+            sig: "sig".to_string(),
+        };
+        let events = [
+            event("e1", "zed", 1, vec![vec!["p", "bob"], vec!["t", "nostr"]]),
+            event("e2", "amy", 7, vec![vec!["e", "e1"], vec!["p", "carol"]]),
+            event("e3", "amy", 9, vec![vec!["h", "g2"], vec!["h", "g1"]]),
+            event(
+                "e4",
+                "bob",
+                30023,
+                vec![vec!["d", "slug"], vec!["t", "relay"]],
+            ),
+            event("e5", "bob", 1, vec![vec!["p"], vec!["t"]]),
+        ];
+        let filters = [
+            serde_json::json!({ "authors": ["zed", "amy", "zed", "AMY"] }),
+            serde_json::json!({ "ids": ["e5", "e2", "e1", "e2"] }),
+            serde_json::json!({ "kinds": [30023, 9, 1, 9] }),
+            serde_json::json!({ "#p": ["carol", "bob", "alice"] }),
+            serde_json::json!({ "#h": ["g1"], "kinds": [9] }),
+            serde_json::json!({ "#t": ["relay", "nostr", "relay"] }),
+            serde_json::json!({ "#d": ["slug"], "authors": ["bob"] }),
+            serde_json::json!({ "#e": ["e1"], "#p": ["bob", "carol"] }),
+            serde_json::json!({ "#t": [] }),
+            serde_json::json!({}),
+        ];
+        for json in filters {
+            let filter: Filter = serde_json::from_value(json.clone()).unwrap();
+            let live = LiveFilter::new(filter.clone());
+            for ev in &events {
+                assert_eq!(
+                    live.matches(ev),
+                    filter.matches(ev),
+                    "filter {json} on {}",
+                    ev.id
+                );
+            }
+        }
+        // A large list still finds every value it holds, and nothing else.
+        let many: Vec<String> = (0..MAX_FILTER_VALUES)
+            .rev()
+            .map(|i| format!("pk{i}"))
+            .collect();
+        let live = LiveFilter::new(Filter {
+            p_tags: many,
+            ..Default::default()
+        });
+        assert!(live.matches(&event("x", "a", 1, vec![vec!["p", "pk0"]])));
+        assert!(live.matches(&event(
+            "x",
+            "a",
+            1,
+            vec![vec!["p", "nope"], vec!["p", "pk999"]]
+        )));
+        let past_the_end = format!("pk{MAX_FILTER_VALUES}");
+        assert!(!live.matches(&event("x", "a", 1, vec![vec!["p", &past_the_end]])));
     }
 }

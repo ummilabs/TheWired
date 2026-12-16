@@ -104,8 +104,9 @@ pub const MAX_DELETION_TARGETS: usize = 100;
 /// `e` targets are recorded keyed with the SENDER as author — NIP-09 asks
 /// relays to remember deletions of events they have not seen, and because a
 /// valid event's id commits to its pubkey, a stranger's kind 5 can only ever
-/// block ids the stranger signed. `a` targets are honoured only for the
-/// sender's own address and bound to the deletion's `created_at`.
+/// block ids the stranger signed. An `e` target this relay holds and someone
+/// else authored is neither deleted nor recorded. `a` targets are honoured
+/// only for the sender's own address and bound to the deletion's `created_at`.
 pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionOutcome> {
     let reject = |msg: &str| DeletionOutcome {
         frames: vec![format!(r#"["OK","{}",false,"{msg}"]"#, event.id)],
@@ -134,13 +135,17 @@ pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionO
 
     let mut removed = 0u32;
     for target_id in &e_targets {
-        // Remove the stored copy only if the sender authored it.
-        if let Some(target) = db.get_event_by_id(target_id).await? {
-            if target.pubkey == event.pubkey && db.delete_event(target_id).await.unwrap_or(false) {
-                removed += 1;
-            }
+        let stored = db.get_event_by_id(target_id).await?;
+        // Someone else's event: nothing of the sender's to delete or remember.
+        if matches!(&stored, Some(target) if target.pubkey != event.pubkey) {
+            continue;
         }
+        // Record first, then remove the sender's stored copy, so a re-publish
+        // racing the deletion finds the record (same order as kind 9005).
         db.record_deleted_event(target_id, &event.pubkey, &event.pubkey).await?;
+        if stored.is_some() && db.delete_event(target_id).await.unwrap_or(false) {
+            removed += 1;
+        }
     }
 
     // NIP-09: "a" tags delete addressable events by kind:pubkey:d-tag. Only

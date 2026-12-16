@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::nostr::event::Event;
-use crate::nostr::filter::Filter;
+use crate::nostr::filter::{Filter, LiveFilter};
 
 /// Maximum number of concurrent subscriptions per connection.
 /// Sized to accommodate users in many spaces (one bg chat sub per joined space)
@@ -14,10 +14,12 @@ pub const MAX_NEG_SESSIONS: usize = 4;
 
 /// Manages subscriptions for a single WebSocket connection. Each subscription
 /// holds one or more filters (NIP-01) — an event matches if it matches ANY.
+/// Filters are kept as [`LiveFilter`]s (value lists sorted once) because
+/// every broadcast event is matched against every subscription.
 /// Also owns the connection's NIP-77 negentropy sessions (a sealed storage
 /// vector per NEG-OPEN id) so the handler signature stays unchanged.
 pub struct SubscriptionManager {
-    subscriptions: HashMap<String, Vec<Filter>>,
+    subscriptions: HashMap<String, Vec<LiveFilter>>,
     neg_sessions: HashMap<String, negentropy::NegentropyStorageVector>,
 }
 
@@ -60,7 +62,8 @@ impl SubscriptionManager {
         if !self.subscriptions.contains_key(&id) && self.subscriptions.len() >= MAX_SUBSCRIPTIONS {
             return Err("too many subscriptions");
         }
-        self.subscriptions.insert(id, filters);
+        self.subscriptions
+            .insert(id, filters.into_iter().map(LiveFilter::new).collect());
         Ok(())
     }
 
@@ -77,10 +80,18 @@ impl SubscriptionManager {
     /// `eligible` admits — the firehose policy drops a subscription's
     /// firehose filters for an author outside the community while its
     /// targeted filters (by author, mention, thread…) still match.
-    pub fn matching_subs_where(&self, event: &Event, eligible: impl Fn(&Filter) -> bool) -> Vec<String> {
+    pub fn matching_subs_where(
+        &self,
+        event: &Event,
+        eligible: impl Fn(&Filter) -> bool,
+    ) -> Vec<String> {
         self.subscriptions
             .iter()
-            .filter(|(_, filters)| filters.iter().any(|f| eligible(f) && f.matches(event)))
+            .filter(|(_, filters)| {
+                filters
+                    .iter()
+                    .any(|f| eligible(f.filter()) && f.matches(event))
+            })
             .map(|(id, _)| id.clone())
             .collect()
     }
@@ -90,7 +101,12 @@ impl SubscriptionManager {
     pub fn snapshot(&self) -> Vec<(String, Vec<Filter>)> {
         self.subscriptions
             .iter()
-            .map(|(id, filters)| (id.clone(), filters.clone()))
+            .map(|(id, filters)| {
+                (
+                    id.clone(),
+                    filters.iter().map(|f| f.filter().clone()).collect(),
+                )
+            })
             .collect()
     }
 

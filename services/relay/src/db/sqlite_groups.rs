@@ -170,31 +170,39 @@ pub async fn space_membership(
     })
 }
 
-/// Add a member to a group.
-pub async fn add_member(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
-    sqlx::query("INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)")
+/// Add a member to a group. True if they were not a member before.
+pub async fn add_member(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+    let added = sqlx::query("INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)")
         .bind(group_id)
         .bind(pubkey)
         .execute(pool)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected();
+    Ok(added > 0)
 }
 
-/// Remove a member (and any roles they held).
-pub async fn remove_member(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
+/// Remove a member (and any roles they held). True if a membership or role
+/// row went.
+pub async fn remove_member(
+    pool: &SqlitePool,
+    group_id: &str,
+    pubkey: &str,
+) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM group_members WHERE group_id = ? AND pubkey = ?")
+    let members = sqlx::query("DELETE FROM group_members WHERE group_id = ? AND pubkey = ?")
         .bind(group_id)
         .bind(pubkey)
         .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM group_roles WHERE group_id = ? AND pubkey = ?")
+        .await?
+        .rows_affected();
+    let roles = sqlx::query("DELETE FROM group_roles WHERE group_id = ? AND pubkey = ?")
         .bind(group_id)
         .bind(pubkey)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
     tx.commit().await?;
-    Ok(())
+    Ok(members + roles > 0)
 }
 
 /// Does any of the given group ids belong to a private (members-only-read)
@@ -329,7 +337,11 @@ mod tests {
     async fn add_and_remove_member_cascades_roles() {
         let p = pool().await;
         create_group(&p, "g1", "G", "alice").await.unwrap();
-        add_member(&p, "g1", "bob").await.unwrap();
+        assert!(add_member(&p, "g1", "bob").await.unwrap(), "a new member");
+        assert!(
+            !add_member(&p, "g1", "bob").await.unwrap(),
+            "already a member"
+        );
         add_admin(&p, "g1", "bob").await.unwrap();
 
         assert!(is_member(&p, "g1", "bob").await.unwrap());
@@ -339,10 +351,17 @@ mod tests {
         members.sort();
         assert_eq!(members, vec!["alice".to_string(), "bob".to_string()]);
 
-        remove_member(&p, "g1", "bob").await.unwrap();
+        assert!(
+            remove_member(&p, "g1", "bob").await.unwrap(),
+            "a member left"
+        );
         assert!(!is_member(&p, "g1", "bob").await.unwrap());
         assert!(!is_admin(&p, "g1", "bob").await.unwrap()); // role cascaded
         assert_eq!(get_members(&p, "g1").await.unwrap(), vec!["alice".to_string()]);
+        assert!(
+            !remove_member(&p, "g1", "bob").await.unwrap(),
+            "nothing left to remove"
+        );
     }
 
     #[tokio::test]
