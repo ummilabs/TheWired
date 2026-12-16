@@ -124,6 +124,8 @@ export const NoteActionBar = memo(function NoteActionBar({
         <button
           onClick={(e) => onShare(e.currentTarget)}
           disabled={!canInteract}
+          aria-label="Share"
+          title="Share"
           className="group flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Share size={16} className="group-hover:text-primary" />

@@ -8,6 +8,7 @@ import { addPollVote, addPollVotes, type PollVoteInput } from "../../../store/sl
 import { incrementEventCount, incrementCounts } from "../../../store/slices/relaysSlice";
 import { trackFeedTimestamp, trackFeedTimestamps } from "../../../store/slices/feedSlice";
 import type { PipelineContext } from "./types";
+import { resetSeenOn } from "../seenOn";
 import { computeSweep } from "./sweep";
 
 export type Batching = ReturnType<typeof createBatching>;
@@ -223,6 +224,7 @@ export function createBatching(ctx: PipelineContext) {
     scheduledDelay = FLUSH_MS;
     flushesSinceSweepCheck = 0;
     dedup.clear();
+    resetSeenOn();
     deps.decryptQueue.clear(); // drop queued wraps for the previous account
     authorSetCache.clear();
   }

@@ -65,6 +65,12 @@ export const MusicLinkResolver = lazyView(
   <PanelLoading label="Opening music link" />,
 );
 
+/** `/space/:spaceId[/channel/:channelId]`: a space link opened from content. */
+export const SpaceLinkResolver = lazyView(
+  () => import("../features/spaces/SpaceLinkResolver").then((m) => ({ default: m.SpaceLinkResolver })),
+  <PanelLoading label="Opening space" />,
+);
+
 /** `/invite/:code`. */
 export const JoinSpaceModal = lazyModal(
   () => import("../features/spaces/JoinSpaceModal").then((m) => ({ default: m.JoinSpaceModal })),

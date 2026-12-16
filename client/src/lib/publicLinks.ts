@@ -1,5 +1,7 @@
+import { isUnsafeHost } from "./security/ssrfGuard";
+
 /**
- * Links people share outside the app (space invites, music) must open
+ * Links people share outside the app (space invites, music, posts) must open
  * everywhere, so they are built on the public web origin, never on the
  * runtime one: that is `tauri://localhost` in the packaged desktop app and
  * `http://localhost:1420` in dev, which no phone or browser can open.
@@ -34,3 +36,55 @@ export const PUBLIC_WEB_ORIGIN = resolvePublicWebOrigin(import.meta.env.VITE_PUB
 export function publicWebUrl(path: string, origin: string = PUBLIC_WEB_ORIGIN): string {
   return `${origin}${path.startsWith("/") ? path : `/${path}`}`;
 }
+
+/**
+ * The web hosts that serve the platform's share pages. thewired.app is The
+ * Wired's own; soot shares on soot.win. Both answer every share path, so a
+ * link to either is in-app content (see `lib/content/platformLinks.ts`).
+ */
+export const PLATFORM_WEB_HOSTS: readonly string[] = ["thewired.app", "soot.win"];
+
+const DEFAULT_PUBLIC_RELAY = "wss://relay.thewired.app";
+
+/**
+ * A relay URL in one spelling (lowercase scheme and host, no trailing slash on
+ * an empty path), or null when it isn't a URL.
+ */
+export function normalizeRelayUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    const path = url.pathname === "/" ? "" : url.pathname;
+    return `${url.protocol}//${url.host}${path}${url.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Can anyone who gets a shared link dial this relay? Only `wss://` on a public
+ * host: never a `ws://` dev relay, a LAN address or a dotless name.
+ */
+export function isPublicWssRelay(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "wss:") return false;
+  const host = url.hostname.toLowerCase();
+  return host.includes(".") && !isUnsafeHost(host);
+}
+
+/**
+ * The relay hint every shared link carries: `raw` when it is a public wss
+ * relay, the platform relay otherwise. Exported for tests.
+ */
+export function resolvePublicRelayHint(raw: string | undefined): string {
+  if (!raw || !isPublicWssRelay(raw)) return DEFAULT_PUBLIC_RELAY;
+  return normalizeRelayUrl(raw) ?? DEFAULT_PUBLIC_RELAY;
+}
+
+/** Overridable for a stack with its own public relay (`VITE_PUBLIC_RELAY_URL`).
+ *  Not `VITE_RELAY_URL`: in development that is a `ws://` host no one else can reach. */
+export const PUBLIC_RELAY_HINT = resolvePublicRelayHint(import.meta.env.VITE_PUBLIC_RELAY_URL);

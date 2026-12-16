@@ -8,7 +8,7 @@ import { useAppSelector } from "@/store/hooks";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
 import { buildRepost, buildQuoteNote } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
-import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
+import { addressWebLink } from "@/lib/share/webLinks";
 import { copyToClipboard } from "@/lib/clipboard";
 
 const MEDIA_URL_RE = /https?:\/\/\S+\.(?:gif|png|jpg|jpeg|webp|avif|mp4|webm|mov)(?:\?\S*)?/gi;
@@ -144,8 +144,10 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
   }, [myPubkey, quoteText, rawEvent]);
 
   const handleCopyLink = async () => {
-    const ref = buildNaddrReference(annotation.addressableId);
-    const ok = await copyToClipboard(ref);
+    // A web link that opens anywhere, like a note's "Copy link".
+    const [kind, pubkey, ...rest] = annotation.addressableId.split(":");
+    const link = addressWebLink({ kind: Number(kind), pubkey, identifier: rest.join(":") });
+    const ok = await copyToClipboard(link);
     if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
