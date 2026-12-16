@@ -100,6 +100,223 @@ async fn a_strangers_deletion_does_not_block_the_author() {
     assert!(state.pool.get_event_by_id(&note.id).await.unwrap().is_some(), "not deleted by a stranger");
 }
 
+/// The ledger holds one row per (id, author): a stranger's kind 5 that named
+/// an id first must not keep the author's own later deletion from sticking.
+#[tokio::test]
+async fn a_strangers_earlier_deletion_does_not_swallow_the_authors() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state(pool.clone());
+    let alice = TestIdentity::from_seed(81);
+    let mallory = TestIdentity::from_seed(82);
+
+    let note = sign_event(&alice, 1, vec![], "mine to delete", 1_700_000_000);
+    assert!(
+        parse_ok(
+            &send_event(
+                &state,
+                &tx,
+                &deletion(&mallory, &[&note.id], &[], 1_700_000_001)
+            )
+            .await
+        )
+        .0
+    );
+    assert!(
+        parse_ok(&send_event(&state, &tx, &note).await).0,
+        "the author's event is accepted"
+    );
+
+    assert!(
+        parse_ok(
+            &send_event(
+                &state,
+                &tx,
+                &deletion(&alice, &[&note.id], &[], 1_700_000_002)
+            )
+            .await
+        )
+        .0
+    );
+    assert!(state
+        .pool
+        .get_event_by_id(&note.id)
+        .await
+        .unwrap()
+        .is_none());
+    let (ok, msg) = parse_ok(&send_event(&state, &tx, &note).await);
+    assert!(
+        !ok && msg.starts_with("deleted:"),
+        "the author's deletion must stick, got ok={ok} msg={msg}"
+    );
+    assert!(
+        state
+            .pool
+            .get_event_by_id(&note.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "must not be re-inserted"
+    );
+}
+
+/// A kind 5 naming an event this relay holds and someone else authored
+/// deletes nothing and leaves no ledger row.
+#[tokio::test]
+async fn a_strangers_deletion_of_a_stored_event_records_nothing() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state(pool.clone());
+    let alice = TestIdentity::from_seed(83);
+    let mallory = TestIdentity::from_seed(84);
+
+    let note = sign_event(&alice, 1, vec![], "stays", 1_700_000_000);
+    assert!(parse_ok(&send_event(&state, &tx, &note).await).0);
+    let _ = send_event(
+        &state,
+        &tx,
+        &deletion(&mallory, &[&note.id], &[], 1_700_000_001),
+    )
+    .await;
+
+    assert!(
+        state
+            .pool
+            .get_event_by_id(&note.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "not deleted by a stranger"
+    );
+    let (rows,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM relay.deleted_events WHERE event_id = $1")
+            .bind(&note.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows, 0,
+        "a stranger's kind 5 for a stored event must not be recorded"
+    );
+
+    // The author can still delete it, and that sticks.
+    assert!(
+        parse_ok(
+            &send_event(
+                &state,
+                &tx,
+                &deletion(&alice, &[&note.id], &[], 1_700_000_002)
+            )
+            .await
+        )
+        .0
+    );
+    let (ok, msg) = parse_ok(&send_event(&state, &tx, &note).await);
+    assert!(!ok && msg.starts_with("deleted:"), "got ok={ok} msg={msg}");
+}
+
+/// Migration 010 turns the 007 key (event id alone) into (event id, author)
+/// and, once, records the author deletions the old key swallowed.
+#[tokio::test]
+async fn migration_010_rekeys_the_ledger_and_restores_swallowed_deletions() {
+    let pool = pool_or_skip!();
+    let (state, _tx) = make_app_state(pool.clone());
+    let alice = TestIdentity::from_seed(85);
+    let bob = TestIdentity::from_seed(86);
+    let mallory = TestIdentity::from_seed(87);
+
+    // The table as migration 007 left it.
+    sqlx::raw_sql(
+        "ALTER TABLE relay.deleted_events DROP CONSTRAINT deleted_events_pkey; \
+         ALTER TABLE relay.deleted_events ADD CONSTRAINT deleted_events_pkey PRIMARY KEY (event_id);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Swallowed: mallory's row claimed alice's id first, so alice's stored
+    // kind 5 recorded nothing and her note could come back.
+    // (Raw inserts: the store's conflict target needs the new key.)
+    let ledger_row = |id: &str, pubkey: &str| {
+        sqlx::query(
+            "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES ($1, $2, $2)",
+        )
+        .bind(id.to_string())
+        .bind(pubkey.to_string())
+    };
+    let note = sign_event(&alice, 1, vec![], "swallowed", 1_700_000_000);
+    ledger_row(&note.id, &mallory.pubkey)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(state
+        .pool
+        .store_event(&deletion(&alice, &[&note.id], &[], 1_700_000_001))
+        .await
+        .unwrap());
+    // Not repaired: a kind 5 by mallory for bob's note, which is still stored.
+    let kept = sign_event(&bob, 1, vec![], "kept", 1_700_000_002);
+    assert!(state.pool.store_event(&kept).await.unwrap());
+    ledger_row(&kept.id, &alice.pubkey)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(state
+        .pool
+        .store_event(&deletion(&mallory, &[&kept.id], &[], 1_700_000_003))
+        .await
+        .unwrap());
+    assert!(
+        !state.pool.is_deleted(&note).await.unwrap(),
+        "precondition: the deletion was swallowed"
+    );
+
+    thewired_relay::db::pool::run_migrations(&pool)
+        .await
+        .unwrap();
+
+    let (key_columns,): (i32,) = sqlx::query_as(
+        "SELECT array_length(conkey, 1) FROM pg_constraint \
+         WHERE conrelid = 'relay.deleted_events'::regclass AND contype = 'p'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(key_columns, 2, "primary key is (event_id, pubkey)");
+    assert!(
+        state.pool.is_deleted(&note).await.unwrap(),
+        "alice's swallowed deletion is recorded"
+    );
+    assert!(
+        !state.pool.store_event(&note).await.unwrap(),
+        "and her note stays out"
+    );
+    let (mallory_rows,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2",
+    )
+    .bind(&kept.id)
+    .bind(&mallory.pubkey)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        mallory_rows, 0,
+        "a kind 5 for someone else's stored event is not repaired into a row"
+    );
+
+    // Runs once: a second boot changes nothing.
+    let (before,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM relay.deleted_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    thewired_relay::db::pool::run_migrations(&pool)
+        .await
+        .unwrap();
+    let (after,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM relay.deleted_events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+}
+
 #[tokio::test]
 async fn addressable_deletion_blocks_older_versions_and_admits_newer_ones() {
     let pool = pool_or_skip!();
@@ -200,4 +417,3 @@ async fn the_store_refuses_a_tombstoned_event_directly() {
     assert!(!state.pool.is_deleted(&d(101)).await.unwrap());
     assert!(state.pool.store_event(&d(101)).await.unwrap(), "after the bound");
 }
-

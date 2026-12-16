@@ -503,3 +503,145 @@ async fn mod_delete_scope_matches_across_backends() {
         Err(e) => eprintln!("⚠ skipping Postgres arm of the 9005 scope parity test: {e}"),
     }
 }
+
+/// What the deletion ledger recorded (see `deletion_ledger`).
+#[derive(Debug, PartialEq)]
+struct LedgerObs {
+    /// The author's note is accepted after a stranger's kind 5 named its id.
+    stored_after_strangers_kind5: bool,
+    /// The author's own kind 5 then sticks: recorded, the row gone, a
+    /// re-publish refused.
+    authors_deletion_recorded: bool,
+    authors_copy_gone: bool,
+    republish_inserted: bool,
+    /// A kind 5 for someone else's stored event leaves a ledger row keyed to
+    /// its sender, or removes the event.
+    foreign_target_recorded: bool,
+    foreign_target_still_stored: bool,
+    /// A moderator's 9005 records (target, author of the target).
+    mod_deleted_recorded_for_author: bool,
+    mod_deleted_recorded_for_moderator: bool,
+}
+
+/// NIP-09 ledger keyed by (event id, author) on both backends.
+async fn deletion_ledger(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> LedgerObs {
+    use thewired_relay::nostr::event::Event;
+    use thewired_relay::nostr::nip29::moderation::{handle_delete_event, handle_deletion};
+
+    let mallory = TestIdentity::from_seed(5);
+    let kind5 = |who: &TestIdentity, target: &str, ts: i64| {
+        sign_event(
+            who,
+            5,
+            vec![vec!["e".to_string(), target.to_string()]],
+            "",
+            ts,
+        )
+    };
+    let keyed_to = |e: &Event, pubkey: &str| Event {
+        pubkey: pubkey.to_string(),
+        ..e.clone()
+    };
+
+    // A stranger names an id the relay has not seen yet; the author then
+    // publishes it and deletes it.
+    let note = sign_event(alice, 1, vec![], "ledger note", 700);
+    handle_deletion(db, &kind5(&mallory, &note.id, 701))
+        .await
+        .unwrap();
+    let stored_after_strangers_kind5 = db.store_event(&note).await.unwrap();
+    handle_deletion(db, &kind5(alice, &note.id, 702))
+        .await
+        .unwrap();
+    let authors_deletion_recorded = db.is_deleted(&note).await.unwrap();
+    let authors_copy_gone = db.get_event_by_id(&note.id).await.unwrap().is_none();
+    let republish_inserted = db.store_event(&note).await.unwrap();
+
+    // A stranger's kind 5 for an event the relay holds and bob authored.
+    let foreign = sign_event(bob, 1, vec![], "bob keeps this", 703);
+    db.store_event(&foreign).await.unwrap();
+    handle_deletion(db, &kind5(&mallory, &foreign.id, 704))
+        .await
+        .unwrap();
+    let foreign_target_recorded = db
+        .is_deleted(&keyed_to(&foreign, &mallory.pubkey))
+        .await
+        .unwrap();
+    let foreign_target_still_stored = db.get_event_by_id(&foreign.id).await.unwrap().is_some();
+
+    // 9005 by a group admin over a member's message.
+    db.create_group("g-ledger", "Ledger", &alice.pubkey)
+        .await
+        .unwrap();
+    db.add_member("g-ledger", &bob.pubkey).await.unwrap();
+    let chat = sign_event(
+        bob,
+        9,
+        vec![vec!["h".to_string(), "g-ledger".to_string()]],
+        "spam",
+        705,
+    );
+    db.store_event(&chat).await.unwrap();
+    let mod_del = sign_event(
+        alice,
+        9005,
+        vec![
+            vec!["h".to_string(), "g-ledger".to_string()],
+            vec!["e".to_string(), chat.id.clone()],
+        ],
+        "",
+        706,
+    );
+    handle_delete_event(db, &mod_del).await.unwrap();
+    let mod_deleted_recorded_for_author = db.is_deleted(&chat).await.unwrap();
+    let mod_deleted_recorded_for_moderator = db
+        .is_deleted(&keyed_to(&chat, &alice.pubkey))
+        .await
+        .unwrap();
+
+    LedgerObs {
+        stored_after_strangers_kind5,
+        authors_deletion_recorded,
+        authors_copy_gone,
+        republish_inserted,
+        foreign_target_recorded,
+        foreign_target_still_stored,
+        mod_deleted_recorded_for_author,
+        mod_deleted_recorded_for_moderator,
+    }
+}
+
+#[tokio::test]
+async fn deletion_ledger_matches_across_backends() {
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let bob = TestIdentity::from_seed(2);
+    let want = LedgerObs {
+        stored_after_strangers_kind5: true,
+        authors_deletion_recorded: true,
+        authors_copy_gone: true,
+        republish_inserted: false,
+        foreign_target_recorded: false,
+        foreign_target_still_stored: true,
+        mod_deleted_recorded_for_author: true,
+        mod_deleted_recorded_for_moderator: false,
+    };
+
+    let sqlite_db = Db::Sqlite(sqlite::connect_memory().await.unwrap());
+    let sqlite_obs = deletion_ledger(&sqlite_db, &alice, &bob).await;
+    assert_eq!(
+        sqlite_obs, want,
+        "SQLite: deletion ledger diverged from expected"
+    );
+
+    match common::setup_test_pool().await {
+        Ok(pool) => {
+            let pg_obs = deletion_ledger(&Db::Pg(pool), &alice, &bob).await;
+            assert_eq!(
+                pg_obs, sqlite_obs,
+                "Postgres and SQLite disagree on the deletion ledger"
+            );
+        }
+        Err(e) => eprintln!("⚠ skipping Postgres arm of the deletion ledger parity test: {e}"),
+    }
+}
