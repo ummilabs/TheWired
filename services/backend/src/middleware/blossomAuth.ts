@@ -133,14 +133,17 @@ export function verifyBlossomAuth(
 /** A `server` tag value as a bare lowercase hostname: BUD-11 sends just the
  *  hostname, older clients sent an origin URL; a port is ignored either way. */
 function serverHostname(value: unknown): string {
-  if (typeof value !== "string") return "";
+  // A host name is at most 253 characters; anything longer matches nothing,
+  // and a bounded input keeps this cheap before the signature is checked.
+  if (typeof value !== "string" || value.length > 512) return "";
   const v = value.trim().toLowerCase();
   try {
     if (v.includes("://")) return new URL(v).hostname;
   } catch {
     return "";
   }
-  return v.replace(/\/.*$/, "").replace(/:\d+$/, "");
+  const slash = v.indexOf("/");
+  return (slash === -1 ? v : v.slice(0, slash)).replace(/:\d+$/, "");
 }
 
 function getTagValue(tags: string[][], name: string): string | undefined {

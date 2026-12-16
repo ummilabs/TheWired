@@ -24,8 +24,15 @@ const spaceTodoIdParams = z.object({ spaceId: nonEmptyString, todoId: nonEmptySt
 // ── Body schemas ──────────────────────────────────────────────────
 const configBody = z.object({
   enabled: z.boolean().optional(),
-  welcomeMessage: z.string().nullable().optional(),
-  welcomeImage: z.string().nullable().optional(),
+  welcomeMessage: z.string().max(4000).nullable().optional(),
+  // Shown to every new member: an https image only (no javascript: or data:).
+  welcomeImage: z
+    .string()
+    .max(2048)
+    .url()
+    .refine((u) => u.startsWith("https://"), { message: "welcomeImage must be an https URL" })
+    .nullable()
+    .optional(),
   requireCompletion: z.boolean().optional(),
 });
 
@@ -73,7 +80,7 @@ const updateTodoBody = z.object({
 });
 
 const reorderBody = z.object({
-  orderedIds: z.array(z.string()).min(1),
+  orderedIds: z.array(z.string().max(128)).min(1).max(200),
 });
 
 const submitBody = z.object({

@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { lookup } from "node:dns/promises";
+import { trimTrailing } from "./trimTrailing.js";
 
 /**
  * SSRF guard for relay URLs the backend will DIAL for ingestion (Decentralized
@@ -117,7 +118,7 @@ function isUnsafeIp(rawHost: string): boolean {
 /** Is this URL host a private name or address? */
 export function isPrivateHost(rawHost: string): boolean {
   // A trailing dot ("localhost.") resolves exactly like the name without it.
-  const host = rawHost.toLowerCase().replace(/\.+$/, "");
+  const host = trimTrailing(rawHost.toLowerCase(), ".");
   if (!host) return true;
   if (BLOCKED_HOSTNAMES.has(host) || PRIVATE_SUFFIXES.some((s) => host.endsWith(s))) return true;
   if (isUnsafeIp(host)) return true;
@@ -146,14 +147,14 @@ export function checkRelayUrl(raw: string, allowInsecure: boolean): RelayUrlChec
     return { ok: false, reason: "relay URL must use wss://" };
   }
 
-  const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = trimTrailing(u.hostname.toLowerCase(), ".");
   if (!host) return { ok: false, reason: "missing host" };
   if (isPrivateHost(host)) {
     return { ok: false, reason: "private/loopback/link-local host not allowed" };
   }
 
   const port = u.port ? `:${u.port}` : "";
-  const path = u.pathname.replace(/\/+$/, "");
+  const path = trimTrailing(u.pathname, "/");
   return { ok: true, url: `${u.protocol}//${host}${port}${path}` };
 }
 
@@ -197,7 +198,7 @@ export async function checkDialTarget(raw: string, resolve: AddressLookup = defa
  */
 export function checkHostRelayUrl(raw: string, ownRelayUrls: string[]): RelayUrlCheck {
   const trimmed = raw.trim();
-  const norm = (v: string) => v.trim().toLowerCase().replace(/\/+$/, "");
+  const norm = (v: string) => trimTrailing(v.trim().toLowerCase(), "/");
   if (ownRelayUrls.some((own) => own && norm(own) === norm(trimmed))) {
     return { ok: true, url: trimmed };
   }

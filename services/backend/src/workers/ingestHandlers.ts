@@ -24,7 +24,7 @@ import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
 import { savedVersionService, addressableIdOf as savedVersionAddress } from "../services/savedVersionService.js";
 import { eq, and, sql } from "drizzle-orm";
-import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
+import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
@@ -571,7 +571,8 @@ export async function recordZapReceipt(
 
 async function indexZapReceipt(event: NostrEvent) {
   const targetEventId = getTagValue(event, "e");
-  if (!targetEventId) return;
+  // It names permanent Redis keys: only a real event id.
+  if (!targetEventId || !HEX64_RE.test(targetEventId)) return;
 
   await recordZapReceipt(redis, event.id, targetEventId, parseZapSats(event.tags));
 }
@@ -761,8 +762,10 @@ async function syncMusicSearchDocs(event: NostrEvent, kind: 31683 | 33123) {
     // what /music/browse returns. Albums never carry catalog:none.
     const listed = kind === 33123 || isListedPublicMusic(event.tags);
     if (!listed || !(await redis.sadd("music:counted_events", event.id))) return;
-    const genre = getTagValue(event, "genre");
-    const hashtags = event.tags.filter((t) => t[0] === "t").map((t) => t[1]);
+    // Each value is a member of a permanent sorted set: keep them chip-sized,
+    // exactly as the search doc stores them (dropMusicDocs undoes from that).
+    const genre = chipGenre(event.tags);
+    const hashtags = chipHashtags(event.tags);
     const pipeline = redis.pipeline();
     if (genre) pipeline.zincrby("music:genre_counts", 1, genre);
     for (const tag of hashtags) pipeline.zincrby("music:tag_counts", 1, tag);
@@ -866,8 +869,14 @@ async function processDeletion(event: NostrEvent) {
   if (alreadyProcessed) return;
   await redis.set(dedupeKey, "1", "EX", 604800);
 
-  for (const tag of event.tags) {
-    if (tag[0] !== "a" || !tag[1]) continue;
+  // A kind 5 may name many targets; each costs database and search calls,
+  // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
+  // the author's own addresses count toward it, so an album's kind 5 (the
+  // album plus every track) isn't cut short by foreign tags.
+  const ownAddressTags = event.tags.filter(
+    (t) => t[0] === "a" && typeof t[1] === "string" && t[1].split(":")[1] === event.pubkey,
+  );
+  for (const tag of ownAddressTags.slice(0, MAX_DELETION_TARGETS)) {
     const addr = tag[1];
     const [kindStr, addrPubkey, ...dParts] = addr.split(":");
     const dTag = dParts.join(":");
@@ -914,8 +923,7 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const tag of event.tags) {
-    if (tag[0] !== "e" || !tag[1]) continue;
+  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
     try {
       // The relay hard-deletes the target before it broadcasts the kind 5,
       // so relay.events usually no longer has the row; the search doc itself
@@ -939,6 +947,10 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 }
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+/** Most `a` and most `e` targets acted on per kind 5. */
+const MAX_DELETION_TARGETS = 100;
 
 async function indexToMeilisearch(event: NostrEvent) {
   const ms = getMeilisearchClient();
