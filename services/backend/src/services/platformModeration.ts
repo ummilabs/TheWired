@@ -9,6 +9,7 @@ import { parseCoordinate } from "../lib/reports/reportInput.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
 import { purgeAndDenylistBlobs } from "./blobStore.js";
+import { trimTrailing } from "../lib/trimTrailing.js";
 
 /**
  * Operator moderation actions (App Store 1.2), shared by the admin routes and
@@ -123,7 +124,7 @@ function escapeRegExp(s: string): string {
  * links in the content.
  */
 export function referencedOwnBlobShas(event: { tags: string[][]; content: string }): string[] {
-  const origin = config.publicUrl.replace(/\/+$/, "");
+  const origin = trimTrailing(config.publicUrl, "/");
   const urlRe = new RegExp(`${escapeRegExp(origin)}/([0-9a-f]{64})(?![0-9a-f])`, "gi");
   const shas = new Set<string>();
   const scan = (text: unknown) => {

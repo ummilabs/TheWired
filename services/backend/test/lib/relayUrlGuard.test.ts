@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { checkHostRelayUrl, checkRelayUrl, isPrivateHost } from "../../src/lib/relayUrlGuard.js";
+import { trimTrailing } from "../../src/lib/trimTrailing.js";
 
 describe("checkRelayUrl (SSRF guard)", () => {
   it("accepts a public wss relay and normalises it", () => {
@@ -103,3 +104,21 @@ describe("checkHostRelayUrl (a space's hostRelay)", () => {
     expect(checkHostRelayUrl("ws://127.0.0.1:7777", own).ok).toBe(false);
   });
 });
+
+describe("trailing trims stay linear", () => {
+  it("a long run of slashes or dots costs milliseconds, not seconds", () => {
+    const started = performance.now();
+    checkRelayUrl(`wss://relay.example.com/${"/".repeat(256 * 1024)}a`, false);
+    checkRelayUrl(`wss://relay.example.com${"/".repeat(256 * 1024)}`, false);
+    isPrivateHost(`${".".repeat(256 * 1024)}x`);
+    expect(performance.now() - started).toBeLessThan(250);
+  });
+
+  it("trimTrailing removes only the trailing run", () => {
+    expect(trimTrailing("a//b///", "/")).toBe("a//b");
+    expect(trimTrailing("///", "/")).toBe("");
+    expect(trimTrailing("host.", ".")).toBe("host");
+    expect(trimTrailing("plain", "/")).toBe("plain");
+  });
+});
+

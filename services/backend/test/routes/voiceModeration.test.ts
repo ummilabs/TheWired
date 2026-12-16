@@ -11,6 +11,7 @@ const lk = vi.hoisted(() => ({
   removeParticipant: vi.fn(async () => ({})),
   listParticipants: vi.fn(async (_room: string) => [{ identity: "", tracks: [{ source: "microphone", sid: "TR_mic" }] }]),
   muteParticipant: vi.fn(async () => ({})),
+  listRooms: vi.fn(async () => [] as Array<{ name: string; numParticipants?: number }>),
   generateToken: vi.fn(async (..._args: unknown[]) => "mock.jwt"),
   createRoom: vi.fn(async () => ({})),
 }));
@@ -102,6 +103,41 @@ describe("POST /voice/kick", () => {
     expect((await kick(MARCUS.pubkey, DECKARD.pubkey)).statusCode).toBe(403);
     expect((await kick(JAYDEE.pubkey, MARCUS.pubkey)).statusCode).toBe(403);
     expect(lk.removeParticipant).not.toHaveBeenCalled();
+  });
+});
+
+describe("rooms belong to their space", () => {
+  it("kick and mute refuse a channel that isn't the space's (a call room, say)", async () => {
+    for (const res of [
+      await server.inject({ method: "POST", url: "/voice/kick", headers: { "x-auth-pubkey": LUNA.pubkey }, payload: { spaceId: SPACE, channelId: "someone-elses-room", targetPubkey: MARCUS.pubkey } }),
+      await server.inject({ method: "POST", url: "/voice/mute", headers: { "x-auth-pubkey": LUNA.pubkey }, payload: { spaceId: SPACE, channelId: "someone-elses-room", targetPubkey: MARCUS.pubkey, trackSource: "microphone" } }),
+    ]) {
+      expect(res.statusCode).toBe(404);
+    }
+    expect(lk.removeParticipant).not.toHaveBeenCalled();
+    expect(lk.muteParticipant).not.toHaveBeenCalled();
+  });
+
+  it("the room list holds only this space's channel rooms", async () => {
+    lk.listRooms.mockResolvedValueOnce([
+      { name: `${SPACE}:${channelId}`, numParticipants: 1 },
+      { name: `${SPACE}:not-a-channel`, numParticipants: 1 },
+      { name: `${SPACE}-other:${channelId}`, numParticipants: 1 },
+      { name: "dm:abc", numParticipants: 2 },
+    ]);
+    const res = await server.inject({ method: "GET", url: `/voice/rooms/${SPACE}`, headers: { "x-auth-pubkey": MARCUS.pubkey } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.map((r: { channelId: string }) => r.channelId)).toEqual([channelId]);
+  });
+
+  it("a DM room id can't name another namespace", async () => {
+    const res = await server.inject({
+      method: "POST",
+      url: "/voice/dm-token",
+      headers: { "x-auth-pubkey": LUNA.pubkey },
+      payload: { partnerPubkey: MARCUS.pubkey, roomId: `${SPACE}:${channelId}`, supportsE2EE: true },
+    });
+    expect(res.statusCode).toBe(400);
   });
 });
 

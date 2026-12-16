@@ -4,7 +4,7 @@ import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { eq, and, inArray, asc } from "drizzle-orm";
+import { eq, and, inArray, asc, sql } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
@@ -30,6 +30,26 @@ const pictureUrl = z
   .max(2048)
   .url()
   .refine((u) => u.startsWith("https://"), { message: "picture must be an https URL" });
+
+/** New space ids: what clients generate (hex, `e2e1-<hex>`), nothing that can
+ *  collide with a LiveKit room prefix. */
+const NEW_SPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const RESERVED_SPACE_IDS = new Set(["dm"]);
+
+/** Whether the relay holds a NIP-29 group under this id. Errors count as yes. */
+async function relayGroupExists(id: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.groups WHERE group_id = ${id} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch (err) {
+    // No relay schema (a backend test DB without it) is not a clash.
+    const e = err as { code?: string; cause?: { code?: string } };
+    if ((e.code ?? e.cause?.code) === "42P01") return false;
+    return true;
+  }
+}
 
 const createSpaceBodySchema = z.object({
   id: nonEmptyString.max(128),
@@ -195,7 +215,24 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       return { data: { id: body.id } };
     }
 
-    // Create branch. hostRelay is checked here only: re-registration (above)
+    // Create branch. A new id is plain ([A-Za-z0-9_-]): voice rooms are named
+    // `<spaceId>:<channelId>` and 1:1 call rooms `dm:<roomId>`, so a colon or
+    // the id `dm` would let a space's rooms overlap the calls'. Existing rows
+    // (the branch above) keep whatever id they have.
+    if (!NEW_SPACE_ID_RE.test(body.id) || RESERVED_SPACE_IDS.has(body.id.toLowerCase())) {
+      return reply.status(400).send({ error: "id: use letters, digits, '-' and '_'", code: "INVALID_SPACE_ID" });
+    }
+    // An id the relay already hosts as a NIP-29 group belongs to that group:
+    // the relay counts members of either world for the same id, so a platform
+    // space over it would hand its creator the group's history.
+    if (await relayGroupExists(body.id)) {
+      return reply.status(403).send({
+        error: "A space with this id already exists and is owned by someone else",
+        code: "SPACE_EXISTS",
+      });
+    }
+
+    // hostRelay is checked here only: re-registration (above)
     // never changes it, so a legacy row's value cannot block cache recovery.
     // Only the PUBLIC relay URL is exempt: RELAY_URL is the internal address
     // (ws://relay:7777 in production), which no member's client can reach.

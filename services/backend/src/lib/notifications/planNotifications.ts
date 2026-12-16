@@ -119,6 +119,18 @@ function mentionedPubkeys(event: NostrEvent): string[] {
   return out;
 }
 
+/** More distinct `p` recipients than this and an event pushes only to the
+ *  one person it is about (the replied-to or reacted-to author), so one cheap
+ *  event can't push to a scraped list of users. */
+export const MAX_PUSH_RECIPIENTS = 20;
+
+/** `mentionedPubkeys`, cut to `keep` alone when the list is too long. */
+function pushRecipients(event: NostrEvent, keep?: string): string[] {
+  const all = mentionedPubkeys(event);
+  if (all.length <= MAX_PUSH_RECIPIENTS) return all;
+  return keep && all.includes(keep) ? [keep] : [];
+}
+
 /** Collapse nostr entities, whitespace; cap length. Exported for tests. */
 export function preview(content: string, max = PREVIEW_MAX): string {
   const clean = content
@@ -170,15 +182,18 @@ export function planNotifications(
     case 1: {
       const parentId = threadParentId(event);
       const parentAuthor = parentId ? deps.parentAuthorOf(parentId) : undefined;
-      const body = preview(event.content);
-      const tagged = mentionedPubkeys(event);
+      // A space note (h-tagged) is for its members: content-free, like space
+      // chat, so its text never transits Expo/APNs/FCM.
+      const inSpace = !!tagValue(event, "h");
+      const text = inSpace ? "" : preview(event.content);
+      const tagged = pushRecipients(event, parentAuthor);
       for (const recipient of tagged) {
         const isReply = !!parentId && parentAuthor === recipient;
         out.push({
           recipient,
           type: isReply ? "reply" : "mention",
           title: isReply ? `reply from ${name()}` : `${name()} mentioned you`,
-          body,
+          body: inSpace ? (isReply ? "replied to you" : "mentioned you") : text,
           url: `soot://note/${isReply ? parentId : event.id}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey },
@@ -194,7 +209,7 @@ export function planNotifications(
             recipient: watcher,
             type: "post",
             title: name(),
-            body,
+            body: text,
             url: `soot://note/${event.id}`,
             collapseKey: `release:${watcher}`,
             data: { eventId: event.id, actor: event.pubkey },
@@ -218,7 +233,7 @@ export function planNotifications(
       // non-public space message, so the body stays empty.
       const spaceId = tagValue(event, "h");
       const spaceName = spaceId ? deps.spaceName(spaceId) ?? "a space" : undefined;
-      for (const recipient of mentionedPubkeys(event)) {
+      for (const recipient of pushRecipients(event, targetAuthor)) {
         if (spaceId) {
           out.push({
             recipient,
@@ -296,7 +311,7 @@ export function planNotifications(
       // Content-free, like DM pushes: space chat (private spaces included)
       // must not transit Expo/APNs/FCM. The app fetches the message on open.
       const body = "mentioned you";
-      for (const recipient of mentionedPubkeys(event)) {
+      for (const recipient of pushRecipients(event)) {
         out.push({
           recipient,
           type: "chat",

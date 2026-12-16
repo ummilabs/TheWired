@@ -18,9 +18,10 @@ import { getActorRank, canManageRole, isSpaceCreator } from "../lib/authz.js";
 
 const createInviteBody = z.object({
   spaceId: nonEmptyString,
-  maxUses: z.number().int().min(1).optional(),
-  expiresInHours: z.number().min(0).optional(),
-  label: z.string().optional(),
+  maxUses: z.number().int().min(1).max(1_000_000).optional(),
+  // Up to a year; a huge value would overflow the stored timestamp.
+  expiresInHours: z.number().min(0).max(24 * 366).optional(),
+  label: z.string().max(200).optional(),
   autoAssignRole: z.string().optional(),
 });
 

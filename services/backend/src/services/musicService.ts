@@ -784,6 +784,20 @@ export const musicService = {
     return { albums: events, total };
   },
 
+  /** Whether any version of this `31683:<pubkey>:<d>` track is stored. */
+  async trackAddressExists(addressableId: string): Promise<boolean> {
+    const first = addressableId.indexOf(":");
+    const second = addressableId.indexOf(":", first + 1);
+    if (first < 0 || second < 0) return false;
+    const kind = Number(addressableId.slice(0, first));
+    const pubkey = addressableId.slice(first + 1, second);
+    const d = addressableId.slice(second + 1);
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.events WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  },
+
   async recordPlay(addressableId: string, pubkey: string) {
     const { getRedis } = await import("../lib/redis.js");
     const redis = getRedis();

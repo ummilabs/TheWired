@@ -69,7 +69,7 @@ function checkGrantable(rank: ActorRank, perms: string[], reply: FastifyReply): 
 }
 
 const reorderBodySchema = z.object({
-  orderedIds: z.array(z.string()).min(1),
+  orderedIds: z.array(z.string().max(128)).min(1).max(200),
 });
 
 const permList = z.array(z.string().max(64)).max(64);

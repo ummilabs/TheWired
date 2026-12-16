@@ -11,6 +11,7 @@ import { eq, and, lt, ne } from "drizzle-orm";
 import { nanoid } from "../lib/id.js";
 import { getRedis } from "../lib/redis.js";
 import { isPrivateHost } from "../lib/relayUrlGuard.js";
+import { trimTrailing } from "../lib/trimTrailing.js";
 
 /** More devices than anyone plausibly owns — the cap only bounds junk-token
  *  registration (Expo throttles senders that push to dead tokens). */
@@ -44,7 +45,7 @@ export function isAllowedPushEndpoint(raw: string): { ok: boolean; reason?: stri
   }
   if (u.protocol !== "https:") return { ok: false, reason: "endpoint must be https" };
   if (u.username || u.password) return { ok: false, reason: "endpoint must not carry credentials" };
-  const host = u.hostname.toLowerCase().replace(/\.+$/, "");
+  const host = trimTrailing(u.hostname.toLowerCase(), ".");
   if (isPrivateHost(host)) return { ok: false, reason: "private host" };
   const known = WEB_PUSH_ENDPOINT_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
   if (!known) return { ok: false, reason: "not a known push service" };

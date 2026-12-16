@@ -5,6 +5,7 @@ import { LUNA } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { config } from "../../src/config.js";
+import { eq, sql } from "drizzle-orm";
 
 let server: FastifyInstance;
 
@@ -100,6 +101,32 @@ describe("spaces routes", () => {
         payload: { id: "space-own-relay", name: "Own relay", hostRelay: config.publicRelayUrl },
       });
       expect(response.statusCode).toBe(200);
+    });
+
+    it("refuses new ids that could overlap call rooms", async () => {
+      for (const id of ["dm", "DM", "dm:abc", "a b", "space.with.dots", "x".repeat(129)]) {
+        const response = await server.inject({
+          method: "POST",
+          url: "/spaces",
+          headers: { "x-auth-pubkey": LUNA.pubkey },
+          payload: { id, name: "Nope", hostRelay: "wss://relay.test.com" },
+        });
+        expect(response.statusCode, id).toBe(400);
+      }
+    });
+
+    it("refuses an id the relay already hosts as a NIP-29 group", async () => {
+      await db.execute(sql`INSERT INTO relay.groups (group_id, name) VALUES ('native-group-taken', 'g') ON CONFLICT DO NOTHING`);
+      const response = await server.inject({
+        method: "POST",
+        url: "/spaces",
+        headers: { "x-auth-pubkey": LUNA.pubkey },
+        payload: { id: "native-group-taken", name: "Mine now", hostRelay: "wss://relay.test.com" },
+      });
+      expect(response.statusCode).toBe(403);
+      expect(response.json().code).toBe("SPACE_EXISTS");
+      const [row] = await db.select().from(spaces).where(eq(spaces.id, "native-group-taken"));
+      expect(row).toBeUndefined();
     });
 
     it("does not re-validate hostRelay when the creator re-registers (cache recovery)", async () => {
