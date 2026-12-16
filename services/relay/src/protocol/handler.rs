@@ -816,6 +816,16 @@ async fn handle_req(
         }
         _ => return vec![r#"["NOTICE","invalid filter"]"#.to_string()],
     };
+    // Bound each value list (ids, authors, kinds, every #x): a live
+    // subscription keeps its filters for the life of the socket and every
+    // broadcast event is matched against them.
+    if let Some(list) = filters.iter().find_map(Filter::oversized_list) {
+        let max = crate::nostr::filter::MAX_FILTER_VALUES;
+        return vec![closed_frame(
+            &sub_id,
+            &format!("invalid: too many values in {list} (max {max})"),
+        )];
+    }
 
     // NIP-42: an anonymous client REQ-ing a private group gets an explicit
     // `auth-required` CLOSED so it knows to AUTH and retry (rather than a silent
