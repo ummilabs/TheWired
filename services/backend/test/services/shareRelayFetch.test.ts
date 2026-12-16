@@ -1,0 +1,157 @@
+/**
+ * Fetch-on-miss (services/share/relayFetch.ts): a share link for an event this
+ * server never saw is looked up on the allowlisted public relays. Only those
+ * relays are dialed, the answer must verify and pass the public gate, a
+ * deletion on the relay wins, and nothing this server keeps private or
+ * deleted is ever looked up elsewhere.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { WebSocketServer } from "ws";
+import type { AddressInfo } from "node:net";
+import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
+import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
+import { config } from "../../src/config.js";
+import { __clearRelayFetchCache } from "../../src/services/share/relayFetch.js";
+import type { PublicEvent } from "../../src/services/publicEvents.js";
+import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
+
+const SK = generateSecretKey();
+const PK = getPublicKey(SK);
+const now = () => Math.floor(Date.now() / 1000);
+let n = 0;
+const mk = (kind: number, tags: string[][], content: string): PublicEvent =>
+  finalizeEvent({ kind, tags, content, created_at: now() - 100 + ++n }, SK) as unknown as PublicEvent;
+
+interface FakeRelay {
+  url: string;
+  events: PublicEvent[];
+  reqs: number;
+  silent: boolean;
+  close(): Promise<void>;
+}
+
+/** A tiny relay: answers REQ with matching stored events, then EOSE. */
+async function fakeRelay(): Promise<FakeRelay> {
+  const wss = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+  await new Promise<void>((r) => wss.once("listening", () => r()));
+  const relay: FakeRelay = {
+    url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
+    events: [],
+    reqs: 0,
+    silent: false,
+    close: () => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }),
+  };
+  wss.on("connection", (ws) => {
+    ws.on("message", (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg[0] !== "REQ") return;
+      relay.reqs += 1;
+      if (relay.silent) return;
+      const [, sub, ...filters] = msg as [string, string, ...Array<Record<string, unknown>>];
+      for (const ev of relay.events) {
+        const hit = filters.some((f) => {
+          if (Array.isArray(f.ids) && !f.ids.includes(ev.id)) return false;
+          if (Array.isArray(f.kinds) && !f.kinds.includes(ev.kind)) return false;
+          if (Array.isArray(f.authors) && !f.authors.includes(ev.pubkey)) return false;
+          for (const key of ["#e", "#a", "#d"]) {
+            const want = f[key] as string[] | undefined;
+            if (want && !ev.tags.some((t) => t[0] === key[1] && want.includes(t[1]))) return false;
+          }
+          return true;
+        });
+        if (hit) ws.send(JSON.stringify(["EVENT", sub, ev]));
+      }
+      ws.send(JSON.stringify(["EOSE", sub]));
+    });
+  });
+  return relay;
+}
+
+let server: FastifyInstance;
+let relay: FakeRelay;
+let stranger: FakeRelay;
+const saved = { on: config.shareFetchOnMiss, relays: config.shareFetchRelays };
+const cfg = config as { shareFetchOnMiss: boolean; shareFetchRelays: string[] };
+
+beforeAll(async () => {
+  server = await buildTestServer();
+  await ensureRelayEventsTable();
+  relay = await fakeRelay();
+  stranger = await fakeRelay();
+  cfg.shareFetchOnMiss = true;
+  cfg.shareFetchRelays = [relay.url];
+});
+
+beforeEach(() => {
+  __clearRelayFetchCache();
+  relay.events = [];
+  relay.reqs = 0;
+  relay.silent = false;
+  stranger.reqs = 0;
+});
+
+afterAll(async () => {
+  cfg.shareFetchOnMiss = saved.on;
+  cfg.shareFetchRelays = saved.relays;
+  await deleteRelayEventsByPubkey([PK]);
+  await relay.close();
+  await stranger.close();
+  await closeTestServer();
+});
+
+const page = (url: string) => server.inject({ method: "GET", url, headers: { "user-agent": "iPhone" } });
+const missing = async () => (await page(`/e/${nip19.neventEncode({ id: "0".repeat(64) })}`)).payload;
+
+describe("fetch-on-miss", () => {
+  it("renders a public note found on an allowlisted relay, and caches it", async () => {
+    const ev = mk(1, [], "found elsewhere");
+    relay.events.push(ev);
+    const html = (await page(`/e/${nip19.neventEncode({ id: ev.id, relays: [stranger.url] })}`)).payload;
+    expect(html).toContain("found elsewhere");
+    expect(relay.reqs).toBe(1);
+    // A hint that isn't on the allowlist is never dialed.
+    expect(stranger.reqs).toBe(0);
+    await page(`/e/${nip19.noteEncode(ev.id)}`);
+    expect(relay.reqs).toBe(1);
+  });
+
+  it("finds an addressable event by naddr", async () => {
+    const ev = mk(30023, [["d", "remote-article"], ["title", "Remote article"]], "Body.");
+    relay.events.push(ev);
+    const html = (await page(`/e/${nip19.naddrEncode({ kind: 30023, pubkey: PK, identifier: "remote-article" })}`)).payload;
+    expect(html).toContain("<h1>Remote article</h1>");
+  });
+
+  it("refuses what fails the gate, a deleted event and a bad signature", async () => {
+    const generic = await missing();
+    const spaced = mk(1, [["h", "space"]], "space words");
+    const dm = mk(4, [], "dm words");
+    const deleted = mk(1, [], "deleted words");
+    const forged = { ...mk(1, [], "honest"), content: "forged words" };
+    relay.events.push(spaced, dm, deleted, mk(5, [["e", deleted.id]], ""), forged);
+    for (const ev of [spaced, dm, deleted, forged]) {
+      const html = (await page(`/e/${nip19.neventEncode({ id: ev.id })}`)).payload;
+      expect(html).toBe(generic);
+      expect(html).not.toContain("words");
+    }
+  });
+
+  it("never looks up an event this server holds, even a private one", async () => {
+    const local = mk(1, [["visibility", "private"]], "kept private here");
+    await insertRelayEvent(local);
+    relay.events.push({ ...local });
+    const html = (await page(`/e/${nip19.neventEncode({ id: local.id })}`)).payload;
+    expect(html).toBe(await missing());
+    expect(relay.reqs).toBe(1); // only the missing-page lookup above dialed
+  });
+
+  it("gives up after the 2 s budget when a relay never answers", async () => {
+    relay.silent = true;
+    const started = Date.now();
+    const html = (await page(`/e/${nip19.neventEncode({ id: "7".repeat(64) })}`)).payload;
+    expect(Date.now() - started).toBeLessThan(3500);
+    relay.silent = false;
+    expect(html).toBe(await missing());
+  });
+});

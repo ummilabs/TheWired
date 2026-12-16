@@ -1,384 +1,340 @@
-import type { FastifyPluginAsync } from "fastify";
-import { and, eq } from "drizzle-orm";
-import { nip19 } from "nostr-tools";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest, onRequestHookHandler } from "fastify";
 import { config } from "../config.js";
-import { db } from "../db/connection.js";
-import { spaces } from "../db/schema/spaces.js";
-import { profileCacheService } from "../services/profileCacheService.js";
+import { naddrFor, npubFor, parseShareEntity } from "../services/share/entity.js";
+import { buildPage, describe, UNAVAILABLE, type Page, type ShareTarget, type MusicType } from "../services/share/model.js";
 import {
-  fetchLatestByAddressableId,
-  fetchPublicCatalogByPubkey,
-} from "../services/musicVisibility.js";
-import { suspensionService } from "../services/suspensionService.js";
+  SHARE_EMBED_CSP,
+  SHARE_PAGE_CSP,
+  ogFor,
+  platformFromUserAgent,
+  renderEmbed,
+  renderPage,
+  renderUnavailable,
+} from "../services/share/html.js";
+import { siteFor, siteForUrl, sootSite, type ShareSite } from "../services/share/site.js";
+import { renderOgImage } from "../services/share/ogImage.js";
+
+export { platformFromUserAgent, SHARE_PAGE_CSP };
 
 /**
- * Server-rendered share pages with OpenGraph metadata for web share links
- * (thewired.app/music/… and /profile/…). The prod Caddy proxy forwards those
- * paths here; the mobile app claims the same paths as universal links, so this
- * page is only seen by browsers and link-preview crawlers.
+ * Server-rendered share pages for soot.win and thewired.app: every path soot
+ * claims as a universal link (routes/wellKnown.ts) answers here, past the
+ * gateway, when the app isn't there to open it. Plus the preview image
+ * (/og), the iframe card (/embed), oEmbed discovery (/oembed) and the public
+ * JSON preview (/public/events, through the gateway as /api/public/events).
  *
- * Privacy: metadata is rendered for PUBLIC events only. Private (`visibility`)
- * and space-scoped (`h`) events get the same generic branded page as a
- * nonexistent slug — no title/artwork leak, and no existence oracle.
+ * Privacy: everything shown goes through the public gate
+ * (services/publicEvents.ts). Private, encrypted, deleted, expired, suspended
+ * and missing content all get ONE generic page, byte for byte the same, so
+ * the page is no oracle for whether something exists.
  */
 
-const KIND_BY_TYPE: Record<string, number> = { track: 31683, album: 33123, playlist: 30119 };
-const OG_TYPE_BY_TYPE: Record<string, string> = {
-  track: "music.song",
-  album: "music.album",
-  playlist: "music.playlist",
-};
+const MUSIC_TYPES = new Set<MusicType>(["track", "album", "playlist"]);
+const HEX64 = /^[0-9a-f]{64}$/;
+const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+/** A single path segment (no `/`), at most 2000 characters, or null. These
+ *  routes take wildcards rather than `:params`: an nevent with an author,
+ *  kind and relay hints is longer than Fastify's 100-character param limit. */
+function oneSegment(raw: string): string | null {
+  return raw && !raw.includes("/") && raw.length <= 2000 ? raw : null;
 }
-
-/** Only http(s) URLs may be echoed into og:image / <img>. */
-function safeImageUrl(url: string | undefined | null): string | null {
-  if (!url) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-interface CatalogEntry {
-  type: "track" | "album";
-  title: string;
-  path: string;
-}
-
-interface PreviewMeta {
-  title: string;
-  description: string;
-  imageUrl: string | null;
-  ogType: string;
-  canonicalPath: string;
-  /** Public releases listed under the header (profile music section only). */
-  catalog?: CatalogEntry[];
-}
-
-/** Which app the visitor can open the link in. Sniffed server-side from the
- *  User-Agent so the page works without JS and crawlers get a stable body;
- *  the response carries `Vary: User-Agent` for caches. */
-export type SharePlatform = "ios" | "android" | "desktop";
-
-export function platformFromUserAgent(ua: string | undefined): SharePlatform {
-  const s = (ua ?? "").toLowerCase();
-  if (/iphone|ipad|ipod/.test(s)) return "ios";
-  if (/android/.test(s)) return "android";
-  return "desktop";
-}
-
-/** soot's own site. A phone's "Get soot" falls back to it while the store
- *  URLs are unset (pre-launch it says "on the app store soon"); The Wired's
- *  /#download only has desktop builds. */
-const SOOT_SITE = "https://soot.win";
-
-/** The call-to-action block per platform. On a phone the universal link
- *  already opened soot when it's installed, so whoever sees this page most
- *  likely doesn't have it: "get soot" leads, "open in soot" (the soot://
- *  scheme) stays for the installed-but-not-associated case. On desktop the
- *  Wired app has no URL scheme yet, so the only honest action is download. */
-function renderActions(platform: SharePlatform, deepLink: string): string {
-  const landingDownload = `${config.webBaseUrl}/#download`;
-  if (platform === "desktop") {
-    const href = escapeHtml(config.desktopAppUrl || landingDownload);
-    return `<a class="open" href="${href}">Download The Wired for desktop</a>
-<p class="hint">Open this link on your phone to view it in soot.</p>`;
-  }
-  const store = platform === "ios" ? config.iosAppUrl : config.androidAppUrl;
-  const storeHref = escapeHtml(store || SOOT_SITE);
-  return `<a class="open" href="${storeHref}">Get soot${platform === "ios" ? " for iPhone" : " for Android"}</a>
-<a class="secondary" href="${deepLink}">Already have it? Open in soot</a>`;
-}
-
-/** The artist's public releases as a plain list of links to their share
- *  pages — what a recipient without the app actually gets to browse. */
-function renderCatalog(entries: CatalogEntry[]): string {
-  if (entries.length === 0) {
-    return `<p class="empty">Nothing public here yet.</p>`;
-  }
-  const items = entries
-    .map(
-      (e) =>
-        `<li><a href="${escapeHtml(e.path)}"><span class="kind">${e.type}</span>${escapeHtml(e.title)}</a></li>`,
-    )
-    .join("\n");
-  return `<ul class="catalog">\n${items}\n</ul>`;
-}
-
-function renderPreviewPage(meta: PreviewMeta, platform: SharePlatform): string {
-  const title = escapeHtml(meta.title);
-  const description = escapeHtml(meta.description);
-  const canonicalUrl = escapeHtml(`${config.webBaseUrl}${meta.canonicalPath}`);
-  const image = meta.imageUrl ? escapeHtml(meta.imageUrl) : null;
-  const deepLink = escapeHtml(`soot:/${meta.canonicalPath}`);
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title}</title>
-<meta property="og:site_name" content="The Wired">
-<meta property="og:title" content="${title}">
-<meta property="og:description" content="${description}">
-<meta property="og:type" content="${escapeHtml(meta.ogType)}">
-<meta property="og:url" content="${canonicalUrl}">
-${image ? `<meta property="og:image" content="${image}">` : ""}
-<meta name="twitter:card" content="${image ? "summary_large_image" : "summary"}">
-<meta name="twitter:title" content="${title}">
-<meta name="twitter:description" content="${description}">
-${image ? `<meta name="twitter:image" content="${image}">` : ""}
-<style>
-  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-         background: #0a0a0f; color: #e5e5ec; font-family: system-ui, -apple-system, sans-serif; }
-  main { text-align: center; padding: 2rem; max-width: 26rem; }
-  img { width: 14rem; height: 14rem; object-fit: cover; border-radius: 1rem; margin-bottom: 1.5rem; }
-  h1 { font-size: 1.25rem; margin: 0 0 0.25rem; }
-  p { color: #9ca3af; margin: 0 0 1.5rem; }
-  a.open { display: inline-block; background: #7c3aed; color: #fff; text-decoration: none;
-           padding: 0.6rem 1.6rem; border-radius: 9999px; font-weight: 600; }
-  a.secondary { display: block; margin-top: 0.9rem; color: #9ca3af; font-size: 0.85rem; }
-  p.hint { margin-top: 0.9rem; font-size: 0.85rem; }
-  ul.catalog { list-style: none; padding: 0; margin: 0 0 1.5rem; text-align: left; }
-  ul.catalog li a { display: flex; gap: 0.75rem; align-items: baseline; padding: 0.55rem 0;
-                    color: #e5e5ec; text-decoration: none; border-top: 1px solid #1f1f2a; }
-  ul.catalog .kind { color: #6b7280; font-size: 0.7rem; text-transform: uppercase;
-                     letter-spacing: 0.08em; min-width: 3rem; }
-  p.empty { color: #6b7280; }
-</style>
-</head>
-<body>
-<main>
-${image ? `<img src="${image}" alt="">` : ""}
-<h1>${title}</h1>
-<p>${description}</p>
-${meta.catalog ? renderCatalog(meta.catalog) : ""}
-${renderActions(platform, deepLink)}
-</main>
-</body>
-</html>
-`;
-}
-
-/** The share page embeds user-supplied titles, descriptions and image URLs
- *  (HTML-escaped above). This policy is the second wall: no scripts at all, no
- *  framing, no form posts or base-URL games; the only remote fetch a page may
- *  make is the http(s) cover/avatar image, and the inline <style> block is the
- *  only stylesheet. helmet's global CSP is off (JSON API), so it is set here. */
-export const SHARE_PAGE_CSP = [
-  "default-src 'none'",
-  "script-src 'none'",
-  "style-src 'unsafe-inline'",
-  "img-src https: http:",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join("; ");
-
-function sendPreview(
-  request: import("fastify").FastifyRequest,
-  reply: import("fastify").FastifyReply,
-  meta: PreviewMeta,
-) {
-  return reply
-    .header("Content-Type", "text/html; charset=utf-8")
-    .header("Content-Security-Policy", SHARE_PAGE_CSP)
-    .header("Cache-Control", "public, max-age=300")
-    .header("Vary", "User-Agent")
-    .send(renderPreviewPage(meta, platformFromUserAgent(request.headers["user-agent"])));
-}
-
-function genericMeta(canonicalPath: string, description = "Music on The Wired"): PreviewMeta {
-  return {
-    title: "The Wired",
-    description,
-    imageUrl: null,
-    ogType: "website",
-    canonicalPath,
-  };
-}
-
-function tagValue(tags: string[][], name: string): string | undefined {
-  return tags.find((t) => t[0] === name)?.[1];
-}
-
-export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
-  // GET /music/:type/:pubkey/:slug — share page for a track/album/playlist
-  server.get<{ Params: { type: string; pubkey: string; slug: string } }>(
-    "/music/:type/:pubkey/:slug",
-    async (request, reply) => {
-      const { type, pubkey, slug } = request.params;
-      const kind = KIND_BY_TYPE[type];
-      const canonicalPath = `/music/${type}/${pubkey}/${encodeURIComponent(slug)}`;
-      if (!kind || !/^[0-9a-f]{64}$/.test(pubkey)) {
-        return sendPreview(request, reply, genericMeta(canonicalPath));
-      }
-
-      // A suspended account's releases get the generic page (suspend_pubkey).
-      const event = (await suspensionService.isSuspended(pubkey))
-        ? null
-        : await fetchLatestByAddressableId(`${kind}:${pubkey}:${slug}`);
-      const isPublic =
-        event != null &&
-        !tagValue(event.tags, "visibility") &&
-        !tagValue(event.tags, "h");
-
-      if (!isPublic) {
-        return sendPreview(request, reply, genericMeta(canonicalPath));
-      }
-
-      const title = tagValue(event.tags, "title") ?? "Untitled";
-      const artist = tagValue(event.tags, "artist");
-      return sendPreview(request, reply, {
-        title: artist ? `${title} — ${artist}` : title,
-        description: "Listen on The Wired",
-        imageUrl: safeImageUrl(tagValue(event.tags, "image") ?? tagValue(event.tags, "thumb")),
-        ogType: OG_TYPE_BY_TYPE[type],
-        canonicalPath,
-      });
-    },
-  );
-
-  // GET /profile/:pubkey — share page for an artist/user profile
-  server.get<{ Params: { pubkey: string }; Querystring: { section?: string } }>(
-    "/profile/:pubkey",
-    async (request, reply) => {
-      const { pubkey } = request.params;
-      const section = (request.query as { section?: string }).section;
-      const canonicalPath = `/profile/${pubkey}${section === "music" ? "?section=music" : ""}`;
-      if (!/^[0-9a-f]{64}$/.test(pubkey) || (await suspensionService.isSuspended(pubkey))) {
-        return sendPreview(request, reply, genericMeta(canonicalPath));
-      }
-
-      const profile = await profileCacheService.getProfile(pubkey);
-      const name =
-        profile?.displayName || profile?.name || `${pubkey.slice(0, 8)}…${pubkey.slice(-4)}`;
-
-      if (section !== "music") {
-        return sendPreview(request, reply, {
-          title: name,
-          description: `${name} on The Wired`,
-          imageUrl: safeImageUrl(profile?.picture),
-          ogType: "profile",
-          canonicalPath,
-        });
-      }
-
-      // The catalog share page: the artist's public releases, each linking to
-      // its own share page. Public-only by construction (musicVisibility).
-      const releases = await fetchPublicCatalogByPubkey(pubkey);
-      const catalog: CatalogEntry[] = releases.map((event) => {
-        const type = event.kind === 33123 ? "album" : "track";
-        const slug = tagValue(event.tags, "d") ?? "";
-        return {
-          type,
-          title: tagValue(event.tags, "title") ?? "Untitled",
-          path: `/music/${type}/${pubkey}/${encodeURIComponent(slug)}`,
-        };
-      });
-      const tracks = catalog.filter((e) => e.type === "track").length;
-      const albums = catalog.length - tracks;
-      const counts = [
-        tracks > 0 ? `${tracks} ${tracks === 1 ? "track" : "tracks"}` : null,
-        albums > 0 ? `${albums} ${albums === 1 ? "album" : "albums"}` : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-
-      return sendPreview(request, reply, {
-        title: name,
-        description: counts ? `Music by ${name} on The Wired · ${counts}` : `Music by ${name} on The Wired`,
-        imageUrl: safeImageUrl(profile?.picture),
-        ogType: "profile",
-        canonicalPath,
-        catalog,
-      });
-    },
-  );
-
-  // The other universal-link paths soot claims (routes/wellKnown.ts). With the
-  // app installed iOS/Android open them in-app; without it the visitor lands
-  // here instead of a 404. Only a LISTED space shows its name — notes,
-  // articles, DMs and invites always get the generic page (no metadata leak,
-  // no existence oracle).
-  server.get<{ Params: { "*": string } }>("/space/*", async (request, reply) => {
-    const canonicalPath = pathOf(request.url);
-    const spaceId = request.params["*"].split("/")[0] ?? "";
-    const [space] = spaceId
-      ? await db
-          .select({ name: spaces.name, about: spaces.about, picture: spaces.picture })
-          .from(spaces)
-          .where(and(eq(spaces.id, spaceId), eq(spaces.listed, true)))
-          .limit(1)
-      : [];
-    if (!space) return sendPreview(request, reply, genericMeta(canonicalPath, "A space on The Wired"));
-    return sendPreview(request, reply, {
-      title: space.name,
-      description: space.about?.slice(0, 200) || "A space on The Wired",
-      imageUrl: safeImageUrl(space.picture),
-      ogType: "website",
-      canonicalPath,
-    });
-  });
-
-  for (const [prefix, description] of [
-    ["/note/*", "A post on The Wired"],
-    ["/article/*", "An article on The Wired"],
-    ["/dm/*", "Messages on The Wired"],
-    ["/invite/*", "You're invited to a space on The Wired"],
-  ] as const) {
-    server.get(prefix, async (request, reply) =>
-      sendPreview(request, reply, genericMeta(pathOf(request.url), description)),
-    );
-  }
-
-  // Bare nostr entities at the web root (thewired.app/npub1…). The edge
-  // rewrites them to /e/<entity> so the backend needs no root catch-all
-  // (Blossom owns /<sha256>); the canonical URL stays the original path. A
-  // profile entity renders the public profile; anything else is generic.
-  server.get<{ Params: { entity: string } }>("/e/:entity", async (request, reply) => {
-    const { entity } = request.params;
-    const canonicalPath = `/${encodeURIComponent(entity)}`;
-    const pubkey = profileEntityPubkey(entity);
-    if (!pubkey || (await suspensionService.isSuspended(pubkey))) {
-      return sendPreview(request, reply, genericMeta(canonicalPath, "On The Wired"));
-    }
-    const profile = await profileCacheService.getProfile(pubkey);
-    const name = profile?.displayName || profile?.name || `${pubkey.slice(0, 8)}…${pubkey.slice(-4)}`;
-    return sendPreview(request, reply, {
-      title: name,
-      description: `${name} on The Wired`,
-      imageUrl: safeImageUrl(profile?.picture),
-      ogType: "profile",
-      canonicalPath,
-    });
-  });
-};
 
 /** The request path without its query string. */
 function pathOf(url: string): string {
   return url.split("?")[0];
 }
 
-/** The pubkey an npub / nprofile names, or null. */
-function profileEntityPubkey(entity: string): string | null {
+function rateLimited(): Error {
+  const err = new Error("rate limit exceeded") as Error & { statusCode: number; code: string };
+  err.statusCode = 429;
+  err.code = "RATE_LIMITED";
+  return err;
+}
+
+async function pageFor(request: FastifyRequest, target: ShareTarget | null): Promise<Page> {
+  if (!target) return UNAVAILABLE;
   try {
-    const decoded = nip19.decode(entity);
-    if (decoded.type === "npub") return decoded.data;
-    if (decoded.type === "nprofile") return decoded.data.pubkey;
-  } catch {
-    // not a valid entity
+    return await buildPage(target);
+  } catch (err) {
+    request.log.warn({ err }, "share page lookup failed");
+    return UNAVAILABLE;
   }
+}
+
+async function sendPage(request: FastifyRequest, reply: FastifyReply, target: ShareTarget | null) {
+  const site = siteFor(request);
+  const platform = platformFromUserAgent(request.headers["user-agent"]);
+  const page = await pageFor(request, target);
+  const html = page.type === "unavailable" ? renderUnavailable(site, platform) : renderPage(page, site, platform);
+  return reply
+    .header("Content-Type", "text/html; charset=utf-8")
+    .header("Content-Security-Policy", SHARE_PAGE_CSP)
+    .header("Cache-Control", "public, max-age=300")
+    .header("Vary", "User-Agent")
+    .send(html);
+}
+
+/** A share target from an entity string (bech32 or hex). */
+function entityTarget(raw: string, path: string, hexAs: "event" | "profile" = "event"): ShareTarget | null {
+  const ref = parseShareEntity(raw, hexAs);
+  return ref ? { type: "entity", ref, path } : null;
+}
+
+function spaceTarget(rest: string, query: Record<string, unknown>, path: string): ShareTarget | null {
+  const parts = rest.split("/").filter(Boolean);
+  const spaceId = parts[0] ?? "";
+  if (!SPACE_ID.test(spaceId)) return null;
+  let channelId: string | null = null;
+  if (parts[1] === "channel" && parts[2]) channelId = parts[2];
+  else if (parts[1] === "feed" && parts[3]) channelId = parts[3];
+  const m = typeof query.m === "string" ? query.m.toLowerCase() : null;
+  const messageId = channelId && m && HEX64.test(m) ? m : null;
+  return {
+    type: "space",
+    spaceId,
+    channelId: channelId && channelId.length <= 128 ? channelId : null,
+    messageId,
+    path: messageId ? `${path}?m=${messageId}` : path,
+  };
+}
+
+/**
+ * What a share URL (on either host) points at — for oEmbed, which gets the
+ * page URL, and the embed route. Same shapes the edge routes to the pages.
+ */
+export function targetForPath(rawPath: string, query: URLSearchParams = new URLSearchParams()): ShareTarget | null {
+  let path: string;
+  try {
+    path = decodeURI(rawPath);
+  } catch {
+    return null;
+  }
+  const parts = path.split("/").filter(Boolean);
+  if (parts.length === 0) return null;
+  const [head, ...rest] = parts;
+  if (parts.length === 1) return entityTarget(head, `/${head}`);
+  switch (head) {
+    case "e":
+      return rest.length === 1 ? entityTarget(rest[0], `/${rest[0]}`) : null;
+    case "note":
+    case "article":
+      return rest.length === 1 ? entityTarget(rest[0], `/${head}/${rest[0]}`) : null;
+    case "profile":
+      if (rest.length !== 1 || !HEX64.test(rest[0])) return null;
+      return { type: "profile", pubkey: rest[0], section: query.get("section") === "music" ? "music" : null };
+    case "music": {
+      const [type, pubkey, ...slug] = rest;
+      if (!MUSIC_TYPES.has(type as MusicType) || !HEX64.test(pubkey ?? "") || slug.length !== 1) return null;
+      return { type: "music", musicType: type as MusicType, pubkey, slug: slug[0] };
+    }
+    case "space":
+      return spaceTarget(rest.join("/"), Object.fromEntries(query), `/space/${rest.join("/")}`);
+    case "invite":
+      if (rest.length < 1 || rest.length > 2) return null;
+      return { type: "invite", code: rest[0], spaceId: rest[1] ?? null, path: `/invite/${rest.join("/")}` };
+    default:
+      return null;
+  }
+}
+
+/** The JSON form of a page: what the share page shows, as data. */
+function pageJson(page: Exclude<Page, { type: "unavailable" }>, site: ShareSite) {
+  const og = ogFor(page, site);
+  const url = `${site.origin}${page.canonicalPath}`;
+  const base = { url, nostr: page.nostrId, title: og.title, description: describe(page), image: og.image?.url ?? null };
+  return { ...page, ...base };
+}
+
+export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
+  // One bucket per client IP for every page, embed, oEmbed and JSON request
+  // (they skip the gateway's limiter); a tighter one for rendered images.
+  const pageLimit = server.rateLimit({
+    max: config.shareRateLimitPerMin,
+    timeWindow: 60_000,
+    errorResponseBuilder: () => rateLimited(),
+  }) as onRequestHookHandler;
+  const imageLimit = server.rateLimit({
+    max: config.shareOgRateLimitPerMin,
+    timeWindow: 60_000,
+    errorResponseBuilder: () => rateLimited(),
+  }) as onRequestHookHandler;
+  const limited = { onRequest: pageLimit };
+
+  // GET /music/:type/:pubkey/:slug — a track, album or playlist.
+  server.get<{ Params: { type: string; pubkey: string; slug: string } }>(
+    "/music/:type/:pubkey/:slug",
+    limited,
+    async (request, reply) => {
+      const { type, pubkey, slug } = request.params;
+      const ok = MUSIC_TYPES.has(type as MusicType) && HEX64.test(pubkey);
+      return sendPage(request, reply, ok ? { type: "music", musicType: type as MusicType, pubkey, slug } : null);
+    },
+  );
+
+  // GET /profile/:pubkey[?section=music]
+  server.get<{ Params: { pubkey: string }; Querystring: { section?: string } }>(
+    "/profile/:pubkey",
+    limited,
+    async (request, reply) => {
+      const pk = request.params.pubkey.toLowerCase();
+      if (HEX64.test(pk)) {
+        const section = request.query.section === "music" ? "music" : null;
+        return sendPage(request, reply, { type: "profile", pubkey: pk, section });
+      }
+      const ref = parseShareEntity(request.params.pubkey, "profile");
+      return sendPage(
+        request,
+        reply,
+        ref?.type === "profile" ? { type: "profile", pubkey: ref.pubkey, section: null } : null,
+      );
+    },
+  );
+
+  // GET /space/<id>[/channel/<cid>|/feed/<type>/<cid>][?m=<event id>] — a
+  // listed space, plus the channel. A chat message is member-only: the page
+  // names the space and channel, never the message.
+  server.get<{ Params: { "*": string }; Querystring: Record<string, unknown> }>(
+    "/space/*",
+    limited,
+    async (request, reply) =>
+      sendPage(request, reply, spaceTarget(request.params["*"], request.query ?? {}, pathOf(request.url))),
+  );
+
+  // GET /invite/<code>[/<spaceId>] — the space an invite opens.
+  server.get<{ Params: { "*": string } }>("/invite/*", limited, async (request, reply) => {
+    const parts = request.params["*"].split("/").filter(Boolean);
+    const target: ShareTarget | null =
+      parts.length >= 1 && parts.length <= 2
+        ? { type: "invite", code: parts[0], spaceId: parts[1] ?? null, path: pathOf(request.url) }
+        : null;
+    return sendPage(request, reply, target);
+  });
+
+  // GET /note/<id|note1|nevent1|naddr1> and /article/<naddr1|nevent1|id>.
+  for (const prefix of ["note", "article"] as const) {
+    server.get<{ Params: { "*": string } }>(`/${prefix}/*`, limited, async (request, reply) => {
+      const raw = request.params["*"];
+      const target = raw.includes("/") ? null : entityTarget(raw, pathOf(request.url));
+      return sendPage(request, reply, target);
+    });
+  }
+
+  // DMs are never public.
+  server.get("/dm/*", limited, async (request, reply) => sendPage(request, reply, null));
+
+  // Bare nostr entities at the web root (soot.win/nevent1…). The edge rewrites
+  // them to /e/<entity> so the backend needs no root catch-all (Blossom owns
+  // /<sha256>); the canonical URL stays the original path.
+  server.get<{ Params: { "*": string } }>("/e/*", limited, async (request, reply) => {
+    const entity = oneSegment(request.params["*"]);
+    if (!entity) return sendPage(request, reply, null);
+    return sendPage(request, reply, entityTarget(entity, `/${encodeURIComponent(entity)}`));
+  });
+
+  // GET /og/<entity>.png — the preview image for text-only notes and
+  // image-less articles. The gate applies; anything else (denied, missing, not
+  // a note) gets the same generic card. Events don't change, so it's cached
+  // for a year, denial or not (a different header would be an oracle).
+  server.get<{ Params: { "*": string } }>("/og/*", { onRequest: imageLimit }, async (request, reply) => {
+    const file = oneSegment(request.params["*"]) ?? "";
+    const entity = file.endsWith(".png") ? file.slice(0, -4) : "";
+    const target = entity ? entityTarget(entity, `/${entity}`) : null;
+    const page = await pageFor(request, target);
+    const png = await renderOgImage(page);
+    return reply
+      .header("Content-Type", "image/png")
+      .header("Cache-Control", "public, max-age=31536000, immutable")
+      .header("Content-Security-Policy", "default-src 'none'")
+      .send(png);
+  });
+
+  // GET /embed/<entity> — the compact card the oEmbed iframe shows. Its own
+  // CSP lets any site frame it; still no script.
+  server.get<{ Params: { "*": string } }>("/embed/*", limited, async (request, reply) => {
+    const site = siteFor(request);
+    const raw = oneSegment(request.params["*"]);
+    const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const page = await pageFor(request, target);
+    reply.removeHeader("X-Frame-Options");
+    return reply
+      .header("Content-Type", "text/html; charset=utf-8")
+      .header("Content-Security-Policy", SHARE_EMBED_CSP)
+      .header("Cache-Control", "public, max-age=300")
+      .send(renderEmbed(page, site));
+  });
+
+  // GET /oembed?url=<share page URL>[&maxwidth=…][&format=json] — oEmbed 1.0
+  // (rich). Any share URL on soot.win or thewired.app whose page has an
+  // entity is embeddable; a denied one embeds the generic card (no oracle).
+  server.get<{ Querystring: { url?: string; format?: string; maxwidth?: string } }>(
+    "/oembed",
+    limited,
+    async (request, reply) => {
+      if (request.query.format && request.query.format !== "json") {
+        return reply.status(501).send({ error: "Only JSON is supported", code: "NOT_IMPLEMENTED" });
+      }
+      let url: URL;
+      try {
+        url = new URL(String(request.query.url ?? ""));
+      } catch {
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
+      }
+      const site = siteForUrl(url);
+      const target = site ? targetForPath(url.pathname, url.searchParams) : null;
+      if (!site || !target || (target.type !== "entity" && target.type !== "music" && target.type !== "profile")) {
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
+      }
+      const page = await pageFor(request, target);
+      const entity = page.type === "unavailable" ? embedEntityOf(target) : (page as { entity: string | null }).entity;
+      if (!entity) return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
+      const maxwidth = Number(request.query.maxwidth);
+      const width = Number.isFinite(maxwidth) && maxwidth >= 240 ? Math.min(560, Math.floor(maxwidth)) : 560;
+      const height = page.type === "music" ? 420 : page.type === "note" && (page.images.length || page.poster) ? 560 : 320;
+      const src = `${site.origin}/embed/${encodeURIComponent(entity)}`;
+      const title = page.type === "unavailable" ? site.name : ogFor(page, site).title;
+      const author =
+        page.type === "unavailable" || page.type === "space"
+          ? null
+          : page.type === "profile"
+            ? page.author
+            : (page as { author: { name: string; pubkey: string } }).author;
+      return reply.header("Cache-Control", "public, max-age=300").send({
+        version: "1.0",
+        type: "rich",
+        provider_name: site.name,
+        provider_url: site.origin,
+        title,
+        ...(author ? { author_name: author.name, author_url: `${site.origin}/profile/${author.pubkey}` } : {}),
+        html: `<iframe src="${src}" width="${width}" height="${height}" style="border:0;max-width:100%" loading="lazy" title="${title.replace(/[&<>"']/g, "")}"></iframe>`,
+        width,
+        height,
+        cache_age: 300,
+      });
+    },
+  );
+
+  // GET /public/events/:entity (the gateway's /api/public/events/:entity) —
+  // the share preview as JSON. Every denial is the same 404.
+  server.get<{ Params: { "*": string } }>("/public/events/*", limited, async (request, reply) => {
+    const raw = oneSegment(request.params["*"]);
+    const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const page = await pageFor(request, target);
+    if (page.type === "unavailable") {
+      return reply.status(404).header("Cache-Control", "public, max-age=60").send({ error: "Not found", code: "NOT_FOUND" });
+    }
+    return reply.header("Cache-Control", "public, max-age=300").send({ data: pageJson(page, sootSite()) });
+  });
+};
+
+/** The entity an embed of a denied target uses (it renders the generic card),
+ *  so a denied URL embeds exactly like a missing one. */
+function embedEntityOf(target: ShareTarget): string | null {
+  if (target.type === "entity") return target.path.replace(/^\/(?:note\/|article\/)?/, "");
+  if (target.type === "music") {
+    const kind = { track: 31683, album: 33123, playlist: 30119 }[target.musicType];
+    return naddrFor(kind, target.pubkey, target.slug);
+  }
+  if (target.type === "profile") return npubFor(target.pubkey);
   return null;
 }

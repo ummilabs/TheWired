@@ -167,6 +167,28 @@ export const config = {
   uploadDailyBytes: parseInt(process.env.UPLOAD_DAILY_BYTES ?? String(2 * 1024 * 1024 * 1024), 10),
   /** Public web origin used in share links and OG canonical URLs. */
   webBaseUrl: process.env.WEB_BASE_URL ?? "https://thewired.app",
+  /** soot's share domain. Share pages requested on this host are canonical
+   *  there and say "soot" as the site name; every other host is The Wired. */
+  sootWebBaseUrl: process.env.SOOT_WEB_BASE_URL ?? "https://soot.win",
+  /** soot's App Store id (digits) for the share pages' Smart App Banner
+   *  (`apple-itunes-app`). Empty = no banner. */
+  iosAppId: (process.env.IOS_APP_ID ?? "").trim(),
+  /** Share-page requests per minute per client IP (pages, embeds, oEmbed and
+   *  the public JSON API). They bypass the gateway's limiter. */
+  shareRateLimitPerMin: Math.max(1, nonNegativeInt(process.env.SHARE_RATE_LIMIT_PER_MIN, 120)),
+  /** Preview-image renders per minute per client IP (CPU-bound). */
+  shareOgRateLimitPerMin: Math.max(1, nonNegativeInt(process.env.SHARE_OG_RATE_LIMIT_PER_MIN, 30)),
+  /** Look up an event the database doesn't have on the public relays below
+   *  (share links made by other clients). On by default in production only. */
+  shareFetchOnMiss: process.env.SHARE_FETCH_ON_MISS
+    ? process.env.SHARE_FETCH_ON_MISS === "true"
+    : nodeEnv === "production",
+  /** The only relays fetch-on-miss dials (comma list). Relay hints in a link
+   *  are used only when they are on this list. */
+  shareFetchRelays: (process.env.SHARE_FETCH_RELAYS ?? "wss://relay.damus.io,wss://nos.lol,wss://relay.primal.net")
+    .split(",")
+    .map((s) => s.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
   /** Where the share pages send people who don't have the app yet. The
    *  store links are empty until the soot listings exist — the landing
    *  page's download section is the fallback for every platform. */

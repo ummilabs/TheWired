@@ -41,10 +41,12 @@ describe("share pages carry a strict CSP", () => {
     "/dm/abc",
     "/invite/abc",
     "/e/npub1zzzz",
+    "/e/nevent1zzzz",
+    "/space/some-space/channel/general?m=abc",
   ];
 
   for (const url of sharePaths) {
-    it(`${url} — scripts and framing are denied, inline style and remote images allowed`, async () => {
+    it(`${url} — scripts and framing are denied, inline style, remote images and own fonts allowed`, async () => {
       const res = await server.inject({ method: "GET", url });
       expect(res.statusCode).toBe(200);
       expect(res.headers["content-type"]).toMatch(/text\/html/);
@@ -58,7 +60,9 @@ describe("share pages carry a strict CSP", () => {
       expect(d["form-action"]).toBe("'none'");
       expect(d["style-src"]).toBe("'unsafe-inline'");
       // Cover art and avatars are whatever http(s) URL the event named.
-      expect(d["img-src"].split(" ")).toEqual(expect.arrayContaining(["https:", "http:"]));
+      expect(d["img-src"].split(" ")).toEqual(expect.arrayContaining(["https:", "http:", "'self'"]));
+      // The soot fonts and grain load from the page's own origin on both hosts.
+      expect(d["font-src"]).toBe("'self'");
       expect(d["object-src"]).toBe("'none'");
       expect(res.headers["x-content-type-options"]).toBe("nosniff");
     });
