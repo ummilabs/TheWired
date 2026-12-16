@@ -192,7 +192,13 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addParticipant } from "@/store/slices/voiceSlice";
 import { buildRoomOptions } from "../livekitClient";
-import { DEFAULT_MEDIA_PREFS, setMediaPrefs, __resetMediaPrefsForTests } from "../mediaPrefs";
+import {
+  DEFAULT_MEDIA_PREFS,
+  getMediaPrefs,
+  setMediaPrefs,
+  setCallEchoCancellation,
+  __resetMediaPrefsForTests,
+} from "../mediaPrefs";
 import { E2EEUnsupportedError } from "../e2ee/session";
 import { sendMediaKey } from "../e2ee/mediaKeySender";
 import { handleIncomingMessage, broadcastSessionToLateJoiner } from "@/features/listenTogether/listenTogetherService";
@@ -417,6 +423,15 @@ describe("track change notifications outlive the room", () => {
     off();
     room().emit("localTrackUnpublished", { source: "camera" });
     expect(seen).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a call-only \"Let voices overlap\" when the room goes away", () => {
+    __resetMediaPrefsForTests();
+    // No live mic to re-capture in this fake room.
+    Object.assign(room().localParticipant, { getTrackPublication: () => undefined });
+    setCallEchoCancellation(false);
+    room().emit("disconnected", 1);
+    expect(getMediaPrefs().echoCancellation).toBe(true);
   });
 
   it("tells listeners when the room goes away, so tiles drop their dead tracks", () => {

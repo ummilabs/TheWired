@@ -17,6 +17,7 @@ import {
 import {
   getMediaPrefs,
   subscribeMediaPrefs,
+  endCallMediaOverrides,
   audioProcessingChanged,
   audioProcessingConstraints,
   type MediaPrefs,
@@ -565,6 +566,9 @@ export async function connectToRoom(
     latestRoom = null;
     cleanupListenTogether();
     clearRemoteAudio();
+    // "Let voices overlap" was for this call only: the next one starts with
+    // the saved echo cancellation.
+    endCallMediaOverrides();
     store.dispatch(disconnectRoom());
     notifyTopology();
     // The room singleton is shared between voice channels and 1:1 calls;
@@ -716,6 +720,7 @@ onAbandonMediaSessions(async () => {
   const pending = latestRoom && latestRoom !== currentRoom ? latestRoom : null;
   await disconnectFromRoom();
   if (pending) await pending.disconnect().catch(() => {});
+  endCallMediaOverrides();
 });
 
 // A remote audio element the WebView paused and would not let us resume

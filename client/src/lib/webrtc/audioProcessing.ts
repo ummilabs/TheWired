@@ -1,12 +1,13 @@
 /**
  * Local audio analysis helpers.
  */
-import { getSharedAudioContext } from "../audio/unlockAudio";
+import { holdSharedAudioContext } from "../audio/unlockAudio";
 
 /**
  * Report the RMS level (0..1) of a stream's audio at ~`intervalMs`.
  * Uses the shared, gesture-unlocked AudioContext (a private context created
- * outside a gesture would stay suspended on WebView2 and read all zeros).
+ * outside a gesture would stay suspended on WebView2 and read all zeros),
+ * held running until the returned cleanup runs.
  * Returns a cleanup function.
  */
 export function createAudioLevelMonitor(
@@ -14,13 +15,21 @@ export function createAudioLevelMonitor(
   onLevel: (level: number) => void,
   intervalMs = 100,
 ): () => void {
-  const audioContext = getSharedAudioContext();
-  if (!audioContext) return () => {};
+  const held = holdSharedAudioContext();
+  if (!held) return () => {};
+  const audioContext = held.ctx;
 
-  const source = audioContext.createMediaStreamSource(stream);
-  const analyser = audioContext.createAnalyser();
-  analyser.fftSize = 256;
-  source.connect(analyser);
+  let source: MediaStreamAudioSourceNode;
+  let analyser: AnalyserNode;
+  try {
+    source = audioContext.createMediaStreamSource(stream);
+    analyser = audioContext.createAnalyser();
+    analyser.fftSize = 256;
+    source.connect(analyser);
+  } catch (err) {
+    held.release();
+    throw err;
+  }
 
   const dataArray = new Float32Array(analyser.fftSize);
   let rafId = 0;
@@ -50,5 +59,6 @@ export function createAudioLevelMonitor(
     } catch {
       /* already disconnected */
     }
+    held.release();
   };
 }

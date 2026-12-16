@@ -18,6 +18,8 @@ import {
   setParticipantAudio,
   subscribeParticipantAudio,
   DEFAULT_PARTICIPANT_AUDIO,
+  setCallEchoCancellation,
+  endCallMediaOverrides,
   __resetMediaPrefsForTests,
   __reloadMediaPrefsForTests,
 } from "../mediaPrefs";
@@ -81,6 +83,63 @@ describe("device prefs", () => {
     expect(audioProcessingChanged(a, b)).toBe(false);
     const c = setMediaPrefs({ noiseSuppression: false });
     expect(audioProcessingChanged(b, c)).toBe(true);
+  });
+});
+
+/**
+ * pre-fix: "Let voices overlap" wrote echoCancellation:false to the saved
+ * prefs, so one flip on headphones left echo cancellation off for every later
+ * call, on speakers and AirPlay too, and the others heard themselves.
+ */
+describe("call-only echo cancellation", () => {
+  it("is in force for the call but never saved", () => {
+    setCallEchoCancellation(false);
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+    __reloadMediaPrefsForTests();
+    expect(getMediaPrefs().echoCancellation).toBe(true);
+  });
+
+  it("ends with the call, telling listeners so a live mic re-captures", () => {
+    const fn = vi.fn();
+    const off = subscribeMediaPrefs(fn);
+    setCallEchoCancellation(false);
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(audioProcessingChanged(fn.mock.calls[0][1], fn.mock.calls[0][0])).toBe(true);
+    endCallMediaOverrides();
+    expect(getMediaPrefs().echoCancellation).toBe(true);
+    expect(fn).toHaveBeenCalledTimes(2);
+    endCallMediaOverrides(); // nothing to end
+    expect(fn).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it("keeps the other settings, and a device change during the call keeps the override", () => {
+    setCallEchoCancellation(false);
+    setMediaPrefs({ audioInput: "mic-2" });
+    expect(getMediaPrefs()).toMatchObject({ audioInput: "mic-2", echoCancellation: false });
+    endCallMediaOverrides();
+    expect(getMediaPrefs()).toMatchObject({ audioInput: "mic-2", echoCancellation: true });
+  });
+
+  it("a choice in Settings replaces it", () => {
+    setCallEchoCancellation(false);
+    setMediaPrefs({ echoCancellation: true });
+    expect(getMediaPrefs().echoCancellation).toBe(true);
+    setMediaPrefs({ echoCancellation: false });
+    endCallMediaOverrides();
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+  });
+
+  it("turning it back on mid-call is the same as no override", () => {
+    const fn = vi.fn();
+    const off = subscribeMediaPrefs(fn);
+    const before = getMediaPrefs();
+    setCallEchoCancellation(false);
+    setCallEchoCancellation(true);
+    expect(getMediaPrefs()).toEqual(before);
+    endCallMediaOverrides();
+    expect(fn).toHaveBeenCalledTimes(2);
+    off();
   });
 });
 

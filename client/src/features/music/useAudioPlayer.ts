@@ -25,7 +25,10 @@ import { reportPlay, getAudioVariants } from "@/lib/api/music";
 import { getCachedAudio } from "@/lib/db/audioCache";
 import { resolveMusicAccess } from "@/lib/cache/tokenCache";
 import { loadHls } from "@/lib/media/hls";
+import { createLogger } from "@/lib/debug/logger";
 import type { RepeatMode } from "@/types/music";
+
+const log = createLogger("music");
 
 // Module-level audio element singleton — persists across navigation
 let audio: HTMLAudioElement | null = null;
@@ -219,6 +222,11 @@ let lastPositionUpdate = 0;
 // entirely unplayable queue. Reset once playback actually progresses.
 let consecutiveErrors = 0;
 
+// When we last resumed after a pause nobody asked for (0 = never).
+let lastUnaskedResumeAt = 0;
+/** Paused again this soon after that resume: stop fighting, accept the stop. */
+const UNASKED_PAUSE_RETRY_MS = 1000;
+
 // ── Module-level audio event listeners (registered once, not per-component) ──
 // This prevents the bug where multiple components calling useAudioPlayer()
 // each register their own onEnded handler, causing nextTrack() to fire N times.
@@ -254,7 +262,29 @@ function setupAudioListeners() {
   });
 
   el.addEventListener("pause", () => {
-    store.dispatch(setIsPlaying(false));
+    // Played again before this event ran (a quick pause/play): nothing to do.
+    if (!el.paused) return;
+    // Our own pauses come from the isPlaying effect, after the store already
+    // says paused; a track ending also pauses. Both are real stops.
+    if (!store.getState().music.player.isPlaying || el.ended || !el.src) {
+      store.dispatch(setIsPlaying(false));
+      return;
+    }
+    // The WebView paused it on its own: an audio route change (an AirPlay
+    // speaker dropping, the mic starting voice processing) or an
+    // interruption. That used to read as the user stopping the music, so it
+    // stayed stopped. Resume once; if it pauses again straight away, or
+    // resuming needs a gesture, accept the stop.
+    if (Date.now() - lastUnaskedResumeAt < UNASKED_PAUSE_RETRY_MS) {
+      log.warn("music paused again right after resuming; leaving it paused");
+      store.dispatch(setIsPlaying(false));
+      return;
+    }
+    log.warn("music was paused by the WebView, resuming");
+    lastUnaskedResumeAt = Date.now();
+    el.play().catch(() => {
+      if (el.paused) store.dispatch(setIsPlaying(false));
+    });
   });
 
   el.addEventListener("play", () => {
