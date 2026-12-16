@@ -1,0 +1,236 @@
+/**
+ * The public-event gate (services/publicEvents.ts): what an anonymous reader
+ * may see on a share page. Deny by default — a kind allowlist, no `h`, no
+ * `visibility`, not expired, not deleted or removed, author not suspended or
+ * shadowed, content not ciphertext — in the SQL and again in code.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { sql } from "drizzle-orm";
+import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip44 } from "nostr-tools";
+import { db } from "../../src/db/connection.js";
+import {
+  RENDERABLE_KINDS,
+  getPublicAddress,
+  getPublicAddresses,
+  getPublicEvent,
+  hasLocalTrace,
+  isCiphertextShaped,
+  passesCodeGate,
+  type PublicEvent,
+} from "../../src/services/publicEvents.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
+import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
+
+const ALICE_SK = generateSecretKey();
+const ALICE = getPublicKey(ALICE_SK);
+const BOB_SK = generateSecretKey();
+const BOB = getPublicKey(BOB_SK);
+const now = () => Math.floor(Date.now() / 1000);
+
+function mk(kind: number, tags: string[][] = [], content = "hello", sk = ALICE_SK, createdAt = now() - 60): PublicEvent {
+  return finalizeEvent({ kind, tags, content, created_at: createdAt }, sk) as unknown as PublicEvent;
+}
+
+async function put(ev: PublicEvent): Promise<PublicEvent> {
+  await insertRelayEvent(ev);
+  return ev;
+}
+
+const BLOCKED_KINDS = [4, 13, 14, 15, 1059, 20017, 30078, 10000, 10001, 30000, 30003, 31234, 9734, 9735, 23194, 23195, 24133, 22242];
+
+beforeAll(async () => {
+  await ensureRelayEventsTable();
+});
+
+beforeEach(async () => {
+  await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${ALICE}, ${BOB})`);
+  suspensionService.invalidate();
+});
+
+afterAll(async () => {
+  await deleteRelayEventsByPubkey([ALICE, BOB]);
+  await db.execute(sql`DELETE FROM relay.deleted_events WHERE pubkey IN (${ALICE}, ${BOB})`);
+  await db.execute(sql`DELETE FROM relay.deleted_addresses WHERE pubkey IN (${ALICE}, ${BOB})`);
+  await db.execute(sql`DELETE FROM relay.tombstones WHERE pubkey IN (${ALICE}, ${BOB})`);
+  await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${ALICE}, ${BOB})`);
+  suspensionService.invalidate();
+});
+
+describe("isCiphertextShaped", () => {
+  it("flags NIP-04 and NIP-44 payloads", async () => {
+    const nip04Payload = await nip04.encrypt(ALICE_SK, BOB, "meet at 10");
+    expect(nip04Payload).toContain("?iv=");
+    expect(isCiphertextShaped(nip04Payload)).toBe(true);
+    const key = nip44.v2.utils.getConversationKey(ALICE_SK, BOB);
+    expect(isCiphertextShaped(nip44.v2.encrypt("meet at 10", key))).toBe(true);
+    expect(isCiphertextShaped(`  ${nip44.v2.encrypt("x".repeat(500), key)}\n`)).toBe(true);
+  });
+
+  it("leaves prose, links, hex ids and short tokens alone", () => {
+    for (const text of [
+      "Ridge St basement tonight. Three sets, no cover.",
+      "https://example.com/a/b?c=d",
+      "a".repeat(64),
+      "f".repeat(128),
+      "QmFzZTY0IGlzIG5vdCBhbHdheXMgY2lwaGVydGV4dA==",
+      "",
+    ]) {
+      expect(isCiphertextShaped(text), text).toBe(false);
+    }
+  });
+});
+
+describe("passesCodeGate", () => {
+  it("allows every renderable kind with plain content", () => {
+    for (const kind of RENDERABLE_KINDS) expect(passesCodeGate(mk(kind)), String(kind)).toBe(true);
+  });
+
+  it("denies every blocked kind", () => {
+    for (const kind of BLOCKED_KINDS) expect(passesCodeGate(mk(kind)), String(kind)).toBe(false);
+  });
+
+  it("denies h, visibility (even empty), expiry and ciphertext", () => {
+    expect(passesCodeGate(mk(1, [["h", "space"]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["h"]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["visibility", "private"]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["visibility", ""]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["expiration", String(now() - 1)]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["expiration", "soon"]]))).toBe(false);
+    expect(passesCodeGate(mk(1, [["expiration", String(now() + 3600)]]))).toBe(true);
+    expect(passesCodeGate(mk(1, [], "abc?iv=def"))).toBe(false);
+  });
+});
+
+describe("getPublicEvent", () => {
+  it("returns a public note", async () => {
+    const ev = await put(mk(1, [], "public words"));
+    const got = await getPublicEvent(ev.id);
+    expect(got?.id).toBe(ev.id);
+    expect(got?.created_at).toBe(ev.created_at);
+  });
+
+  it("returns every renderable kind", async () => {
+    for (const kind of RENDERABLE_KINDS) {
+      const tags = kind >= 30000 ? [["d", `gate-${kind}`]] : [];
+      const ev = await put(mk(kind, tags, kind === 0 ? '{"name":"alice"}' : "fine"));
+      expect((await getPublicEvent(ev.id))?.id, String(kind)).toBe(ev.id);
+    }
+  });
+
+  it("denies every blocked kind even with harmless content", async () => {
+    for (const kind of BLOCKED_KINDS) {
+      const tags = kind >= 30000 ? [["d", `blocked-${kind}`]] : [];
+      const ev = await put(mk(kind, tags, "looks harmless"));
+      expect(await getPublicEvent(ev.id), String(kind)).toBeNull();
+    }
+  });
+
+  it("denies space content, private content and ciphertext in a kind 1", async () => {
+    const spaced = await put(mk(1, [["h", "some-space"]]));
+    const emptyH = await put(mk(1, [["h", ""]]));
+    const priv = await put(mk(1, [["visibility", "private"]]));
+    const cipher = await put(mk(1, [], nip44.v2.encrypt("secret", nip44.v2.utils.getConversationKey(ALICE_SK, BOB))));
+    for (const ev of [spaced, emptyH, priv, cipher]) expect(await getPublicEvent(ev.id)).toBeNull();
+  });
+
+  it("denies expired content (column and tag)", async () => {
+    const byTag = await put(mk(1, [["expiration", String(now() - 5)]]));
+    const byColumn = await put(mk(1, [], "column expiry"));
+    await db.execute(sql`UPDATE relay.events SET expires_at = ${now() - 5} WHERE id = ${byColumn.id}`);
+    const later = await put(mk(1, [["expiration", String(now() + 3600)]], "still here"));
+    expect(await getPublicEvent(byTag.id)).toBeNull();
+    expect(await getPublicEvent(byColumn.id)).toBeNull();
+    expect((await getPublicEvent(later.id))?.id).toBe(later.id);
+  });
+
+  it("denies a note its author deleted (kind 5 or the ledger); a stranger's kind 5 does nothing", async () => {
+    const a = await put(mk(1, [], "delete me (kind 5)"));
+    await put(mk(5, [["e", a.id]], ""));
+    const b = await put(mk(1, [], "delete me (ledger)"));
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${b.id}, ${ALICE}, ${ALICE})`,
+    );
+    const c = await put(mk(1, [], "a stranger can't delete this"));
+    await put(mk(5, [["e", c.id]], "", BOB_SK));
+    expect(await getPublicEvent(a.id)).toBeNull();
+    expect(await getPublicEvent(b.id)).toBeNull();
+    expect((await getPublicEvent(c.id))?.id).toBe(c.id);
+  });
+
+  it("denies a note an operator removed (tombstone) until it is restored", async () => {
+    const ev = await put(mk(1, [], "removed"));
+    await db.execute(
+      sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, removed_by) VALUES (${ev.id}, ${ALICE}, 1, 'op')`,
+    );
+    expect(await getPublicEvent(ev.id)).toBeNull();
+    await db.execute(sql`UPDATE relay.tombstones SET restored_at = NOW(), restored_by = 'op' WHERE event_id = ${ev.id}`);
+    expect((await getPublicEvent(ev.id))?.id).toBe(ev.id);
+  });
+
+  it("denies a suspended or shadowed author's notes", async () => {
+    const ev = await put(mk(1, [], "by alice"));
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${ALICE}, 'op')`);
+    suspensionService.invalidate();
+    expect(await getPublicEvent(ev.id)).toBeNull();
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET mode = 'shadowed' WHERE pubkey = ${ALICE}`);
+    suspensionService.invalidate();
+    expect(await getPublicEvent(ev.id)).toBeNull();
+    await db.execute(sql`UPDATE relay.suspended_pubkeys SET lifted_at = NOW() WHERE pubkey = ${ALICE}`);
+    suspensionService.invalidate();
+    expect((await getPublicEvent(ev.id))?.id).toBe(ev.id);
+  });
+
+  it("returns null for malformed and missing ids", async () => {
+    expect(await getPublicEvent("nope")).toBeNull();
+    expect(await getPublicEvent("0".repeat(64))).toBeNull();
+  });
+});
+
+describe("getPublicAddress", () => {
+  it("returns the newest public version", async () => {
+    await put(mk(30023, [["d", "addr-pub"], ["title", "v1"]], "one", ALICE_SK, now() - 100));
+    const v2 = await put(mk(30023, [["d", "addr-pub"], ["title", "v2"]], "two", ALICE_SK, now() - 50));
+    expect((await getPublicAddress(30023, ALICE, "addr-pub"))?.id).toBe(v2.id);
+  });
+
+  it("never falls back to an older public version when the newest is private", async () => {
+    await put(mk(30023, [["d", "addr-priv"]], "public once", ALICE_SK, now() - 100));
+    await put(mk(30023, [["d", "addr-priv"], ["visibility", "private"]], "now private", ALICE_SK, now() - 50));
+    expect(await getPublicAddress(30023, ALICE, "addr-priv")).toBeNull();
+  });
+
+  it("honours address deletions", async () => {
+    await put(mk(31683, [["d", "addr-del"], ["title", "gone"]], "", ALICE_SK, now() - 100));
+    await db.execute(
+      sql`INSERT INTO relay.deleted_addresses (kind, pubkey, d_tag, deleted_upto, deleted_by)
+          VALUES (31683, ${ALICE}, 'addr-del', ${now()}, ${ALICE})`,
+    );
+    expect(await getPublicAddress(31683, ALICE, "addr-del")).toBeNull();
+  });
+
+  it("batches tracks in the order asked, leaving out denied ones", async () => {
+    await put(mk(31683, [["d", "trk-a"], ["title", "A"]], ""));
+    await put(mk(31683, [["d", "trk-b"], ["title", "B"], ["h", "space"]], ""));
+    await put(mk(31683, [["d", "trk-c"], ["title", "C"]], ""));
+    const rows = await getPublicAddresses([
+      { kind: 31683, pubkey: ALICE, d: "trk-c" },
+      { kind: 31683, pubkey: ALICE, d: "trk-b" },
+      { kind: 31683, pubkey: ALICE, d: "trk-a" },
+      { kind: 31683, pubkey: ALICE, d: "trk-missing" },
+    ]);
+    expect(rows.map((r) => r.tags.find((t) => t[0] === "title")?.[1])).toEqual(["C", "A"]);
+  });
+});
+
+describe("hasLocalTrace", () => {
+  it("is true for a stored, a deleted or a removed id, false otherwise", async () => {
+    const stored = await put(mk(1, [["h", "x"]], "private but here"));
+    expect(await hasLocalTrace(stored.id)).toBe(true);
+    const deletedId = "d".repeat(64);
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${deletedId}, ${ALICE}, ${ALICE}) ON CONFLICT DO NOTHING`,
+    );
+    expect(await hasLocalTrace(deletedId)).toBe(true);
+    expect(await hasLocalTrace("e".repeat(64))).toBe(false);
+  });
+});
