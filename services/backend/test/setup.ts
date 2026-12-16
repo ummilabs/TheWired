@@ -41,6 +41,11 @@ process.env.NODE_ENV = "test";
 // The voice E2EE token gate (docs/E2EE_CALLS.md §6) is on by default; pin it
 // so a developer's local env can't silently skip the 409 tests.
 process.env.VOICE_REQUIRE_E2EE = "true";
+// The share pages' per-IP limits (routes/linkPreview.ts) would trip on a test
+// file's own requests, which all come from one address. The rate-limit test
+// sets low limits on a server of its own.
+process.env.SHARE_RATE_LIMIT_PER_MIN = "1000000";
+process.env.SHARE_OG_RATE_LIMIT_PER_MIN = "1000000";
 
 import { vi, beforeAll, afterAll, beforeEach } from "vitest";
 
