@@ -30,6 +30,7 @@ vi.mock("@/features/longform/ArticlePage", () => ({ ArticlePage: stub("article-p
 vi.mock("@/features/longform/ArticleEditorPage", () => ({ ArticleEditorPage: stub("article-editor") }));
 vi.mock("@/features/music/MusicRouter", () => ({ MusicRouter: stub("music-router") }));
 vi.mock("@/features/music/MusicLinkResolver", () => ({ MusicLinkResolver: stub("music-link") }));
+vi.mock("@/features/spaces/SpaceLinkResolver", () => ({ SpaceLinkResolver: stub("space-link") }));
 vi.mock("@/features/spaces/JoinSpaceModal", () => ({ JoinSpaceModal: stub("join-space") }));
 vi.mock("@/features/onboarding/ProfileWizard", () => ({ ProfileWizard: stub("profile-wizard") }));
 vi.mock("@/features/onboarding/AppTour", () => ({ AppTour: stub("app-tour") }));
@@ -91,6 +92,7 @@ const CASES: RouteCase[] = [
     fallback: "panel",
     props: { type: "album" },
   },
+  { name: "SpaceLinkResolver", element: <routes.SpaceLinkResolver />, testId: "space-link", fallback: "panel" },
   {
     name: "JoinSpaceModal",
     element: <routes.JoinSpaceModal open onClose={noop} initialCode="abc" />,

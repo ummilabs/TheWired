@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Link2, Send, Users } from "lucide-react";
+import { Copy, Link2, Send, Users } from "lucide-react";
 import { nip19 } from "nostr-tools";
 import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
@@ -10,6 +10,8 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { seenOnRelay } from "@/lib/nostr/seenOn";
+import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -24,9 +26,11 @@ interface NoteShareMenuProps {
 }
 
 /**
- * Share affordances for a note: copy a portable `nostr:nevent` link, forward it
- * to a DM, or post it into a space chat channel (where it renders as an embed
- * card). Reused across the spaces feed, profile notes, and inline embeds.
+ * Share affordances for a note: copy a web link that opens anywhere
+ * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
+ * page doesn't show), copy its `nostr:` id, forward it to a DM,
+ * or post it into a space chat channel (where it renders as an embed card).
+ * Reused across the spaces feed, profile notes, and inline embeds.
  */
 export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMenuProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
@@ -37,6 +41,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   const anchorRef = useRef<HTMLElement | null>(null);
   anchorRef.current = anchorEl;
 
+  // Sent inside the app (DMs, space chat): the ref as before, so a
+  // decentralized space's host relay stays a hint even when it isn't public.
   const nostrUri = useMemo(() => {
     const nevent = nip19.neventEncode({
       id: event.id,
@@ -46,8 +52,22 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
     return `nostr:${nevent}`;
   }, [event.id, event.pubkey, relays]);
 
-  const handleCopy = () => {
-    copyToClipboard(nostrUri);
+  // Copied out of the app: hints anyone can dial — the relay the note was
+  // seen on (or the space's host relay) when it is public wss, plus the
+  // platform's. A `nostr:` ref also keeps the space's host relay as given.
+  const seenOn = () => [seenOnRelay(event.id), ...(relays ?? [])];
+
+  // A kind the share page doesn't draw is copied as its `nostr:` ref, which
+  // is then all "Copy note ID" would copy too: that item is left out.
+  const webPage = hasWebPage(event.kind);
+
+  const handleCopyLink = () => {
+    copyToClipboard(eventShareLink(event, seenOn(), relays));
+    onClose();
+  };
+
+  const handleCopyId = () => {
+    copyToClipboard(eventNostrRef(event, seenOn(), relays));
     onClose();
   };
 
@@ -73,7 +93,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   return (
     <>
       <PopoverMenu open={menuOpen} onClose={onClose} anchorRef={anchorRef} position="below">
-        <PopoverMenuItem icon={<Link2 size={14} />} label="Copy link" onClick={handleCopy} />
+        <PopoverMenuItem icon={<Link2 size={14} />} label="Copy link" onClick={handleCopyLink} />
+        {webPage && <PopoverMenuItem icon={<Copy size={14} />} label="Copy note ID" onClick={handleCopyId} />}
         <PopoverMenuItem
           icon={<Send size={14} />}
           label="Forward to DM"
