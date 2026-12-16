@@ -50,6 +50,7 @@
     "allow-llm-request-cancel",
     "allow-os-notifications-trim",
     "allow-background-set-keep-running",
-    "allow-background-set-live-session"
+    "allow-background-set-live-session",
+    "allow-app-relaunch"
   ]
 }
