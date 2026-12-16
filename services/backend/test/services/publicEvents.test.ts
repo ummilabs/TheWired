@@ -98,6 +98,10 @@ describe("passesCodeGate", () => {
     expect(passesCodeGate(mk(1, [["expiration", "soon"]]))).toBe(false);
     expect(passesCodeGate(mk(1, [["expiration", String(now() + 3600)]]))).toBe(true);
     expect(passesCodeGate(mk(1, [], "abc?iv=def"))).toBe(false);
+    // A created_at the pages can't print (Date#toISOString throws past ~8.6e12).
+    expect(passesCodeGate({ ...mk(1), created_at: 9e12 })).toBe(false);
+    expect(passesCodeGate({ ...mk(1), created_at: -1 })).toBe(false);
+    expect(passesCodeGate({ ...mk(1), created_at: 1.5 })).toBe(false);
   });
 });
 
@@ -223,14 +227,28 @@ describe("getPublicAddress", () => {
 });
 
 describe("hasLocalTrace", () => {
-  it("is true for a stored, a deleted or a removed id, false otherwise", async () => {
+  it("is true for a stored or a removed id, false otherwise", async () => {
     const stored = await put(mk(1, [["h", "x"]], "private but here"));
     expect(await hasLocalTrace(stored.id)).toBe(true);
+    expect(await hasLocalTrace("e".repeat(64))).toBe(false);
+  });
+
+  it("counts a deletion only when it is the author's own", async () => {
     const deletedId = "d".repeat(64);
     await db.execute(
       sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${deletedId}, ${ALICE}, ${ALICE}) ON CONFLICT DO NOTHING`,
     );
-    expect(await hasLocalTrace(deletedId)).toBe(true);
-    expect(await hasLocalTrace("e".repeat(64))).toBe(false);
+    // Before the author is known, the ledger isn't consulted.
+    expect(await hasLocalTrace(deletedId)).toBe(false);
+    expect(await hasLocalTrace(deletedId, ALICE)).toBe(true);
+    // A stranger's kind 5 naming someone else's id hides nothing.
+    expect(await hasLocalTrace(deletedId, BOB)).toBe(false);
+  });
+
+  it("counts the author's stored kind 5", async () => {
+    const target = "c".repeat(64);
+    await put(mk(5, [["e", target]], "", BOB_SK));
+    expect(await hasLocalTrace(target, BOB)).toBe(true);
+    expect(await hasLocalTrace(target, ALICE)).toBe(false);
   });
 });

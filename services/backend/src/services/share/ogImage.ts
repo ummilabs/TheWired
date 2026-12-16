@@ -9,7 +9,7 @@
  * letter circle, never the author's picture URL.
  */
 import satori from "satori";
-import { Resvg } from "@resvg/resvg-js";
+import { renderAsync } from "@resvg/resvg-js";
 import { OG_FONTS, fontsCover, shareAsset } from "./assets.js";
 import type { Page } from "./model.js";
 
@@ -181,8 +181,10 @@ function genericTree(): Node {
 
 async function render(tree: Node): Promise<Buffer> {
   const svg = await satori(tree as unknown as Parameters<typeof satori>[0], { width: W, height: H, fonts: loadFonts() });
-  const png = new Resvg(svg, { fitTo: { mode: "width", value: W }, font: { loadSystemFonts: false } }).render().asPng();
-  return Buffer.from(png);
+  // Rasterised off the event loop (libuv's thread pool); satori's layout above
+  // still runs on it, which the concurrency cap and the rate limit bound.
+  const image = await renderAsync(svg, { fitTo: { mode: "width", value: W }, font: { loadSystemFonts: false } });
+  return Buffer.from(image.asPng());
 }
 
 // ── Cache and concurrency ───────────────────────────────────────────────────
@@ -195,14 +197,21 @@ const MAX_CONCURRENT = 2;
 let running = 0;
 const waiting: Array<() => void> = [];
 
+/** Run `fn` with at most MAX_CONCURRENT renders at once. A finishing render
+ *  hands its slot straight to the next waiter (`running` stays put), so a
+ *  newcomer can't slip in between and push the count over the cap. */
 async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= MAX_CONCURRENT) await new Promise<void>((r) => waiting.push(r));
-  running += 1;
+  if (running >= MAX_CONCURRENT) {
+    await new Promise<void>((r) => waiting.push(r));
+  } else {
+    running += 1;
+  }
   try {
     return await fn();
   } finally {
-    running -= 1;
-    waiting.shift()?.();
+    const next = waiting.shift();
+    if (next) next();
+    else running -= 1;
   }
 }
 

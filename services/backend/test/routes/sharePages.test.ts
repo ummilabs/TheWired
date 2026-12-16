@@ -15,6 +15,7 @@ import { db } from "../../src/db/connection.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
+import { channelOverrides, spaceRoles } from "../../src/db/schema/permissions.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { config } from "../../src/config.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
@@ -292,6 +293,19 @@ describe("music via naddr", () => {
 });
 
 describe("profiles", () => {
+  it("the music section lists only releases that pass the whole gate", async () => {
+    await put(mk(31683, [["d", "cat-keep"], ["title", "Kept track"]], ""));
+    await put(mk(31683, [["d", "cat-deleted"], ["title", "Deleted track"]], ""));
+    await put(mk(5, [["a", `31683:${KAI}:cat-deleted`]], ""));
+    const removed = await put(mk(31683, [["d", "cat-removed"], ["title", "Removed track"]], ""));
+    await db.execute(sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, removed_by)
+      VALUES (${removed.id}, ${KAI}, 31683, ${KAI}) ON CONFLICT DO NOTHING`);
+    const html = (await get(`/profile/${KAI}?section=music`)).payload;
+    expect(html).toContain("Kept track");
+    expect(html).not.toContain("Deleted track");
+    expect(html).not.toContain("Removed track");
+  });
+
   it("kind 0 through an nevent renders the profile", async () => {
     const profile = await put(mk(0, [], JSON.stringify({ name: "kai" })));
     const html = (await get(`/e/${nevent(profile)}`)).payload;
@@ -551,6 +565,22 @@ describe("spaces, channels, chat messages and invites", () => {
     expect(meta(html, "og:url")).toBe(`https://soot.win/space/sp-ridge/channel/ch-flyers?m=${msg.id}`);
   });
 
+  it("an admin-only or role-restricted channel is neither named nor counted", async () => {
+    await db.insert(spaceChannels).values([
+      { id: "ch-mods", spaceId: "sp-ridge", type: "chat", label: "mod-room", adminOnly: true },
+      { id: "ch-staff", spaceId: "sp-ridge", type: "chat", label: "staff-only" },
+    ]);
+    await db.insert(spaceRoles).values({ id: "role-everyone-ridge", spaceId: "sp-ridge", name: "@everyone", position: 0 });
+    await db.insert(channelOverrides).values({ roleId: "role-everyone-ridge", channelId: "ch-staff", permission: "VIEW_CHANNEL", effect: "deny" });
+    for (const ch of ["ch-mods", "ch-staff"]) {
+      const html = (await get(`/space/sp-ridge/channel/${ch}`)).payload;
+      expect(html).toContain("<h1>ridge st basement</h1>");
+      expect(html).toContain("· 2 channels");
+      expect(html).not.toContain("mod-room");
+      expect(html).not.toContain("staff-only");
+    }
+  });
+
   it("a space or channel link shows the space; an unlisted one is generic", async () => {
     const html = (await get("/space/sp-ridge")).payload;
     expect(html).toContain("<h1>ridge st basement</h1>");
@@ -585,7 +615,7 @@ describe("GET /og/<entity>.png", () => {
     const res = await server.inject({ method: "GET", url: `/og/${nevent(note)}.png` });
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toBe("image/png");
-    expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(res.headers["cache-control"]).toBe("public, max-age=3600");
     expect(res.rawPayload.subarray(1, 4).toString()).toBe("PNG");
 
     const priv = await put(mk(1, [["visibility", "private"]], "private image words"));
@@ -596,7 +626,7 @@ describe("GET /og/<entity>.png", () => {
     for (const ev of [priv, dm, cw]) {
       const r = await server.inject({ method: "GET", url: `/og/${nevent(ev)}.png` });
       expect(r.statusCode).toBe(200);
-      expect(r.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+      expect(r.headers["cache-control"]).toBe("public, max-age=3600");
       expect(r.rawPayload.equals(generic)).toBe(true);
     }
     expect((await server.inject({ method: "GET", url: "/og/garbage" })).rawPayload.equals(generic)).toBe(true);
@@ -706,6 +736,9 @@ describe("share assets", () => {
     }
     expect((await server.inject({ method: "GET", url: "/_share/v1/fonts/nunito-800.ttf" })).statusCode).toBe(404);
     expect((await server.inject({ method: "GET", url: "/_share/v1/../../package.json" })).statusCode).toBe(404);
+    for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
+      expect((await server.inject({ method: "GET", url: `/_share/v1/${name}` })).statusCode, name).toBe(404);
+    }
   });
 
   it("the pages load them from their own origin", async () => {

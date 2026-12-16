@@ -70,6 +70,9 @@ export function isCiphertextShaped(content: string): boolean {
   return false;
 }
 
+/** Latest `created_at` accepted (2106-02-07, the u32 limit). */
+export const MAX_CREATED_AT = 2 ** 32;
+
 /** Unix seconds now. */
 export function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
@@ -85,6 +88,11 @@ export function passesCodeGate(event: PublicEvent, now = nowSeconds()): boolean 
   if (!RENDERABLE.has(event.kind)) return false;
   if (typeof event.id !== "string" || !HEX64.test(event.id)) return false;
   if (typeof event.pubkey !== "string" || !HEX64.test(event.pubkey)) return false;
+  // A time the pages can print: `new Date(...).toISOString()` throws past
+  // about 8.6e12 s, and a signed event can carry any integer.
+  if (!Number.isSafeInteger(event.created_at) || event.created_at < 0 || event.created_at > MAX_CREATED_AT) {
+    return false;
+  }
   if (!Array.isArray(event.tags) || typeof event.content !== "string") return false;
   for (const tag of event.tags) {
     if (!Array.isArray(tag)) return false;
@@ -274,19 +282,31 @@ export async function getPublicAddresses(refs: AddressRef[], limit = 100): Promi
 }
 
 /**
- * Does this server hold ANY trace of the event: the row (public or not), a
- * deletion, or an operator removal? Fetch-on-miss only asks other relays about
- * events with no trace here, so a copy elsewhere can never undo a deletion or
- * surface something this server keeps private.
+ * Does this server hold a trace of the event that a copy from elsewhere must
+ * never override: the row itself (public or not) or an operator removal; and,
+ * once the author is known, a deletion by that author (the relay's ledger or
+ * a stored kind 5).
+ *
+ * The ledger is checked only against the author: the relay records a
+ * stranger's kind 5 naming any id (keyed to the stranger), so counting every
+ * ledger row would let anyone hide someone else's note from the share pages.
+ * Errors count as a trace (deny).
  */
-export async function hasLocalTrace(id: string): Promise<boolean> {
+export async function hasLocalTrace(id: string, author?: string): Promise<boolean> {
   if (!HEX64.test(id)) return true;
+  const byAuthor = author && HEX64.test(author)
+    ? sql`OR EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = ${id} AND pubkey = ${author})
+          OR EXISTS (SELECT 1 FROM relay.events k
+                     WHERE k.kind = 5 AND k.pubkey = ${author}
+                       AND (k.e_tags @> ARRAY[${id}]::text[]
+                            OR k.tags @> jsonb_build_array(jsonb_build_array('e', ${id}::text))))`
+    : sql``;
   try {
     const [row] = (await db.execute(
       sql`SELECT (
             EXISTS (SELECT 1 FROM relay.events WHERE id = ${id})
-            OR EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = ${id})
             OR EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = ${id})
+            ${byAuthor}
           ) AS present`,
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;

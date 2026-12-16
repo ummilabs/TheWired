@@ -13,6 +13,10 @@
  *    what was asked for, none of the relays holds a deletion for it from its
  *    author, and it passes the public gate (kind allowlist, no `h`, no
  *    `visibility`, not expired, not ciphertext, author not suspended).
+ *    Deletions are asked for by author (`authors: [pubkey]`), up front when
+ *    the link names the author and otherwise in a second request once the
+ *    event is in, so other people's kind 5s can't crowd the real one out of
+ *    a relay's `limit`.
  *  - Callers only fetch when the database holds no trace of the event
  *    (`hasLocalTrace`), so a copy elsewhere never undoes a deletion here.
  *  - Results are cached in memory: hits for 10 minutes, misses for 1 minute,
@@ -28,7 +32,7 @@ import { passesCodeGate, type PublicEvent } from "../publicEvents.js";
 import { suspensionService } from "../suspensionService.js";
 
 export type FetchTarget =
-  | { type: "event"; id: string; relays?: string[] }
+  | { type: "event"; id: string; relays?: string[]; author?: string }
   | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[] };
 
 const BUDGET_MS = 2000;
@@ -38,6 +42,12 @@ const MAX_EVENTS_PER_RELAY = 20;
 const HIT_TTL_MS = 10 * 60_000;
 const MISS_TTL_MS = 60_000;
 const CACHE_MAX = 500;
+/** Lookups running at once, across all requests. Past it a miss is answered
+ *  as not found (and not cached), so a flood of share links for unknown ids
+ *  can't make this server hold open thousands of relay sockets. */
+const MAX_LOOKUPS = 16;
+let lookups = 0;
+const BUSY = new Error("share fetch-on-miss: too many lookups");
 
 interface CacheEntry {
   event: PublicEvent | null;
@@ -87,15 +97,29 @@ export function __clearRelayFetchCache(): void {
   flight.clear();
 }
 
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** The author's deletions of the target. */
+function deletionFilter(t: FetchTarget, author: string): Record<string, unknown> {
+  return t.type === "event"
+    ? { kinds: [5], authors: [author], "#e": [t.id], limit: 10 }
+    : { kinds: [5], authors: [author], "#a": [`${t.kind}:${t.pubkey}:${t.d}`], limit: 10 };
+}
+
+/** The first request: the target, plus its author's deletions when the
+ *  author is known before the event arrives. */
 function filtersFor(t: FetchTarget): Array<Record<string, unknown>> {
   if (t.type === "event") {
-    return [{ ids: [t.id], limit: 1 }, { kinds: [5], "#e": [t.id], limit: 10 }];
+    const author = t.author && HEX64.test(t.author) ? t.author : null;
+    return author ? [{ ids: [t.id], limit: 1 }, deletionFilter(t, author)] : [{ ids: [t.id], limit: 1 }];
   }
-  const coord = `${t.kind}:${t.pubkey}:${t.d}`;
-  return [
-    { kinds: [t.kind], authors: [t.pubkey], "#d": [t.d], limit: 1 },
-    { kinds: [5], authors: [t.pubkey], "#a": [coord], limit: 10 },
-  ];
+  return [{ kinds: [t.kind], authors: [t.pubkey], "#d": [t.d], limit: 1 }, deletionFilter(t, t.pubkey)];
+}
+
+/** Whose deletions the first request already asked for. */
+function askedDeletionsOf(t: FetchTarget): string | null {
+  if (t.type === "address") return t.pubkey;
+  return t.author && HEX64.test(t.author) ? t.author : null;
 }
 
 function matches(t: FetchTarget, ev: PublicEvent): boolean {
@@ -140,7 +164,11 @@ interface RelayAnswer {
 
 const NOTHING: RelayAnswer = { found: null, deletions: [] };
 
-/** Ask one relay; resolves with what it returned before EOSE or the deadline. */
+/**
+ * Ask one relay; resolves with what it returned before EOSE or the deadline.
+ * When the first request didn't already ask for the found event's author's
+ * deletions, a second request does, before the socket closes.
+ */
 function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayAnswer> {
   return new Promise((resolve) => {
     let ws: WebSocket;
@@ -150,7 +178,11 @@ function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayA
       resolve(NOTHING);
       return;
     }
-    const sub = `share-${Math.random().toString(36).slice(2, 10)}`;
+    const tag = Math.random().toString(36).slice(2, 10);
+    const firstSub = `share-${tag}`;
+    const deletionSub = `share-${tag}-del`;
+    const open = new Set<string>();
+    const asked = askedDeletionsOf(t);
     let found: PublicEvent | null = null;
     const deletions: PublicEvent[] = [];
     let seen = 0;
@@ -160,17 +192,21 @@ function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayA
       done = true;
       clearTimeout(timer);
       try {
-        if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(["CLOSE", sub]));
+        if (ws.readyState === WebSocket.OPEN) for (const sub of open) ws.send(JSON.stringify(["CLOSE", sub]));
         ws.close();
       } catch {
         // already closed
       }
       resolve({ found, deletions });
     };
+    const send = (sub: string, filters: Array<Record<string, unknown>>) => {
+      open.add(sub);
+      ws.send(JSON.stringify(["REQ", sub, ...filters]));
+    };
     const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
     ws.onopen = () => {
       try {
-        ws.send(JSON.stringify(["REQ", sub, ...filtersFor(t)]));
+        send(firstSub, filtersFor(t));
       } catch {
         finish();
       }
@@ -185,9 +221,19 @@ function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayA
       } catch {
         return;
       }
-      if (!Array.isArray(data) || data[1] !== sub) return;
+      if (!Array.isArray(data) || typeof data[1] !== "string" || !open.has(data[1])) return;
+      const sub = data[1];
       if (data[0] === "EOSE" || data[0] === "CLOSED") {
-        finish();
+        open.delete(sub);
+        if (sub === firstSub && found && found.pubkey !== asked) {
+          try {
+            send(deletionSub, [deletionFilter(t, found.pubkey)]);
+            return;
+          } catch {
+            // fall through: finish with what we have
+          }
+        }
+        if (open.size === 0) finish();
         return;
       }
       if (data[0] !== "EVENT" || ++seen > MAX_EVENTS_PER_RELAY) return;
@@ -197,7 +243,7 @@ function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayA
         deletions.push(ev);
         return;
       }
-      if (!matches(t, ev)) return;
+      if (sub !== firstSub || !matches(t, ev)) return;
       if (!found || ev.created_at > found.created_at) found = ev;
     };
   });
@@ -236,11 +282,19 @@ export async function fetchPublicFromRelays(t: FetchTarget): Promise<PublicEvent
     return hit.event && passesCodeGate(hit.event) ? hit.event : null;
   }
   try {
-    const event = await flight.run(key, () => lookup(t));
+    const event = await flight.run(key, async () => {
+      if (lookups >= MAX_LOOKUPS) throw BUSY;
+      lookups += 1;
+      try {
+        return await lookup(t);
+      } finally {
+        lookups -= 1;
+      }
+    });
     remember(key, event);
     return event;
-  } catch {
-    remember(key, null);
+  } catch (err) {
+    if (err !== BUSY) remember(key, null);
     return null;
   }
 }

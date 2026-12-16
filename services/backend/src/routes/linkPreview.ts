@@ -30,6 +30,8 @@ export { platformFromUserAgent, SHARE_PAGE_CSP };
  */
 
 const MUSIC_TYPES = new Set<MusicType>(["track", "album", "playlist"]);
+/** The preview image's cache policy, for a card and a denial alike. */
+export const OG_CACHE_CONTROL = "public, max-age=3600";
 const HEX64 = /^[0-9a-f]{64}$/;
 const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -234,8 +236,10 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
 
   // GET /og/<entity>.png — the preview image for text-only notes and
   // image-less articles. The gate applies; anything else (denied, missing, not
-  // a note) gets the same generic card. Events don't change, so it's cached
-  // for a year, denial or not (a different header would be an oracle).
+  // a note) gets the same generic card, with the same headers (a different
+  // header would be an oracle). Cached for an hour, not for good: a note its
+  // author deletes must drop out of caches, and a card served before a note
+  // reached this server must not stick.
   server.get<{ Params: { "*": string } }>("/og/*", { onRequest: imageLimit }, async (request, reply) => {
     const file = oneSegment(request.params["*"]) ?? "";
     const entity = file.endsWith(".png") ? file.slice(0, -4) : "";
@@ -244,7 +248,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     const png = await renderOgImage(page);
     return reply
       .header("Content-Type", "image/png")
-      .header("Cache-Control", "public, max-age=31536000, immutable")
+      .header("Cache-Control", OG_CACHE_CONTROL)
       .header("Content-Security-Policy", "default-src 'none'")
       .send(png);
   });

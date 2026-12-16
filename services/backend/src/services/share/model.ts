@@ -9,22 +9,25 @@
  * the `unavailable` page; a pulled-in one that fails is an `unavailable` card
  * inside the page. Neither says why.
  */
-import { and, count, eq } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import { db } from "../../db/connection.js";
 import { spaces } from "../../db/schema/spaces.js";
 import { spaceChannels } from "../../db/schema/channels.js";
+import { channelOverrides } from "../../db/schema/permissions.js";
 import { invites } from "../../db/schema/invites.js";
 import { config } from "../../config.js";
 import { profileCacheService } from "../profileCacheService.js";
 import { suspensionService } from "../suspensionService.js";
-import { fetchPublicCatalogByPubkey } from "../musicVisibility.js";
+import { fetchPublicCatalogByPubkey, isListedPublicMusic } from "../musicVisibility.js";
 import {
+  ADDRESSABLE_KINDS,
   countPublicReplies,
   getPublicAddress,
   getPublicAddresses,
   getPublicEvent,
   hasLocalAddressTrace,
   hasLocalTrace,
+  isRenderableKind,
   parseAddress,
   passesCodeGate,
   type PublicEvent,
@@ -336,21 +339,50 @@ function dedupeImages(list: ImageView[], max: number): ImageView[] {
 
 // ── Resolution (gate + fetch-on-miss) ───────────────────────────────────────
 
-type EventTarget = { id: string; relays?: string[] };
+type EventTarget = { id: string; relays?: string[]; author?: string; kind?: number };
 type AddressTarget = { kind: number; pubkey: string; d: string; relays?: string[] };
 
-async function resolveEvent(t: EventTarget): Promise<PublicEvent | null> {
+/**
+ * A public event by id: the database copy (full gate), else, when this server
+ * holds no trace of it, a copy from the allowlisted relays. A copy whose
+ * author deleted it here is refused once the author is known. Ids are hashes,
+ * so the quick answer for a privately held id tells nothing to someone who
+ * doesn't already have the id.
+ */
+async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null): Promise<PublicEvent | null> {
   const ev = await getPublicEvent(t.id);
   if (ev) return ev;
-  if (!config.shareFetchOnMiss || (await hasLocalTrace(t.id))) return null;
-  return fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays });
+  // A kind hint that can never render: nothing to look up.
+  if (t.kind !== undefined && !isRenderableKind(t.kind)) return null;
+  if (await hasLocalTrace(t.id)) return null;
+  let found: PublicEvent | null = null;
+  if (embedded && embedded.id === t.id) {
+    if (passesCodeGate(embedded) && !(await suspensionService.isSuspended(embedded.pubkey))) {
+      found = { ...embedded, created_at: Number(embedded.created_at) };
+    }
+  } else if (config.shareFetchOnMiss) {
+    found = await fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays, author: t.author });
+  }
+  if (!found || (await hasLocalTrace(t.id, found.pubkey))) return null;
+  return found;
 }
 
+/**
+ * The newest public version of an address: the database copy (full gate),
+ * else a copy from the allowlisted relays when this server holds no trace of
+ * the address. The relays are asked even when it does hold one (the answer is
+ * then thrown away): addresses are guessable (`31683:<artist>:demo`), so a
+ * private or deleted address must take as long to refuse as a missing one.
+ */
 async function resolveAddress(t: AddressTarget): Promise<PublicEvent | null> {
   const ev = await getPublicAddress(t.kind, t.pubkey, t.d);
   if (ev) return ev;
-  if (!config.shareFetchOnMiss || (await hasLocalAddressTrace(t.kind, t.pubkey, t.d))) return null;
-  return fetchPublicFromRelays({ type: "address", ...t });
+  if (!ADDRESSABLE_KINDS.has(t.kind) || !config.shareFetchOnMiss) return null;
+  const [found, trace] = await Promise.all([
+    fetchPublicFromRelays({ type: "address", ...t }),
+    hasLocalAddressTrace(t.kind, t.pubkey, t.d),
+  ]);
+  return trace ? null : found;
 }
 
 async function resolveRef(ref: ShareRef): Promise<PublicEvent | null> {
@@ -376,18 +408,9 @@ async function repostOriginal(repost: PublicEvent): Promise<PublicEvent | null> 
       embedded = null;
     }
   }
-  const relays = eTag?.[2] ? [eTag[2]] : [];
-
   if (eTag) {
-    const id = eTag[1];
-    const fromDb = await getPublicEvent(id);
-    if (fromDb) return fromDb;
-    if (await hasLocalTrace(id)) return null;
-    if (embedded && embedded.id === id) {
-      if (!passesCodeGate(embedded) || (await suspensionService.isSuspended(embedded.pubkey))) return null;
-      return { ...embedded, created_at: Number(embedded.created_at) };
-    }
-    return config.shareFetchOnMiss ? fetchPublicFromRelays({ type: "event", id, relays }) : null;
+    const author = repost.tags.find((t) => t[0] === "p" && HEX64.test(t[1] ?? ""))?.[1];
+    return resolveEvent({ id: eTag[1], relays: eTag[2] ? [eTag[2]] : [], author }, embedded);
   }
   if (aTag && repost.kind === 16) {
     const addr = parseAddress(aTag[1])!;
@@ -684,9 +707,15 @@ async function profilePage(pubkey: string, section: "music" | null, path: string
   const about = segmentText(row?.about ?? "", { names: new Map(), keepImages: true, maxChars: 400 });
   let catalog: CatalogEntry[] | null = null;
   if (section === "music") {
-    const releases = (await fetchPublicCatalogByPubkey(pubkey)).map((r) => ({ ...r, created_at: Number(r.created_at) }));
+    // The catalog query finds the listed releases; the public gate then reads
+    // the newest version of each, so a deleted, removed, expired or since-
+    // private release, or one since taken off the catalog, is left out.
+    const listed = await fetchPublicCatalogByPubkey(pubkey);
+    const releases = await getPublicAddresses(
+      listed.map((r) => ({ kind: r.kind, pubkey, d: tagValue(r.tags, "d") ?? "" })),
+    );
     catalog = releases
-      .filter((r) => passesCodeGate(r))
+      .filter((r) => isListedPublicMusic(r.tags))
       .map((r) => {
         const type: "track" | "album" = r.kind === 33123 ? "album" : "track";
         return {
@@ -721,14 +750,27 @@ async function listedSpace(spaceId: string) {
   return space ?? null;
 }
 
+/**
+ * The channel count and the linked channel's label, counting only channels
+ * open to every member: not admin-only, and no role denied VIEW_CHANNEL on
+ * them. A restricted channel's name is for the people who can see it.
+ */
 async function channelFacts(spaceId: string, channelId: string | null) {
+  const open = and(
+    eq(spaceChannels.spaceId, spaceId),
+    eq(spaceChannels.adminOnly, false),
+    sql`NOT EXISTS (SELECT 1 FROM ${channelOverrides}
+                    WHERE ${channelOverrides.channelId} = ${spaceChannels.id}
+                      AND ${channelOverrides.permission} = 'VIEW_CHANNEL'
+                      AND ${channelOverrides.effect} = 'deny')`,
+  );
   const [[total], [channel]] = await Promise.all([
-    db.select({ n: count() }).from(spaceChannels).where(eq(spaceChannels.spaceId, spaceId)),
+    db.select({ n: count() }).from(spaceChannels).where(open),
     channelId
       ? db
           .select({ label: spaceChannels.label })
           .from(spaceChannels)
-          .where(and(eq(spaceChannels.spaceId, spaceId), eq(spaceChannels.id, channelId)))
+          .where(and(open, eq(spaceChannels.id, channelId)))
           .limit(1)
       : Promise.resolve([undefined]),
   ]);

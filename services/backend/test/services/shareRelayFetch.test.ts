@@ -27,6 +27,7 @@ interface FakeRelay {
   url: string;
   events: PublicEvent[];
   reqs: number;
+  filters: Array<Record<string, unknown>>;
   silent: boolean;
   close(): Promise<void>;
 }
@@ -39,6 +40,7 @@ async function fakeRelay(): Promise<FakeRelay> {
     url: `ws://127.0.0.1:${(wss.address() as AddressInfo).port}`,
     events: [],
     reqs: 0,
+    filters: [],
     silent: false,
     close: () => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }),
   };
@@ -49,6 +51,7 @@ async function fakeRelay(): Promise<FakeRelay> {
       relay.reqs += 1;
       if (relay.silent) return;
       const [, sub, ...filters] = msg as [string, string, ...Array<Record<string, unknown>>];
+      relay.filters.push(...filters);
       for (const ev of relay.events) {
         const hit = filters.some((f) => {
           if (Array.isArray(f.ids) && !f.ids.includes(ev.id)) return false;
@@ -87,6 +90,7 @@ beforeEach(() => {
   __clearRelayFetchCache();
   relay.events = [];
   relay.reqs = 0;
+  relay.filters = [];
   relay.silent = false;
   stranger.reqs = 0;
 });
@@ -109,11 +113,12 @@ describe("fetch-on-miss", () => {
     relay.events.push(ev);
     const html = (await page(`/e/${nip19.neventEncode({ id: ev.id, relays: [stranger.url] })}`)).payload;
     expect(html).toContain("found elsewhere");
-    expect(relay.reqs).toBe(1);
+    // The event, then (its author now known) the author's deletions.
+    expect(relay.reqs).toBe(2);
     // A hint that isn't on the allowlist is never dialed.
     expect(stranger.reqs).toBe(0);
     await page(`/e/${nip19.noteEncode(ev.id)}`);
-    expect(relay.reqs).toBe(1);
+    expect(relay.reqs).toBe(2);
   });
 
   it("finds an addressable event by naddr", async () => {
@@ -144,6 +149,45 @@ describe("fetch-on-miss", () => {
     const html = (await page(`/e/${nip19.neventEncode({ id: local.id })}`)).payload;
     expect(html).toBe(await missing());
     expect(relay.reqs).toBe(1); // only the missing-page lookup above dialed
+  });
+
+  it("asks for deletions by the author only, so strangers' kind 5s can't crowd the real one out", async () => {
+    const ev = mk(1, [], "deleted by its author");
+    const strangerSk = generateSecretKey();
+    const strangerDeletes = Array.from({ length: 12 }, () =>
+      finalizeEvent({ kind: 5, tags: [["e", ev.id]], content: "", created_at: now() }, strangerSk) as unknown as PublicEvent,
+    );
+    relay.events.push(ev, mk(5, [["e", ev.id]], ""), ...strangerDeletes);
+    // No author in the link: the author's deletions are asked for once the event is in.
+    const html = (await page(`/e/${nip19.neventEncode({ id: ev.id })}`)).payload;
+    expect(html).toBe(await missing());
+    const deletionFilters = relay.filters.filter((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(5));
+    expect(deletionFilters.length).toBeGreaterThan(0);
+    for (const f of deletionFilters) expect(f.authors).toEqual([PK]);
+  });
+
+  it("a stranger's deletion doesn't hide a note", async () => {
+    const ev = mk(1, [], "still here");
+    const strangerSk = generateSecretKey();
+    relay.events.push(ev, finalizeEvent({ kind: 5, tags: [["e", ev.id]], content: "", created_at: now() }, strangerSk) as unknown as PublicEvent);
+    expect((await page(`/e/${nip19.neventEncode({ id: ev.id, author: PK })}`)).payload).toContain("still here");
+  });
+
+  it("asks the relays about an address even when this server holds it privately, and refuses it", async () => {
+    const local = mk(31683, [["d", "held-privately"], ["title", "Private demo"], ["visibility", "private"]], "");
+    await insertRelayEvent(local);
+    relay.events.push(mk(31683, [["d", "held-privately"], ["title", "Older public demo"]], ""));
+    const html = (await page(`/music/track/${PK}/held-privately`)).payload;
+    expect(html).toBe(await missing());
+    expect(html).not.toContain("demo");
+    // Looked up, like an address this server never saw, so the two take as long.
+    expect(relay.filters.some((f) => Array.isArray(f["#d"]) && (f["#d"] as string[]).includes("held-privately"))).toBe(true);
+  });
+
+  it("never looks up kinds the pages can't render", async () => {
+    await page(`/e/${nip19.naddrEncode({ kind: 30078, pubkey: PK, identifier: "app-data" })}`);
+    await page(`/e/${nip19.neventEncode({ id: "9".repeat(64), kind: 4 })}`);
+    expect(relay.reqs).toBe(0);
   });
 
   it("gives up after the 2 s budget when a relay never answers", async () => {

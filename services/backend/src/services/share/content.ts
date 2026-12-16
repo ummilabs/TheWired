@@ -25,6 +25,9 @@ export interface ImageView {
 const TOKEN_RE =
   /(nostr:(?:npub1|nprofile1|note1|nevent1|naddr1)[02-9ac-hj-np-z]+)|(https:\/\/[^\s<>"'`]+)|((?<=^|[\s(])#[\p{L}\p{N}_]{1,64})|(\n)/giu;
 
+/** Image URLs collected from a note's text; the page shows at most four. */
+const MAX_TEXT_IMAGES = 8;
+
 const IMAGE_EXT_RE = /\.(?:jpe?g|png|gif|webp|avif)(?:[?#][^\s]*)?$/i;
 
 /** An https URL safe to put in an attribute, or null. */
@@ -193,6 +196,13 @@ export function segmentText(content: string, opts: SegmentOptions): Segmented {
   let at = 0;
   const text = content.replace(/\r\n?/g, "\n");
   for (const m of text.matchAll(TOKEN_RE)) {
+    // Past the budget only images still matter, and only the first few: stop
+    // scanning, so a long note costs no more than a short one.
+    if (budget <= 0 && (opts.keepImages || images.length >= MAX_TEXT_IMAGES)) {
+      truncated = true;
+      at = text.length;
+      break;
+    }
     const idx = m.index ?? 0;
     pushText(text.slice(at, idx));
     at = idx + m[0].length;
@@ -222,9 +232,11 @@ export function segmentText(content: string, opts: SegmentOptions): Segmented {
     } else if (m[3]) {
       pushSeg({ t: "tag", v: m[3] }, m[3]);
     } else if (m[4]) {
+      // A line break uses budget too, or 100k newlines would be 100k segments.
       if (budget > 0) {
         segs.push({ t: "br" });
         plain += "\n";
+        budget -= 1;
       }
     }
   }
@@ -265,18 +277,22 @@ export function descriptionOf(plain: string, max = 200): string {
 
 // ── Articles ────────────────────────────────────────────────────────────────
 
-/** Markdown inline syntax to plain text. */
+/** Markdown inline syntax to plain text. Every pattern is bounded (no
+ *  unbounded `.*?` between delimiters, no `[^x]*` scan per start position),
+ *  so the work stays linear in the input: article text is attacker-controlled
+ *  and runs on the request path. Callers also cap the input (see
+ *  `articleExcerpt`). */
 function stripInline(md: string): string {
   return md
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]{0,200}>/g, "")
-    .replace(/\*\*(.+?)\*\*/g, "$1")
-    .replace(/(?<![\p{L}\p{N}])__(.+?)__(?![\p{L}\p{N}])/gu, "$1")
-    .replace(/\*(\S(?:.*?\S)?)\*/g, "$1")
-    .replace(/(?<![\p{L}\p{N}])_(\S(?:.*?\S)?)_(?![\p{L}\p{N}])/gu, "$1")
-    .replace(/~~(.+?)~~/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]\n]{0,300}\]\([^)\s]{0,500}\)/g, "")
+    .replace(/\[([^\]\n]{0,300})\]\([^)\s]{0,500}\)/g, "$1")
+    .replace(/<[^<>\n]{0,200}>/g, "")
+    .replace(/\*\*([^*\n]{1,300})\*\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}])__([^_\n]{1,300})__(?![\p{L}\p{N}])/gu, "$1")
+    .replace(/\*([^*\s](?:[^*\n]{0,300}[^*\s])?)\*/g, "$1")
+    .replace(/(?<![\p{L}\p{N}])_([^_\s](?:[^_\n]{0,300}[^_\s])?)_(?![\p{L}\p{N}])/gu, "$1")
+    .replace(/~~([^~\n]{1,300})~~/g, "$1")
+    .replace(/`([^`\n]{0,300})`/g, "$1")
     .replace(/\\([\\`*_{}[\]()#+\-.!>])/g, "$1");
 }
 
@@ -292,28 +308,46 @@ export interface ArticleExcerpt {
   moreWords: number;
 }
 
-/** The first prose paragraphs of a markdown article and what's left. */
+/** Longest article body read for an excerpt. Relays cap content near
+ *  100 KB; anything past this only adds to the word count. */
+const EXCERPT_SCAN_CHARS = 256 * 1024;
+
+/** Images, then links' `](url)` parts, dropped before counting words so
+ *  neither counts as prose (as `stripInline` would). Bounded, so linear. */
+const IMAGE_MD_RE = /!\[[^\]\n]{0,300}\]\([^)\s]{0,500}\)/g;
+const LINK_TARGET_RE = /\]\([^)\s]{0,500}\)/g;
+
+/**
+ * The first prose paragraphs of a markdown article and what's left. Only the
+ * paragraphs shown go through `stripInline`, each capped before stripping;
+ * the rest of the article is only word-counted. Work is linear in the length.
+ */
 export function articleExcerpt(markdown: string, count = 2, maxChars = 800): ArticleExcerpt {
-  const body = markdown.replace(/\r\n?/g, "\n").replace(/```[\s\S]*?(```|$)/g, "\n\n");
-  const blocks = body.split(/\n\s*\n/);
+  const body = markdown
+    .slice(0, EXCERPT_SCAN_CHARS)
+    .replace(/\r\n?/g, "\n")
+    .replace(/```[\s\S]*?(```|$)/g, "\n\n");
+  const blocks = body.split(/\n[ \t]*\n/);
   const prose: string[] = [];
-  let all = "";
+  let totalWords = 0;
   for (const block of blocks) {
     const trimmed = block.trim();
     if (!trimmed) continue;
+    const isRule = /^([-*_][ \t]*){3,}$/.test(trimmed);
+    if (isRule) continue;
     const lines = trimmed.split("\n").map((l) => l.trim());
-    const isHeading = /^#{1,6}\s/.test(lines[0]);
-    const isRule = /^([-*_]\s*){3,}$/.test(trimmed);
-    const isTable = lines.every((l) => l.startsWith("|"));
     const cleaned = lines
       .map((l) => l.replace(/^>\s?/, "").replace(/^([-*+]|\d+[.)])\s+/, "").replace(/^#{1,6}\s+/, ""))
       .join(" ");
-    const text = stripInline(cleaned).replace(/\s+/g, " ").trim();
-    if (!text || isRule) continue;
-    all += ` ${text}`;
-    if (prose.length < count && !isHeading && !isTable) prose.push(text);
+    totalWords += wordsIn(cleaned.replace(IMAGE_MD_RE, " ").replace(LINK_TARGET_RE, " "));
+    if (prose.length >= count) continue;
+    const isHeading = /^#{1,6}\s/.test(lines[0]);
+    const isTable = lines.every((l) => l.startsWith("|"));
+    if (isHeading || isTable) continue;
+    // Strip only a bounded prefix: the shown paragraph is cut at maxChars.
+    const text = stripInline(cleaned.slice(0, maxChars * 3)).replace(/\s+/g, " ").trim();
+    if (text) prose.push(text);
   }
-  const totalWords = wordsIn(all);
   const shownWords = prose.reduce((n, p) => n + wordsIn(p), 0);
   const capped = prose.map((p) => (p.length > maxChars ? `${p.slice(0, maxChars - 1).trimEnd()}…` : p));
   return { paragraphs: capped, totalWords, moreWords: Math.max(0, totalWords - shownWords) };

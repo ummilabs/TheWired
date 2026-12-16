@@ -9,7 +9,9 @@ import { SHARE_ASSET_FILES, SHARE_ASSET_PREFIX, shareAsset } from "../services/s
  */
 export const shareAssetRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { "*": string } }>(`${SHARE_ASSET_PREFIX}/*`, async (request, reply) => {
-    const entry = SHARE_ASSET_FILES[request.params["*"]];
+    const name = request.params["*"];
+    // Own keys only: `__proto__` or `constructor` must be a 404, not a 500.
+    const entry = Object.prototype.hasOwnProperty.call(SHARE_ASSET_FILES, name) ? SHARE_ASSET_FILES[name] : undefined;
     if (!entry) return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
     return reply
       .header("Content-Type", entry.type)
