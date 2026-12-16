@@ -301,8 +301,8 @@ impl Db {
         }
     }
 
-    /// Add a member to a group.
-    pub async fn add_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
+    /// Add a member to a group. True if they were not a member before.
+    pub async fn add_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
         match self {
             Db::Pg(p) => group_store::add_member(p, group_id, pubkey).await,
             #[cfg(feature = "embedded")]
@@ -310,8 +310,9 @@ impl Db {
         }
     }
 
-    /// Remove a member (and any roles they held).
-    pub async fn remove_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
+    /// Remove a member (and any roles they held). True if a membership or
+    /// role row went.
+    pub async fn remove_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
         match self {
             Db::Pg(p) => group_store::remove_member(p, group_id, pubkey).await,
             #[cfg(feature = "embedded")]

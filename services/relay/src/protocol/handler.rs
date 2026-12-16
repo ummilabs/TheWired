@@ -203,6 +203,21 @@ async fn republish_metadata_if_ok(
     }
 }
 
+/// The OK frame(s) of a 9021 / 9022 and whether it changed a member row (an
+/// error changed nothing the relay knows of).
+fn membership_answer(
+    outcome: anyhow::Result<crate::nostr::nip29::membership::MembershipOutcome>,
+    event: &Event,
+) -> (Vec<String>, bool) {
+    match outcome {
+        Ok(outcome) => (outcome.frames, outcome.changed),
+        Err(e) => (
+            vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)],
+            false,
+        ),
+    }
+}
+
 /// Store + broadcast a NIP-29 management event ONLY if its handler reported
 /// success (#68). Previously these were stored/broadcast unconditionally, so a
 /// non-admin's rejected 9000/9001/9005/... still propagated to every subscriber.
@@ -536,14 +551,16 @@ async fn handle_event(
         }
         9021 => {
             let group_id = event.get_tag_value("h");
-            let result =
-                crate::nostr::nip29::membership::handle_join_request(&state.pool, &event)
-                    .await
-                    .unwrap_or_else(|e| {
-                        vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]
-                    });
+            let outcome =
+                crate::nostr::nip29::membership::handle_join_request(&state.pool, &event).await;
+            let (result, changed) = membership_answer(outcome, &event);
             store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
-            republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            // Re-sign the group state only when the member list changed: a
+            // repeat join, or a pending request to a closed group, leaves it
+            // as it was.
+            if changed {
+                republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            }
             return result;
         }
         // NIP-29 management kinds the relay does not implement (edit status,
@@ -578,11 +595,14 @@ async fn handle_event(
                     return vec![hosted_only_rejection(&event)];
                 }
             }
-            let result = crate::nostr::nip29::membership::handle_leave(&state.pool, &event)
-                .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
+            let outcome = crate::nostr::nip29::membership::handle_leave(&state.pool, &event).await;
+            let (result, changed) = membership_answer(outcome, &event);
             store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
-            republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            // A platform-space member has no relay member row: the 9022 is
+            // stored for the backend, the relay's group state is unchanged.
+            if changed {
+                republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            }
             return result;
         }
         _ => {}

@@ -151,11 +151,11 @@ async fn join_request_from_non_member_passes_gate() {
     );
 }
 
-/// A kicked user must still be able to send kind:9022 (leave). That's how they
-/// signal departure to other relays / clients. The gate would otherwise create
-/// a bizarre "you're not a member, so you can't say you're leaving" loop.
+/// A kind:9022 is a member leaving. From someone who is not a member (kicked,
+/// never joined) it has nothing to record: it is refused and not stored, so
+/// it is neither broadcast nor ingested by the backend.
 #[tokio::test]
-async fn leave_event_from_non_member_passes_gate() {
+async fn leave_event_from_non_member_is_refused() {
     let pool = pool_or_skip!();
     let bob = TestIdentity::from_seed(0x31);
 
@@ -168,8 +168,45 @@ async fn leave_event_from_non_member_passes_gate() {
     let resp = send_event(&state, &broadcast_tx, &leave).await;
     let (_, ok, msg) = parse_ok(&resp);
     assert!(
-        ok,
-        "kind:9022 leave from non-member must not be gated, got msg={msg:?}"
+        !ok && msg.starts_with("restricted:"),
+        "kind:9022 from a non-member must be refused, got ok={ok} msg={msg:?}"
+    );
+    assert!(
+        state
+            .pool
+            .get_event_by_id(&leave.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "a refused leave is not stored"
+    );
+}
+
+/// A member of a backend-backed space (an `app.space_members` row, no
+/// `relay.group_members` row) may still leave over kind:9022: the leave is
+/// stored for the backend to ingest.
+#[tokio::test]
+async fn leave_event_from_backend_member_is_stored() {
+    let pool = pool_or_skip!();
+    let bob = TestIdentity::from_seed(0x32);
+
+    insert_space(&pool, SPACE_ID).await.unwrap();
+    add_member(&pool, SPACE_ID, &bob.pubkey).await.unwrap();
+
+    let (state, broadcast_tx) = make_app_state(pool.clone());
+    let leave = sign_h_tagged(&bob, 9022, SPACE_ID, "");
+
+    let resp = send_event(&state, &broadcast_tx, &leave).await;
+    let (_, ok, msg) = parse_ok(&resp);
+    assert!(ok, "a member's kind:9022 must be accepted, got msg={msg:?}");
+    assert!(
+        state
+            .pool
+            .get_event_by_id(&leave.id)
+            .await
+            .unwrap()
+            .is_some(),
+        "the leave is stored for the backend"
     );
 }
 

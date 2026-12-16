@@ -85,34 +85,38 @@ pub async fn is_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::R
     Ok(row.map(|r| r.0).unwrap_or(false))
 }
 
-/// Add a member to a group
-pub async fn add_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
-    sqlx::query(
+/// Add a member to a group. True if they were not a member before.
+pub async fn add_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+    let added = sqlx::query(
         "INSERT INTO relay.group_members (group_id, pubkey) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
     .bind(group_id)
     .bind(pubkey)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(added > 0)
 }
 
-/// Remove a member from a group
-pub async fn remove_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM relay.group_members WHERE group_id = $1 AND pubkey = $2")
-        .bind(group_id)
-        .bind(pubkey)
-        .execute(pool)
-        .await?;
+/// Remove a member from a group. True if a membership or role row went.
+pub async fn remove_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+    let members =
+        sqlx::query("DELETE FROM relay.group_members WHERE group_id = $1 AND pubkey = $2")
+            .bind(group_id)
+            .bind(pubkey)
+            .execute(pool)
+            .await?
+            .rows_affected();
 
     // Also remove their roles
-    sqlx::query("DELETE FROM relay.group_roles WHERE group_id = $1 AND pubkey = $2")
+    let roles = sqlx::query("DELETE FROM relay.group_roles WHERE group_id = $1 AND pubkey = $2")
         .bind(group_id)
         .bind(pubkey)
         .execute(pool)
-        .await?;
+        .await?
+        .rows_affected();
 
-    Ok(())
+    Ok(members + roles > 0)
 }
 
 /// Does any of the given group ids belong to a private (members-only-read) group?
