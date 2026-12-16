@@ -5,7 +5,10 @@ use std::collections::BTreeMap;
 /// `#x` tag filter. A REQ with a longer list is refused (`CLOSED` with an
 /// `invalid:` reason), which bounds what a subscription keeps in memory and
 /// what matching it costs. Clients split longer author lists across filters.
-pub const MAX_FILTER_VALUES: usize = 1000;
+/// 2,000 is above what a frame can carry as 64-hex values (about 1,950 in the
+/// 128 KiB message cap), so it only bounds lists of short values (`kinds`,
+/// `#t`, ...) and never refuses a hex list an existing client could send.
+pub const MAX_FILTER_VALUES: usize = 2000;
 
 #[derive(Debug, Default, Clone)]
 pub struct Filter {
@@ -694,6 +697,7 @@ mod tests {
             1,
             vec![vec!["p", "nope"], vec!["p", "pk999"]]
         )));
-        assert!(!live.matches(&event("x", "a", 1, vec![vec!["p", "pk1000"]])));
+        let past_the_end = format!("pk{MAX_FILTER_VALUES}");
+        assert!(!live.matches(&event("x", "a", 1, vec![vec!["p", &past_the_end]])));
     }
 }

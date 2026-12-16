@@ -268,6 +268,10 @@ async fn migration_010_rekeys_the_ledger_and_restores_swallowed_deletions() {
         !state.pool.is_deleted(&note).await.unwrap(),
         "precondition: the deletion was swallowed"
     );
+    assert!(
+        state.pool.store_event(&note).await.unwrap(),
+        "precondition: so the note could be published again"
+    );
 
     thewired_relay::db::pool::run_migrations(&pool)
         .await
@@ -285,6 +289,18 @@ async fn migration_010_rekeys_the_ledger_and_restores_swallowed_deletions() {
         state.pool.is_deleted(&note).await.unwrap(),
         "alice's swallowed deletion is recorded"
     );
+    let (note_copies,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM relay.events WHERE id = $1")
+        .bind(&note.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(note_copies, 0, "the copy published after the swallowed deletion is removed");
+    let (kept_copies,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM relay.events WHERE id = $1")
+        .bind(&kept.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept_copies, 1, "an event nobody with the right key deleted stays");
     assert!(
         !state.pool.store_event(&note).await.unwrap(),
         "and her note stays out"

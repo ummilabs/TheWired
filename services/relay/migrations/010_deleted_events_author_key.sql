@@ -12,8 +12,9 @@
 -- each stored kind 5 whose `e` target already had a row under a different
 -- pubkey, the author of the kind 5 gets a row of their own (skipped when the
 -- target is still stored and belongs to someone else, as the handler now
--- does). An older binary keeps working against the new key: its inserts name
--- no conflict target.
+-- does), then removes any copy of an event that its own author's recorded
+-- deletion should have kept out. An older binary keeps working against the
+-- new key: its inserts name no conflict target.
 
 DO $$
 DECLARE
@@ -43,5 +44,13 @@ BEGIN
            AND NOT EXISTS (SELECT 1 FROM relay.events e
                             WHERE e.id = t.elem->>1 AND e.pubkey <> k.pubkey)
         ON CONFLICT (event_id, pubkey) DO NOTHING;
+
+        -- An event its own author (or a moderator, recorded under the author)
+        -- deleted is never stored; under the old key a swallowed deletion let
+        -- it be published again. Remove those copies.
+        DELETE FROM relay.events e
+         USING relay.deleted_events d
+         WHERE e.id = d.event_id
+           AND e.pubkey = d.pubkey;
     END IF;
 END $$;

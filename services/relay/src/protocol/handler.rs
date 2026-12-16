@@ -1050,6 +1050,13 @@ async fn handle_neg_open(
         Some(Ok(f)) => f,
         _ => return vec![format!(r#"["NEG-ERR","{}","error: invalid filter"]"#, sub_id)],
     };
+    if let Some(list) = filter.oversized_list() {
+        let max = crate::nostr::filter::MAX_FILTER_VALUES;
+        return vec![format!(
+            r#"["NEG-ERR","{}","invalid: too many values in {} (max {})"]"#,
+            sub_id, list, max
+        )];
+    }
     let initial = match msg.get(3).and_then(|v| v.as_str()).map(hex::decode) {
         Some(Ok(bytes)) if !bytes.is_empty() => bytes,
         _ => return vec![format!(r#"["NEG-ERR","{}","error: invalid initial message"]"#, sub_id)],

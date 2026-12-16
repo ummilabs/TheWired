@@ -239,6 +239,11 @@ async fn ensure_deleted_events_author_key(pool: &SqlitePool) -> anyhow::Result<(
                    AND NOT EXISTS (SELECT 1 FROM events e
                                     WHERE e.id = json_extract(t.value, '$[1]')
                                       AND e.pubkey <> k.pubkey)",
+            // A copy its own author's recorded deletion should have kept out.
+            "DELETE FROM events
+              WHERE EXISTS (SELECT 1 FROM deleted_events d
+                             WHERE d.event_id = events.id
+                               AND d.pubkey = events.pubkey)",
         ];
         let mut tx = pool.begin().await?;
         for step in steps {

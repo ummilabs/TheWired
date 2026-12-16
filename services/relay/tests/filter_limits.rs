@@ -116,4 +116,20 @@ async fn a_req_over_the_value_cap_is_closed_and_one_at_the_cap_is_served() {
         1_700_000_000,
     );
     assert!(subs.lock().await.matching_subs(&stranger).is_empty());
+
+    // NEG-OPEN takes the same bound.
+    let neg = serde_json::json!([
+        "NEG-OPEN",
+        "n",
+        { "kinds": (0..over as i32).collect::<Vec<_>>() },
+        "61"
+    ])
+    .to_string();
+    let frames = send(neg).await;
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(frames[0][0], "NEG-ERR");
+    assert_eq!(
+        frames[0][2],
+        format!("invalid: too many values in kinds (max {MAX_FILTER_VALUES})"),
+    );
 }
