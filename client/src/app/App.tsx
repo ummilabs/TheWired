@@ -17,12 +17,13 @@ import {
   JoinSpaceModal,
   MusicLinkResolver,
   MusicRouter,
-  NoteThreadPage,
   ProfilePage,
   ProfileWizard,
   RelayStatusPanel,
   SettingsPage,
+  SpaceLinkResolver,
 } from "./lazyRoutes";
+import { NoteRoute } from "./NoteRoute";
 import { FriendsFeedPanel } from "../features/friends/FriendsFeedPanel";
 import { FRIENDS_FEED_ID } from "../features/friends/friendsFeedConstants";
 import { ThemeProvider } from "../contexts/ThemeContext";
@@ -271,10 +272,11 @@ function AppRoutes() {
           <Route path="write" element={<ArticleEditorPage />} />
           <Route path="write/:naddr" element={<ArticleEditorPage />} />
           <Route path="article/:id" element={<ArticlePage />} />
-          <Route
-            path="note/:noteId"
-            element={<NoteRouteWrapper />}
-          />
+          {/* hex, note1 or nevent1 — whatever a shared link carried */}
+          <Route path="note/:noteId" element={<NoteRoute />} />
+          {/* Space links from thewired.app / soot.win content */}
+          <Route path="space/:spaceId" element={<SpaceLinkResolver />} />
+          <Route path="space/:spaceId/channel/:channelId" element={<SpaceLinkResolver />} />
           <Route
             path="profile/:pubkey"
             element={<ProfileRouteWrapper />}
@@ -291,12 +293,6 @@ function AppRoutes() {
       </Route>
     </Routes>
   );
-}
-
-function NoteRouteWrapper() {
-  const { noteId } = useParams<{ noteId: string }>();
-  if (!noteId) return null;
-  return <NoteThreadPage noteId={noteId} />;
 }
 
 function ProfileRouteWrapper() {
