@@ -43,12 +43,12 @@ function Where() {
   return <div data-testid="where">{useLocation().pathname}</div>;
 }
 
-function renderAt(path: string) {
+function renderAt(path: string, channels: Record<string, SpaceChannel[]> = { mine: [CHANNEL] }) {
   const store = createTestStore({
     spaces: {
       ...createTestStore().getState().spaces,
       list: [MINE],
-      channels: { mine: [CHANNEL] },
+      channels,
     },
   });
   render(
@@ -85,6 +85,13 @@ describe("SpaceLinkResolver", () => {
     renderAt("/space/mine/channel/nope");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
     expect(calls.lastChannel).toEqual({});
+    expect(calls.selected).toEqual(["mine"]);
+  });
+
+  it("keeps the linked channel for when the space's channels load", async () => {
+    renderAt("/space/mine/channel/ch9", {});
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
+    expect(calls.lastChannel).toEqual({ mine: "ch9" });
     expect(calls.selected).toEqual(["mine"]);
   });
 

@@ -84,6 +84,21 @@ describe("NoteShareMenu", () => {
     });
   });
 
+  it("copies the nostr: ref for a kind the share page doesn't show, with no duplicate item", () => {
+    openMenu({ event: event({ kind: 1068 }) });
+    expect(screen.queryByText("Copy note ID")).toBeNull();
+    fireEvent.click(screen.getByText("Copy link"));
+    const decoded = decodeLast("nostr:");
+    expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, kind: 1068 });
+  });
+
+  it("keeps a space's host relay in the note id even when it isn't public", () => {
+    openMenu({ relays: ["ws://192.168.1.4:7787"] });
+    fireEvent.click(screen.getByText("Copy note ID"));
+    const decoded = decodeLast("nostr:");
+    expect(decoded.type === "nevent" && decoded.data.relays).toEqual(["ws://192.168.1.4:7787", PUBLIC_RELAY_HINT]);
+  });
+
   it("copies the nostr: form as the note id", () => {
     openMenu();
     fireEvent.click(screen.getByText("Copy note ID"));

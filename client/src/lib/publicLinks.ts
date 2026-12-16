@@ -77,6 +77,27 @@ export function isPublicWssRelay(raw: string): boolean {
 }
 
 /**
+ * `raw` as a relay hint for a link that leaves the app: `wss://host[:port]`
+ * when anyone can dial it (see `isPublicWssRelay`), null otherwise. A relay URL
+ * with a path, a query or credentials is refused rather than cut down: those
+ * parts can carry a token or the user's own key (a personal filter relay),
+ * and the bare host may not be the same relay.
+ */
+export function publicRelayHint(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "wss:" || url.username || url.password || url.search || url.hash) return null;
+  if (url.pathname !== "/" && url.pathname !== "") return null;
+  const host = url.hostname.toLowerCase();
+  if (!host.includes(".") || isUnsafeHost(host)) return null;
+  return `wss://${url.host}`;
+}
+
+/**
  * The relay hint every shared link carries: `raw` when it is a public wss
  * relay, the platform relay otherwise. Exported for tests.
  */

@@ -11,7 +11,7 @@ import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { seenOnRelay } from "@/lib/nostr/seenOn";
-import { eventNostrRef, eventWebLink } from "@/lib/share/webLinks";
+import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -27,7 +27,8 @@ interface NoteShareMenuProps {
 
 /**
  * Share affordances for a note: copy a web link that opens anywhere
- * (`https://thewired.app/nevent1…`), copy its `nostr:` id, forward it to a DM,
+ * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
+ * page doesn't show), copy its `nostr:` id, forward it to a DM,
  * or post it into a space chat channel (where it renders as an embed card).
  * Reused across the spaces feed, profile notes, and inline embeds.
  */
@@ -52,16 +53,21 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   }, [event.id, event.pubkey, relays]);
 
   // Copied out of the app: hints anyone can dial — the relay the note was
-  // seen on (or the space's host relay) when it is wss, plus the platform's.
+  // seen on (or the space's host relay) when it is public wss, plus the
+  // platform's. A `nostr:` ref also keeps the space's host relay as given.
   const seenOn = () => [seenOnRelay(event.id), ...(relays ?? [])];
 
+  // A kind the share page doesn't draw is copied as its `nostr:` ref, which
+  // is then all "Copy note ID" would copy too: that item is left out.
+  const webPage = hasWebPage(event.kind);
+
   const handleCopyLink = () => {
-    copyToClipboard(eventWebLink(event, seenOn()));
+    copyToClipboard(eventShareLink(event, seenOn(), relays));
     onClose();
   };
 
   const handleCopyId = () => {
-    copyToClipboard(eventNostrRef(event, seenOn()));
+    copyToClipboard(eventNostrRef(event, seenOn(), relays));
     onClose();
   };
 
@@ -88,7 +94,7 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
     <>
       <PopoverMenu open={menuOpen} onClose={onClose} anchorRef={anchorRef} position="below">
         <PopoverMenuItem icon={<Link2 size={14} />} label="Copy link" onClick={handleCopyLink} />
-        <PopoverMenuItem icon={<Copy size={14} />} label="Copy note ID" onClick={handleCopyId} />
+        {webPage && <PopoverMenuItem icon={<Copy size={14} />} label="Copy note ID" onClick={handleCopyId} />}
         <PopoverMenuItem
           icon={<Send size={14} />}
           label="Forward to DM"

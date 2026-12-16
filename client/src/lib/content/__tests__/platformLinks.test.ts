@@ -45,6 +45,14 @@ describe("decodeEntityRef", () => {
     expect(decodeEntityRef(PK, "profile")).toEqual({ type: "profile", pubkey: PK });
   });
 
+  it("reads an all-uppercase entity (bech32 is case-insensitive) but not a mixed-case one", () => {
+    expect(decodeEntityRef(note1.toUpperCase())).toEqual({ type: "event", id: ID });
+    expect(decodeEntityRef(npub.toUpperCase())).toEqual({ type: "profile", pubkey: PK });
+    const mixed = `${note1.slice(0, 10)}${note1.slice(10).toUpperCase()}`;
+    expect(decodeEntityRef(mixed)).toBeNull();
+    expect(parsePlatformLink(`https://thewired.app/${nevent.toUpperCase()}`)).toMatchObject({ type: "event", id: ID });
+  });
+
   it("refuses secrets and garbage", () => {
     const nsec = nip19.nsecEncode(new Uint8Array(32).fill(7));
     expect(decodeEntityRef(nsec)).toBeNull();

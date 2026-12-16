@@ -39,17 +39,21 @@ function withOptional<T extends object>(base: T, extra: Record<string, unknown>)
 /**
  * A NIP-19 entity (`note1`, `nevent1`, `naddr1`, `npub1`, `nprofile1`) or a
  * 64-char hex id, read as what it points at. Hex is an event id unless
- * `hex` says it is a pubkey. Secrets (`nsec1`, `ncryptsec1`) and anything
- * malformed are null.
+ * `hex` says it is a pubkey. Bech32 is case-insensitive, so `NEVENT1…` (a QR
+ * code's spelling) reads the same. Secrets (`nsec1`, `ncryptsec1`) and
+ * anything malformed are null.
  */
 export function decodeEntityRef(ref: string, hex: "event" | "profile" = "event"): EntityRef | null {
   if (HEX64.test(ref)) {
     const value = ref.toLowerCase();
     return hex === "profile" ? { type: "profile", pubkey: value } : { type: "event", id: value };
   }
-  if (!/^(note|nevent|naddr|npub|nprofile)1[02-9ac-hj-np-z]+$/.test(ref)) return null;
+  // One case throughout: a mixed-case string isn't valid bech32.
+  if (ref !== ref.toLowerCase() && ref !== ref.toUpperCase()) return null;
+  const entity = ref.toLowerCase();
+  if (!/^(note|nevent|naddr|npub|nprofile)1[02-9ac-hj-np-z]+$/.test(entity)) return null;
   try {
-    const decoded = nip19.decode(ref);
+    const decoded = nip19.decode(entity);
     switch (decoded.type) {
       case "note":
         return { type: "event", id: decoded.data };

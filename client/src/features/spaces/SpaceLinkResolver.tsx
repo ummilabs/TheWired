@@ -37,8 +37,13 @@ export function SpaceLinkResolver() {
     handled.current = key;
 
     if (mine) {
-      // selectSpace restores the space's last channel: make that the linked one.
-      if (channelId && channels?.some((c) => c.id === channelId)) setLastChannel(spaceId, channelId);
+      // selectSpace restores the space's last channel: make that the linked
+      // one. With no channels loaded yet the channel list restores it once
+      // they arrive (and falls back to the default if the space has no such
+      // channel); a loaded list that lacks it rules it out.
+      if (channelId && (!channels?.length || channels.some((c) => c.id === channelId))) {
+        setLastChannel(spaceId, channelId);
+      }
       dispatch(setSidebarMode("spaces"));
       selectSpace(spaceId);
       navigate("/", { replace: true });

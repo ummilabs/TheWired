@@ -1,6 +1,6 @@
 import { Navigate, useParams } from "react-router-dom";
-import { resolveNoteRoute } from "../features/profile/noteRoute";
-import { NoteNotFound } from "../features/profile/NoteNotFound";
+import { resolveNoteRoute } from "@/features/profile/noteRoute";
+import { NoteNotFound } from "@/features/profile/NoteNotFound";
 import { NoteThreadPage } from "./lazyRoutes";
 
 /** `/note/:noteId`: a hex id, `note1…` or `nevent1…` (see `resolveNoteRoute`). */
