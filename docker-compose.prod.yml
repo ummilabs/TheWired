@@ -98,9 +98,11 @@ services:
       RELAY_URL: ${PUBLIC_RELAY_URL:?Set PUBLIC_RELAY_URL in .env}
       # DM wire contract v1 (docs/DM_WIRE_CONTRACT.md §7): ingest-role pubkeys
       # (the backend's INGEST_SECRET_KEY pubkey), the kind-1059 AUTH gate mode
-      # (warn for the first release, then enforce), proxy trust for per-IP caps.
+      # (enforce, the relay's own default: wraps are served only to their
+      # authenticated recipient; warn serves everyone and counts what enforce
+      # would deny), proxy trust for per-IP caps.
       RELAY_INGEST_PUBKEYS: ${RELAY_INGEST_PUBKEYS:-}
-      RELAY_WRAP_AUTH_GATE: ${RELAY_WRAP_AUTH_GATE:-warn}
+      RELAY_WRAP_AUTH_GATE: ${RELAY_WRAP_AUTH_GATE:-enforce}
       RELAY_WRAP_RETENTION_DAYS: ${RELAY_WRAP_RETENTION_DAYS:-0}
       # Kind-1059 intake: store a wrap only when a p-tagged recipient has a
       # relay list stored here that admits it (a kind-10050 naming this relay,
@@ -258,14 +260,19 @@ services:
     logging: *logging
     environment:
       GATEWAY_PORT: 9080
+      # Production defaults: an empty TRUSTED_PROXIES trusts nobody (instead
+      # of every RFC1918 address) and an empty ALLOWED_ORIGINS allows no origin.
+      GATEWAY_ENV: production
       BACKEND_URL: http://backend:3002
       REDIS_URL: redis://redis:6379
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://thewired.app,tauri://localhost,http://localhost}
       # POST /api/reports per hour: guests by IP, signed-in callers by pubkey.
       RATE_LIMIT_REPORT_ANON_PER_HOUR: ${RATE_LIMIT_REPORT_ANON_PER_HOUR:-5}
       RATE_LIMIT_REPORT_PER_HOUR: ${RATE_LIMIT_REPORT_PER_HOUR:-30}
-      # Whose X-Forwarded-For the gateway believes (the proxy's Docker subnets).
-      # Empty = trust nobody: every client is then keyed by the proxy's address.
+      # Whose X-Forwarded-* the gateway believes (the proxy's Docker subnets).
+      # Empty = trust nobody: every client is then keyed by the proxy's
+      # address, and X-Forwarded-Proto is dropped too, so NIP-98 checks the
+      # signed https:// URL against http:// and authenticated requests fail.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
     depends_on:
       backend:
