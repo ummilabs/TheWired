@@ -87,7 +87,7 @@ const browseAlbumsQuery = z.object({
 /** `<kind>:<pubkey>:<d>`: the address of the track played. Each one names
  *  counters kept in Redis, so it is bounded and checked against the relay. */
 const playBody = z.object({
-  trackId: z.string().regex(/^31683:[0-9a-f]{64}:[^\n]{1,256}$/),
+  trackId: z.string().regex(/^31683:[0-9a-f]{64}:[^\n]{0,256}$/),
 });
 
 const saveVersionBody = z.object({

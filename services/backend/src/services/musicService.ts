@@ -10,7 +10,7 @@ import { blobs, blobOwners } from "../db/schema/blobs.js";
 import { nanoid } from "../lib/id.js";
 import { config } from "../config.js";
 import { getTranscodeQueue } from "../lib/queue.js";
-import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
+import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
@@ -466,8 +466,8 @@ export const musicService = {
       for (const row of rows) {
         if (suspended.has(row.pubkey)) continue; // hidden while suspended
         const tags = row.tags;
-        const genre = tags.find((t) => t[0] === "genre")?.[1] ?? "";
-        const hashtags = tags.filter((t) => t[0] === "t").map((t) => t[1]);
+        const genre = chipGenre(tags);
+        const hashtags = chipHashtags(tags);
 
         // Index every public track (the doc carries `unlisted` so browse/search
         // can filter it while insights still enumerate it)...
@@ -512,8 +512,8 @@ export const musicService = {
       for (const row of rows) {
         if (suspended.has(row.pubkey)) continue; // hidden while suspended
         const tags = row.tags;
-        const genre = tags.find((t) => t[0] === "genre")?.[1] ?? "";
-        const hashtags = tags.filter((t) => t[0] === "t").map((t) => t[1]);
+        const genre = chipGenre(tags);
+        const hashtags = chipHashtags(tags);
 
         // Only index and count public albums
         if (isIndexableMusic(tags)) {
@@ -982,8 +982,8 @@ export const musicService = {
     // Decrement genre/tag counts and clean up play/listener keys
     for (const row of deleted) {
       const tags = row.tags;
-      const genre = tags.find((t) => t[0] === "genre")?.[1];
-      const hashtags = tags.filter((t) => t[0] === "t").map((t) => t[1]);
+      const genre = chipGenre(tags);
+      const hashtags = chipHashtags(tags);
       // Only undo counts this event added (an unlisted or private one never did).
       if (!(await redis.srem("music:counted_events", row.id))) continue;
       if (genre) await redis.zincrby("music:genre_counts", -1, genre);

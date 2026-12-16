@@ -24,7 +24,7 @@ import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
 import { savedVersionService, addressableIdOf as savedVersionAddress } from "../services/savedVersionService.js";
 import { eq, and, sql } from "drizzle-orm";
-import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
+import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
@@ -762,13 +762,10 @@ async function syncMusicSearchDocs(event: NostrEvent, kind: 31683 | 33123) {
     // what /music/browse returns. Albums never carry catalog:none.
     const listed = kind === 33123 || isListedPublicMusic(event.tags);
     if (!listed || !(await redis.sadd("music:counted_events", event.id))) return;
-    // Each value is a member of a permanent sorted set: keep them chip-sized.
-    const genreRaw = getTagValue(event, "genre");
-    const genre = genreRaw && genreRaw.length <= MAX_CHIP_CHARS ? genreRaw : undefined;
-    const hashtags = event.tags
-      .filter((t) => t[0] === "t" && typeof t[1] === "string" && t[1].length > 0 && t[1].length <= MAX_CHIP_CHARS)
-      .slice(0, MAX_CHIP_TAGS)
-      .map((t) => t[1]);
+    // Each value is a member of a permanent sorted set: keep them chip-sized,
+    // exactly as the search doc stores them (dropMusicDocs undoes from that).
+    const genre = chipGenre(event.tags);
+    const hashtags = chipHashtags(event.tags);
     const pipeline = redis.pipeline();
     if (genre) pipeline.zincrby("music:genre_counts", 1, genre);
     for (const tag of hashtags) pipeline.zincrby("music:tag_counts", 1, tag);
@@ -873,8 +870,13 @@ async function processDeletion(event: NostrEvent) {
   await redis.set(dedupeKey, "1", "EX", 604800);
 
   // A kind 5 may name many targets; each costs database and search calls,
-  // so only the first MAX_DELETION_TARGETS of each sort are acted on.
-  for (const tag of event.tags.filter((t) => t[0] === "a" && t[1]).slice(0, MAX_DELETION_TARGETS)) {
+  // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
+  // the author's own addresses count toward it, so an album's kind 5 (the
+  // album plus every track) isn't cut short by foreign tags.
+  const ownAddressTags = event.tags.filter(
+    (t) => t[0] === "a" && typeof t[1] === "string" && t[1].split(":")[1] === event.pubkey,
+  );
+  for (const tag of ownAddressTags.slice(0, MAX_DELETION_TARGETS)) {
     const addr = tag[1];
     const [kindStr, addrPubkey, ...dParts] = addr.split(":");
     const dTag = dParts.join(":");
@@ -947,10 +949,6 @@ async function processDeletion(event: NostrEvent) {
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
-/** Longest genre or hashtag counted for the music browse chips. */
-const MAX_CHIP_CHARS = 64;
-/** Most hashtags counted from one release. */
-const MAX_CHIP_TAGS = 20;
 /** Most `a` and most `e` targets acted on per kind 5. */
 const MAX_DELETION_TARGETS = 100;
 

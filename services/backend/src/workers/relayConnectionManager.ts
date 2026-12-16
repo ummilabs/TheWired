@@ -264,7 +264,10 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
   }
   async function getSince(url: string): Promise<number> {
     const v = await redis.get(sinceKey(url));
-    return v ? parseInt(v, 10) : Math.floor(Date.now() / 1000) - 3600;
+    const now = Math.floor(Date.now() / 1000);
+    // A cursor stored in the future (before the write side was clamped) would
+    // otherwise ask the relay for nothing until that time.
+    return v ? Math.min(parseInt(v, 10), now) : now - 3600;
   }
 
   async function recordRelayError(url: string, message: string): Promise<void> {

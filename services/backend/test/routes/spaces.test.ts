@@ -129,6 +129,24 @@ describe("spaces routes", () => {
       expect(row).toBeUndefined();
     });
 
+    it("answers 503 (not 'already exists') when the relay group lookup fails", async () => {
+      await db.execute(sql`ALTER TABLE relay.groups RENAME COLUMN group_id TO group_id_moved`);
+      try {
+        const response = await server.inject({
+          method: "POST",
+          url: "/spaces",
+          headers: { "x-auth-pubkey": LUNA.pubkey },
+          payload: { id: "lookup-fails", name: "Mine", hostRelay: "wss://relay.test.com" },
+        });
+        expect(response.statusCode).toBe(503);
+        expect(response.json().code).toBe("RELAY_CHECK_UNAVAILABLE");
+        const [row] = await db.select().from(spaces).where(eq(spaces.id, "lookup-fails"));
+        expect(row).toBeUndefined();
+      } finally {
+        await db.execute(sql`ALTER TABLE relay.groups RENAME COLUMN group_id_moved TO group_id`);
+      }
+    });
+
     it("does not re-validate hostRelay when the creator re-registers (cache recovery)", async () => {
       await db.insert(spaces).values({
         id: "space-legacy-host",

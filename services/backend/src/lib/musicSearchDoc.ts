@@ -41,10 +41,31 @@ function tagValue(tags: string[][], name: string): string | undefined {
   return tags.find((t) => t[0] === name)?.[1];
 }
 
+/** Longest genre or hashtag a release counts toward the browse chips. */
+export const MAX_CHIP_CHARS = 64;
+/** Most hashtags a release counts toward the browse chips. */
+export const MAX_CHIP_TAGS = 20;
+
+/** The genre a release carries into its search doc and the chip counts:
+ *  "" when it has none or it is longer than a chip. The doc, the counter and
+ *  the rebuild all use this, so a count is always undone by what added it. */
+export function chipGenre(tags: string[][]): string {
+  const genre = tags.find((t) => t[0] === "genre")?.[1];
+  return typeof genre === "string" && genre.length <= MAX_CHIP_CHARS ? genre : "";
+}
+
+/** The hashtags a release carries into its search doc and the chip counts. */
+export function chipHashtags(tags: string[][]): string[] {
+  return tags
+    .filter((t) => t[0] === "t" && typeof t[1] === "string" && t[1].length > 0 && t[1].length <= MAX_CHIP_CHARS)
+    .slice(0, MAX_CHIP_TAGS)
+    .map((t) => t[1]);
+}
+
 export function buildMusicSearchDoc(event: MusicEventLike, kind: 31683 | 33123): MusicSearchDoc {
   const tags = event.tags;
   const dTag = tagValue(tags, "d") ?? "";
-  const hashtags = tags.filter((t) => t[0] === "t").map((t) => t[1]);
+  const hashtags = chipHashtags(tags);
 
   const pTags = tags.filter((t) => t[0] === "p" && t[1]);
   const hasRoles = pTags.some((t) => t[3]);
@@ -58,7 +79,7 @@ export function buildMusicSearchDoc(event: MusicEventLike, kind: 31683 | 33123):
     addressable_id: `${kind}:${event.pubkey}:${dTag}`,
     title: tagValue(tags, "title") ?? "",
     artist: tagValue(tags, "artist") ?? "",
-    genre: tagValue(tags, "genre") ?? "",
+    genre: chipGenre(tags),
     image_url: tagValue(tags, "image") ?? tagValue(tags, "thumb") ?? "",
     hashtags,
     pubkey: event.pubkey,

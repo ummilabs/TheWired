@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
@@ -36,8 +36,9 @@ const pictureUrl = z
 const NEW_SPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const RESERVED_SPACE_IDS = new Set(["dm"]);
 
-/** Whether the relay holds a NIP-29 group under this id. Errors count as yes. */
-async function relayGroupExists(id: string): Promise<boolean> {
+/** Whether the relay holds a NIP-29 group under this id; `null` when the
+ *  check itself failed (the caller refuses rather than guess). */
+async function relayGroupExists(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
   try {
     const rows = (await db.execute(
       sql`SELECT 1 FROM relay.groups WHERE group_id = ${id} LIMIT 1`,
@@ -47,7 +48,8 @@ async function relayGroupExists(id: string): Promise<boolean> {
     // No relay schema (a backend test DB without it) is not a clash.
     const e = err as { code?: string; cause?: { code?: string } };
     if ((e.code ?? e.cause?.code) === "42P01") return false;
-    return true;
+    log.error({ err }, "relay group lookup failed");
+    return null;
   }
 }
 
@@ -225,7 +227,14 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // An id the relay already hosts as a NIP-29 group belongs to that group:
     // the relay counts members of either world for the same id, so a platform
     // space over it would hand its creator the group's history.
-    if (await relayGroupExists(body.id)) {
+    const groupExists = await relayGroupExists(body.id, request.log);
+    if (groupExists === null) {
+      return reply.status(503).send({
+        error: "Could not check the space id, try again",
+        code: "RELAY_CHECK_UNAVAILABLE",
+      });
+    }
+    if (groupExists) {
       return reply.status(403).send({
         error: "A space with this id already exists and is owned by someone else",
         code: "SPACE_EXISTS",

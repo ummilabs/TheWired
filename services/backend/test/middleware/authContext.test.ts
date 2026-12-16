@@ -52,4 +52,14 @@ describe("authContext middleware", () => {
     const upper = await server.inject({ method: "GET", url: "/spaces/my-spaces", headers: { "x-auth-pubkey": LUNA.pubkey.toUpperCase() } });
     expect(upper.statusCode).toBe(401);
   });
+
+  it("drops an uppercase spelling for routes that read the header directly", async () => {
+    const res = await server.inject({
+      method: "POST",
+      url: "/music/play",
+      headers: { "x-auth-pubkey": LUNA.pubkey.toUpperCase() },
+      payload: { trackId: `31683:${LUNA.pubkey}:some-track` },
+    });
+    expect(res.statusCode).toBe(401);
+  });
 });

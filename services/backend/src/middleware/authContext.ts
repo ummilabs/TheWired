@@ -135,6 +135,9 @@ export function createAuthContext(opts: AuthContextOptions) {
       } catch {
         // Informational only: never let it fail the request.
       }
+    } else if (pubkey) {
+      // Routes that read x-auth-pubkey directly must not see it either.
+      delete request.headers[AUTH_PUBKEY_HEADER];
     }
     done();
   };
