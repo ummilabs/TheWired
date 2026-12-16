@@ -12,9 +12,80 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		Referrer-Policy "strict-origin-when-cross-origin"
-		X-Frame-Options "DENY"
 		-Server
 		defer
+	}
+	# Nothing may frame these sites except the oEmbed card, which exists to be
+	# framed (the backend sends it with its own CSP: frame-ancestors *, no
+	# script, and drops helmet's X-Frame-Options).
+	@frame_deny not path /embed/*
+	header @frame_deny {
+		X-Frame-Options "DENY"
+		defer
+	}
+}
+
+# The share pages, served the same on thewired.app and soot.win so the two
+# hosts can't drift. Everything here goes straight to the backend, not
+# through the gateway (backend routes/wellKnown.ts and routes/linkPreview.ts).
+# The backend brands each page by the Host it came in on; the AASA and
+# assetlinks JSON are identical on both.
+(share_routes) {
+	# Only the gateway may set these (after NIP-98 verification), so strip any a
+	# client sends: the backend reads X-Auth-Pubkey as the caller's identity.
+	request_header -X-Auth-Pubkey
+	request_header -X-Client-Ip
+	request_header -X-Gateway-Auth
+
+	# Universal links (iOS) / App Links (Android) for the soot mobile app.
+	# Apple fetches the AASA with no redirect allowed; both are JSON from backend.
+	handle /.well-known/apple-app-site-association {
+		reverse_proxy backend:3002
+	}
+	handle /.well-known/assetlinks.json {
+		reverse_proxy backend:3002
+	}
+
+	# Server-rendered OG share pages for every path soot claims as a universal
+	# link. With the app installed these open in-app; without it the visitor
+	# gets a "get soot" page, never a 404. Read-only: the API lives on
+	# api.thewired.app, behind the gateway.
+	#
+	# The matcher names the exact page shapes, because the backend mounts the
+	# real music API under the same /music prefix: a bare `path /music/*` let
+	# GET /music/browse, /music/tags/popular, /music/variants/<sha> and
+	# /music/access/<pubkey>/<slug> through here, anonymously and with no
+	# gateway rate limit. Shapes:
+	#   /music/{track|album|playlist}/<64-hex pubkey>/<slug>   (one segment)
+	#   /profile/<64-hex pubkey>
+	#   /space/<id>[/…]           id: letters, digits, _ -
+	#   /note/… /article/… /dm/… /invite/…
+	@share {
+		method GET HEAD
+		path_regexp share ^/(?:music/(?:track|album|playlist)/[0-9a-f]{64}/[^/]+|profile/[0-9a-f]{64}|space/[A-Za-z0-9_-]+(?:/.*)?|(?:note|article|dm|invite)/.+)$
+	}
+	handle @share {
+		reverse_proxy backend:3002
+	}
+	# Bare nostr entities at the root (soot.win/nevent1…): rewritten to the
+	# backend's /e/<entity>, which keeps the original path as the canonical URL.
+	@entity {
+		path_regexp entity ^/((?:npub1|nprofile1|nevent1|naddr1|note1)[0-9a-z]+)$
+		method GET HEAD
+	}
+	handle @entity {
+		rewrite * /e/{re.entity.1}
+		reverse_proxy backend:3002
+	}
+	# The pages' companions: the preview image (/og/<entity>.png), the oEmbed
+	# iframe card (/embed/<entity>), oEmbed discovery (/oembed?url=…) and the
+	# pages' own fonts and grain (/_share/v1/…, cached for a year).
+	@share_extra {
+		method GET HEAD
+		path_regexp share_extra ^/(?:og/[0-9a-z]+\.png|embed/[0-9a-z]+|oembed|_share/v1/[a-z0-9/._-]+)$
+	}
+	handle @share_extra {
+		reverse_proxy backend:3002
 	}
 }
 
@@ -60,59 +131,11 @@ livekit.thewired.app {
 
 thewired.app {
 	import security_headers
-
-	# The handles below reach the backend directly, not through the gateway. Only
-	# the gateway may set these (after NIP-98 verification), so strip any a
-	# client sends — the backend reads X-Auth-Pubkey as the caller's identity.
-	request_header -X-Auth-Pubkey
-	request_header -X-Client-Ip
-	request_header -X-Gateway-Auth
+	import share_routes
 
 	# NIP-05 identity verification — must be served from the root domain
 	handle /.well-known/nostr.json {
 		header Access-Control-Allow-Origin "*"
-		reverse_proxy backend:3002
-	}
-
-	# Universal links (iOS) / App Links (Android) for the soot mobile app.
-	# Apple fetches the AASA with no redirect allowed; both are JSON from backend.
-	handle /.well-known/apple-app-site-association {
-		reverse_proxy backend:3002
-	}
-	handle /.well-known/assetlinks.json {
-		reverse_proxy backend:3002
-	}
-
-	# Server-rendered OG share pages for every path soot claims as a universal
-	# link (backend routes/wellKnown.ts, pages in routes/linkPreview.ts). With
-	# the app installed these open in-app; without it the visitor gets a "get
-	# soot" page, never a 404. Read-only: the API lives on api.thewired.app,
-	# behind the gateway.
-	#
-	# The matcher names the exact page shapes, because the backend mounts the
-	# real music API under the same /music prefix: a bare `path /music/*` let
-	# GET /music/browse, /music/tags/popular, /music/variants/<sha> and
-	# /music/access/<pubkey>/<slug> through here, anonymously and with no
-	# gateway rate limit. Shapes:
-	#   /music/{track|album|playlist}/<64-hex pubkey>/<slug>   (one segment)
-	#   /profile/<64-hex pubkey>
-	#   /space/<id>[/…]           id: letters, digits, _ -
-	#   /note/… /article/… /dm/… /invite/…
-	@share {
-		method GET HEAD
-		path_regexp share ^/(?:music/(?:track|album|playlist)/[0-9a-f]{64}/[^/]+|profile/[0-9a-f]{64}|space/[A-Za-z0-9_-]+(?:/.*)?|(?:note|article|dm|invite)/.+)$
-	}
-	handle @share {
-		reverse_proxy backend:3002
-	}
-	# Bare nostr entities at the root (thewired.app/npub1…): rewritten to the
-	# backend's /e/<entity>, which keeps the original path as the canonical URL.
-	@entity {
-		path_regexp entity ^/((?:npub1|nprofile1|nevent1|naddr1|note1)[0-9a-z]+)$
-		method GET HEAD
-	}
-	handle @entity {
-		rewrite * /e/{re.entity.1}
 		reverse_proxy backend:3002
 	}
 
@@ -123,17 +146,22 @@ thewired.app {
 }
 
 # soot's own domains. soot.win is canonical; getsoot.app and the www names
-# redirect to it. The legal and support pages live on thewired.app (one copy,
-# generated from the app's own text) — the soot paths redirect there, so the
-# App Store privacy and support URLs can sit on the app's domain.
+# redirect to it. soot shares its links here: the share pages (same snippet
+# as thewired.app) and the universal-link files. The legal and support pages
+# live on thewired.app (one copy, generated from the app's own text) — the
+# soot paths redirect there, so the App Store privacy and support URLs can
+# sit on the app's domain. Everything else is the soot landing.
 soot.win {
 	import security_headers
+	import share_routes
 	redir /privacy https://thewired.app/privacy
 	redir /terms https://thewired.app/terms
 	redir /community-guidelines https://thewired.app/community-guidelines
 	redir /dmca https://thewired.app/dmca
 	redir /support https://thewired.app/support
-	reverse_proxy landing:8080
+	handle {
+		reverse_proxy landing:8080
+	}
 }
 
 www.soot.win, getsoot.app, www.getsoot.app {
