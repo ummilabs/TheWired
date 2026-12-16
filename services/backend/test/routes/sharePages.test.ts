@@ -84,6 +84,7 @@ beforeEach(async () => {
 afterAll(async () => {
   await deleteRelayEventsByPubkey(AUTHORS);
   await db.execute(sql`DELETE FROM relay.deleted_events WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
+  await db.execute(sql`DELETE FROM relay.deleted_addresses WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
   suspensionService.invalidate();
   await closeTestServer();
@@ -197,6 +198,18 @@ describe("reposts (kind 6 and 16)", () => {
     const html = (await get(`/e/${nevent(repost)}`)).payload;
     expect(html).toContain("<h1>Reposted article</h1>");
     expect(html).toContain("reposted by kai.wav");
+  });
+
+  it("an embedded original its author deleted by address here is not shown", async () => {
+    const article = mk(30023, [["d", "rp-deleted-art"], ["title", "Deleted by address"]], "Gone body.", LUNAR_SK); // never stored
+    await db.execute(
+      sql`INSERT INTO relay.deleted_addresses (kind, pubkey, d_tag, deleted_upto, deleted_by)
+          VALUES (30023, ${LUNAR}, 'rp-deleted-art', ${now()}, ${LUNAR})`,
+    );
+    const repost = await put(mk(16, [["e", article.id], ["k", "30023"]], JSON.stringify(article)));
+    const html = (await get(`/e/${nevent(repost)}`)).payload;
+    expect(html).not.toContain("Deleted by address");
+    expect(html).not.toContain("Gone body");
   });
 });
 

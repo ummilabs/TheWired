@@ -29,6 +29,8 @@ interface FakeRelay {
   reqs: number;
   filters: Array<Record<string, unknown>>;
   silent: boolean;
+  /** Answer a REQ that asks for kind 5s with CLOSED instead of EOSE. */
+  refuseDeletions: boolean;
   close(): Promise<void>;
 }
 
@@ -42,6 +44,7 @@ async function fakeRelay(): Promise<FakeRelay> {
     reqs: 0,
     filters: [],
     silent: false,
+    refuseDeletions: false,
     close: () => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }),
   };
   wss.on("connection", (ws) => {
@@ -52,6 +55,10 @@ async function fakeRelay(): Promise<FakeRelay> {
       if (relay.silent) return;
       const [, sub, ...filters] = msg as [string, string, ...Array<Record<string, unknown>>];
       relay.filters.push(...filters);
+      if (relay.refuseDeletions && filters.some((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(5))) {
+        ws.send(JSON.stringify(["CLOSED", sub, "restricted: not today"]));
+        return;
+      }
       for (const ev of relay.events) {
         const hit = filters.some((f) => {
           if (Array.isArray(f.ids) && !f.ids.includes(ev.id)) return false;
@@ -92,6 +99,7 @@ beforeEach(() => {
   relay.reqs = 0;
   relay.filters = [];
   relay.silent = false;
+  relay.refuseDeletions = false;
   stranger.reqs = 0;
 });
 
@@ -164,6 +172,35 @@ describe("fetch-on-miss", () => {
     const deletionFilters = relay.filters.filter((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(5));
     expect(deletionFilters.length).toBeGreaterThan(0);
     for (const f of deletionFilters) expect(f.authors).toEqual([PK]);
+  });
+
+  it("a deletion held only by a relay that dropped the note still hides it, whatever the link names", async () => {
+    const ev = mk(1, [], "deleted on the other relay");
+    const other = await fakeRelay();
+    cfg.shareFetchRelays = [relay.url, other.url];
+    try {
+      relay.events.push(ev); // this relay never honoured the deletion
+      other.events.push(mk(5, [["e", ev.id]], "")); // this one did, and dropped the note
+      for (const link of [nip19.noteEncode(ev.id), nip19.neventEncode({ id: ev.id, author: PK })]) {
+        const html = (await page(`/e/${link}`)).payload;
+        expect(html).toBe(await missing());
+        expect(html).not.toContain("deleted on the other relay");
+      }
+      // The relay without the note was asked for the author's deletions.
+      expect(other.filters.some((f) => Array.isArray(f.authors) && (f.authors as string[]).includes(PK))).toBe(true);
+    } finally {
+      cfg.shareFetchRelays = [relay.url];
+      await other.close();
+    }
+  });
+
+  it("a relay that won't answer the deletion question counts as a deletion", async () => {
+    const ev = mk(1, [], "unconfirmed");
+    relay.events.push(ev);
+    relay.refuseDeletions = true;
+    const html = (await page(`/e/${nip19.noteEncode(ev.id)}`)).payload;
+    expect(html).toBe(await missing());
+    expect(html).not.toContain("unconfirmed");
   });
 
   it("a stranger's deletion doesn't hide a note", async () => {

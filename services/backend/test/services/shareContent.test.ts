@@ -53,3 +53,21 @@ describe("segmentText", () => {
     }
   });
 });
+
+describe("articleExcerpt markdown", () => {
+  it("strips titled links and images, <...> targets and emphasis nested in bold", () => {
+    const md = [
+      'See [the docs](https://example.com/docs "The docs") and ![a chart](https://example.com/c.png "Chart").',
+      "",
+      "Open [this one](<https://example.com/a b>) please.",
+      "",
+      "Some **bold with *nested* emphasis** and ***both*** done.",
+    ].join("\n");
+    const { paragraphs } = articleExcerpt(md, 3);
+    expect(paragraphs).toEqual([
+      "See the docs and .",
+      "Open this one please.",
+      "Some bold with nested emphasis and both done.",
+    ]);
+  });
+});

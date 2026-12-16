@@ -282,12 +282,21 @@ export function descriptionOf(plain: string, max = 200): string {
  *  so the work stays linear in the input: article text is attacker-controlled
  *  and runs on the request path. Callers also cap the input (see
  *  `articleExcerpt`). */
+/** A link or image target, bounded: `(url)`, `(<url with spaces>)`, either
+ *  with an optional `"title"`. Each part has a length cap, so matching stays
+ *  linear on any input. */
+const MD_TARGET = String.raw`\((?:<[^>\n]{0,500}>|[^)\s]{0,500})(?:\s{1,10}"[^"\n]{0,200}")?\)`;
+const IMAGE_MD = new RegExp(String.raw`!\[[^\]\n]{0,300}\]` + MD_TARGET, "g");
+const LINK_MD = new RegExp(String.raw`\[([^\]\n]{0,300})\]` + MD_TARGET, "g");
+
 function stripInline(md: string): string {
   return md
-    .replace(/!\[[^\]\n]{0,300}\]\([^)\s]{0,500}\)/g, "")
-    .replace(/\[([^\]\n]{0,300})\]\([^)\s]{0,500}\)/g, "$1")
+    .replace(IMAGE_MD, "")
+    .replace(LINK_MD, "$1")
     .replace(/<[^<>\n]{0,200}>/g, "")
-    .replace(/\*\*([^*\n]{1,300})\*\*/g, "$1")
+    // Bold may hold single `*` (nested emphasis); the two alternatives never
+    // match the same character, so this can't backtrack.
+    .replace(/\*\*((?:[^*\n]|\*(?!\*)){1,300})\*\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}])__([^_\n]{1,300})__(?![\p{L}\p{N}])/gu, "$1")
     .replace(/\*([^*\s](?:[^*\n]{0,300}[^*\s])?)\*/g, "$1")
     .replace(/(?<![\p{L}\p{N}])_([^_\s](?:[^_\n]{0,300}[^_\s])?)_(?![\p{L}\p{N}])/gu, "$1")
@@ -314,8 +323,8 @@ const EXCERPT_SCAN_CHARS = 256 * 1024;
 
 /** Images, then links' `](url)` parts, dropped before counting words so
  *  neither counts as prose (as `stripInline` would). Bounded, so linear. */
-const IMAGE_MD_RE = /!\[[^\]\n]{0,300}\]\([^)\s]{0,500}\)/g;
-const LINK_TARGET_RE = /\]\([^)\s]{0,500}\)/g;
+const IMAGE_MD_RE = IMAGE_MD;
+const LINK_TARGET_RE = new RegExp(String.raw`\]` + MD_TARGET, "g");
 
 /**
  * The first prose paragraphs of a markdown article and what's left. Only the

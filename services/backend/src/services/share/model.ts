@@ -27,6 +27,7 @@ import {
   getPublicEvent,
   hasLocalAddressTrace,
   hasLocalTrace,
+  hasLocalTraceOf,
   isRenderableKind,
   parseAddress,
   passesCodeGate,
@@ -363,7 +364,7 @@ async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null)
   } else if (config.shareFetchOnMiss) {
     found = await fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays, author: t.author });
   }
-  if (!found || (await hasLocalTrace(t.id, found.pubkey))) return null;
+  if (!found || (await hasLocalTraceOf(found))) return null;
   return found;
 }
 
@@ -382,7 +383,9 @@ async function resolveAddress(t: AddressTarget): Promise<PublicEvent | null> {
     fetchPublicFromRelays({ type: "address", ...t }),
     hasLocalAddressTrace(t.kind, t.pubkey, t.d),
   ]);
-  return trace ? null : found;
+  if (trace || !found) return null;
+  // The version found elsewhere: deleted here by id, or removed by an operator?
+  return (await hasLocalTraceOf(found)) ? null : found;
 }
 
 async function resolveRef(ref: ShareRef): Promise<PublicEvent | null> {

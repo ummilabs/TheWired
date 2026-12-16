@@ -10,13 +10,16 @@
  *    private, loopback or metadata address) and must be `wss://`.
  *  - The whole lookup has a 2 s budget; each socket is closed at the end.
  *  - An event is accepted only if its id and signature verify, it is exactly
- *    what was asked for, none of the relays holds a deletion for it from its
- *    author, and it passes the public gate (kind allowlist, no `h`, no
- *    `visibility`, not expired, not ciphertext, author not suspended).
- *    Deletions are asked for by author (`authors: [pubkey]`), up front when
- *    the link names the author and otherwise in a second request once the
- *    event is in, so other people's kind 5s can't crowd the real one out of
- *    a relay's `limit`.
+ *    what was asked for, it passes the public gate (kind allowlist, no `h`,
+ *    no `visibility`, not expired, not ciphertext, author not suspended), and
+ *    EVERY relay asked has answered, to EOSE, that it holds no deletion of it
+ *    from its author. A relay that held the deletion has usually dropped the
+ *    event itself, so the relays that returned the event are not enough; a
+ *    relay that doesn't answer in time counts as a deletion. Deletions are
+ *    asked for by author (`authors: [pubkey]`), so other people's kind 5s
+ *    can't crowd the real one out of a relay's `limit`: in the first request
+ *    when the link names the author, otherwise in a second one once any
+ *    relay has returned the event.
  *  - Callers only fetch when the database holds no trace of the event
  *    (`hasLocalTrace`), so a copy elsewhere never undoes a deletion here.
  *  - Results are cached in memory: hits for 10 minutes, misses for 1 minute,
@@ -36,6 +39,9 @@ export type FetchTarget =
   | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[] };
 
 const BUDGET_MS = 2000;
+/** The first request (find the event) ends by here, so the second one (its
+ *  author's deletions, from every relay) always has some of the budget. */
+const FIND_MS = 1300;
 const MAX_RELAYS = 3;
 const MAX_MESSAGE_CHARS = 256 * 1024;
 const MAX_EVENTS_PER_RELAY = 20;
@@ -158,55 +164,47 @@ function isEventShape(v: unknown): v is PublicEvent {
 }
 
 interface RelayAnswer {
-  found: PublicEvent | null;
-  deletions: PublicEvent[];
+  /** Verified events the relay sent for the request. */
+  events: PublicEvent[];
+  /** Whether the relay ended the request with EOSE (not CLOSED, not silence). */
+  complete: boolean;
 }
 
-const NOTHING: RelayAnswer = { found: null, deletions: [] };
+const UNANSWERED: RelayAnswer = { events: [], complete: false };
 
-/**
- * Ask one relay; resolves with what it returned before EOSE or the deadline.
- * When the first request didn't already ask for the found event's author's
- * deletions, a second request does, before the socket closes.
- */
-function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayAnswer> {
+/** One request to one relay: what it sent before EOSE, the deadline or a
+ *  close. Never rejects. */
+function askRelay(url: string, filters: Array<Record<string, unknown>>, deadline: number): Promise<RelayAnswer> {
   return new Promise((resolve) => {
     let ws: WebSocket;
     try {
       ws = openSocket(url);
     } catch {
-      resolve(NOTHING);
+      resolve(UNANSWERED);
       return;
     }
-    const tag = Math.random().toString(36).slice(2, 10);
-    const firstSub = `share-${tag}`;
-    const deletionSub = `share-${tag}-del`;
-    const open = new Set<string>();
-    const asked = askedDeletionsOf(t);
-    let found: PublicEvent | null = null;
-    const deletions: PublicEvent[] = [];
-    let seen = 0;
+    const sub = `share-${Math.random().toString(36).slice(2, 10)}`;
+    const events: PublicEvent[] = [];
+    let complete = false;
+    let subscribed = false;
     let done = false;
     const finish = () => {
       if (done) return;
       done = true;
       clearTimeout(timer);
       try {
-        if (ws.readyState === WebSocket.OPEN) for (const sub of open) ws.send(JSON.stringify(["CLOSE", sub]));
+        if (subscribed && !complete && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(["CLOSE", sub]));
         ws.close();
       } catch {
         // already closed
       }
-      resolve({ found, deletions });
-    };
-    const send = (sub: string, filters: Array<Record<string, unknown>>) => {
-      open.add(sub);
-      ws.send(JSON.stringify(["REQ", sub, ...filters]));
+      resolve({ events, complete });
     };
     const timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
     ws.onopen = () => {
       try {
-        send(firstSub, filtersFor(t));
+        ws.send(JSON.stringify(["REQ", sub, ...filters]));
+        subscribed = true;
       } catch {
         finish();
       }
@@ -221,30 +219,19 @@ function askRelay(url: string, t: FetchTarget, deadline: number): Promise<RelayA
       } catch {
         return;
       }
-      if (!Array.isArray(data) || typeof data[1] !== "string" || !open.has(data[1])) return;
-      const sub = data[1];
-      if (data[0] === "EOSE" || data[0] === "CLOSED") {
-        open.delete(sub);
-        if (sub === firstSub && found && found.pubkey !== asked) {
-          try {
-            send(deletionSub, [deletionFilter(t, found.pubkey)]);
-            return;
-          } catch {
-            // fall through: finish with what we have
-          }
-        }
-        if (open.size === 0) finish();
+      if (!Array.isArray(data) || data[1] !== sub) return;
+      if (data[0] === "EOSE") {
+        complete = true;
+        finish();
         return;
       }
-      if (data[0] !== "EVENT" || ++seen > MAX_EVENTS_PER_RELAY) return;
+      if (data[0] === "CLOSED") {
+        finish();
+        return;
+      }
+      if (data[0] !== "EVENT" || events.length >= MAX_EVENTS_PER_RELAY) return;
       const ev = data[2];
-      if (!isEventShape(ev) || !verifyEvent(ev)) return;
-      if (ev.kind === 5) {
-        deletions.push(ev);
-        return;
-      }
-      if (sub !== firstSub || !matches(t, ev)) return;
-      if (!found || ev.created_at > found.created_at) found = ev;
+      if (isEventShape(ev) && verifyEvent(ev)) events.push(ev);
     };
   });
 }
@@ -256,21 +243,56 @@ async function dialable(url: string): Promise<boolean> {
   return check.ok;
 }
 
+/** `askRelay` behind the dial check, which counts against the same deadline
+ *  (a DNS lookup that hangs must not hold the request past its budget). */
+async function ask(url: string, filters: Array<Record<string, unknown>>, deadline: number): Promise<RelayAnswer> {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return UNANSWERED;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const ok = await Promise.race([
+    dialable(url).catch(() => false),
+    new Promise<boolean>((r) => {
+      timer = setTimeout(() => r(false), remaining);
+    }),
+  ]);
+  clearTimeout(timer);
+  return ok ? askRelay(url, filters, deadline) : UNANSWERED;
+}
+
 async function lookup(t: FetchTarget): Promise<PublicEvent | null> {
-  const deadline = Date.now() + BUDGET_MS;
+  const started = Date.now();
+  const deadline = started + BUDGET_MS;
   const relays = relaysFor(t.relays);
-  const asks = relays.map(async (url) => ((await dialable(url)) ? askRelay(url, t, deadline) : NOTHING));
-  const answers = await Promise.all(asks);
+  if (relays.length === 0) return null;
+
+  // 1. The event (and its author's deletions, when the link names the author).
+  const first = await Promise.all(relays.map((url) => ask(url, filtersFor(t), started + FIND_MS)));
   let best: PublicEvent | null = null;
-  for (const { found } of answers) {
-    if (found && (!best || found.created_at > best.created_at)) best = found;
+  for (const { events } of first) {
+    for (const ev of events) {
+      if (ev.kind !== 5 && matches(t, ev) && (!best || ev.created_at > best.created_at)) best = ev;
+    }
   }
   if (!best || !passesCodeGate(best)) return null;
   const target = best;
-  // A deletion any of the relays holds from the author wins.
-  if (answers.some((a) => a.deletions.some((d) => deletes(t, target, d)))) return null;
-  if (await suspensionService.isSuspended(best.pubkey)) return null;
-  return { ...best, created_at: Number(best.created_at) };
+
+  // 2. Every relay says which deletions of it it holds from its author. A
+  //    relay whose first answer already covered that author is not asked
+  //    again; any relay that doesn't answer to EOSE counts as a deletion.
+  //    For an address, the found version's id is new information: its
+  //    author may have deleted that version by `e` tag, so always ask.
+  const askedFirst = t.type === "event" && askedDeletionsOf(t) === target.pubkey;
+  const secondFilters =
+    t.type === "event"
+      ? [deletionFilter(t, target.pubkey)]
+      : [deletionFilter(t, target.pubkey), { kinds: [5], authors: [target.pubkey], "#e": [target.id], limit: 10 }];
+  const deletionAnswers = await Promise.all(
+    relays.map((url, i) => (askedFirst && first[i].complete ? first[i] : ask(url, secondFilters, deadline))),
+  );
+  if (deletionAnswers.some((a) => !a.complete)) return null;
+  if (deletionAnswers.some((a) => a.events.some((d) => deletes(t, target, d)))) return null;
+  if (await suspensionService.isSuspended(target.pubkey)) return null;
+  return { ...target, created_at: Number(target.created_at) };
 }
 
 /** A public event from the allowlisted relays, or null. Never throws. */

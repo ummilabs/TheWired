@@ -315,6 +315,40 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
   }
 }
 
+/**
+ * For a copy found elsewhere (a repost's embedded original, a relay fetch):
+ * whether anything here says it must not be shown. By id, as `hasLocalTrace`
+ * with its author. By address, when it is addressable: a recorded address
+ * deletion or a stored kind 5 from the author naming the address, made at or
+ * after this version; or an operator removal of any version (the removal
+ * keeps the event, so its `d` is known). Errors count as a trace (deny).
+ */
+export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
+  if (await hasLocalTrace(ev.id, ev.pubkey)) return true;
+  if (ev.kind < 30000 || ev.kind >= 40000 || !HEX64.test(ev.pubkey)) return false;
+  const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
+  const coord = `${ev.kind}:${ev.pubkey}:${d}`;
+  const createdAt = Number(ev.created_at);
+  try {
+    const [row] = (await db.execute(
+      sql`SELECT (
+            EXISTS (SELECT 1 FROM relay.deleted_addresses
+                     WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
+                       AND deleted_upto >= ${createdAt})
+            OR EXISTS (SELECT 1 FROM relay.events k
+                        WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
+                          AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
+            OR EXISTS (SELECT 1 FROM relay.tombstones tb
+                        WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
+                          AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))
+          ) AS present`,
+    )) as unknown as Array<{ present: boolean }>;
+    return row?.present !== false;
+  } catch {
+    return true;
+  }
+}
+
 /** Same as `hasLocalTrace` for an address. */
 export async function hasLocalAddressTrace(kind: number, pubkey: string, d: string): Promise<boolean> {
   try {

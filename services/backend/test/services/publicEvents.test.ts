@@ -14,6 +14,7 @@ import {
   getPublicAddresses,
   getPublicEvent,
   hasLocalTrace,
+  hasLocalTraceOf,
   isCiphertextShaped,
   passesCodeGate,
   type PublicEvent,
@@ -250,5 +251,52 @@ describe("hasLocalTrace", () => {
     await put(mk(5, [["e", target]], "", BOB_SK));
     expect(await hasLocalTrace(target, BOB)).toBe(true);
     expect(await hasLocalTrace(target, ALICE)).toBe(false);
+  });
+});
+
+describe("hasLocalTraceOf (a copy found elsewhere)", () => {
+  it("is false for a version nothing here touches", async () => {
+    expect(await hasLocalTraceOf(mk(30023, [["d", "trace-none"]], "Body."))).toBe(false);
+    expect(await hasLocalTraceOf(mk(1, [], "a note"))).toBe(false);
+  });
+
+  it("counts an address deletion made at or after the version, not before", async () => {
+    const version = mk(30023, [["d", "trace-addr-del"]], "Body.", ALICE_SK, now() - 600);
+    await db.execute(
+      sql`INSERT INTO relay.deleted_addresses (kind, pubkey, d_tag, deleted_upto, deleted_by)
+          VALUES (30023, ${ALICE}, 'trace-addr-del', ${version.created_at - 1}, ${ALICE})`,
+    );
+    expect(await hasLocalTraceOf(version)).toBe(false);
+    await db.execute(
+      sql`UPDATE relay.deleted_addresses SET deleted_upto = ${version.created_at}
+          WHERE kind = 30023 AND pubkey = ${ALICE} AND d_tag = 'trace-addr-del'`,
+    );
+    expect(await hasLocalTraceOf(version)).toBe(true);
+  });
+
+  it("counts the author's stored kind 5 naming the address, not a stranger's", async () => {
+    const version = mk(30023, [["d", "trace-a-kind5"]], "Body.", ALICE_SK, now() - 600);
+    await put(mk(5, [["a", `30023:${ALICE}:trace-a-kind5`]], "", BOB_SK, now()));
+    expect(await hasLocalTraceOf(version)).toBe(false);
+    await put(mk(5, [["a", `30023:${ALICE}:trace-a-kind5`]], "", ALICE_SK, now()));
+    expect(await hasLocalTraceOf(version)).toBe(true);
+  });
+
+  it("counts an operator removal of any version of the address until it is restored", async () => {
+    const removed = mk(31683, [["d", "trace-removed"], ["title", "Gone"]], "", ALICE_SK, now() - 900);
+    const elsewhere = mk(31683, [["d", "trace-removed"], ["title", "Gone, newer copy"]], "", ALICE_SK, now() - 300);
+    await db.execute(
+      sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, event, removed_by)
+          VALUES (${removed.id}, ${ALICE}, 31683, ${JSON.stringify(removed)}::jsonb, 'op')`,
+    );
+    expect(await hasLocalTraceOf(elsewhere)).toBe(true);
+    await db.execute(sql`UPDATE relay.tombstones SET restored_at = NOW(), restored_by = 'op' WHERE event_id = ${removed.id}`);
+    expect(await hasLocalTraceOf(elsewhere)).toBe(false);
+  });
+
+  it("counts the author's deletion of the version's id", async () => {
+    const version = mk(30023, [["d", "trace-by-id"]], "Body.");
+    await put(mk(5, [["e", version.id]], "", ALICE_SK, now()));
+    expect(await hasLocalTraceOf(version)).toBe(true);
   });
 });
