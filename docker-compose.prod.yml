@@ -273,7 +273,9 @@ services:
       # Empty = trust nobody: every client is then keyed by the proxy's
       # address, and X-Forwarded-Proto is dropped too, so NIP-98 checks the
       # signed https:// URL against http:// and authenticated requests fail.
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
+      # Required: compose refuses to start without it rather than run a gateway
+      # that answers every signed-in request with 401.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:?set TRUSTED_PROXIES to the reverse proxy's Docker subnet}
     depends_on:
       backend:
         condition: service_started
