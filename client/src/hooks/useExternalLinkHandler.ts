@@ -33,11 +33,26 @@ export function classifyLink(
 }
 
 /**
+ * Marks an anchor to a page the app shows itself (`AppLink`: a profile, space
+ * or music link on the platform's own web host). Its href is the web URL, but
+ * a plain click is the component's to handle: it navigates in the app, so the
+ * interceptor below only keeps the webview from following the href. A click
+ * with a modifier key asks for the web page and goes to the system browser
+ * like any other external link.
+ */
+export const APP_LINK_ATTR = "data-app-link";
+
+function hasModifier(e: MouseEvent): boolean {
+  return e.metaKey || e.ctrlKey || e.shiftKey || e.altKey;
+}
+
+/**
  * Global click interceptor for the Tauri webview: any anchor whose RESOLVED
  * origin differs from the app's is external and never navigates the privileged
  * window — http(s)/mailto go to the system browser, everything else is dropped.
  * (The Rust `on_navigation` guard is the backstop for non-anchor navigations.)
- * In web context this is a no-op.
+ * An `APP_LINK_ATTR` anchor clicked without a modifier is left to its own
+ * handler (and never followed). In web context this is a no-op.
  */
 export function useExternalLinkHandler() {
   useEffect(() => {
@@ -49,6 +64,13 @@ export function useExternalLinkHandler() {
 
       const href = anchor.getAttribute("href");
       if (!href) return;
+
+      if (anchor.hasAttribute(APP_LINK_ATTR) && !hasModifier(e)) {
+        // Capture runs before React's handlers: stopping the event here would
+        // keep AppLink from navigating. Only the webview's own follow is cancelled.
+        e.preventDefault();
+        return;
+      }
 
       const decision = classifyLink(href);
       if (decision.action === "inapp") return;
