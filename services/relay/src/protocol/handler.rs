@@ -331,6 +331,13 @@ async fn handle_event(
         )];
     }
 
+    // The size limits advertised in NIP-11 (`max_event_tags`,
+    // `max_content_length`), checked before the signature like the bounds
+    // above. Group state the relay signs itself never comes through here.
+    if let Some(reason) = crate::nostr::event::size_limit_violation(&event) {
+        return vec![ok_frame(&event.id, false, &reason)];
+    }
+
     // NIP-40: an already-expired event is dropped on receipt.
     if wrap_gate::is_expired(&event, wrap_gate::unix_now()) {
         return vec![ok_frame(&event.id, false, "invalid: event expired")];

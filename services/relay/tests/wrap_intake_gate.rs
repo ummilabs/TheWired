@@ -546,13 +546,18 @@ async fn oversized_10050_is_handled_in_linear_time() {
     let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
     let (state, tx) = make_app_state_with(pool, enforce);
     let bob = TestIdentity::from_seed(2);
-    // 5,000 relay tags with ours last. (A real socket caps the frame size
-    // before this; the gate itself must stay linear whatever gets through.)
+    // 5,000 relay tags with ours last. Over EVENT a list is now capped at
+    // MAX_EVENT_TAGS, but one stored before that cap can be this long, so it
+    // goes into the store directly: the gate must stay linear whatever is
+    // stored.
     let mut relays: Vec<String> = (0..5_000).map(|i| format!("wss://relay{i}.example.com")).collect();
     relays.push(RELAY.to_string());
-    let refs: Vec<&str> = relays.iter().map(String::as_str).collect();
-    let (_, ok) = publish_list(&state, &tx, &bob, KIND_DM_RELAY_LIST, &refs, now()).await;
-    assert_eq!(ok[2], true, "{ok}");
+    let tags = relays
+        .iter()
+        .map(|r| vec!["relay".to_string(), r.clone()])
+        .collect();
+    let list = sign_event(&bob, KIND_DM_RELAY_LIST, tags, "", now());
+    assert!(state.pool.store_event(&list).await.unwrap());
     let mut anon = Conn::new(None);
     let started = std::time::Instant::now();
     let wrap = wrap_for(&bob.pubkey, 1, now(), vec![]);
