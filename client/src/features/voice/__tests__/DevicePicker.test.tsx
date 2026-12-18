@@ -59,6 +59,20 @@ describe("Let voices overlap", () => {
     expect(getMediaPrefs().echoCancellation).toBe(true);
   });
 
+  it("Settings shows the saved choice, not the switch that is on for this call", () => {
+    render(<DevicePicker showOverlap showProcessing />);
+    fireEvent.click(screen.getByRole("switch", { name: "Let voices overlap" }));
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+    const settings = screen.getByRole("switch", { name: "Echo cancellation" });
+    expect(settings.getAttribute("aria-checked")).toBe("true");
+
+    // Choosing in Settings saves it and replaces the call's switch.
+    fireEvent.click(settings);
+    expect(settings.getAttribute("aria-checked")).toBe("false");
+    act(() => endCallMediaOverrides());
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+  });
+
   it("is not shown where it was not asked for", () => {
     render(<DevicePicker showProcessing />);
     expect(screen.queryByRole("switch", { name: "Let voices overlap" })).toBeNull();

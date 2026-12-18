@@ -26,6 +26,7 @@ import { getCachedAudio } from "@/lib/db/audioCache";
 import { resolveMusicAccess } from "@/lib/cache/tokenCache";
 import { loadHls } from "@/lib/media/hls";
 import { createLogger } from "@/lib/debug/logger";
+import { hasRecentMicCaptureStart, takeRecentMicCaptureStart } from "@/lib/audio/micCapture";
 import type { RepeatMode } from "@/types/music";
 
 const log = createLogger("music");
@@ -222,10 +223,12 @@ let lastPositionUpdate = 0;
 // entirely unplayable queue. Reset once playback actually progresses.
 let consecutiveErrors = 0;
 
-// When we last resumed after a pause nobody asked for (0 = never).
-let lastUnaskedResumeAt = 0;
-/** Paused again this soon after that resume: stop fighting, accept the stop. */
-const UNASKED_PAUSE_RETRY_MS = 1000;
+// When an audio device last came or went (AirPods connecting or dropping).
+let lastDeviceChangeAt = Number.NEGATIVE_INFINITY;
+/** A device change this close to a pause makes it a stop. */
+const DEVICE_CHANGE_WINDOW_MS = 3_000;
+/** How long to wait after a pause for a device change that explains it. */
+const PAUSE_DECISION_MS = 500;
 
 // ── Module-level audio event listeners (registered once, not per-component) ──
 // This prevents the bug where multiple components calling useAudioPlayer()
@@ -261,6 +264,10 @@ function setupAudioListeners() {
     }
   });
 
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+    lastDeviceChangeAt = Date.now();
+  });
+
   el.addEventListener("pause", () => {
     // Played again before this event ran (a quick pause/play): nothing to do.
     if (!el.paused) return;
@@ -270,21 +277,28 @@ function setupAudioListeners() {
       store.dispatch(setIsPlaying(false));
       return;
     }
-    // The WebView paused it on its own: an audio route change (an AirPlay
-    // speaker dropping, the mic starting voice processing) or an
-    // interruption. That used to read as the user stopping the music, so it
-    // stayed stopped. Resume once; if it pauses again straight away, or
-    // resuming needs a gesture, accept the stop.
-    if (Date.now() - lastUnaskedResumeAt < UNASKED_PAUSE_RETRY_MS) {
-      log.warn("music paused again right after resuming; leaving it paused");
+    // The WebView paused it on its own. The one such pause we undo is the
+    // one our own mic start can cause (on macOS, voice processing for a call
+    // or the mic meter). Any other is a stop, as in every other player: above
+    // all the pause after an output device goes away, when resuming would
+    // play out of the Mac's speakers.
+    if (!hasRecentMicCaptureStart()) {
       store.dispatch(setIsPlaying(false));
       return;
     }
-    log.warn("music was paused by the WebView, resuming");
-    lastUnaskedResumeAt = Date.now();
-    el.play().catch(() => {
-      if (el.paused) store.dispatch(setIsPlaying(false));
-    });
+    // Wait a moment: the device change that explains a pause can land after it.
+    setTimeout(() => {
+      if (!el.paused || !store.getState().music.player.isPlaying) return;
+      const deviceChanged = Date.now() - lastDeviceChangeAt <= DEVICE_CHANGE_WINDOW_MS;
+      if (deviceChanged || !takeRecentMicCaptureStart()) {
+        store.dispatch(setIsPlaying(false));
+        return;
+      }
+      log.warn("music paused as the microphone started; resuming");
+      el.play().catch(() => {
+        if (el.paused) store.dispatch(setIsPlaying(false));
+      });
+    }, PAUSE_DECISION_MS);
   });
 
   el.addEventListener("play", () => {
@@ -537,6 +551,11 @@ export function useAudioPlayer() {
     navigator.mediaSession.setActionHandler("pause", () => dispatch(setIsPlaying(false)));
     navigator.mediaSession.setActionHandler("previoustrack", () => dispatch(prevTrack()));
     navigator.mediaSession.setActionHandler("nexttrack", () => dispatch(nextTrack()));
+    try {
+      navigator.mediaSession.setActionHandler("stop", () => dispatch(setIsPlaying(false)));
+    } catch {
+      // Older engines throw on actions they don't know.
+    }
     navigator.mediaSession.setActionHandler("seekto", (details) => {
       if (details.seekTime !== undefined) {
         getAudio().currentTime = details.seekTime;

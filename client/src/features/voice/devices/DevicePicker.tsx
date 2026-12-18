@@ -3,7 +3,7 @@ import { cn } from "@/lib/utils";
 import { supportsAudioOutputSelection, isMacOS } from "@/lib/platform";
 import type { MediaDeviceInfo } from "@/lib/webrtc/mediaDevices";
 import { useMediaDevices } from "./useMediaDevices";
-import { useMediaPrefs } from "./useMediaPrefs";
+import { useMediaPrefs, useSavedMediaPrefs } from "./useMediaPrefs";
 import { setCallEchoCancellation } from "@/lib/webrtc/mediaPrefs";
 import { Toggle } from "@/components/ui/Toggle";
 
@@ -26,6 +26,8 @@ interface DevicePickerProps {
 export function DevicePicker({ compact, showProcessing, showOverlap, hideCamera }: DevicePickerProps) {
   const d = useMediaDevices({ video: !hideCamera });
   const [prefs, update] = useMediaPrefs();
+  // Settings shows (and changes) the saved choice, not a call-only override.
+  const saved = useSavedMediaPrefs();
 
   return (
     <div className={cn("flex flex-col", compact ? "gap-2" : "gap-4")}>
@@ -94,19 +96,19 @@ export function DevicePicker({ compact, showProcessing, showOverlap, hideCamera 
           <Toggle
             label="Echo cancellation"
             description="Stops the other side hearing themselves through your speakers. It also lowers your voice while someone else is talking, so turn it off with a headset if people can't talk over each other."
-            checked={prefs.echoCancellation}
+            checked={saved.echoCancellation}
             onChange={(v) => update({ echoCancellation: v })}
           />
           <Toggle
             label="Noise suppression"
             description="Filters fans, keyboards and background hum, and isolates your voice where the system supports it. Turn off if soft speech is being cut."
-            checked={prefs.noiseSuppression}
+            checked={saved.noiseSuppression}
             onChange={(v) => update({ noiseSuppression: v })}
           />
           <Toggle
             label="Automatic gain control"
             description="Evens out your volume. Turn off if your voice pumps louder and quieter."
-            checked={prefs.autoGainControl}
+            checked={saved.autoGainControl}
             onChange={(v) => update({ autoGainControl: v })}
           />
         </div>

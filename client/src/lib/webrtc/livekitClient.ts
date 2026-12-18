@@ -17,12 +17,12 @@ import {
 import {
   getMediaPrefs,
   subscribeMediaPrefs,
-  endCallMediaOverrides,
   audioProcessingChanged,
   audioProcessingConstraints,
   type MediaPrefs,
 } from "./mediaPrefs";
 import { supportsAudioOutputSelection, isWindows } from "../platform";
+import { noteMicCaptureStart } from "../audio/micCapture";
 import type { TileSource } from "@/types/calling";
 import { store } from "@/store";
 import {
@@ -566,9 +566,6 @@ export async function connectToRoom(
     latestRoom = null;
     cleanupListenTogether();
     clearRemoteAudio();
-    // "Let voices overlap" was for this call only: the next one starts with
-    // the saved echo cancellation.
-    endCallMediaOverrides();
     store.dispatch(disconnectRoom());
     notifyTopology();
     // The room singleton is shared between voice channels and 1:1 calls;
@@ -720,7 +717,6 @@ onAbandonMediaSessions(async () => {
   const pending = latestRoom && latestRoom !== currentRoom ? latestRoom : null;
   await disconnectFromRoom();
   if (pending) await pending.disconnect().catch(() => {});
-  endCallMediaOverrides();
 });
 
 // A remote audio element the WebView paused and would not let us resume
@@ -753,6 +749,9 @@ export async function resumeAudioPlayback(): Promise<void> {
  */
 export async function setMicrophoneEnabled(enabled: boolean): Promise<void> {
   if (!currentRoom) return;
+  // Starting the mic may make the WebView pause music (macOS voice
+  // processing); the player may undo that one pause.
+  if (enabled) noteMicCaptureStart();
   await currentRoom.localParticipant.setMicrophoneEnabled(enabled);
 }
 
@@ -858,6 +857,7 @@ export async function switchMediaDevice(
 ): Promise<boolean> {
   if (!currentRoom) return false;
   if (kind === "audiooutput" && !supportsAudioOutputSelection) return false;
+  if (kind === "audioinput") noteMicCaptureStart();
   try {
     await currentRoom.switchActiveDevice(kind, deviceId ?? "default");
     return true;
@@ -875,6 +875,7 @@ async function restartMicrophone(prefs: MediaPrefs): Promise<void> {
   const pub = currentRoom?.localParticipant.getTrackPublication(Track.Source.Microphone);
   const track = pub?.track as LocalAudioTrack | undefined;
   if (!track || typeof track.restartTrack !== "function") return;
+  noteMicCaptureStart();
   try {
     await track.restartTrack({
       deviceId: prefs.audioInput ?? undefined,

@@ -20,6 +20,7 @@ import {
   DEFAULT_PARTICIPANT_AUDIO,
   setCallEchoCancellation,
   endCallMediaOverrides,
+  getSavedMediaPrefs,
   __resetMediaPrefsForTests,
   __reloadMediaPrefsForTests,
 } from "../mediaPrefs";
@@ -119,6 +120,16 @@ describe("call-only echo cancellation", () => {
     expect(getMediaPrefs()).toMatchObject({ audioInput: "mic-2", echoCancellation: false });
     endCallMediaOverrides();
     expect(getMediaPrefs()).toMatchObject({ audioInput: "mic-2", echoCancellation: true });
+  });
+
+  it("tells listeners when only the saved value changed, so Settings shows it", () => {
+    setCallEchoCancellation(false);
+    const fn = vi.fn();
+    const off = subscribeMediaPrefs(fn);
+    setMediaPrefs({ echoCancellation: false }); // in force: still off; saved: now off
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(getSavedMediaPrefs().echoCancellation).toBe(false);
+    off();
   });
 
   it("a choice in Settings replaces it", () => {

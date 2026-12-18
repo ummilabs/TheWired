@@ -27,6 +27,8 @@ let installed = false;
 /** Uses in progress (a tone playing, a level meter open). */
 let holds = 0;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
+/** A suspend() was sent and has not settled: `state` still reads "running". */
+let suspending = false;
 /** How long the context stays up after its last use, so a ring every few
  *  seconds doesn't stop and restart the output between bursts. */
 export const SHARED_AUDIO_IDLE_MS = 5_000;
@@ -46,7 +48,14 @@ function scheduleIdleSuspend(): void {
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
     idleTimer = null;
-    if (holds === 0 && ctx?.state === "running") void ctx.suspend().catch(() => {});
+    if (holds !== 0 || ctx?.state !== "running") return;
+    suspending = true;
+    void ctx
+      .suspend()
+      .catch(() => {})
+      .finally(() => {
+        suspending = false;
+      });
   }, SHARED_AUDIO_IDLE_MS);
 }
 
@@ -58,6 +67,10 @@ function scheduleIdleSuspend(): void {
 export function holdSharedAudioContext(): { ctx: AudioContext; release: () => void } | null {
   const c = getSharedAudioContext();
   if (!c) return null;
+  // A suspend still in flight reads as "running", so getSharedAudioContext
+  // did not resume it, and it would land after this hold began. Queue a
+  // resume behind it (the context runs them in order).
+  if (suspending) void c.resume().catch(() => {});
   holds++;
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -109,6 +122,7 @@ export function __resetSharedAudioContext(): void {
   ctx = null;
   installed = false;
   holds = 0;
+  suspending = false;
   if (idleTimer) clearTimeout(idleTimer);
   idleTimer = null;
 }

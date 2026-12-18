@@ -21,12 +21,14 @@ class FakeAudioContext {
   state: AudioContextState = "suspended";
   currentTime = 0;
   destination = {};
-  resume = vi.fn(async () => {
+  /** Like a real context, suspend/resume take effect in the order called. */
+  queue: Promise<void> = Promise.resolve();
+  resume = vi.fn(() => (this.queue = this.queue.then(() => {
     this.state = "running";
-  });
-  suspend = vi.fn(async () => {
+  })));
+  suspend = vi.fn(() => (this.queue = this.queue.then(() => {
     this.state = "suspended";
-  });
+  })));
   constructor() {
     FakeAudioContext.last = this;
   }
@@ -98,6 +100,36 @@ describe("shared AudioContext lifetime", () => {
     const held = holdSharedAudioContext()!;
     await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_MS);
     expect(ctx().suspend).not.toHaveBeenCalled();
+    held.release();
+  });
+
+  it("a hold taken while a suspend is still settling ends up running", async () => {
+    // A real suspend() takes a moment; "state" reads "running" until it lands.
+    let land: () => void = () => {};
+    holdSharedAudioContext()!.release();
+    await vi.advanceTimersByTimeAsync(0);
+    ctx().suspend.mockImplementationOnce(
+      () =>
+        (ctx().queue = ctx().queue.then(
+          () =>
+            new Promise<void>((resolve) => {
+              land = () => {
+                ctx().state = "suspended";
+                resolve();
+              };
+            }),
+        )),
+    );
+    await vi.advanceTimersByTimeAsync(SHARED_AUDIO_IDLE_MS);
+    expect(ctx().suspend).toHaveBeenCalledTimes(1);
+    expect(ctx().state).toBe("running");
+
+    ctx().resume.mockClear();
+    const held = holdSharedAudioContext()!;
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx().resume).toHaveBeenCalled();
+    expect(ctx().state).toBe("running");
     held.release();
   });
 

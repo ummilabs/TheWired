@@ -95,9 +95,13 @@ function samePrefs(a: MediaPrefs, b: MediaPrefs): boolean {
   return (Object.keys(a) as (keyof MediaPrefs)[]).every((k) => a[k] === b[k]);
 }
 
-/** Store new saved prefs and override; persist and notify on a real change. */
+/**
+ * Store new saved prefs and override; persist, and notify when either what
+ * is in force or what is saved changed (Settings shows the saved values).
+ */
 function commit(nextSaved: MediaPrefs, nextOverride: boolean | null): MediaPrefs {
-  if (nextSaved !== prefs) writeJSON(PREFS_KEY, nextSaved);
+  const savedChanged = nextSaved !== prefs;
+  if (savedChanged) writeJSON(PREFS_KEY, nextSaved);
   prefs = nextSaved;
   callEchoCancellation = nextOverride;
   const prev = effective;
@@ -105,15 +109,22 @@ function commit(nextSaved: MediaPrefs, nextOverride: boolean | null): MediaPrefs
     nextOverride === null || nextOverride === nextSaved.echoCancellation
       ? nextSaved
       : { ...nextSaved, echoCancellation: nextOverride };
-  if (samePrefs(next, prev)) return prev;
-  effective = next;
-  for (const fn of prefsListeners) fn(effective, prev);
+  const inForceChanged = !samePrefs(next, prev);
+  if (inForceChanged) effective = next;
+  if (inForceChanged || savedChanged) {
+    for (const fn of prefsListeners) fn(effective, prev);
+  }
   return effective;
 }
 
 /** The preferences in force: the saved ones, plus a call-only override. */
 export function getMediaPrefs(): MediaPrefs {
   return effective;
+}
+
+/** The saved preferences alone, without a call-only override (Settings). */
+export function getSavedMediaPrefs(): MediaPrefs {
+  return prefs;
 }
 
 /**
