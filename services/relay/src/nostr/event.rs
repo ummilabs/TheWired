@@ -77,6 +77,34 @@ pub fn created_at_in_bounds(created_at: i64, now: i64) -> bool {
     created_at >= 0 && created_at <= now.saturating_add(MAX_FUTURE_CREATED_AT_SECS)
 }
 
+/// NIP-11 `limitation.max_content_length`: the most characters (Unicode
+/// scalar values) a published event's `content` may hold.
+pub const MAX_CONTENT_LENGTH: usize = 102_400;
+
+/// NIP-11 `limitation.max_event_tags`: the most tags a published event may
+/// carry. Group state the relay signs itself (39000–39002; a member list can
+/// be long) is written directly, never published over EVENT, so it is not
+/// held to this.
+pub const MAX_EVENT_TAGS: usize = 2_500;
+
+/// The `invalid:` reason for a published event over one of the size limits
+/// the relay advertises in NIP-11, or `None` when it is within both.
+pub fn size_limit_violation(event: &Event) -> Option<String> {
+    if event.tags.len() > MAX_EVENT_TAGS {
+        return Some(format!("invalid: too many tags (max {MAX_EVENT_TAGS})"));
+    }
+    // A string of at most N bytes has at most N characters: count only when
+    // the byte length could be over.
+    if event.content.len() > MAX_CONTENT_LENGTH
+        && event.content.chars().count() > MAX_CONTENT_LENGTH
+    {
+        return Some(format!(
+            "invalid: content too long (max {MAX_CONTENT_LENGTH} characters)"
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +230,39 @@ mod tests {
         assert!(!created_at_in_bounds(now + 86400, now));
         assert!(!created_at_in_bounds(-1, now));
         assert!(!created_at_in_bounds(i64::MAX, now), "no overflow");
+    }
+
+    #[test]
+    fn size_limits_match_what_nip11_advertises() {
+        let with = |tags: usize, content: String| Event {
+            tags: vec![vec!["t".to_string(), "x".to_string()]; tags],
+            content,
+            ..make_event()
+        };
+        assert_eq!(
+            size_limit_violation(&with(MAX_EVENT_TAGS, String::new())),
+            None
+        );
+        assert_eq!(
+            size_limit_violation(&with(MAX_EVENT_TAGS + 1, String::new())).as_deref(),
+            Some("invalid: too many tags (max 2500)")
+        );
+        let ascii = |n: usize| "a".repeat(n);
+        assert_eq!(
+            size_limit_violation(&with(0, ascii(MAX_CONTENT_LENGTH))),
+            None
+        );
+        assert_eq!(
+            size_limit_violation(&with(0, ascii(MAX_CONTENT_LENGTH + 1))).as_deref(),
+            Some("invalid: content too long (max 102400 characters)")
+        );
+        // Characters, not bytes: two-byte characters up to the limit are fine.
+        let wide = |n: usize| "é".repeat(n);
+        assert_eq!(
+            size_limit_violation(&with(0, wide(MAX_CONTENT_LENGTH))),
+            None
+        );
+        assert!(size_limit_violation(&with(0, wide(MAX_CONTENT_LENGTH + 1))).is_some());
     }
 
     #[test]

@@ -243,6 +243,7 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/music/MusicRouter",
     "features/music/MusicSidebar",
     "features/music/MusicLinkResolver",
+    "features/spaces/SpaceLinkResolver",
     "features/music/QueueContent",
     "features/music/NowPlayingDetail",
     "features/music/playbackBar/FloatingPlaybackBar",

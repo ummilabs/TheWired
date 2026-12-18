@@ -9,6 +9,7 @@ import { createLogger, shortKey, shortRelay } from "../../debug/logger";
 import { SPACE_E2EE_PLAINTEXT_KINDS } from "@ishtarservices/shared-types";
 import { namesEncryptedSpace } from "../../../features/spaces/e2ee/spaceIdFormat";
 import { getSpaceE2eeHooks } from "../spaceE2eeHooks";
+import { noteSeenOn } from "../seenOn";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 
@@ -73,6 +74,9 @@ export function createIngest(
 
     // Step 2: Dedup
     if (dedup.isDuplicate(event.id)) {
+      // Already taken in from another relay, but this may be the first public
+      // relay it came from: a copied link can name it (lib/nostr/seenOn.ts).
+      noteSeenOn(event, relayUrl);
       if (event.kind === EVENT_KINDS.METADATA) {
         log.debug(`kind:0 ${shortKey(event.pubkey)} dropped as duplicate (already processed) from ${shortRelay(relayUrl)}`);
       }
@@ -97,6 +101,9 @@ export function createIngest(
       dedup.unmarkSeen(event.id);
       return;
     }
+
+    // A copied link names the public relay this post came from (lib/share/webLinks.ts).
+    noteSeenOn(event, relayUrl);
 
     // Step 4: Handle gift wraps specially (don't add to general event store).
     // Route the decrypt through a concurrency-limited queue so a cold-start backlog

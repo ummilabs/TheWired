@@ -2,6 +2,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
 import multipart from "@fastify/multipart";
+import rateLimit from "@fastify/rate-limit";
 import { config } from "./config.js";
 import { blossomRoutes } from "./routes/blossom.js";
 import { healthRoutes } from "./routes/health.js";
@@ -33,6 +34,7 @@ import { onboardingRoutes } from "./routes/onboarding.js";
 import { nip05Routes, nip05ApiRoutes } from "./routes/nip05.js";
 import { wellKnownRoutes } from "./routes/wellKnown.js";
 import { linkPreviewRoutes } from "./routes/linkPreview.js";
+import { shareAssetRoutes } from "./routes/shareAssets.js";
 import { reportsRoutes } from "./routes/reports.js";
 import { adminRoutes } from "./routes/admin.js";
 import { accountRoutes } from "./routes/account.js";
@@ -91,6 +93,10 @@ export async function createServer() {
     crossOriginResourcePolicy: { policy: "cross-origin" },
   });
   await server.register(multipart, { limits: { fileSize: config.maxBlobSize } });
+  // Per-IP limits for the share pages, which the edge sends here past the
+  // gateway (routes/linkPreview.ts). Off everywhere else: the gateway limits
+  // the API.
+  await server.register(rateLimit, { global: false });
 
   // Global hooks
   server.addHook("onRequest", authContext);
@@ -134,10 +140,12 @@ export async function createServer() {
   await server.register(accountRoutes, { prefix: "/account" });
   // Viewer grants for gated space media (docs/MEDIA_STORAGE.md §4).
   await server.register(mediaGrantRoutes, { prefix: "/media-grant" });
-  // thewired.app web-root paths (proxied by Caddy): universal-links association
-  // files + server-rendered OG share pages for /music/* and /profile/* links.
+  // Web-root paths on soot.win and thewired.app (proxied by Caddy): the
+  // universal-links association files, the share pages with their preview
+  // image, embed card and oEmbed, and the pages' fonts and grain.
   await server.register(wellKnownRoutes);
   await server.register(linkPreviewRoutes);
+  await server.register(shareAssetRoutes);
 
   // HLS routes (must register before blossomRoutes so /hls/:sha/… doesn't get
   // swallowed by the blob /:filename wildcard)

@@ -94,13 +94,15 @@ CREATE TABLE IF NOT EXISTS group_roles (
     PRIMARY KEY (group_id, pubkey, role)
 );
 
--- Deletions stick (security audit 2026-10; mirrors Postgres migration 007):
--- ids / addresses a NIP-09 or NIP-29 deletion covered are refused on re-insert.
+-- Deletions stick (security audit 2026-10; mirrors Postgres migrations 007 +
+-- 010): ids / addresses a NIP-09 or NIP-29 deletion covered are refused on
+-- re-insert. One row per (event id, author).
 CREATE TABLE IF NOT EXISTS deleted_events (
-    event_id   TEXT PRIMARY KEY,
+    event_id   TEXT NOT NULL,
     pubkey     TEXT NOT NULL,
     deleted_by TEXT NOT NULL,
-    deleted_at INTEGER NOT NULL DEFAULT (unixepoch())
+    deleted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    PRIMARY KEY (event_id, pubkey)
 );
 CREATE TABLE IF NOT EXISTS deleted_addresses (
     kind         INTEGER NOT NULL,
@@ -126,6 +128,7 @@ pub async fn connect(path: &str) -> anyhow::Result<SqlitePool> {
     backfill_event_tags(&pool).await?;
     ensure_wire_v1_columns(&pool).await?;
     ensure_first_seen_column(&pool).await?;
+    ensure_deleted_events_author_key(&pool).await?;
     Ok(pool)
 }
 
@@ -185,6 +188,73 @@ async fn ensure_first_seen_column(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Databases created before the (event id, author) key on `deleted_events`
+/// have `event_id` alone as the primary key, so a row recorded for an id under
+/// one pubkey kept a later deletion of that id by its real author from being
+/// recorded. Rebuild the table with the composite key once, gated on
+/// `user_version` 4 (SQLite cannot change a primary key in place), and record
+/// the deletions the old key swallowed: for each stored kind 5 whose `e`
+/// target already had a row under a different pubkey, the author of the kind
+/// 5 gets a row of their own unless the target is still stored and belongs to
+/// someone else (same step as Postgres migration 010).
+async fn ensure_deleted_events_author_key(pool: &SqlitePool) -> anyhow::Result<()> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    if version >= 4 {
+        return Ok(());
+    }
+    let key: Vec<(String,)> = sqlx::query_as(
+        "SELECT name FROM pragma_table_info('deleted_events') WHERE pk > 0 ORDER BY pk",
+    )
+    .fetch_all(pool)
+    .await?;
+    if key.len() == 1 {
+        // One statement per call: the embedded relay's Tauri commands need
+        // this future to be `Send`, which a multi-statement `raw_sql` on a
+        // transaction is not.
+        let steps = [
+            "CREATE TABLE deleted_events_v4 (
+                event_id   TEXT NOT NULL,
+                pubkey     TEXT NOT NULL,
+                deleted_by TEXT NOT NULL,
+                deleted_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                PRIMARY KEY (event_id, pubkey)
+            )",
+            "INSERT INTO deleted_events_v4 (event_id, pubkey, deleted_by, deleted_at)
+                SELECT event_id, pubkey, deleted_by, deleted_at
+                  FROM deleted_events WHERE event_id IS NOT NULL",
+            "DROP TABLE deleted_events",
+            "ALTER TABLE deleted_events_v4 RENAME TO deleted_events",
+            "INSERT OR IGNORE INTO deleted_events (event_id, pubkey, deleted_by)
+                SELECT DISTINCT json_extract(t.value, '$[1]'), k.pubkey, k.pubkey
+                  FROM events k, json_each(k.tags) t
+                 WHERE k.kind = 5
+                   AND json_extract(t.value, '$[0]') = 'e'
+                   AND COALESCE(json_extract(t.value, '$[1]'), '') <> ''
+                   AND EXISTS (SELECT 1 FROM deleted_events d
+                                WHERE d.event_id = json_extract(t.value, '$[1]')
+                                  AND d.pubkey <> k.pubkey)
+                   AND NOT EXISTS (SELECT 1 FROM events e
+                                    WHERE e.id = json_extract(t.value, '$[1]')
+                                      AND e.pubkey <> k.pubkey)",
+            // A copy its own author's recorded deletion should have kept out.
+            "DELETE FROM events
+              WHERE EXISTS (SELECT 1 FROM deleted_events d
+                             WHERE d.event_id = events.id
+                               AND d.pubkey = events.pubkey)",
+        ];
+        let mut tx = pool.begin().await?;
+        for step in steps {
+            sqlx::query(step).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+    }
+    sqlx::query("PRAGMA user_version = 4").execute(pool).await?;
+    Ok(())
+}
+
 /// One-time backfill: older builds indexed only p/e tags into `event_tags`, so
 /// generic `#x` filters would miss historical events. Re-derive the index to
 /// cover ALL single-letter tags, gated on `user_version` so it runs once (#69).
@@ -223,6 +293,7 @@ pub async fn connect_memory() -> anyhow::Result<SqlitePool> {
     backfill_event_tags(&pool).await?;
     ensure_wire_v1_columns(&pool).await?;
     ensure_first_seen_column(&pool).await?;
+    ensure_deleted_events_author_key(&pool).await?;
     Ok(pool)
 }
 
@@ -650,12 +721,15 @@ pub async fn record_deleted_event(
     pubkey: &str,
     deleted_by: &str,
 ) -> anyhow::Result<()> {
-    sqlx::query("INSERT OR IGNORE INTO deleted_events (event_id, pubkey, deleted_by) VALUES (?, ?, ?)")
-        .bind(event_id)
-        .bind(pubkey)
-        .bind(deleted_by)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "INSERT INTO deleted_events (event_id, pubkey, deleted_by) VALUES (?, ?, ?) \
+         ON CONFLICT (event_id, pubkey) DO NOTHING",
+    )
+    .bind(event_id)
+    .bind(pubkey)
+    .bind(deleted_by)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -797,6 +871,90 @@ mod tests {
         // Ordered newest-first.
         let by_kind = query_events(&p, &filter(serde_json::json!({"kinds": [1]})), None).await.unwrap();
         assert_eq!(by_kind.iter().map(|e| e.id.clone()).collect::<Vec<_>>(), vec!["b", "a"]);
+    }
+
+    async fn ledger_key(p: &SqlitePool) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT name FROM pragma_table_info('deleted_events') WHERE pk > 0 ORDER BY pk",
+        )
+        .fetch_all(p)
+        .await
+        .unwrap()
+    }
+
+    /// A database opened before the (event id, author) key is rebuilt once
+    /// (`user_version` 4): its rows are kept, and the author deletions the old
+    /// key swallowed are recorded. A new database starts on the new key.
+    #[tokio::test]
+    async fn deleted_events_key_is_rebuilt_once() {
+        let fresh = connect_memory().await.unwrap();
+        assert_eq!(ledger_key(&fresh).await, vec!["event_id", "pubkey"]);
+
+        let p = pool().await;
+        sqlx::raw_sql(
+            "DROP TABLE deleted_events;
+             CREATE TABLE deleted_events (
+                 event_id TEXT PRIMARY KEY, pubkey TEXT NOT NULL, deleted_by TEXT NOT NULL,
+                 deleted_at INTEGER NOT NULL DEFAULT (unixepoch()));
+             PRAGMA user_version = 3;",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        // mallory's row claimed alice's id first; alice's stored kind 5 for it
+        // recorded nothing.
+        sqlx::query("INSERT INTO deleted_events (event_id, pubkey, deleted_by) VALUES ('n1', 'mallory', 'mallory')")
+            .execute(&p)
+            .await
+            .unwrap();
+        store_event(&p, &ev("d1", "alice", 5, 100, vec![vec!["e", "n1"]], ""))
+            .await
+            .unwrap();
+        // bob's stored note, a row under alice, and mallory's kind 5 for it.
+        store_event(&p, &ev("k1", "bob", 1, 100, vec![], "kept"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO deleted_events (event_id, pubkey, deleted_by) VALUES ('k1', 'alice', 'alice')")
+            .execute(&p)
+            .await
+            .unwrap();
+        store_event(&p, &ev("d2", "mallory", 5, 101, vec![vec!["e", "k1"]], ""))
+            .await
+            .unwrap();
+
+        ensure_deleted_events_author_key(&p).await.unwrap();
+
+        assert_eq!(ledger_key(&p).await, vec!["event_id", "pubkey"]);
+        let as_author = |id: &str, pubkey: &str| ev(id, pubkey, 1, 1, vec![], "");
+        assert!(
+            is_deleted(&p, &as_author("n1", "mallory")).await.unwrap(),
+            "old rows are kept"
+        );
+        assert!(
+            is_deleted(&p, &as_author("n1", "alice")).await.unwrap(),
+            "the swallowed deletion is recorded"
+        );
+        assert!(
+            !is_deleted(&p, &as_author("k1", "mallory")).await.unwrap(),
+            "a foreign stored target is not"
+        );
+        // Two authors' rows for one id now coexist; a repeat is a no-op.
+        record_deleted_event(&p, "n2", "alice", "alice")
+            .await
+            .unwrap();
+        record_deleted_event(&p, "n2", "bob", "bob").await.unwrap();
+        record_deleted_event(&p, "n2", "bob", "bob").await.unwrap();
+        let rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM deleted_events WHERE event_id = 'n2'")
+                .fetch_one(&p)
+                .await
+                .unwrap();
+        assert_eq!(rows, 2);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&p)
+            .await
+            .unwrap();
+        assert_eq!(version, 4);
     }
 
     #[tokio::test]

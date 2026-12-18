@@ -203,6 +203,21 @@ async fn republish_metadata_if_ok(
     }
 }
 
+/// The OK frame(s) of a 9021 / 9022 and whether it changed a member row (an
+/// error changed nothing the relay knows of).
+fn membership_answer(
+    outcome: anyhow::Result<crate::nostr::nip29::membership::MembershipOutcome>,
+    event: &Event,
+) -> (Vec<String>, bool) {
+    match outcome {
+        Ok(outcome) => (outcome.frames, outcome.changed),
+        Err(e) => (
+            vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)],
+            false,
+        ),
+    }
+}
+
 /// Store + broadcast a NIP-29 management event ONLY if its handler reported
 /// success (#68). Previously these were stored/broadcast unconditionally, so a
 /// non-admin's rejected 9000/9001/9005/... still propagated to every subscriber.
@@ -329,6 +344,13 @@ async fn handle_event(
             false,
             "invalid: created_at is negative or too far in the future",
         )];
+    }
+
+    // The size limits advertised in NIP-11 (`max_event_tags`,
+    // `max_content_length`), checked before the signature like the bounds
+    // above. Group state the relay signs itself never comes through here.
+    if let Some(reason) = crate::nostr::event::size_limit_violation(&event) {
+        return vec![ok_frame(&event.id, false, &reason)];
     }
 
     // NIP-40: an already-expired event is dropped on receipt.
@@ -529,14 +551,16 @@ async fn handle_event(
         }
         9021 => {
             let group_id = event.get_tag_value("h");
-            let result =
-                crate::nostr::nip29::membership::handle_join_request(&state.pool, &event)
-                    .await
-                    .unwrap_or_else(|e| {
-                        vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]
-                    });
+            let outcome =
+                crate::nostr::nip29::membership::handle_join_request(&state.pool, &event).await;
+            let (result, changed) = membership_answer(outcome, &event);
             store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
-            republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            // Re-sign the group state only when the member list changed: a
+            // repeat join, or a pending request to a closed group, leaves it
+            // as it was.
+            if changed {
+                republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            }
             return result;
         }
         // NIP-29 management kinds the relay does not implement (edit status,
@@ -571,11 +595,14 @@ async fn handle_event(
                     return vec![hosted_only_rejection(&event)];
                 }
             }
-            let result = crate::nostr::nip29::membership::handle_leave(&state.pool, &event)
-                .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
+            let outcome = crate::nostr::nip29::membership::handle_leave(&state.pool, &event).await;
+            let (result, changed) = membership_answer(outcome, &event);
             store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
-            republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            // A platform-space member has no relay member row: the 9022 is
+            // stored for the backend, the relay's group state is unchanged.
+            if changed {
+                republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
+            }
             return result;
         }
         _ => {}
@@ -816,6 +843,16 @@ async fn handle_req(
         }
         _ => return vec![r#"["NOTICE","invalid filter"]"#.to_string()],
     };
+    // Bound each value list (ids, authors, kinds, every #x): a live
+    // subscription keeps its filters for the life of the socket and every
+    // broadcast event is matched against them.
+    if let Some(list) = filters.iter().find_map(Filter::oversized_list) {
+        let max = crate::nostr::filter::MAX_FILTER_VALUES;
+        return vec![closed_frame(
+            &sub_id,
+            &format!("invalid: too many values in {list} (max {max})"),
+        )];
+    }
 
     // NIP-42: an anonymous client REQ-ing a private group gets an explicit
     // `auth-required` CLOSED so it knows to AUTH and retry (rather than a silent
@@ -1013,6 +1050,13 @@ async fn handle_neg_open(
         Some(Ok(f)) => f,
         _ => return vec![format!(r#"["NEG-ERR","{}","error: invalid filter"]"#, sub_id)],
     };
+    if let Some(list) = filter.oversized_list() {
+        let max = crate::nostr::filter::MAX_FILTER_VALUES;
+        return vec![format!(
+            r#"["NEG-ERR","{}","invalid: too many values in {} (max {})"]"#,
+            sub_id, list, max
+        )];
+    }
     let initial = match msg.get(3).and_then(|v| v.as_str()).map(hex::decode) {
         Some(Ok(bytes)) if !bytes.is_empty() => bytes,
         _ => return vec![format!(r#"["NEG-ERR","{}","error: invalid initial message"]"#, sub_id)],

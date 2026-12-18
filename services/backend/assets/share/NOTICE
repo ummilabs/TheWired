@@ -1,0 +1,14 @@
+Share-page assets
+
+These files are served by the backend under /_share/v1/ for the share pages
+on soot.win and thewired.app (routes/shareAssets.ts). They are copies of the
+soot landing's own files in services/landing/soot/public/.
+
+The fonts in fonts/ are licensed under the SIL Open Font License 1.1; see the
+OFL-*.txt file beside each one. The .ttf files are the same fonts as the
+.woff2 files, decompressed, for the preview-image renderer (satori cannot
+read woff2).
+
+img/grain.png is one of the soot project's brand assets. It is NOT licensed
+under this repository's MIT license: all rights reserved. Do not reuse it in
+other projects or forks. See services/landing/soot/NOTICE.

@@ -5,7 +5,7 @@ import { relayRegistrationService } from "../services/relayRegistrationService.j
 import { validate, nonEmptyString } from "../lib/validation.js";
 
 const idParamsSchema = z.object({ id: nonEmptyString });
-const relayBodySchema = z.object({ relayUrl: nonEmptyString });
+const relayBodySchema = z.object({ relayUrl: nonEmptyString.max(2048) });
 
 /**
  * Routes for the Decentralized Spaces ingestion registry (M3). Mounted under

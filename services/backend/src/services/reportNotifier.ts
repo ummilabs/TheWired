@@ -53,7 +53,9 @@ export async function webhookMessage(row: ReportRow): Promise<string> {
   const lines = [`**new report** \`${row.id}\` — ${row.category} · ${TARGET_NOUN[row.targetType]} (${row.source})`];
   if (row.targetEventId && row.targetType !== "dm") lines.push(`event: \`${row.targetEventId}\``);
   if (row.targetType === "dm" && row.targetEventId) lines.push(`gift wrap: \`${row.targetEventId}\` (unreadable — judge the pattern)`);
-  if (row.targetCoordinate) lines.push(`coordinate: \`${row.targetCoordinate}\``);
+  // The coordinate's `d` part is the reporter's text: no backticks or line
+  // breaks, so it stays inside its code span.
+  if (row.targetCoordinate) lines.push(`coordinate: \`${row.targetCoordinate.replace(/[`\r\n]/g, "?")}\``);
   if (row.targetPubkey) {
     lines.push(`account: \`${row.targetPubkey}\` · open reports on it: ${await openCount(row)}`);
   }
@@ -74,7 +76,9 @@ async function send(content: string): Promise<void> {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     // Discord reads `content`, Slack reads `text`; each ignores the other.
-    body: JSON.stringify({ content, text: content }),
+    // No @everyone / @here / role pings from report text (Discord honours
+    // allowed_mentions; Slack ignores it).
+    body: JSON.stringify({ content, text: content, allowed_mentions: { parse: [] } }),
     redirect: "error",
     signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
   });

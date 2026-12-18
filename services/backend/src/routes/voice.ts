@@ -71,9 +71,16 @@ const roomsParams = z.object({
 
 const dmTokenBody = z.object({
   partnerPubkey: hexId,
-  roomId: nonEmptyString,
+  // Clients use a fresh pubkey. No colon: the room is named `dm:<roomId>`.
+  roomId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
   supportsE2EE: z.boolean().optional(),
 });
+
+/** Whether `channelId` is one of this space's channels. */
+async function channelInSpace(spaceId: string, channelId: string): Promise<boolean> {
+  const channels = await channelService.listChannels(spaceId);
+  return channels.some((c: any) => c.id === channelId);
+}
 
 /** Rooms are E2EE-only: a client that can't encrypt must not get a token. */
 function e2eeRequiredError() {
@@ -209,6 +216,9 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(403).send({ error: hierarchy.reason, code: "FORBIDDEN" });
     }
 
+    if (!(await channelInSpace(spaceId, channelId))) {
+      return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
+    }
     const roomName = `${spaceId}:${channelId}`;
     try {
       await livekitService.removeParticipant(roomName, targetPubkey);
@@ -249,6 +259,9 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(403).send({ error: hierarchy.reason, code: "FORBIDDEN" });
     }
 
+    if (!(await channelInSpace(spaceId, channelId))) {
+      return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
+    }
     const roomName = `${spaceId}:${channelId}`;
     try {
       // List participants to find the track SID
@@ -299,12 +312,15 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     }
 
     try {
-      const rooms = await livekitService.listRooms();
-      const spaceRooms = rooms.filter((r: any) => r.name?.startsWith(`${spaceId}:`));
+      // Exactly this space's channel rooms: a prefix match would also take
+      // another namespace's rooms (`dm:<roomId>` for a space named "dm").
+      const [rooms, channels] = await Promise.all([livekitService.listRooms(), channelService.listChannels(spaceId)]);
+      const roomNames = new Map(channels.map((c: any) => [`${spaceId}:${c.id}`, c.id as string]));
+      const spaceRooms = rooms.filter((r: any) => typeof r.name === "string" && roomNames.has(r.name));
 
       const result = await Promise.all(
         spaceRooms.map(async (room: any) => {
-          const channelId = room.name.split(":")[1];
+          const channelId = roomNames.get(room.name)!;
           const participants = await livekitService.listParticipants(room.name).catch(() => []);
           return {
             channelId,

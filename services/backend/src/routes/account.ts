@@ -27,7 +27,9 @@ const deleteBody = z.object({
     pubkey: hexId,
     created_at: z.number().int(),
     kind: z.number().int(),
-    tags: z.array(z.array(z.string())),
+    // A kind 62 names relays; a few dozen tags is plenty, and each value is
+    // compared as a URL.
+    tags: z.array(z.array(z.string().max(2048)).max(8)).max(64),
     content: z.string().max(1000),
     sig: z.string().regex(/^[0-9a-f]{128}$/),
   }),

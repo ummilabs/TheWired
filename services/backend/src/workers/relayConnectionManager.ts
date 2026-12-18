@@ -264,7 +264,10 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
   }
   async function getSince(url: string): Promise<number> {
     const v = await redis.get(sinceKey(url));
-    return v ? parseInt(v, 10) : Math.floor(Date.now() / 1000) - 3600;
+    const now = Math.floor(Date.now() / 1000);
+    // A cursor stored in the future (before the write side was clamped) would
+    // otherwise ask the relay for nothing until that time.
+    return v ? Math.min(parseInt(v, 10), now) : now - 3600;
   }
 
   async function recordRelayError(url: string, message: string): Promise<void> {
@@ -462,9 +465,12 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         processEvent(event, ctx).catch((err) => {
           console.error("[ingester] Error processing event:", (err as Error).message);
         });
-        if (event.created_at > conn.maxSeen) {
-          conn.maxSeen = event.created_at;
-          void redis.set(sinceKey(url), String(event.created_at));
+        // Never past now: relays accept times a little in the future, and a
+        // cursor pushed ahead would skip what arrives meanwhile on reconnect.
+        const seen = Math.min(event.created_at, Math.floor(Date.now() / 1000));
+        if (seen > conn.maxSeen) {
+          conn.maxSeen = seen;
+          void redis.set(sinceKey(url), String(seen));
         }
       } catch {
         // ignore parse errors

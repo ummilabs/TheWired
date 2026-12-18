@@ -1,0 +1,390 @@
+/**
+ * Public events: the one place that decides whether a nostr event may be shown
+ * to an anonymous reader on the web (share pages, the embed card, oEmbed, the
+ * preview image and the public JSON API).
+ *
+ * Deny by default. An event is public only when ALL of these hold, checked in
+ * the SQL that reads it and again in code on the row that comes back:
+ *
+ *  - its kind is on the allowlist below (profiles, notes, reposts, pictures,
+ *    videos, articles, music). Everything else is never rendered: DMs and their
+ *    seals and rumors, gift wraps, shared project keys, app data, lists with
+ *    encrypted halves, drafts, zaps, wallet and signer traffic, auth;
+ *  - it has no `h` tag (space content is member-only) and no `visibility` tag;
+ *  - it has not expired (NIP-40, the `expires_at` column and the tag itself);
+ *  - it was not deleted by its author (kind 5, the relay's deletion ledger) or
+ *    removed by an operator (tombstone);
+ *  - its author is not suspended or shadowed;
+ *  - its content does not look like ciphertext (a NIP-04 `…?iv=…` payload or a
+ *    NIP-44 base64 blob), a backstop for an encrypted blob posted as a note.
+ *
+ * Callers apply the same gate to everything a page pulls in (quotes, reply
+ * parents, a repost's embedded original, mention cards, an album's tracks).
+ * A denial never says why: missing, private, encrypted, deleted, expired and
+ * suspended all come back as `null`.
+ */
+import { sql, type SQL } from "drizzle-orm";
+import { db } from "../db/connection.js";
+import { suspensionService } from "./suspensionService.js";
+
+/** Kinds an anonymous reader may see. Order matches the plan's list. */
+export const RENDERABLE_KINDS = [
+  0, 1, 6, 16, 20, 21, 22, 30023, 31683, 33123, 30119, 34235, 34236,
+] as const;
+
+const RENDERABLE = new Set<number>(RENDERABLE_KINDS);
+
+/** The allowlisted kinds that are addressable (`kind:pubkey:d`). */
+export const ADDRESSABLE_KINDS = new Set<number>([30023, 31683, 33123, 30119, 34235, 34236]);
+
+export function isRenderableKind(kind: number): boolean {
+  return RENDERABLE.has(kind);
+}
+
+export interface PublicEvent {
+  id: string;
+  pubkey: string;
+  created_at: number;
+  kind: number;
+  tags: string[][];
+  content: string;
+  sig: string;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/** NIP-04: base64 ciphertext, `?iv=`, base64 IV. */
+const NIP04_RE = /^[A-Za-z0-9+/]+={0,2}\?iv=[A-Za-z0-9+/]+={0,2}$/;
+/** One unbroken base64 token. */
+const BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
+/** The shortest NIP-44 v2 payload (version + nonce + padded 32 bytes + MAC = 99
+ *  bytes) is 132 base64 characters. A single token that long is not prose. */
+const NIP44_MIN_CHARS = 132;
+
+/** Does `content` look like an encrypted payload rather than text? */
+export function isCiphertextShaped(content: string): boolean {
+  const s = content.trim();
+  if (s.length === 0) return false;
+  if (NIP04_RE.test(s)) return true;
+  if (s.length >= NIP44_MIN_CHARS && BASE64_RE.test(s)) return true;
+  return false;
+}
+
+/** Latest `created_at` accepted (2106-02-07, the u32 limit). */
+export const MAX_CREATED_AT = 2 ** 32;
+
+/** Unix seconds now. */
+export function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/**
+ * The gate, in code, on one event's own fields. The SQL gate
+ * (`publicGateSql`) checks the same things plus the ledger lookups (deletions,
+ * tombstones, suspensions) that need the database; `getPublicEvent` runs both.
+ */
+export function passesCodeGate(event: PublicEvent, now = nowSeconds()): boolean {
+  if (!event || typeof event !== "object") return false;
+  if (!RENDERABLE.has(event.kind)) return false;
+  if (typeof event.id !== "string" || !HEX64.test(event.id)) return false;
+  if (typeof event.pubkey !== "string" || !HEX64.test(event.pubkey)) return false;
+  // A time the pages can print: `new Date(...).toISOString()` throws past
+  // about 8.6e12 s, and a signed event can carry any integer.
+  if (!Number.isSafeInteger(event.created_at) || event.created_at < 0 || event.created_at > MAX_CREATED_AT) {
+    return false;
+  }
+  if (!Array.isArray(event.tags) || typeof event.content !== "string") return false;
+  for (const tag of event.tags) {
+    if (!Array.isArray(tag)) return false;
+    const name = tag[0];
+    if (name === "h" || name === "visibility") return false;
+    if (name === "expiration") {
+      const at = Number(tag[1]);
+      if (!/^\d{1,15}$/.test(String(tag[1] ?? "")) || at <= now) return false;
+    }
+  }
+  if (isCiphertextShaped(event.content)) return false;
+  return true;
+}
+
+/**
+ * The gate as a SQL predicate over a `relay.events` row aliased `e`. Every
+ * clause narrows; none widens. The tag-level checks look at the JSON as well
+ * as the relay's columns, so an empty-valued `h` / `visibility` tag (which the
+ * relay leaves out of its columns) still denies.
+ */
+export function publicGateSql(now: number): SQL {
+  const kinds = sql.join(RENDERABLE_KINDS.map((k) => sql`${k}`), sql`, `);
+  return sql`(
+    e.kind IN (${kinds})
+    AND e.h_tag IS NULL
+    AND COALESCE(cardinality(e.h_tags), 0) = 0
+    AND e.visibility IS NULL
+    AND (e.expires_at IS NULL OR e.expires_at > ${now})
+    AND jsonb_typeof(e.tags) = 'array'
+    AND NOT EXISTS (
+      SELECT 1 FROM jsonb_array_elements(e.tags) AS t(tag)
+      WHERE jsonb_typeof(t.tag) <> 'array'
+         OR t.tag->>0 IN ('h', 'visibility')
+         OR (t.tag->>0 = 'expiration' AND CASE
+               WHEN t.tag->>1 ~ '^[0-9]{1,15}$' THEN (t.tag->>1)::bigint <= ${now}
+               ELSE true
+             END)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM relay.deleted_events d
+      WHERE d.event_id = e.id AND d.pubkey = e.pubkey
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM relay.deleted_addresses da
+      WHERE e.d_tag IS NOT NULL AND da.kind = e.kind AND da.pubkey = e.pubkey
+        AND da.d_tag = e.d_tag AND da.deleted_upto >= e.created_at
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM relay.events k
+      WHERE k.kind = 5 AND k.pubkey = e.pubkey
+        AND (
+          k.e_tags @> ARRAY[e.id]::text[]
+          OR k.tags @> jsonb_build_array(jsonb_build_array('e', e.id))
+          OR (e.d_tag IS NOT NULL AND k.created_at >= e.created_at
+              AND k.tags @> jsonb_build_array(jsonb_build_array('a', e.kind::text || ':' || e.pubkey || ':' || e.d_tag)))
+        )
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM relay.tombstones tb
+      WHERE tb.event_id = e.id AND tb.restored_at IS NULL
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM relay.suspended_pubkeys s
+      WHERE s.pubkey = e.pubkey AND s.lifted_at IS NULL
+    )
+  )`;
+}
+
+let warned = false;
+
+/** Run a gated read; any database error is a denial (logged once). */
+async function gatedRows(query: SQL): Promise<PublicEvent[]> {
+  try {
+    const rows = (await db.execute(query)) as unknown as PublicEvent[];
+    warned = false;
+    return rows.map((r) => ({ ...r, created_at: Number(r.created_at) }));
+  } catch (err) {
+    if (!warned) {
+      console.warn("[publicEvents] gated read failed, denying:", (err as Error).message);
+      warned = true;
+    }
+    return [];
+  }
+}
+
+/** The code half of the gate plus the (cached) suspension check. */
+async function finalCheck(event: PublicEvent | undefined, now: number): Promise<PublicEvent | null> {
+  if (!event || !passesCodeGate(event, now)) return null;
+  if (await suspensionService.isSuspended(event.pubkey)) return null;
+  return event;
+}
+
+/** A public event by id, or null. */
+export async function getPublicEvent(id: string): Promise<PublicEvent | null> {
+  if (typeof id !== "string" || !HEX64.test(id)) return null;
+  const now = nowSeconds();
+  const [row] = await gatedRows(
+    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+        FROM relay.events e
+        WHERE e.id = ${id} AND ${publicGateSql(now)}
+        LIMIT 1`,
+  );
+  return finalCheck(row, now);
+}
+
+/**
+ * The newest version of an addressable event, if that version is public. An
+ * older public version never stands in for a newer private one.
+ */
+export async function getPublicAddress(
+  kind: number,
+  pubkey: string,
+  d: string,
+): Promise<PublicEvent | null> {
+  if (!ADDRESSABLE_KINDS.has(kind) || !HEX64.test(pubkey) || typeof d !== "string") return null;
+  const now = nowSeconds();
+  const [row] = await gatedRows(
+    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+        FROM (
+          SELECT * FROM relay.events
+          WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d}
+          ORDER BY created_at DESC, id ASC
+          LIMIT 1
+        ) e
+        WHERE ${publicGateSql(now)}`,
+  );
+  return finalCheck(row, now);
+}
+
+export interface AddressRef {
+  kind: number;
+  pubkey: string;
+  d: string;
+}
+
+/** Parse `kind:pubkey:d` (d may contain colons). */
+export function parseAddress(coord: string): AddressRef | null {
+  if (typeof coord !== "string") return null;
+  const [kindStr, pubkey, ...rest] = coord.split(":");
+  const kind = Number(kindStr);
+  if (!Number.isInteger(kind) || !pubkey || !HEX64.test(pubkey) || rest.length === 0) return null;
+  return { kind, pubkey, d: rest.join(":") };
+}
+
+/**
+ * Batch form for an album's or playlist's tracks: the public newest version of
+ * each address, in the order asked. Denied and missing ones are left out.
+ */
+export async function getPublicAddresses(refs: AddressRef[], limit = 100): Promise<PublicEvent[]> {
+  const wanted = refs
+    .filter((r) => ADDRESSABLE_KINDS.has(r.kind) && HEX64.test(r.pubkey) && typeof r.d === "string")
+    .slice(0, limit);
+  if (wanted.length === 0) return [];
+  const now = nowSeconds();
+  const tuples = sql.join(
+    wanted.map((r) => sql`(${r.kind}::int, ${r.pubkey}::text, ${r.d}::text)`),
+    sql`, `,
+  );
+  const rows = await gatedRows(
+    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+        FROM (
+          SELECT DISTINCT ON (kind, pubkey, d_tag) *
+          FROM relay.events
+          WHERE (kind, pubkey, d_tag) IN (${tuples})
+          ORDER BY kind, pubkey, d_tag, created_at DESC, id ASC
+        ) e
+        WHERE ${publicGateSql(now)}`,
+  );
+  const suspended = await suspensionService.suspendedSet();
+  const byAddr = new Map<string, PublicEvent>();
+  for (const row of rows) {
+    if (!passesCodeGate(row, now) || suspended.has(row.pubkey)) continue;
+    const d = row.tags.find((t) => t[0] === "d")?.[1] ?? "";
+    byAddr.set(`${row.kind}:${row.pubkey}:${d}`, row);
+  }
+  const out: PublicEvent[] = [];
+  const seen = new Set<string>();
+  for (const r of wanted) {
+    const key = `${r.kind}:${r.pubkey}:${r.d}`;
+    const ev = byAddr.get(key);
+    if (ev && !seen.has(key)) {
+      out.push(ev);
+      seen.add(key);
+    }
+  }
+  return out;
+}
+
+/**
+ * Does this server hold a trace of the event that a copy from elsewhere must
+ * never override: the row itself (public or not) or an operator removal; and,
+ * once the author is known, a deletion by that author (the relay's ledger or
+ * a stored kind 5).
+ *
+ * The ledger is checked only against the author: the relay records a
+ * stranger's kind 5 naming any id (keyed to the stranger), so counting every
+ * ledger row would let anyone hide someone else's note from the share pages.
+ * Errors count as a trace (deny).
+ */
+export async function hasLocalTrace(id: string, author?: string): Promise<boolean> {
+  if (!HEX64.test(id)) return true;
+  const byAuthor = author && HEX64.test(author)
+    ? sql`OR EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = ${id} AND pubkey = ${author})
+          OR EXISTS (SELECT 1 FROM relay.events k
+                     WHERE k.kind = 5 AND k.pubkey = ${author}
+                       AND (k.e_tags @> ARRAY[${id}]::text[]
+                            OR k.tags @> jsonb_build_array(jsonb_build_array('e', ${id}::text))))`
+    : sql``;
+  try {
+    const [row] = (await db.execute(
+      sql`SELECT (
+            EXISTS (SELECT 1 FROM relay.events WHERE id = ${id})
+            OR EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = ${id})
+            ${byAuthor}
+          ) AS present`,
+    )) as unknown as Array<{ present: boolean }>;
+    return row?.present !== false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * For a copy found elsewhere (a repost's embedded original, a relay fetch):
+ * whether anything here says it must not be shown. By id, as `hasLocalTrace`
+ * with its author. By address, when it is addressable: a recorded address
+ * deletion or a stored kind 5 from the author naming the address, made at or
+ * after this version; or an operator removal of any version (the removal
+ * keeps the event, so its `d` is known). Errors count as a trace (deny).
+ */
+export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
+  if (await hasLocalTrace(ev.id, ev.pubkey)) return true;
+  if (ev.kind < 30000 || ev.kind >= 40000 || !HEX64.test(ev.pubkey)) return false;
+  const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
+  const coord = `${ev.kind}:${ev.pubkey}:${d}`;
+  const createdAt = Number(ev.created_at);
+  try {
+    const [row] = (await db.execute(
+      sql`SELECT (
+            EXISTS (SELECT 1 FROM relay.deleted_addresses
+                     WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
+                       AND deleted_upto >= ${createdAt})
+            OR EXISTS (SELECT 1 FROM relay.events k
+                        WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
+                          AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
+            OR EXISTS (SELECT 1 FROM relay.tombstones tb
+                        WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
+                          AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))
+          ) AS present`,
+    )) as unknown as Array<{ present: boolean }>;
+    return row?.present !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Same as `hasLocalTrace` for an address. */
+export async function hasLocalAddressTrace(kind: number, pubkey: string, d: string): Promise<boolean> {
+  try {
+    const [row] = (await db.execute(
+      sql`SELECT (
+            EXISTS (SELECT 1 FROM relay.events WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d})
+            OR EXISTS (SELECT 1 FROM relay.deleted_addresses
+                       WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d})
+          ) AS present`,
+    )) as unknown as Array<{ present: boolean }>;
+    return row?.present !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** How many public kind-1 replies point at `id` (capped). */
+export async function countPublicReplies(id: string, cap = 999): Promise<number> {
+  if (!HEX64.test(id)) return 0;
+  const now = nowSeconds();
+  try {
+    const [row] = (await db.execute(
+      sql`SELECT count(*)::int AS n FROM (
+            SELECT 1 FROM relay.events e
+            WHERE e.kind = 1 AND e.e_tags @> ARRAY[${id}]::text[]
+              AND EXISTS (
+                SELECT 1 FROM jsonb_array_elements(e.tags) AS r(tag)
+                WHERE r.tag->>0 = 'e' AND r.tag->>1 = ${id}
+                  AND COALESCE(r.tag->>3, '') IN ('', 'reply', 'root')
+              )
+              AND ${publicGateSql(now)}
+            LIMIT ${cap + 1}
+          ) x`,
+    )) as unknown as Array<{ n: number }>;
+    return Math.min(Number(row?.n ?? 0), cap + 1);
+  } catch {
+    return 0;
+  }
+}

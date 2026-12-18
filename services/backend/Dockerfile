@@ -22,6 +22,9 @@ COPY --from=builder /app/services/backend/package.json ./services/backend/
 RUN pnpm install --frozen-lockfile --prod
 COPY --from=builder /app/services/backend/dist ./services/backend/dist
 COPY --from=builder /app/services/backend/src/db/migrations ./services/backend/dist/db/migrations
+# Share-page fonts (woff2 for browsers, TTF for the preview-image renderer)
+# and the grain tile; services/share/assets.ts reads them from here.
+COPY --from=builder /app/services/backend/assets ./services/backend/assets
 RUN mkdir -p /app/services/backend/blobs && chown -R node:node /app/services/backend/blobs
 WORKDIR /app/services/backend
 USER node
