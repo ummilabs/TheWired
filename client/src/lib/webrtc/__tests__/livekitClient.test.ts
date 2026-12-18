@@ -171,7 +171,9 @@ import {
   onTrackTopologyChanged,
   getParticipantTrack,
   setScreenShareEnabled,
+  setMicrophoneEnabled,
 } from "../livekitClient";
+import { hasRecentMicCaptureStart, __resetMicCaptureForTests } from "../../audio/micCapture";
 import { deliverMediaKey, resetMediaKeyInbox } from "../e2ee/mediaKeyInbox";
 import { attachRemoteAudio, clearRemoteAudio } from "../remoteAudio";
 import { startOutgoingCall } from "@/store/slices/callSlice";
@@ -395,6 +397,17 @@ describe("audio playback recovery", () => {
  * self-view never heard that the camera had been published and stayed black
  * for the whole call (until the panel was expanded, which remounted it).
  */
+describe("mic starts", () => {
+  // The music player undoes a WebView pause only right after one of these.
+  it("turning the mic on is recorded as our own mic start; turning it off is not", async () => {
+    __resetMicCaptureForTests();
+    await setMicrophoneEnabled(false);
+    expect(hasRecentMicCaptureStart()).toBe(false);
+    await setMicrophoneEnabled(true);
+    expect(hasRecentMicCaptureStart()).toBe(true);
+  });
+});
+
 describe("track change notifications outlive the room", () => {
   it("a listener registered before the room exists hears the room come up and its tracks change", async () => {
     await disconnectFromRoom();

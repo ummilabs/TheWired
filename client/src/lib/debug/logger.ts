@@ -40,6 +40,7 @@ export type LogCategory =
   | "latency" // per-message receive latency, by relay (chat delivery timing)
   | "feed"  // profile / space feed throughput (note arrivals, LoadMore)
   | "call" // voice/video: RTC signaling, ICE, LiveKit tracks, audio attach
+  | "music" // music player: pauses the WebView made on its own, resumes
   | "crash"; // caught render errors + global error/rejection capture (redacted)
 
 type LogLevel = "debug" | "info" | "warn" | "error";
@@ -63,6 +64,7 @@ const CATEGORY_COLORS: Record<LogCategory, string> = {
   latency: "#e879f9",
   feed: "#10b981",
   call: "#4ade80",
+  music: "#818cf8",
   crash: "#f87171",
 };
 
@@ -349,7 +351,7 @@ function buildApi(): WiredDebugApi {
           "  dump({cats,level,sinceSec}) — export recent trace (also copies to clipboard)",
           "  clear()                   — clear the trace buffer",
           "  categories: startup, identity, relay, sub, pipeline, profile, idb, spaces,",
-          "              nav, perf, feed, zap, nwc, lnurl, call, crash",
+          "              nav, perf, feed, zap, nwc, lnurl, call, music, crash",
         ].join("\n"),
       );
     },

@@ -22,6 +22,7 @@ import {
   type MediaPrefs,
 } from "./mediaPrefs";
 import { supportsAudioOutputSelection, isWindows } from "../platform";
+import { noteMicCaptureStart } from "../audio/micCapture";
 import type { TileSource } from "@/types/calling";
 import { store } from "@/store";
 import {
@@ -748,6 +749,9 @@ export async function resumeAudioPlayback(): Promise<void> {
  */
 export async function setMicrophoneEnabled(enabled: boolean): Promise<void> {
   if (!currentRoom) return;
+  // Starting the mic may make the WebView pause music (macOS voice
+  // processing); the player may undo that one pause.
+  if (enabled) noteMicCaptureStart();
   await currentRoom.localParticipant.setMicrophoneEnabled(enabled);
 }
 
@@ -853,6 +857,7 @@ export async function switchMediaDevice(
 ): Promise<boolean> {
   if (!currentRoom) return false;
   if (kind === "audiooutput" && !supportsAudioOutputSelection) return false;
+  if (kind === "audioinput") noteMicCaptureStart();
   try {
     await currentRoom.switchActiveDevice(kind, deviceId ?? "default");
     return true;
@@ -870,6 +875,7 @@ async function restartMicrophone(prefs: MediaPrefs): Promise<void> {
   const pub = currentRoom?.localParticipant.getTrackPublication(Track.Source.Microphone);
   const track = pub?.track as LocalAudioTrack | undefined;
   if (!track || typeof track.restartTrack !== "function") return;
+  noteMicCaptureStart();
   try {
     await track.restartTrack({
       deviceId: prefs.audioInput ?? undefined,

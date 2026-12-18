@@ -96,7 +96,18 @@ function permissionHint(): string {
  * `video: false` skips the camera probe: a caller that does not list cameras
  * (an audio call's device menu) has no business switching the camera on,
  * even for the instant it takes to read its name.
+ *
+ * The mic probe asks for no processing. With echo cancellation on, the macOS
+ * WebView opens the mic through Apple's voice processing, which turns down
+ * every other sound (our own music included) and reconfigures the output,
+ * where an AirPlay speaker can drop out: too much for reading names.
  */
+const RAW_AUDIO: MediaTrackConstraints = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+
 export async function enumerateDevices(opts: { video?: boolean } = {}): Promise<MediaDeviceInfo[]> {
   if (!isMediaDevicesAvailable()) return [];
 
@@ -105,7 +116,7 @@ export async function enumerateDevices(opts: { video?: boolean } = {}): Promise<
     devices.some((d) => d.kind === kind && d.label);
 
   const probes: MediaStreamConstraints[] = [];
-  if (!hasLabels("audioinput")) probes.push({ audio: true });
+  if (!hasLabels("audioinput")) probes.push({ audio: RAW_AUDIO });
   if (opts.video !== false && !hasLabels("videoinput") && devices.some((d) => d.kind === "videoinput")) {
     probes.push({ video: true });
   }

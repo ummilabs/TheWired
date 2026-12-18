@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import {
   getMediaPrefs,
+  getSavedMediaPrefs,
   setMediaPrefs,
   subscribeMediaPrefs,
   getParticipantAudio,
@@ -17,6 +18,11 @@ export function useMediaPrefs(): [MediaPrefs, (patch: Partial<MediaPrefs>) => vo
     setMediaPrefs(patch);
   }, []);
   return [prefs, update];
+}
+
+/** Reactive saved preferences, without a call-only override (Settings). */
+export function useSavedMediaPrefs(): MediaPrefs {
+  return useSyncExternalStore(subscribeMediaPrefs, getSavedMediaPrefs, getSavedMediaPrefs);
 }
 
 /** Reactive per-participant volume/mute. */
