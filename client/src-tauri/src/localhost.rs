@@ -303,19 +303,64 @@ mod tests {
     #[test]
     fn bind_succeeds_when_port_is_free_and_holds_both_loopbacks() {
         let port = free_port();
-        let listeners = bind_port(port).expect("a free port can be bound");
+        let listeners = bind_port_soon(port).expect("a free port can be bound");
         assert!(!listeners.is_empty());
         // While held, a second bind must fail.
         assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
         drop(listeners);
-        assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
+        bind_port_soon(port).expect("the port can be taken again once let go");
     }
 
-    /// A listener on a free port, and that port.
+    /// `bind_port`, giving a port that was just let go a moment to come free.
+    ///
+    /// On macOS a port can be reported in use for a moment after the socket
+    /// that held it has closed, with nothing holding it any more (`lsof`
+    /// lists nobody), while other threads are busy on the network. The app
+    /// waits that out (`bind_waiting`), and so do tests that let go of a port
+    /// and take it straight back: for at most a second, which a port that is
+    /// really still held, or one kept by connections in TIME_WAIT, does not
+    /// get past.
+    fn bind_port_soon(port: u16) -> Result<Vec<TcpListener>, BindError> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            match bind_port(port) {
+                Err(e) if !e.blocked() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                result => return result,
+            }
+        }
+    }
+
+    /// A listener on a port no other test is given, and that port.
+    ///
+    /// Several tests let go of their port and then take it again. A port the
+    /// system picks (a bind to port 0) comes from its ephemeral range, which
+    /// it also draws on for the local end of every outgoing connection, so in
+    /// that moment another test running alongside could be handed the same
+    /// port and the second bind fails. These ports come from below every
+    /// system's ephemeral range (Linux starts at 32768, macOS and Windows at
+    /// 49152), and each is handed out once per run.
     fn take_a_port() -> (TcpListener, u16) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        (listener, port)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::OnceLock;
+        const FIRST: u32 = 20_000;
+        const COUNT: u32 = 10_000;
+        // Start somewhere else in each run, so two runs at once (two
+        // checkouts) rarely reach for the same ports.
+        static START: OnceLock<u32> = OnceLock::new();
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let start = *START.get_or_init(|| std::process::id().wrapping_mul(7919) % COUNT);
+        for _ in 0..COUNT {
+            let port = (FIRST + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % COUNT) as u16;
+            // Another program may hold it, or the system may have reserved
+            // it (Windows): try the next one.
+            let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { continue };
+            // `bind_port` takes [::1] as well.
+            if matches!(TcpListener::bind(("::1", port)), Err(e) if e.kind() == ErrorKind::AddrInUse) {
+                continue;
+            }
+            return (listener, port);
+        }
+        panic!("no free port between {FIRST} and {}", FIRST + COUNT - 1);
     }
 
     /// Answer every connection on `listener` with `body`, until the test ends.
@@ -508,6 +553,7 @@ mod tests {
     const HOLD_PORT: &str = "WIRED_TEST_HOLD_PORT";
     const HOLD_MS: &str = "WIRED_TEST_HOLD_MS";
     const HOLD_PAGE: &str = "WIRED_TEST_HOLD_PAGE";
+    const HOLD_READY: &str = "WIRED_TEST_HOLD_READY";
 
     /// Not a test of its own: the body of the other process. It holds the
     /// port, answers every connection with the page and closes it first (so
@@ -519,7 +565,18 @@ mod tests {
         let port: u16 = port.parse().unwrap();
         let hold = Duration::from_millis(std::env::var(HOLD_MS).unwrap().parse().unwrap());
         let page = std::env::var(HOLD_PAGE).unwrap_or_default();
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("the holder could not take the port");
+        // The test that started this process has just let go of the port:
+        // give it the same moment `bind_port_soon` does.
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(listener) => break listener,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => panic!("the holder could not take the port: {e}"),
+            }
+        };
+        // Tell the test that started this process that the port is taken.
+        std::fs::File::create(std::env::var(HOLD_READY).unwrap()).unwrap();
         listener.set_nonblocking(true).unwrap();
         let until = Instant::now() + hold;
         while Instant::now() < until {
@@ -541,23 +598,37 @@ mod tests {
 
     /// Start the other process holding `port` for `hold`, and wait until it has it.
     fn another_process_holds(port: u16, hold: Duration, page: &str) -> std::process::Child {
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
+        // The other process says it has the port by creating this file.
+        // Checking the port from here would disturb what is being tested: a
+        // bind holds the port for a moment, so the other process's bind can
+        // fail on it, or the check can land between that bind and its listen;
+        // connecting instead made the timing of
+        // `waits_for_another_copy_of_the_app_to_let_go_of_the_port` flaky on
+        // macOS.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "localhost::tests::hold_port_in_another_process", "--test-threads=1"])
             .env(HOLD_PORT, port.to_string())
             .env(HOLD_MS, hold.as_millis().to_string())
             .env(HOLD_PAGE, page)
+            .env(HOLD_READY, &ready)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while TcpListener::bind(("127.0.0.1", port)).is_ok() {
+        while !ready.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("the other process ended before it took the port: {status}");
+            }
             assert!(Instant::now() < deadline, "the other process never took the port");
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
         child
     }
 
+    /// A port no other test is given, with nothing on it.
     fn free_port() -> u16 {
         let (listener, port) = take_a_port();
         drop(listener);
@@ -596,7 +667,7 @@ mod tests {
         }
         holder.wait().unwrap();
 
-        let listeners = bind_port(port).expect("the port is free once its holder has exited");
+        let listeners = bind_port_soon(port).expect("the port is free once its holder has exited");
         assert_eq!(listeners[0].local_addr().unwrap().port(), port);
     }
 
