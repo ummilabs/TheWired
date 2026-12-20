@@ -311,11 +311,37 @@ mod tests {
         assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
     }
 
-    /// A listener on a free port, and that port.
+    /// A listener on a port no other test is given, and that port.
+    ///
+    /// Several tests let go of their port and then take it again. A port the
+    /// system picks (a bind to port 0) comes from its ephemeral range, which
+    /// it also draws on for the local end of every outgoing connection, so in
+    /// that moment another test running alongside could be handed the same
+    /// port and the second bind fails. These ports come from below every
+    /// system's ephemeral range (Linux starts at 32768, macOS and Windows at
+    /// 49152), and each is handed out once per run.
     fn take_a_port() -> (TcpListener, u16) {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        (listener, port)
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::OnceLock;
+        const FIRST: u32 = 20_000;
+        const COUNT: u32 = 10_000;
+        // Start somewhere else in each run, so two runs at once (two
+        // checkouts) rarely reach for the same ports.
+        static START: OnceLock<u32> = OnceLock::new();
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let start = *START.get_or_init(|| std::process::id().wrapping_mul(7919) % COUNT);
+        for _ in 0..COUNT {
+            let port = (FIRST + (start + NEXT.fetch_add(1, Ordering::Relaxed)) % COUNT) as u16;
+            // Another program may hold it, or the system may have reserved
+            // it (Windows): try the next one.
+            let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { continue };
+            // `bind_port` takes [::1] as well.
+            if matches!(TcpListener::bind(("::1", port)), Err(e) if e.kind() == ErrorKind::AddrInUse) {
+                continue;
+            }
+            return (listener, port);
+        }
+        panic!("no free port between {FIRST} and {}", FIRST + COUNT - 1);
     }
 
     /// Answer every connection on `listener` with `body`, until the test ends.
@@ -558,6 +584,7 @@ mod tests {
         child
     }
 
+    /// A port no other test is given, with nothing on it.
     fn free_port() -> u16 {
         let (listener, port) = take_a_port();
         drop(listener);

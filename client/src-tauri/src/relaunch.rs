@@ -123,7 +123,11 @@ exec "$2" "$1"
         }
 
         /// The script as the app runs it, with a recorder standing in for
-        /// `open`: it writes the arguments it was called with to a file.
+        /// `open`: it writes the arguments it was called with to a file. The
+        /// file is written under another name and renamed into place, so it
+        /// is never seen empty: a redirect creates it before `printf` has
+        /// written a line, and a test reading it then would see a call with
+        /// no arguments.
         struct Recorder {
             dir: tempfile::TempDir,
         }
@@ -133,7 +137,7 @@ exec "$2" "$1"
                 use std::os::unix::fs::PermissionsExt;
                 let dir = tempfile::tempdir().unwrap();
                 let program = dir.path().join("open");
-                std::fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/called\"\n").unwrap();
+                std::fs::write(&program, "#!/bin/sh\nd=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$@\" > \"$d/called.part\" && mv \"$d/called.part\" \"$d/called\"\n").unwrap();
                 std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
                 Self { dir }
             }
