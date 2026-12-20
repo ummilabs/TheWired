@@ -52,3 +52,12 @@ class SigningQueue {
 
 /** Module-level singleton */
 export const signingQueue = new SigningQueue();
+
+/**
+ * A second lane for NIP-46 requests the bunker asks the user about (profile,
+ * follows, deletions, mute/relay/DM-relay lists: see nip46Perms.ts). Such a
+ * request can wait minutes for the user; in the main queue it would hold up
+ * relay auth, API auth and every other background signature behind it.
+ * Approval requests still go one at a time among themselves.
+ */
+export const approvalSigningQueue = new SigningQueue();
