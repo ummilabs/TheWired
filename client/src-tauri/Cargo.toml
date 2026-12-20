@@ -71,10 +71,21 @@ tauri-plugin-single-instance = "2"
 security-framework = { version = "3", features = ["OSX_10_15"] }
 # Objective-C messages for os_notifications.rs (trimming Notification Center).
 objc2 = "0.6"
+# LocalAuthentication (Touch ID or the login password) before the secret key is
+# revealed (os_auth.rs).
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
+block2 = "0.6"
 
 # Windows/Linux: keyring fallback
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = { version = "3", features = ["windows-native", "sync-secret-service"] }
+
+# Windows Hello before the secret key is revealed (os_auth.rs). Same `windows`
+# version Tauri uses, so the window handle types match.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Security_Credentials_UI", "Win32_System_WinRT", "Win32_Foundation"] }
+windows-future = "0.3"
 
 [dev-dependencies]
 tempfile = "3"

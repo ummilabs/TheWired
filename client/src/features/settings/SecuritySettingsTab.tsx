@@ -10,6 +10,7 @@ import {
 } from "@/lib/nostr/secretStore";
 import { useKeyBackupStatus } from "./useKeyBackupStatus";
 import { KeyBackupNotice } from "./KeyBackupNotice";
+import { KeyStorageNotice } from "./KeyStorageNotice";
 import { selectActiveMediaSession, endMediaSessionsForAccountChange } from "@/features/calling/accountChangeMedia";
 import { CallDropNotice, useEndCallConfirm } from "@/features/calling/EndCallConfirmDialog";
 
@@ -211,6 +212,7 @@ function SecretKeySection() {
         </div>
       </div>
 
+      {backup.status && <KeyStorageNotice status={backup.status} />}
       {backup.status && (
         <KeyBackupNotice
           status={backup.status}

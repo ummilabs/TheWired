@@ -180,9 +180,9 @@ Relay message -> `relayConnection` -> `relayManager` routes to callbacks -> `sub
 `NostrSigner` interface with **three** backends (`signerType: "nip07" | "tauri_keystore" | "nip46" | null`):
 - `NIP07Signer` -- delegates to `window.nostr` (browser extensions)
 - `TauriSigner` -- delegates to Rust IPC commands (OS keychain)
-- `Nip46Signer` -- delegates to a remote bunker over nostr-tools `BunkerSigner` (`nip46Signer.ts`); `connect()` must request a broad perms set (incl. `sign_event:<kind>` per kind) or the bunker prompts per signature; longer signing timeout (90s) for manual approval; restored on restart from the keychain secret store.
+- `Nip46Signer` -- delegates to a remote bunker over nostr-tools `BunkerSigner` (`nip46Signer.ts`); `connect()` requests the perms listed in `nip46Perms.ts`: `sign_event:<kind>` for every kind the app signs in the background, plus NIP-44, and never a bare `sign_event`. A background kind missing from that list makes a bunker prompt for each signature, so add new ones there. Profile, follows, deletions, mute list and relay lists are left out on purpose: the bunker asks the user each time. Signing timeout is 90s, and 180s for those; restored on restart from the keychain secret store.
 
-All signers serialize through a single **signing queue** (so concurrent publishes don't interleave). Use `getSigner()` from `loginFlow.ts`; use `signAndPublish()` from `publish.ts` for the common sign-and-send pattern. When adding a feature that signs, load the `nostr-publishing` skill.
+All signers serialize through the **signing queue** (so concurrent publishes don't interleave). A NIP-46 request the bunker asks the user about waits in a second lane (`approvalSigningQueue`), so it doesn't hold up background signing; `publish.ts` picks the lane. Use `getSigner()` from `loginFlow.ts`; use `signAndPublish()` from `publish.ts` for the common sign-and-send pattern. When adding a feature that signs, load the `nostr-publishing` skill.
 
 ### Toggleable Features
 Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (default off, Settings → Features) — NOT downloads. Gate new optional surfaces the same way.
