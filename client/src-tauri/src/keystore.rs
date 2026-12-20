@@ -902,6 +902,13 @@ fn private_tmp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Remove a private file and the temp file a failed write may have left
+/// beside it: a deleted key must not survive in a `.tmp`.
+fn remove_private_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(private_tmp_path(path));
+}
+
 /// One private write at a time: each target has a single temp file.
 static PRIVATE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1004,6 +1011,23 @@ fn read_key_tier_in(dir: &Path, pubkey: &str) -> Option<KeychainTier> {
     KeychainTier::parse(&std::fs::read_to_string(key_tier_path_in(dir, pubkey)).ok()?)
 }
 
+/// A key the keychain just gave back is not "file only". A record that says
+/// so is from a launch where the store could not be written (it was locked or
+/// not running), and Settings would go on saying the key is only in a file.
+/// Where the platform has one tier it is recorded; on macOS a read does not
+/// say which tier answered, so the record is removed rather than guessed.
+fn correct_stale_tier_in(dir: &Path, pubkey: &str, only_tier: Option<KeychainTier>) {
+    if read_key_tier_in(dir, pubkey) != Some(KeychainTier::FileOnly) {
+        return;
+    }
+    match only_tier {
+        Some(tier) => record_key_tier_in(dir, pubkey, tier),
+        None => {
+            let _ = std::fs::remove_file(key_tier_path_in(dir, pubkey));
+        }
+    }
+}
+
 fn delete_key_tier(pubkey: &str) {
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::remove_file(key_tier_path_in(&dir, pubkey));
@@ -1049,8 +1073,8 @@ fn apply_fallback_policy_in(dir: &Path, pubkey: &str, hex_str: &str, policy: Fal
                     "keychain copy verified and backup confirmed: removing plaintext key file for {}",
                     &pubkey[..12.min(pubkey.len())]
                 );
-                let _ = std::fs::remove_file(&path);
             }
+            remove_private_file(&path);
             false
         }
     }
@@ -1176,6 +1200,8 @@ fn persist_identity_key_with(pubkey: &str, hex_str: &str, write: KeychainStore) 
 /// successful read that derives to the account IS the verification).
 fn settle_fallback(pubkey: &str, hex_str: &str, check: KeychainCheck) {
     if let Some(dir) = app_data_dir() {
+        let only_tier = (!cfg!(target_os = "macos")).then_some(KeychainTier::OsStore);
+        correct_stale_tier_in(&dir, pubkey, only_tier);
         let policy = fallback_policy(check, is_backed_up(pubkey), SIGNED_RELEASE_BUILD);
         apply_fallback_policy_in(&dir, pubkey, hex_str, policy);
     }
@@ -1229,7 +1255,7 @@ fn migrate_legacy_key_with(
 
 fn delete_fallback_key_for(pubkey: &str) {
     if let Some(path) = fallback_key_path_for(pubkey) {
-        let _ = std::fs::remove_file(path);
+        remove_private_file(&path);
     }
 }
 
@@ -1375,6 +1401,20 @@ fn os_store_read_for_lookup(
     }
 }
 
+/// What to say when no store gave up a key for `pubkey`. If the OS store
+/// could not be read at all, the key may well still be in it, and "no key
+/// found" would send the person off to import or generate another one.
+fn no_key_error(pubkey: &str, store_error: Option<&str>) -> String {
+    let short = &pubkey[..12.min(pubkey.len())];
+    match store_error {
+        Some(e) => format!(
+            "Couldn't read the system keychain ({e}), and there is no key file for account {short}. \
+             The key may still be in the keychain: unlock it or start its service, then try again."
+        ),
+        None => format!("No key found for account {short}"),
+    }
+}
+
 /// Load a specific account's secret key from keychain/fallback.
 /// Does NOT generate a new key.
 fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
@@ -1389,6 +1429,8 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
     }
 
     let key_account = get_key_account_for(pubkey);
+    // Kept for the message if nothing else has the key either.
+    let store_error = std::cell::RefCell::new(None::<String>);
 
     let found = first_key_for_account(
         pubkey,
@@ -1396,7 +1438,11 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
             (
                 KeySource::Keychain,
                 Box::new(|| {
-                    os_store_read_for_lookup(platform::read_key(SERVICE_NAME, &key_account), cfg!(target_os = "macos"))
+                    let read = platform::read_key(SERVICE_NAME, &key_account);
+                    if let Err(e) = &read {
+                        *store_error.borrow_mut() = Some(e.clone());
+                    }
+                    os_store_read_for_lookup(read, cfg!(target_os = "macos"))
                 }) as KeyRead,
             ),
             (
@@ -1413,7 +1459,7 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
         ],
     )?;
     let Some((source, sk, hex_str)) = found else {
-        return Err(format!("No key found for account {}", &pubkey[..12.min(pubkey.len())]));
+        return Err(no_key_error(pubkey, store_error.borrow().as_deref()));
     };
 
     {
@@ -1483,7 +1529,7 @@ pub fn keystore_get_public_key() -> Result<String, String> {
 }
 
 /// Shown when a new or imported key could not be stored anywhere.
-const KEY_NOT_SAVED: &str = "Couldn't save the key on this computer: the system keychain didn't take it, and the key file couldn't be written either. Nothing was changed. Check that the disk isn't full and the keychain is unlocked, then try again.";
+const KEY_NOT_SAVED: &str = "Couldn't save the key on this computer: the system keychain didn't take it, and the key file couldn't be written either. Check that the disk isn't full and the keychain is unlocked, then try again.";
 
 /// Generate a brand-new keypair, store it, add to account list, set as active.
 /// Unlike keystore_get_public_key, this ALWAYS creates a new key. Fails,
@@ -1515,7 +1561,7 @@ pub fn keystore_generate_key() -> Result<String, String> {
         let _ = platform::delete_legacy_key(SERVICE_NAME, &get_key_account_for(&pubkey));
         delete_fallback_key_for(&pubkey);
         delete_key_tier(&pubkey);
-        return Err(KEY_NOT_SAVED.to_string());
+        return Err(format!("{KEY_NOT_SAVED} No account was created."));
     }
 
     {
@@ -1532,11 +1578,45 @@ pub fn keystore_generate_key() -> Result<String, String> {
     Ok(pubkey)
 }
 
-/// Clear the active pubkey (on logout). Next login will pick from account list or generate.
+/// Drop the in-memory copy of `pubkey`'s key (every key when `None`), and the
+/// active account if it is one of them. The stored copies are not touched.
+///
+/// Logging out keeps the key in the keystore, so this is what makes a logout
+/// mean something: the next sign-in has to read the keystore again, which on
+/// the Touch ID tier asks for Touch ID. A key left in the cache would sign
+/// that account back in with one click, for as long as the app keeps running.
+fn forget_cached_keys(
+    cache: &mut Option<HashMap<String, SecretKey>>,
+    active: &mut Option<String>,
+    pubkey: Option<&str>,
+) {
+    match pubkey {
+        Some(pubkey) => {
+            if let Some(mut sk) = cache.as_mut().and_then(|map| map.remove(pubkey)) {
+                sk.non_secure_erase();
+            }
+            if active.as_deref() == Some(pubkey) {
+                *active = None;
+            }
+        }
+        None => {
+            for sk in cache.iter_mut().flat_map(|map| map.values_mut()) {
+                sk.non_secure_erase();
+            }
+            *cache = None;
+            *active = None;
+        }
+    }
+}
+
+/// Log an account out of the keystore: with `pubkey`, that account; without,
+/// every account (a full logout). Keys stay stored; only their in-memory
+/// copies and the active account go (see `forget_cached_keys`).
 #[tauri::command]
-pub fn keystore_clear_active() -> Result<(), String> {
+pub fn keystore_clear_active(pubkey: Option<String>) -> Result<(), String> {
     let mut active = get_active();
-    *active = None;
+    let mut cache = get_cache();
+    forget_cached_keys(&mut cache, &mut active, pubkey.as_deref());
     Ok(())
 }
 
@@ -1792,11 +1872,17 @@ pub fn keystore_import_key(secret_hex: String) -> Result<String, String> {
     // The user just typed/scanned this key, so they demonstrably hold a copy.
     // Recorded first: with it, a signed build that reads the keychain copy
     // back writes no plaintext file for this key (`fallback_policy`).
+    let already_confirmed = is_backed_up(&pubkey);
     write_backup_ack(&pubkey);
     if !persist_identity_key(&pubkey, &secret_hex) {
         // Stored nowhere: it would be an account until the app closes. The
-        // person still has the key they typed.
-        return Err(KEY_NOT_SAVED.to_string());
+        // person still has the key they typed. The marker goes back to what
+        // it was; anything else this key already had here (an earlier copy
+        // of the same account) is left alone.
+        if !already_confirmed {
+            delete_backup_ack(&pubkey);
+        }
+        return Err(format!("{KEY_NOT_SAVED} The account was not added."));
     }
 
     // Update cache and set active
@@ -2581,12 +2667,15 @@ mod key_file_policy_tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let other = "bb00000000000000000000000000000000000000000000000000000000000002";
+        // Its own account, so that it is its own file on a file system that
+        // ignores case too.
+        let shouting = "CC00000000000000000000000000000000000000000000000000000000000003";
         for name in [
             format!("nostr_pk_{PK}.key"),
             // Another instance's key, a half-written file, and files that are not keys.
             format!("nostr_pk_{other}_2.key"),
             format!("nostr_pk_{PK}.key.tmp"),
-            format!("nostr_pk_{}.key", PK.to_uppercase()),
+            format!("nostr_pk_{shouting}.key"),
             "nostr_pk_short.key".to_string(),
             format!("nostr_backup_ack_{PK}"),
             "account_list.json".to_string(),
@@ -2597,6 +2686,49 @@ mod key_file_policy_tests {
         assert_eq!(pubkeys_with_key_files_in(dir, ""), vec![PK.to_string()]);
         assert_eq!(pubkeys_with_key_files_in(dir, "_2"), vec![other.to_string()]);
         assert!(pubkeys_with_key_files_in(&dir.join("missing"), "").is_empty());
+    }
+
+    #[test]
+    fn removing_a_key_file_takes_a_leftover_temp_file_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = fallback_key_path_in(tmp.path(), PK);
+        std::fs::write(&path, HEX).unwrap();
+        std::fs::write(private_tmp_path(&path), HEX).unwrap();
+
+        remove_private_file(&path);
+        assert!(!path.exists());
+        assert!(!private_tmp_path(&path).exists(), "the key outlived its deletion in a temp file");
+
+        // Dropping the file under the policy clears a temp file even when the
+        // file itself is already gone.
+        std::fs::write(private_tmp_path(&path), HEX).unwrap();
+        assert!(!apply_fallback_policy_in(tmp.path(), PK, HEX, FallbackPolicy::Drop));
+        assert!(!private_tmp_path(&path).exists());
+    }
+
+    /// A launch where the credential store could not be written records
+    /// `file_only`. Once the store gives the key back, that record is wrong.
+    #[test]
+    fn a_key_the_keychain_gave_back_is_no_longer_recorded_as_file_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+
+        record_key_tier_in(dir, PK, KeychainTier::FileOnly);
+        correct_stale_tier_in(dir, PK, Some(KeychainTier::OsStore));
+        assert_eq!(read_key_tier_in(dir, PK), Some(KeychainTier::OsStore));
+
+        // macOS: a read does not say which tier answered, so nothing is claimed.
+        record_key_tier_in(dir, PK, KeychainTier::FileOnly);
+        correct_stale_tier_in(dir, PK, None);
+        assert_eq!(read_key_tier_in(dir, PK), None);
+
+        // A record that is not `file_only` is what the last write found: kept.
+        for tier in [KeychainTier::Biometric, KeychainTier::DataProtection, KeychainTier::Legacy] {
+            record_key_tier_in(dir, PK, tier);
+            correct_stale_tier_in(dir, PK, None);
+            correct_stale_tier_in(dir, PK, Some(KeychainTier::OsStore));
+            assert_eq!(read_key_tier_in(dir, PK), Some(tier));
+        }
     }
 
     #[test]
@@ -2775,6 +2907,58 @@ mod key_source_tests {
             ],
         );
         assert_eq!(result.err().as_deref(), Some("Authentication cancelled"));
+    }
+
+    /// "No key found" sends people off to import or generate another key.
+    /// When the store could not be read, the key may still be in it.
+    #[test]
+    fn an_unreadable_store_is_not_reported_as_a_missing_key() {
+        let pk = account();
+        let missing = no_key_error(&pk, None);
+        assert_eq!(missing, format!("No key found for account {}", &pk[..12]));
+
+        let unreadable = no_key_error(&pk, Some("no secret service"));
+        assert!(!unreadable.contains("No key found"), "{unreadable}");
+        assert!(unreadable.contains("no secret service"), "{unreadable}");
+        assert!(unreadable.contains("may still be in the keychain"), "{unreadable}");
+        assert!(!unreadable.contains(&pk[12..]), "only the short form of the account is shown");
+    }
+
+    /// Logging out keeps the key stored, so the in-memory copy has to go: with
+    /// it still cached, signing back in would skip the keystore, and with it
+    /// Touch ID, for as long as the app runs.
+    #[test]
+    fn logging_an_account_out_forgets_its_key_and_only_its_key() {
+        let key = |hex: &str| parse_hex_secret_key(hex).unwrap();
+        let (me, other) = (account(), compute_pubkey(&key(OTHER_HEX)));
+        let filled = || Some(HashMap::from([(me.clone(), key(HEX)), (other.clone(), key(OTHER_HEX))]));
+
+        // The active account logs out: its key and the active marker go.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, Some(&me));
+        let left = cache.as_ref().unwrap();
+        assert!(!left.contains_key(&me));
+        assert!(left.contains_key(&other));
+        assert_eq!(active, None);
+
+        // A background account logs out: the active account is untouched.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, Some(&other));
+        assert!(cache.as_ref().unwrap().contains_key(&me));
+        assert!(!cache.as_ref().unwrap().contains_key(&other));
+        assert_eq!(active.as_deref(), Some(me.as_str()));
+
+        // A full logout: nothing is left in memory.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, None);
+        assert!(cache.is_none());
+        assert_eq!(active, None);
+
+        // Nothing cached, an unknown account: nothing to do, nothing breaks.
+        let (mut cache, mut active) = (None, None);
+        forget_cached_keys(&mut cache, &mut active, Some(&me));
+        forget_cached_keys(&mut cache, &mut active, None);
+        assert!(cache.is_none() && active.is_none());
     }
 
     #[test]
