@@ -371,7 +371,11 @@ function AccountRow({
           <button
             onClick={onRemove}
             className="rounded-md p-1 text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
-            title="Remove account"
+            title={
+              signerType === "tauri_keystore"
+                ? "Log this account out (its key stays on this computer)"
+                : "Remove account"
+            }
           >
             <Trash2 size={12} />
           </button>

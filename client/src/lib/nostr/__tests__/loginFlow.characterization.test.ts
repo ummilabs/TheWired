@@ -90,6 +90,8 @@ const h = vi.hoisted(() => {
     detect: "nip07" as "nip07" | "tauri" | null,
     bootstrapFails: false,
     bunkerOffline: false,
+    /** Accounts the keystore holds no key for: switching to one fails. */
+    missingKeys: [] as string[],
     secretPubkeys: {} as Record<string, string>,
     generatedPubkey: "",
     storedProfile: undefined as unknown,
@@ -253,6 +255,7 @@ vi.mock("@/lib/nostr/tauriSigner", async (orig) => ({
     switchAccount: async (pubkey: string) => {
       h.call("TauriSigner.switchAccount", pubkey);
       await h.io();
+      if (h.cfg.missingKeys.includes(pubkey)) throw new Error("No key found for account (test)");
       h.cfg.signerPubkey = pubkey; // the Rust-side active key
     },
     importKey: async (secret: string) => {
@@ -577,6 +580,7 @@ import {
   switchAccount,
   addAccountFromSecret,
   addGeneratedAccount,
+  addStoredAccount,
   addBunkerAccount,
   removeAccount,
   performCleanup,
@@ -662,7 +666,7 @@ beforeEach(async () => {
   store.dispatch(resetAll());
 
   Object.assign(h.cfg, {
-    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false,
+    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [],
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
     secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
@@ -1899,7 +1903,46 @@ describe("account switching", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
   });
 
-  it("removeAccount: a background account is only dropped from the list", async () => {
+  it("addStoredAccount: a key the keystore still holds is switched to, then cleanup, reset and login", async () => {
+    await twoAccounts();
+    await addStoredAccount(OTHER);
+    await settle();
+    const lines = take();
+    const head = lines.slice(0, lines.findIndex((l) => l.startsWith("relayManager.setGlobalCallbacks")) + 1).filter((l) => !/^(stop:|dispatch relays)/.test(l));
+    expect(head.slice(0, 4)).toMatchInlineSnapshot(`
+      [
+        "dispatch identity/setSwitchingAccount true",
+        "endMediaSessionsForAccountChange()",
+        "TauriSigner.switchAccount("#c4f")",
+        "abandonMediaSessions()",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBe(OTHER);
+    expect(store.getState().identity.signerType).toBe("tauri_keystore");
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT, OTHER]);
+  });
+
+  it("addStoredAccount: a key the keystore no longer holds fails before anything is torn down", async () => {
+    await twoAccounts();
+    h.cfg.missingKeys = [OTHER];
+    await expect(addStoredAccount(OTHER)).rejects.toThrow(/No key found/);
+    await settle();
+    expect(take()).toMatchInlineSnapshot(`
+      [
+        "dispatch identity/setSwitchingAccount true",
+        "endMediaSessionsForAccountChange()",
+        "TauriSigner.switchAccount("#c4f")",
+        "dispatch identity/setSwitchingAccount false",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  // Logging out must never cost anyone their key: it used to delete it from
+  // the keystore, with no warning, which ended the account for anyone without
+  // a backup. The key stays; only Settings › Security › Delete Key removes it.
+  it("removeAccount: a background keystore account is dropped from the list and its key stays", async () => {
     await twoAccounts();
     win.__TAURI_INTERNALS__ = {};
     await removeAccount(ALT);
@@ -1908,7 +1951,6 @@ describe("account switching", () => {
       [
         "getUserState("session")",
         "clearAccountState("#a17")",
-        "invoke("keystore_delete_key", {"pubkey":"#a17"})",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
       ]
@@ -1939,6 +1981,22 @@ describe("account switching", () => {
     `);
     expect(store.getState().identity.pubkey).toBe(ALT);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
+  });
+
+  it("removeAccount: logging out of the last keystore account keeps its key in the keystore", async () => {
+    await saveUserState("session", { accounts: [{ pubkey: ME, signerType: "tauri_keystore", addedAt: 1 }], activePubkey: ME });
+    win.__TAURI_INTERNALS__ = {};
+    await performLogin("tauri", ME);
+    await settle();
+    take();
+    await removeAccount(ME);
+    await settle();
+    const lines = take();
+    expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
+    // A full logout: the keystore is only told that no account is active.
+    expect(lines).toContain("TauriSigner.clearActive()");
+    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(store.getState().identity.pubkey).toBeNull();
   });
 
   it("removeAccount: the last account is a full logout; a bunker account's stored connection is deleted", async () => {

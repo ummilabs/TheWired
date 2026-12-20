@@ -18,8 +18,25 @@ interface SignedEventResult {
  */
 export type KeychainTier = "biometric" | "data_protection" | "legacy" | "os_store" | "file_only";
 
-/** Why a plaintext copy of the key exists (see keystore.rs `FallbackReason`). */
-export type KeyFallbackReason = "unsigned_build" | "keychain_write_failed" | "keychain_unverified";
+/**
+ * Why a plaintext copy of the key exists (see keystore.rs `FallbackReason`).
+ * `backup_not_confirmed`: the keychain copy is fine, and the file stays as the
+ * second copy until the user confirms a backup.
+ */
+export type KeyFallbackReason =
+  | "unsigned_build"
+  | "keychain_write_failed"
+  | "keychain_unverified"
+  | "backup_not_confirmed";
+
+/**
+ * A keystore command that fails rejects with a plain string. Callers show
+ * `error.message`, so without this the keystore's own reason ("the key could
+ * not be saved", "No key found for account…") never reached the screen.
+ */
+function asError(reason: unknown): never {
+  throw reason instanceof Error ? reason : new Error(String(reason));
+}
 
 /** Backup and storage state of the active keystore account (see keystore.rs `BackupStatus`). */
 export interface KeyBackupStatus {
@@ -27,7 +44,7 @@ export interface KeyBackupStatus {
   backedUp: boolean;
   /** A plaintext copy of the key currently exists on disk. */
   fallbackPresent: boolean;
-  /** Signed CI build — the only kind that can go without the plaintext file. */
+  /** Signed CI build — the only kind that can go without the plaintext file, once a backup is confirmed. */
   signedRelease: boolean;
   /** Where the key is stored; null when it was never recorded and the keychain can't say. */
   keychainTier: KeychainTier | null;
@@ -65,19 +82,25 @@ export class TauriSigner implements NostrSigner {
     return invoke<string>("keystore_nip44_decrypt", { senderPubkey, ciphertext });
   }
 
-  /** List all stored account pubkeys */
+  /**
+   * Pubkeys of every key the keystore holds for this app, signed in or not.
+   * Logging out keeps the key, so this is how a logged-out account is found again.
+   */
   static async listAccounts(): Promise<string[]> {
     return invoke<string[]>("keystore_list_accounts");
   }
 
-  /** Switch the active keystore account */
+  /** Switch the active keystore account. Rejects when the keystore has no key for it. */
   static async switchAccount(pubkey: string): Promise<void> {
-    await invoke("keystore_switch_account", { pubkey });
+    await invoke("keystore_switch_account", { pubkey }).catch(asError);
   }
 
-  /** Generate a brand-new keypair (always creates new, never reuses). Returns pubkey. */
+  /**
+   * Generate a brand-new keypair (always creates new, never reuses). Returns pubkey.
+   * Rejects, creating no account, when the key could not be stored on this computer.
+   */
   static async generateKey(): Promise<string> {
-    return invoke<string>("keystore_generate_key");
+    return invoke<string>("keystore_generate_key").catch(asError);
   }
 
   /** Clear the active pubkey in the keystore (on logout) */
@@ -87,11 +110,11 @@ export class TauriSigner implements NostrSigner {
 
   /**
    * Import an nsec (bech32) or hex secret key into the Tauri keystore.
-   * Returns the resulting hex pubkey.
+   * Returns the resulting hex pubkey. Rejects when the key could not be stored.
    */
   static async importKey(nsecOrHex: string): Promise<string> {
     const secretHex = await parseSecretKey(nsecOrHex);
-    return invoke<string>("keystore_import_key", { secretHex });
+    return invoke<string>("keystore_import_key", { secretHex }).catch(asError);
   }
 
   /**
@@ -130,9 +153,10 @@ export class TauriSigner implements NostrSigner {
   }
 
   /**
-   * Record that the user confirmed a backup of the active key (Settings stops
-   * asking for one). Whether a plaintext copy exists does not depend on it.
-   * Returns the resulting status.
+   * Record that the user confirmed a backup of the active key. Settings stops
+   * asking for one, and a signed build then removes the plaintext copy once
+   * the keychain copy reads back (this can ask for Touch ID). Returns the
+   * resulting status.
    */
   static async markBackedUp(): Promise<KeyBackupStatus> {
     return invoke<KeyBackupStatus>("keystore_mark_backed_up");

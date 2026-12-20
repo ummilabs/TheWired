@@ -96,4 +96,73 @@ describe("Settings → Security: key storage", () => {
     expect(screen.queryByText(/secret key \(nsec\)/i)).toBeNull();
     expect(screen.getByRole("button", { name: /i've saved my key/i })).toBeDisabled();
   });
+
+  it("explains the plaintext copy kept until a backup is confirmed", async () => {
+    h.backupStatus.mockResolvedValue({
+      backedUp: false,
+      fallbackPresent: true,
+      signedRelease: true,
+      keychainTier: "biometric",
+      fallbackReason: "backup_not_confirmed",
+    });
+    renderTab();
+    expect(await screen.findByTestId("key-storage-file")).toHaveAttribute("data-reason", "backup_not_confirmed");
+    expect(screen.getByTestId("key-backup-notice")).toBeInTheDocument();
+  });
+});
+
+describe("Settings → Security: danger zone", () => {
+  const stored = (backedUp: boolean) => ({
+    backedUp,
+    fallbackPresent: !backedUp,
+    signedRelease: true,
+    keychainTier: "biometric",
+    fallbackReason: backedUp ? null : "backup_not_confirmed",
+  });
+
+  beforeEach(() => {
+    h.backupStatus.mockReset();
+  });
+
+  it("says that logging out keeps the key on this computer", async () => {
+    h.backupStatus.mockResolvedValue(stored(false));
+    renderTab();
+    expect(await screen.findByText(/its key stays on this computer/i)).toBeInTheDocument();
+  });
+
+  it("warns that deleting a key with no confirmed backup ends the account", async () => {
+    h.backupStatus.mockResolvedValue(stored(false));
+    renderTab();
+    await screen.findByTestId("key-storage");
+
+    await userEvent.click(screen.getByRole("button", { name: /^delete key$/i }));
+
+    const warning = await screen.findByTestId("delete-key-warning");
+    expect(warning).toHaveAttribute("data-backed-up", "no");
+    expect(warning).toHaveTextContent(/haven't confirmed a backup/i);
+    expect(warning).toHaveTextContent(/no one can recover it/i);
+    expect(screen.getByRole("button", { name: /confirm delete/i })).toBeInTheDocument();
+  });
+
+  it("assumes there is no backup when the keystore can't say", async () => {
+    h.backupStatus.mockRejectedValue(new Error("No active account"));
+    renderTab();
+
+    await userEvent.click(await screen.findByRole("button", { name: /^delete key$/i }));
+
+    expect(await screen.findByTestId("delete-key-warning")).toHaveAttribute("data-backed-up", "no");
+  });
+
+  it("gives the plain irreversible warning once a backup is confirmed", async () => {
+    h.backupStatus.mockResolvedValue(stored(true));
+    renderTab();
+    await screen.findByTestId("key-backup-ok");
+
+    await userEvent.click(screen.getByRole("button", { name: /^delete key$/i }));
+
+    const warning = await screen.findByTestId("delete-key-warning");
+    await vi.waitFor(() => expect(warning).toHaveAttribute("data-backed-up", "yes"));
+    expect(warning).toHaveTextContent(/irreversible/i);
+    expect(warning).not.toHaveTextContent(/haven't confirmed/i);
+  });
 });

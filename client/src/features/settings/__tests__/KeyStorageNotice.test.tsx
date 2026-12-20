@@ -63,6 +63,21 @@ describe("KeyStorageNotice", () => {
     expect(screen.getByTestId("key-storage-file")).toHaveTextContent(/couldn't be read back/i);
   });
 
+  it("says the file is kept until a backup is confirmed, without raising an alarm", () => {
+    render(
+      <KeyStorageNotice
+        status={status({ keychainTier: "biometric", fallbackPresent: true, fallbackReason: "backup_not_confirmed" })}
+      />,
+    );
+    // The keychain copy is fine: this file is there on purpose.
+    expect(screen.getByTestId("key-storage").className).not.toMatch(/amber/);
+    const file = screen.getByTestId("key-storage-file");
+    expect(file).toHaveAttribute("data-reason", "backup_not_confirmed");
+    expect(file).toHaveTextContent(/haven't confirmed a backup/i);
+    expect(file).toHaveTextContent(/other programs running as you can read it/i);
+    expect(file).toHaveTextContent(/deleted once you confirm a backup/i);
+  });
+
   it("notes the file kept on unsigned builds without raising an alarm", () => {
     render(
       <KeyStorageNotice

@@ -330,6 +330,8 @@ function DangerZoneSection() {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // Read when the confirm step opens, so a backup confirmed a moment ago counts.
+  const [backedUp, setBackedUp] = useState<boolean | null>(null);
   const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
 
   const handleLogout = () => {
@@ -343,6 +345,13 @@ function DangerZoneSection() {
     if (!pubkey) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
+      setBackedUp(null);
+      void import("@/lib/nostr/tauriSigner")
+        .then(({ TauriSigner }) => TauriSigner.backupStatus())
+        .then((status) => setBackedUp(status.backedUp))
+        .catch(() => {
+          // Unknown: the warning below assumes there is no backup.
+        });
       return;
     }
     confirmIfInCall("remove", () => deleteKeyAndLogOut(pubkey));
@@ -354,8 +363,7 @@ function DangerZoneSection() {
       // The key is deleted next; end the call while it can still sign the
       // hang-up (removeAccount would be too late).
       await endMediaSessionsForAccountChange();
-      // removeAccount already handles keystore deletion for tauri accounts,
-      // but we delete explicitly here since the user chose "Delete Key"
+      // The one place a key is deleted: removeAccount (Log Out) keeps it.
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("keystore_delete_key", { pubkey });
     } catch {
@@ -378,7 +386,11 @@ function DangerZoneSection() {
         <div className="flex items-center justify-between">
           <div>
             <div className="text-sm font-medium text-heading">Log Out</div>
-            <div className="text-xs text-muted">Clear your session. Your key remains in the keystore.</div>
+            <div className="text-xs text-muted">
+              {signerType === "tauri_keystore"
+                ? "Signs this account out. Its key stays on this computer, so you can log back in from the login screen."
+                : "Signs this account out."}
+            </div>
           </div>
           <Button variant="secondary" size="sm" onClick={handleLogout}>
             <LogOut size={14} className="mr-1.5" />
@@ -392,7 +404,7 @@ function DangerZoneSection() {
               <div>
                 <div className="text-sm font-medium text-heading">Delete Key &amp; Log Out</div>
                 <div className="text-xs text-muted">
-                  Permanently removes your private key from the OS keychain.
+                  Permanently removes your private key from this computer.
                 </div>
               </div>
               <Button
@@ -411,10 +423,16 @@ function DangerZoneSection() {
               </Button>
             </div>
             {confirmDelete && (
-              <div className="mt-2 flex items-start gap-2 rounded-md bg-red-500/10 p-2">
+              <div
+                className="mt-2 flex items-start gap-2 rounded-md bg-red-500/10 p-2"
+                data-testid="delete-key-warning"
+                data-backed-up={backedUp === true ? "yes" : "no"}
+              >
                 <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-400" />
                 <p className="text-xs text-red-400">
-                  This is irreversible. Make sure you have backed up your nsec before deleting.
+                  {backedUp === true
+                    ? "This is irreversible. After it, the only way back into this account is the secret key you saved."
+                    : "You haven't confirmed a backup of this key. Deleting it now ends this account for good: no one can recover it. Reveal the key above and save it first."}
                 </p>
               </div>
             )}

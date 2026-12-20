@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Download, Plus, X, Radio } from "lucide-react";
 import { Modal, ModalTitle } from "../../components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
@@ -8,7 +8,9 @@ import {
   addAccountFromSecret,
   addBunkerAccount,
   addGeneratedAccount,
+  addStoredAccount,
 } from "../../lib/nostr/loginFlow";
+import { StoredKeys } from "./StoredKeys";
 import { setLoginMethod } from "../onboarding/onboardingSlice";
 import { useAppDispatch, useAppSelector } from "../../store/hooks";
 import { selectActiveMediaSession } from "../calling/accountChangeMedia";
@@ -22,10 +24,29 @@ interface AddAccountModalProps {
 function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
   const dispatch = useAppDispatch();
   const mediaSession = useAppSelector(selectActiveMediaSession);
+  const accounts = useAppSelector((s) => s.identity.accounts);
   const [nsecInput, setNsecInput] = useState("");
   const [bunkerInput, setBunkerInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const signedIn = useMemo(() => accounts.map((a) => a.pubkey), [accounts]);
+
+  // An account that was logged out of: its key is still in the keystore.
+  const handleStored = async (pubkey: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      // Ends the current account's call (if any) before the key swap.
+      await addStoredAccount(pubkey);
+      dispatch(setLoginMethod("import"));
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't open this key");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleImport = async () => {
     const trimmed = nsecInput.trim();
@@ -110,6 +131,8 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
         )}
 
         <div className="space-y-3">
+          <StoredKeys exclude={signedIn} disabled={loading} onPick={(pk) => void handleStored(pk)} />
+
           <div className="space-y-2">
             <div className="flex gap-2">
               <input

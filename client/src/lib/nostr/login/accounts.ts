@@ -116,6 +116,20 @@ export async function addGeneratedAccount(): Promise<void> {
   });
 }
 
+/**
+ * Sign in with a key the keystore already holds (an account that was logged
+ * out of) and make it the active account. Fails, with the session untouched,
+ * when the keystore has no such key.
+ */
+export async function addStoredAccount(pubkey: string): Promise<void> {
+  await changeToNewAccount(async () => {
+    await TauriSigner.switchAccount(pubkey);
+    performCleanup();
+    store.dispatch(resetAll());
+    await performLogin("tauri", pubkey);
+  });
+}
+
 /** Connect a NIP-46 bunker and make it the active account. */
 export async function addBunkerAccount(bunkerUri: string, clientSecretHex: string): Promise<void> {
   await changeToNewAccount(async () => {
@@ -137,15 +151,23 @@ async function changeToNewAccount(login: () => Promise<void>): Promise<void> {
   }
 }
 
-/** Remove a specific account. If it's the last one, full logout. */
+/**
+ * Remove a specific account from this session. If it's the last one, full logout.
+ *
+ * A keystore account's key is NOT deleted: it stays in the OS keystore, and
+ * the login screen and Add Account offer it again (`StoredKeys`). Logging out
+ * used to delete it, with no warning, which ended the account for anyone
+ * without a backup. Deleting a key is its own action: Settings › Security ›
+ * Delete Key.
+ */
 export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   const session = await getUserState<MultiAccountSession>("session");
   if (!session) return;
 
   const remaining = session.accounts.filter((a) => a.pubkey !== pubkeyToRemove);
 
-  // Removing the active account: end its call before its key is deleted
-  // below; afterwards nothing could sign the hang-up.
+  // Removing the active account: end its call while its signer is still the
+  // active one; afterwards nothing could sign the hang-up.
   if (store.getState().identity.pubkey === pubkeyToRemove) {
     await endMediaSessionsForAccountChange();
   }
@@ -153,16 +175,8 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   // Clear the removed account's IndexedDB data
   await clearAccountState(pubkeyToRemove);
 
-  // Delete the keystore key if Tauri
   const account = session.accounts.find((a) => a.pubkey === pubkeyToRemove);
-  if (account?.signerType === "tauri_keystore") {
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("keystore_delete_key", { pubkey: pubkeyToRemove });
-    } catch {
-      // Key may already be deleted
-    }
-  } else if (account?.signerType === "nip46") {
+  if (account?.signerType === "nip46") {
     // Ephemeral key is disposable — delete the stored bunker connection.
     await deleteSecret(nip46SecretKey(pubkeyToRemove)).catch(() => {});
   }
