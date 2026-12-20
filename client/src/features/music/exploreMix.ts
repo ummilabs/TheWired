@@ -1,4 +1,5 @@
 import type { MusicAlbum, MusicTrack } from "@/types/music";
+import { releasedAt } from "@/features/music/releasedAt";
 
 export type ExploreItem =
   | { kind: "project"; id: string; album: MusicAlbum }
@@ -15,11 +16,11 @@ export function mixExplore(albums: MusicAlbum[], tracks: MusicTrack[]): ExploreI
   const shownProjects = new Set(albums.map((a) => a.addressableId));
   const items: (ExploreItem & { at: number })[] = [];
   for (const album of albums) {
-    items.push({ kind: "project", id: album.addressableId, album, at: album.createdAt });
+    items.push({ kind: "project", id: album.addressableId, album, at: releasedAt(album) });
   }
   for (const track of tracks) {
     if (track.albumRef && shownProjects.has(track.albumRef)) continue;
-    items.push({ kind: "track", id: track.addressableId, track, at: track.createdAt });
+    items.push({ kind: "track", id: track.addressableId, track, at: releasedAt(track) });
   }
   // Stable sort: equal timestamps keep projects ahead of tracks.
   return items

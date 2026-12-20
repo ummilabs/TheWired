@@ -5,6 +5,7 @@ import type {
   AlbumSortKey,
   SortDir,
 } from "@/types/music";
+import { releasedAt } from "@/features/music/releasedAt";
 
 export type { TrackSortKey, AlbumSortKey, SortDir };
 
@@ -102,10 +103,10 @@ export function sortTracks(
         break;
       }
       case "released":
-        cmp = a.createdAt - b.createdAt;
+        cmp = releasedAt(a) - releasedAt(b);
         break;
     }
-    if (cmp === 0) cmp = b.createdAt - a.createdAt; // stable tiebreak: newest first
+    if (cmp === 0) cmp = releasedAt(b) - releasedAt(a); // stable tiebreak: newest first
     return applyDir(cmp, dir);
   });
 }
@@ -137,10 +138,10 @@ export function sortAlbums(
         cmp = a.trackCount - b.trackCount;
         break;
       case "released":
-        cmp = a.createdAt - b.createdAt;
+        cmp = releasedAt(a) - releasedAt(b);
         break;
     }
-    if (cmp === 0) cmp = b.createdAt - a.createdAt;
+    if (cmp === 0) cmp = releasedAt(b) - releasedAt(a);
     return applyDir(cmp, dir);
   });
 }

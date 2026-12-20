@@ -1,5 +1,6 @@
 import { store } from "@/store";
 import type { MusicVisibility } from "@/types/music";
+import { releasedAt } from "./releasedAt";
 
 const unpublished = (visibility: MusicVisibility | undefined) => visibility === "private" || visibility === "local";
 
@@ -28,5 +29,5 @@ export function publishedAtFor(
   const { music } = store.getState();
   const previous = kind === 31683 ? music.tracks[address] : music.albums[address];
   if (!previous || (unpublished(previous.visibility) && !unpublished(visibility))) return now;
-  return Math.min(previous.publishedAt ?? previous.createdAt, now);
+  return Math.min(releasedAt(previous), now);
 }

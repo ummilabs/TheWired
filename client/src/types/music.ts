@@ -169,7 +169,7 @@ export type TrackSortKey =
   | "artist"
   | "genre"
   | "duration"
-  | "released"; // track.createdAt (date released/uploaded)
+  | "released"; // releasedAt(track): first publication, else the version's time
 
 /** Sort keys available for album/project grids */
 export type AlbumSortKey =
