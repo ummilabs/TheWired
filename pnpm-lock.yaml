@@ -129,8 +129,8 @@ importers:
         specifier: ^8.0.4
         version: 8.0.4
       livekit-client:
-        specifier: ^2.25.0
-        version: 2.25.0(@types/dom-mediacapture-record@1.0.22)
+        specifier: ^2.26.3
+        version: 2.26.3(@types/dom-mediacapture-record@1.0.22)
       lru-cache:
         specifier: ^11.5.4
         version: 11.5.4
@@ -1359,9 +1359,6 @@ packages:
 
   '@livekit/mutex@1.1.1':
     resolution: {integrity: sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw==}
-
-  '@livekit/protocol@1.53.0':
-    resolution: {integrity: sha512-dM562Q7sEQbJ9ZghjIpcVuRxRApGNwJW/JfXRub+dJT8J1cC2Tep0SyYkDzOawix7+0x969fnjXt0qEZOxkjbQ==}
 
   '@livekit/protocol@1.56.0':
     resolution: {integrity: sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==}
@@ -3598,8 +3595,8 @@ packages:
   linkifyjs@4.3.3:
     resolution: {integrity: sha512-P8aEP5U/D1/IlTY2OeYsErdwh9bGuLE30NcXtKEjgdHcahveQoQwM2yZNsioQHsWFz0P7KKudisbrzCgR0sDHg==}
 
-  livekit-client@2.25.0:
-    resolution: {integrity: sha512-QrXeBqrTCPujCu7uMmT9DXOIYTCGz0Ig90EGJx4B05fhQX3BLZJzAbEpRqvFwhQZyQV5uf2KeYsjeVo6as1kZw==}
+  livekit-client@2.26.3:
+    resolution: {integrity: sha512-KCSbg8+TLPjTMmGRs2orkpnqigpRheJO6l/gBmhjYDfUj6owe2uRi8T9eRUdKpen4uQ5u/Qb+9sZ8ckEvtJ39g==}
     peerDependencies:
       '@types/dom-mediacapture-record': ^1
 
@@ -5749,10 +5746,6 @@ snapshots:
 
   '@livekit/mutex@1.1.1': {}
 
-  '@livekit/protocol@1.53.0':
-    dependencies:
-      '@bufbuild/protobuf': 1.10.1
-
   '@livekit/protocol@1.56.0':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
@@ -7679,10 +7672,10 @@ snapshots:
 
   linkifyjs@4.3.3: {}
 
-  livekit-client@2.25.0(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.26.3(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
-      '@livekit/protocol': 1.53.0
+      '@livekit/protocol': 1.56.0
       '@types/dom-mediacapture-record': 1.0.22
       '@types/sdp-transform': 2.15.0
       events: 3.3.0

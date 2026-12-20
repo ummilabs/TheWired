@@ -395,12 +395,20 @@ export async function connectToRoom(
   });
 
   // Frame-level E2EE status. LiveKit reports the local participant when our
-  // encoder is (de)activated and every remote when one of their tracks is
-  // subscribed, carrying whether that publication is encrypted.
+  // encoder is (de)activated, and a remote with `participant.isEncrypted`
+  // whenever that value changes: on their first subscribed track, and after
+  // any participant update. `isEncrypted` is also false for a remote with no
+  // publications left (a screen share stopped by someone whose mic was never
+  // published), so that case is "nothing to judge", not "plaintext".
   room.on(RoomEvent.ParticipantEncryptionStatusChanged, (encrypted: boolean, participant?: Participant) => {
     if (!participant || participant.identity === room.localParticipant.identity) {
       e2eeLog.info(`local encryption ${encrypted ? "on" : "off"}`);
       store.dispatch(setE2EEActive(encrypted));
+      return;
+    }
+    if (!hasPublications(participant)) {
+      e2eeLog.info(`${shortKey(participant.identity)} publishes nothing`);
+      store.dispatch(updateParticipant({ pubkey: participant.identity, encrypted: undefined }));
       return;
     }
     e2eeLog.info(`${shortKey(participant.identity)} publishes ${encrypted ? "encrypted" : "PLAINTEXT"} tracks`);
@@ -687,8 +695,14 @@ function participantRecord(participant: RemoteParticipant) {
     audioLevel: 0,
     // Unknown until a track is subscribed (LiveKit's getter is false with no
     // publications, which would read as "outdated client").
-    encrypted: participant.trackPublications?.size > 0 ? participant.isEncrypted : undefined,
+    encrypted: hasPublications(participant) ? participant.isEncrypted : undefined,
   };
+}
+
+/** Whether a participant publishes anything. LiveKit's `isEncrypted` is false
+ *  for one that does not, which must not read as "publishes plaintext". */
+function hasPublications(participant: Participant): boolean {
+  return (participant.trackPublications?.size ?? 0) > 0;
 }
 
 /**
