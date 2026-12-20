@@ -129,8 +129,8 @@ importers:
         specifier: ^8.0.4
         version: 8.0.4
       livekit-client:
-        specifier: ^2.25.0
-        version: 2.25.0(@types/dom-mediacapture-record@1.0.22)
+        specifier: ^2.26.2
+        version: 2.26.2(@types/dom-mediacapture-record@1.0.22)
       lru-cache:
         specifier: ^11.5.4
         version: 11.5.4
@@ -138,14 +138,14 @@ importers:
         specifier: ^1.88.0
         version: 1.88.0(@types/react@19.3.3)(react@19.3.1)
       marked:
-        specifier: ^18.4.0
-        version: 18.4.0
+        specifier: ^18.4.1
+        version: 18.4.1
       motion:
         specifier: ^14.14.0
         version: 14.14.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       music-metadata:
-        specifier: ^13.0.6
-        version: 13.0.6
+        specifier: ^13.1.0
+        version: 13.1.0
       nanoid:
         specifier: ^6.0.2
         version: 6.0.2
@@ -1360,8 +1360,8 @@ packages:
   '@livekit/mutex@1.1.1':
     resolution: {integrity: sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw==}
 
-  '@livekit/protocol@1.53.0':
-    resolution: {integrity: sha512-dM562Q7sEQbJ9ZghjIpcVuRxRApGNwJW/JfXRub+dJT8J1cC2Tep0SyYkDzOawix7+0x969fnjXt0qEZOxkjbQ==}
+  '@livekit/protocol@1.54.2':
+    resolution: {integrity: sha512-wnzFSGpXhgkKWpzFNIvPkgdPh37L8y+2pyZAE3ohZDX9Z07pePdaKiYnhbpE0juNWyqx92O6wnYLH+W9PnooPA==}
 
   '@livekit/protocol@1.56.0':
     resolution: {integrity: sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==}
@@ -3598,8 +3598,8 @@ packages:
   linkifyjs@4.3.3:
     resolution: {integrity: sha512-P8aEP5U/D1/IlTY2OeYsErdwh9bGuLE30NcXtKEjgdHcahveQoQwM2yZNsioQHsWFz0P7KKudisbrzCgR0sDHg==}
 
-  livekit-client@2.25.0:
-    resolution: {integrity: sha512-QrXeBqrTCPujCu7uMmT9DXOIYTCGz0Ig90EGJx4B05fhQX3BLZJzAbEpRqvFwhQZyQV5uf2KeYsjeVo6as1kZw==}
+  livekit-client@2.26.2:
+    resolution: {integrity: sha512-SfY8Z/chzonpng1fyRxrzBOwJXeOMf2eDdlaTvKa8Bm8E35c8hPEzDCRT2YiUqQr1lWXPFiW3nWTlhrWWB2TjQ==}
     peerDependencies:
       '@types/dom-mediacapture-record': ^1
 
@@ -3662,8 +3662,8 @@ packages:
   markdown-table@3.0.4:
     resolution: {integrity: sha512-wiYz4+JrLyb/DqW2hkFJxP7Vd7JuTDm77fvbM8VfEQdmSMqcImWeeRbHwZjBjIFki/VaMK2BhFi7oUUZeM5bqw==}
 
-  marked@18.4.0:
-    resolution: {integrity: sha512-evbvoaiBPFO2lk2kSkIbrwjPMuX/HjKyefPdZbtwccsJWY91xlLF/SzB5hRsAOwStztmKC09i+IGsUcTYMt//A==}
+  marked@18.4.1:
+    resolution: {integrity: sha512-t0LCLuEv9HH38OZDnLhwUQZ/bwCeg0tK8eY3ssZHKEtiYW0nS5CKWqwETSt/pP6OC46Zwa26S1m5bwbjKTJgPA==}
     engines: {node: '>= 20'}
     hasBin: true
 
@@ -3898,8 +3898,8 @@ packages:
       vite:
         optional: true
 
-  music-metadata@13.0.6:
-    resolution: {integrity: sha512-3CTPcsjocHLI3HR4enxB+Us9+FD+BHm86JQkh8C0wBjKmi+t08o5xQpjdPp7v8OXfoC8SYaT7TqCx6XtatcTpw==}
+  music-metadata@13.1.0:
+    resolution: {integrity: sha512-25HCOupd99Mcfd+jKm5SB5t3Luw2thCSt784Vj6NoWhgRPbiTmMQ0zhNg3EfGYodcAJ8TbZf/a5vFs4WOzcpbg==}
     engines: {node: '>=22'}
 
   mute-stream@3.0.0:
@@ -5749,7 +5749,7 @@ snapshots:
 
   '@livekit/mutex@1.1.1': {}
 
-  '@livekit/protocol@1.53.0':
+  '@livekit/protocol@1.54.2':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
 
@@ -7679,10 +7679,10 @@ snapshots:
 
   linkifyjs@4.3.3: {}
 
-  livekit-client@2.25.0(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.26.2(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
-      '@livekit/protocol': 1.53.0
+      '@livekit/protocol': 1.54.2
       '@types/dom-mediacapture-record': 1.0.22
       '@types/sdp-transform': 2.15.0
       events: 3.3.0
@@ -7749,7 +7749,7 @@ snapshots:
 
   markdown-table@3.0.4: {}
 
-  marked@18.4.0: {}
+  marked@18.4.1: {}
 
   mdast-util-find-and-replace@3.0.2:
     dependencies:
@@ -8280,7 +8280,7 @@ snapshots:
       - '@types/node'
       - supports-color
 
-  music-metadata@13.0.6:
+  music-metadata@13.1.0:
     dependencies:
       '@borewit/text-codec': 0.2.3
       '@tokenizer/token': 0.3.0
