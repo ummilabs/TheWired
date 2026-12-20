@@ -86,6 +86,16 @@ const CONNECT_TIMEOUT_MS = 30_000;
 let ringTimer: ReturnType<typeof setTimeout> | null = null;
 /** Callee-side "caller never arrived" timeout. */
 let connectTimer: ReturnType<typeof setTimeout> | null = null;
+/**
+ * The call whose room is being connected right now, if any.
+ *
+ * A connect that fails makes the room report a drop BEFORE the connect
+ * itself rejects. That report is not a call dropped mid-way, and it belongs
+ * to the join that is waiting on the connect: the join has the error to
+ * show and, for the caller, an invite to cancel. Ending the call on the
+ * report made the join find no call and conclude there was nothing to undo.
+ */
+let connectingRoomId: string | null = null;
 
 function clearTimers(): void {
   if (ringTimer) {
@@ -359,15 +369,21 @@ async function joinCallRoom(partnerPubkey: string, roomId: string, epoch: number
   const call = store.getState().call.activeCall;
   if (!call || call.roomId !== roomId) throw new Error("Call ended before joining");
   const { token, url } = await fetchDMVoiceToken(partnerPubkey, roomId);
-  await connectToRoom(url, token, {
-    e2ee: {
-      kind: "call",
-      roomId,
-      roomSecretKeyHex: call.roomSecretKey,
-      peerPubkey: partnerPubkey,
-    },
-    epoch,
-  });
+  connectingRoomId = roomId;
+  try {
+    await connectToRoom(url, token, {
+      e2ee: {
+        kind: "call",
+        roomId,
+        roomSecretKeyHex: call.roomSecretKey,
+        peerPubkey: partnerPubkey,
+      },
+      epoch,
+    });
+  } finally {
+    // A later call may be connecting by now; its mark is not ours to clear.
+    if (connectingRoomId === roomId) connectingRoomId = null;
+  }
 
   // Hung up while the token/connect round-trips were in flight — don't
   // leave an orphaned room connection behind.
@@ -434,11 +450,18 @@ addRoomListener({
   onDisconnected(_reason, clientInitiated) {
     if (clientInitiated) return;
     const call = store.getState().call.activeCall;
-    if (call) {
-      warn(`room dropped mid-call → failed`);
-      clearTimers();
-      store.dispatch(endCall("failed"));
+    if (!call) return;
+    // Its room never connected: the join reports the failure (see
+    // `connectingRoomId`). The same check keeps a drop reported by an
+    // earlier call's room, still connecting when that call ended, from
+    // ending this one.
+    if (connectingRoomId !== null) {
+      log(`room drop while connecting; left to the join`);
+      return;
     }
+    warn(`room dropped mid-call → failed`);
+    clearTimers();
+    store.dispatch(endCall("failed"));
   },
   // Fail closed: a partner whose tracks arrive unencrypted is running a
   // client without E2EE. We would hear nothing (their plaintext fails our

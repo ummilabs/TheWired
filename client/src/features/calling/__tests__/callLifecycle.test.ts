@@ -210,6 +210,64 @@ describe("outgoing call", () => {
     expect(wrapsOfType("call_missed")).toHaveLength(1);
   });
 
+  it("a room that fails to connect still cancels the invite and says why", async () => {
+    vi.useFakeTimers();
+    // What the SDK does when a connect fails: the room reports a drop first,
+    // and only then does the connect reject.
+    h.connectRoom.mockImplementationOnce(async () => {
+      listener().onDisconnected?.(0, false);
+      throw new Error("could not establish signal connection");
+    });
+    await expect(initiateCall(PARTNER, "audio")).rejects.toThrow(/signal connection/);
+
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+    // The callee is ringing on the invite; the drop report must not make the
+    // join think the call had already ended some other way.
+    expect(wrapsOfType("call_missed")).toHaveLength(1);
+    expect(store.getState().voice.mediaError).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(PAST_RING_TIMEOUT_MS);
+    expect(wrapsOfType("call_missed")).toHaveLength(1);
+  });
+
+  it("a drop reported for a room that is still connecting leaves a later call alone", async () => {
+    // Call A is hung up while its connect is in flight; call B is placed and
+    // is fetching its token when A's connect fails and reports a drop.
+    let failA!: () => void;
+    h.connectRoom.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failA = () => {
+            listener().onDisconnected?.(0, false);
+            reject(new Error("could not establish signal connection"));
+          };
+        }),
+    );
+    const placingA = initiateCall(PARTNER, "audio");
+    await vi.waitFor(() => expect(failA).toBeTypeOf("function"));
+    await hangupCall();
+
+    let releaseB!: () => void;
+    h.fetchToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseB = () => resolve({ token: "t", url: "wss://x", roomName: "r" });
+        }),
+    );
+    const placingB = initiateCall(PARTNER_B, "audio");
+    await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
+    const roomB = call()!.roomId;
+
+    failA();
+    await expect(placingA).resolves.toBeUndefined();
+    expect(call()?.roomId).toBe(roomB);
+    expect(call()!.state).toBe("ringing");
+
+    releaseB();
+    await placingB;
+    expect(call()?.roomId).toBe(roomB);
+  });
+
   it("clears the call if the invite itself cannot be built or sent", async () => {
     h.giftWrap.mockRejectedValueOnce(new Error("no signer"));
     await expect(initiateCall(PARTNER, "audio")).rejects.toThrow();
@@ -512,6 +570,20 @@ describe("answering", () => {
     await vi.advanceTimersByTimeAsync(PAST_CONNECT_TIMEOUT_MS);
     expect(call()).toBeNull();
     expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+  });
+
+  it("an answer whose room fails to connect ends as failed and says why", async () => {
+    h.connectRoom.mockImplementationOnce(async () => {
+      listener().onDisconnected?.(0, false);
+      throw new Error("could not establish signal connection");
+    });
+    seedIncoming("audio");
+    store.dispatch(acceptCall());
+    await expect(answerCall()).rejects.toThrow(/signal connection/);
+
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+    expect(store.getState().voice.mediaError).not.toBeNull();
   });
 });
 
