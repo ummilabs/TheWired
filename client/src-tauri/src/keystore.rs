@@ -353,6 +353,60 @@ mod platform {
         }
     }
 
+    /// Move a key that was just read from the legacy keychain up to the Data
+    /// Protection keychain, without a moment in which no keychain holds it.
+    /// `store_key` clears both keychains before it writes, which is fine while
+    /// the caller still has another copy; here the legacy item may be the only
+    /// one. So it is deleted only after a Data Protection item took the key,
+    /// and left exactly as it is when neither Data Protection tier is available
+    /// (every launch of an unsigned build, for one).
+    pub fn promote_legacy_key(
+        service: &str,
+        key_account: &str,
+        marker_account: &str,
+        key_data: &[u8],
+    ) -> Result<KeychainTier, String> {
+        // Data Protection leftovers only (a stale item, or one with other access
+        // control, which an update cannot change). The legacy keychain is not touched.
+        for account in [key_account, marker_account] {
+            let mut opts = PasswordOptions::new_generic_password(service, account);
+            opts.use_protected_keychain();
+            let _ = delete_generic_password_options(opts);
+        }
+
+        // Touch ID first, then the Data Protection keychain without it, as `store_key` does.
+        let add = |touch_id: bool| {
+            let mut key_opts = PasswordOptions::new_generic_password(service, key_account);
+            if touch_id {
+                key_opts.set_access_control_options(AccessControlOptions::USER_PRESENCE);
+            }
+            key_opts.use_protected_keychain();
+            set_generic_password_options(key_data, key_opts)
+        };
+        let promoted = store_in_first_tier::<security_framework::base::Error>([
+            (KeychainTier::Biometric, Box::new(|| add(true)) as Box<dyn FnOnce() -> _>),
+            (KeychainTier::DataProtection, Box::new(|| add(false))),
+        ]);
+        match promoted {
+            Ok(tier) => {
+                let mut marker_opts = PasswordOptions::new_generic_password(service, marker_account);
+                marker_opts.use_protected_keychain();
+                let _ = set_generic_password_options(b"1", marker_opts);
+                // The new copy exists: the legacy key and its marker can go.
+                for account in [key_account, marker_account] {
+                    let _ = delete_generic_password_options(PasswordOptions::new_generic_password(service, account));
+                }
+                Ok(tier)
+            }
+            Err(_) => {
+                // No Data Protection keychain here. The key stays where it was read from.
+                let marker_opts = PasswordOptions::new_generic_password(service, marker_account);
+                let _ = set_generic_password_options(b"1", marker_opts);
+                Ok(KeychainTier::Legacy)
+            }
+        }
+    }
+
     /// Which tier holds an identity key stored before tiers were recorded,
     /// worked out without an auth prompt: attribute and skip-authenticated
     /// queries never ask for Touch ID or the keychain password.
@@ -513,6 +567,17 @@ mod platform {
         marker.set_password("1").map_err(|e| e.to_string())?;
 
         Ok(KeychainTier::OsStore)
+    }
+
+    /// There is no legacy keychain here (`read_legacy_key` finds nothing), so
+    /// this is never reached; it stores like `store_key` if it ever is.
+    pub fn promote_legacy_key(
+        service: &str,
+        key_account: &str,
+        marker_account: &str,
+        key_data: &[u8],
+    ) -> Result<KeychainTier, String> {
+        store_key(service, key_account, marker_account, key_data)
     }
 
     /// A key stored before tiers were recorded: the marker says it's in the OS store.
@@ -944,9 +1009,20 @@ fn read_back_identity_key(key_account: &str) -> Option<Zeroizing<Vec<u8>>> {
 /// Without a data dir (no HOME) there is nowhere for a file or a tier record,
 /// so the key goes to the keychain alone, as it always has there.
 fn persist_identity_key(pubkey: &str, hex_str: &str) -> Option<PersistOutcome> {
+    persist_identity_key_with(pubkey, hex_str, platform::store_key)
+}
+
+/// The keychain write `persist_identity_key_with` runs: service, key account,
+/// marker account, key bytes.
+type KeychainStore = fn(&str, &str, &str, &[u8]) -> Result<KeychainTier, String>;
+
+/// `persist_identity_key` with the keychain write chosen by the caller:
+/// `platform::store_key` for a key that has another copy while it is written,
+/// `platform::promote_legacy_key` for one read from the legacy keychain.
+fn persist_identity_key_with(pubkey: &str, hex_str: &str, write: KeychainStore) -> Option<PersistOutcome> {
     let key_account = get_key_account_for(pubkey);
     let marker_account = get_marker_account_for(pubkey);
-    let store = || platform::store_key(SERVICE_NAME, &key_account, &marker_account, hex_str.as_bytes());
+    let store = || write(SERVICE_NAME, &key_account, &marker_account, hex_str.as_bytes());
     let Some(dir) = app_data_dir() else {
         log::error!("no app data dir: identity key stored in the keychain only");
         if let Err(e) = store() {
@@ -1058,6 +1134,49 @@ fn migrate_legacy_key() -> Option<String> {
     Some(pubkey)
 }
 
+/// Where a stored identity key was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeySource {
+    /// The Data Protection keychain on macOS; the OS credential store elsewhere.
+    Keychain,
+    /// The older macOS login keychain.
+    LegacyKeychain,
+    /// The plaintext key file.
+    File,
+}
+
+/// One place an identity key may be stored, read only when its turn comes.
+/// `Ok(None)`: nothing there. `Err`: stop looking (a dismissed keychain prompt).
+type KeyRead<'a> = Box<dyn FnOnce() -> Result<Option<Zeroizing<Vec<u8>>>, String> + 'a>;
+
+/// The stored key for `pubkey`: the first source whose content is a key that
+/// derives to that account, with the source it came from and its hex form.
+///
+/// A source holding anything else (another account's key, a damaged item) is
+/// skipped, whichever source it is. Its content is never cached or written
+/// anywhere, so a stale or planted item cannot replace the account's key in
+/// the keychain or cost a signed build its key file.
+fn first_key_for_account<'a>(
+    pubkey: &str,
+    sources: impl IntoIterator<Item = (KeySource, KeyRead<'a>)>,
+) -> Result<Option<(KeySource, SecretKey, Zeroizing<String>)>, String> {
+    let short = &pubkey[..12.min(pubkey.len())];
+    for (source, read) in sources {
+        let Some(bytes) = read()? else { continue };
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            log::error!("{source:?} item for {short} is not a key; ignoring it");
+            continue;
+        };
+        let hex_str = Zeroizing::new(text.trim().to_string());
+        match parse_hex_secret_key(&hex_str) {
+            Ok(sk) if compute_pubkey(&sk) == pubkey => return Ok(Some((source, sk, hex_str))),
+            Ok(_) => log::error!("{source:?} item for {short} holds a different key; ignoring it"),
+            Err(_) => log::error!("{source:?} item for {short} is not a key; ignoring it"),
+        }
+    }
+    Ok(None)
+}
+
 /// Load a specific account's secret key from keychain/fallback.
 /// Does NOT generate a new key.
 fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
@@ -1073,47 +1192,52 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
 
     let key_account = get_key_account_for(pubkey);
 
-    // Try keychain. A successful read of a key that derives to this account IS
-    // the verification: on a signed build its plaintext file can go.
-    if let Some(data) = platform::read_key(SERVICE_NAME, &key_account)? {
-        let hex_str = Zeroizing::new(String::from_utf8(data).map_err(|e| format!("Invalid key data: {e}"))?);
-        let sk = parse_hex_secret_key(&hex_str)?;
-        if compute_pubkey(&sk) == pubkey {
-            let mut cache = get_cache();
-            let map = cache.get_or_insert_with(HashMap::new);
-            map.insert(pubkey.to_string(), sk);
-            settle_fallback(pubkey, &hex_str, KeychainCheck::Verified);
-            return Ok(sk);
+    let found = first_key_for_account(
+        pubkey,
+        [
+            (
+                KeySource::Keychain,
+                Box::new(|| Ok(platform::read_key(SERVICE_NAME, &key_account)?.map(Zeroizing::new))) as KeyRead,
+            ),
+            (
+                KeySource::LegacyKeychain,
+                Box::new(|| Ok(platform::read_legacy_key(SERVICE_NAME, &key_account)?.map(Zeroizing::new))),
+            ),
+            (
+                KeySource::File,
+                Box::new(|| {
+                    Ok(read_fallback_key_for(pubkey)
+                        .map(|sk| Zeroizing::new(hex::encode(sk.to_secret_bytes()).into_bytes())))
+                }),
+            ),
+        ],
+    )?;
+    let Some((source, sk, hex_str)) = found else {
+        return Err(format!("No key found for account {}", &pubkey[..12.min(pubkey.len())]));
+    };
+
+    {
+        let mut cache = get_cache();
+        let map = cache.get_or_insert_with(HashMap::new);
+        map.insert(pubkey.to_string(), sk);
+    }
+    match source {
+        // A successful read of a key that derives to this account IS the
+        // verification: on a signed build its plaintext file can go.
+        KeySource::Keychain => settle_fallback(pubkey, &hex_str, KeychainCheck::Verified),
+        // Move it up to the Data Protection keychain where there is one. The
+        // legacy item goes only once the new one exists, and the file stays
+        // unless the keychain copy reads back on a signed build.
+        KeySource::LegacyKeychain => {
+            persist_identity_key_with(pubkey, &hex_str, platform::promote_legacy_key);
         }
-        log::error!("keychain item for {} holds a different key; ignoring it", &pubkey[..12.min(pubkey.len())]);
-    }
-
-    // Try legacy keychain for this account
-    if let Some(data) = platform::read_legacy_key(SERVICE_NAME, &key_account)? {
-        let hex_str = Zeroizing::new(String::from_utf8(data).map_err(|e| format!("Invalid key data: {e}"))?);
-        let sk = parse_hex_secret_key(&hex_str)?;
-        // Migrate to modern storage (`store_key` replaces the legacy item). The
-        // file stays unless the NEW item reads back on a signed build.
-        persist_identity_key(pubkey, &hex_str);
-        let mut cache = get_cache();
-        let map = cache.get_or_insert_with(HashMap::new);
-        map.insert(pubkey.to_string(), sk);
-        return Ok(sk);
-    }
-
-    // Try fallback file
-    if let Some(sk) = read_fallback_key_for(pubkey) {
-        let mut cache = get_cache();
-        let map = cache.get_or_insert_with(HashMap::new);
-        map.insert(pubkey.to_string(), sk);
         // Re-store in the keychain; the file goes only once that copy reads
         // back on a signed build.
-        let hex_str = Zeroizing::new(hex::encode(sk.to_secret_bytes()));
-        persist_identity_key(pubkey, &hex_str);
-        return Ok(sk);
+        KeySource::File => {
+            persist_identity_key(pubkey, &hex_str);
+        }
     }
-
-    Err(format!("No key found for account {}", &pubkey[..12.min(pubkey.len())]))
+    Ok(sk)
 }
 
 /// Get the active account's secret key (migrating legacy storage or falling
@@ -2001,6 +2125,108 @@ mod key_file_policy_tests {
     }
 }
 
+/// A stored key is used only if it is this account's key, whichever store it
+/// came from.
+#[cfg(test)]
+mod key_source_tests {
+    use super::*;
+
+    const HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const OTHER_HEX: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn account() -> String {
+        compute_pubkey(&parse_hex_secret_key(HEX).unwrap())
+    }
+
+    fn holds(content: &'static [u8]) -> KeyRead<'static> {
+        Box::new(move || Ok(Some(Zeroizing::new(content.to_vec()))))
+    }
+
+    fn empty() -> KeyRead<'static> {
+        Box::new(|| Ok(None))
+    }
+
+    fn never_read(source: &'static str) -> KeyRead<'static> {
+        Box::new(move || panic!("the {source} must not be read here"))
+    }
+
+    #[test]
+    fn a_store_holding_another_accounts_key_is_passed_over() {
+        let pk = account();
+        // The Data Protection item is missing; the legacy keychain holds some
+        // other key under this account's name; the file has the right one.
+        let found = first_key_for_account(
+            &pk,
+            [
+                (KeySource::Keychain, empty()),
+                (KeySource::LegacyKeychain, holds(OTHER_HEX.as_bytes())),
+                (KeySource::File, holds(HEX.as_bytes())),
+            ],
+        )
+        .unwrap()
+        .expect("the file's key");
+        assert_eq!(found.0, KeySource::File);
+        assert_eq!(compute_pubkey(&found.1), pk);
+        assert_eq!(found.2.as_str(), HEX);
+    }
+
+    #[test]
+    fn no_key_is_better_than_another_accounts_key() {
+        let pk = account();
+        for source in [KeySource::Keychain, KeySource::LegacyKeychain, KeySource::File] {
+            let found = first_key_for_account(&pk, [(source, holds(OTHER_HEX.as_bytes()))]).unwrap();
+            assert!(found.is_none(), "{source:?} gave back a key that is not this account's");
+        }
+    }
+
+    #[test]
+    fn a_damaged_item_does_not_hide_a_good_copy() {
+        let pk = account();
+        for damaged in [&b"not a key"[..], &b"\xff\xfe\x00"[..], &b""[..]] {
+            let found = first_key_for_account(
+                &pk,
+                [(KeySource::Keychain, holds(damaged)), (KeySource::File, holds(HEX.as_bytes()))],
+            )
+            .unwrap()
+            .expect("the file's key");
+            assert_eq!(found.0, KeySource::File);
+        }
+    }
+
+    #[test]
+    fn the_first_store_with_the_key_wins_and_the_rest_are_left_alone() {
+        let pk = account();
+        let found = first_key_for_account(
+            &pk,
+            [
+                (KeySource::Keychain, holds(HEX.as_bytes())),
+                (KeySource::LegacyKeychain, never_read("legacy keychain")),
+                (KeySource::File, never_read("key file")),
+            ],
+        )
+        .unwrap()
+        .expect("the keychain's key");
+        assert_eq!(found.0, KeySource::Keychain);
+    }
+
+    #[test]
+    fn a_dismissed_keychain_prompt_ends_the_lookup() {
+        let pk = account();
+        let result = first_key_for_account(
+            &pk,
+            [
+                (
+                    KeySource::Keychain,
+                    Box::new(|| Err("Authentication cancelled".to_string())) as KeyRead,
+                ),
+                (KeySource::LegacyKeychain, never_read("legacy keychain")),
+                (KeySource::File, never_read("key file")),
+            ],
+        );
+        assert_eq!(result.map(|_| ()), Err("Authentication cancelled".to_string()));
+    }
+}
+
 /// Which keychain tier a key landed in is recorded, reported, and never lost
 /// silently.
 #[cfg(test)]
@@ -2214,6 +2440,61 @@ mod keychain_cleanup_tests {
             (0, 0),
             "items left after deleting a key stored at tier {tier:?}"
         );
+    }
+
+    /// When the legacy item was created, as the keychain reports it.
+    fn legacy_created_at(scratch: &Scratch, account: &str) -> Option<String> {
+        let mut q = ItemSearchOptions::new();
+        q.class(ItemClass::generic_password())
+            .service(&scratch.service)
+            .account(account)
+            .load_attributes(true)
+            .limit(Limit::All);
+        let found = q.search().ok()?;
+        found.first()?.simplify_dict()?.get("cdat").cloned()
+    }
+
+    #[test]
+    #[ignore = "writes to the login keychain"]
+    fn promoting_a_legacy_key_never_leaves_it_stored_nowhere() {
+        use security_framework::passwords::set_generic_password_options;
+
+        let (key, marker) = ("nostr_pk_promote_test", "nostr_mk_promote_test");
+        let scratch = Scratch::new(&[key, marker]);
+        let data = b"not a real key";
+        set_generic_password_options(data, PasswordOptions::new_generic_password(&scratch.service, key))
+            .expect("legacy item");
+        let created = legacy_created_at(&scratch, key).expect("the legacy item's creation date");
+        // A delete and re-add within the same second would keep the same date.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+
+        let tier = platform::promote_legacy_key(&scratch.service, key, marker, data).expect("promote");
+
+        if tier == super::KeychainTier::Legacy {
+            // No Data Protection keychain for this binary (a test build is
+            // unsigned): the item must be the very one that was there before.
+            assert_eq!(
+                platform::read_legacy_key(&scratch.service, key).unwrap().as_deref(),
+                Some(&data[..]),
+                "the legacy item is gone"
+            );
+            assert_eq!(
+                legacy_created_at(&scratch, key).as_deref(),
+                Some(created.as_str()),
+                "the legacy item was deleted and added again"
+            );
+        } else {
+            assert_eq!(
+                platform::read_key(&scratch.service, key).unwrap().as_deref(),
+                Some(&data[..]),
+                "the Data Protection item does not hold the key"
+            );
+            assert_eq!(
+                platform::read_legacy_key(&scratch.service, key).unwrap(),
+                None,
+                "the legacy copy was left behind"
+            );
+        }
     }
 
     #[test]
