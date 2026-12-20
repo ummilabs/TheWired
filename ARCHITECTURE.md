@@ -1307,6 +1307,8 @@ Check `window.nostr`, delegate `getPublicKey()` and `signEvent()`. Support NIP-4
 
 Private key stored in OS keychain (macOS Keychain / Windows DPAPI / Linux Secret Service). Signing happens in Rust via Tauri IPC -- private key **never** exposed to JavaScript layer.
 
+The key exists only on the user's computer, so the keystore keeps a second copy until the user has one of their own: an owner-only plaintext file in the app data folder. It is removed only on a signed release build, once the keychain copy has read back identical and the user has confirmed a backup (or imported the key); Settings → Security says where the key is stored and why the file exists. A new or imported key that neither the keychain nor the file took is refused rather than used from memory. Logging out leaves the key in the keystore, and the login screen lists the keys stored on the computer; only Settings → Security → Delete Key removes one.
+
 ### 11.3 NIP-42 Relay Authentication
 
 ```
@@ -1348,7 +1350,7 @@ NIP-44 DM encryption is also routed through the bunker. Signing timeout is raise
 
 ### 11.6 Multi-Account
 
-Multiple accounts can be added (`AddAccountModal`), each with its own signer (NIP-07 / Tauri / NIP-46). The active account is tracked in Redux; IndexedDB caches are isolated per pubkey (separate `thewired_<pubkey>` databases). Switching accounts closes all subscriptions and reloads relay list + state. The Tauri keystore supports multiple stored keys via `keystore_list_accounts` / `keystore_switch_account`, plus a generic secret store (`keystore_set_secret` / `keystore_get_secret`) used for bunker URIs and NWC configs.
+Multiple accounts can be added (`AddAccountModal`), each with its own signer (NIP-07 / Tauri / NIP-46). The active account is tracked in Redux; IndexedDB caches are isolated per pubkey (separate `thewired_<pubkey>` databases). Switching accounts closes all subscriptions and reloads relay list + state. Removing an account from the session (Log Out) keeps its key, so it can be signed in to again from the login screen or Add Account. The Tauri keystore supports multiple stored keys via `keystore_list_accounts` / `keystore_switch_account`, plus a generic secret store (`keystore_set_secret` / `keystore_get_secret`) used for bunker URIs and NWC configs.
 
 ---
 

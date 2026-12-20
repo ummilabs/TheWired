@@ -184,6 +184,15 @@ Relay message -> `relayConnection` -> `relayManager` routes to callbacks -> `sub
 
 All signers serialize through the **signing queue** (so concurrent publishes don't interleave). A NIP-46 request the bunker asks the user about waits in a second lane (`approvalSigningQueue`), so it doesn't hold up background signing; `publish.ts` picks the lane. Use `getSigner()` from `loginFlow.ts`; use `signAndPublish()` from `publish.ts` for the common sign-and-send pattern. When adding a feature that signs, load the `nostr-publishing` skill.
 
+### Identity Key Storage (Desktop — do not weaken)
+An identity key exists nowhere but on the user's computer, so losing its stored copies ends the account. The rules in `client/src-tauri/src/keystore.rs`:
+- **The app never removes a stored copy of a key unless another copy is proven and the person confirmed a backup.** The plaintext key file (`nostr_pk_<pubkey>.key`, owner-only) is the second copy next to the keychain item. `fallback_policy` drops it only when all three hold: a signed release build (`WIRED_SIGNED_RELEASE`), the keychain copy read back identical, and a confirmed backup (the `nostr_backup_ack_<pubkey>` marker: onboarding tick, Settings "I've saved my key", or an import). Do not take a condition away; `fallback_policy_tests` checks every combination.
+- **A key that no store holds is an error, not an account.** `keystore_generate_key` and `keystore_import_key` fail when `persist_identity_key` reports the key is not durable (the file holds it, or the keychain copy read back).
+- **Key and secret files are written through `write_private`** (temp file, flush, rename): never open one with truncate. Old copies (legacy keychain items, the single-key-era file) are deleted only after the new copy is durable.
+- **A stored key must stay reachable.** On Windows and Linux a credential store that cannot be read (no Secret Service running) does not end the lookup: the key file is read next (`os_store_read_for_lookup`; on macOS the one reported failure is a dismissed prompt, which does end it). `keystore_list_accounts` answers with the saved list plus every key file on disk, so a lost list does not hide a key.
+- **Logging out keeps the key.** `removeAccount` and `performLogout` never call `keystore_delete_key`; the login screen and Add Account list the keys still in the keystore (`features/identity/StoredKeys.tsx`). The one place a key is deleted is Settings → Security → Delete Key, which says so and warns when no backup is confirmed (`keyDeletionCallers.test.ts` fails on a second caller).
+- Settings → Security shows where the key is (`keychainTier`) and why a plaintext copy exists (`fallbackReason`); a new reason needs its text in `KeyStorageNotice.tsx`.
+
 ### Toggleable Features
 Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (default off, Settings → Features) — NOT downloads. Gate new optional surfaces the same way.
 
