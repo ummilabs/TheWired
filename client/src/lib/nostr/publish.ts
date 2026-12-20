@@ -2,7 +2,8 @@ import type { EventSigner } from "@ishtarservices/core";
 import { SPACE_E2EE_PLAINTEXT_KINDS } from "@ishtarservices/shared-types";
 import type { NostrEvent, UnsignedEvent } from "../../types/nostr";
 import { getSigner, getSignerTimeoutMs } from "./loginFlow";
-import { signingQueue } from "./signingQueue";
+import { approvalSigningQueue, signingQueue } from "./signingQueue";
+import { hintBunkerApproval, needsBunkerApproval } from "./bunkerApproval";
 import { relayManager } from "./relayManager";
 import { processIncomingEvent } from "./eventPipeline";
 import { putEvent } from "../db/eventStore";
@@ -61,7 +62,19 @@ async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<No
   if (opts?.signer) return opts.signer.signEvent(unsigned);
   const signer = getSigner();
   if (!signer) throw new Error("No signer available");
-  return signingQueue.enqueue(() => signer.signEvent(unsigned), getSignerTimeoutMs());
+  const timeoutMs = getSignerTimeoutMs(unsigned.kind);
+  if (!needsBunkerApproval(unsigned.kind)) {
+    return signingQueue.enqueue(() => signer.signEvent(unsigned), timeoutMs);
+  }
+  // A NIP-46 bunker asks the user about this kind (nip46Perms.ts): wait in
+  // the approval lane so background signing carries on meanwhile, and point
+  // the user at their signer if the answer doesn't come right away.
+  const cancelHint = hintBunkerApproval(unsigned.kind);
+  try {
+    return await approvalSigningQueue.enqueue(() => signer.signEvent(unsigned), timeoutMs);
+  } finally {
+    cancelHint();
+  }
 }
 
 /** Sign with the logged-in account (through the signing queue), no publish. */

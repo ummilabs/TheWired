@@ -4,6 +4,7 @@ import { bunkerAuthUrlOrNull } from "../nip46AuthUrl";
 import { addNotification } from "../../../store/slices/notificationSlice";
 import { TauriSigner } from "../tauriSigner";
 import { setSecret, getSecret, nip46SecretKey } from "../secretStore";
+import { NIP46_APPROVAL_TIMEOUT_MS, NIP46_REQUEST_TIMEOUT_MS, nip46NeedsApproval } from "../nip46Perms";
 import { loginState } from "./state";
 
 // The session's signer: the active signer and its timeout budget, the saved
@@ -13,9 +14,11 @@ export function getSigner(): NostrSigner | null {
   return loginState.currentSigner;
 }
 
-/** Signing timeout budget. NIP-46 bunkers may require manual approval, so give them longer. */
-export function getSignerTimeoutMs(): number {
-  return store.getState().identity.signerType === "nip46" ? 90_000 : 12_000;
+/** Signing timeout budget. NIP-46 bunkers may require manual approval, so give
+ *  them longer, and longest for the kinds they ask the user about each time. */
+export function getSignerTimeoutMs(kind?: number): number {
+  if (store.getState().identity.signerType !== "nip46") return 12_000;
+  return kind !== undefined && nip46NeedsApproval(kind) ? NIP46_APPROVAL_TIMEOUT_MS : NIP46_REQUEST_TIMEOUT_MS;
 }
 
 /** A saved NIP-46 bunker connection: the ephemeral client key + the bunker URI. */

@@ -26,8 +26,8 @@ describe("useKeyBackupStatus", () => {
   });
 
   it("loads the status on mount and updates it after confirming", async () => {
-    backupStatus.mockResolvedValue({ backedUp: false, fallbackPresent: true, signedRelease: true });
-    markBackedUp.mockResolvedValue({ backedUp: true, fallbackPresent: false, signedRelease: true });
+    backupStatus.mockResolvedValue({ backedUp: false, fallbackPresent: false, signedRelease: true, keychainTier: "biometric", fallbackReason: null });
+    markBackedUp.mockResolvedValue({ backedUp: true, fallbackPresent: false, signedRelease: true, keychainTier: "biometric", fallbackReason: null });
 
     const { result } = renderHook(() => useKeyBackupStatus(true));
     await waitFor(() => expect(result.current.status?.backedUp).toBe(false));
@@ -36,7 +36,7 @@ describe("useKeyBackupStatus", () => {
       await result.current.markBackedUp();
     });
     expect(markBackedUp).toHaveBeenCalledTimes(1);
-    expect(result.current.status).toEqual({ backedUp: true, fallbackPresent: false, signedRelease: true });
+    expect(result.current.status).toEqual({ backedUp: true, fallbackPresent: false, signedRelease: true, keychainTier: "biometric", fallbackReason: null });
     expect(result.current.error).toBeNull();
   });
 
@@ -46,7 +46,7 @@ describe("useKeyBackupStatus", () => {
     await waitFor(() => expect(result.current.error).toBe("No active account"));
     expect(result.current.status).toBeNull();
 
-    backupStatus.mockResolvedValue({ backedUp: false, fallbackPresent: true, signedRelease: false });
+    backupStatus.mockResolvedValue({ backedUp: false, fallbackPresent: true, signedRelease: false, keychainTier: "legacy", fallbackReason: "unsigned_build" });
     markBackedUp.mockRejectedValue(new Error("keychain locked"));
     await act(async () => {
       await result.current.markBackedUp();

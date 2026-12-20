@@ -1,8 +1,9 @@
 import { BunkerSigner, parseBunkerInput } from "nostr-tools/nip46";
 import type { NostrEvent, UnsignedEvent } from "../../types/nostr";
 import type { NostrSigner } from "./signer";
+import { NIP46_APPROVAL_TIMEOUT_MS, NIP46_PERMS } from "./nip46Perms";
 
-/** The bunker has no built-in timeout, so we bound connect/getPublicKey ourselves. */
+/** Bound on connect/getPublicKey (nostr-tools' own per-request timeout is the longer approval budget). */
 const CONNECT_TIMEOUT_MS = 60_000;
 
 /** How long to probe the bunker's transport relays before giving up. */
@@ -50,30 +51,6 @@ function anyRelayReachable(urls: string[], timeoutMs: number): Promise<boolean> 
     }
   });
 }
-
-/**
- * Kinds the app signs on the user's behalf. Requested up front in `connect` so the
- * bunker grants them once, instead of prompting on every background signature
- * (NIP-98 API auth 27235, NIP-42 relay auth 22242, zaps, profile/relay-list/Blossom
- * publishes, group moderation, music…). Without this the bunker pops an approval
- * per request and unapproved ones come back unsigned.
- */
-const NIP46_SIGN_KINDS = [
-  0, 1, 3, 5, 6, 7, 9, 13, 14, 15, 20, 21, 22, 1063, 1111, 1222, 1311, 4290, 4291, 9734,
-  9000, 9001, 9005, 9007, 9009, 9021, 9022, 10000, 10001, 10002, 10003, 10030,
-  10050, 10063, 10312, 22242, 24242, 27235, 30000, 30003, 30023, 30024, 30030,
-  30078, 30119, 30311, 30312, 30313, 31683, 31685, 31686, 33123, 34235, 34236,
-];
-
-/** `sign_event` (all kinds on compliant bunkers) + explicit kinds (stricter ones) + encryption. */
-const NIP46_PERMS = [
-  "sign_event",
-  ...NIP46_SIGN_KINDS.map((k) => `sign_event:${k}`),
-  "nip44_encrypt",
-  "nip44_decrypt",
-  "nip04_encrypt",
-  "nip04_decrypt",
-].join(",");
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   return Promise.race([
@@ -124,11 +101,20 @@ export class Nip46Signer implements NostrSigner {
     }
     const offlineMsg = `Bunker didn't respond via ${relayLabel} — it may be offline, or the request wasn't approved in your signer.`;
 
-    const bunker = BunkerSigner.fromBunker(clientSecretKey, bp, { onauth: opts.onAuthUrl });
+    // nostr-tools gives up on a request after 30 s by default, which cuts off a
+    // bunker that is waiting for the user to approve a profile, follow or
+    // relay-list change (NIP46_PERMS leaves those out on purpose). Let requests
+    // run as long as the longest budget the app gives them; the signing queue
+    // and `withTimeout` below bound each one.
+    const bunker = BunkerSigner.fromBunker(clientSecretKey, bp, {
+      onauth: opts.onAuthUrl,
+      timeout: NIP46_APPROVAL_TIMEOUT_MS,
+      authTimeout: NIP46_APPROVAL_TIMEOUT_MS,
+    });
     try {
       // nostr-tools' connect() sends no permissions, so issue the connect request
-      // ourselves with the optional requested-perms arg — the bunker authorizes the
-      // whole set once and auto-signs afterward.
+      // ourselves with the optional requested-perms arg. The bunker grants the
+      // background kinds once; it asks the user for everything else.
       await withTimeout(
         bunker.sendRequest("connect", [bp.pubkey, bp.secret ?? "", NIP46_PERMS]),
         CONNECT_TIMEOUT_MS,

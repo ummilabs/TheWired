@@ -10,22 +10,17 @@ interface KeyBackupNoticeProps {
 }
 
 /**
- * Explains where the identity key lives and asks the user to confirm a backup.
- * Until they do, the keystore keeps a plaintext fallback file on disk so the
- * key can never be lost; confirming (on a signed build with a verified
- * keychain copy) lets the app drop that file.
+ * Asks the user to back up the identity key and confirm it. The key exists only
+ * on this computer, so without a backup a lost disk is a lost identity. Where
+ * the key is stored, and whether a plaintext copy exists, is `KeyStorageNotice`'s
+ * job: confirming a backup doesn't change it.
  */
 export function KeyBackupNotice({ status, canConfirm, onConfirm }: KeyBackupNoticeProps) {
   if (status.backedUp) {
     return (
       <p className="flex items-start gap-2 text-xs text-muted" data-testid="key-backup-ok">
         <ShieldCheck size={14} className="mt-0.5 shrink-0 text-green-400" />
-        <span>
-          Backup confirmed.{" "}
-          {status.fallbackPresent
-            ? "A local file copy of your key is still kept on this computer because this build cannot rely on the OS keychain alone."
-            : "Your key is stored only in the OS keychain."}
-        </span>
+        <span>Backup confirmed.</span>
       </p>
     );
   }
@@ -40,8 +35,8 @@ export function KeyBackupNotice({ status, canConfirm, onConfirm }: KeyBackupNoti
         <div className="space-y-1">
           <p className="text-xs font-medium text-amber-200">Back up your secret key</p>
           <p className="text-xs text-amber-200/80">
-            Until you confirm you have saved it, The Wired keeps a copy of your key in a file on
-            this computer as a safety net. Reveal it below, save it somewhere safe, then confirm.
+            Your key exists only on this computer, and no one can recover your account if it is
+            lost. Reveal it below, save it somewhere safe, then confirm.
           </p>
         </div>
       </div>

@@ -7,7 +7,7 @@ describe("KeyBackupNotice", () => {
     const onConfirm = vi.fn();
     render(
       <KeyBackupNotice
-        status={{ backedUp: false, fallbackPresent: true, signedRelease: true }}
+        status={{ backedUp: false, fallbackPresent: true, signedRelease: true, keychainTier: "biometric", fallbackReason: "keychain_unverified" }}
         canConfirm={false}
         onConfirm={onConfirm}
       />,
@@ -24,7 +24,7 @@ describe("KeyBackupNotice", () => {
     const onConfirm = vi.fn();
     render(
       <KeyBackupNotice
-        status={{ backedUp: false, fallbackPresent: true, signedRelease: true }}
+        status={{ backedUp: false, fallbackPresent: true, signedRelease: true, keychainTier: "biometric", fallbackReason: "keychain_unverified" }}
         canConfirm
         onConfirm={onConfirm}
       />,
@@ -35,26 +35,29 @@ describe("KeyBackupNotice", () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 
-  it("reports keychain-only storage once backed up and the file is gone", () => {
+  it("confirms the backup and leaves storage to the key storage notice", () => {
     render(
       <KeyBackupNotice
-        status={{ backedUp: true, fallbackPresent: false, signedRelease: true }}
+        status={{ backedUp: true, fallbackPresent: false, signedRelease: true, keychainTier: "biometric", fallbackReason: null }}
         canConfirm
         onConfirm={() => {}}
       />,
     );
-    expect(screen.getByTestId("key-backup-ok")).toHaveTextContent(/only in the OS keychain/i);
+    expect(screen.getByTestId("key-backup-ok")).toHaveTextContent(/backup confirmed/i);
+    expect(screen.getByTestId("key-backup-ok")).not.toHaveTextContent(/keychain|file/i);
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("explains a remaining file copy on builds that cannot rely on the keychain", () => {
+  it("no longer says the file copy lasts until the backup is confirmed", () => {
     render(
       <KeyBackupNotice
-        status={{ backedUp: true, fallbackPresent: true, signedRelease: false }}
+        status={{ backedUp: false, fallbackPresent: false, signedRelease: true, keychainTier: "biometric", fallbackReason: null }}
         canConfirm
         onConfirm={() => {}}
       />,
     );
-    expect(screen.getByTestId("key-backup-ok")).toHaveTextContent(/local file copy/i);
+    const notice = screen.getByTestId("key-backup-notice");
+    expect(notice).toHaveTextContent(/exists only on this computer/i);
+    expect(notice).not.toHaveTextContent(/safety net/i);
   });
 });
