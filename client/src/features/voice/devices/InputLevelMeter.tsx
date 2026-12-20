@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { getUserMedia, stopMediaStream, describeMediaError } from "@/lib/webrtc/mediaDevices";
 import { createAudioLevelMonitor } from "@/lib/webrtc/audioProcessing";
+import { noteMicCaptureStart } from "@/lib/audio/micCapture";
 import { getLocalMicrophoneStream } from "@/lib/webrtc/livekit";
 import { useMediaPrefs } from "./useMediaPrefs";
 
@@ -30,6 +31,7 @@ export function InputLevelMeter({ active }: { active: boolean }) {
     (async () => {
       let stream = getLocalMicrophoneStream();
       if (!stream) {
+        noteMicCaptureStart();
         stream = await getUserMedia({
           audio: {
             echoCancellation: prefs.echoCancellation,

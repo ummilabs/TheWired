@@ -7,7 +7,7 @@
  * context created outside a user gesture stays suspended (silent ringtone).
  * Every function is a no-op where Web Audio is unavailable (jsdom).
  */
-import { getSharedAudioContext } from "@/lib/audio/unlockAudio";
+import { holdSharedAudioContext } from "@/lib/audio/unlockAudio";
 
 let ringInterval: ReturnType<typeof setInterval> | null = null;
 let ringbackInterval: ReturnType<typeof setInterval> | null = null;
@@ -20,8 +20,11 @@ function tone(opts: {
   gain: number;
   delayMs?: number;
 }): void {
-  const ctx = getSharedAudioContext();
-  if (!ctx) return;
+  const held = holdSharedAudioContext();
+  if (!held) return;
+  const { ctx, release } = held;
+  // Keep the context running until this tone has finished sounding.
+  setTimeout(release, (opts.delayMs ?? 0) + opts.duration * 1000 + 100);
   const play = () => {
     const osc = ctx.createOscillator();
     const g = ctx.createGain();

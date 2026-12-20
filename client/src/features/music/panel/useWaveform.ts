@@ -9,6 +9,18 @@ const TOTAL_BAR_WIDTH = BAR_WIDTH + BAR_GAP;
 // Module-level cache to avoid re-decoding the same audio
 const waveformCache = new Map<string, Float32Array>();
 
+/**
+ * A context to decode with that never opens an audio output. A live
+ * AudioContext starts an output stream on the current speaker (on a Mac
+ * playing to a HomePod, an AirPlay stream) just to read samples, once per
+ * track; an OfflineAudioContext never touches the hardware. The sample rate
+ * only sets what the decode resamples to, which a 120-bar outline ignores.
+ */
+function createDecodeContext(): BaseAudioContext {
+  if (typeof OfflineAudioContext !== "undefined") return new OfflineAudioContext(1, 1, 44_100);
+  return new AudioContext();
+}
+
 function downsampleToRMS(channelData: Float32Array, buckets: number): Float32Array {
   const result = new Float32Array(buckets);
   const samplesPerBucket = Math.floor(channelData.length / buckets);
@@ -138,7 +150,7 @@ export function useWaveform(
     }
 
     let cancelled = false;
-    let audioCtx: AudioContext | null = null;
+    let audioCtx: BaseAudioContext | null = null;
 
     const decode = async () => {
       setLoading(true);
@@ -149,7 +161,7 @@ export function useWaveform(
         const buffer = await res.arrayBuffer();
         if (cancelled) return;
 
-        audioCtx = new AudioContext();
+        audioCtx = createDecodeContext();
         const audioBuffer = await audioCtx.decodeAudioData(buffer);
         if (cancelled) return;
 
@@ -163,8 +175,9 @@ export function useWaveform(
         }
       } finally {
         if (!cancelled) setLoading(false);
-        if (audioCtx) {
-          audioCtx.close().catch(() => {});
+        // Only a live context holds an output to close; an offline one has none.
+        if (audioCtx && "close" in audioCtx) {
+          (audioCtx as AudioContext).close().catch(() => {});
         }
       }
     };
