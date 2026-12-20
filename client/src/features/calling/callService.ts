@@ -12,6 +12,7 @@
  * Flow:
  *   caller  → invite gift wrap + joins the room immediately   (ringing)
  *   callee  → accepts → joins the same room                    (connecting)
+ *      or   → declines (gift wrap) → caller leaves the room    (declined)
  *   both    → ParticipantConnected(partner)                    (active)
  *   either  → room.disconnect(); the peer sees ParticipantDisconnected
  *
@@ -191,18 +192,30 @@ export async function initiateCall(
       clearTimers();
       throw err;
     }
+    if (endedWhileJoining(roomId, err)) return;
     warn(`could not join call room:`, err);
     store.dispatch(setMediaError(describeMediaError(err)));
-    clearTimers();
-    // The invite is already out there and the callee is ringing on it. Tell
-    // them, or they ring for the full expiration against a caller that gave
-    // up seconds in (mobile leaves no trace afterwards, so it just looks like
-    // an ignored call).
-    await sendCallStatus(partnerPubkey, "call_missed");
-    void disconnectFromRoom();
-    store.dispatch(endCall("failed"));
+    // The invite is already out there and the callee is ringing on it. The
+    // hang-up tells them (we are still "ringing"), or they ring for the full
+    // expiration against a caller that gave up seconds in (mobile leaves no
+    // trace afterwards, so it just looks like an ignored call).
+    await hangupCall({ outcome: "failed", roomId });
     throw err;
   }
+}
+
+/**
+ * A join failed after its call had already ended: declined, hung up or timed
+ * out while the token or connect was in flight. That ending already left the
+ * room and told the partner what they needed to know, so the failure is moot.
+ * Acting on it would hit whatever call came next: clear its ring timer,
+ * cancel its invite, end it. A failed join holds no room of its own to leave
+ * (`connectToRoom` disconnects a room whose connect throws).
+ */
+function endedWhileJoining(roomId: string, err: unknown): boolean {
+  if (store.getState().call.activeCall?.roomId === roomId) return false;
+  log(`join failed after the call ended; nothing to undo`, err);
+  return true;
 }
 
 /**
@@ -256,9 +269,10 @@ export async function answerCall(): Promise<void> {
       clearTimers();
       throw err;
     }
+    if (endedWhileJoining(roomId, err)) return;
     warn(`could not join call room:`, err);
     store.dispatch(setMediaError(describeMediaError(err)));
-    await hangupCall({ notifyPeer: false, outcome: "failed" });
+    await hangupCall({ notifyPeer: false, outcome: "failed", roomId });
     throw err;
   }
 }
@@ -285,24 +299,58 @@ export async function rejectCall(): Promise<void> {
  * ParticipantDisconnected. The one case with no in-room peer yet is the
  * caller cancelling while still ringing — then a `call_missed` gift wrap
  * stops the callee's ring. `notifyPeer: false` skips that (used when the
- * hangup IS the reaction to the peer leaving).
+ * hangup IS the reaction to the peer leaving, or to their decline).
+ *
+ * This is the one teardown for a call that ends while we may be in its room,
+ * whoever ended it: leaving the room is what stops the mic and drops us from
+ * the partner's view. Ending only the Redux call leaves the room connected
+ * with nothing on screen to hang up with.
+ *
+ * `roomId` limits it to that call: an ending that arrives late (a peer
+ * signal, a failed join) must never end the call that came after it.
  */
 export async function hangupCall(
-  opts: { notifyPeer?: boolean; outcome?: "completed" | "missed" | "declined" | "failed" } = {},
+  opts: {
+    notifyPeer?: boolean;
+    outcome?: "completed" | "missed" | "declined" | "failed";
+    roomId?: string;
+  } = {},
 ): Promise<void> {
   const { notifyPeer = true, outcome = "completed" } = opts;
   const activeCall = store.getState().call.activeCall;
   if (!activeCall) return;
+  if (opts.roomId !== undefined && activeCall.roomId !== opts.roomId) return;
 
   log(`hangup partner=${shortId(activeCall.partnerPubkey)} state=${activeCall.state} outcome=${outcome}`);
   clearTimers();
 
   if (notifyPeer && activeCall.direction === "outgoing" && activeCall.state === "ringing") {
     await sendCallStatus(activeCall.partnerPubkey, "call_missed");
+    // Signing can take a while (a remote signer waits for approval). If the
+    // call ended some other way meanwhile, that ending did the teardown, and
+    // the room and call in the store now may belong to the next call.
+    if (store.getState().call.activeCall?.roomId !== activeCall.roomId) return;
   }
 
   await disconnectFromRoom();
   store.dispatch(endCall(outcome));
+}
+
+/**
+ * The callee declined our call (a `call_decline` gift wrap, for the call the
+ * pipeline saw ringing when the wrap arrived).
+ *
+ * We joined the room while ringing, so this is a hang-up like ours, without
+ * the `call_missed`: the callee said no, so nothing of theirs is ringing.
+ * Only a call that is still ringing is declined. Once the callee is in the
+ * room they hang up by leaving it, and a decline that arrives after that came
+ * from another of their devices (one rang and said no, another answered).
+ */
+export async function endDeclinedCall(roomId: string): Promise<void> {
+  const call = store.getState().call.activeCall;
+  if (call?.roomId !== roomId || call.direction !== "outgoing" || call.state !== "ringing") return;
+  log(`declined by ${shortId(call.partnerPubkey)} → leaving the room`);
+  await hangupCall({ notifyPeer: false, outcome: "declined", roomId });
 }
 
 /** Fetch a token, join the call room (encrypted), publish local media.
