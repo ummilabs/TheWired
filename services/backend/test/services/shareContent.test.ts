@@ -15,12 +15,24 @@ function timed(fn: () => void): number {
   return performance.now() - started;
 }
 
+/**
+ * The longest one call may take, in milliseconds.
+ *
+ * This is a check for work that grows faster than the input, not a speed
+ * target. A regex that backtracks takes from many seconds to minutes on these
+ * sizes; the linear code takes from a few milliseconds to about 80 on a
+ * laptop (the slowest input is `![x`: a look-ahead of up to 300 characters at
+ * every third one). The same call has taken 370 ms on a shared CI runner, so
+ * a limit of 250 failed there with nothing wrong.
+ */
+const LIMIT_MS = 1_500;
+
 describe("articleExcerpt", () => {
   it("stays fast on input built to make markdown regexes backtrack", () => {
     for (const unit of ["[x *a _a ", "*a ", " _a", "[x", "**a ", "~~a ", "`a ", "![x"]) {
       for (const size of SIZES) {
         const md = unit.repeat(Math.ceil(size / unit.length));
-        expect(timed(() => articleExcerpt(md)), `${JSON.stringify(unit)} × ${size}`).toBeLessThan(250);
+        expect(timed(() => articleExcerpt(md)), `${JSON.stringify(unit)} × ${size}`).toBeLessThan(LIMIT_MS);
       }
     }
   });
@@ -49,7 +61,7 @@ describe("segmentText", () => {
       const r = segmentText(lines + "words", { names: new Map(), maxChars: 280 });
       expect(r.segs.length).toBeLessThan(300);
       const tags = "#tag ".repeat(size / 5);
-      expect(timed(() => segmentText(tags, { names: new Map(), maxChars: 280 }))).toBeLessThan(250);
+      expect(timed(() => segmentText(tags, { names: new Map(), maxChars: 280 }))).toBeLessThan(LIMIT_MS);
     }
   });
 });

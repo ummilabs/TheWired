@@ -1,5 +1,5 @@
 import { DM_EXPIRATION_SECONDS } from "@ishtarservices/shared-types";
-import { setIncomingCall, missedCall, endCall, addProcessedCallWrapId } from "../../../store/slices/callSlice";
+import { setIncomingCall, missedCall, addProcessedCallWrapId } from "../../../store/slices/callSlice";
 import type { CallType, CallTransport, CallCaps } from "../../../types/calling";
 import { createLogger, shortKey } from "../../debug/logger";
 import type { PipelineContext } from "./types";
@@ -107,9 +107,19 @@ export function createCallWrapHandlers(ctx: PipelineContext) {
     dispatch(addProcessedCallWrapId(dm.wrapId));
     if (!isCallWrapFresh(dm.createdAt)) return;
 
-    if (callState.activeCall?.partnerPubkey === dm.sender) {
-      dispatch(endCall("declined"));
-    }
+    // Only our call to them that is still ringing. A decline that arrives
+    // once they are in the room came from another of their devices.
+    const call = callState.activeCall;
+    if (call?.partnerPubkey !== dm.sender || call.direction !== "outgoing" || call.state !== "ringing") return;
+
+    // The caller joins the room while ringing, so ending the call in the
+    // store alone left the room connected with the mic published. The call
+    // service leaves the room first, the same way a hang-up does. It is
+    // loaded already: it placed this call.
+    const { roomId } = call;
+    void import("../../../features/calling/callService")
+      .then((m) => m.endDeclinedCall(roomId))
+      .catch((err) => console.warn("[call] could not end the declined call:", err));
   }
 
   /** Handle a missed call notification */

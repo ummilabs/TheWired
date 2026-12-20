@@ -25,7 +25,11 @@ import { reportPlay, getAudioVariants } from "@/lib/api/music";
 import { getCachedAudio } from "@/lib/db/audioCache";
 import { resolveMusicAccess } from "@/lib/cache/tokenCache";
 import { loadHls } from "@/lib/media/hls";
+import { createLogger } from "@/lib/debug/logger";
+import { hasRecentMicCaptureStart, takeRecentMicCaptureStart } from "@/lib/audio/micCapture";
 import type { RepeatMode } from "@/types/music";
+
+const log = createLogger("music");
 
 // Module-level audio element singleton — persists across navigation
 let audio: HTMLAudioElement | null = null;
@@ -219,6 +223,45 @@ let lastPositionUpdate = 0;
 // entirely unplayable queue. Reset once playback actually progresses.
 let consecutiveErrors = 0;
 
+// The audio devices last listed (null = not listed yet), and when one of them
+// last went away (AirPods dropping). Only a device leaving counts: WebKit
+// also fires devicechange when the page first opens the mic and the real list
+// replaces the placeholders, which is the very moment voice processing starts.
+let knownDeviceIds: Set<string> | null = null;
+let lastDeviceLeftAt = Number.NEGATIVE_INFINITY;
+/** A device leaving this close to a pause makes it a stop. */
+const DEVICE_LEFT_WINDOW_MS = 3_000;
+/** How long to wait after a pause for a device change that explains it. */
+const PAUSE_DECISION_MS = 500;
+
+/**
+ * List the devices again; note a leave if one listed before is gone.
+ * Resolves whether one left, or null when the list can't be read.
+ */
+async function relistDevices(): Promise<boolean | null> {
+  let list: MediaDeviceInfo[];
+  try {
+    const md = navigator.mediaDevices;
+    if (!md?.enumerateDevices) return null;
+    list = await md.enumerateDevices();
+  } catch {
+    return null;
+  }
+  // Placeholders (before the mic was first opened) have no id.
+  const ids = new Set(list.map((d) => d.deviceId).filter(Boolean));
+  const before = knownDeviceIds;
+  knownDeviceIds = ids;
+  const left = before !== null && [...before].some((id) => !ids.has(id));
+  if (left) lastDeviceLeftAt = Date.now();
+  return left;
+}
+
+/** Test hook. */
+export function __resetAudioDeviceWatchForTests(): void {
+  knownDeviceIds = null;
+  lastDeviceLeftAt = Number.NEGATIVE_INFINITY;
+}
+
 // ── Module-level audio event listeners (registered once, not per-component) ──
 // This prevents the bug where multiple components calling useAudioPlayer()
 // each register their own onEnded handler, causing nextTrack() to fire N times.
@@ -253,8 +296,47 @@ function setupAudioListeners() {
     }
   });
 
+  void relistDevices();
+  navigator.mediaDevices?.addEventListener?.("devicechange", () => {
+    void relistDevices();
+  });
+
   el.addEventListener("pause", () => {
-    store.dispatch(setIsPlaying(false));
+    // Played again before this event ran (a quick pause/play): nothing to do.
+    if (!el.paused) return;
+    // Our own pauses come from the isPlaying effect, after the store already
+    // says paused; a track ending also pauses. Both are real stops.
+    if (!store.getState().music.player.isPlaying || el.ended || !el.src) {
+      store.dispatch(setIsPlaying(false));
+      return;
+    }
+    // The WebView paused it on its own. The one such pause we undo is the
+    // one our own mic start can cause (on macOS, voice processing for a call
+    // or the mic meter). Any other is a stop, as in every other player: above
+    // all the pause after an output device goes away, when resuming would
+    // play out of the Mac's speakers.
+    // A hidden window hears of no device changes (WebKit holds them back), so
+    // there a pause is always a stop.
+    if (!hasRecentMicCaptureStart() || document.hidden) {
+      store.dispatch(setIsPlaying(false));
+      return;
+    }
+    // Wait a moment: the device change that explains a pause can land after
+    // it. Then list the devices ourselves, in case its event has not come.
+    setTimeout(async () => {
+      const leftNow = await relistDevices();
+      if (!el.paused || !store.getState().music.player.isPlaying) return;
+      const deviceLeft =
+        leftNow === true || Date.now() - lastDeviceLeftAt <= DEVICE_LEFT_WINDOW_MS;
+      if (deviceLeft || document.hidden || !takeRecentMicCaptureStart()) {
+        store.dispatch(setIsPlaying(false));
+        return;
+      }
+      log.warn("music paused as the microphone started; resuming");
+      el.play().catch(() => {
+        if (el.paused) store.dispatch(setIsPlaying(false));
+      });
+    }, PAUSE_DECISION_MS);
   });
 
   el.addEventListener("play", () => {
@@ -507,6 +589,11 @@ export function useAudioPlayer() {
     navigator.mediaSession.setActionHandler("pause", () => dispatch(setIsPlaying(false)));
     navigator.mediaSession.setActionHandler("previoustrack", () => dispatch(prevTrack()));
     navigator.mediaSession.setActionHandler("nexttrack", () => dispatch(nextTrack()));
+    try {
+      navigator.mediaSession.setActionHandler("stop", () => dispatch(setIsPlaying(false)));
+    } catch {
+      // Older engines throw on actions they don't know.
+    }
     navigator.mediaSession.setActionHandler("seekto", (details) => {
       if (details.seekTime !== undefined) {
         getAudio().currentTime = details.seekTime;
