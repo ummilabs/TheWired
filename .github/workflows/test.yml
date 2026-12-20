@@ -164,8 +164,9 @@ jobs:
   # bumps under client/src-tauri are checked before merge, and runs the NIP-44
   # vectors that exercise its crypto crates and the managed AI engine's tests
   # (downloads, archive filter, supervisor, request forwarding; no model or
-  # engine binary is fetched). The keystore tests need an OS keychain and are
-  # left to local runs.
+  # engine binary is fetched). Most keystore tests need an OS keychain and are
+  # left to local runs; the identity-key file policy, keychain tier and reveal
+  # gate tests use a fake keychain and a temp dir, so they run here.
   # `version_parity_tests` compares each Tauri crate in Cargo.lock with its npm
   # package in pnpm-lock.yaml: `tauri build` refuses to start when the two are
   # on different minors, and no job here runs `tauri build`.
@@ -206,6 +207,7 @@ jobs:
           cargo test --locked --lib background::
           cargo test --locked --lib relaunch::
           cargo test --locked --lib llm::
+          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests::
 
   # ── Tauri shell on Windows ─────────────────────
   # The production asset port (localhost.rs) follows Windows' socket rules on
@@ -213,7 +215,8 @@ jobs:
   # version itself while the old one may still be letting go of the port.
   # These tests take the port across processes and check that the previous
   # holder's closed connections do not keep it busy. The background-mode
-  # tests run here too, for their Windows branches (tray, wording).
+  # tests run here too, for their Windows branches (tray, wording), and the
+  # keystore policy tests, which also compile the Windows Hello reveal check.
   tauri-windows:
     name: Tauri Shell Tests (Windows)
     runs-on: windows-latest
@@ -233,7 +236,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p ../dist
-          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests::
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:

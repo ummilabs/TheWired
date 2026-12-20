@@ -7,6 +7,7 @@ mod llm;
 #[cfg(not(dev))]
 mod localhost;
 mod nip44;
+mod os_auth;
 mod os_notifications;
 mod relaunch;
 mod relay;

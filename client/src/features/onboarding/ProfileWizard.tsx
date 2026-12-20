@@ -464,8 +464,8 @@ function WelcomeStep({
   const [acknowledged, setAcknowledged] = useState(!canBackupNsec);
 
   // Ticking "I've saved my secret key" is the user's backup confirmation.
-  // Record it in the keystore so it can stop relying on the plaintext
-  // fallback file (see keystore.rs `keystore_mark_backed_up`). Best-effort.
+  // Record it in the keystore so Settings stops asking for a backup (see
+  // keystore.rs `keystore_mark_backed_up`). Best-effort.
   useEffect(() => {
     if (!canBackupNsec || !acknowledged) return;
     void import("@/lib/nostr/tauriSigner")
