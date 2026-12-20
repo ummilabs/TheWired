@@ -363,10 +363,10 @@ describe("groupSubscriptions — space-only music backfill", () => {
     expect(subscribe).toHaveBeenCalledTimes(2);
   });
 
-  it("carries live space-only music on the existing bg sub instead of a new one", () => {
+  it("carries live space-only music and articles on the existing bg sub instead of a new one", () => {
     startBackgroundChatSubs([space("A", "wss://h")]);
     const live = filterOf(0).filters[2];
-    expect(live.kinds).toEqual([31683, 33123]);
+    expect(live.kinds).toEqual([31683, 33123, 30023]);
     expect(live["#h"]).toEqual(["A"]);
     expect(typeof live.since).toBe("number");
   });

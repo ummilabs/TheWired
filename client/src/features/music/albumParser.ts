@@ -1,4 +1,5 @@
 import type { NostrEvent } from "@/types/nostr";
+import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { MusicAlbum, MusicVisibility, ProjectType } from "@/types/music";
 import { looksLikeNip44 } from "./nip44Shape";
 import { parseMembers, ownersOf } from "./sharedKey/members";
@@ -85,6 +86,7 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
     trackCount: trackRefs.length,
     totalDuration,
     createdAt: event.created_at,
+    publishedAt: readPublishedAt(event),
     visibility,
     spaceId,
     spaceIds,
@@ -161,6 +163,7 @@ export async function parsePrivateAlbumEvent(
       trackRefs,
       trackCount: trackRefs.length,
       createdAt: event.created_at,
+      publishedAt: readPublishedAt(event),
       visibility: "private",
       spaceIds: [],
       revisionSummary: meta.revisionSummary as string | undefined,

@@ -7,8 +7,10 @@ import { getSatoshisAmountFromBolt11 } from "nostr-tools/nip57";
 import type { NostrEvent } from "../../types/nostr";
 
 export interface ReceiptContext {
-  /** The zapped event the receipt was fetched for (its `#e`). */
-  targetEventId: string;
+  /** The zapped event the receipt was fetched for (its `#e`). Undefined for
+   *  a zap on a profile: then neither the receipt nor its request may name
+   *  an event. */
+  targetEventId: string | undefined;
   /** The zapped event's author, when known — the receipt's `p` must match. */
   recipientPubkey?: string;
   /** The recipient's LNURL server key (`nostrPubkey`), when known — the only

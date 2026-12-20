@@ -23,6 +23,8 @@ import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import type { NostrEvent } from "../../types/nostr";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { NoteNotFound } from "./NoteNotFound";
+import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
+import { parseThreadRef } from "../spaces/noteParser";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -119,6 +121,9 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
           <ArrowLeft size={18} />
         </button>
         <h2 className="text-lg font-semibold text-heading">Note</h2>
+        <div className="ml-auto">
+          <FollowThreadButton rootId={parseThreadRef(event).rootId ?? event.id} />
+        </div>
       </div>
 
       {/* Main note — expanded view */}

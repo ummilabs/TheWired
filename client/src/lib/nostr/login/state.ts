@@ -21,4 +21,6 @@ export const loginState = {
   cleanupActiveSpacePersistence: null as (() => void) | null,
   cleanupGiftWrapReconciliation: null as (() => void) | null,
   cleanupProjectKeyListener: null as (() => void) | null,
+  /** Stops the activity subscription (features/notifications/activity). */
+  cleanupNotificationFeed: null as (() => void) | null,
 };

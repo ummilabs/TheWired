@@ -117,10 +117,12 @@ describe("planMusicUpdateNotification", () => {
     expect(n?.body).toBe("The artist released a new version of this track.");
   });
 
-  it("respects the musicUpdates toggle, the master switch and DND", () => {
+  it("respects the musicUpdates toggle and the master switch; Do Not Disturb only silences it", () => {
     expect(planMusicUpdateNotification(stateWith({ musicUpdates: false }).getState(), candidate)).toBeNull();
     expect(planMusicUpdateNotification(stateWith({ enabled: false }).getState(), candidate)).toBeNull();
-    expect(planMusicUpdateNotification(stateWith({ dnd: true }).getState(), candidate)).toBeNull();
+    // Do Not Disturb is applied where notifications are shown (toast, system
+    // notification): the bell still lists it.
+    expect(planMusicUpdateNotification(stateWith({ dnd: true }).getState(), candidate)).not.toBeNull();
     expect(planMusicUpdateNotification(stateWith({ dnd: true, dndUntil: Date.now() - 1 }).getState(), candidate)).not.toBeNull();
   });
 

@@ -5,7 +5,6 @@ import { RightPanel } from "../components/layout/RightPanel";
 import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
-import { NotificationToastStack } from "../features/notifications/NotificationToast";
 import { WalletProvider } from "../features/wallet/WalletProvider";
 import { AIProvider } from "../features/ai/AIProvider";
 import { IncomingCallBanner } from "../features/calling/IncomingCallBanner";
@@ -32,6 +31,12 @@ const FloatingPlaybackBar = lazyView(
 );
 const CallController = lazyView(
   () => import("../features/calling/CallController").then((m) => ({ default: m.CallController })),
+  null,
+);
+// The pop-ups. The stack shows every entry that has not popped up yet, so one
+// raised while its chunk loads still appears.
+const NotificationToastStack = lazyView(
+  () => import("../features/notifications/NotificationToast").then((m) => ({ default: m.NotificationToastStack })),
   null,
 );
 // Dock / taskbar badge and click-through from OS notifications. Renders

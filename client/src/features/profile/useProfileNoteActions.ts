@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { applyPinnedNoteOp } from "../../store/slices/identitySlice";
+import { setThreadFollow } from "../../store/slices/notificationSlice";
 import { store } from "../../store";
 import type { NostrEvent } from "../../types/nostr";
 import { buildRepost, buildReply, buildQuoteNote, buildDeletionEvent } from "../../lib/nostr/eventBuilder";
@@ -53,7 +54,11 @@ export function useProfileNoteActions(event: NostrEvent) {
       },
     );
     await signAndPublish(unsigned);
-  }, [pubkey, event]);
+    // Hear about the rest of the conversation, if the person asked to.
+    if (store.getState().notifications.preferences.followRepliedThreads) {
+      dispatch(setThreadFollow({ rootId: threadRef.rootId ?? event.id, on: true, at: Math.floor(Date.now() / 1000) }));
+    }
+  }, [pubkey, event, dispatch]);
 
   const quote = useCallback(async (content: string) => {
     if (!pubkey || !content.trim()) return;

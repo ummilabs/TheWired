@@ -3,6 +3,7 @@ import { EVENT_KINDS } from "@/types/nostr";
 import type { MusicMember, MusicVisibility, ProjectType, ProposalChange } from "@/types/music";
 import { nip44Encrypt } from "@/lib/nostr/nip44";
 import { memberPTags } from "./sharedKey/members";
+import { publishedAtFor } from "./publishedAtFor";
 
 /** Cleartext placeholder titles on NIP-44 private events. The relay refuses a
  *  music event without a `title` tag, and the real title is encrypted. */
@@ -32,6 +33,9 @@ interface TrackEventParams {
   members?: MusicMember[];
   visibility?: MusicVisibility;
   revisionSummary?: string;
+  /** First publication of the release; when absent the builder carries the
+   *  replaced version's over (see publishedAtFor). */
+  publishedAt?: number;
   sharingDisabled?: boolean;
   /**
    * `false` emits `["catalog","none"]` (a public track kept off the author's
@@ -63,6 +67,9 @@ interface AlbumEventParams {
   projectType?: ProjectType;
   visibility?: MusicVisibility;
   revisionSummary?: string;
+  /** First publication of the release; when absent the builder carries the
+   *  replaced version's over (see publishedAtFor). */
+  publishedAt?: number;
   sharingDisabled?: boolean;
   spaceId?: string;
   /** Every space the album is shared into (one `h` tag each); see TrackEventParams. */
@@ -119,6 +126,11 @@ export function buildTrackEvent(
   if (params.imageUrl) tags.push(["image", params.imageUrl]);
   if (params.license) tags.push(["license", params.license]);
   if (params.albumRef) tags.push(["a", params.albumRef]);
+  const now = Math.floor(Date.now() / 1000);
+  tags.push([
+    "published_at",
+    String(publishedAtFor(EVENT_KINDS.MUSIC_TRACK, pubkey, params.slug, params.visibility, now, params.publishedAt)),
+  ]);
 
   // Artist identity p-tags (role: "artist")
   if (params.artistPubkeys) {
@@ -163,7 +175,7 @@ export function buildTrackEvent(
 
   return {
     pubkey,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: now,
     kind: EVENT_KINDS.MUSIC_TRACK,
     tags,
     content: "",
@@ -185,6 +197,11 @@ export function buildAlbumEvent(
   if (params.projectType && params.projectType !== "album") {
     tags.push(["project_type", params.projectType]);
   }
+  const now = Math.floor(Date.now() / 1000);
+  tags.push([
+    "published_at",
+    String(publishedAtFor(EVENT_KINDS.MUSIC_ALBUM, pubkey, params.slug, params.visibility, now, params.publishedAt)),
+  ]);
 
   // Artist identity p-tags (role: "artist")
   if (params.artistPubkeys) {
@@ -224,7 +241,7 @@ export function buildAlbumEvent(
 
   return {
     pubkey,
-    created_at: Math.floor(Date.now() / 1000),
+    created_at: now,
     kind: EVENT_KINDS.MUSIC_ALBUM,
     tags,
     content: "",

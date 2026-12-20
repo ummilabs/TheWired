@@ -142,11 +142,12 @@ function openHostSub(host: string, since: number = defaultSince()): void {
         since,
       },
       {
-        // Space-only music (h-tagged tracks and projects) published while the
-        // app is open, so Music home's "From your spaces" row stays current
-        // without a subscription of its own. History comes from the one-shot
-        // backfill (backfillSpaceMusic).
-        kinds: SPACE_MUSIC_KINDS,
+        // Space-only music and articles (h-tagged: published into the space,
+        // not a member's public post) published while the app is open, so
+        // Music home's "From your spaces" row stays current without a
+        // subscription of its own, and a space set to "all" can list them.
+        // Music history comes from the one-shot backfill (backfillSpaceMusic).
+        kinds: [...SPACE_MUSIC_KINDS, EVENT_KINDS.LONG_FORM],
         "#h": ids,
         since,
       },

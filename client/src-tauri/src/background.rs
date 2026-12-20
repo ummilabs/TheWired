@@ -122,6 +122,8 @@ pub struct BackgroundState {
     end_requests: AtomicU32,
     /// The first-close hint needs no more thought in this run.
     hint_settled: AtomicBool,
+    /// What waits in the bell, for the tray icon.
+    unread: std::sync::Mutex<tray::Unread>,
 }
 
 /// Set from Settings → App, and once at startup with the stored value.
@@ -140,13 +142,35 @@ pub fn background_set_keep_running(
     let active = if !USES_TRAY {
         enabled && macos_stays_awake_while_hidden(sysinfo::System::os_version().as_deref())
     } else if enabled {
-        tray::ensure(&app)
+        tray::ensure(&app, current_unread(&state))
     } else {
         tray::remove(&app);
         false
     };
     state.keep_running.store(active, Ordering::Relaxed);
     active
+}
+
+fn current_unread(state: &BackgroundState) -> tray::Unread {
+    state.unread.lock().map(|u| *u).unwrap_or_default()
+}
+
+/// What waits in the bell (the page's count of notifications that count, and
+/// whether quiet ones wait), shown on the tray icon where there is one. Kept
+/// when there is none, for the icon made when "keep running" is turned on.
+///
+/// Not `async` on purpose: Tauri runs it on the main thread, where the tray
+/// icon has to be changed.
+#[tauri::command]
+pub fn background_set_unread(app: AppHandle, state: tauri::State<'_, BackgroundState>, count: u32, quiet: bool) {
+    let next = tray::Unread { count, quiet };
+    let prev = match state.unread.lock() {
+        Ok(mut unread) => std::mem::replace(&mut *unread, next),
+        Err(_) => return,
+    };
+    if prev != next {
+        tray::show_unread(&app, prev, next);
+    }
 }
 
 /// `kind` is "call", "voice", or null when nothing is live.

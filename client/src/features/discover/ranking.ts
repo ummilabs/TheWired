@@ -13,6 +13,7 @@
 // without freezing the clock.
 
 import type { DiscoverSpace } from "@/lib/api/discover";
+import { releasedAt } from "@/features/music/releasedAt";
 
 const DAY_MS = 86_400_000;
 const DAY_S = 86_400;
@@ -118,6 +119,8 @@ export type ZapsByCoordinate = Record<string, ZapAggregate | undefined>;
 export interface RankableTrack {
   addressableId: string;
   createdAt: number;
+  /** First publication; recency and the age label count from it. */
+  publishedAt?: number;
 }
 
 export function zapCountFor(item: RankableTrack, zaps: ZapsByCoordinate): number {
@@ -134,7 +137,7 @@ export function rankTracks<T extends RankableTrack>(
 ): T[] {
   const nowS = Math.floor(nowMs / 1000);
   const score = (item: T): number => {
-    const ageDays = Math.max(0, (nowS - item.createdAt) / DAY_S);
+    const ageDays = Math.max(0, (nowS - releasedAt(item)) / DAY_S);
     const recency = 1 / (1 + ageDays / 7);
     const count = zapCountFor(item, zaps);
     const zapLift = count > 0 ? Math.log2(1 + count) : 0;
@@ -144,7 +147,7 @@ export function rankTracks<T extends RankableTrack>(
   scored.sort((a, b) => {
     const delta = score(b) - score(a);
     if (delta !== 0) return delta;
-    if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
+    if (releasedAt(b) !== releasedAt(a)) return releasedAt(b) - releasedAt(a);
     return a.addressableId < b.addressableId ? -1 : a.addressableId > b.addressableId ? 1 : 0;
   });
   return scored;
@@ -161,7 +164,7 @@ export function trackSignalLabel(
   const parts: string[] = [];
   const count = zapCountFor(item, zaps);
   if (count > 0) parts.push(`${count} ${count === 1 ? "zap" : "zaps"}`);
-  parts.push(formatAge(item.createdAt, nowMs));
+  parts.push(formatAge(releasedAt(item), nowMs));
   return parts.join(" · ");
 }
 

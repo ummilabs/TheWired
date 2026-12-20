@@ -48,7 +48,7 @@ A music track event represents a single audio recording. The `content` field MAY
 | `genre` | Primary genre (freeform string, e.g. `"Synthwave"`, `"Hip Hop"`). |
 | `image` | URL of cover art. |
 | `license` | SPDX license identifier (e.g. `CC-BY-SA-4.0`) or `"all-rights-reserved"`. |
-| `published_at` | Unix timestamp of the original release date. |
+| `published_at` | Unix timestamp (seconds, string) of the track's first publication. See [First publication](#first-publication). |
 
 ### Optional Tags
 
@@ -128,7 +128,7 @@ An album event groups an ordered set of tracks. The `content` field MAY contain 
 | `a` | Ordered track references. Each tag references a kind `31683` event in addressable format: `31683:<pubkey>:<d-tag>`. **Tag order defines track order.** A relay hint MAY be included as the second element. |
 | `image` | Cover art URL. |
 | `genre` | Primary genre. |
-| `published_at` | Unix timestamp of album release. |
+| `published_at` | Unix timestamp (seconds, string) of the album's first publication. See [First publication](#first-publication). |
 
 ### Optional Tags
 
@@ -276,6 +276,33 @@ The `artist` tag (containing a display name string) is complementary to `p` tags
 When a label or distributor publishes on behalf of an artist, the event `pubkey` will be the label's key. The actual artist MUST be identified via a `p` tag with `"artist"` role. Clients SHOULD display the artist name from the `p`-tagged profile rather than the publisher's profile.
 
 ---
+
+## First publication
+
+A track or album is addressable: every edit replaces the event, and its
+`created_at` is the time of the latest version. `published_at` is the one
+time that does not move, so readers can tell a new release from an edit
+(for example, to announce releases to subscribers only once).
+
+Publishers:
+
+- MUST write `published_at` on every public version of kinds `31683` and
+  `33123`, and MUST keep it unchanged when they republish (edit) the event.
+- On a new release, set it to the event's `created_at`.
+- When replacing a version that has no `published_at` (published before the
+  tag was written), carry over that version's `created_at`.
+- When a private release is made public, set it to the time it is made
+  public: that is when listeners first see it.
+
+Readers:
+
+- SHOULD NOT believe a `published_at` later than the event's own
+  `created_at` (a value in milliseconds, a clock far ahead), and use
+  `created_at` instead.
+- MAY treat a version whose `published_at` is earlier than the time they
+  started watching the author or space as an edit, not a new release.
+- A version without `published_at` gives no first-publication time; a reader
+  that must tell releases from edits needs to have seen the address before.
 
 ## Addressable ID Format
 
