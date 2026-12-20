@@ -6,11 +6,13 @@ vi.mock("@/lib/nostr/constants", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/constants")>()),
   APP_RELAY: "wss://app.example",
 }));
+const net = vi.hoisted(() => ({ appStatus: "connected" }));
 const relays = vi.hoisted(() => ({
   subscribe: vi.fn(),
   closeSubscription: vi.fn(),
   getWriteRelays: vi.fn(() => [{ url: "wss://write.example" }]),
-  onReconnect: vi.fn(() => () => {}),
+  onReconnect: vi.fn((_cb: (relayUrl: string) => void) => () => {}),
+  getAllConnections: vi.fn(() => new Map([["wss://app.example", { getStatus: () => net.appStatus }]])),
 }));
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: relays }));
 // "Encryption" that tests can read: the plaintext behind a marker.
@@ -75,6 +77,8 @@ function published(): Record<string, unknown> {
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW * 1000);
+  net.appStatus = "connected";
+  relays.onReconnect.mockClear();
   let n = 0;
   relays.subscribe.mockReset().mockImplementation(() => `rsub-${++n}`);
   relays.closeSubscription.mockReset();
@@ -329,5 +333,110 @@ describe("the shared subscription list", () => {
 
     expect(published()).toMatchObject({ prefs: { p: "new" } });
     expect(Object.keys(published().watched as object).sort()).toEqual([ADA, BO].sort());
+  });
+
+  it.each([
+    ["after", 3],
+    ["before", -1],
+  ])(
+    "a list from another device that lands while my publish waits on the signer (signed %s mine) is published merged",
+    async (_when, offset) => {
+      const ZED = "d".repeat(64);
+      store.dispatch(restoreNotificationState({ watched: { [ADA]: { since: 1 } }, watchedAt: NOW - 100 }));
+      startSubscriptionSync(ME);
+      lastSub().onEvent(copy({ v: 1, updatedAt: NOW - 100, watched: { [ADA]: { since: 1 } } }, NOW - 100), APP);
+      lastSub().onEOSE("rsub-1", APP);
+      await settle();
+
+      let release!: () => void;
+      let signedAt = 0;
+      publishing.signAndPublish.mockImplementationOnce(
+        (u: { created_at: number }) =>
+          new Promise((r) => {
+            signedAt = u.created_at;
+            release = () => r({ ...u, id: "pub1", sig: "s" });
+          }),
+      );
+      store.dispatch(watchPubkey({ pubkey: BO, at: NOW }));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(publishing.signAndPublish).toHaveBeenCalledTimes(1);
+
+      // Another device subscribed to someone two seconds before my edit.
+      lastSub().onEvent(
+        copy({ v: 1, updatedAt: NOW - 2, watched: { [ADA]: { since: 1 }, [ZED]: { since: NOW - 2 } } }, signedAt + offset),
+        APP,
+      );
+      await settle();
+      release();
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(Object.keys(store.getState().notifications.watched).sort()).toEqual([ADA, BO, ZED].sort());
+      expect(Object.keys(published().watched as object).sort()).toEqual([ADA, BO, ZED].sort());
+      expect(store.getState().notifications.watchedEdits).toEqual({});
+    },
+  );
+
+  describe("while the app relay is out of reach", () => {
+    const ZED = "d".repeat(64);
+    const reconnect = () => {
+      net.appStatus = "connected";
+      for (const [cb] of relays.onReconnect.mock.calls) cb(APP);
+    };
+
+    it("an edit waits, and goes out merged with what another device published meanwhile", async () => {
+      store.dispatch(restoreNotificationState({ watched: { [ADA]: { since: 1 } }, watchedAt: NOW - 100 }));
+      startSubscriptionSync(ME);
+      lastSub().onEvent(copy({ v: 1, updatedAt: NOW - 100, watched: { [ADA]: { since: 1 } } }, NOW - 100), APP);
+      lastSub().onEOSE("rsub-1", APP);
+      await settle();
+
+      net.appStatus = "disconnected";
+      // Meanwhile a phone subscribes to someone; the relay has that copy.
+      store.dispatch(watchPubkey({ pubkey: BO, at: NOW }));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(publishing.signAndPublish).not.toHaveBeenCalled();
+      expect(Object.keys(store.getState().notifications.watchedEdits)).toEqual([BO]);
+
+      // Back: the record is asked for again, and nothing goes out before the answer.
+      reconnect();
+      expect(relays.closeSubscription).toHaveBeenCalledWith("rsub-1");
+      expect(relays.subscribe).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(publishing.signAndPublish).not.toHaveBeenCalled();
+
+      lastSub().onEvent(
+        copy({ v: 1, updatedAt: NOW - 60, prefs: { p: "new" }, watched: { [ADA]: { since: 1 }, [ZED]: { since: NOW - 60 } } }, NOW - 60),
+        APP,
+      );
+      lastSub().onEOSE("rsub-2", APP);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(publishing.signAndPublish).toHaveBeenCalledTimes(1);
+      expect(published()).toMatchObject({ prefs: { p: "new" } });
+      expect(Object.keys(published().watched as object).sort()).toEqual([ADA, BO, ZED].sort());
+    });
+
+    it("a reconnect of another relay asks for nothing again", async () => {
+      startSubscriptionSync(ME);
+      lastSub().onEOSE("rsub-1", APP);
+      for (const [cb] of relays.onReconnect.mock.calls) cb("wss://write.example");
+      expect(relays.subscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("an edit made before the drop but not yet out waits too", async () => {
+      startSubscriptionSync(ME);
+      lastSub().onEOSE("rsub-1", APP);
+      await settle();
+      store.dispatch(watchPubkey({ pubkey: BO, at: NOW }));
+      net.appStatus = "disconnected"; // inside the publish debounce
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(publishing.signAndPublish).not.toHaveBeenCalled();
+
+      reconnect();
+      lastSub().onEOSE("rsub-2", APP);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(publishing.signAndPublish).toHaveBeenCalledTimes(1);
+      expect(Object.keys(published().watched as object)).toEqual([BO]);
+    });
   });
 });

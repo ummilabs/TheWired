@@ -18,9 +18,10 @@ An entry is **loud** or **quiet** (`quiet: true`):
 |---|---|
 | direct messages, mentions, replies to my notes, zaps, friend requests | reactions, reposts, posts and releases of people I subscribe to, replies in threads I follow, messages and posts in channels set to "all" |
 
-Two more flags shape delivery: `silent` (listed only: no toast, no system
-notification) and `ephemeral` (feedback on the person's own action; never
-saved, removed when not shown).
+A quiet entry never pops up in the app; it is listed, and may raise a paced
+system notification. Two more flags shape delivery: `silent` (listed only: no
+toast, no system notification) and `ephemeral` (feedback on the person's own
+action; never saved, removed when not shown).
 
 **Grouping.** An entry with a `groupKey` folds into the unread entry with the
 same key: one "Ada and 3 others reacted to your note", one "4 new replies in a
@@ -40,8 +41,9 @@ and sounds. The bell and the icon still count what arrives.
   and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
   in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
 - **People I subscribe to**: top-level public notes, and new tracks and
-  projects (private and unlisted ones are never announced). A project and its
-  tracks are one entry.
+  projects (private and unlisted ones are never announced, nor audio kept off
+  the catalogue with `["catalog","none"]`, such as a clip attached to a note:
+  the note is the post). A project and its tracks are one entry.
 - **Threads I follow**: any new reply under the thread's root, from anyone but
   me. A reply to my own note stays a reply.
 - **Spaces**: mentions as before; a channel set to "all" also lists one quiet
@@ -50,6 +52,17 @@ and sounds. The bell and the icon still count what arrives.
   channel left open counts as unread while the window is hidden or another app
   is in front. Encrypted spaces never put message text in an entry (chat,
   mentions, replies, posts).
+  - **Unread counts are kept only where they can be cleared.** A count is
+    cleared by opening its channel, and every member is sent every channel's
+    messages, so a message counts nothing under a channel the space does not
+    have (deleted, or made up by the sender) or one hidden from the person.
+    Before a space's channels are known the tag is all there is;
+    `settleSpaceUnread` (dispatched by the channel list) then drops what the
+    list cannot show and makes the space's totals the sum of what is left.
+  - **Old messages.** A message from before the app started is listed without
+    a pop-up or banner, and one more than two days older than that (a page of
+    scrollback for a channel never opened on this device) gets no entry; a
+    mention that old is listed silently. Unread counts do not depend on age.
 - **Posts into a space** (`activity/spacePosts.ts`): music and articles
   published into the space (its `h` tag) list one quiet entry per channel set
   to "all", in the channel they name or the first open channel of their type.
@@ -84,6 +97,15 @@ session started are listed silently. The mark moves to the session start only
 after every subscription had a complete answer: every relay the request
 reached sent EOSE (a relay that was down never got it and does not hold the
 answer back). After that, live events move it too.
+
+A subscription is sent to the relays connected when it is opened. When a read
+relay connects that the feed's subscriptions were not sent to (a slow one, one
+learned this session, all of them after a start with no network), the feed
+opens them again a few seconds later, so that relay is asked from the same
+floor; what the session already met is dropped as a duplicate. A relay that
+only reconnects is sent the open subscriptions by the relay manager itself.
+Release primes wait only on relays that are sent the request: indexer relays
+and a relay given up on this session never answer.
 
 ### Zaps
 
@@ -124,7 +146,12 @@ the lists the same on every device. Both go through one engine,
   merge is published, so an app that wrote over a newer copy it had not read
   loses nothing for long;
 - a copy that arrives while a publish is out (a signer waiting for approval)
-  is merged onto what was published, not overwritten by it;
+  is merged onto what was published, not overwritten by it; when that merge
+  is a list neither side held, it is stamped after both and goes out next;
+- an answer counts only while the connection it came on lasts: while the app
+  relay is out of reach nothing is published (the event would wait in the
+  socket's queue and go out before the next read), and when it is back the
+  record is read again before anything goes out;
 - the subscription stays open, so another device's edit arrives live.
 
 ### `thewired:notifications`
@@ -148,7 +175,8 @@ list as a whole. After a publish, the push server gets the same list
 
 Signed stamps from `@ishtarservices/core`: `+t` followed at `t`, `−t` unfollowed
 at `t`; per thread the larger `|t|` wins, so copies merge in any order. Past
-1000 entries the oldest unfollows are dropped and `floor` rises over them. At
+800 entries the oldest unfollows are dropped and `floor` rises over them (the
+body has to stay inside NIP-44's 65,535 bytes). At
 most 500 threads followed. "Follow threads you reply to" (off by default)
 follows a thread when the person replies in it.
 

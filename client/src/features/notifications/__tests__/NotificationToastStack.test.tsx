@@ -150,6 +150,16 @@ describe("NotificationToastStack", () => {
     expect(store.getState().notifications.notifications.map((n) => n.id)).toEqual(["n1"]);
   });
 
+  it("pops up nothing for a quiet entry, which the bell lists and marks as dealt with", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    act(() => {
+      store.dispatch(addNotification(makeNotif({ id: "q1", type: "post", quiet: true, body: "a-quiet-post" })));
+    });
+    expect(screen.queryByText("a-quiet-post")).toBeNull();
+    const listed = store.getState().notifications.notifications.find((x) => x.id === "q1");
+    expect(listed?.toastShown).toBe(true);
+  });
+
   it("drops feedback on the person's own action when it cannot be shown", () => {
     const { store } = renderWithProviders(<NotificationToastStack />);
     act(() => {

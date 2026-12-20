@@ -268,11 +268,15 @@ function evaluateChatMessage(
   const channelTag = event.tags.find((t) => t[0] === "channel")?.[1];
   const chatChannel =
     spaceChannels?.find((c) => c.type === "chat" && c.isDefault) ?? spaceChannels?.find((c) => c.type === "chat");
-  const channelId = channelTag
-    ? `${spaceId}:${channelTag}`
-    : chatChannel
-      ? `${spaceId}:${chatChannel.id}`
-      : `${spaceId}:chat`;
+  const channel = channelTag ? spaceChannels?.find((c) => c.id === channelTag) : chatChannel;
+  // The tag is the sender's word, and every member is sent every channel's
+  // messages. A count is cleared by opening its channel, so nothing is counted
+  // under one the space does not have (deleted since, or made up) or one hidden
+  // from this person: it would stay on the space for good.
+  if (spaceChannels && spaceChannels.length > 0 && (!channel || !canSeeChannel(state, spaceId, channel.id))) return;
+  // Before the space's channels are known the tag is all there is; the channel
+  // list drops what it cannot show once it loads (`settleSpaceUnread`).
+  const channelId = `${spaceId}:${channel?.id ?? channelTag ?? "chat"}`;
 
   const effectiveMode = channelNotifMode(state, spaceId, channelId);
   if (effectiveMode === "muted") return;
@@ -313,7 +317,8 @@ function evaluateChatMessage(
       store.dispatch(incrementUnread({ spaceId, channelId }));
     }
 
-    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId));
+    // A mention far in the past (a page of history) is listed without a pop-up.
+    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId), entryAge(event) === "history");
   } else if (effectiveMode === "mentions") {
     // "Mentions only" mode: track unread silently (no toast for regular messages)
     if (!isViewing) {
@@ -325,12 +330,32 @@ function evaluateChatMessage(
     // app, where the unread dot shows it). The channel left open counts as
     // not viewed while the window is hidden or another app is in front.
     if (!isViewing) store.dispatch(incrementUnread({ spaceId, channelId }));
-    const label = visibleChatChannelLabel(state, spaceId, channelTag, chatChannel);
-    if (label) raiseChannelMessage(event, channelId, `${label} · ${space.name}`, isEncryptedSpaceId(spaceId));
+    const age = entryAge(event);
+    const label = age === "history" ? null : visibleChatChannelLabel(state, spaceId, channelTag, chatChannel);
+    if (label) {
+      raiseChannelMessage(event, channelId, `${label} · ${space.name}`, isEncryptedSpaceId(spaceId), age === "earlier");
+    }
   }
 }
 
 type RootState = ReturnType<typeof store.getState>;
+
+/** When the app started (unix seconds), and how far back a message still
+ *  gets a bell entry of its own. */
+const SESSION_START_SEC = Math.floor(Date.now() / 1000);
+const ENTRY_LOOKBACK_SEC = 2 * 24 * 60 * 60;
+
+/**
+ * How old a chat message is, for its bell entry (its unread count does not
+ * depend on this): "live" was sent while the app ran; "earlier" was missed
+ * while it did not, and is listed without a pop-up or a system banner;
+ * "history" is older than that, the kind a page of scrollback brings for a
+ * channel never opened on this device.
+ */
+function entryAge(event: NostrEvent): "live" | "earlier" | "history" {
+  if (event.created_at >= SESSION_START_SEC) return "live";
+  return event.created_at >= SESSION_START_SEC - ENTRY_LOOKBACK_SEC ? "earlier" : "history";
+}
 
 /** Is the space muted right now (a timed mute that ran out is not)? */
 export function spaceMuted(state: RootState, spaceId: string): boolean {
@@ -385,7 +410,13 @@ function visibleChatChannelLabel(
 }
 
 /** A message in a channel set to "all", as a quiet entry grouped per channel. */
-function raiseChannelMessage(event: NostrEvent, channelId: string, label: string, encrypted: boolean): void {
+function raiseChannelMessage(
+  event: NostrEvent,
+  channelId: string,
+  label: string,
+  encrypted: boolean,
+  silent: boolean,
+): void {
   const resolved = encrypted ? "" : resolveNostrMentions(event.content);
   const preview = resolved.length > 80 ? resolved.slice(0, 80) + "..." : resolved;
   store.dispatch(
@@ -400,6 +431,7 @@ function raiseChannelMessage(event: NostrEvent, channelId: string, label: string
       createdAt: event.created_at,
       quiet: true,
       toastShown: true,
+      ...(silent ? { silent: true } : null),
       groupKey: `chat:${channelId}`,
       detail: label,
     }),
@@ -476,6 +508,8 @@ function dispatchToast(
   contextId?: string,
   /** An encrypted space's text stays out of the saved bell and system banners. */
   hideText = false,
+  /** Listed only: no pop-up and no system banner. */
+  silent = false,
 ): void {
   const resolved = hideText ? "" : resolveNostrMentions(event.content);
   const preview =
@@ -494,6 +528,7 @@ function dispatchToast(
       actorPubkey: event.pubkey,
       contextId,
       timestamp: Date.now(),
+      ...(silent ? { silent: true, toastShown: true } : null),
     }),
   );
 }

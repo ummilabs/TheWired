@@ -420,6 +420,16 @@ describe("people I subscribe to", () => {
     });
   });
 
+  it("audio attached to a note is announced once, as the post: it is not a release", () => {
+    // What attaching a voice memo publishes: a public track kept off the catalogue, and the note.
+    evaluateActivityEvent(signed(ADA_SK, 31683, [["d", "memo"], ["title", "voice memo"], ["catalog", "none"]], "", NOW));
+    evaluateActivityEvent(signed(ADA_SK, 1, [], "listen to this", NOW));
+    expect(bell().map((n) => n.type)).toEqual(["post"]);
+    // Put on the catalogue later, it is a release.
+    evaluateActivityEvent(signed(ADA_SK, 31683, [["d", "memo"], ["title", "Memo (single)"]], "", NOW + 5));
+    expect(bell().map((n) => n.type).sort()).toEqual(["post", "release"]);
+  });
+
   it("an old track edited after I subscribed is not a release once its address is known", () => {
     store.dispatch(markReleasesSeen([`31683:${ADA}:old`]));
     evaluateActivityEvent(signed(ADA_SK, 31683, [["d", "old"], ["title", "Old, new cover"]], "", NOW));

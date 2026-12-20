@@ -34,7 +34,7 @@ export function NotificationToastStack() {
 
   // Pick up any notification that hasn't already surfaced as a toast.
   useEffect(() => {
-    const quiet = dndActive(prefs);
+    const dnd = dndActive(prefs);
     for (const n of notifications) {
       if (n.toastShown) continue;
       const seenKey = `${n.id}#${n.count ?? 1}`;
@@ -42,10 +42,10 @@ export function NotificationToastStack() {
       seenRef.current.add(seenKey);
       // Persist so it won't re-fire on app restart.
       dispatch(markNotificationToastShown(n.id));
-      // Caught up on silently, a quiet-only kind, or Do Not Disturb: the
-      // bell lists it, nothing pops up. Feedback about the person's own
-      // action exists only as a toast, so it goes.
-      if (n.silent || quiet) {
+      // Caught up on silently, a quiet kind, or Do Not Disturb: the bell
+      // lists it, nothing pops up. Feedback about the person's own action
+      // exists only as a toast, so it goes.
+      if (n.silent || n.quiet || dnd) {
         if (n.ephemeral) dispatch(removeNotification(n.id));
         continue;
       }

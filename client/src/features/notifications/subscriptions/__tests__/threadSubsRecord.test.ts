@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   buildThreadSubsBody,
   foldThreadSubsRecord,
+  MAX_THREAD_RECORD_ENTRIES,
   parseThreadSubsRecord,
   pruneThreadSubs,
   sameStamps,
@@ -41,6 +42,13 @@ describe("the thread record", () => {
       map: { [R1]: 5, [R3]: -20 },
       floor: 10,
     });
+  });
+
+  it("a record at the cap fits what NIP-44 can encrypt", () => {
+    const map: Record<string, number> = {};
+    for (let i = 0; i < MAX_THREAD_RECORD_ENTRIES; i++) map[i.toString(16).padStart(64, "f")] = -1_800_000_000 - i;
+    const body = JSON.stringify(buildThreadSubsBody(null, { map, floor: 1_800_000_000 }));
+    expect(new TextEncoder().encode(body).length).toBeLessThan(65_535 - 2_000);
   });
 
   it("writes back the fields it does not know, with its stamps and floor", () => {

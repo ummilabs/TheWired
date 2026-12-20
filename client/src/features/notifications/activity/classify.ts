@@ -133,9 +133,17 @@ export type WatchedItem =
  * - A track or project is a release, known by its address so an edit is
  *   never a second release (the caller also remembers the addresses it has
  *   seen, since a track's `created_at` is its latest edit). Private and
- *   unlisted ones are not announced, nor a version that says it is a revision.
+ *   unlisted ones are not announced, nor a version that says it is a revision,
+ *   nor audio kept off the author's catalogue (`offCatalogue`).
  *   A track names its project (`project`) when it belongs to one.
  */
+/** Audio its author keeps off their catalogue (`["catalog","none"]`): a clip
+ *  attached to a note, or posted only into a space. Not a release of theirs;
+ *  the note, or the space, is what announces it. */
+export function offCatalogue(event: NostrEvent): boolean {
+  return event.tags.some((t) => t[0] === "catalog" && t[1] === "none");
+}
+
 export function classifyWatched(event: NostrEvent, me: string, since: number | undefined): WatchedItem | null {
   if (since === undefined || event.pubkey === me || event.created_at < since) return null;
   if (event.kind === 1) {
@@ -150,6 +158,7 @@ export function classifyWatched(event: NostrEvent, me: string, since: number | u
     const visibility = firstTagValue(event, "visibility");
     if (visibility === "private" || visibility === "unlisted") return null;
     if (firstTagValue(event, "revision_summary") !== undefined) return null;
+    if (offCatalogue(event)) return null;
     // A version of a release first published before I subscribed is an edit.
     const first = readPublishedAt(event);
     if (first !== undefined && first < since) return null;

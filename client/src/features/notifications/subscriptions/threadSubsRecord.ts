@@ -22,8 +22,9 @@ import {
 export const THREAD_SUBS_D_TAG = "thewired:thread_subs";
 export const THREAD_SUBS_VERSION = 1;
 /** Entries a record keeps; past it the oldest unfollows are dropped and the
- *  floor rises to cover them. */
-export const MAX_THREAD_RECORD_ENTRIES = 1000;
+ *  floor rises to cover them. An entry is 79 bytes of JSON at most and NIP-44
+ *  encrypts at most 65,535, so 800 leaves room for the fields around them. */
+export const MAX_THREAD_RECORD_ENTRIES = 800;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 

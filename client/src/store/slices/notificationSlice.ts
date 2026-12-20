@@ -521,6 +521,30 @@ export const notificationSlice = createSlice({
     },
 
     /**
+     * The channels of a space this person can open, as its channel list shows
+     * them. A count under any other id of the space (a channel deleted since,
+     * one hidden from them, or an id only a sender's tag named) could never be
+     * cleared, so it is dropped, and the space's totals become what is left.
+     */
+    settleSpaceUnread(state, action: PayloadAction<{ spaceId: string; channelIds: string[] }>) {
+      const { spaceId, channelIds } = action.payload;
+      const prefix = `${spaceId}:`;
+      const open = new Set(channelIds.map((id) => prefix + id));
+      const settle = (perChannel: Record<string, number>, perSpace: Record<string, number>) => {
+        let total = 0;
+        for (const key of Object.keys(perChannel)) {
+          if (!key.startsWith(prefix)) continue;
+          if (open.has(key)) total += perChannel[key];
+          else delete perChannel[key];
+        }
+        if (total > 0) perSpace[spaceId] = total;
+        else delete perSpace[spaceId];
+      };
+      settle(state.channelUnread, state.spaceUnread);
+      settle(state.channelMentions, state.spaceMentions);
+    },
+
+    /**
      * The one way a notification is raised (osNotifyMiddleware turns it into
      * a system notification). Ignored when its id is already listed, folded
      * into an entry, or was dismissed. With a `groupKey`, it folds into the
@@ -689,8 +713,10 @@ export const notificationSlice = createSlice({
       }
       state.watched = list;
       state.watchedBase = updatedAt;
-      // Newer than the record: it goes out.
-      state.watchedAt = Math.max(state.watchedAt, updatedAt + 1);
+      // The record's list with my edits on top is a list neither side holds:
+      // stamped after both, so it goes out even when a publish of the list
+      // as it was before is on its way with my earlier stamp.
+      state.watchedAt = Math.max(state.watchedAt, updatedAt) + 1;
     },
 
     /** Activity has been taken in up to `at` (unix seconds); never moves back. */
@@ -839,6 +865,7 @@ export const {
   incrementMention,
   clearChannelUnread,
   clearSpaceUnread,
+  settleSpaceUnread,
   addNotification,
   removeNotification,
   markNotificationRead,

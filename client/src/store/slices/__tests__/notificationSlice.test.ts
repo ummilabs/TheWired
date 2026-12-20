@@ -314,7 +314,8 @@ describe("notificationSlice", () => {
       store.dispatch(mergeWatchedRecord({ watched: { [ADA]: { since: 1 }, [BO]: { since: 2 } }, updatedAt: 900 }));
       let n = store.getState().notifications;
       expect(Object.keys(n.watched).sort()).toEqual([ADA, BO, CY]);
-      expect(n.watchedAt).toBe(1000); // newer than the record: it goes out
+      // Stamped after both the record and my edit: the merge is a list neither held.
+      expect(n.watchedAt).toBe(1001);
 
       // Another edit, then a record from elsewhere newer than the last one.
       store.dispatch(unwatchPubkey({ pubkey: ADA, at: 1001 }));

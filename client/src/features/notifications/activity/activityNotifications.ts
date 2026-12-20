@@ -14,6 +14,7 @@ import {
   classifyActivity,
   classifyThreadReply,
   classifyWatched,
+  offCatalogue,
   releaseAddress,
   type ActivityItem,
   type ThreadReplyItem,
@@ -245,9 +246,10 @@ export function evaluateActivityEvent(event: NostrEvent): void {
   if (!me) return;
   const win = feedWindowFor(me);
   // Music or an article published into a space; a track of someone I
-  // subscribe to is announced as their release instead.
+  // subscribe to is announced as their release instead, unless they keep it
+  // off their catalogue (then only a space it was posted into lists it).
   const watchedAuthor = Object.prototype.hasOwnProperty.call(state.notifications.watched, event.pubkey);
-  if (isSpacePostKind(event.kind) && !(watchedAuthor && RELEASE_KINDS.has(event.kind))) {
+  if (isSpacePostKind(event.kind) && !(watchedAuthor && RELEASE_KINDS.has(event.kind) && !offCatalogue(event))) {
     judgeSpacePost(event, me, win);
     return;
   }
@@ -366,8 +368,9 @@ async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promi
     hold(event, firstSeen);
     return;
   }
-  // The receipt is my provider's; the person behind the zap is the zapper.
-  if (!verdict || isMuted(verdict.zapper)) return;
+  // The receipt is my provider's; the person behind the zap is the zapper
+  // (a key may be written in either case; the mute list holds lowercase).
+  if (!verdict || isMuted(verdict.zapper.toLowerCase())) return;
   if (allowed("zap", store.getState().notifications.preferences)) {
     raise(zapNotification(event, verdict, win), event, win);
   }

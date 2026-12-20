@@ -10,7 +10,7 @@ import type { StampMap } from "@ishtarservices/core";
 import { subscriptionManager, type EoseInfo } from "@/lib/nostr/subscriptionManager";
 import { EVENT_KINDS, type NostrFilter } from "@/types/nostr";
 import { RELEASE_KINDS, releaseAddress } from "./classify";
-import { fetchPages } from "./relayFetch";
+import { fetchPages, relaysAsked } from "./relayFetch";
 import { closeFeedWindow, markFeedCaughtUp, openFeedWindow } from "./feedWindow";
 import { replayEarly, resetActivity } from "./activityNotifications";
 import { primeSpacesThatListPosts, stopSpacePrimes } from "./spacePrime";
@@ -129,7 +129,11 @@ export function primeReleases(authors: string[]): () => void {
 
   const primeChunk = async (chunk: string[]): Promise<string[] | null> => {
     const sinceOf = (pubkey: string) => store.getState().notifications.watched[pubkey]?.since;
-    const found = new Set<string>();
+    // address → its newest version's time
+    const found = new Map<string, number>();
+    // Oldest first: the memory lets its oldest entries go first, and the
+    // newest releases are the ones most likely to be edited.
+    const oldestFirst = () => [...found].sort((a, b) => a[1] - b[1]).map(([address]) => address);
     const complete = await fetchPages({ kinds: [...RELEASE_KINDS], authors: chunk, limit: PRIME_LIMIT }, urls, {
       pages: PRIME_PAGES,
       waitMs: PRIME_WAIT_MS,
@@ -139,16 +143,18 @@ export function primeReleases(authors: string[]): () => void {
         for (const e of events) {
           const since = chunk.includes(e.pubkey) ? sinceOf(e.pubkey) : undefined;
           const address = releaseAddress(e);
-          if (address && since !== undefined && e.created_at < since) found.add(address);
+          if (address && since !== undefined && e.created_at < since) {
+            found.set(address, Math.max(found.get(address) ?? 0, e.created_at));
+          }
         }
       },
     });
     if (complete === null) return null;
     if (!complete) {
-      if (found.size) store.dispatch(markReleasesSeen([...found]));
+      if (found.size) store.dispatch(markReleasesSeen(oldestFirst()));
       return null;
     }
-    return [...found, ...chunk.map(primedMark)];
+    return [...oldestFirst(), ...chunk.map(primedMark)];
   };
 
   void (async () => {
@@ -171,6 +177,25 @@ export function feedStart(seenAt: number, now: number): { floor: number; firstRu
   return { floor: Math.max(seenAt - OVERLAP_SEC, now - MAX_CATCH_UP_SEC), firstRun: false };
 }
 
+/** How long after a relay connects the feed waits for others before asking it. */
+const LATE_RELAY_WAIT_MS = 3_000;
+
+/** The read relays a subscription opened now would be sent to. */
+function relaysNow(): string[] {
+  return relaysAsked(
+    { kinds: [EVENT_KINDS.SHORT_TEXT] },
+    relayManager.getReadRelays().map((c) => c.url),
+  );
+}
+
+interface StandingSubscription {
+  stop: () => void;
+  /** Is one of `urls` a relay the open subscription was not sent to? */
+  misses: (urls: string[]) => boolean;
+  /** Open it again, on the relays connected now. */
+  again: () => void;
+}
+
 /**
  * A subscription over a list the person edits (people, threads): asked
  * again, once the edits settle, when the list's keys change. Its first
@@ -183,8 +208,11 @@ function listSubscription<T>(opts: {
   filtersOf: (list: T) => NostrFilter[];
   onCaughtUp: (info: EoseInfo) => void;
   live: () => boolean;
-}): () => void {
+}): StandingSubscription {
   let subId: string | null = null;
+  // The relays the open subscription was sent to; null while there is
+  // nothing to ask for.
+  let reached: Set<string> | null = null;
   let caughtUp = false;
   const answered = (info: EoseInfo) => {
     if (caughtUp || !isCompleteAnswer(info)) return;
@@ -199,9 +227,11 @@ function listSubscription<T>(opts: {
     lastKeys = opts.keysOf(list).sort().join(",");
     const filters = opts.filtersOf(list);
     if (filters.length === 0) {
+      reached = null;
       answered({ reason: "all-eose" });
       return;
     }
+    reached = new Set(relaysNow());
     subId = subscriptionManager.subscribe({ filters, onEOSE: answered, timeoutMs: CATCH_UP_WAIT_MS });
   };
   subscribe();
@@ -220,11 +250,21 @@ function listSubscription<T>(opts: {
     }, RESUBSCRIBE_DEBOUNCE_MS);
   });
 
-  return () => {
-    stopStore();
-    if (timer) clearTimeout(timer);
-    if (subId) subscriptionManager.close(subId);
-    subId = null;
+  return {
+    stop: () => {
+      stopStore();
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (subId) subscriptionManager.close(subId);
+      subId = null;
+      reached = null;
+    },
+    misses: (urls) => reached !== null && urls.some((u) => !reached!.has(u)),
+    again: () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      subscribe();
+    },
   };
 }
 
@@ -253,10 +293,14 @@ export function startNotificationFeed(pubkey: string): () => void {
     markFeedCaughtUp(pubkey);
   };
 
-  const activitySub = subscriptionManager.subscribe({
-    filters: activityFilters(pubkey, floor),
-    onEOSE: caughtUp,
-    timeoutMs: CATCH_UP_WAIT_MS,
+  // What is addressed to me. (A list that never changes: asked once, and
+  // again only for a relay that connects later.)
+  const activity = listSubscription({
+    select: () => null,
+    keysOf: () => [],
+    filtersOf: () => activityFilters(pubkey, floor),
+    onCaughtUp: caughtUp,
+    live: current,
   });
 
   // Their releases as they stand, remembered before any can be announced.
@@ -264,6 +308,9 @@ export function startNotificationFeed(pubkey: string): () => void {
   const primes: Array<() => void> = [];
   const primed = new Set<string>();
   const prime = () => {
+    // With no relay to ask nobody counts as asked for: the list is asked
+    // again once one connects, and primes them then.
+    if (relaysNow().length === 0) return;
     const { watched, releasesSeen } = store.getState().notifications;
     const authors = unprimedAuthors(Object.keys(watched), releasesSeen).filter((a) => !primed.has(a));
     for (const a of authors) primed.add(a);
@@ -272,7 +319,7 @@ export function startNotificationFeed(pubkey: string): () => void {
 
   // People I subscribe to; a removed author's late events are dropped by
   // the classifier anyway.
-  const stopWatched = listSubscription({
+  const watchedSub = listSubscription({
     select: () => store.getState().notifications.watched,
     keysOf: (watched) => Object.keys(watched),
     filtersOf: (watched) => {
@@ -284,12 +331,35 @@ export function startNotificationFeed(pubkey: string): () => void {
   });
 
   // Threads I follow.
-  const stopThreads = listSubscription({
+  const threadsSub = listSubscription({
     select: () => store.getState().notifications.threadSubs,
     keysOf: followedThreads,
     filtersOf: (subs) => threadFilters(subs, floor),
     onCaughtUp: caughtUp,
     live: current,
+  });
+
+  // A subscription is sent to the relays connected when it is opened. One
+  // that connects later (a slow relay, one learned this session, every relay
+  // after a start with no network) is asked by opening the subscriptions
+  // again: what it holds from the window's floor on is caught up on, and what
+  // this session already met is dropped as a duplicate.
+  const standing = [activity, watchedSub, threadsSub];
+  let relayTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastConnections = store.getState().relays.connections;
+  const stopRelayWatch = store.subscribe(() => {
+    const { connections } = store.getState().relays;
+    if (connections === lastConnections) return;
+    lastConnections = connections;
+    if (relayTimer) return;
+    const urls = relaysNow();
+    if (!standing.some((sub) => sub.misses(urls))) return;
+    relayTimer = setTimeout(() => {
+      relayTimer = null;
+      if (!current()) return;
+      const now = relaysNow();
+      for (const sub of standing) if (sub.misses(now)) sub.again();
+    }, LATE_RELAY_WAIT_MS);
   });
 
   const stopSync = startSubscriptionSync(pubkey);
@@ -328,10 +398,10 @@ export function startNotificationFeed(pubkey: string): () => void {
     if (spacesTimer) clearTimeout(spacesTimer);
     stopSpacePrimes();
     stopped = true;
-    subscriptionManager.close(activitySub);
-    stopWatched();
+    stopRelayWatch();
+    if (relayTimer) clearTimeout(relayTimer);
+    for (const sub of standing) sub.stop();
     for (const stop of primes) stop();
-    stopThreads();
     stopSync();
     stopThreadSync();
     closeFeedWindow(pubkey);

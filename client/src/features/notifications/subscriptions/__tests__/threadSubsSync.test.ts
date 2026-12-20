@@ -6,11 +6,13 @@ vi.mock("@/lib/nostr/constants", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/constants")>()),
   APP_RELAY: "wss://app.example",
 }));
+const net = vi.hoisted(() => ({ appStatus: "connected" }));
 const relays = vi.hoisted(() => ({
   subscribe: vi.fn(),
   closeSubscription: vi.fn(),
   getWriteRelays: vi.fn(() => [{ url: "wss://write.example" }]),
-  onReconnect: vi.fn(() => () => {}),
+  onReconnect: vi.fn((_cb: (relayUrl: string) => void) => () => {}),
+  getAllConnections: vi.fn(() => new Map([["wss://app.example", { getStatus: () => net.appStatus }]])),
 }));
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: relays }));
 // "Encryption" that tests can read: the plaintext behind a marker.
@@ -68,6 +70,7 @@ let stop: () => void = () => {};
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW * 1000);
+  net.appStatus = "connected";
   let n = 0;
   relays.subscribe.mockReset().mockImplementation(() => `rsub-${++n}`);
   relays.closeSubscription.mockReset();

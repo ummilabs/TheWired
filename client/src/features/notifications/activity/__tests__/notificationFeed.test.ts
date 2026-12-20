@@ -6,8 +6,13 @@ const relays = vi.hoisted(() => ({
   closeSubscription: vi.fn(),
   getReadRelays: vi.fn((): Array<{ url: string }> => []),
   onReconnect: vi.fn(() => () => {}),
+  isSessionDropped: vi.fn((_url: string) => false),
 }));
-vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: relays }));
+vi.mock("@/lib/nostr/relayManager", () => ({
+  relayManager: relays,
+  INDEXER_URL_SET: new Set(["wss://purplepag.es"]),
+  isIndexerSafe: () => false,
+}));
 vi.mock("@/lib/nostr/subscriptionManager", () => ({ subscriptionManager: subs }));
 // The list sync has its own tests; here it only needs to start and stop.
 const sync = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
@@ -29,6 +34,7 @@ import { store, resetAll } from "@/store";
 import { login, logout } from "@/store/slices/identitySlice";
 import { setActivitySeenAt, setSpaceNotifSettings, setThreadFollow, watchPubkey } from "@/store/slices/notificationSlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
+import { addRelay } from "@/store/slices/relaysSlice";
 import {
   activityFilters,
   feedStart,
@@ -198,6 +204,87 @@ describe("startNotificationFeed", () => {
     expect(subs.subscribe).toHaveBeenCalledTimes(2); // nothing left to ask for
   });
 
+  describe("a relay that connects after the feed started", () => {
+    const connect = (...urls: string[]) => {
+      relays.getReadRelays.mockReturnValue(urls.map((url) => ({ url })));
+      const url = urls[urls.length - 1];
+      store.dispatch(addRelay({ url, status: "connected", mode: "read+write", latencyMs: 0, eventCount: 0 }));
+    };
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout"] });
+      vi.setSystemTime(NOW * 1000);
+    });
+
+    it("is asked too: a start with no network still catches up once relays connect", () => {
+      store.dispatch(setActivitySeenAt(NOW - 100));
+      startNotificationFeed(ME);
+      subs.subscribe.mock.calls[0][0].onEOSE({ reason: "no-relays", sentTo: 0 });
+      expect(store.getState().notifications.activitySeenAt).toBe(NOW - 100);
+
+      connect("wss://one.example");
+      connect("wss://one.example", "wss://two.example");
+      expect(subs.subscribe).toHaveBeenCalledTimes(1); // waits for relays to settle
+      vi.advanceTimersByTime(3_000);
+
+      expect(subs.close).toHaveBeenCalledWith("sub-1");
+      expect(subs.subscribe).toHaveBeenCalledTimes(2);
+      const again = subs.subscribe.mock.calls[1][0];
+      expect(again.filters).toEqual(activityFilters(ME, NOW - 100 - OVERLAP_SEC));
+      again.onEOSE({ reason: "all-eose", sentTo: 2 });
+      expect(store.getState().notifications.activitySeenAt).toBe(NOW - 60);
+    });
+
+    it("opens every standing subscription again, and counts each one's answer once", () => {
+      relays.getReadRelays.mockReturnValue([{ url: "wss://one.example" }]);
+      store.dispatch(watchPubkey({ pubkey: "b".repeat(64), at: NOW - 50 }));
+      store.dispatch({ type: "notifications/markReleasesSeen", payload: [primedMark("b".repeat(64))] });
+      startNotificationFeed(ME);
+      expect(subs.subscribe).toHaveBeenCalledTimes(2);
+      subs.subscribe.mock.calls[0][0].onEOSE({ reason: "all-eose", sentTo: 1 });
+
+      connect("wss://one.example", "wss://late.example");
+      vi.advanceTimersByTime(3_000);
+      expect(subs.close).toHaveBeenCalledWith("sub-1");
+      expect(subs.close).toHaveBeenCalledWith("sub-2");
+      expect(subs.subscribe).toHaveBeenCalledTimes(4);
+
+      // The activity answer counted before; a second one does not stand in for the people's.
+      subs.subscribe.mock.calls[2][0].onEOSE({ reason: "all-eose", sentTo: 2 });
+      expect(store.getState().notifications.activitySeenAt).toBe(0);
+      subs.subscribe.mock.calls[3][0].onEOSE({ reason: "all-eose", sentTo: 2 });
+      expect(store.getState().notifications.activitySeenAt).toBe(NOW - 60);
+    });
+
+    it("asks nothing again for a relay the subscriptions were already sent to, or for an indexer", () => {
+      relays.getReadRelays.mockReturnValue([{ url: "wss://one.example" }]);
+      startNotificationFeed(ME);
+      connect("wss://one.example"); // a reconnect: the relay manager sends it the open subscriptions itself
+      connect("wss://one.example", "wss://purplepag.es");
+      vi.advanceTimersByTime(3_000);
+      expect(subs.subscribe).toHaveBeenCalledTimes(1);
+    });
+
+    it("primes people once there is a relay to ask", () => {
+      const ADA = "b".repeat(64);
+      store.dispatch(watchPubkey({ pubkey: ADA, at: NOW - 50 }));
+      startNotificationFeed(ME);
+      expect(relays.subscribe).not.toHaveBeenCalled();
+
+      connect("wss://one.example");
+      vi.advanceTimersByTime(3_000);
+      expect(relays.subscribe).toHaveBeenCalledTimes(1);
+      expect(relays.subscribe.mock.calls[0][0].filters).toEqual([{ kinds: [31683, 33123], authors: [ADA], limit: 500 }]);
+    });
+
+    it("is not asked once the feed stopped", () => {
+      const stop = startNotificationFeed(ME);
+      connect("wss://one.example");
+      stop();
+      vi.advanceTimersByTime(3_000);
+      expect(subs.subscribe).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("stops: closes the subscriptions and the window, stops the sync, and ignores a late answer", () => {
     store.dispatch(watchPubkey({ pubkey: "b".repeat(64), at: NOW - 50 }));
     const stop = startNotificationFeed(ME);
@@ -323,6 +410,53 @@ describe("priming the releases of people subscribed to", () => {
     await flush();
     expect(Object.keys(seen())).toHaveLength(502);
     expect(seen()[primedMark(ADA)]).toBe(true);
+  });
+
+  it("waits only on relays that are sent the request: not an indexer, not one given up on this session", async () => {
+    relays.isSessionDropped.mockImplementation((url) => url === "wss://dropped.example");
+    relays.getReadRelays.mockReturnValue([
+      { url: "wss://one.example" },
+      { url: "wss://purplepag.es" },
+      { url: "wss://dropped.example" },
+    ]);
+    primeReleases([ADA]);
+    const first = lastPrime() as Opts & { relayUrls: string[] };
+    expect(first.relayUrls).toEqual(["wss://one.example"]);
+    first.onEvent(release(ADA, 31683, "s1"), "wss://one.example");
+    first.onEOSE("x", "wss://one.example");
+    await flush();
+    lastPrime().onEOSE("x", "wss://one.example"); // the empty page that ends it
+    await flush();
+    expect(seen()).toEqual({ [`31683:${ADA}:s1`]: true, [primedMark(ADA)]: true });
+    relays.isSessionDropped.mockImplementation(() => false);
+  });
+
+  it("with no relay that would be asked, asks nothing and counts nobody as primed", async () => {
+    relays.getReadRelays.mockReturnValue([{ url: "wss://purplepag.es" }]);
+    const before = relays.subscribe.mock.calls.length;
+    primeReleases([ADA]);
+    await flush();
+    expect(relays.subscribe.mock.calls.length).toBe(before);
+    expect(seen()).toEqual({});
+  });
+
+  it("remembers the newest releases last, so the memory lets go of the oldest first", async () => {
+    relays.getReadRelays.mockReturnValue([{ url: "wss://one.example" }]);
+    primeReleases([ADA]);
+    const first = lastPrime();
+    first.onEvent(release(ADA, 31683, "newest", 90), "wss://one.example");
+    first.onEvent(release(ADA, 31683, "middle", 50), "wss://one.example");
+    first.onEvent(release(ADA, 31683, "oldest", 10), "wss://one.example");
+    first.onEOSE("x", "wss://one.example");
+    await flush();
+    lastPrime().onEOSE("x", "wss://one.example");
+    await flush();
+    expect(Object.keys(seen())).toEqual([
+      `31683:${ADA}:oldest`,
+      `31683:${ADA}:middle`,
+      `31683:${ADA}:newest`,
+      primedMark(ADA),
+    ]);
   });
 
   it("keeps what came when a relay stays silent but does not count the person as primed; writes nothing once stopped", async () => {

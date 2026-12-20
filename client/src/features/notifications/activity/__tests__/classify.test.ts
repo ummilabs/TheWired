@@ -136,6 +136,7 @@ describe("classifyWatched", () => {
     expect(classifyWatched(ev(31683, [["d", "x"], ["visibility", "private"]]), ME, since)).toBeNull();
     expect(classifyWatched(ev(31683, [["d", "x"], ["visibility", "unlisted"]]), ME, since)).toBeNull();
     expect(classifyWatched(ev(31683, [["d", "x"], ["revision_summary", "louder"]]), ME, since)).toBeNull();
+    expect(classifyWatched(ev(31683, [["d", "x"], ["catalog", "none"]]), ME, since)).toBeNull();
     expect(classifyWatched(ev(7, [], "+"), ME, since)).toBeNull();
   });
 

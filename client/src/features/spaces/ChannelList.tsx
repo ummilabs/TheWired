@@ -5,7 +5,8 @@ import { Plus, BellOff, Users, ChevronRight, FolderPlus } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useSpace } from "./useSpace";
 import { useSpaceChannels } from "./useSpaceChannels";
-import { useAppSelector } from "../../store/hooks";
+import { useAppDispatch, useAppSelector } from "../../store/hooks";
+import { settleSpaceUnread } from "../../store/slices/notificationSlice";
 import { usePermissions } from "./usePermissions";
 import { parseChannelIdPart } from "./spaceSelectors";
 import { getLastChannel } from "../../lib/db/lastChannelCache";
@@ -38,12 +39,14 @@ export function ChannelList() {
   const {
     channels: backendChannels,
     tree: backendTree,
+    isLoading: channelsLoading,
     layoutManageable,
     applyOp,
     deleteChannel,
   } = useSpaceChannels(spaceIdForChannels);
   const navigate = useNavigate();
   const location = useLocation();
+  const dispatch = useAppDispatch();
   const currentPubkey = useAppSelector((s) => s.identity.pubkey);
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const { can, channelOverrides } = usePermissions(activeSpace?.id ?? null);
@@ -188,6 +191,22 @@ export function ChannelList() {
     [fullTree, isFriendsFeed, activeSpace?.mode, onboardingPending, isAdmin, channelOverrides],
   );
   const visibleChannels = useMemo(() => flattenTree(visibleTree), [visibleTree]);
+
+  // An unread count is cleared by opening its channel. One filed under a
+  // channel this person cannot open (deleted since, hidden from them, or an id
+  // only a sender's tag named) would stay on the space for good, so the
+  // space's counts are kept to the channels they can open.
+  const openableIds = useMemo(
+    () =>
+      backendChannels
+        .filter((ch) => isAdmin || !channelOverrides[ch.id]?.deny.includes("VIEW_CHANNEL"))
+        .map((ch) => ch.id),
+    [backendChannels, isAdmin, channelOverrides],
+  );
+  useEffect(() => {
+    if (!spaceIdForChannels || channelsLoading || openableIds.length === 0) return;
+    dispatch(settleSpaceUnread({ spaceId: spaceIdForChannels, channelIds: openableIds }));
+  }, [dispatch, spaceIdForChannels, channelsLoading, openableIds]);
 
   const moveTargets = useMemo(
     () => [

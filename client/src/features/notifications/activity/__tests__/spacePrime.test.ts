@@ -19,9 +19,14 @@ const relays = vi.hoisted(() => {
     closeSubscription: vi.fn(),
     onReconnect: vi.fn(() => () => {}),
     getReadRelays: vi.fn(() => []),
+    isSessionDropped: vi.fn(() => false),
   };
 });
-vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: relays }));
+vi.mock("@/lib/nostr/relayManager", () => ({
+  relayManager: relays,
+  INDEXER_URL_SET: new Set<string>(),
+  isIndexerSafe: () => false,
+}));
 
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";

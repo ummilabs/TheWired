@@ -1,11 +1,25 @@
-import { relayManager } from "@/lib/nostr/relayManager";
+import { INDEXER_URL_SET, isIndexerSafe, relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import type { NostrEvent, NostrFilter } from "@/types/nostr";
 
 /**
+ * The relays among `urls` that will be sent `filter`. The relay manager leaves
+ * out the indexer relays (they serve profile kinds only) and a relay it gave
+ * up on this session, so those would never answer: waiting on them would make
+ * every page look unanswered.
+ */
+export function relaysAsked(filter: NostrFilter, urls: string[]): string[] {
+  const indexerSafe = isIndexerSafe([filter]);
+  return [...new Set(urls.map((u) => normalizeRelayUrl(u) ?? u))].filter(
+    (u) => (indexerSafe || !INDEXER_URL_SET.has(u)) && !relayManager.isSessionDropped(u),
+  );
+}
+
+/**
  * One page from the given relays, asked directly (the pipeline would drop
  * events this session already met): what came, and whether every relay that
- * got the request answered within `waitMs`.
+ * got the request answered within `waitMs`. With no relay to ask, nothing
+ * came and nothing answered.
  */
 export function fetchPage(
   filter: NostrFilter,
@@ -13,9 +27,11 @@ export function fetchPage(
   waitMs: number,
   onSub: (id: string | null) => void,
 ): Promise<{ events: NostrEvent[]; complete: boolean }> {
+  const asked = relaysAsked(filter, urls);
+  if (asked.length === 0) return Promise.resolve({ events: [], complete: false });
   return new Promise((resolve) => {
     const events = new Map<string, NostrEvent>();
-    const pending = new Set(urls.map((u) => normalizeRelayUrl(u) ?? u));
+    const pending = new Set(asked);
     let subId: string | null = null;
     let finished = false;
     const done = (complete: boolean) => {
@@ -29,7 +45,7 @@ export function fetchPage(
     const timer = setTimeout(() => done(false), waitMs);
     subId = relayManager.subscribe({
       filters: [filter],
-      relayUrls: urls,
+      relayUrls: asked,
       onEvent: (event) => {
         const e = event as NostrEvent;
         events.set(e.id, e);

@@ -7,7 +7,13 @@ vi.mock("@/features/notifications/osNotify", () => ({ showOsNotification: vi.fn(
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { setSpaces, setChannels, setActiveSpace, setActiveChannel } from "@/store/slices/spacesSlice";
-import { setSpaceNotifSettings, setSpaceMute, DEFAULT_SPACE_NOTIF_MODE } from "@/store/slices/notificationSlice";
+import {
+  setSpaceNotifSettings,
+  setSpaceMute,
+  clearChannelUnread,
+  settleSpaceUnread,
+  DEFAULT_SPACE_NOTIF_MODE,
+} from "@/store/slices/notificationSlice";
 import { evaluateNotification } from "../notificationEvaluator";
 import { setMyChannelOverrides } from "@/store/slices/spaceConfigSlice";
 
@@ -31,13 +37,15 @@ const space: Space = {
 };
 
 let seq = 0;
-function chat(opts: { mention?: boolean; content?: string; channel?: string; space?: string } = {}): NostrEvent {
+function chat(
+  opts: { mention?: boolean; content?: string; channel?: string; space?: string; agoSec?: number } = {},
+): NostrEvent {
   seq += 1;
   return {
     id: seq.toString(16).padStart(64, "0"),
     pubkey: OTHER,
     kind: 9,
-    created_at: Math.floor(Date.now() / 1000) + seq,
+    created_at: Math.floor(Date.now() / 1000) + seq - (opts.agoSec ?? 0),
     tags: [
       ["h", opts.space ?? SPACE],
       ...(opts.channel ? [["channel", opts.channel]] : []),
@@ -190,6 +198,92 @@ describe("space chat notification modes", () => {
     store.dispatch(setMyChannelOverrides({ spaceId: SPACE, overrides: { c2: { allow: [], deny: ["VIEW_CHANNEL"] } } }));
     evaluateNotification(chat({ channel: "c2" }));
     expect(channelEntries()).toHaveLength(0);
+  });
+
+  it("counts nothing under a channel the space does not have: the count could never be cleared", () => {
+    evaluateNotification(chat({ channel: "no-such-channel" }));
+    evaluateNotification(chat({ channel: "no-such-channel", mention: true }));
+    expect(n().spaceUnread[SPACE] ?? 0).toBe(0);
+    expect(n().spaceMentions[SPACE] ?? 0).toBe(0);
+    expect(n().channelUnread).toEqual({});
+    expect(mentionToasts()).toHaveLength(0);
+  });
+
+  it("counts nothing under a channel hidden from the person", () => {
+    store.dispatch(setMyChannelOverrides({ spaceId: SPACE, overrides: { c2: { allow: [], deny: ["VIEW_CHANNEL"] } } }));
+    evaluateNotification(chat({ channel: "c2" }));
+    evaluateNotification(chat({ channel: "c2", mention: true }));
+    expect(n().spaceUnread[SPACE] ?? 0).toBe(0);
+    expect(n().spaceMentions[SPACE] ?? 0).toBe(0);
+    expect(mentionToasts()).toHaveLength(0);
+  });
+
+  it("opening every channel of a space leaves nothing on the space", () => {
+    evaluateNotification(chat());
+    evaluateNotification(chat({ channel: "c2", mention: true }));
+    evaluateNotification(chat({ channel: "no-such-channel" }));
+    store.dispatch(clearChannelUnread(CHANNEL));
+    store.dispatch(clearChannelUnread(`${SPACE}:c2`));
+    expect(n().spaceUnread).toEqual({});
+    expect(n().spaceMentions).toEqual({});
+  });
+
+  it("before a space's channels are known a message is counted as tagged, and the channel list settles it", () => {
+    const other = "space-2";
+    store.dispatch(setSpaces([space, { ...space, id: other, name: "Other" }]));
+    evaluateNotification(chat({ space: other, channel: "general" }));
+    evaluateNotification(chat({ space: other, channel: "gone", mention: true }));
+    evaluateNotification(chat()); // another space's counts are not touched
+    expect(n().spaceUnread[other]).toBe(2);
+
+    // The list loads: "general" is a channel, "gone" is not.
+    store.dispatch(settleSpaceUnread({ spaceId: other, channelIds: ["general"] }));
+    expect(n().spaceUnread[other]).toBe(1);
+    expect(n().channelUnread).toEqual({ [`${other}:general`]: 1, [CHANNEL]: 1 });
+    expect(n().spaceMentions[other]).toBeUndefined();
+    expect(n().channelMentions).toEqual({});
+    expect(n().spaceUnread[SPACE]).toBe(1);
+
+    store.dispatch(clearChannelUnread(`${other}:general`));
+    expect(n().spaceUnread[other]).toBeUndefined();
+  });
+
+  it("settling a space with nothing out of place changes nothing", () => {
+    evaluateNotification(chat());
+    const before = n();
+    store.dispatch(settleSpaceUnread({ spaceId: SPACE, channelIds: ["c1", "c2"] }));
+    expect(n()).toBe(before);
+  });
+
+  it("'all' lists a message missed while the app was closed without a pop-up or a banner", () => {
+    setMode("all");
+    evaluateNotification(chat({ agoSec: 3600 }));
+    expect(channelEntries()).toHaveLength(1);
+    expect(channelEntries()[0]).toMatchObject({ silent: true, toastShown: true });
+    expect(n().channelUnread[CHANNEL]).toBe(1);
+
+    // A live one after it makes the entry audible again.
+    evaluateNotification(chat());
+    expect(channelEntries()).toHaveLength(1);
+    expect(channelEntries()[0].silent).toBeFalsy();
+  });
+
+  it("'all' lists nothing for a page of old history, which still counts as unread", () => {
+    setMode("all");
+    evaluateNotification(chat({ channel: "c2", agoSec: 30 * 24 * 3600 }));
+    expect(channelEntries()).toHaveLength(0);
+    expect(n().channelUnread[`${SPACE}:c2`]).toBe(1);
+  });
+
+  it("a mention from old history is listed without a pop-up; a recent one pops up", () => {
+    evaluateNotification(chat({ mention: true, agoSec: 30 * 24 * 3600 }));
+    expect(mentionToasts()).toHaveLength(1);
+    expect(mentionToasts()[0]).toMatchObject({ silent: true, toastShown: true });
+    expect(n().channelMentions[CHANNEL]).toBe(1);
+
+    evaluateNotification(chat({ mention: true, agoSec: 3600 }));
+    expect(mentionToasts()).toHaveLength(2);
+    expect(mentionToasts().filter((m) => !m.silent)).toHaveLength(1);
   });
 
   it("an encrypted space's mention keeps its text out of the entry", () => {

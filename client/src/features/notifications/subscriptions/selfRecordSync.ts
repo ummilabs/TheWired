@@ -21,6 +21,11 @@ import { EVENT_KINDS, type NostrEvent, type UnsignedEvent } from "@/types/nostr"
  *   than everything read could not be decrypted (a signer that timed out, a
  *   later version): publishing over a record this device has not read would
  *   lose what it holds.
+ * - An answer counts only while the connection it came on lasts. While the
+ *   app relay is out of reach nothing is published (the event would wait in
+ *   the socket's queue and go out before the next read), and after it comes
+ *   back the record is read again first: another device may have published
+ *   in between.
  * - A local edit (the adapter's slice of state changed) publishes, debounced,
  *   when the adapter says mine adds something to what the relays hold.
  */
@@ -85,6 +90,9 @@ export function startRecordSync<C, K>(pubkey: string, adapter: RecordAdapter<C, 
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
   const live = () => !stopped && store.getState().identity.pubkey === pubkey;
+
+  const app = relayKey(APP_RELAY);
+  const appConnected = () => relayManager.getAllConnections().get(app)?.getStatus() === "connected";
 
   const later = (ms: number, run: () => void) => {
     const t = setTimeout(() => {
@@ -158,6 +166,13 @@ export function startRecordSync<C, K>(pubkey: string, adapter: RecordAdapter<C, 
       schedulePublish();
       return;
     }
+    if (!appConnected()) {
+      // What the authority holds may change before it is back; the reconnect
+      // reads it again, and settle() comes back then.
+      appEose = false;
+      settled = false;
+      return;
+    }
     const out = adapter.outgoing(known);
     if (!out) return;
     publishing = true;
@@ -196,7 +211,7 @@ export function startRecordSync<C, K>(pubkey: string, adapter: RecordAdapter<C, 
   function subscribe(): void {
     if (subId) relayManager.closeSubscription(subId);
     appEose = false;
-    const app = relayKey(APP_RELAY);
+    settled = false;
     subId = relayManager.subscribe({
       filters: [{ kinds: [EVENT_KINDS.APP_SPECIFIC_DATA], authors: [pubkey], "#d": [adapter.dTag] }],
       relayUrls: recordRelays(),
@@ -230,10 +245,17 @@ export function startRecordSync<C, K>(pubkey: string, adapter: RecordAdapter<C, 
 
   subscribe();
 
+  // The app relay is back after a drop: read the record again before
+  // anything else goes out.
+  const stopReconnect = relayManager.onReconnect((relayUrl) => {
+    if (live() && relayKey(relayUrl) === app) subscribe();
+  });
+
   return () => {
     if (stopped) return;
     stopped = true;
     stopStore();
+    stopReconnect();
     if (subId) relayManager.closeSubscription(subId);
     for (const t of timers) clearTimeout(t);
     if (publishTimer) clearTimeout(publishTimer);
