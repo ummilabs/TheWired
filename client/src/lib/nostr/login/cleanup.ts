@@ -75,6 +75,8 @@ export function performCleanup(): void {
   loginState.cleanupGiftWrapReconciliation = null;
   loginState.cleanupProjectKeyListener?.();
   loginState.cleanupProjectKeyListener = null;
+  loginState.cleanupNotificationFeed?.();
+  loginState.cleanupNotificationFeed = null;
   clearProjectKeySession();
 
   // 3. Close subscriptions and background chat subs
@@ -138,6 +140,8 @@ export async function performLogout(): Promise<void> {
   loginState.cleanupGiftWrapReconciliation = null;
   loginState.cleanupProjectKeyListener?.();
   loginState.cleanupProjectKeyListener = null;
+  loginState.cleanupNotificationFeed?.();
+  loginState.cleanupNotificationFeed = null;
   clearProjectKeySession();
 
   // 3. Close all relay subscriptions and background chat subs

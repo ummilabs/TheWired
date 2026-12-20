@@ -18,7 +18,21 @@ export function navigateToNotification(
   dispatch: AppDispatch,
   onComplete?: () => void,
 ): void {
+  // Activity on notes (a reply, a reaction, a subscribed author's post, a
+  // mention in a note) opens that note's thread.
+  if (notification.noteId && notification.type !== "chat") {
+    navigate(`/note/${notification.noteId}`);
+    onComplete?.();
+    return;
+  }
+
   switch (notification.type) {
+    case "zap": {
+      // A zap on a profile rather than a note: open the zapper.
+      if (notification.actorPubkey) navigate(`/profile/${notification.actorPubkey}`);
+      break;
+    }
+
     case "dm": {
       const pubkey = notification.contextId;
       if (pubkey) {
@@ -37,7 +51,8 @@ export function navigateToNotification(
     }
 
     case "mention":
-    case "chat": {
+    case "chat":
+    case "space_post": {
       const contextId = notification.contextId;
       if (!contextId) break;
 
@@ -94,6 +109,7 @@ export function navigateToNotification(
     }
 
     case "invite":
+    case "release":
     case "music_update": {
       // Collaboration invite / updated saved item: contextId is an addressable
       // ID like "31683:pubkey:slug"

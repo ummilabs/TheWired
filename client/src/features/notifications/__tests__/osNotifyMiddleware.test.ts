@@ -52,7 +52,10 @@ describe("osNotifyMiddleware", () => {
     await settled();
 
     expect(shown).toHaveBeenCalledTimes(1);
-    expect(shown).toHaveBeenCalledWith({ id: "n1", title: "Ada: you were mentioned", body: "hey" });
+    expect(shown).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "n1", title: "Ada: you were mentioned", body: "hey" }),
+      expect.objectContaining({ browserNotifications: true }),
+    );
   });
 
   it("stays silent while system notifications are off, which is the default", async () => {
@@ -114,7 +117,7 @@ describe("osNotifyMiddleware", () => {
     store.dispatch(addNotification(note({ id: "after" })));
     await settled();
     expect(shown).toHaveBeenCalledTimes(1);
-    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "after" }));
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ id: "after" }), expect.anything());
   });
 
   it("ignores every other action", async () => {
@@ -138,7 +141,45 @@ describe("osNotifyMiddleware", () => {
     expect(shown).toHaveBeenCalledTimes(1);
     expect(shown).toHaveBeenCalledWith(
       expect.objectContaining({ title: "New direct message", body: "are you around?" }),
+      expect.anything(),
     );
+  });
+
+  it("with system notifications off but Sound on, still hands loud ones over (for the sound)", async () => {
+    store.dispatch(setPreferences({ browserNotifications: false, sound: true }));
+    store.dispatch(addNotification(note()));
+    await settled();
+
+    expect(shown).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "n1" }),
+      expect.objectContaining({ browserNotifications: false, sound: true }),
+    );
+  });
+
+  it("lists a silent notification without raising one", async () => {
+    store.dispatch(addNotification(note({ id: "caught-up", silent: true })));
+    await settled();
+
+    expect(shown).not.toHaveBeenCalled();
+    expect(store.getState().notifications.notifications).toHaveLength(1);
+  });
+
+  it("raises none for feedback on the person's own action", async () => {
+    store.dispatch(addNotification(note({ id: "zap-sent", type: "zap", ephemeral: true })));
+    await settled();
+
+    expect(shown).not.toHaveBeenCalled();
+  });
+
+  it("raises one for each event folded into a group, carrying the folded entry", async () => {
+    const reply = (id: string) => note({ id, type: "reply", groupKey: "reply:x", actorPubkey: OTHER });
+    store.dispatch(addNotification(reply("r1")));
+    store.dispatch(addNotification(reply("r2")));
+    store.dispatch(addNotification(reply("r2"))); // a re-delivery folds nothing
+    await settled();
+
+    expect(shown).toHaveBeenCalledTimes(2);
+    expect(shown).toHaveBeenLastCalledWith(expect.objectContaining({ id: "r1", count: 2 }), expect.anything());
   });
 });
 

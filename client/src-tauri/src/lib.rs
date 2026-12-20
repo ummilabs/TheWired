@@ -7,6 +7,7 @@ mod llm;
 #[cfg(not(dev))]
 mod localhost;
 mod nip44;
+mod os_auth;
 mod os_notifications;
 mod relaunch;
 mod relay;
@@ -320,6 +321,7 @@ pub fn run() {
             os_notifications::os_notifications_trim,
             background::background_set_keep_running,
             background::background_set_live_session,
+            background::background_set_unread,
             relaunch::app_relaunch,
         ])
         .build(context)

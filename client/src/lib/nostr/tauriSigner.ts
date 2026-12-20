@@ -8,14 +8,31 @@ interface SignedEventResult {
   sig: string;
 }
 
-/** Backup state of the active keystore account (see keystore.rs `BackupStatus`). */
+/**
+ * Where the identity key landed (see keystore.rs `KeychainTier`):
+ * - `biometric`: macOS Data Protection keychain behind Touch ID / the login password
+ * - `data_protection`: macOS Data Protection keychain without that check
+ * - `legacy`: the older macOS login keychain
+ * - `os_store`: Windows Credential Manager / Linux Secret Service
+ * - `file_only`: no keychain took it; only the plaintext file holds it
+ */
+export type KeychainTier = "biometric" | "data_protection" | "legacy" | "os_store" | "file_only";
+
+/** Why a plaintext copy of the key exists (see keystore.rs `FallbackReason`). */
+export type KeyFallbackReason = "unsigned_build" | "keychain_write_failed" | "keychain_unverified";
+
+/** Backup and storage state of the active keystore account (see keystore.rs `BackupStatus`). */
 export interface KeyBackupStatus {
   /** The user confirmed they hold a backup of this key (or imported it). */
   backedUp: boolean;
-  /** A plaintext fallback copy of the key currently exists on disk. */
+  /** A plaintext copy of the key currently exists on disk. */
   fallbackPresent: boolean;
-  /** Signed CI build — the only kind that ever drops the fallback file. */
+  /** Signed CI build — the only kind that can go without the plaintext file. */
   signedRelease: boolean;
+  /** Where the key is stored; null when it was never recorded and the keychain can't say. */
+  keychainTier: KeychainTier | null;
+  /** Why the plaintext copy exists; null when there is none. */
+  fallbackReason: KeyFallbackReason | null;
 }
 
 export class TauriSigner implements NostrSigner {
@@ -113,9 +130,9 @@ export class TauriSigner implements NostrSigner {
   }
 
   /**
-   * Record that the user confirmed a backup of the active key. On a signed
-   * release build with a verified keychain copy this also removes the
-   * plaintext fallback file. Returns the resulting status.
+   * Record that the user confirmed a backup of the active key (Settings stops
+   * asking for one). Whether a plaintext copy exists does not depend on it.
+   * Returns the resulting status.
    */
   static async markBackedUp(): Promise<KeyBackupStatus> {
     return invoke<KeyBackupStatus>("keystore_mark_backed_up");

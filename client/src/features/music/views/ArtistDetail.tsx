@@ -21,6 +21,7 @@ import {
   selectArtistNameAlbums,
 } from "../musicSelectors";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
+import { releasedAt } from "@/features/music/releasedAt";
 
 interface GroupedCatalog {
   /** Albums with at least one locally loaded track — rendered inline with a track list. */
@@ -114,13 +115,13 @@ function useGroupedTracks(
     const deduped = [...byTitle.values(), ...untitled];
     const withTracks = deduped
       .filter((e) => e.tracks.length > 0)
-      .sort((a, b) => b.album.createdAt - a.album.createdAt);
+      .sort((a, b) => releasedAt(b.album) - releasedAt(a.album));
     const moreAlbums = deduped
       .filter((e) => e.tracks.length === 0)
       .map((e) => e.album)
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => releasedAt(b) - releasedAt(a));
 
-    singles.sort((a, b) => b.createdAt - a.createdAt);
+    singles.sort((a, b) => releasedAt(b) - releasedAt(a));
 
     return { withTracks, moreAlbums, singles };
   }, [tracks, albums, profilePubkey]);
@@ -149,10 +150,10 @@ function PubkeyArtistDetail({ pubkey }: { pubkey: string }) {
 
   // Profile picture fallback: nostr profile > local custom > latest album/track cover
   const fallbackImage = useMemo(() => {
-    for (const a of [...artistAlbums].sort((a, b) => b.createdAt - a.createdAt)) {
+    for (const a of [...artistAlbums].sort((a, b) => releasedAt(b) - releasedAt(a))) {
       if (a.imageUrl) return a.imageUrl;
     }
-    for (const t of [...artistTracks].sort((a, b) => b.createdAt - a.createdAt)) {
+    for (const t of [...artistTracks].sort((a, b) => releasedAt(b) - releasedAt(a))) {
       if (t.imageUrl) return t.imageUrl;
     }
     return undefined;
@@ -385,10 +386,10 @@ function NameArtistDetail({ normalizedName }: { normalizedName: string }) {
 
   // Fallback image: local custom > latest album/track cover
   const fallbackImage = useMemo(() => {
-    for (const a of [...artistAlbums].sort((a, b) => b.createdAt - a.createdAt)) {
+    for (const a of [...artistAlbums].sort((a, b) => releasedAt(b) - releasedAt(a))) {
       if (a.imageUrl) return a.imageUrl;
     }
-    for (const t of [...artistTracks].sort((a, b) => b.createdAt - a.createdAt)) {
+    for (const t of [...artistTracks].sort((a, b) => releasedAt(b) - releasedAt(a))) {
       if (t.imageUrl) return t.imageUrl;
     }
     return undefined;

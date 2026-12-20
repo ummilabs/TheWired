@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { ReactNode } from "react";
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { Link, Route, Routes } from "react-router-dom";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
@@ -186,23 +186,26 @@ describe("Layout error containment", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders all four panels when nothing throws", () => {
+  it("renders all four panels when nothing throws", async () => {
     renderShell();
-    for (const id of ["space-list", "notification-bell", "feed-page", "member-list", "toasts"]) {
+    for (const id of ["space-list", "notification-bell", "feed-page", "member-list"]) {
       expect(screen.getByTestId(id)).toBeInTheDocument();
     }
+    // The pop-ups are their own chunk.
+    expect(await screen.findByTestId("toasts")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("a throwing sidebar leaves the top bar, the page and the right panel mounted", () => {
+  it("a throwing sidebar leaves the top bar, the page and the right panel mounted", async () => {
     boom.sidebar = true;
     renderShell();
 
     expect(screen.getByRole("alert")).toHaveTextContent("This part of the app hit a problem");
     expect(screen.queryByTestId("space-list")).toBeNull();
-    for (const id of ["notification-bell", "feed-page", "member-list", "toasts"]) {
+    for (const id of ["notification-bell", "feed-page", "member-list"]) {
       expect(screen.getByTestId(id)).toBeInTheDocument();
     }
+    expect(await screen.findByTestId("toasts")).toBeInTheDocument();
     expect(fallbackFor("panel:sidebar")).toHaveLength(1);
 
     // The rest of the shell is not just mounted but usable.
@@ -266,16 +269,16 @@ describe("Layout error containment", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("a throwing overlay disappears without taking the shell with it", () => {
+  it("a throwing overlay disappears without taking the shell with it", async () => {
     boom.toasts = true;
     renderShell();
 
+    await waitFor(() => expect(fallbackFor("overlay:toasts")).toHaveLength(1));
     expect(screen.queryByTestId("toasts")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
     for (const id of ["space-list", "notification-bell", "feed-page", "member-list"]) {
       expect(screen.getByTestId(id)).toBeInTheDocument();
     }
-    expect(fallbackFor("overlay:toasts")).toHaveLength(1);
   });
 
   it("a failing AI sidebar keeps the mode switcher, so there is a way back out", async () => {

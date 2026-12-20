@@ -602,7 +602,7 @@ interface NostrSigner {
 // NIP-46: delegates to a remote bunker over nostr-tools BunkerSigner (key never on device)
 ```
 
-**NIP-46 remote signing (bunker):** `lib/nostr/nip46Signer.ts` wraps nostr-tools `BunkerSigner`. `connect()` requests a broad perms set (including `sign_event:<kind>` for every kind we publish) so the bunker doesn't prompt per signature. The bunker URI + ephemeral client key are persisted in the OS-keychain secret store and restored on restart. Because a bunker round-trip may need manual approval, the signing timeout is raised to 90s for `signerType === "nip46"` (vs 12s otherwise). All three signers serialize through a single signing queue so concurrent publishes don't interleave.
+**NIP-46 remote signing (bunker):** `lib/nostr/nip46Signer.ts` wraps nostr-tools `BunkerSigner`. `connect()` requests the perms in `lib/nostr/nip46Perms.ts`: `sign_event:<kind>` for every kind the app signs in the background, plus NIP-44, with no bare `sign_event`, so the bunker doesn't prompt per signature for those. Profile, follows, deletions, the mute list and relay lists are left out on purpose, and the bunker asks the user for each one. The bunker URI + ephemeral client key are persisted in the OS-keychain secret store and restored on restart. Because a bunker round-trip may need manual approval, the signing timeout is raised to 90s for `signerType === "nip46"` (vs 12s otherwise), and to 180s for the kinds the bunker asks about. All three signers serialize through the signing queue so concurrent publishes don't interleave; a request waiting on the user at the bunker uses a second lane, so background signing carries on meanwhile.
 
 **Tauri NIP-44 v2 Encryption:**
 
@@ -1336,13 +1336,15 @@ A third signer backend (`signerType: "nip46"`) delegates signing to a remote bun
 ```
 1. User pastes a bunker URI (bunker://<pubkey>?relay=...&secret=...)
 2. Client generates an ephemeral client keypair
-3. connect() requests a broad perms set (get_public_key, nip44_encrypt/decrypt,
-   sign_event:<kind> for every kind we publish) so the bunker won't prompt per signature
+3. connect() requests nip44_encrypt/decrypt and sign_event:<kind> for every kind
+   the app signs in the background (nip46Perms.ts), so the bunker won't prompt per
+   signature for those; profile, follows, deletions, mute and relay lists are not
+   requested, so the bunker asks the user for each
 4. Bunker URI + ephemeral client key are stored in the OS-keychain secret store
 5. On restart, the connection is restored from the keychain
 ```
 
-NIP-44 DM encryption is also routed through the bunker. Signing timeout is raised to 90s (bunkers may require manual approval). All signers share one signing queue.
+NIP-44 DM encryption is also routed through the bunker. Signing timeout is raised to 90s (bunkers may require manual approval), 180s for the kinds the bunker asks the user about. All signers share the signing queue; those approval requests wait in a second lane of it.
 
 ### 11.6 Multi-Account
 

@@ -12,6 +12,7 @@
     "core:window:allow-set-content-protected",
     "core:default",
     "core:window:allow-set-badge-count",
+    "core:window:allow-set-badge-label",
     "core:window:allow-set-overlay-icon",
     "core:window:allow-request-user-attention",
     "core:window:allow-show",

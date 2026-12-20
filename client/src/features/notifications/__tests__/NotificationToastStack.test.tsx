@@ -4,8 +4,10 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { NotificationToastStack } from "../NotificationToast";
 import {
   addNotification,
+  notificationSlice,
   clearAllNotifications,
   removeNotification,
+  setPreferences,
   type InAppNotification,
 } from "@/store/slices/notificationSlice";
 
@@ -50,28 +52,9 @@ describe("NotificationToastStack", () => {
     renderWithProviders(<NotificationToastStack />, {
       preloadedState: {
         notifications: {
-          spaceUnread: {},
-          channelUnread: {},
-          spaceMentions: {},
-          channelMentions: {},
+          ...notificationSlice.getInitialState(),
           notifications: [makeNotif({ id: "restored", body: "should-not-show", toastShown: true })],
-          spaceMutes: {},
-          preferences: {
-            enabled: true,
-            mentions: true,
-            dms: true,
-            newFollowers: true,
-            chatMessages: true,
-            musicUpdates: true,
-            browserNotifications: false,
-            sound: false,
-            dnd: false,
-          },
-          lastReadTimestamps: {},
-          channelNotifSettings: {},
-          spaceNotifSettings: {},
-          unreadDividerTimestamps: {},
-          dismissedNotifIds: [],
+          preferences: { ...notificationSlice.getInitialState().preferences, browserNotifications: false },
         },
       },
     });
@@ -155,5 +138,63 @@ describe("NotificationToastStack", () => {
     expect(screen.queryByText("alpha")).not.toBeNull();
     expect(screen.queryByText("beta")).not.toBeNull();
     expect(screen.queryByText("gamma")).not.toBeNull();
+  });
+
+  it("shows nothing during Do Not Disturb, while the bell keeps the entry", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    act(() => {
+      store.dispatch(setPreferences({ dnd: true }));
+      store.dispatch(addNotification(makeNotif({ id: "n1", body: "shh" })));
+    });
+    expect(screen.queryByText("shh")).toBeNull();
+    expect(store.getState().notifications.notifications.map((n) => n.id)).toEqual(["n1"]);
+  });
+
+  it("pops up nothing for a quiet entry, which the bell lists and marks as dealt with", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    act(() => {
+      store.dispatch(addNotification(makeNotif({ id: "q1", type: "post", quiet: true, body: "a-quiet-post" })));
+    });
+    expect(screen.queryByText("a-quiet-post")).toBeNull();
+    const listed = store.getState().notifications.notifications.find((x) => x.id === "q1");
+    expect(listed?.toastShown).toBe(true);
+  });
+
+  it("drops feedback on the person's own action when it cannot be shown", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    act(() => {
+      store.dispatch(setPreferences({ dnd: true }));
+      store.dispatch(addNotification(makeNotif({ id: "zap-sent", type: "zap", ephemeral: true, body: "sent" })));
+    });
+    expect(store.getState().notifications.notifications).toHaveLength(0);
+  });
+
+  it("shows a group again when it folds in a live event, with the group's words", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    const reply = (id: string) => makeNotif({ id, type: "reply", groupKey: "reply:x", actorPubkey: "a".repeat(64), body: id });
+    act(() => {
+      store.dispatch(addNotification(reply("r1")));
+    });
+    expect(screen.queryByText("r1")).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(screen.queryByText("r1")).toBeNull();
+
+    act(() => {
+      store.dispatch(addNotification(reply("r2")));
+    });
+    expect(screen.queryByText("2 replies to your note")).not.toBeNull();
+  });
+
+  it("lets a friend request's acceptance leave the list with its toast", () => {
+    const { store } = renderWithProviders(<NotificationToastStack />);
+    act(() => {
+      store.dispatch(addNotification(makeNotif({ id: "fa", type: "friend_request", body: "accepted" })));
+    });
+    act(() => {
+      vi.advanceTimersByTime(6_000);
+    });
+    expect(store.getState().notifications.notifications).toHaveLength(0);
   });
 });

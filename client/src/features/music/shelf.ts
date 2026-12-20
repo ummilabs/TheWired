@@ -16,6 +16,7 @@ import {
   matchMusicEmbed,
   type ExternalMediaItem,
 } from "@/lib/content/musicEmbeds";
+import { releasedAt } from "@/features/music/releasedAt";
 
 export interface ShelfAttribution {
   pubkey: string;
@@ -132,11 +133,11 @@ export function buildShelf(input: BuildShelfInput): ShelfItem[] {
 
   for (const track of input.tracks) {
     if (!isReleaseAllowedInSpace(track, input.spaceId)) continue;
-    rows.set(track.addressableId, { kind: "track", key: track.addressableId, track, at: track.createdAt, postedBy: [] });
+    rows.set(track.addressableId, { kind: "track", key: track.addressableId, track, at: releasedAt(track), postedBy: [] });
   }
   for (const album of input.albums) {
     if (!isReleaseAllowedInSpace(album, input.spaceId)) continue;
-    rows.set(album.addressableId, { kind: "album", key: album.addressableId, album, at: album.createdAt, postedBy: [] });
+    rows.set(album.addressableId, { kind: "album", key: album.addressableId, album, at: releasedAt(album), postedBy: [] });
   }
 
   const posts = [...input.posts].sort((a, b) => a.created_at - b.created_at);

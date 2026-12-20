@@ -1,4 +1,5 @@
 import type { NostrEvent } from "@/types/nostr";
+import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { MusicTrack, MusicVisibility } from "@/types/music";
 import type { ImetaVariant } from "@/types/media";
 import { parseImetaTags } from "@/features/media/imetaParser";
@@ -121,6 +122,7 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
     imageUrl,
     blurhash,
     createdAt: event.created_at,
+    publishedAt: readPublishedAt(event),
     license,
     spaceId,
     spaceIds,
@@ -201,6 +203,7 @@ export async function parsePrivateTrackEvent(
         : [],
       imageUrl: meta.imageUrl as string | undefined,
       createdAt: event.created_at,
+      publishedAt: readPublishedAt(event),
       license: meta.license as string | undefined,
       visibility: "private",
       spaceIds: [],
