@@ -226,6 +226,30 @@ describe("the OS notification layer stays out of the startup bundle", () => {
   });
 });
 
+describe("the activity and subscription chunks stay out of the startup bundle", () => {
+  // Everything under features/notifications/activity/ and subscriptions/ is
+  // loaded with import(): by the evaluator on the first event that tags the
+  // account, and by performLogin for the feed. They may import each other.
+  const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
+  const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
+
+  it("is never imported statically from outside", () => {
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+  });
+
+  it("is loaded only by the evaluator and the sign-in flow", () => {
+    expect(
+      dynamicOffenders(
+        isLazyChunk,
+        (rel) =>
+          LAZY_DIRS.test(rel) ||
+          rel === "lib/nostr/notificationEvaluator.ts" ||
+          rel === "lib/nostr/login/performLogin.ts",
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [

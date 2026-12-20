@@ -467,6 +467,10 @@ vi.mock("@/features/notifications/notificationPersistence", async (orig) => ({
   cancelPendingSave: () => h.call("notification.cancelPendingSave"),
   flushPendingSave: () => h.call("notification.flushPendingSave"),
 }));
+vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
+  ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
+  startNotificationFeed: h.starter("startNotificationFeed"),
+}));
 vi.mock("@/features/music/librarySync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/librarySync")>()),
   startMusicLibrarySync: h.starter("startMusicLibrarySync"),
@@ -755,6 +759,7 @@ describe("performLogin — the bootstrap order", () => {
         "loadFollowerState()",
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
+        "startNotificationFeed("#a11")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
@@ -951,6 +956,7 @@ describe("performLogin — the bootstrap order", () => {
         "loadFollowerState()",
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
+        "startNotificationFeed("#a11")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}]",
@@ -1622,6 +1628,7 @@ describe("cleanup and logout — teardown order", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1667,6 +1674,7 @@ describe("cleanup and logout — teardown order", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1740,6 +1748,7 @@ describe("account switching", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1833,6 +1842,7 @@ describe("account switching", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",

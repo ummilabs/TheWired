@@ -1,5 +1,5 @@
 import { store } from "@/store";
-import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification } from "@/store/slices/notificationSlice";
+import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification, type WatchEntry, type WatchEdit } from "@/store/slices/notificationSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
 
 const PREFS_KEY = "notification_preferences";
@@ -18,6 +18,17 @@ interface PersistedUnreadState {
   spaceMutes: Record<string, SpaceMute>;
   channelNotifSettings: Record<string, ChannelNotifMode>;
   spaceNotifSettings: Record<string, SpaceNotifSettings>;
+  /** Unix seconds activity was taken in up to (absent on older saves). */
+  activitySeenAt?: number;
+  /** People subscribed to, and the list's last-writer stamp. */
+  watched?: Record<string, WatchEntry>;
+  watchedAt?: number;
+  watchedEdits?: Record<string, WatchEdit>;
+  watchedBase?: number;
+  /** Threads followed (signed stamps) and the record's floor. */
+  threadSubs?: Record<string, number>;
+  threadSubsFloor?: number;
+  releasesSeen?: Record<string, true>;
 }
 
 // ── Preferences (IndexedDB via userStateStore for per-account isolation) ──────
@@ -53,6 +64,21 @@ export async function loadNotificationState(): Promise<void> {
       (payload as Record<string, unknown>).channelNotifSettings = persisted.channelNotifSettings;
     if (persisted.spaceNotifSettings)
       (payload as Record<string, unknown>).spaceNotifSettings = persisted.spaceNotifSettings;
+    if (typeof persisted.activitySeenAt === "number")
+      (payload as Record<string, unknown>).activitySeenAt = persisted.activitySeenAt;
+    if (typeof persisted.watchedAt === "number") {
+      payload.watched = persisted.watched;
+      payload.watchedAt = persisted.watchedAt;
+    }
+    if (persisted.watchedEdits) {
+      payload.watchedEdits = persisted.watchedEdits;
+      payload.watchedBase = persisted.watchedBase;
+    }
+    if (persisted.releasesSeen) payload.releasesSeen = persisted.releasesSeen;
+    if (persisted.threadSubs) {
+      payload.threadSubs = persisted.threadSubs;
+      payload.threadSubsFloor = persisted.threadSubsFloor;
+    }
   }
 
   if (prefs) {
@@ -105,11 +131,20 @@ function saveNotificationStateToDB(): void {
     spaceMutes: state.spaceMutes,
     channelNotifSettings: state.channelNotifSettings,
     spaceNotifSettings: state.spaceNotifSettings,
+    activitySeenAt: state.activitySeenAt,
+    watched: state.watched,
+    watchedAt: state.watchedAt,
+    watchedEdits: state.watchedEdits,
+    watchedBase: state.watchedBase,
+    threadSubs: state.threadSubs,
+    threadSubsFloor: state.threadSubsFloor,
+    releasesSeen: state.releasesSeen,
   };
   saveUserState(STATE_KEY, persisted).catch(() => {});
   savePreferences(state.preferences);
   // Persist notification items + dismissed IDs so state survives restart
-  saveUserState(NOTIFS_KEY, state.notifications).catch(() => {});
+  // Feedback about the person's own action (a zap sent) is never kept.
+  saveUserState(NOTIFS_KEY, state.notifications.filter((n) => !n.ephemeral)).catch(() => {});
   saveUserState("notification_dismissed_ids", state.dismissedNotifIds).catch(() => {});
 }
 
@@ -130,17 +165,34 @@ export function flushIfPending(): void {
 
 /** Subscribe to Redux store changes and auto-persist */
 export function startNotificationPersistence(): () => void {
-  // Track the keys we care about via a simple fingerprint
-  let lastFingerprint = "";
+  // Every persisted part, by reference: Redux replaces a part whenever it
+  // changes, so a moved read mark, a count that went 3 → 1 or a preference
+  // edit is caught, not only a key added or removed.
+  const persistedParts = (s: ReturnType<typeof store.getState>["notifications"]) => [
+    s.spaceUnread,
+    s.channelUnread,
+    s.spaceMentions,
+    s.channelMentions,
+    s.lastReadTimestamps,
+    s.spaceMutes,
+    s.channelNotifSettings,
+    s.spaceNotifSettings,
+    s.preferences,
+    s.notifications,
+    s.dismissedNotifIds,
+    s.activitySeenAt,
+    s.watched,
+    s.watchedEdits,
+    s.threadSubs,
+    s.releasesSeen,
+  ];
+  let last = persistedParts(store.getState().notifications);
 
   const unsubscribe = store.subscribe(() => {
-    const s = store.getState().notifications;
-    const fingerprint = `${Object.keys(s.spaceUnread).length}:${Object.keys(s.channelUnread).length}:${Object.keys(s.spaceMutes).length}:${Object.keys(s.channelNotifSettings).length}:${Object.keys(s.spaceNotifSettings).length}:${Object.keys(s.lastReadTimestamps).length}:${s.preferences.enabled}:${s.preferences.dnd}:${s.notifications.length}:${s.notifications.filter(n => n.read).length}:${s.dismissedNotifIds.length}`;
-
-    if (fingerprint !== lastFingerprint) {
-      lastFingerprint = fingerprint;
-      scheduleSaveNotificationState();
-    }
+    const next = persistedParts(store.getState().notifications);
+    if (next.every((part, i) => part === last[i])) return;
+    last = next;
+    scheduleSaveNotificationState();
   });
 
   // Flush pending save on app close to prevent debounce loss

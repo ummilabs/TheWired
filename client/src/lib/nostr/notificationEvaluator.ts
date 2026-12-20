@@ -11,6 +11,38 @@ import {
 } from "../../store/slices/notificationSlice";
 import { addKnownFollower } from "../../store/slices/identitySlice";
 import { profileCache } from "./profileCache";
+import { isEncryptedSpaceId } from "../../features/spaces/e2ee/spaceIdFormat";
+import type { SpaceChannel } from "../../types/space";
+
+/** Kinds that are activity on my notes when they tag me: replies and
+ *  mentions (1), reposts (6, 16), reactions (7), zap receipts (9735). */
+const ACTIVITY_KINDS: ReadonlySet<number> = new Set([1, 6, 7, 16, 9735]);
+/** Does a note point at the root of a thread I follow? (The activity chunk
+ *  decides from its NIP-10 root; this only keeps other notes from loading it.) */
+function repliesInFollowedThread(event: NostrEvent, subs: Record<string, number>): boolean {
+  for (const t of event.tags) {
+    if (t[0] === "e" && t[1] && Object.prototype.hasOwnProperty.call(subs, t[1]) && subs[t[1]] > 0) return true;
+  }
+  return false;
+}
+
+/** Notes and music releases: what a subscribed author's news comes in. */
+const WATCHED_KINDS: ReadonlySet<number> = new Set([1, 31683, 33123]);
+
+type ActivityModule = typeof import("@/features/notifications/activity/activityNotifications");
+let activityModule: Promise<ActivityModule> | null = null;
+
+/** Hand an event to the activity chunk. Events keep their order: each waits
+ *  on the same import, and `then` callbacks run in the order they were added. */
+function forwardActivity(event: NostrEvent): void {
+  activityModule ??= import("@/features/notifications/activity/activityNotifications");
+  activityModule
+    .then((m) => m.evaluateActivityEvent(event))
+    .catch(() => {
+      // A chunk that failed to load is retried on the next event.
+      activityModule = null;
+    });
+}
 
 /**
  * Evaluate an incoming event for notification side-effects.
@@ -26,16 +58,28 @@ export function evaluateNotification(event: NostrEvent): void {
 
   const prefs = state.notifications.preferences;
 
-  // Global kill switch or DND
+  // Global kill switch. Do Not Disturb is not checked here: it silences the
+  // toast and the system notification (osNotifyMiddleware), while the bell
+  // and the unread counts still take everything in.
   if (!prefs.enabled) return;
-  if (prefs.dnd) {
-    if (!prefs.dndUntil || prefs.dndUntil > Date.now()) return;
-  }
 
   // Check user-level mute list
   const muteList = state.identity.muteList;
   if (muteList.some((m) => m.type === "pubkey" && m.value === event.pubkey)) {
     return;
+  }
+
+  // Replies, note mentions, reactions, reposts and zaps that name me: decided
+  // in a chunk loaded on first use, which also owns the subscription that
+  // asks relays for them (features/notifications/activity).
+  if (ACTIVITY_KINDS.has(event.kind) && event.tags.some((t) => t[0] === "p" && t[1] === myPubkey)) {
+    forwardActivity(event);
+  } else if (WATCHED_KINDS.has(event.kind) && Object.prototype.hasOwnProperty.call(state.notifications.watched, event.pubkey)) {
+    // A post or release of someone I subscribe to.
+    forwardActivity(event);
+  } else if (event.kind === EVENT_KINDS.SHORT_TEXT && repliesInFollowedThread(event, state.notifications.threadSubs)) {
+    // A reply in a thread I follow.
+    forwardActivity(event);
   }
 
   switch (event.kind) {
@@ -59,7 +103,6 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.dms) return;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return;
 
   // Check mute list
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
@@ -94,7 +137,6 @@ export function evaluateFriendRequestNotification(
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return;
 
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
     return;
@@ -130,7 +172,6 @@ export function evaluateFriendAcceptNotification(
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return;
 
   const body = `${getDisplayName(senderPubkey)} accepted your friend request`;
 
@@ -162,7 +203,6 @@ export function evaluateCollaboratorNotification(
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return;
 
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === event.pubkey)) {
     return;
@@ -217,12 +257,17 @@ function evaluateChatMessage(
     if (!spaceMute.muteUntil || spaceMute.muteUntil > Date.now()) return;
   }
 
-  // Find the chat channel for this space
+  // The channel the message was sent in (its `channel` tag), else the
+  // space's default chat channel.
   const spaceChannels = state.spaces.channels[spaceId];
-  const chatChannel = spaceChannels?.find((c) => c.type === "chat");
-  const channelId = chatChannel
-    ? `${spaceId}:${chatChannel.id}`
-    : `${spaceId}:chat`;
+  const channelTag = event.tags.find((t) => t[0] === "channel")?.[1];
+  const chatChannel =
+    spaceChannels?.find((c) => c.type === "chat" && c.isDefault) ?? spaceChannels?.find((c) => c.type === "chat");
+  const channelId = channelTag
+    ? `${spaceId}:${channelTag}`
+    : chatChannel
+      ? `${spaceId}:${chatChannel.id}`
+      : `${spaceId}:chat`;
 
   // Check channel-level notification override
   const channelMode = state.notifications.channelNotifSettings[channelId];
@@ -269,16 +314,71 @@ function evaluateChatMessage(
       store.dispatch(incrementUnread({ spaceId, channelId }));
     }
 
-    dispatchToast("mention", "You were mentioned", event, channelId);
+    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId));
   } else if (effectiveMode === "mentions") {
     // "Mentions only" mode: track unread silently (no toast for regular messages)
     if (!isViewing) {
       store.dispatch(incrementUnread({ spaceId, channelId }));
     }
-  } else if (!isViewing && chatEnabled) {
-    // "All" mode: full notification behavior
-    store.dispatch(incrementUnread({ spaceId, channelId }));
+  } else if (chatEnabled && !(isViewing && windowInFront())) {
+    // "All" mode: the unread count, and one quiet bell entry per channel
+    // that takes in every message (a system banner, paced; no pop-up in the
+    // app, where the unread dot shows it). The channel left open counts as
+    // not viewed while the window is hidden or another app is in front.
+    if (!isViewing) store.dispatch(incrementUnread({ spaceId, channelId }));
+    const label = visibleChatChannelLabel(state, spaceId, channelTag, chatChannel);
+    if (label) raiseChannelMessage(event, channelId, `${label} · ${space.name}`, isEncryptedSpaceId(spaceId));
   }
+}
+
+/** Is the app's window on screen and in front? */
+function windowInFront(): boolean {
+  if (typeof document === "undefined") return true;
+  return document.visibilityState === "visible" && document.hasFocus();
+}
+
+/**
+ * The label ("#general") of the chat channel a message names, when it is one
+ * the person can see; null for an unknown, deleted or non-chat id (the tag is
+ * the sender's word) and for a channel hidden from them (`VIEW_CHANNEL` deny,
+ * as the channel list applies it).
+ */
+function visibleChatChannelLabel(
+  state: ReturnType<typeof store.getState>,
+  spaceId: string,
+  channelTag: string | undefined,
+  defaultChat: SpaceChannel | undefined,
+): string | null {
+  const channels = state.spaces.channels[spaceId];
+  if (!channels || channels.length === 0) return channelTag ? null : "#chat";
+  const channel = channelTag ? channels.find((c) => c.id === channelTag && c.type === "chat") : defaultChat;
+  if (!channel) return null;
+  const perms = state.spaceConfig.myPermissions[spaceId] ?? [];
+  const admin = perms.includes("MANAGE_SPACE") || perms.includes("MANAGE_ROLES");
+  if (!admin && state.spaceConfig.myChannelOverrides[spaceId]?.[channel.id]?.deny.includes("VIEW_CHANNEL")) return null;
+  return channel.label.startsWith("#") ? channel.label : `#${channel.label}`;
+}
+
+/** A message in a channel set to "all", as a quiet entry grouped per channel. */
+function raiseChannelMessage(event: NostrEvent, channelId: string, label: string, encrypted: boolean): void {
+  const resolved = encrypted ? "" : resolveNostrMentions(event.content);
+  const preview = resolved.length > 80 ? resolved.slice(0, 80) + "..." : resolved;
+  store.dispatch(
+    addNotification({
+      id: `chat-${event.id}`,
+      type: "chat",
+      title: `${getDisplayName(event.pubkey)} in ${label}`,
+      body: preview,
+      actorPubkey: event.pubkey,
+      contextId: channelId,
+      timestamp: Date.now(),
+      createdAt: event.created_at,
+      quiet: true,
+      toastShown: true,
+      groupKey: `chat:${channelId}`,
+      detail: label,
+    }),
+  );
 }
 
 function evaluateFollowList(
@@ -349,8 +449,10 @@ function dispatchToast(
   title: string,
   event: NostrEvent,
   contextId?: string,
+  /** An encrypted space's text stays out of the saved bell and system banners. */
+  hideText = false,
 ): void {
-  const resolved = resolveNostrMentions(event.content);
+  const resolved = hideText ? "" : resolveNostrMentions(event.content);
   const preview =
     resolved.length > 80
       ? resolved.slice(0, 80) + "..."

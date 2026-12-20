@@ -239,6 +239,18 @@ export async function performLogin(
   // Step 7h: followers
   await subscribeFollowers(pubkey);
 
+  // Step 7i: activity on the account (replies, mentions, reactions, reposts,
+  // zaps). Its own chunk, loaded here: none of it is in the startup bundle.
+  try {
+    const feed = await import("../../../features/notifications/activity/notificationFeed");
+    if (store.getState().identity.pubkey === pubkey) {
+      loginState.cleanupNotificationFeed?.();
+      loginState.cleanupNotificationFeed = feed.startNotificationFeed(pubkey);
+    }
+  } catch {
+    // The chunk failed to load: the bell still gets everything else.
+  }
+
   // Step 8: Persist multi-account session
   await persistSessionAccount(pubkey, storeSignerType);
 

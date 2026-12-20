@@ -1,6 +1,6 @@
 import { useRef, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, AtSign, MessageCircle, UserPlus, Link2, X, CheckCheck, Trash2, HeartHandshake, Zap, RefreshCw } from "lucide-react";
+import { Bell, X, CheckCheck, Trash2, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
@@ -9,35 +9,15 @@ import {
   markAllNotificationsRead,
   clearAllNotifications,
   type InAppNotification,
-  type NotificationType,
 } from "@/store/slices/notificationSlice";
-import { useInAppNotifications, useUnreadNotificationCount } from "./useNotifications";
+import { useInAppNotifications, useAttention } from "./useNotifications";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { navigateToNotification } from "./navigateToNotification";
 import { followUser } from "@/lib/nostr/follow";
 import { acceptFriendRequestAction } from "@/lib/nostr/friendRequest";
-
-const TYPE_ICONS: Record<NotificationType, typeof AtSign> = {
-  mention: AtSign,
-  dm: MessageCircle,
-  follow: UserPlus,
-  chat: MessageCircle,
-  invite: Link2,
-  friend_request: HeartHandshake,
-  zap: Zap,
-  music_update: RefreshCw,
-};
-
-const TYPE_COLORS: Record<NotificationType, string> = {
-  mention: "text-primary",
-  dm: "text-primary",
-  follow: "text-primary-soft",
-  chat: "text-soft",
-  invite: "text-primary",
-  friend_request: "text-primary",
-  zap: "text-yellow-400",
-  music_update: "text-primary",
-};
+import { useProfile } from "@/features/profile/useProfile";
+import { NOTIFICATION_ICONS, NOTIFICATION_COLORS } from "./notificationIcons";
+import { describeNotification, leadActor, nameOrKey } from "./notificationText";
 
 export function NotificationBell() {
   const dispatch = useAppDispatch();
@@ -45,7 +25,9 @@ export function NotificationBell() {
   const [open, setOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const notifications = useInAppNotifications();
-  const unreadCount = useUnreadNotificationCount();
+  // The same cue as the app icon: a count for what wants attention, a dot
+  // when only quiet things (reactions, subscriptions) are waiting.
+  const attention = useAttention();
 
   const handleClose = useCallback(() => setOpen(false), []);
   useClickOutside(dropdownRef, handleClose, open);
@@ -74,8 +56,8 @@ export function NotificationBell() {
     dispatch(removeNotification(id));
   };
 
-  // Show newest first
-  const sorted = [...notifications].reverse();
+  // Show newest first; a zap-sent confirmation only lives in its toast.
+  const sorted = notifications.filter((n) => !n.ephemeral).reverse();
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -91,11 +73,13 @@ export function NotificationBell() {
         title="Notifications"
       >
         <Bell size={15} />
-        {unreadCount > 0 && (
+        {attention.count > 0 ? (
           <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-0.5 text-[9px] font-bold text-white">
-            {unreadCount > 99 ? "99+" : unreadCount}
+            {attention.count > 99 ? "99+" : attention.count}
           </span>
-        )}
+        ) : attention.quiet ? (
+          <span className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-primary" aria-hidden />
+        ) : null}
       </button>
 
       {/* Dropdown */}
@@ -162,9 +146,15 @@ function NotificationRow({
   onClick: () => void;
   onDismiss: (e: React.MouseEvent) => void;
 }) {
-  const Icon = TYPE_ICONS[notification.type] ?? MessageCircle;
-  const iconColor = TYPE_COLORS[notification.type] ?? "text-soft";
+  const Icon = NOTIFICATION_ICONS[notification.type] ?? MessageCircle;
+  const iconColor = NOTIFICATION_COLORS[notification.type] ?? "text-soft";
   const isRead = notification.read;
+  const actor = leadActor(notification);
+  const { profile: actorProfile } = useProfile(actor ?? null);
+  const text = describeNotification(
+    notification,
+    nameOrKey(actorProfile?.display_name || actorProfile?.name, actor),
+  );
   const followList = useAppSelector((s) => s.identity.followList);
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
 
@@ -228,9 +218,9 @@ function NotificationRow({
       {/* Content */}
       <div className="min-w-0 flex-1">
         <p className={cn("text-xs font-medium", isRead ? "text-soft" : "text-heading")}>
-          {notification.title}
+          {text.title}
         </p>
-        <p className="mt-0.5 text-[11px] text-muted line-clamp-2">{notification.body}</p>
+        {text.body && <p className="mt-0.5 text-[11px] text-muted line-clamp-2">{text.body}</p>}
         <div className="mt-1 flex items-center gap-2">
           <span className="text-[10px] text-faint">{timeAgo}</span>
           {showFollowBack && (
@@ -255,6 +245,7 @@ function NotificationRow({
       {/* Dismiss */}
       <button
         onClick={onDismiss}
+        aria-label="Dismiss notification"
         className="shrink-0 rounded-md p-0.5 text-faint opacity-0 transition-all group-hover:opacity-100 hover:text-heading hover:bg-surface-hover"
       >
         <X size={12} />

@@ -44,6 +44,7 @@ import { initialProfileTab } from "./profileSection";
 import { useZap } from "../wallet/WalletProvider";
 import { useProfileFeed } from "./useProfileNotes";
 import { useMutualFollow } from "./useMutualFollow";
+import { SubscribeButton } from "../notifications/SubscribeButton";
 import { useEngagementRange } from "./engagementCollector";
 import { VirtualFeed, type VirtualFeedHandle, type VirtualFeedRange } from "@/components/virtual/VirtualFeed";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
@@ -495,6 +496,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                 )}
                 </div>
               )}
+
+              <SubscribeButton pubkey={pubkey} />
 
               <div className="relative">
               <button

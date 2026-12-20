@@ -1,8 +1,36 @@
+import {
+  isStampPresent,
+  mergeFlooredStamps,
+  parseStampMap,
+  setStampPresence,
+  type FlooredStamps,
+  type StampMap,
+} from "@ishtarservices/core";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
 // ── Types ───────────────────────────────────────────────────────
 
-export type NotificationType = "mention" | "dm" | "follow" | "chat" | "invite" | "friend_request" | "zap" | "music_update";
+export type NotificationType =
+  | "mention"
+  | "dm"
+  | "follow"
+  | "chat"
+  | "invite"
+  | "friend_request"
+  | "zap"
+  | "music_update"
+  /** Someone replied to a note of mine. */
+  | "reply"
+  /** Someone reacted to a note of mine. */
+  | "reaction"
+  /** Someone reposted a note of mine. */
+  | "repost"
+  /** A person I subscribe to posted a note. */
+  | "post"
+  /** A person I subscribe to published a track or a project. */
+  | "release"
+  /** A new reply in a thread I subscribe to. */
+  | "thread_reply";
 
 export interface InAppNotification {
   id: string;
@@ -14,6 +42,9 @@ export interface InAppNotification {
   /** Context for navigation (spaceId, channelId, conversationPubkey) */
   contextId?: string;
   timestamp: number;
+  /** Unix seconds of the event behind it. `timestamp` is when this device
+   *  received it. */
+  createdAt?: number;
   read?: boolean;
   /** Action button type (e.g. "follow_back", "accept_friend") */
   actionType?: "follow_back" | "accept_friend";
@@ -22,6 +53,52 @@ export interface InAppNotification {
   /** Set once the toast has surfaced this notification.
    *  Prevents the toast from re-firing on app restart for persisted items. */
   toastShown?: boolean;
+  /** Listed in the bell and shown as a dot on the app icon, but it adds
+   *  nothing to the icon's count, never bounces it and never plays a sound. */
+  quiet?: boolean;
+  /** Never shown as a toast or a system notification: caught up on at
+   *  sign-in, or a kind that only lists (reactions, reposts). */
+  silent?: boolean;
+  /** Feedback about the person's own action (a zap they sent): it leaves the
+   *  list once its toast is gone and never counts as unread. */
+  ephemeral?: boolean;
+  /** Notifications with the same key fold into one entry while it is unread. */
+  groupKey?: string;
+  /** How many events are folded into this entry (1 when absent). */
+  count?: number;
+  /** Distinct actors folded in, newest first (at most MAX_GROUP_ACTORS). */
+  actors?: string[];
+  /** Ids of the events folded in, so a re-delivered one is not counted twice. */
+  sourceIds?: string[];
+  /** The note a click opens. */
+  noteId?: string;
+  /** A short extra the text is built from: a reaction's emoji, a zap's sats. */
+  detail?: string;
+}
+
+/** Entries the bell keeps. Read ones are dropped first, then quiet ones. */
+export const MAX_NOTIFICATIONS = 100;
+/** Dismissed ids remembered, so a re-delivered event does not come back. */
+export const MAX_DISMISSED_IDS = 1000;
+export const MAX_GROUP_ACTORS = 3;
+const MAX_GROUP_SOURCES = 50;
+
+/** What the app icon shows: the count of loud unread notifications, and
+ *  whether quiet ones wait as well. */
+export interface Attention {
+  count: number;
+  quiet: boolean;
+}
+
+export function attentionOf(notifications: readonly InAppNotification[]): Attention {
+  let count = 0;
+  let quiet = false;
+  for (const n of notifications) {
+    if (n.read || n.ephemeral) continue;
+    if (n.quiet) quiet = true;
+    else count += n.count ?? 1;
+  }
+  return { count, quiet };
 }
 
 export interface SpaceMute {
@@ -57,6 +134,20 @@ export interface NotificationPreferences {
   chatMessages: boolean;
   /** A saved track / project got a new version. */
   musicUpdates: boolean;
+  /** Replies to my notes. */
+  replies: boolean;
+  /** Reactions to my notes (listed quietly). */
+  reactions: boolean;
+  /** Reposts of my notes (listed quietly). */
+  reposts: boolean;
+  /** Zaps I receive. */
+  zaps: boolean;
+  /** Posts and releases from people I subscribe to (listed quietly). */
+  subscriptions: boolean;
+  /** New replies in threads I follow (listed quietly). */
+  threads: boolean;
+  /** Follow a thread when I reply in it. */
+  followRepliedThreads: boolean;
   browserNotifications: boolean;
   sound: boolean;
   /** Do Not Disturb mode */
@@ -72,7 +163,17 @@ const defaultPreferences: NotificationPreferences = {
   newFollowers: true,
   chatMessages: true,
   musicUpdates: true,
-  browserNotifications: false,
+  replies: true,
+  reactions: true,
+  reposts: true,
+  zaps: true,
+  subscriptions: true,
+  threads: true,
+  followRepliedThreads: false,
+  // On in the desktop app, where the system's own settings decide what is
+  // shown; off in a browser, where turning it on asks for permission. Only
+  // a new account gets this: a saved choice is kept.
+  browserNotifications: typeof window !== "undefined" && "__TAURI_INTERNALS__" in window,
   sound: false,
   dnd: false,
 };
@@ -104,7 +205,69 @@ interface NotificationState {
   /** IDs of notifications that were dismissed/cleared by the user.
    *  Prevents re-delivered relay events from re-creating them. */
   dismissedNotifIds: string[];
+  /** Unix seconds up to which activity on the account (replies, reactions,
+   *  zaps…) has been taken in. The next sign-in asks relays only for what
+   *  came after it. 0 = never. */
+  activitySeenAt: number;
+  /** People I subscribe to: pubkey → when (unix seconds). Nothing they
+   *  posted before that notifies. Shared with my other devices through the
+   *  `thewired:notifications` record (`features/notifications/subscriptions`). */
+  watched: Record<string, WatchEntry>;
+  /** Last-writer stamp of `watched` (unix seconds) against that record:
+   *  the newer list wins as a whole. 0 = never set. */
+  watchedAt: number;
+  /** This device's subscribe / unsubscribe edits not yet published. A newer
+   *  list from the record is taken with these replayed on top, so an edit
+   *  made before the record was read never replaces the whole list. */
+  watchedEdits: Record<string, WatchEdit>;
+  /** The stamp of the list those edits were made on. */
+  watchedBase: number;
+  /** Threads I follow, by root note id, as signed stamps (+t followed at t,
+   *  −t unfollowed at t), so every device's edits merge
+   *  (`@ishtarservices/core` stamps). Shared through the
+   *  `thewired:thread_subs` record. */
+  threadSubs: StampMap;
+  /** Tombstones at or before this were pruned (see `mergeFlooredStamps`). */
+  threadSubsFloor: number;
+  /** Addresses of releases (tracks, projects) of people I subscribe to that
+   *  this account has already met, oldest first: a later version of one is
+   *  an edit, not a release. */
+  releasesSeen: Record<string, true>;
 }
+
+export interface WatchEntry {
+  since: number;
+}
+
+export interface WatchEdit {
+  on: boolean;
+  at: number;
+}
+
+const MAX_WATCH_EDITS = 1000;
+
+function recordEdit(state: NotificationState, pubkey: string, edit: WatchEdit): void {
+  if (Object.keys(state.watchedEdits).length === 0) state.watchedBase = state.watchedAt;
+  delete state.watchedEdits[pubkey];
+  state.watchedEdits[pubkey] = edit;
+  const keys = Object.keys(state.watchedEdits);
+  if (keys.length > MAX_WATCH_EDITS) delete state.watchedEdits[keys[0]];
+}
+
+/** The most people one can subscribe to (the server keeps as many). */
+export const MAX_WATCHED = 500;
+/** Release addresses remembered (the oldest are forgotten first). */
+export const MAX_RELEASES_SEEN = 2000;
+
+/** The most threads one can follow. */
+export const MAX_THREAD_SUBS = 500;
+
+/** Root ids of the threads followed now. */
+export function followedThreads(subs: StampMap): string[] {
+  return Object.keys(subs).filter((k) => isStampPresent(subs[k]));
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
 
 const initialState: NotificationState = {
   spaceUnread: {},
@@ -119,7 +282,92 @@ const initialState: NotificationState = {
   spaceNotifSettings: {},
   unreadDividerTimestamps: {},
   dismissedNotifIds: [],
+  activitySeenAt: 0,
+  watched: {},
+  watchedAt: 0,
+  watchedEdits: {},
+  watchedBase: 0,
+  threadSubs: {},
+  threadSubsFloor: 0,
+  releasesSeen: {},
 };
+
+function sameStamps(a: StampMap, b: StampMap): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+}
+
+/** A stamp for a local edit: after every stamp seen so far, even one from a
+ *  device whose clock runs ahead, so the edit wins the next merge. */
+function nextStamp(state: NotificationState, at: number): number {
+  return Math.max(state.watchedAt + 1, at);
+}
+
+/** Keep only well-formed entries of a list that came from storage or a relay. */
+export function sanitizeWatched(input: unknown): Record<string, WatchEntry> {
+  const out: Record<string, WatchEntry> = {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return out;
+  for (const [pubkey, raw] of Object.entries(input as Record<string, unknown>)) {
+    if (!HEX64.test(pubkey)) continue;
+    const since = (raw as { since?: unknown } | null)?.since;
+    out[pubkey] = { since: typeof since === "number" && Number.isFinite(since) && since > 0 ? Math.floor(since) : 0 };
+    if (Object.keys(out).length >= MAX_WATCHED) break;
+  }
+  return out;
+}
+
+/** Already listed (as an entry or folded into one) or dismissed earlier. */
+function isKnownNotification(state: NotificationState, id: string): boolean {
+  if (state.dismissedNotifIds.includes(id)) return true;
+  return state.notifications.some((n) => n.id === id || n.sourceIds?.includes(id));
+}
+
+function rememberDismissed(state: NotificationState, ids: readonly string[]): void {
+  for (const id of ids) {
+    if (!state.dismissedNotifIds.includes(id)) state.dismissedNotifIds.push(id);
+  }
+  if (state.dismissedNotifIds.length > MAX_DISMISSED_IDS) {
+    state.dismissedNotifIds = state.dismissedNotifIds.slice(-MAX_DISMISSED_IDS);
+  }
+}
+
+/** Over the cap, drop the oldest read entry, else the oldest quiet one, else
+ *  the oldest: an unread message is the last thing to go. */
+function trimNotifications(state: NotificationState): void {
+  while (state.notifications.length > MAX_NOTIFICATIONS) {
+    // The newest entry (the one just added, last) is never the one dropped.
+    const older = state.notifications.slice(0, -1);
+    let i = older.findIndex((n) => n.read || n.ephemeral);
+    if (i < 0) i = older.findIndex((n) => n.quiet);
+    const [dropped] = state.notifications.splice(Math.max(i, 0), 1);
+    // A dropped entry must not come back as new when relays send it again.
+    if (dropped) rememberDismissed(state, [dropped.id, ...(dropped.sourceIds ?? [])]);
+  }
+}
+
+/** Fold `next` into the unread group entry `group`: one more event, its
+ *  actor first, its text and time. The entry keeps its id. */
+function foldInto(group: InAppNotification, next: InAppNotification): InAppNotification {
+  const actors = group.actors ?? (group.actorPubkey ? [group.actorPubkey] : []);
+  const actor = next.actorPubkey;
+  return {
+    ...group,
+    title: next.title,
+    body: next.body,
+    timestamp: next.timestamp,
+    createdAt: next.createdAt ?? group.createdAt,
+    actorPubkey: actor ?? group.actorPubkey,
+    noteId: next.noteId ?? group.noteId,
+    detail: next.detail ?? group.detail,
+    count: (group.count ?? 1) + (next.count ?? 1),
+    actors: actor ? [actor, ...actors.filter((a) => a !== actor)].slice(0, MAX_GROUP_ACTORS) : actors,
+    sourceIds: [...(group.sourceIds ?? [group.id]), next.id].slice(-MAX_GROUP_SOURCES),
+    // A live event in a group caught up on silently makes it toast again;
+    // one that never pops up (silent, or born toast-shown) changes nothing.
+    silent: group.silent === true && next.silent === true,
+    toastShown: next.silent || next.toastShown ? group.toastShown : false,
+  };
+}
 
 export const notificationSlice = createSlice({
   name: "notifications",
@@ -191,25 +439,44 @@ export const notificationSlice = createSlice({
       }
     },
 
+    /**
+     * The one way a notification is raised (osNotifyMiddleware turns it into
+     * a system notification). Ignored when its id is already listed, folded
+     * into an entry, or was dismissed. With a `groupKey`, it folds into the
+     * unread entry with that key, which moves to the top.
+     */
     addNotification(state, action: PayloadAction<InAppNotification>) {
-      const id = action.payload.id;
-      // Skip if already in the visible list
-      if (state.notifications.some((n) => n.id === id)) return;
-      // Skip if previously dismissed by the user
-      if (state.dismissedNotifIds.includes(id)) return;
+      const next = action.payload;
+      if (isKnownNotification(state, next.id)) return;
 
-      state.notifications.push(action.payload);
-      // Cap at 50 notifications in memory
-      if (state.notifications.length > 50) {
-        state.notifications = state.notifications.slice(-50);
+      if (next.groupKey) {
+        // An unread event folds into the unread entry. A read one (caught up
+        // on a device's first run) folds into a read entry of the same key,
+        // so a backlog does not list one row per reaction.
+        const i = state.notifications.findIndex((n) => n.groupKey === next.groupKey && !!n.read === !!next.read);
+        if (i >= 0) {
+          const group = state.notifications[i];
+          const folded = foldInto(group, next);
+          // Ids that no longer fit in the entry are still known.
+          const kept = new Set(folded.sourceIds);
+          const evicted = (group.sourceIds ?? [group.id]).filter((id) => !kept.has(id) && id !== folded.id);
+          if (evicted.length) rememberDismissed(state, evicted);
+          state.notifications.splice(i, 1);
+          state.notifications.push(folded);
+          return;
+        }
+        state.notifications.push({ ...next, sourceIds: [next.id] });
+      } else {
+        state.notifications.push(next);
       }
+      trimNotifications(state);
     },
 
     removeNotification(state, action: PayloadAction<string>) {
-      // Track dismissed ID so relay re-deliveries don't re-create it
-      if (!state.dismissedNotifIds.includes(action.payload)) {
-        state.dismissedNotifIds.push(action.payload);
-      }
+      const n = state.notifications.find((x) => x.id === action.payload);
+      // Track dismissed IDs (the entry's and every event folded into it) so
+      // relay re-deliveries don't re-create it.
+      rememberDismissed(state, n ? [n.id, ...(n.sourceIds ?? [])] : [action.payload]);
       state.notifications = state.notifications.filter(
         (n) => n.id !== action.payload,
       );
@@ -243,17 +510,104 @@ export const notificationSlice = createSlice({
     },
 
     clearAllNotifications(state) {
-      // Track all dismissed IDs before clearing
-      for (const n of state.notifications) {
-        if (!state.dismissedNotifIds.includes(n.id)) {
-          state.dismissedNotifIds.push(n.id);
-        }
-      }
+      // Track all dismissed IDs before clearing (capped inside)
+      for (const n of state.notifications) rememberDismissed(state, [n.id, ...(n.sourceIds ?? [])]);
       state.notifications = [];
-      // Cap dismissed list to prevent unbounded growth
-      if (state.dismissedNotifIds.length > 200) {
-        state.dismissedNotifIds = state.dismissedNotifIds.slice(-200);
+    },
+
+    /** Subscribe to someone's posts and releases from `at` (unix seconds) on. */
+    watchPubkey(state, action: PayloadAction<{ pubkey: string; at: number }>) {
+      const { pubkey, at } = action.payload;
+      if (!HEX64.test(pubkey) || state.watched[pubkey]) return;
+      if (Object.keys(state.watched).length >= MAX_WATCHED) return;
+      recordEdit(state, pubkey, { on: true, at });
+      state.watched[pubkey] = { since: at };
+      state.watchedAt = nextStamp(state, at);
+    },
+
+    unwatchPubkey(state, action: PayloadAction<{ pubkey: string; at: number }>) {
+      const { pubkey, at } = action.payload;
+      if (!state.watched[pubkey]) return;
+      recordEdit(state, pubkey, { on: false, at });
+      delete state.watched[pubkey];
+      state.watchedAt = nextStamp(state, at);
+    },
+
+    /** These edits are in a published record: no need to replay them. */
+    watchedEditsPublished(state, action: PayloadAction<Record<string, WatchEdit>>) {
+      for (const [pubkey, edit] of Object.entries(action.payload)) {
+        const now = state.watchedEdits[pubkey];
+        if (now && now.on === edit.on && now.at === edit.at) delete state.watchedEdits[pubkey];
       }
+    },
+
+    /** Remember release addresses as met. */
+    markReleasesSeen(state, action: PayloadAction<string[]>) {
+      let changed = false;
+      for (const address of action.payload) {
+        if (typeof address !== "string" || address.length > 300) continue;
+        if (state.releasesSeen[address]) continue;
+        state.releasesSeen[address] = true;
+        changed = true;
+      }
+      if (!changed) return;
+      const keys = Object.keys(state.releasesSeen);
+      for (let i = 0; i < keys.length - MAX_RELEASES_SEEN; i++) delete state.releasesSeen[keys[i]];
+    },
+
+    /** Follow (or stop following) the thread rooted at `rootId`. */
+    setThreadFollow(state, action: PayloadAction<{ rootId: string; on: boolean; at: number }>) {
+      const { rootId, on, at } = action.payload;
+      if (!HEX64.test(rootId)) return;
+      if (on && !isStampPresent(state.threadSubs[rootId]) && followedThreads(state.threadSubs).length >= MAX_THREAD_SUBS) {
+        return;
+      }
+      const next = setStampPresence(state.threadSubs, rootId, on, at);
+      if (next !== state.threadSubs) state.threadSubs = next;
+    },
+
+    /** Merge a copy of the shared thread record (any order, any number). */
+    mergeThreadSubs(state, action: PayloadAction<FlooredStamps>) {
+      const merged = mergeFlooredStamps({ map: state.threadSubs, floor: state.threadSubsFloor }, action.payload);
+      if (merged.floor !== state.threadSubsFloor) state.threadSubsFloor = merged.floor;
+      if (!sameStamps(merged.map, state.threadSubs)) state.threadSubs = merged.map;
+    },
+
+    /** The list from the shared record: it replaces mine only if it is newer. */
+    mergeWatchedRecord(state, action: PayloadAction<{ watched: unknown; updatedAt: number }>) {
+      const { watched, updatedAt } = action.payload;
+      const edits = Object.entries(state.watchedEdits);
+      if (edits.length === 0) {
+        if (!(updatedAt > state.watchedAt)) return;
+        state.watched = sanitizeWatched(watched);
+        state.watchedAt = updatedAt;
+        return;
+      }
+      // Edits not yet published sit on the list they were made on: a record
+      // newer than that list is taken with them replayed on top, never
+      // replaced by the local list as a whole.
+      if (!(updatedAt > state.watchedBase)) return;
+      const list = sanitizeWatched(watched);
+      // The record already holds every edit: it is my list, as it stands.
+      if (edits.every(([pubkey, edit]) => !!list[pubkey] === edit.on)) {
+        state.watched = list;
+        state.watchedAt = updatedAt;
+        state.watchedEdits = {};
+        return;
+      }
+      for (const [pubkey, edit] of edits) {
+        if (!edit.on) delete list[pubkey];
+        else if (!list[pubkey] && Object.keys(list).length < MAX_WATCHED) list[pubkey] = { since: edit.at };
+      }
+      state.watched = list;
+      state.watchedBase = updatedAt;
+      // Newer than the record: it goes out.
+      state.watchedAt = Math.max(state.watchedAt, updatedAt + 1);
+    },
+
+    /** Activity has been taken in up to `at` (unix seconds); never moves back. */
+    setActivitySeenAt(state, action: PayloadAction<number>) {
+      if (action.payload > state.activitySeenAt) state.activitySeenAt = action.payload;
     },
 
     setSpaceMute(
@@ -334,6 +688,14 @@ export const notificationSlice = createSlice({
         spaceNotifSettings?: Record<string, SpaceNotifSettings>;
         notifications?: InAppNotification[];
         dismissedNotifIds?: string[];
+        activitySeenAt?: number;
+        watched?: Record<string, WatchEntry>;
+        watchedAt?: number;
+        watchedEdits?: Record<string, WatchEdit>;
+        watchedBase?: number;
+        threadSubs?: StampMap;
+        threadSubsFloor?: number;
+        releasesSeen?: Record<string, true>;
       }>,
     ) {
       const p = action.payload;
@@ -353,6 +715,38 @@ export const notificationSlice = createSlice({
         state.spaceNotifSettings = p.spaceNotifSettings;
       if (p.notifications) state.notifications = p.notifications;
       if (p.dismissedNotifIds) state.dismissedNotifIds = p.dismissedNotifIds;
+      if (typeof p.activitySeenAt === "number" && p.activitySeenAt > 0) {
+        state.activitySeenAt = p.activitySeenAt;
+      }
+      if (typeof p.watchedAt === "number" && p.watchedAt > state.watchedAt) {
+        state.watched = sanitizeWatched(p.watched);
+        state.watchedAt = p.watchedAt;
+      }
+      if (p.watchedEdits && typeof p.watchedEdits === "object" && Object.keys(state.watchedEdits).length === 0) {
+        for (const [pubkey, edit] of Object.entries(p.watchedEdits)) {
+          if (HEX64.test(pubkey) && typeof edit?.on === "boolean" && typeof edit.at === "number") {
+            recordEdit(state, pubkey, { on: edit.on, at: edit.at });
+          }
+        }
+        if (typeof p.watchedBase === "number") state.watchedBase = p.watchedBase;
+      }
+      if (p.releasesSeen && typeof p.releasesSeen === "object") {
+        const merged: Record<string, true> = {};
+        for (const k of Object.keys(p.releasesSeen)) if (typeof k === "string" && k.length <= 300) merged[k] = true;
+        for (const k of Object.keys(state.releasesSeen)) merged[k] = true;
+        const keys = Object.keys(merged);
+        for (let i = 0; i < keys.length - MAX_RELEASES_SEEN; i++) delete merged[keys[i]];
+        state.releasesSeen = merged;
+      }
+      if (p.threadSubs) {
+        const floor = typeof p.threadSubsFloor === "number" && p.threadSubsFloor > 0 ? p.threadSubsFloor : 0;
+        const merged = mergeFlooredStamps(
+          { map: state.threadSubs, floor: state.threadSubsFloor },
+          { map: parseStampMap(p.threadSubs, (k) => HEX64.test(k)), floor },
+        );
+        state.threadSubs = merged.map;
+        state.threadSubsFloor = merged.floor;
+      }
     },
   },
 });
@@ -370,6 +764,14 @@ export const {
   markChannelNotificationsRead,
   markAllNotificationsRead,
   clearAllNotifications,
+  setActivitySeenAt,
+  watchPubkey,
+  unwatchPubkey,
+  mergeWatchedRecord,
+  watchedEditsPublished,
+  setThreadFollow,
+  mergeThreadSubs,
+  markReleasesSeen,
   setSpaceMute,
   removeSpaceMute,
   setPreferences,

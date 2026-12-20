@@ -1,68 +1,67 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
-import { X, AtSign, MessageCircle, UserPlus, Link2, HeartHandshake, Zap, RefreshCw } from "lucide-react";
+import { X, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification, type NotificationType } from "@/store/slices/notificationSlice";
+import { removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification } from "@/store/slices/notificationSlice";
 import { useInAppNotifications } from "./useNotifications";
 import { navigateToNotification } from "./navigateToNotification";
 import { followUser } from "@/lib/nostr/follow";
 import { acceptFriendRequestAction } from "@/lib/nostr/friendRequest";
+import { useProfile } from "@/features/profile/useProfile";
+import { NOTIFICATION_ICONS, NOTIFICATION_COLORS } from "./notificationIcons";
+import { describeNotification, leadActor, nameOrKey } from "./notificationText";
 
 const AUTO_DISMISS_MS = 5_000;
 const MAX_VISIBLE = 5;
 
-const TYPE_ICONS: Record<NotificationType, typeof AtSign> = {
-  mention: AtSign,
-  dm: MessageCircle,
-  follow: UserPlus,
-  chat: MessageCircle,
-  invite: Link2,
-  friend_request: HeartHandshake,
-  zap: Zap,
-  music_update: RefreshCw,
-};
-
-const TYPE_COLORS: Record<NotificationType, string> = {
-  mention: "text-primary",
-  dm: "text-primary",
-  follow: "text-primary-soft",
-  chat: "text-soft",
-  invite: "text-primary",
-  friend_request: "text-primary",
-  zap: "text-yellow-400",
-  music_update: "text-primary",
-};
+/** Do Not Disturb is on right now (it may have an end time). */
+function dndActive(prefs: { dnd: boolean; dndUntil?: number }): boolean {
+  return prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now());
+}
 
 export function NotificationToastStack() {
   const notifications = useInAppNotifications();
+  const prefs = useAppSelector((s) => s.notifications.preferences);
   const dispatch = useAppDispatch();
-  // Toasts that are currently on screen. Driven by local state, not the
-  // Redux filter, so marking a notification as toast-shown (for persistence)
-  // doesn't immediately unmount it.
-  const [displaying, setDisplaying] = useState<InAppNotification[]>([]);
-  const seenIdsRef = useRef<Set<string>>(new Set());
+  // Ids whose toast is on screen. Driven by local state, not the Redux
+  // filter, so marking a notification as toast-shown (for persistence)
+  // doesn't immediately unmount it. What a toast says is read from Redux, so
+  // a group that takes in another event updates its toast in place.
+  const [displaying, setDisplaying] = useState<string[]>([]);
+  // Seen per id and count: a group entry that folded in a new event toasts again.
+  const seenRef = useRef<Set<string>>(new Set());
 
   // Pick up any notification that hasn't already surfaced as a toast.
   useEffect(() => {
+    const quiet = dndActive(prefs);
     for (const n of notifications) {
       if (n.toastShown) continue;
-      if (seenIdsRef.current.has(n.id)) continue;
-      seenIdsRef.current.add(n.id);
-      setDisplaying((prev) => [...prev, n]);
+      const seenKey = `${n.id}#${n.count ?? 1}`;
+      if (seenRef.current.has(seenKey)) continue;
+      seenRef.current.add(seenKey);
       // Persist so it won't re-fire on app restart.
       dispatch(markNotificationToastShown(n.id));
+      // Caught up on silently, a quiet-only kind, or Do Not Disturb: the
+      // bell lists it, nothing pops up. Feedback about the person's own
+      // action exists only as a toast, so it goes.
+      if (n.silent || quiet) {
+        if (n.ephemeral) dispatch(removeNotification(n.id));
+        continue;
+      }
+      setDisplaying((prev) => [...prev.filter((id) => id !== n.id), n.id]);
     }
-  }, [notifications, dispatch]);
+  }, [notifications, prefs, dispatch]);
 
   const hideToast = useCallback((id: string) => {
-    setDisplaying((prev) => prev.filter((n) => n.id !== id));
+    setDisplaying((prev) => prev.filter((d) => d !== id));
   }, []);
 
   // If a notification is removed from Redux (clear-all, dismiss on ephemeral),
   // drop the corresponding toast too.
   const visible = displaying
-    .filter((d) => notifications.some((n) => n.id === d.id))
+    .map((id) => notifications.find((n) => n.id === id))
+    .filter((n): n is InAppNotification => !!n)
     .slice(-MAX_VISIBLE);
 
   if (visible.length === 0) return null;
@@ -70,7 +69,8 @@ export function NotificationToastStack() {
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
       {visible.map((n) => (
-        <Toast key={n.id} notification={n} onHideToast={hideToast} />
+        // Keyed by count too: a group's new event restarts its timer.
+        <Toast key={`${n.id}#${n.count ?? 1}`} notification={n} onHideToast={hideToast} />
       ))}
     </div>
   );
@@ -86,8 +86,14 @@ function Toast({
   const dispatch = useAppDispatch();
   const navigate = useNavigate();
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const Icon = TYPE_ICONS[notification.type] ?? MessageCircle;
-  const iconColor = TYPE_COLORS[notification.type] ?? "text-soft";
+  const Icon = NOTIFICATION_ICONS[notification.type] ?? MessageCircle;
+  const iconColor = NOTIFICATION_COLORS[notification.type] ?? "text-soft";
+  const actor = leadActor(notification);
+  const { profile: actorProfile } = useProfile(actor ?? null);
+  const text = describeNotification(
+    notification,
+    nameOrKey(actorProfile?.display_name || actorProfile?.name, actor),
+  );
   const followList = useAppSelector((s) => s.identity.followList);
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
 
@@ -106,17 +112,13 @@ function Toast({
         r.status === "pending",
     );
 
-  // Persistent notifications stay in Redux for the bell dropdown.
-  // The toast hides itself locally instead of removing from Redux.
+  // Notifications stay in Redux for the bell dropdown; the toast hides
+  // itself locally. Feedback about the person's own action (ephemeral) and
+  // a friend request's acceptance leave the list with their toast.
   const isPersistent =
-    notification.actionType === "accept_friend" ||
-    notification.actionType === "follow_back" ||
-    notification.type === "dm" ||
-    notification.type === "mention" ||
-    notification.type === "chat" ||
-    notification.type === "invite" ||
-    notification.type === "follow" ||
-    notification.type === "music_update";
+    !notification.ephemeral &&
+    // "Friend request accepted" is news for the moment, as before.
+    !(notification.type === "friend_request" && !notification.actionType);
 
   // Actionable notifications (friend req, follow back) get an extended toast
   // so the user has time to act. DMs and others use the short timer.
@@ -192,8 +194,8 @@ function Toast({
       <div className="flex items-start gap-3">
         <Icon size={16} className={cn("mt-0.5 shrink-0", iconColor)} />
         <div className="min-w-0 flex-1">
-          <p className="text-xs font-semibold text-heading">{notification.title}</p>
-          <p className="mt-0.5 text-xs text-soft line-clamp-2">{notification.body}</p>
+          <p className="text-xs font-semibold text-heading">{text.title}</p>
+          {text.body && <p className="mt-0.5 text-xs text-soft line-clamp-2">{text.body}</p>}
           {showFollowBack && (
             <button
               onClick={handleFollowBack}
@@ -213,6 +215,7 @@ function Toast({
         </div>
         <button
           onClick={handleDismiss}
+          aria-label="Dismiss notification"
           className="shrink-0 rounded-md p-0.5 text-muted hover:text-heading hover:bg-surface-hover transition-colors"
         >
           <X size={14} />

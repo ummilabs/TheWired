@@ -22,6 +22,10 @@ export type EoseReason = "all-eose" | "timeout" | "no-relays";
 export interface EoseInfo {
   reason: EoseReason;
   sentTo?: number;
+  /** Relays the REQ went out to that had not sent EOSE by then. 0 on a
+   *  timeout means every relay that got the request answered (the ones that
+   *  never got it were down). Absent when `sentTo` is. */
+  silent?: number;
 }
 
 /** Backstop for the all-EOSE wait: if some relay never EOSEs (was stripped by
@@ -99,13 +103,15 @@ class SubscriptionManagerImpl {
         clearTimeout(sub.eoseTimer);
         sub.eoseTimer = null;
       }
-      const sentTo =
+      const delivery = reason !== "no-relays" && sub.relaySubId ? relayManager.getSubscriptionDelivery(sub.relaySubId) : null;
+      const sentTo = reason === "no-relays" ? 0 : delivery?.sent;
+      const silent =
         reason === "no-relays"
           ? 0
-          : sub.relaySubId
-            ? relayManager.getSubscriptionDelivery(sub.relaySubId).sent
+          : delivery
+            ? (delivery.sentUrls ?? []).filter((u) => sub.eoseReceived.get(u) !== true).length
             : undefined;
-      sub.onEOSE?.({ reason, sentTo });
+      sub.onEOSE?.({ reason, sentTo, silent });
     };
 
     const sub: ManagedSubscription = {

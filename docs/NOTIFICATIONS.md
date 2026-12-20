@@ -1,0 +1,163 @@
+# Notifications (client)
+
+How the desktop and web client decides what to tell the person, how it tells
+them, and how the lists that drive it stay the same across their devices.
+Code: `client/src/features/notifications/`, `client/src/store/slices/notificationSlice.ts`,
+`client/src/lib/nostr/notificationEvaluator.ts`.
+
+## One way in
+
+Everything that notifies is an entry dispatched with `addNotification`. The
+bell lists entries, the toast pops them up, `osNotifyMiddleware` turns a new
+one into a system notification, and `useOsBadge` mirrors what is unread on the
+app icon. Nothing else raises a notification.
+
+An entry is **loud** or **quiet** (`quiet: true`):
+
+| Loud (counted on the icon, may sound) | Quiet (a dot, never counted) |
+|---|---|
+| direct messages, mentions, replies to my notes, zaps, friend requests | reactions, reposts, posts and releases of people I subscribe to, replies in threads I follow, messages in channels set to "all" |
+
+Two more flags shape delivery: `silent` (listed only: no toast, no system
+notification) and `ephemeral` (feedback on the person's own action; never
+saved, removed when not shown).
+
+**Grouping.** An entry with a `groupKey` folds into the unread entry with the
+same key: one "Ada and 3 others reacted to your note", one "4 new replies in a
+thread you follow". The folded entry keeps a count, the newest actors and the
+ids of the events it holds (`sourceIds`, newest 50). Ids that fall out of it,
+and entries dropped by the 100-entry cap, are remembered with the dismissed
+ids, so a relay that sends them again cannot bring them back as new. The
+words are built when shown (`notificationText.ts`), so a name that loads late
+replaces the key.
+
+**Do Not Disturb** silences presentation only: toasts, system notifications
+and sounds. The bell and the icon still count what arrives.
+
+## Where entries come from
+
+- **Addressed to me** (`activity/`): replies, mentions, reactions, reposts
+  and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
+  in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
+- **People I subscribe to**: top-level public notes, and new tracks and
+  projects (private and unlisted ones are never announced). A project and its
+  tracks are one entry.
+- **Threads I follow**: any new reply under the thread's root, from anyone but
+  me. A reply to my own note stays a reply.
+- **Spaces**: mentions as before; a channel set to "all" also lists one quiet
+  entry per channel, only for a chat channel the person can see (the
+  `channel` tag is the sender's word; a `VIEW_CHANNEL` deny hides it). The
+  channel left open counts as unread while the window is hidden or another app
+  is in front. Encrypted spaces never put message text in an entry (chat,
+  mentions, replies).
+- DMs, friend requests, music updates of saved items: unchanged.
+
+`notificationEvaluator.ts` (startup bundle) only decides whether an event may
+concern the person and forwards it; the judging code is a lazy chunk.
+
+### The catch-up window
+
+At sign in the feed asks from the account's activity mark (at most 14 days
+back; 2 days on a device's first run, listed as read). Events from before the
+session started are listed silently. The mark moves to the session start only
+after every subscription had a complete answer: every relay the request
+reached sent EOSE (a relay that was down never got it and does not hold the
+answer back). After that, live events move it too.
+
+### Zaps
+
+A zap receipt counts only when its embedded request is validly signed by the
+zapper, the amounts agree, and the receipt is signed by the provider behind
+my own Lightning address. While only a saved copy of my profile is known
+(the relays have not answered for it yet), an unclear receipt is held, for at
+most ten minutes, rather than dropped.
+
+### Releases
+
+A track's `created_at` is its latest edit, so the time alone cannot tell a
+release from an edit. The account remembers the release addresses it has met
+(`releasesSeen`, newest 2000): a later version of a known address is an edit.
+When someone is subscribed to, their releases from before the subscription
+are fetched from the read relays (paged, so a large catalogue is covered) and
+remembered without being announced; the person counts as primed (a
+`primed:<pubkey>` mark in the same memory) only once every relay answered,
+otherwise the next session asks again. A version carrying `revision_summary`
+is never announced.
+
+## Shared lists
+
+Two self-encrypted kind-30078 records (NIP-44 to the account's own key) keep
+the lists the same on every device. Both go through one engine,
+`subscriptions/selfRecordSync.ts`:
+
+- copies are read from the relays directly, each signature checked;
+- nothing is published until the app relay (the authority) has answered and
+  every copy that arrived is decrypted, nor while a newer copy cannot be read
+  (a signer that timed out, a later version): writing over a record this
+  device has not read would lose what it holds;
+- when the copy relays keep lacks part of what all the copies merge to, the
+  merge is published, so an app that wrote over a newer copy it had not read
+  loses nothing for long;
+- a copy that arrives while a publish is out (a signer waiting for approval)
+  is merged onto what was published, not overwritten by it;
+- the subscription stays open, so another device's edit arrives live.
+
+### `thewired:notifications`
+
+`{ v: 1, updatedAt, prefs?, spaceModes?, watched?: { <pubkey>: { since } } }`
+
+`updatedAt` stamps `prefs` and `watched` together; the newer document wins as
+a whole, and on equal stamps the copy signed later. `spaceModes` merge per
+space by their own `updatedAt`. This client writes only `watched` and
+`updatedAt` and writes every other field back as merged, unknown ones included.
+
+A subscribe or unsubscribe made before the record is read is kept as a pending
+edit with the stamp of the list it was made on. A record newer than that list
+is taken with the pending edits replayed on top, never replaced by the local
+list as a whole. After a publish, the push server gets the same list
+(`watchedPubkeys`). At most 500 people.
+
+### `thewired:thread_subs`
+
+`{ v: 1, threads: { <root note id>: <stamp> }, floor? }`
+
+Signed stamps from `@ishtarservices/core`: `+t` followed at `t`, `−t` unfollowed
+at `t`; per thread the larger `|t|` wins, so copies merge in any order. Past
+1000 entries the oldest unfollows are dropped and `floor` rises over them. At
+most 500 threads followed. "Follow threads you reply to" (off by default)
+follows a thread when the person replies in it.
+
+## On the icon and the tray
+
+`osBadge.ts`, desktop app only:
+
+- macOS: the count with `setBadgeCount`; only quiet entries waiting show "•"
+  (`setBadgeLabel`).
+- Windows: an overlay image drawn on a canvas (the count, or a dot).
+- Linux: the count only.
+- Windows and Linux, while the tray icon exists ("keep running in the
+  background"): a red dot for loud entries, a blue one for quiet ones, and
+  the count in the tooltip (`background_set_unread`, drawn in Rust in
+  `background/tray.rs`).
+
+## Sound
+
+With Sound on, a loud entry plays one: the system's own sound with the
+banner (Glass on macOS, IM on Windows, `message-new-instant` on Linux), or a
+short two-note chime when the window is in front or banners are off, at most
+one every two seconds.
+
+## Bundle
+
+`activity/`, `subscriptions/` and `osNotify.ts` are lazy chunks;
+`bundleHygiene.test.ts` fails on a static import that would pull them into
+startup.
+
+## Known gaps
+
+- The push server's copy of `watchedPubkeys` carries no stamp: a late retry
+  from one device can overwrite a newer list sent by another.
+- A person added by a record merge whose posts this session already loaded
+  elsewhere: those posts are not listed (the pipeline drops events it met).
+- A release edited between a subscription made on another device and this
+  device learning of it is announced once.

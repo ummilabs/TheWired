@@ -641,17 +641,18 @@ class RelayManagerImpl {
   }
 
   /** Where a subscription stands: how many relays track it and on how many its
-   *  REQ has actually gone out. `sent === 0` means it never left the client
-   *  (no relay connected, or every relay's cap was full). */
-  getSubscriptionDelivery(subId: string): { relays: number; sent: number } {
+   *  REQ has actually gone out (`sentUrls`, by connection key). `sent === 0`
+   *  means it never left the client (no relay connected, or every relay's cap
+   *  was full). */
+  getSubscriptionDelivery(subId: string): { relays: number; sent: number; sentUrls: string[] } {
     let relays = 0;
-    let sent = 0;
-    for (const conn of this.connections.values()) {
+    const sentUrls: string[] = [];
+    for (const [url, conn] of this.connections) {
       if (!conn.hasSubscription(subId)) continue;
       relays++;
-      if (conn.wasReqSent(subId)) sent++;
+      if (conn.wasReqSent(subId)) sentUrls.push(url);
     }
-    return { relays, sent };
+    return { relays, sent: sentUrls.length, sentUrls };
   }
 
   /** Resolve true as soon as a read relay is connected (at once if one is),
