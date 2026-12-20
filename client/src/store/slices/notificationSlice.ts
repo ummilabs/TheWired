@@ -30,7 +30,9 @@ export type NotificationType =
   /** A person I subscribe to published a track or a project. */
   | "release"
   /** A new reply in a thread I subscribe to. */
-  | "thread_reply";
+  | "thread_reply"
+  /** Music or an article published into a space set to "all". */
+  | "space_post";
 
 export interface InAppNotification {
   id: string;
@@ -233,6 +235,19 @@ interface NotificationState {
    *  this account has already met, oldest first: a later version of one is
    *  an edit, not a release. */
   releasesSeen: Record<string, true>;
+  /** Per space set to "all": the music and articles published into it that
+   *  this account has met, and when its last complete prime started. Kept
+   *  apart from `releasesSeen`, and capped per space, so one big space
+   *  pushes nothing else out. Least recently used spaces go first. */
+  spacePostsSeen: Record<string, SpacePostMemory>;
+}
+
+export interface SpacePostMemory {
+  /** When the last complete prime of the space started (seconds): later
+   *  sessions ask only for what changed since shortly before it. */
+  primedAt?: number;
+  /** Addresses met, least recently met first. */
+  posts: Record<string, true>;
 }
 
 export interface WatchEntry {
@@ -258,6 +273,71 @@ function recordEdit(state: NotificationState, pubkey: string, edit: WatchEdit): 
 export const MAX_WATCHED = 500;
 /** Release addresses remembered (the oldest are forgotten first). */
 export const MAX_RELEASES_SEEN = 2000;
+/** Addresses remembered per space (as many as one prime fetches), and
+ *  spaces remembered (only spaces set to "all" are). */
+export const MAX_SPACE_POSTS_SEEN = 3000;
+export const MAX_SPACES_REMEMBERED = 20;
+
+const validKey = (key: unknown): key is string => typeof key === "string" && key.length > 0 && key.length <= 300;
+
+/** Move keys to the newest end of an oldest-first record (adding the new
+ *  ones); past `max`, the oldest go. */
+function refreshKeys<T>(record: Record<string, T>, entries: ReadonlyArray<readonly [string, T]>, max: number): void {
+  for (const [key, value] of entries) {
+    if (!validKey(key)) continue;
+    delete record[key];
+    record[key] = value;
+  }
+  const all = Object.keys(record);
+  for (let i = 0; i < all.length - max; i++) delete record[all[i]];
+}
+
+/** A restored space-post memory, merged under the live one. */
+function restoredSpaceMemory(
+  saved: unknown,
+  live: Record<string, SpacePostMemory>,
+): Record<string, SpacePostMemory> | null {
+  if (!saved || typeof saved !== "object") return null;
+  const merged: Record<string, SpacePostMemory> = {};
+  const add = (spaceId: string, value: unknown) => {
+    if (!validKey(spaceId) || !value || typeof value !== "object") return;
+    const { posts, primedAt } = value as { posts?: unknown; primedAt?: unknown };
+    if (!posts || typeof posts !== "object") return;
+    const prev = merged[spaceId];
+    const next: SpacePostMemory = { posts: { ...(prev?.posts ?? {}) } };
+    refreshKeys(next.posts, Object.keys(posts).map((k) => [k, true] as const), MAX_SPACE_POSTS_SEEN);
+    const at = Math.max(prev?.primedAt ?? 0, typeof primedAt === "number" && Number.isFinite(primedAt) ? primedAt : 0);
+    if (at > 0) next.primedAt = at;
+    refreshKeys(merged, [[spaceId, next]], MAX_SPACES_REMEMBERED);
+  };
+  for (const [spaceId, value] of Object.entries(saved)) add(spaceId, value);
+  for (const [spaceId, value] of Object.entries(live)) add(spaceId, value);
+  return merged;
+}
+
+/** Add keys to an oldest-first memory; past `max`, the oldest go. */
+function remember(memory: Record<string, true>, keys: readonly unknown[], max: number): void {
+  let changed = false;
+  for (const key of keys) {
+    if (typeof key !== "string" || key.length > 300 || memory[key]) continue;
+    memory[key] = true;
+    changed = true;
+  }
+  if (!changed) return;
+  const all = Object.keys(memory);
+  for (let i = 0; i < all.length - max; i++) delete memory[all[i]];
+}
+
+/** A restored memory merged under the live one (what this session met is newer). */
+function restoredMemory(saved: unknown, live: Record<string, true>, max: number): Record<string, true> | null {
+  if (!saved || typeof saved !== "object") return null;
+  const merged: Record<string, true> = {};
+  remember(merged, Object.keys(saved), Number.MAX_SAFE_INTEGER);
+  remember(merged, Object.keys(live), Number.MAX_SAFE_INTEGER);
+  const keys = Object.keys(merged);
+  for (let i = 0; i < keys.length - max; i++) delete merged[keys[i]];
+  return merged;
+}
 
 /** The most threads one can follow. */
 export const MAX_THREAD_SUBS = 500;
@@ -290,6 +370,7 @@ const initialState: NotificationState = {
   threadSubs: {},
   threadSubsFloor: 0,
   releasesSeen: {},
+  spacePostsSeen: {},
 };
 
 function sameStamps(a: StampMap, b: StampMap): boolean {
@@ -543,16 +624,23 @@ export const notificationSlice = createSlice({
 
     /** Remember release addresses as met. */
     markReleasesSeen(state, action: PayloadAction<string[]>) {
-      let changed = false;
-      for (const address of action.payload) {
-        if (typeof address !== "string" || address.length > 300) continue;
-        if (state.releasesSeen[address]) continue;
-        state.releasesSeen[address] = true;
-        changed = true;
-      }
-      if (!changed) return;
-      const keys = Object.keys(state.releasesSeen);
-      for (let i = 0; i < keys.length - MAX_RELEASES_SEEN; i++) delete state.releasesSeen[keys[i]];
+      remember(state.releasesSeen, action.payload, MAX_RELEASES_SEEN);
+    },
+
+    /** Remember posts of a space as met (most recently met last), and the
+     *  start of a complete prime. */
+    markSpacePostsSeen(
+      state,
+      action: PayloadAction<{ spaceId: string; addresses: string[]; primedAt?: number }>,
+    ) {
+      const { spaceId, addresses, primedAt } = action.payload;
+      if (!validKey(spaceId)) return;
+      const prev = state.spacePostsSeen[spaceId];
+      const next: SpacePostMemory = { posts: { ...(prev?.posts ?? {}) } };
+      if (prev?.primedAt) next.primedAt = prev.primedAt;
+      refreshKeys(next.posts, addresses.map((a) => [a, true] as const), MAX_SPACE_POSTS_SEEN);
+      if (typeof primedAt === "number" && primedAt > (next.primedAt ?? 0)) next.primedAt = primedAt;
+      refreshKeys(state.spacePostsSeen, [[spaceId, next]], MAX_SPACES_REMEMBERED);
     },
 
     /** Follow (or stop following) the thread rooted at `rootId`. */
@@ -637,7 +725,7 @@ export const notificationSlice = createSlice({
     markChannelNotificationsRead(state, action: PayloadAction<string>) {
       const channelId = action.payload;
       for (const n of state.notifications) {
-        if ((n.type === "mention" || n.type === "chat") && n.contextId === channelId && !n.read) {
+        if ((n.type === "mention" || n.type === "chat" || n.type === "space_post") && n.contextId === channelId && !n.read) {
           n.read = true;
         }
       }
@@ -696,6 +784,7 @@ export const notificationSlice = createSlice({
         threadSubs?: StampMap;
         threadSubsFloor?: number;
         releasesSeen?: Record<string, true>;
+        spacePostsSeen?: Record<string, SpacePostMemory>;
       }>,
     ) {
       const p = action.payload;
@@ -730,14 +819,8 @@ export const notificationSlice = createSlice({
         }
         if (typeof p.watchedBase === "number") state.watchedBase = p.watchedBase;
       }
-      if (p.releasesSeen && typeof p.releasesSeen === "object") {
-        const merged: Record<string, true> = {};
-        for (const k of Object.keys(p.releasesSeen)) if (typeof k === "string" && k.length <= 300) merged[k] = true;
-        for (const k of Object.keys(state.releasesSeen)) merged[k] = true;
-        const keys = Object.keys(merged);
-        for (let i = 0; i < keys.length - MAX_RELEASES_SEEN; i++) delete merged[keys[i]];
-        state.releasesSeen = merged;
-      }
+      state.releasesSeen = restoredMemory(p.releasesSeen, state.releasesSeen, MAX_RELEASES_SEEN) ?? state.releasesSeen;
+      state.spacePostsSeen = restoredSpaceMemory(p.spacePostsSeen, state.spacePostsSeen) ?? state.spacePostsSeen;
       if (p.threadSubs) {
         const floor = typeof p.threadSubsFloor === "number" && p.threadSubsFloor > 0 ? p.threadSubsFloor : 0;
         const merged = mergeFlooredStamps(
@@ -772,6 +855,7 @@ export const {
   setThreadFollow,
   mergeThreadSubs,
   markReleasesSeen,
+  markSpacePostsSeen,
   setSpaceMute,
   removeSpaceMute,
   setPreferences,

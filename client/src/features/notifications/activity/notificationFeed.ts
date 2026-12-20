@@ -6,13 +6,14 @@ import {
   type WatchEntry,
 } from "@/store/slices/notificationSlice";
 import { relayManager } from "@/lib/nostr/relayManager";
-import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import type { StampMap } from "@ishtarservices/core";
 import { subscriptionManager, type EoseInfo } from "@/lib/nostr/subscriptionManager";
-import { EVENT_KINDS, type NostrEvent, type NostrFilter } from "@/types/nostr";
+import { EVENT_KINDS, type NostrFilter } from "@/types/nostr";
 import { RELEASE_KINDS, releaseAddress } from "./classify";
+import { fetchPages } from "./relayFetch";
 import { closeFeedWindow, markFeedCaughtUp, openFeedWindow } from "./feedWindow";
 import { replayEarly, resetActivity } from "./activityNotifications";
+import { primeSpacesThatListPosts, stopSpacePrimes } from "./spacePrime";
 import { startSubscriptionSync } from "../subscriptions/subscriptionSync";
 import { startThreadSubsSync } from "../subscriptions/threadSubsSync";
 
@@ -110,42 +111,6 @@ export function unprimedAuthors(authors: string[], seen: Record<string, true>): 
   return authors.filter((a) => !Object.prototype.hasOwnProperty.call(seen, primedMark(a)));
 }
 
-/** One page from the read relays: what came, and whether every relay that
- *  got the request answered within the wait. */
-function fetchPage(
-  filter: NostrFilter,
-  urls: string[],
-  onSub: (id: string | null) => void,
-): Promise<{ events: NostrEvent[]; complete: boolean }> {
-  return new Promise((resolve) => {
-    const events = new Map<string, NostrEvent>();
-    const pending = new Set(urls.map((u) => normalizeRelayUrl(u) ?? u));
-    let subId: string | null = null;
-    let finished = false;
-    const done = (complete: boolean) => {
-      if (finished) return;
-      finished = true;
-      clearTimeout(timer);
-      if (subId) relayManager.closeSubscription(subId);
-      onSub(null);
-      resolve({ events: [...events.values()], complete });
-    };
-    const timer = setTimeout(() => done(false), PRIME_WAIT_MS);
-    subId = relayManager.subscribe({
-      filters: [filter],
-      relayUrls: urls,
-      onEvent: (event) => {
-        const e = event as NostrEvent;
-        events.set(e.id, e);
-      },
-      onEOSE: (_id, relayUrl) => {
-        pending.delete(normalizeRelayUrl(relayUrl) ?? relayUrl);
-        if (pending.size === 0) done(true);
-      },
-    });
-    onSub(subId);
-  });
-}
 
 /**
  * Remember the releases people already had when they were subscribed to: a
@@ -165,23 +130,23 @@ export function primeReleases(authors: string[]): () => void {
   const primeChunk = async (chunk: string[]): Promise<string[] | null> => {
     const sinceOf = (pubkey: string) => store.getState().notifications.watched[pubkey]?.since;
     const found = new Set<string>();
-    let until: number | undefined;
-    for (let page = 0; page < PRIME_PAGES; page++) {
-      const filter: NostrFilter = { kinds: [...RELEASE_KINDS], authors: chunk, limit: PRIME_LIMIT };
-      if (until !== undefined) filter.until = until;
-      const { events, complete } = await fetchPage(filter, urls, (id) => (current = id));
-      if (stopped) return null;
-      for (const e of events) {
-        const since = chunk.includes(e.pubkey) ? sinceOf(e.pubkey) : undefined;
-        const address = releaseAddress(e);
-        if (address && since !== undefined && e.created_at < since) found.add(address);
-      }
-      if (!complete) {
-        if (found.size) store.dispatch(markReleasesSeen([...found]));
-        return null;
-      }
-      if (events.length < PRIME_LIMIT) break;
-      until = Math.min(...events.map((e) => e.created_at)) - 1;
+    const complete = await fetchPages({ kinds: [...RELEASE_KINDS], authors: chunk, limit: PRIME_LIMIT }, urls, {
+      pages: PRIME_PAGES,
+      waitMs: PRIME_WAIT_MS,
+      onSub: (id) => (current = id),
+      stopped: () => stopped,
+      onPage: (events) => {
+        for (const e of events) {
+          const since = chunk.includes(e.pubkey) ? sinceOf(e.pubkey) : undefined;
+          const address = releaseAddress(e);
+          if (address && since !== undefined && e.created_at < since) found.add(address);
+        }
+      },
+    });
+    if (complete === null) return null;
+    if (!complete) {
+      if (found.size) store.dispatch(markReleasesSeen([...found]));
+      return null;
     }
     return [...found, ...chunk.map(primedMark)];
   };
@@ -330,7 +295,38 @@ export function startNotificationFeed(pubkey: string): () => void {
   const stopSync = startSubscriptionSync(pubkey);
   const stopThreadSync = startThreadSubsSync(pubkey);
 
+  // Spaces with a music channel set to "all": the music they already hold
+  // is remembered before their posts are judged (spacePrime.ts). Asked now,
+  // and again when a space is set to "all", joined, its channels load or a
+  // mute changes.
+  const spacesKey = () => {
+    const { spaces, notifications } = store.getState();
+    return [
+      spaces.list,
+      spaces.channels,
+      notifications.spaceNotifSettings,
+      notifications.channelNotifSettings,
+      notifications.spaceMutes,
+    ] as const;
+  };
+  let lastSpaces = spacesKey();
+  let spacesTimer: ReturnType<typeof setTimeout> | null = null;
+  primeSpacesThatListPosts();
+  const stopSpaceWatch = store.subscribe(() => {
+    const next = spacesKey();
+    if (next.every((part, i) => part === lastSpaces[i])) return;
+    lastSpaces = next;
+    if (spacesTimer) clearTimeout(spacesTimer);
+    spacesTimer = setTimeout(() => {
+      spacesTimer = null;
+      if (current()) primeSpacesThatListPosts();
+    }, RESUBSCRIBE_DEBOUNCE_MS);
+  });
+
   return () => {
+    stopSpaceWatch();
+    if (spacesTimer) clearTimeout(spacesTimer);
+    stopSpacePrimes();
     stopped = true;
     subscriptionManager.close(activitySub);
     stopWatched();

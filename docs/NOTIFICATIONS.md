@@ -16,7 +16,7 @@ An entry is **loud** or **quiet** (`quiet: true`):
 
 | Loud (counted on the icon, may sound) | Quiet (a dot, never counted) |
 |---|---|
-| direct messages, mentions, replies to my notes, zaps, friend requests | reactions, reposts, posts and releases of people I subscribe to, replies in threads I follow, messages in channels set to "all" |
+| direct messages, mentions, replies to my notes, zaps, friend requests | reactions, reposts, posts and releases of people I subscribe to, replies in threads I follow, messages and posts in channels set to "all" |
 
 Two more flags shape delivery: `silent` (listed only: no toast, no system
 notification) and `ephemeral` (feedback on the person's own action; never
@@ -49,7 +49,28 @@ and sounds. The bell and the icon still count what arrives.
   `channel` tag is the sender's word; a `VIEW_CHANNEL` deny hides it). The
   channel left open counts as unread while the window is hidden or another app
   is in front. Encrypted spaces never put message text in an entry (chat,
-  mentions, replies).
+  mentions, replies, posts).
+- **Posts into a space** (`activity/spacePosts.ts`): music and articles
+  published into the space (its `h` tag) list one quiet entry per channel set
+  to "all", in the channel they name or the first open channel of their type.
+  A member's ordinary public post also shows in a space's feed channels, but
+  it was not posted into the space and lists nothing: following people is
+  what subscriptions are for. Only posts first published during the session
+  count. A track carries only the time of its latest version and a relay
+  keeps only that version, so an edit of an old track looks new unless its
+  address was remembered first: each space with a music channel set to
+  "all" (and not muted) is asked for its music (`spacePrime.ts`, host relay,
+  paged until a page comes back empty, at most 3000 tracks) when the session
+  starts, when the space is set to "all", or at its first music post after
+  that (a mute that ran out); the first time for all of it, later only from
+  shortly before its last complete prime. Its live posts wait for that.
+  Addresses go to `spacePostsSeen`, per space, written oldest first (3000
+  each, 20 spaces, least recently met first out), apart from the release
+  memory of people I subscribe to; a later version of a remembered one is an
+  edit. Articles need no prime: they
+  keep `published_at` across edits (never believed later than the version). A subscribed author's track is announced as their
+  release instead. The host relay is asked for h-tagged articles on the same
+  background subscription that carries the space's chat and music.
 - DMs, friend requests, music updates of saved items: unchanged.
 
 `notificationEvaluator.ts` (startup bundle) only decides whether an event may
@@ -161,3 +182,6 @@ startup.
   elsewhere: those posts are not listed (the pipeline drops events it met).
 - A release edited between a subscription made on another device and this
   device learning of it is announced once.
+- A space track edited while that space's prime is running (after it started)
+  is announced once. Tracks carry no first-publish time; writing one
+  (`published_at`, kept across edits) would close this and the gap above.

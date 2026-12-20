@@ -2,6 +2,7 @@ import { store } from "@/store";
 import {
   addNotification,
   markReleasesSeen,
+  markSpacePostsSeen,
   setActivitySeenAt,
   type InAppNotification,
   type NotificationPreferences,
@@ -9,6 +10,7 @@ import {
 import type { NostrEvent } from "@/types/nostr";
 import { describeNotification } from "../notificationText";
 import {
+  RELEASE_KINDS,
   classifyActivity,
   classifyThreadReply,
   classifyWatched,
@@ -21,6 +23,18 @@ import { feedWindowFor, type FeedWindow } from "./feedWindow";
 import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { verifyZapToMe, type VerifiedZap } from "./zapGate";
+import {
+  firstPublishedAt,
+  isNotNews,
+  isSpacePostKind,
+  spacePostAddress,
+  spacePostChannelType,
+  spacePostPlaces,
+  spacesOfPost,
+  spaceWantsPosts,
+  type SpacePostPlace,
+} from "./spacePosts";
+import { afterSpacePrime, ensureSpacePrimed } from "./spacePrime";
 
 /**
  * Activity on my notes, as bell entries. Called by the notification
@@ -229,6 +243,13 @@ export function evaluateActivityEvent(event: NostrEvent): void {
   const me = state.identity.pubkey;
   if (!me) return;
   const win = feedWindowFor(me);
+  // Music or an article published into a space; a track of someone I
+  // subscribe to is announced as their release instead.
+  const watchedAuthor = Object.prototype.hasOwnProperty.call(state.notifications.watched, event.pubkey);
+  if (isSpacePostKind(event.kind) && !(watchedAuthor && RELEASE_KINDS.has(event.kind))) {
+    judgeSpacePost(event, me, win);
+    return;
+  }
   if (!win) {
     if (early.length < EARLY_MAX) early.push({ pubkey: me, event });
     return;
@@ -273,6 +294,58 @@ export function evaluateActivityEvent(event: NostrEvent): void {
   if (reply && allowed(reply.kind, state.notifications.preferences)) {
     raise(threadNotification(event, reply, win), event, win);
   }
+}
+
+/**
+ * A post published into a space set to "all". Every address met is
+ * remembered (`spacePostsSeen`), and a later version of a remembered one is
+ * an edit: a track carries only the time of its latest version. While the
+ * space's prime runs (`spacePrime.ts`) the post waits, since the prime may
+ * know it. Only posts first published during the session are listed; one met
+ * before the feed's window opened is remembered only.
+ */
+function judgeSpacePost(event: NostrEvent, me: string, win: FeedWindow | null): void {
+  const state = store.getState();
+  const type = spacePostChannelType(event.kind);
+  const address = spacePostAddress(event);
+  if (!type || !address) return;
+  const spaces = spacesOfPost(state, event).filter((id) => spaceWantsPosts(state, id, [type]));
+  if (spaces.length === 0) return;
+  const again = () => {
+    if (store.getState().identity.pubkey === me) judgeSpacePost(event, me, feedWindowFor(me));
+  };
+  if (type === "music") {
+    for (const id of spaces) ensureSpacePrimed(id);
+    if (spaces.some((id) => afterSpacePrime(id, again))) return;
+  }
+
+  const memory = state.notifications.spacePostsSeen;
+  const metBefore = spaces.some((id) => memory[id]?.posts[address] === true);
+  for (const spaceId of spaces) store.dispatch(markSpacePostsSeen({ spaceId, addresses: [address] }));
+  if (metBefore || !win || firstPublishedAt(event) < win.liveFrom || isNotNews(event)) return;
+  for (const place of spacePostPlaces(store.getState(), event, me)) {
+    raise(spacePostNotification(event, place, address, win), event, win);
+  }
+}
+
+export function spacePostNotification(
+  event: NostrEvent,
+  place: SpacePostPlace,
+  address: string | null,
+  win: FeedWindow,
+): InAppNotification {
+  return {
+    ...baseEntry(event, win),
+    // Known by its address: a version met again is not a second post.
+    id: `space-post:${place.spaceId}:${address ?? event.id}`,
+    type: "space_post",
+    quiet: true,
+    contextId: place.channelId,
+    // One entry per channel while unread.
+    groupKey: `space:${place.channelId}`,
+    detail: place.place,
+    body: place.encrypted ? "" : previewText(event.tags.find((t) => t[0] === "title")?.[1] ?? "", 80),
+  };
 }
 
 /** Judge what came in for `pubkey` before its window opened. */

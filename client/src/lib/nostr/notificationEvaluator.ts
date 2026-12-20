@@ -28,6 +28,8 @@ function repliesInFollowedThread(event: NostrEvent, subs: Record<string, number>
 
 /** Notes and music releases: what a subscribed author's news comes in. */
 const WATCHED_KINDS: ReadonlySet<number> = new Set([1, 31683, 33123]);
+/** Music and articles a space can carry as its own (h-tagged) posts. */
+const SPACE_POST_KINDS: ReadonlySet<number> = new Set([31683, 33123, 30023]);
 
 type ActivityModule = typeof import("@/features/notifications/activity/activityNotifications");
 let activityModule: Promise<ActivityModule> | null = null;
@@ -79,6 +81,13 @@ export function evaluateNotification(event: NostrEvent): void {
     forwardActivity(event);
   } else if (event.kind === EVENT_KINDS.SHORT_TEXT && repliesInFollowedThread(event, state.notifications.threadSubs)) {
     // A reply in a thread I follow.
+    forwardActivity(event);
+  } else if (
+    SPACE_POST_KINDS.has(event.kind) &&
+    event.tags.some((t) => t[0] === "h" && state.spaces.list.some((sp) => sp.id === t[1]))
+  ) {
+    // Music or an article published into a space I joined (judged there:
+    // history and edits are remembered, never listed).
     forwardActivity(event);
   }
 
@@ -251,11 +260,7 @@ function evaluateChatMessage(
 
   const spaceId = space.id;
 
-  // Check space mute
-  const spaceMute = state.notifications.spaceMutes[spaceId];
-  if (spaceMute?.muted) {
-    if (!spaceMute.muteUntil || spaceMute.muteUntil > Date.now()) return;
-  }
+  if (spaceMuted(state, spaceId)) return;
 
   // The channel the message was sent in (its `channel` tag), else the
   // space's default chat channel.
@@ -269,15 +274,9 @@ function evaluateChatMessage(
       ? `${spaceId}:${chatChannel.id}`
       : `${spaceId}:chat`;
 
-  // Check channel-level notification override
-  const channelMode = state.notifications.channelNotifSettings[channelId];
-  if (channelMode === "muted") return;
-
-  // Resolve effective mode: channel override > space settings > global prefs
+  const effectiveMode = channelNotifMode(state, spaceId, channelId);
+  if (effectiveMode === "muted") return;
   const spaceSettings = state.notifications.spaceNotifSettings[spaceId];
-  const effectiveMode = channelMode && channelMode !== "default"
-    ? channelMode
-    : spaceSettings?.mode ?? DEFAULT_SPACE_NOTIF_MODE;
 
   // Check if user is currently viewing this channel
   const isViewing =
@@ -331,8 +330,37 @@ function evaluateChatMessage(
   }
 }
 
+type RootState = ReturnType<typeof store.getState>;
+
+/** Is the space muted right now (a timed mute that ran out is not)? */
+export function spaceMuted(state: RootState, spaceId: string): boolean {
+  const mute = state.notifications.spaceMutes[spaceId];
+  return !!mute?.muted && (!mute.muteUntil || mute.muteUntil > Date.now());
+}
+
+/** A channel's notification mode: its own override, else its space's, else
+ *  the default. `channelId` is `${spaceId}:${channel}`. */
+export function channelNotifMode(state: RootState, spaceId: string, channelId: string): string {
+  const own = state.notifications.channelNotifSettings[channelId];
+  if (own && own !== "default") return own;
+  return state.notifications.spaceNotifSettings[spaceId]?.mode ?? DEFAULT_SPACE_NOTIF_MODE;
+}
+
+/** Can the person see this channel (a `VIEW_CHANNEL` deny hides it, as the
+ *  channel list applies it)? */
+export function canSeeChannel(state: RootState, spaceId: string, channelId: string): boolean {
+  const perms = state.spaceConfig.myPermissions[spaceId] ?? [];
+  if (perms.includes("MANAGE_SPACE") || perms.includes("MANAGE_ROLES")) return true;
+  return !state.spaceConfig.myChannelOverrides[spaceId]?.[channelId]?.deny.includes("VIEW_CHANNEL");
+}
+
+/** "#general · Space" for a channel. */
+export function channelPlace(channel: SpaceChannel, spaceName: string): string {
+  return `${channel.label.startsWith("#") ? channel.label : `#${channel.label}`} · ${spaceName}`;
+}
+
 /** Is the app's window on screen and in front? */
-function windowInFront(): boolean {
+export function windowInFront(): boolean {
   if (typeof document === "undefined") return true;
   return document.visibilityState === "visible" && document.hasFocus();
 }
@@ -344,7 +372,7 @@ function windowInFront(): boolean {
  * as the channel list applies it).
  */
 function visibleChatChannelLabel(
-  state: ReturnType<typeof store.getState>,
+  state: RootState,
   spaceId: string,
   channelTag: string | undefined,
   defaultChat: SpaceChannel | undefined,
@@ -352,10 +380,7 @@ function visibleChatChannelLabel(
   const channels = state.spaces.channels[spaceId];
   if (!channels || channels.length === 0) return channelTag ? null : "#chat";
   const channel = channelTag ? channels.find((c) => c.id === channelTag && c.type === "chat") : defaultChat;
-  if (!channel) return null;
-  const perms = state.spaceConfig.myPermissions[spaceId] ?? [];
-  const admin = perms.includes("MANAGE_SPACE") || perms.includes("MANAGE_ROLES");
-  if (!admin && state.spaceConfig.myChannelOverrides[spaceId]?.[channel.id]?.deny.includes("VIEW_CHANNEL")) return null;
+  if (!channel || !canSeeChannel(state, spaceId, channel.id)) return null;
   return channel.label.startsWith("#") ? channel.label : `#${channel.label}`;
 }
 

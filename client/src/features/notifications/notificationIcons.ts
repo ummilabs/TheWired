@@ -31,6 +31,7 @@ export const NOTIFICATION_ICONS: Record<NotificationType, typeof AtSign> = {
   post: Rss,
   release: Disc3,
   thread_reply: MessagesSquare,
+  space_post: Rss,
 };
 
 export const NOTIFICATION_COLORS: Record<NotificationType, string> = {
@@ -48,4 +49,5 @@ export const NOTIFICATION_COLORS: Record<NotificationType, string> = {
   post: "text-primary",
   release: "text-primary",
   thread_reply: "text-soft",
+  space_post: "text-soft",
 };

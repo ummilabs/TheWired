@@ -27,7 +27,8 @@ vi.mock("../../subscriptions/threadSubsSync", () => ({
 
 import { store, resetAll } from "@/store";
 import { login, logout } from "@/store/slices/identitySlice";
-import { setActivitySeenAt, setThreadFollow, watchPubkey } from "@/store/slices/notificationSlice";
+import { setActivitySeenAt, setSpaceNotifSettings, setThreadFollow, watchPubkey } from "@/store/slices/notificationSlice";
+import { setSpaces } from "@/store/slices/spacesSlice";
 import {
   activityFilters,
   feedStart,
@@ -293,9 +294,16 @@ describe("priming the releases of people subscribed to", () => {
     opts.onEvent(release(ADA, 33123, "lp"), "wss://two.example");
     opts.onEOSE("x", "wss://two.example");
     await flush();
+    expect(relays.closeSubscription).toHaveBeenCalledWith("rsub-1");
+    // Done only once a page comes back empty: a relay may cap pages short.
+    expect(seen()).toEqual({});
+    const next = lastPrime();
+    expect(next.filters[0]).toMatchObject({ until: 0 });
+    next.onEOSE("x", "wss://one.example");
+    next.onEOSE("x", "wss://two.example");
+    await flush();
 
     expect(seen()).toEqual({ [`31683:${ADA}:s1`]: true, [`33123:${ADA}:lp`]: true, [primedMark(ADA)]: true });
-    expect(relays.closeSubscription).toHaveBeenCalledWith("rsub-1");
     expect(store.getState().notifications.notifications).toHaveLength(0);
   });
 
@@ -310,6 +318,8 @@ describe("priming the releases of people subscribed to", () => {
     expect(second.filters[0]).toMatchObject({ until: 49 });
     second.onEvent(release(ADA, 31683, "oldest", 10), "wss://one.example");
     second.onEOSE("x", "wss://one.example");
+    await flush();
+    lastPrime().onEOSE("x", "wss://one.example"); // the empty page that ends it
     await flush();
     expect(Object.keys(seen())).toHaveLength(502);
     expect(seen()[primedMark(ADA)]).toBe(true);
@@ -346,5 +356,43 @@ describe("priming the releases of people subscribed to", () => {
     vi.advanceTimersByTime(1_000);
     expect(relays.subscribe).toHaveBeenCalledTimes(2);
     expect(lastPrime().filters).toEqual([{ kinds: [31683, 33123], authors: [BO], limit: 500 }]);
+  });
+});
+
+describe("priming spaces set to all", () => {
+  const SPACE_A = "space-a";
+  const SPACE_B = "space-b";
+  const spaceOf = (id: string) => ({
+    id,
+    name: id,
+    hostRelay: `wss://${id}.example`,
+    mode: "read-write" as const,
+    isPrivate: false,
+    adminPubkeys: [],
+    memberPubkeys: [ME],
+    feedPubkeys: [],
+    creatorPubkey: ME,
+    createdAt: 0,
+    spaceType: "platform" as const,
+  });
+  const allMode = (spaceId: string) =>
+    setSpaceNotifSettings({ spaceId, settings: { mode: "all", suppressEveryone: false, suppressRoleMentions: false } });
+  const primedHosts = () =>
+    relays.subscribe.mock.calls
+      .map((c) => c[0] as { filters: Array<Record<string, unknown>>; relayUrls?: string[] })
+      .filter((o) => o.filters.some((f) => Array.isArray(f["#h"])))
+      .map((o) => o.relayUrls?.[0]);
+
+  it("primes the spaces set to all at the start, and one set to all later", () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(NOW * 1000);
+    store.dispatch(setSpaces([spaceOf(SPACE_A), spaceOf(SPACE_B)]));
+    store.dispatch(allMode(SPACE_A));
+    startNotificationFeed(ME);
+    expect(primedHosts()).toEqual(["wss://space-a.example"]);
+
+    store.dispatch(allMode(SPACE_B));
+    vi.advanceTimersByTime(1_000);
+    expect(primedHosts()).toEqual(["wss://space-a.example", "wss://space-b.example"]);
   });
 });

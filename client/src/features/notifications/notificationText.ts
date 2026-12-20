@@ -62,6 +62,10 @@ export function describeNotification(n: InAppNotification, name: string): Notifi
     case "mention":
       if (n.noteId) return { title: `${name} mentioned you`, body: n.body };
       return { title: n.title, body: n.body };
+    case "space_post":
+      return count > 1
+        ? { title: `${count} new posts${n.detail ? ` in ${n.detail}` : ""}`, body: `${name}: ${n.body}` }
+        : { title: `${name} posted${n.detail ? ` in ${n.detail}` : ""}`, body: n.body };
     case "chat":
       if (n.groupKey && count > 1) {
         return { title: `${count} new messages${n.detail ? ` in ${n.detail}` : ""}`, body: `${name}: ${n.body}` };

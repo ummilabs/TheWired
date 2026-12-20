@@ -1,5 +1,5 @@
 import { store } from "@/store";
-import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification, type WatchEntry, type WatchEdit } from "@/store/slices/notificationSlice";
+import { restoreNotificationState, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings, type InAppNotification, type WatchEntry, type WatchEdit, type SpacePostMemory } from "@/store/slices/notificationSlice";
 import { saveUserState, getUserState } from "@/lib/db/userStateStore";
 
 const PREFS_KEY = "notification_preferences";
@@ -29,6 +29,7 @@ interface PersistedUnreadState {
   threadSubs?: Record<string, number>;
   threadSubsFloor?: number;
   releasesSeen?: Record<string, true>;
+  spacePostsSeen?: Record<string, SpacePostMemory>;
 }
 
 // ── Preferences (IndexedDB via userStateStore for per-account isolation) ──────
@@ -75,6 +76,7 @@ export async function loadNotificationState(): Promise<void> {
       payload.watchedBase = persisted.watchedBase;
     }
     if (persisted.releasesSeen) payload.releasesSeen = persisted.releasesSeen;
+    if (persisted.spacePostsSeen) payload.spacePostsSeen = persisted.spacePostsSeen;
     if (persisted.threadSubs) {
       payload.threadSubs = persisted.threadSubs;
       payload.threadSubsFloor = persisted.threadSubsFloor;
@@ -139,6 +141,7 @@ function saveNotificationStateToDB(): void {
     threadSubs: state.threadSubs,
     threadSubsFloor: state.threadSubsFloor,
     releasesSeen: state.releasesSeen,
+    spacePostsSeen: state.spacePostsSeen,
   };
   saveUserState(STATE_KEY, persisted).catch(() => {});
   savePreferences(state.preferences);
@@ -185,6 +188,7 @@ export function startNotificationPersistence(): () => void {
     s.watchedEdits,
     s.threadSubs,
     s.releasesSeen,
+    s.spacePostsSeen,
   ];
   let last = persistedParts(store.getState().notifications);
 

@@ -51,7 +51,8 @@ export function navigateToNotification(
     }
 
     case "mention":
-    case "chat": {
+    case "chat":
+    case "space_post": {
       const contextId = notification.contextId;
       if (!contextId) break;
 
