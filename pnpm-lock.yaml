@@ -18,8 +18,8 @@ importers:
         specifier: ^1.9.7
         version: 1.9.7
       '@noble/hashes':
-        specifier: ^1.8.2
-        version: 1.8.2
+        specifier: ^1.8.0
+        version: 1.8.0
       concurrently:
         specifier: ^10.1.0
         version: 10.1.0
@@ -66,8 +66,8 @@ importers:
         specifier: ^1.9.7
         version: 1.9.7
       '@noble/hashes':
-        specifier: ^1.8.2
-        version: 1.8.2
+        specifier: ^1.8.0
+        version: 1.8.0
       '@reduxjs/toolkit':
         specifier: ^2.16.0
         version: 2.16.0(@types/react@19.3.3)(react-redux@9.3.1(@types/react@19.3.3)(react@19.3.1)(redux@5.0.1))(react@19.3.1)
@@ -129,8 +129,8 @@ importers:
         specifier: ^8.0.4
         version: 8.0.4
       livekit-client:
-        specifier: ^2.26.2
-        version: 2.26.2(@types/dom-mediacapture-record@1.0.22)
+        specifier: ^2.25.0
+        version: 2.25.0(@types/dom-mediacapture-record@1.0.22)
       lru-cache:
         specifier: ^11.5.4
         version: 11.5.4
@@ -233,7 +233,7 @@ importers:
         version: 6.2.9
       jsdom:
         specifier: ^31.0.1
-        version: 31.0.1(@noble/hashes@1.8.2)
+        version: 31.0.1(@noble/hashes@1.8.0)
       msw:
         specifier: ^3.0.10
         version: 3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -254,7 +254,7 @@ importers:
         version: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   packages/core:
     dependencies:
@@ -268,8 +268,8 @@ importers:
         specifier: ^1.9.7
         version: 1.9.7
       '@noble/hashes':
-        specifier: ^1.8.2
-        version: 1.8.2
+        specifier: ^1.8.0
+        version: 1.8.0
       lru-cache:
         specifier: ^11.5.4
         version: 11.5.4
@@ -282,7 +282,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+        version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   packages/shared-types:
     devDependencies:
@@ -314,8 +314,8 @@ importers:
         specifier: ^1.9.7
         version: 1.9.7
       '@noble/hashes':
-        specifier: ^1.8.2
-        version: 1.8.2
+        specifier: ^1.8.0
+        version: 1.8.0
       '@resvg/resvg-js':
         specifier: ^2.6.2
         version: 2.6.2
@@ -388,7 +388,7 @@ importers:
         version: 7.0.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+        version: 5.1.2(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
       ws:
         specifier: ^8.23.2
         version: 8.23.2
@@ -1360,8 +1360,8 @@ packages:
   '@livekit/mutex@1.1.1':
     resolution: {integrity: sha512-EsshAucklmpuUAfkABPxJNhzj9v2sG7JuzFDL4ML1oJQSV14sqrpTYnsaOudMAw9yOaW53NU3QQTlUQoRs4czw==}
 
-  '@livekit/protocol@1.54.2':
-    resolution: {integrity: sha512-wnzFSGpXhgkKWpzFNIvPkgdPh37L8y+2pyZAE3ohZDX9Z07pePdaKiYnhbpE0juNWyqx92O6wnYLH+W9PnooPA==}
+  '@livekit/protocol@1.53.0':
+    resolution: {integrity: sha512-dM562Q7sEQbJ9ZghjIpcVuRxRApGNwJW/JfXRub+dJT8J1cC2Tep0SyYkDzOawix7+0x969fnjXt0qEZOxkjbQ==}
 
   '@livekit/protocol@1.56.0':
     resolution: {integrity: sha512-HpC/MAyqfKLXZvQFjrtnQAOl809RUfAARxyThyrgACOvo4hh3oONOidHcwSqCT1MlyHtfWGqK7OnxnFVm93QAg==}
@@ -1432,10 +1432,6 @@ packages:
 
   '@noble/hashes@1.8.0':
     resolution: {integrity: sha512-jCs9ldd7NwzpgXDIf6P3+NrHh9/sD6CQdxHyjQI+h/6rDNo88ypBxxz45UDuZHz9r3tNz7N/VInSVoVdtXEI4A==}
-    engines: {node: ^14.21.3 || >=16}
-
-  '@noble/hashes@1.8.2':
-    resolution: {integrity: sha512-VikVyIydzTgljeRv24Tm3dC6OlUzV9maz6WNtXgNsXXqSWsLggZ5SiVRjnIOuPIscCxpV/8PszvRW2mpsVgKBA==}
     engines: {node: ^14.21.3 || >=16}
 
   '@noble/hashes@2.0.1':
@@ -3602,8 +3598,8 @@ packages:
   linkifyjs@4.3.3:
     resolution: {integrity: sha512-P8aEP5U/D1/IlTY2OeYsErdwh9bGuLE30NcXtKEjgdHcahveQoQwM2yZNsioQHsWFz0P7KKudisbrzCgR0sDHg==}
 
-  livekit-client@2.26.2:
-    resolution: {integrity: sha512-SfY8Z/chzonpng1fyRxrzBOwJXeOMf2eDdlaTvKa8Bm8E35c8hPEzDCRT2YiUqQr1lWXPFiW3nWTlhrWWB2TjQ==}
+  livekit-client@2.25.0:
+    resolution: {integrity: sha512-QrXeBqrTCPujCu7uMmT9DXOIYTCGz0Ig90EGJx4B05fhQX3BLZJzAbEpRqvFwhQZyQV5uf2KeYsjeVo6as1kZw==}
     peerDependencies:
       '@types/dom-mediacapture-record': ^1
 
@@ -5500,9 +5496,9 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@exodus/bytes@1.16.0(@noble/hashes@1.8.2)':
+  '@exodus/bytes@1.16.0(@noble/hashes@1.8.0)':
     optionalDependencies:
-      '@noble/hashes': 1.8.2
+      '@noble/hashes': 1.8.0
 
   '@fastify/ajv-compiler@4.0.9':
     dependencies:
@@ -5753,7 +5749,7 @@ snapshots:
 
   '@livekit/mutex@1.1.1': {}
 
-  '@livekit/protocol@1.54.2':
+  '@livekit/protocol@1.53.0':
     dependencies:
       '@bufbuild/protobuf': 1.10.1
 
@@ -5828,8 +5824,6 @@ snapshots:
       '@noble/hashes': 2.0.1
 
   '@noble/hashes@1.8.0': {}
-
-  '@noble/hashes@1.8.2': {}
 
   '@noble/hashes@2.0.1': {}
 
@@ -6303,7 +6297,7 @@ snapshots:
       picocolors: 1.1.1
       redent: 3.0.0
     optionalDependencies:
-      vitest: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+      vitest: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   '@testing-library/react@16.3.3(@testing-library/dom@10.4.1)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -6702,7 +6696,7 @@ snapshots:
       obug: 3.0.0
       std-env: 4.3.0
       tinyrainbow: 3.2.0
-      vitest: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
+      vitest: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
 
   '@vitest/istanbul-lib-coverage@2.1.1': {}
 
@@ -7069,10 +7063,10 @@ snapshots:
 
   d3-timer@3.0.2: {}
 
-  data-urls@8.0.0(@noble/hashes@1.8.2):
+  data-urls@8.0.0(@noble/hashes@1.8.0):
     dependencies:
       whatwg-mimetype: 5.0.0
-      whatwg-url: 17.3.0(@noble/hashes@1.8.2)
+      whatwg-url: 17.3.0(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -7477,9 +7471,9 @@ snapshots:
 
   hls.js@1.7.5: {}
 
-  html-encoding-sniffer@7.0.0(@noble/hashes@1.8.2):
+  html-encoding-sniffer@7.0.0(@noble/hashes@1.8.0):
     dependencies:
-      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.2)
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - '@noble/hashes'
 
@@ -7576,14 +7570,14 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  jsdom@31.0.1(@noble/hashes@1.8.2):
+  jsdom@31.0.1(@noble/hashes@1.8.0):
     dependencies:
-      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.2)
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
       bcp-47: 2.1.2
       bcp-47-match: 2.0.3
-      data-urls: 8.0.0(@noble/hashes@1.8.2)
+      data-urls: 8.0.0(@noble/hashes@1.8.0)
       decimal.js: 10.6.0
-      html-encoding-sniffer: 7.0.0(@noble/hashes@1.8.2)
+      html-encoding-sniffer: 7.0.0(@noble/hashes@1.8.0)
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.5.4
       parse5: 8.1.0
@@ -7594,7 +7588,7 @@ snapshots:
       w3c-xmlserializer: 6.0.0
       webidl-conversions: 8.0.1
       whatwg-mimetype: 5.0.0
-      whatwg-url: 17.3.0(@noble/hashes@1.8.2)
+      whatwg-url: 17.3.0(@noble/hashes@1.8.0)
       xml-name-validator: 5.0.0
     transitivePeerDependencies:
       - '@noble/hashes'
@@ -7685,10 +7679,10 @@ snapshots:
 
   linkifyjs@4.3.3: {}
 
-  livekit-client@2.26.2(@types/dom-mediacapture-record@1.0.22):
+  livekit-client@2.25.0(@types/dom-mediacapture-record@1.0.22):
     dependencies:
       '@livekit/mutex': 1.1.1
-      '@livekit/protocol': 1.54.2
+      '@livekit/protocol': 1.53.0
       '@types/dom-mediacapture-record': 1.0.22
       '@types/sdp-transform': 2.15.0
       events: 3.3.0
@@ -9366,7 +9360,7 @@ snapshots:
     optionalDependencies:
       vite: 8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)
 
-  vitest@5.1.2(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)):
+  vitest@5.1.2(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -9385,11 +9379,11 @@ snapshots:
     optionalDependencies:
       '@types/node': 22.20.8
       '@vitest/coverage-v8': 5.1.2(vitest@5.1.2)
-      jsdom: 31.0.1(@noble/hashes@1.8.2)
+      jsdom: 31.0.1(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - msw
 
-  vitest@5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.2))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)):
+  vitest@5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(msw@3.0.10(@types/node@26.6.12)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
@@ -9408,7 +9402,7 @@ snapshots:
     optionalDependencies:
       '@types/node': 26.6.12
       '@vitest/coverage-v8': 5.1.2(vitest@5.1.2)
-      jsdom: 31.0.1(@noble/hashes@1.8.2)
+      jsdom: 31.0.1(@noble/hashes@1.8.0)
     transitivePeerDependencies:
       - msw
 
@@ -9436,9 +9430,9 @@ snapshots:
 
   whatwg-mimetype@5.0.0: {}
 
-  whatwg-url@17.3.0(@noble/hashes@1.8.2):
+  whatwg-url@17.3.0(@noble/hashes@1.8.0):
     dependencies:
-      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.2)
+      '@exodus/bytes': 1.16.0(@noble/hashes@1.8.0)
       tr46: 7.0.0
       webidl-conversions: 8.0.1
     transitivePeerDependencies:

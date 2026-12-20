@@ -29,7 +29,7 @@
     "@ishtarservices/shared-types": "workspace:*",
     "@livekit/protocol": "^1.56.0",
     "@noble/curves": "^1.9.7",
-    "@noble/hashes": "^1.8.2",
+    "@noble/hashes": "^1.8.0",
     "@resvg/resvg-js": "^2.6.2",
     "bullmq": "^6.7.14",
     "drizzle-orm": "^0.45.4",

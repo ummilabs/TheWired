@@ -107,6 +107,12 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@noble/hashes"
         update-types: ["version-update:semver-major"]
+      # @noble/curves 1 depends on @noble/hashes 1.8.0 exactly, so a newer 1.x
+      # here is a second copy in the client's startup bundle (about 0.9 kB
+      # gzip, which the startup budget has no room for). Lift with the
+      # @noble/curves 2 + @noble/hashes 2 migration above.
+      - dependency-name: "@noble/hashes"
+        versions: [">= 1.8.1"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
       # bullmq still depends on ioredis 5 and ioredis-mock does not speak
