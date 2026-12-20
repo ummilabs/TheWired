@@ -81,8 +81,8 @@ export async function switchAccount(targetPubkey: string): Promise<void> {
 //
 // Each of these makes ANOTHER key the active signer, so the current
 // account's call is ended first, while its own signer can still sign the
-// hang-up. (`TauriSigner.importKey` / `generateKey` switch the Rust-side
-// active key immediately.)
+// hang-up. (`TauriSigner.importKey` / `generateKey` / `switchAccount` switch
+// the Rust-side active key immediately.)
 
 export type AddAccountResult = { status: "already_active" } | { status: "added"; pubkey: string };
 
@@ -97,55 +97,68 @@ export async function addAccountFromSecret(nsecOrHex: string): Promise<AddAccoun
   const pubkey = await TauriSigner.pubkeyForSecret(nsecOrHex);
   if (pubkey === store.getState().identity.pubkey) return { status: "already_active" };
 
-  await changeToNewAccount(async () => {
-    await TauriSigner.importKey(nsecOrHex);
-    performCleanup();
-    store.dispatch(resetAll());
-    await performLogin("tauri", pubkey);
-  });
+  await changeToNewAccount(
+    () => TauriSigner.importKey(nsecOrHex),
+    () => logInAs("tauri", pubkey),
+  );
   return { status: "added", pubkey };
 }
 
 /** Generate a brand-new key and make it the active account. */
 export async function addGeneratedAccount(): Promise<void> {
-  await changeToNewAccount(async () => {
-    const pubkey = await TauriSigner.generateKey();
-    performCleanup();
-    store.dispatch(resetAll());
-    await performLogin("tauri", pubkey);
-  });
+  await changeToNewAccount(
+    () => TauriSigner.generateKey(),
+    (pubkey) => logInAs("tauri", pubkey),
+  );
 }
 
 /**
  * Sign in with a key the keystore already holds (an account that was logged
  * out of) and make it the active account. Fails, with the session untouched,
- * when the keystore has no such key.
+ * when the keystore has no such key. The active account is a no-op.
  */
 export async function addStoredAccount(pubkey: string): Promise<void> {
-  await changeToNewAccount(async () => {
-    await TauriSigner.switchAccount(pubkey);
-    performCleanup();
-    store.dispatch(resetAll());
-    await performLogin("tauri", pubkey);
-  });
+  if (pubkey === store.getState().identity.pubkey) return;
+  await changeToNewAccount(
+    () => TauriSigner.switchAccount(pubkey),
+    () => logInAs("tauri", pubkey),
+  );
 }
 
 /** Connect a NIP-46 bunker and make it the active account. */
 export async function addBunkerAccount(bunkerUri: string, clientSecretHex: string): Promise<void> {
-  await changeToNewAccount(async () => {
-    performCleanup();
-    store.dispatch(resetAll());
-    await performLogin("nip46", undefined, { bunkerUri, clientSecretHex });
-  });
+  await changeToNewAccount(
+    async () => undefined,
+    async () => {
+      performCleanup();
+      store.dispatch(resetAll());
+      await performLogin("nip46", undefined, { bunkerUri, clientSecretHex });
+    },
+  );
 }
 
-/** Shared frame: loading screen up, current account's call ended while its
- *  signer is still active, then `login` (which swaps the signer). */
-async function changeToNewAccount(login: () => Promise<void>): Promise<void> {
+async function logInAs(type: "tauri", pubkey: string): Promise<void> {
+  performCleanup();
+  store.dispatch(resetAll());
+  await performLogin(type, pubkey);
+}
+
+/**
+ * Shared frame: the current account's call is ended while its signer is still
+ * active, `takeKey` asks the keystore for the new key, then the loading screen
+ * goes up for `login` (which swaps the signer).
+ *
+ * The loading screen replaces the whole tree, and with it the modal or form
+ * that asked. So the keystore step runs before it: when the keystore refuses
+ * (the key could not be saved, or is not there), the screen that asked is
+ * still up to say why. It used to go up first, and the reason was never seen.
+ */
+async function changeToNewAccount<K>(takeKey: () => Promise<K>, login: (key: K) => Promise<void>): Promise<void> {
+  await endMediaSessionsForAccountChange();
+  const key = await takeKey();
   store.dispatch(setSwitchingAccount(true));
   try {
-    await endMediaSessionsForAccountChange();
-    await login();
+    await login(key);
   } finally {
     store.dispatch(setSwitchingAccount(false));
   }
@@ -182,10 +195,20 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   }
 
   if (remaining.length === 0) {
-    // Last account — full logout
+    // Last account — full logout (which also empties the keystore's memory)
     await performLogout();
     return;
   }
+
+  // The key stays stored, but the keystore must not keep it in memory: signing
+  // in again has to read the keystore (Touch ID where the key has it). Done
+  // last, once the session has moved to another account.
+  const forgetKey = async () => {
+    if (account?.signerType !== "tauri_keystore") return;
+    await TauriSigner.logOut(pubkeyToRemove).catch(() => {
+      // Not the desktop app, or the keystore is unavailable.
+    });
+  };
 
   // Switch to another account
   session.accounts = remaining;
@@ -195,10 +218,14 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   await saveUserState("session", session);
 
   // If we removed the active account, switch
-  if (store.getState().identity.pubkey === pubkeyToRemove) {
-    await switchAccount(remaining[0].pubkey);
-  } else {
-    // Just update the accounts list
-    store.dispatch(setAccounts(remaining));
+  try {
+    if (store.getState().identity.pubkey === pubkeyToRemove) {
+      await switchAccount(remaining[0].pubkey);
+    } else {
+      // Just update the accounts list
+      store.dispatch(setAccounts(remaining));
+    }
+  } finally {
+    await forgetKey();
   }
 }

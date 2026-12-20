@@ -177,6 +177,20 @@ function SecretKeySection() {
     );
   }
 
+  // A remote signer holds this account's key. The keystore may still hold the
+  // key of an account that was logged out of: revealing here would show that
+  // one under this account's name.
+  if (signerType === "nip46") {
+    return (
+      <div className="space-y-2" data-testid="secret-key-remote">
+        <h3 className="text-sm font-semibold text-heading">Secret Key</h3>
+        <p className="text-xs text-muted">
+          Your private key is held by your remote signer, not by The Wired. Back it up there.
+        </p>
+      </div>
+    );
+  }
+
   const handleReveal = async () => {
     setLoading(true);
     setError(null);
@@ -332,6 +346,7 @@ function DangerZoneSection() {
   const [deleting, setDeleting] = useState(false);
   // Read when the confirm step opens, so a backup confirmed a moment ago counts.
   const [backedUp, setBackedUp] = useState<boolean | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
 
   const handleLogout = () => {
@@ -359,6 +374,7 @@ function DangerZoneSection() {
 
   const deleteKeyAndLogOut = async (pubkey: string) => {
     setDeleting(true);
+    setDeleteError(null);
     try {
       // The key is deleted next; end the call while it can still sign the
       // hang-up (removeAccount would be too late).
@@ -366,8 +382,15 @@ function DangerZoneSection() {
       // The one place a key is deleted: removeAccount (Log Out) keeps it.
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("keystore_delete_key", { pubkey });
-    } catch {
-      // Key may already be deleted
+    } catch (err) {
+      // Logging out now would look like the key was deleted, and it was not.
+      const reason = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+      setDeleteError(
+        `The key was not deleted${reason ? ` (${reason})` : ""}. It is still on this computer, and you are still logged in.`,
+      );
+      setDeleting(false);
+      setConfirmDelete(false);
+      return;
     }
     try {
       await removeAccount(pubkey);
@@ -422,6 +445,11 @@ function DangerZoneSection() {
                 {confirmDelete ? "Confirm Delete" : "Delete Key"}
               </Button>
             </div>
+            {deleteError && (
+              <p className="mt-2 text-xs text-red-400" role="alert" data-testid="delete-key-error">
+                {deleteError}
+              </p>
+            )}
             {confirmDelete && (
               <div
                 className="mt-2 flex items-start gap-2 rounded-md bg-red-500/10 p-2"

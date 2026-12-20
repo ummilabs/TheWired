@@ -8,8 +8,16 @@ import { login } from "@/store/slices/identitySlice";
 // SecuritySettingsTab decides "is this the desktop app" once, at import.
 const h = vi.hoisted(() => {
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
-  return { backupStatus: vi.fn(), markBackedUp: vi.fn(), getSecretKey: vi.fn() };
+  return {
+    backupStatus: vi.fn(),
+    markBackedUp: vi.fn(),
+    getSecretKey: vi.fn(),
+    invoke: vi.fn(),
+    removeAccount: vi.fn(),
+  };
 });
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 
 vi.mock("@/lib/nostr/tauriSigner", () => ({
   TauriSigner: class {
@@ -18,23 +26,24 @@ vi.mock("@/lib/nostr/tauriSigner", () => ({
     getSecretKey = h.getSecretKey;
   },
 }));
-vi.mock("@/lib/nostr/loginFlow", () => ({ addAccountFromSecret: vi.fn(), removeAccount: vi.fn() }));
+vi.mock("@/lib/nostr/loginFlow", () => ({ addAccountFromSecret: vi.fn(), removeAccount: h.removeAccount }));
 vi.mock("@/features/calling/accountChangeMedia", () => ({
   selectActiveMediaSession: () => null,
   endMediaSessionsForAccountChange: vi.fn(),
 }));
 vi.mock("@/features/calling/EndCallConfirmDialog", () => ({
   CallDropNotice: () => null,
-  useEndCallConfirm: () => ({ confirmIfInCall: vi.fn(), dialog: null }),
+  // Not in a call: the action runs at once.
+  useEndCallConfirm: () => ({ confirmIfInCall: (_kind: string, run: () => void) => run(), dialog: null }),
 }));
 
 import { SecuritySettingsTab } from "../SecuritySettingsTab";
 
 const PK = "a".repeat(64);
 
-function renderTab() {
+function renderTab(signerType: "tauri_keystore" | "nip46" = "tauri_keystore") {
   const store = createTestStore();
-  store.dispatch(login({ pubkey: PK, signerType: "tauri_keystore" }));
+  store.dispatch(login({ pubkey: PK, signerType }));
   return render(
     <Provider store={store}>
       <SecuritySettingsTab />
@@ -122,6 +131,41 @@ describe("Settings → Security: danger zone", () => {
 
   beforeEach(() => {
     h.backupStatus.mockReset();
+    h.invoke.mockReset();
+    h.removeAccount.mockReset();
+  });
+
+  it("deletes the key, then logs out", async () => {
+    h.backupStatus.mockResolvedValue(stored(true));
+    h.invoke.mockResolvedValue(undefined);
+    renderTab();
+    await screen.findByTestId("key-backup-ok");
+
+    await userEvent.click(screen.getByRole("button", { name: /^delete key$/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /confirm delete/i }));
+
+    await vi.waitFor(() => expect(h.removeAccount).toHaveBeenCalledExactlyOnceWith(PK));
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith("keystore_delete_key", { pubkey: PK });
+    expect(screen.queryByTestId("delete-key-error")).toBeNull();
+  });
+
+  // Logging out anyway would look like the key was deleted. Log Out keeps
+  // keys now, so nothing else would delete it either.
+  it("stays logged in and says so when the key could not be deleted", async () => {
+    h.backupStatus.mockResolvedValue(stored(true));
+    h.invoke.mockRejectedValue("keychain is locked");
+    renderTab();
+    await screen.findByTestId("key-backup-ok");
+
+    await userEvent.click(screen.getByRole("button", { name: /^delete key$/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /confirm delete/i }));
+
+    const error = await screen.findByTestId("delete-key-error");
+    expect(error).toHaveTextContent(/was not deleted/i);
+    expect(error).toHaveTextContent(/keychain is locked/);
+    expect(error).toHaveTextContent(/still logged in/i);
+    expect(h.removeAccount).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: /^delete key$/i })).toBeEnabled();
   });
 
   it("says that logging out keeps the key on this computer", async () => {
@@ -164,5 +208,18 @@ describe("Settings → Security: danger zone", () => {
     await vi.waitFor(() => expect(warning).toHaveAttribute("data-backed-up", "yes"));
     expect(warning).toHaveTextContent(/irreversible/i);
     expect(warning).not.toHaveTextContent(/haven't confirmed/i);
+  });
+});
+
+describe("Settings → Security: an account on a remote signer", () => {
+  // The keystore may still hold the key of an account that was logged out
+  // of. Revealing here would show that one under this account's name.
+  it("offers no reveal, and says where the key is", () => {
+    h.backupStatus.mockReset();
+    renderTab("nip46");
+
+    expect(screen.getByTestId("secret-key-remote")).toHaveTextContent(/held by your remote signer/i);
+    expect(screen.queryByRole("button", { name: /reveal/i })).toBeNull();
+    expect(h.backupStatus).not.toHaveBeenCalled();
   });
 });

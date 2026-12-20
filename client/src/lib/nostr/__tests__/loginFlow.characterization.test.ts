@@ -92,6 +92,8 @@ const h = vi.hoisted(() => {
     bunkerOffline: false,
     /** Accounts the keystore holds no key for: switching to one fails. */
     missingKeys: [] as string[],
+    /** The keystore cannot store a new key: generate and import fail. */
+    keyNotSaved: false,
     secretPubkeys: {} as Record<string, string>,
     generatedPubkey: "",
     storedProfile: undefined as unknown,
@@ -261,6 +263,7 @@ vi.mock("@/lib/nostr/tauriSigner", async (orig) => ({
     importKey: async (secret: string) => {
       h.call("TauriSigner.importKey", secret);
       await h.io();
+      if (h.cfg.keyNotSaved) throw new Error("Couldn't save the key on this computer (test)");
       h.cfg.signerPubkey = h.cfg.secretPubkeys[secret];
       return h.cfg.signerPubkey;
     },
@@ -272,11 +275,16 @@ vi.mock("@/lib/nostr/tauriSigner", async (orig) => ({
     generateKey: async () => {
       h.call("TauriSigner.generateKey");
       await h.io();
+      if (h.cfg.keyNotSaved) throw new Error("Couldn't save the key on this computer (test)");
       h.cfg.signerPubkey = h.cfg.generatedPubkey;
       return h.cfg.generatedPubkey;
     },
     clearActive: async () => {
       h.call("TauriSigner.clearActive");
+      await h.io();
+    },
+    logOut: async (pubkey: string) => {
+      h.call("TauriSigner.logOut", pubkey);
       await h.io();
     },
   },
@@ -666,7 +674,7 @@ beforeEach(async () => {
   store.dispatch(resetAll());
 
   Object.assign(h.cfg, {
-    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [],
+    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
     secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
@@ -1827,9 +1835,9 @@ describe("account switching", () => {
     expect(lines.slice(0, lines.findIndex((l) => l.startsWith("relayManager.setGlobalCallbacks")) + 1)).toMatchInlineSnapshot(`
       [
         "TauriSigner.pubkeyForSecret("nsec-new")",
-        "dispatch identity/setSwitchingAccount true",
         "endMediaSessionsForAccountChange()",
         "TauriSigner.importKey("nsec-new")",
+        "dispatch identity/setSwitchingAccount true",
         "abandonMediaSessions()",
         "dm.flushPendingSave()",
         "dmReadState.flushPendingSave()",
@@ -1880,15 +1888,15 @@ describe("account switching", () => {
     expect({ generated: head(generated).slice(0, 6), bunker: head(bunker).slice(0, 4) }).toMatchInlineSnapshot(`
       {
         "bunker": [
-          "dispatch identity/setSwitchingAccount true",
           "endMediaSessionsForAccountChange()",
+          "dispatch identity/setSwitchingAccount true",
           "abandonMediaSessions()",
           "dm.flushPendingSave()",
         ],
         "generated": [
-          "dispatch identity/setSwitchingAccount true",
           "endMediaSessionsForAccountChange()",
           "TauriSigner.generateKey()",
+          "dispatch identity/setSwitchingAccount true",
           "abandonMediaSessions()",
           "dm.flushPendingSave()",
           "dmReadState.flushPendingSave()",
@@ -1911,9 +1919,9 @@ describe("account switching", () => {
     const head = lines.slice(0, lines.findIndex((l) => l.startsWith("relayManager.setGlobalCallbacks")) + 1).filter((l) => !/^(stop:|dispatch relays)/.test(l));
     expect(head.slice(0, 4)).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setSwitchingAccount true",
         "endMediaSessionsForAccountChange()",
         "TauriSigner.switchAccount("#c4f")",
+        "dispatch identity/setSwitchingAccount true",
         "abandonMediaSessions()",
       ]
     `);
@@ -1929,14 +1937,39 @@ describe("account switching", () => {
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setSwitchingAccount true",
         "endMediaSessionsForAccountChange()",
         "TauriSigner.switchAccount("#c4f")",
-        "dispatch identity/setSwitchingAccount false",
       ]
     `);
     expect(store.getState().identity.pubkey).toBe(ME);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  // The loading screen replaces the whole tree, and with it the modal that
+  // asked. A keystore refusal has to arrive while that modal is still up, or
+  // nobody reads why nothing happened.
+  it("a key the keystore cannot store never raises the loading screen, and the session is untouched", async () => {
+    await twoAccounts();
+    h.cfg.keyNotSaved = true;
+    h.cfg.secretPubkeys = { "nsec-new": OTHER };
+
+    await expect(addGeneratedAccount()).rejects.toThrow(/Couldn't save the key/);
+    await expect(addAccountFromSecret("nsec-new")).rejects.toThrow(/Couldn't save the key/);
+    await settle();
+
+    const lines = take();
+    expect(lines.filter((l) => l.includes("setSwitchingAccount"))).toEqual([]);
+    expect(lines.filter((l) => /^(abandonMediaSessions|dispatch store\/RESET_ALL|dispatch identity\/login)/.test(l))).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  it("addStoredAccount: the account that is already active is left alone", async () => {
+    await twoAccounts();
+    await addStoredAccount(ME);
+    await settle();
+    expect(take()).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
   });
 
   // Logging out must never cost anyone their key: it used to delete it from
@@ -1953,6 +1986,7 @@ describe("account switching", () => {
         "clearAccountState("#a17")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
+        "TauriSigner.logOut("#a17")",
       ]
     `);
     expect(store.getState().identity.pubkey).toBe(ME);
@@ -1979,6 +2013,36 @@ describe("account switching", () => {
         "follower.flushPendingSave()",
       ]
     `);
+    expect(store.getState().identity.pubkey).toBe(ALT);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
+  });
+
+  // The key stays stored, so the keystore has to drop its in-memory copy, or
+  // the account could be signed back in to with one click and no Touch ID.
+  // It goes last, once the session has moved to the other account.
+  it("removeAccount: the active keystore account's key is forgotten after the switch, and never deleted", async () => {
+    await saveUserState("session", {
+      accounts: [
+        { pubkey: ME, signerType: "tauri_keystore", addedAt: 1 },
+        { pubkey: ALT, signerType: "nip07", addedAt: 2 },
+      ],
+      activePubkey: ME,
+    });
+    win.__TAURI_INTERNALS__ = {};
+    await performLogin("tauri", ME);
+    await settle();
+    take();
+
+    h.cfg.signerPubkey = ALT;
+    await removeAccount(ME);
+    await settle();
+    const lines = take();
+
+    expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
+    expect(lines.filter((l) => l.startsWith("TauriSigner.logOut"))).toEqual([`TauriSigner.logOut("#a11")`]);
+    const loggedInAsOther = lines.findIndex((l) => l.startsWith(`dispatch identity/login {"pubkey":"#a17"`));
+    expect(loggedInAsOther).toBeGreaterThan(-1);
+    expect(lines.indexOf(`TauriSigner.logOut("#a11")`)).toBeGreaterThan(loggedInAsOther);
     expect(store.getState().identity.pubkey).toBe(ALT);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
   });

@@ -25,12 +25,18 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
   const dispatch = useAppDispatch();
   const mediaSession = useAppSelector(selectActiveMediaSession);
   const accounts = useAppSelector((s) => s.identity.accounts);
+  const activePubkey = useAppSelector((s) => s.identity.pubkey);
   const [nsecInput, setNsecInput] = useState("");
   const [bunkerInput, setBunkerInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const signedIn = useMemo(() => accounts.map((a) => a.pubkey), [accounts]);
+  // The account list is filled at the end of a login; the active account is
+  // known before that, and must not be offered either.
+  const signedIn = useMemo(
+    () => [...accounts.map((a) => a.pubkey), ...(activePubkey ? [activePubkey] : [])],
+    [accounts, activePubkey],
+  );
 
   // An account that was logged out of: its key is still in the keystore.
   const handleStored = async (pubkey: string) => {

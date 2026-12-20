@@ -38,6 +38,14 @@ describe("TauriSigner: a keystore refusal reaches the caller as an Error", () =>
     await expect(TauriSigner.generateKey()).rejects.toBe(boom);
   });
 
+  it("logs one account out of the keystore by name, and all of them without one", async () => {
+    h.invoke.mockResolvedValue(undefined);
+    await TauriSigner.logOut("c".repeat(64));
+    expect(h.invoke).toHaveBeenLastCalledWith("keystore_clear_active", { pubkey: "c".repeat(64) });
+    await TauriSigner.clearActive();
+    expect(h.invoke).toHaveBeenLastCalledWith("keystore_clear_active");
+  });
+
   it("still answers with the pubkey when the key was stored", async () => {
     h.invoke.mockResolvedValue("b".repeat(64));
     await expect(TauriSigner.generateKey()).resolves.toBe("b".repeat(64));

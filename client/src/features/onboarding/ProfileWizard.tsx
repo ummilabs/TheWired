@@ -442,7 +442,7 @@ export function ProfileWizard() {
 
 /* ── Step Components ── */
 
-function WelcomeStep({
+export function WelcomeStep({
   npub,
   copied,
   canBackupNsec,
@@ -463,17 +463,21 @@ function WelcomeStep({
   const [downloaded, setDownloaded] = useState(false);
   const [acknowledged, setAcknowledged] = useState(!canBackupNsec);
 
-  // Ticking "I've saved my secret key" is the user's backup confirmation.
-  // Record it in the keystore so Settings stops asking for a backup (see
-  // keystore.rs `keystore_mark_backed_up`). Best-effort.
+  // Ticking "I've saved my secret key" is the user's backup confirmation, and
+  // the keystore acts on it: on a signed build it lets the plaintext copy of
+  // the key go (keystore.rs `keystore_mark_backed_up`). The step cannot be
+  // passed without the tick, so the tick alone proves nothing: it is recorded
+  // only for a key that was actually shown here. Someone who ticks without
+  // revealing goes on, keeps the copy, and is asked again in Settings.
+  const revealed = nsec !== null;
   useEffect(() => {
-    if (!canBackupNsec || !acknowledged) return;
+    if (!canBackupNsec || !acknowledged || !revealed) return;
     void import("@/lib/nostr/tauriSigner")
       .then(({ TauriSigner }) => TauriSigner.markBackedUp())
       .catch(() => {
         /* status banner in Settings will still offer the confirm */
       });
-  }, [canBackupNsec, acknowledged]);
+  }, [canBackupNsec, acknowledged, revealed]);
 
   const revealNsec = useCallback(async () => {
     if (nsec) {
@@ -656,6 +660,12 @@ function WelcomeStep({
               I've saved my secret key somewhere safe.
             </span>
           </label>
+          {acknowledged && !revealed && (
+            <p className="mt-1.5 text-[11px] leading-relaxed text-muted" data-testid="backup-not-shown">
+              You haven't revealed the key here, so The Wired will ask again in
+              Settings → Security.
+            </p>
+          )}
         </div>
       )}
 

@@ -103,9 +103,21 @@ export class TauriSigner implements NostrSigner {
     return invoke<string>("keystore_generate_key").catch(asError);
   }
 
-  /** Clear the active pubkey in the keystore (on logout) */
+  /**
+   * Full logout: the keystore has no active account and holds no key in
+   * memory. The keys stay stored.
+   */
   static async clearActive(): Promise<void> {
     await invoke("keystore_clear_active");
+  }
+
+  /**
+   * Log one account out of the keystore: its in-memory key is dropped, and the
+   * active account if it is this one. The key stays stored, so signing in
+   * again has to read the keystore, which asks for Touch ID where the key has it.
+   */
+  static async logOut(pubkey: string): Promise<void> {
+    await invoke("keystore_clear_active", { pubkey });
   }
 
   /**
