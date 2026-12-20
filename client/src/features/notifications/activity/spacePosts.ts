@@ -3,6 +3,7 @@ import { DEFAULT_SPACE_NOTIF_MODE } from "@/store/slices/notificationSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { SpaceChannel } from "@/types/space";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
+import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import {
   canSeeChannel,
   channelNotifMode,
@@ -75,17 +76,12 @@ export function spacePostAddress(event: NostrEvent): string | null {
 }
 
 /**
- * When the post first went out: an article keeps `published_at` across its
- * edits (never later than the version itself: a value in milliseconds or in
- * the future is not believed); a track has only `created_at`, the time of its
- * latest version.
+ * When the post first went out: its `published_at`, which articles and (from
+ * now on) tracks and projects keep across edits; else `created_at`, the time
+ * of the latest version, all an older track carries.
  */
 export function firstPublishedAt(event: NostrEvent): number {
-  if (event.kind === 30023) {
-    const at = Number(event.tags.find((t) => t[0] === "published_at")?.[1]);
-    if (Number.isFinite(at) && at > 0) return Math.min(at, event.created_at);
-  }
-  return event.created_at;
+  return readPublishedAt(event) ?? event.created_at;
 }
 
 /** A version that says it is a revision, or that the space's feeds do not

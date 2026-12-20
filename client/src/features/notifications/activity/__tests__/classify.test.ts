@@ -139,6 +139,12 @@ describe("classifyWatched", () => {
     expect(classifyWatched(ev(7, [], "+"), ME, since)).toBeNull();
   });
 
+  it("a version of a release first published before the subscription is an edit", () => {
+    const tagged = (published: number) => ev(31683, [["d", "x"], ["published_at", String(published)]], "", ADA, 500);
+    expect(classifyWatched(tagged(100), ME, 200)).toBeNull();
+    expect(classifyWatched(tagged(300), ME, 200)).toMatchObject({ kind: "release" });
+  });
+
   it("a track of a project names the project", () => {
     const lp = `33123:${ADA}:lp`;
     expect(classifyWatched(ev(31683, [["d", "s1"], ["a", lp], ["a", `30023:${ADA}:x`]]), ME, 0)).toMatchObject({

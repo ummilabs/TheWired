@@ -180,6 +180,13 @@ describe("priming a space with a music channel set to all", () => {
     expect(posts()[0].body).toBe("fresh");
   });
 
+  it("a track that carries published_at does not wait for the prime", () => {
+    primeSpacePosts(SPACE, HOST);
+    evaluateActivityEvent(track("tagged-new", NOW, [["h", SPACE], ["published_at", String(NOW)]]));
+    evaluateActivityEvent(track("tagged-edit", NOW, [["h", SPACE], ["published_at", String(NOW - 86_400)]]));
+    expect(posts().map((n) => n.body)).toEqual(["tagged-new"]);
+  });
+
   it("a host that does not answer: what came is kept and the waiting posts are judged", async () => {
     primeSpacePosts(SPACE, HOST);
     lastSub().onEvent(track("old", NOW - 86_400), HOST);

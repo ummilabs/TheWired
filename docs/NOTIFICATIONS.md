@@ -95,9 +95,13 @@ most ten minutes, rather than dropped.
 
 ### Releases
 
-A track's `created_at` is its latest edit, so the time alone cannot tell a
-release from an edit. The account remembers the release addresses it has met
-(`releasesSeen`, newest 2000): a later version of a known address is an edit.
+A track's `created_at` is its latest edit, so that time alone cannot tell a
+release from an edit. Tracks and projects now carry `published_at`, kept
+across edits (`features/music/publishedAtFor.ts`, spec: "First publication"
+in `docs/nips/NIP-XX-Music-Events.md`): a version first published before the
+subscription is an edit. For versions without it, the account remembers the
+release addresses it has met (`releasesSeen`, newest 2000): a later version of
+a known address is an edit.
 When someone is subscribed to, their releases from before the subscription
 are fetched from the read relays (paged, so a large catalogue is covered) and
 remembered without being announced; the person counts as primed (a
@@ -182,6 +186,6 @@ startup.
   elsewhere: those posts are not listed (the pipeline drops events it met).
 - A release edited between a subscription made on another device and this
   device learning of it is announced once.
-- A space track edited while that space's prime is running (after it started)
-  is announced once. Tracks carry no first-publish time; writing one
-  (`published_at`, kept across edits) would close this and the gap above.
+- A space track without `published_at` (published before the tag was
+  written, or by a client that does not write it) edited while its space's
+  prime is running is announced once. Tagged tracks are judged by the tag.

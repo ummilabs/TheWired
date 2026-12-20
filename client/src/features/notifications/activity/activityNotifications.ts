@@ -35,6 +35,7 @@ import {
   type SpacePostPlace,
 } from "./spacePosts";
 import { afterSpacePrime, ensureSpacePrimed } from "./spacePrime";
+import { readPublishedAt } from "@/lib/nostr/publishedAt";
 
 /**
  * Activity on my notes, as bell entries. Called by the notification
@@ -316,7 +317,8 @@ function judgeSpacePost(event: NostrEvent, me: string, win: FeedWindow | null): 
   };
   if (type === "music") {
     for (const id of spaces) ensureSpacePrimed(id);
-    if (spaces.some((id) => afterSpacePrime(id, again))) return;
+    // A track that carries its first-publish time needs no prime to tell.
+    if (readPublishedAt(event) === undefined && spaces.some((id) => afterSpacePrime(id, again))) return;
   }
 
   const memory = state.notifications.spacePostsSeen;

@@ -312,6 +312,13 @@ describe("music and articles published into a space set to all", () => {
     expect(prime.ensureSpacePrimed).not.toHaveBeenCalled();
   });
 
+  it("a track that carries published_at is judged by it: an old one is an edit, a new one a post", () => {
+    evaluateActivityEvent(track({ d: "old-tagged", tags: [["published_at", String(NOW - 86_400)]] }));
+    expect(posts()).toHaveLength(0);
+    evaluateActivityEvent(track({ d: "new-tagged", tags: [["published_at", String(NOW)]] }));
+    expect(posts()).toHaveLength(1);
+  });
+
   it("my own posts list nothing", () => {
     evaluateActivityEvent(track({ sk: ME_SK }));
     expect(posts()).toHaveLength(0);

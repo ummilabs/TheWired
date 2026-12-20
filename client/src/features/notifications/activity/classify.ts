@@ -1,4 +1,5 @@
 import { parseThreadRef } from "@ishtarservices/core";
+import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { NostrEvent } from "@/types/nostr";
 
 /**
@@ -149,6 +150,9 @@ export function classifyWatched(event: NostrEvent, me: string, since: number | u
     const visibility = firstTagValue(event, "visibility");
     if (visibility === "private" || visibility === "unlisted") return null;
     if (firstTagValue(event, "revision_summary") !== undefined) return null;
+    // A version of a release first published before I subscribed is an edit.
+    const first = readPublishedAt(event);
+    if (first !== undefined && first < since) return null;
     const project =
       event.kind === 31683
         ? event.tags.find((t) => t[0] === "a" && typeof t[1] === "string" && t[1].startsWith("33123:"))?.[1]
