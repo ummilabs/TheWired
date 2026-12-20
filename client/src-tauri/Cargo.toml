@@ -57,7 +57,7 @@ zeroize = "1"
 # Native fatal-error dialog (lib.rs). No default features: rfd's defaults enable
 # `xdg-portal`, tauri-plugin-dialog enables `gtk3`, Cargo unifies the two and
 # rfd's build script refuses both at once on Linux.
-rfd = { version = "0.16", default-features = false, features = ["gtk3"] }
+rfd = { version = "0.18", default-features = false, features = ["gtk3"] }
 serde_yaml_ng = "0.10"
 # Managed AI engine (llm.rs): total memory + free disk space for the
 # "will it run / will it fit" checks, and reaping a leftover engine process.
