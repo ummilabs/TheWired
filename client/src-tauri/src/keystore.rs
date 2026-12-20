@@ -301,8 +301,9 @@ mod platform {
         let _ = delete_items(service, key_account, marker_account);
         let _ = delete_legacy_key(service, key_account);
 
-        // Marker next to the key in the same keychain (no access control, so
-        // `marker_exists` can check for the key without an auth prompt).
+        // Marker next to the key in the same keychain, with no access control so
+        // `marker_exists` can check for a Data Protection key without an auth
+        // prompt. `delete_items` clears it from either keychain.
         let write_marker = |protected: bool| {
             let mut marker_opts = PasswordOptions::new_generic_password(service, marker_account);
             if protected {
@@ -427,20 +428,23 @@ mod platform {
         Ok(())
     }
 
-    /// Delete key and marker from Data Protection keychain.
+    /// Delete key and marker from both the Data Protection and the legacy
+    /// keychain: `store_key` and `store_secret` fall back to the legacy one and
+    /// put the marker there too, so clearing only one keychain leaves items behind.
     pub fn delete_items(
         service: &str,
         key_account: &str,
         marker_account: &str,
     ) -> Result<(), String> {
-        let mut key_opts = PasswordOptions::new_generic_password(service, key_account);
-        key_opts.use_protected_keychain();
-        let _ = delete_generic_password_options(key_opts);
-
-        let mut marker_opts = PasswordOptions::new_generic_password(service, marker_account);
-        marker_opts.use_protected_keychain();
-        let _ = delete_generic_password_options(marker_opts);
-
+        for account in [key_account, marker_account] {
+            for data_protection in [true, false] {
+                let mut opts = PasswordOptions::new_generic_password(service, account);
+                if data_protection {
+                    opts.use_protected_keychain();
+                }
+                let _ = delete_generic_password_options(opts);
+            }
+        }
         Ok(())
     }
 
@@ -2127,5 +2131,110 @@ mod reveal_gate_tests {
         );
         let failed = reveal_gate(&OsAuthOutcome::Failed("too many attempts".into()));
         assert!(failed.unwrap_err().contains("too many attempts"));
+    }
+}
+
+/// Real-keychain checks: they write to the login keychain under a throwaway
+/// service name and clean up after themselves. Ignored by default so CI never
+/// meets a keychain prompt; run them on a Mac with
+/// `cargo test --lib -- --ignored keychain_cleanup_tests`.
+#[cfg(all(test, target_os = "macos"))]
+mod keychain_cleanup_tests {
+    use super::platform;
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+    use security_framework::passwords::{delete_generic_password_options, PasswordOptions};
+
+    /// Deletes every item the test may have written, even when it fails.
+    struct Scratch {
+        service: String,
+        accounts: Vec<&'static str>,
+    }
+
+    impl Scratch {
+        fn new(accounts: &[&'static str]) -> Self {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            Self {
+                service: format!("app.thewired.desktop.test.{}.{nanos}", std::process::id()),
+                accounts: accounts.to_vec(),
+            }
+        }
+
+        /// Items left for `account`, Data Protection and legacy keychain together.
+        fn items_left(&self, account: &str) -> usize {
+            [false, true]
+                .into_iter()
+                .map(|data_protection| {
+                    let mut q = ItemSearchOptions::new();
+                    q.class(ItemClass::generic_password())
+                        .service(&self.service)
+                        .account(account)
+                        .load_attributes(true)
+                        .limit(Limit::All);
+                    if data_protection {
+                        q.ignore_legacy_keychains();
+                    }
+                    q.search().map(|found| found.len()).unwrap_or(0)
+                })
+                .sum()
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            for account in &self.accounts {
+                for data_protection in [false, true] {
+                    let mut opts = PasswordOptions::new_generic_password(&self.service, account);
+                    if data_protection {
+                        opts.use_protected_keychain();
+                    }
+                    let _ = delete_generic_password_options(opts);
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "writes to the login keychain"]
+    fn deleting_a_key_leaves_nothing_in_either_keychain() {
+        let (key, marker) = ("nostr_pk_cleanup_test", "nostr_mk_cleanup_test");
+        let scratch = Scratch::new(&[key, marker]);
+        let tier = platform::store_key(&scratch.service, key, marker, b"not a real key")
+            .expect("store_key");
+        assert!(scratch.items_left(key) > 0, "store_key wrote no key item");
+
+        // What keystore_delete_key does on logout.
+        platform::delete_items(&scratch.service, key, marker).unwrap();
+        platform::delete_legacy_key(&scratch.service, key).unwrap();
+
+        assert_eq!(
+            (scratch.items_left(key), scratch.items_left(marker)),
+            (0, 0),
+            "items left after deleting a key stored at tier {tier:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "writes to the login keychain"]
+    fn deleting_a_secret_leaves_nothing_in_either_keychain() {
+        let (secret, marker) = (
+            "nostr_secret_cleanup_test",
+            "nostr_secret_cleanup_test_marker",
+        );
+        let scratch = Scratch::new(&[secret, marker]);
+        platform::store_secret(&scratch.service, secret, marker, b"not a real secret")
+            .expect("store_secret");
+        assert!(scratch.items_left(secret) > 0, "store_secret wrote no item");
+
+        // What keystore_delete_secret does.
+        platform::delete_items(&scratch.service, secret, marker).unwrap();
+
+        assert_eq!(
+            (scratch.items_left(secret), scratch.items_left(marker)),
+            (0, 0),
+            "items left after deleting a secret"
+        );
     }
 }
