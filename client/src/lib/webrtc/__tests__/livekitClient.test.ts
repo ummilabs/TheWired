@@ -176,7 +176,7 @@ import {
 import { hasRecentMicCaptureStart, __resetMicCaptureForTests } from "../../audio/micCapture";
 import { deliverMediaKey, resetMediaKeyInbox } from "../e2ee/mediaKeyInbox";
 import { attachRemoteAudio, clearRemoteAudio } from "../remoteAudio";
-import { startOutgoingCall } from "@/store/slices/callSlice";
+import { startOutgoingCall, endCall } from "@/store/slices/callSlice";
 import {
   toggleMute,
   toggleVideo,
@@ -194,7 +194,12 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addParticipant } from "@/store/slices/voiceSlice";
 import { buildRoomOptions } from "../livekitClient";
-import { DEFAULT_MEDIA_PREFS, setMediaPrefs, __resetMediaPrefsForTests } from "../mediaPrefs";
+import {
+  DEFAULT_MEDIA_PREFS,
+  setMediaPrefs,
+  setCallEchoCancellation,
+  __resetMediaPrefsForTests,
+} from "../mediaPrefs";
 import { E2EEUnsupportedError } from "../e2ee/session";
 import { sendMediaKey } from "../e2ee/mediaKeySender";
 import { handleIncomingMessage, broadcastSessionToLateJoiner } from "@/features/listenTogether/listenTogetherService";
@@ -763,11 +768,29 @@ describe("media prefs → room options", () => {
     expect(audioOf({ noiseSuppression: false }).voiceIsolation).toBe(false);
   });
 
-  it("\"Let voices overlap\" mid-call re-captures the mic without echo cancellation or voice isolation", async () => {
+  function ringCall() {
+    store.dispatch(
+      startOutgoingCall({
+        partnerPubkey: REMOTE,
+        callType: "audio",
+        roomId: ROOM_ID,
+        roomSecretKey: SECRET,
+        e2ee: true,
+      }),
+    );
+  }
+
+  function fakeMicTrack() {
     const restartTrack = vi.fn(async (_opts: Record<string, unknown>) => {});
     (room().localParticipant as unknown as Record<string, unknown>).getTrackPublication = () => ({
       track: { restartTrack },
     });
+    return restartTrack;
+  }
+
+  it("\"Let voices overlap\" mid-call re-captures the mic without echo cancellation or voice isolation", async () => {
+    ringCall();
+    const restartTrack = fakeMicTrack();
     try {
       setMediaPrefs({ echoCancellation: false });
       await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(1));
@@ -780,6 +803,24 @@ describe("media prefs → room options", () => {
       setMediaPrefs({ echoCancellation: true });
       await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(2));
       expect(restartTrack.mock.calls[1][0]).toMatchObject({ echoCancellation: true, voiceIsolation: true });
+    } finally {
+      __resetMediaPrefsForTests();
+    }
+  });
+
+  // Review of #262: a call that ends (ring timeout, failed join, decline)
+  // while its room is still being torn down ended the overlap switch, and
+  // that re-opened the mic, voice processing and all, for a room nobody was
+  // in any more.
+  it("a call that ends before its room is gone does not re-open the mic", async () => {
+    ringCall();
+    const restartTrack = fakeMicTrack();
+    try {
+      setCallEchoCancellation(false);
+      await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(1));
+      store.dispatch(endCall("missed"));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(restartTrack).toHaveBeenCalledTimes(1);
     } finally {
       __resetMediaPrefsForTests();
     }

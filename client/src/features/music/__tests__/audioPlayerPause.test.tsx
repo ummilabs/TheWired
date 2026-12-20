@@ -22,7 +22,26 @@ import { setIsPlaying } from "@/store/slices/musicSlice";
 import { noteMicCaptureStart, __resetMicCaptureForTests } from "@/lib/audio/micCapture";
 
 // The WebView's device list and Media Session, before the player registers.
-const mediaDevices = new EventTarget();
+type Device = { deviceId: string; kind: MediaDeviceKind };
+const MAC: Device[] = [
+  { deviceId: "mic-mac", kind: "audioinput" },
+  { deviceId: "speaker-mac", kind: "audiooutput" },
+];
+const AIRPODS: Device[] = [
+  { deviceId: "mic-airpods", kind: "audioinput" },
+  { deviceId: "out-airpods", kind: "audiooutput" },
+];
+/** What WebKit lists before the page has opened the mic: placeholders. */
+const PLACEHOLDERS: Device[] = [
+  { deviceId: "", kind: "audioinput" },
+  { deviceId: "", kind: "audiooutput" },
+];
+let devices: Device[] = [];
+const mediaDevices = Object.assign(new EventTarget(), {
+  enumerateDevices: async () => devices.map((d) => ({ ...d, label: "", groupId: "" })),
+});
+let windowHidden = false;
+Object.defineProperty(document, "hidden", { configurable: true, get: () => windowHidden });
 const sessionHandlers = new Map<string, () => void>();
 Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: mediaDevices });
 Object.defineProperty(navigator, "mediaSession", {
@@ -36,7 +55,7 @@ Object.defineProperty(navigator, "mediaSession", {
   },
 });
 
-const { useAudioPlayer, getAudio } = await import("../useAudioPlayer");
+const { useAudioPlayer, getAudio, __resetAudioDeviceWatchForTests } = await import("../useAudioPlayer");
 
 const el = getAudio();
 const media = { paused: true, ended: false };
@@ -66,9 +85,13 @@ function webviewPauses() {
   });
 }
 
-/** A device came or went (AirPods connecting or disconnecting). */
-function deviceChanges() {
+/** The device list becomes `next`, and the WebView says so. */
+async function devicesBecome(next: Device[]) {
+  devices = next;
   mediaDevices.dispatchEvent(new Event("devicechange"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
 }
 
 /** Let the player decide what to do about a pause. */
@@ -89,10 +112,13 @@ beforeEach(async () => {
   vi.setSystemTime(clock);
   store.dispatch(resetAll());
   __resetMicCaptureForTests();
+  __resetAudioDeviceWatchForTests();
+  windowHidden = false;
   play.mockReset(); // drops a one-off implementation a test left unused
   media.paused = true;
   media.ended = false;
   ({ unmount } = renderHook(() => useAudioPlayer(), { wrapper }));
+  await devicesBecome([...MAC, ...AIRPODS]);
   act(() => {
     store.dispatch(setIsPlaying(true));
   });
@@ -109,7 +135,7 @@ afterEach(() => {
 
 describe("a pause the WebView makes on its own", () => {
   it("is a stop when nothing of ours caused it: AirPods disconnecting must not restart the music on the speakers", async () => {
-    deviceChanges();
+    await devicesBecome(MAC);
     webviewPauses();
     await settle();
     expect(play).not.toHaveBeenCalled();
@@ -142,21 +168,64 @@ describe("a pause the WebView makes on its own", () => {
     expect(isPlaying()).toBe(false);
   });
 
-  it("is a stop after a mic start when a device changes just after it", async () => {
+  it("is a stop after a mic start when a device leaves just after it", async () => {
     noteMicCaptureStart();
     webviewPauses();
-    deviceChanges();
+    await devicesBecome(MAC);
     await settle();
     expect(play).not.toHaveBeenCalled();
     expect(isPlaying()).toBe(false);
   });
 
-  it("is a stop after a mic start when a device changed just before it", async () => {
+  it("is a stop after a mic start when a device left just before it", async () => {
     noteMicCaptureStart();
-    deviceChanges();
+    await devicesBecome(MAC);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800);
     });
+    webviewPauses();
+    await settle();
+    expect(play).not.toHaveBeenCalled();
+    expect(isPlaying()).toBe(false);
+  });
+
+  it("on the first mic start of a launch, the list filling in is not a device leaving", async () => {
+    // WebKit lists placeholders until the page first opens the mic, then
+    // fires devicechange with the real list, right as voice processing starts.
+    __resetAudioDeviceWatchForTests();
+    await devicesBecome(PLACEHOLDERS);
+    noteMicCaptureStart();
+    await devicesBecome([...MAC, ...AIRPODS]);
+    webviewPauses();
+    await settle();
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(isPlaying()).toBe(true);
+  });
+
+  it("a device connecting is not a reason to stop", async () => {
+    await devicesBecome(MAC);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    noteMicCaptureStart();
+    await devicesBecome([...MAC, ...AIRPODS]);
+    webviewPauses();
+    await settle();
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
+  it("is a stop after a mic start when a device left but the WebView has not said so yet", async () => {
+    noteMicCaptureStart();
+    devices = MAC; // no devicechange event (held back, or not yet sent)
+    webviewPauses();
+    await settle();
+    expect(play).not.toHaveBeenCalled();
+    expect(isPlaying()).toBe(false);
+  });
+
+  it("is a stop while the window is hidden (device events are held back then)", async () => {
+    noteMicCaptureStart();
+    windowHidden = true;
     webviewPauses();
     await settle();
     expect(play).not.toHaveBeenCalled();

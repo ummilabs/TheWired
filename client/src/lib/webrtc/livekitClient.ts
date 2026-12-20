@@ -889,8 +889,17 @@ async function restartMicrophone(prefs: MediaPrefs): Promise<void> {
 
 // Settings changes apply to the live room immediately — the user should not
 // have to leave and rejoin to move to the headset they just plugged in.
+/** A call or voice channel is in progress or being joined. */
+function mediaSessionLive(): boolean {
+  const { call, voice } = store.getState();
+  return call.activeCall !== null || voice.connectedRoom !== null || voice.connecting;
+}
+
 subscribeMediaPrefs((next, prev) => {
-  if (!currentRoom) return;
+  // No session left: the room is on its way out (a call that ended while
+  // its room still exists). Re-capturing now would only open the mic again,
+  // with voice processing, for a room nobody is in.
+  if (!currentRoom || !mediaSessionLive()) return;
   void (async () => {
     if (next.audioInput !== prev.audioInput) await switchMediaDevice("audioinput", next.audioInput);
     if (next.videoInput !== prev.videoInput) await switchMediaDevice("videoinput", next.videoInput);
