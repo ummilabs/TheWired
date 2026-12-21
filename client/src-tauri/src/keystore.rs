@@ -1734,14 +1734,14 @@ const REVEAL_REASON: &str = "show your secret key";
 
 /// The OS-authentication step of a reveal. A verified device owner passes.
 /// Where the OS can't authenticate anyone (Linux, Windows without Hello, a Mac
-/// that can't evaluate the policy) the native confirm dialog that already ran
-/// is the floor. A cancelled or failed attempt refuses the reveal: it never
-/// falls back to a weaker check or to the in-memory key.
+/// with no password) or can't be asked right now, the native confirm dialog
+/// that already ran is the floor. A cancelled or failed attempt refuses the
+/// reveal: it never falls back to a weaker check or to the in-memory key.
 fn reveal_gate(outcome: &crate::os_auth::OsAuthOutcome) -> Result<(), String> {
     use crate::os_auth::OsAuthOutcome;
     match outcome {
         OsAuthOutcome::Verified => Ok(()),
-        OsAuthOutcome::Unavailable(why) => {
+        OsAuthOutcome::NoWayToCheck(why) | OsAuthOutcome::CouldNotAsk(why) => {
             log::warn!("secret key reveal without OS authentication: {why}");
             Ok(())
         }
@@ -2184,6 +2184,13 @@ fn removal_target(pubkey: Option<String>, active: Option<String>) -> Result<Remo
 // all, so the device owner authenticates first, with the OS prompt the reveal
 // uses (os_auth.rs).
 //
+// Where the computer has no way to authenticate anyone (Linux, Windows
+// without Hello, a Mac with no login password), the removal goes ahead after
+// the dialog's warning: the owner's decision, since signing in asks for
+// nothing there either. A check that exists but could not be asked right now
+// (Hello busy, no prompt possible in this session) is not the same thing and
+// refuses; os_auth.rs tells the two apart.
+//
 // Which of the two it is is read here, from the keys held in memory. The
 // webview does not say, so a page that calls the command itself meets the
 // same prompt.
@@ -2204,17 +2211,18 @@ fn key_is_unlocked(cache: &Option<HashMap<String, SecretKey>>, pubkey: &str) -> 
 /// Said when the person dismissed the system prompt.
 const REMOVAL_CHECK_CANCELLED: &str = "the system check was cancelled";
 
-/// Said where the OS has no way to authenticate anyone (Linux, Windows
-/// without Hello, a Mac with no password). Logging in is then the only check
-/// there is, and the removal offered at logout comes after it.
-const REMOVAL_CHECK_UNAVAILABLE: &str =
-    "this computer has no way to confirm it's you: log in to this account first, then remove its key when you log out";
+/// Said when a check exists but could not be asked right now (Windows Hello
+/// busy, a session that cannot show a prompt, an answer the keystore does not
+/// know).
+const REMOVAL_CHECK_NOT_NOW: &str = "the system check could not be started right now: try again in a moment";
 
-/// What the system check means for a removal. Only a verified device owner
-/// passes. The reveal lets "the OS can't check" through because its own
-/// confirm dialog still stands in the way (`reveal_gate`); a removal has
-/// nothing of the kind, so it is refused. The texts are fragments: the
-/// screens show them as the reason a key was not removed.
+/// What the system check means for a removal. A verified device owner
+/// passes, and so does a computer that has no way to authenticate anyone:
+/// signing in asks for nothing there either, and the dialog's warning (and its
+/// tick when no backup is confirmed) is the check there is. A check that
+/// exists but could not be asked is refused, as are a cancel and a failure:
+/// that computer may well have Hello or a password. The texts are fragments:
+/// the screens show them as the reason a key was not removed.
 fn removal_gate(outcome: &crate::os_auth::OsAuthOutcome) -> Result<(), String> {
     use crate::os_auth::OsAuthOutcome;
     match outcome {
@@ -2224,9 +2232,13 @@ fn removal_gate(outcome: &crate::os_auth::OsAuthOutcome) -> Result<(), String> {
             "the system could not confirm it's you: {}",
             why.trim().trim_end_matches('.')
         )),
-        OsAuthOutcome::Unavailable(why) => {
-            log::warn!("key removal refused, no OS authentication: {why}");
-            Err(REMOVAL_CHECK_UNAVAILABLE.to_string())
+        OsAuthOutcome::NoWayToCheck(why) => {
+            log::warn!("key removal without OS authentication, none on this computer: {why}");
+            Ok(())
+        }
+        OsAuthOutcome::CouldNotAsk(why) => {
+            log::warn!("key removal refused, the OS check could not be asked: {why}");
+            Err(REMOVAL_CHECK_NOT_NOW.to_string())
         }
     }
 }
@@ -3948,23 +3960,45 @@ mod removal_check_tests {
         assert!(backup_ack_path_in(dir, &other).exists());
     }
 
-    /// No way to check is not a pass. The reveal lets this through (its
-    /// confirm dialog is the floor); a removal has no such floor.
+    /// The owner's decision: where the computer cannot authenticate anyone
+    /// (signing in asks for nothing there either), the dialog's warning is the
+    /// check, and the removal goes ahead in the same call.
     #[test]
-    fn where_the_system_cannot_check_the_removal_is_refused_and_says_what_to_do() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path();
-        let (mine, other) = two_accounts(dir);
-        let before = everything_in(dir);
+    fn where_the_computer_has_no_way_to_check_the_removal_goes_ahead() {
+        for why in ["no OS authentication API on this platform", "Windows Hello is not set up (2)", "this Mac has no login password (-5)"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mine, other) = two_accounts(dir);
 
-        let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::Unavailable("no Hello".into())));
+            let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::NoWayToCheck(why.into())));
 
-        let err = result.expect_err("a key was removed with no check at all");
-        assert_eq!(err, REMOVAL_CHECK_UNAVAILABLE);
-        assert!(err.contains("log in to this account first") && err.contains("when you log out"), "{err}");
-        assert_eq!(asked, ["system check"]);
-        assert_eq!(everything_in(dir), before);
-        assert_eq!(accounts_offered_in(dir, Vec::new), vec![mine, other]);
+            result.unwrap_or_else(|err| panic!("{why}: not removed: {err}"));
+            assert_eq!(asked, ["system check", "store"], "{why}");
+            assert!(!fallback_key_path_in(dir, &mine).exists(), "{why}");
+            assert_eq!(accounts_offered_in(dir, Vec::new), vec![other], "{why}");
+        }
+    }
+
+    /// A check that exists but could not be asked is not "no check": the
+    /// computer may well have Hello or a password. Nothing goes, and the
+    /// person is told to try again.
+    #[test]
+    fn a_check_that_could_not_be_asked_removes_nothing_and_says_to_try_again() {
+        for why in ["Windows Hello is busy (4)", "Windows Hello availability check failed: 0x80004005", "the session cannot show a prompt (-1004)"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mine, other) = two_accounts(dir);
+            let before = everything_in(dir);
+
+            let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::CouldNotAsk(why.into())));
+
+            let err = result.expect_err("a key was removed when the check could not be asked");
+            assert_eq!(err, REMOVAL_CHECK_NOT_NOW, "{why}");
+            assert!(err.contains("try again"), "{err}");
+            assert_eq!(asked, ["system check"], "{why}");
+            assert_eq!(everything_in(dir), before, "{why}");
+            assert_eq!(accounts_offered_in(dir, Vec::new), vec![mine, other], "{why}");
+        }
     }
 
     /// Logout's "also remove the key" and Delete Key: the account is signed
@@ -4031,12 +4065,10 @@ mod removal_check_tests {
             Err("the system could not confirm it's you: Authentication failed".to_string())
         );
         assert_eq!(
-            removal_gate(&OsAuthOutcome::Unavailable("no OS authentication API on this platform".into())),
-            Err(
-                "this computer has no way to confirm it's you: log in to this account first, then remove its key when you log out"
-                    .to_string()
-            )
+            removal_gate(&OsAuthOutcome::CouldNotAsk("Windows Hello is busy (4)".into())),
+            Err("the system check could not be started right now: try again in a moment".to_string())
         );
+        assert_eq!(removal_gate(&OsAuthOutcome::NoWayToCheck("no OS authentication API on this platform".into())), Ok(()));
     }
 
     /// The same short form the list of stored keys shows on the account's
@@ -4099,9 +4131,12 @@ mod reveal_gate_tests {
         assert!(reveal_gate(&OsAuthOutcome::Verified).is_ok());
     }
 
+    /// Both ways of having no prompt go on, as the one did before they were
+    /// told apart: the reveal is unchanged by the removal's rule.
     #[test]
     fn without_os_authentication_the_confirm_dialog_is_the_floor() {
-        assert!(reveal_gate(&OsAuthOutcome::Unavailable("no Hello".into())).is_ok());
+        assert!(reveal_gate(&OsAuthOutcome::NoWayToCheck("no OS authentication API on this platform".into())).is_ok());
+        assert!(reveal_gate(&OsAuthOutcome::CouldNotAsk("Windows Hello is busy (4)".into())).is_ok());
     }
 
     #[test]

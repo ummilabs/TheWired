@@ -8,9 +8,10 @@
  * session is involved: nothing here logs anyone in or out.
  *
  * Nobody has unlocked such a key, so the keystore has the operating system
- * check who is at the computer before it deletes anything. That happens
- * inside the one keystore call: the page sees the call wait, and then either
- * that the key is gone or why it is not.
+ * check who is at the computer before it deletes anything (or, on a computer
+ * with no such check, goes ahead after the warning). That happens inside the
+ * one keystore call: the page sees the call wait, and then either that the
+ * key is gone or why it is not.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
@@ -400,8 +401,7 @@ describe("a removal the keystore refuses", () => {
 describe("the system check the keystore makes before it removes the key", () => {
   const CANCELLED = "the system check was cancelled";
   const FAILED = "the system could not confirm it's you: Authentication failed";
-  const NO_WAY_TO_CHECK =
-    "this computer has no way to confirm it's you: log in to this account first, then remove its key when you log out";
+  const NOT_NOW = "the system check could not be started right now: try again in a moment";
 
   /** The keystore holds its answer back, as it does while the system prompt is up. */
   function keystoreThatWaits() {
@@ -499,17 +499,16 @@ describe("the system check the keystore makes before it removes the key", () => 
     expect(document.body).not.toHaveTextContent(/was removed/i);
   });
 
-  it("a computer with no way to check refuses, and says how the key can be removed instead", async () => {
-    h.invoke.mockRejectedValue(NO_WAY_TO_CHECK);
+  it("a check that could not be started right now refuses, and says to try again", async () => {
+    h.invoke.mockRejectedValue(NOT_NOW);
     await pressRemoveFor(B);
 
     const error = await screen.findByTestId("remove-stored-key-error");
-    expect(error).toHaveTextContent(/was not removed/i);
-    expect(error).toHaveTextContent("this computer has no way to confirm it's you");
-    expect(error).toHaveTextContent("log in to this account first, then remove its key when you log out");
-    expect(error).toHaveTextContent(/still on this computer/i);
+    expect(error).toHaveTextContent(`The key was not removed (${NOT_NOW}). It is still on this computer.`);
+    expect(error).toHaveTextContent(/try again/i);
 
-    // Still offered, so that way is open: its row logs in to it.
+    // Still offered, and Remove can be pressed again from the same dialog.
+    expect(confirmRemove()).toBeEnabled();
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(row(B)).toBeInTheDocument();
     expect(screen.queryByRole("status")).toBeNull();

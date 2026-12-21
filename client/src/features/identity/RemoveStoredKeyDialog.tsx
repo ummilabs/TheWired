@@ -41,8 +41,10 @@ interface RemoveStoredKeyDialogProps {
  * the keystore has the operating system check who is at the computer (Touch
  * ID, the system password, Windows Hello) before it deletes anything. That
  * prompt belongs to the keystore, not to this dialog, which only waits for
- * the answer; where the computer has no such check the keystore refuses, and
- * its reason says to log in and remove the key at logout.
+ * the answer. On a computer with no such check at all (Linux, Windows
+ * without Hello) the warning above is all there is, and the keystore goes
+ * ahead; a check that could not be asked right now is refused, and its
+ * reason says to try again.
  *
  * The key counts as removed only if the keystore says no copy is left
  * (`removeStoredKey`). Otherwise its reason is shown, the dialog stays, and

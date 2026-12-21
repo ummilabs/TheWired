@@ -27,8 +27,10 @@ import { endMediaSessionsForAccountChange } from "@/features/calling/accountChan
  * since the app started (every key the list offers) goes only after the
  * operating system has checked who is at the computer: the keystore puts up
  * that prompt itself, inside the call made here, and nothing sent from this
- * file can skip it. A check that is cancelled, fails or cannot be made is one
- * more reason the key was not removed, and reaches the caller like any other.
+ * file can skip it. A check that is cancelled, fails or could not be asked
+ * right now is one more reason the key was not removed, and reaches the
+ * caller like any other. A computer with no such check at all is the
+ * keystore's to know: there it removes the key with no prompt.
  */
 
 /** A key the keystore did not remove. Its account is as it was: still signed in, or still offered. */
