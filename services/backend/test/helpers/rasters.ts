@@ -64,3 +64,30 @@ export function withRepeatedScan(jpeg: Buffer, times: number): Buffer {
   const scan = jpeg.subarray(scanStart, end);
   return Buffer.concat([jpeg.subarray(0, end), ...Array.from({ length: times }, () => scan), jpeg.subarray(end)]);
 }
+
+/** One JPEG segment: a marker, its length, its body. */
+export function jpegSegment(marker: number, body: Buffer): Buffer {
+  const head = Buffer.from([0xff, marker, 0, 0]);
+  head.writeUInt16BE(body.length + 2, 2);
+  return Buffer.concat([head, body]);
+}
+
+/** `jpeg` with more segments placed right after its start marker. */
+export function withJpegSegments(jpeg: Buffer, segments: Buffer[]): Buffer {
+  return Buffer.concat([jpeg.subarray(0, 2), ...segments, jpeg.subarray(2)]);
+}
+
+/** The segments up to a JPEG's first scan, in file order: each marker and the
+ *  first bytes of its body, as text (a byte that isn't printable shows as "."). */
+export function jpegSegments(jpeg: Buffer): Array<{ marker: number; starts: string }> {
+  const found: Array<{ marker: number; starts: string }> = [];
+  for (let pos = 2; pos + 4 <= jpeg.length && jpeg[pos] === 0xff; ) {
+    const marker = jpeg[pos + 1];
+    const length = jpeg.readUInt16BE(pos + 2);
+    const starts = jpeg.toString("latin1", pos + 4, Math.min(pos + 2 + length, pos + 16)).replace(/[^ -~]/g, ".");
+    found.push({ marker, starts });
+    if (marker === 0xda) break;
+    pos += 2 + length;
+  }
+  return found;
+}

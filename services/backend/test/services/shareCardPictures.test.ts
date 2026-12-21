@@ -191,6 +191,15 @@ describe("a picture the card may draw", () => {
     expect(blue[2] - blue[0]).toBeGreaterThan(120);
   });
 
+  it("is drawn as stored: its colour profile is left out, not applied", async () => {
+    // Pure sRGB red, converted to Display P3 and tagged: about (234, 51, 35) on disk.
+    const tagged = await flat(64, 64, "#ff0000").withIccProfile("p3").jpeg({ quality: 100, chromaSubsampling: "4:4:4" }).toBuffer();
+    const pic = await embedded(await localImage(urlOf(await seed(tagged)), { size: 64, background: "#000000" }));
+    // Applying the profile would bring green back to 0.
+    expect(pic.rgb[1]).toBeGreaterThan(30);
+    expect(pic.rgb[0]).toBeLessThan(250);
+  });
+
   it("comes from the 1024 px cover variant when there is one", async () => {
     const sha = await seed(await flat(64, 64, "#0000ff").png().toBuffer());
     await seedVariant(sha, await flat(64, 64, "#00ff00").jpeg().toBuffer());
@@ -312,17 +321,18 @@ describe("a picture that would cost too much to draw is left out", () => {
     expect(await drawn(await flat(side, side, "#7b7b7b").jpeg().toBuffer())).toBe(true);
   });
 
-  it("a PNG a decoder would hold more than the limit for", async () => {
-    // 8-bit RGB is three bytes a pixel, 16-bit RGBA eight.
-    const rgbSide = Math.floor(Math.sqrt(MAX_DECODE_BYTES / 3));
-    expect(await drawn(await flat(rgbSide, rgbSide, "#606060").png().toBuffer())).toBe(true);
-    expect(await drawn(await flat(rgbSide + 1, rgbSide + 1, "#616161").png().toBuffer())).toBe(false);
+  it("a 16-bit PNG a decode would hold more than the limit for", async () => {
+    // Four samples a pixel, counted at three bytes each (lib/rasterGuard.ts).
+    const deep = (side: number) =>
+      sharp({ create: { width: side, height: side, channels: 4, background: { r: 9, g: 9, b: 9, alpha: 0.5 } } }).toColourspace("rgb16").png().toBuffer();
+    const side = Math.floor(Math.sqrt(MAX_DECODE_BYTES / 12));
+    expect(await drawn(await deep(side))).toBe(true);
+    expect(await drawn(await deep(side + 1))).toBe(false);
 
-    const deep = (width: number, height: number) =>
-      sharp({ create: { width, height, channels: 4, background: { r: 9, g: 9, b: 9, alpha: 0.5 } } }).toColourspace("rgb16").png().toBuffer();
-    const deepSide = Math.sqrt(MAX_DECODE_BYTES / 8);
-    expect(await drawn(await deep(deepSide, deepSide))).toBe(true);
-    expect(await drawn(await deep(deepSide + 1, deepSide))).toBe(false);
+    // An 8-bit one is within the limit at any size the pixel limit allows.
+    const widest = Math.sqrt(MAX_INPUT_PIXELS);
+    const rgba = await sharp({ create: { width: widest, height: widest, channels: 4, background: { r: 9, g: 9, b: 9, alpha: 0.5 } } }).png().toBuffer();
+    expect(await drawn(rgba)).toBe(true);
   });
 
   it("a progressive JPEG a decoder would hold more than the limit for", async () => {
@@ -332,10 +342,9 @@ describe("a picture that would cost too much to draw is left out", () => {
     expect(await drawn(await flat(fullSide, fullSide, "#707070").jpeg(full).toBuffer())).toBe(true);
     expect(await drawn(await flat(fullSide + 1, fullSide + 1, "#717171").jpeg(full).toBuffer())).toBe(false);
 
+    // With it halved, a picture of that size is half the cost, and is drawn.
     const halved = { progressive: true, chromaSubsampling: "4:2:0" };
-    const halvedSide = Math.floor(Math.sqrt(MAX_DECODE_BYTES / 3));
-    expect(await drawn(await flat(halvedSide, halvedSide, "#6a6a6a").jpeg(halved).toBuffer())).toBe(true);
-    expect(await drawn(await flat(halvedSide + 1, halvedSide + 1, "#6b6b6b").jpeg(halved).toBuffer())).toBe(false);
+    expect(await drawn(await flat(fullSide + 1, fullSide + 1, "#6a6a6a").jpeg(halved).toBuffer())).toBe(true);
   });
 
   it("a JPEG with more scans than any encoder writes", async () => {

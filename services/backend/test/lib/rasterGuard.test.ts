@@ -4,8 +4,8 @@
  */
 import { describe, it, expect } from "vitest";
 import sharp from "sharp";
-import { MAX_JPEG_SCANS, decodeBytes, inspectRaster } from "../../src/lib/rasterGuard.js";
-import { pngChunk, pngChunkTypes, sparsePng, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
+import { MAX_JPEG_SCANS, MAX_PARTS, decodeBytes, inspectRaster } from "../../src/lib/rasterGuard.js";
+import { jpegSegment, jpegSegments, pngChunk, pngChunkTypes, sparsePng, withJpegSegments, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
 
 const flat = (width: number, height: number, channels: 3 | 4 = 3) =>
   sharp({ create: { width, height, channels, background: { r: 200, g: 60, b: 30, alpha: 0.5 } } });
@@ -16,7 +16,8 @@ describe("a PNG", () => {
       [sparsePng(40, 30), 1],
       [await flat(40, 30).png().toBuffer(), 3],
       [await flat(40, 30, 4).png().toBuffer(), 4],
-      [await flat(40, 30, 4).toColourspace("rgb16").png().toBuffer(), 8],
+      // A 16-bit sample is counted as three bytes: what it costs, measured.
+      [await flat(40, 30, 4).toColourspace("rgb16").png().toBuffer(), 12],
       [await flat(40, 30).png({ palette: true }).toBuffer(), 4],
     ];
     for (const [png, bytesPerPixel] of cases) {
@@ -71,6 +72,15 @@ describe("a PNG", () => {
     }
   });
 
+  it("is refused when it is made of more chunks than any encoder writes", async () => {
+    const plain = await flat(8, 8).png().toBuffer();
+    const empty = pngChunk("IDAT");
+    const chunksIn = pngChunkTypes(plain).length;
+    const padded = (extra: number) => withPngChunks(plain, Array.from({ length: extra }, () => empty));
+    expect(inspectRaster(padded(MAX_PARTS - chunksIn))).not.toBeNull();
+    expect(inspectRaster(padded(MAX_PARTS - chunksIn + 1))).toBeNull();
+  });
+
   it("is refused when its header is missing, impossible or repeated", async () => {
     const plain = await flat(8, 8).png().toBuffer();
     const header = plain.subarray(8, 8 + 25);
@@ -100,6 +110,56 @@ describe("a JPEG", () => {
     expect(inspectRaster(await flat(64, 48).toColourspace("b-w").jpeg({ progressive: true }).toBuffer())).toMatchObject({ bytesPerPixel: 2 });
     const twoScans = withRepeatedScan(await flat(64, 48).jpeg({ chromaSubsampling: "4:4:4" }).toBuffer(), 1);
     expect(inspectRaster(twoScans)).toMatchObject({ bytesPerPixel: 6, shrinksOnLoad: false });
+  });
+
+  it("is handed on without its colour profile, XMP, comments and anything else that makes no pixel", async () => {
+    const tagged = await flat(64, 48).withIccProfile("p3").withMetadata({ orientation: 6 }).jpeg().toBuffer();
+    const laden = withJpegSegments(tagged, [
+      jpegSegment(0xe1, Buffer.from("http://ns.adobe.com/xap/1.0/\0<x:xmpmeta/>", "latin1")),
+      jpegSegment(0xe2, Buffer.concat([Buffer.from("MPF\0", "latin1"), Buffer.alloc(40)])),
+      jpegSegment(0xed, Buffer.from("Photoshop 3.0\0", "latin1")),
+      jpegSegment(0xfe, Buffer.from("a comment")),
+    ]);
+    const before = jpegSegments(laden);
+    expect(before.some((s) => s.marker === 0xe2 && s.starts.startsWith("ICC_PROFILE"))).toBe(true);
+
+    const info = inspectRaster(laden)!;
+    const after = jpegSegments(info.data);
+    // EXIF stays (and JFIF, when the encoder wrote one); no other application data and no comment does.
+    const extras = after.filter((s) => s.marker >= 0xe0 || s.marker === 0xfe).map((s) => `${s.marker.toString(16)} ${s.starts.slice(0, 4)}`);
+    expect(extras).toContain("e1 Exif");
+    expect(extras.filter((s) => s !== "e1 Exif" && s !== "e0 JFIF")).toEqual([]);
+    expect(extras.length).toBeLessThan(before.filter((s) => s.marker >= 0xe0 || s.marker === 0xfe).length - 3);
+    expect((await sharp(info.data).metadata()).orientation).toBe(6);
+    expect((await sharp(info.data).metadata()).icc).toBeUndefined();
+    // The pixels are the same ones, read without the profile.
+    const [stored, fed] = await Promise.all([laden, info.data].map((jpeg) => sharp(jpeg, { ignoreIcc: true }).raw().toBuffer()));
+    expect(fed.equals(stored)).toBe(true);
+  });
+
+  it("keeps the Adobe segment a CMYK picture is read by", async () => {
+    const cmyk = await flat(64, 48).toColourspace("cmyk").jpeg().toBuffer();
+    const info = inspectRaster(cmyk)!;
+    expect(info).toMatchObject({ bytesPerPixel: 4, shrinksOnLoad: true });
+    expect(jpegSegments(info.data).some((s) => s.marker === 0xee && s.starts.startsWith("Adobe"))).toBe(true);
+    const [stored, fed] = await Promise.all([cmyk, info.data].map((jpeg) => sharp(jpeg, { ignoreIcc: true }).raw().toBuffer()));
+    expect(fed.equals(stored)).toBe(true);
+  });
+
+  it("is refused when it is made of more segments than any encoder writes", async () => {
+    const baseline = await flat(64, 48).jpeg().toBuffer();
+    const comment = jpegSegment(0xfe, Buffer.alloc(0));
+    const segmentsIn = jpegSegments(baseline).length;
+    const padded = (extra: number) => withJpegSegments(baseline, Array.from({ length: extra }, () => comment));
+    expect(inspectRaster(padded(MAX_PARTS - segmentsIn))).not.toBeNull();
+    expect(inspectRaster(padded(MAX_PARTS - segmentsIn + 1))).toBeNull();
+  });
+
+  it("is read past a long run of fill bytes in its pixel data", async () => {
+    const baseline = await flat(64, 48).jpeg().toBuffer();
+    const end = baseline.length - 2;
+    const filled = Buffer.concat([baseline.subarray(0, end), Buffer.alloc(100_000, 0xff), baseline.subarray(end)]);
+    expect(inspectRaster(filled)).toMatchObject({ width: 64, height: 48, shrinksOnLoad: true });
   });
 
   it("is refused past the scan limit, however small the file", async () => {
@@ -189,11 +249,13 @@ describe("the bytes a decode holds", () => {
   const jpeg = (width: number, height: number) =>
     ({ format: "jpeg", width, height, bytesPerPixel: 3, shrinksOnLoad: true, data: Buffer.alloc(0) }) as const;
 
-  it("shrink with a sequential JPEG, by 8, 4 or 2, while its short side still covers the box", () => {
+  it("shrink with a sequential JPEG, by 8, 4 or 2, while its short side stays larger than the box", () => {
     expect(decodeBytes(jpeg(4096, 4096), 478)).toBe(512 * 512 * 3);
     expect(decodeBytes(jpeg(4032, 3024), 478)).toBe(1008 * 756 * 3);
-    expect(decodeBytes(jpeg(3820, 956), 478)).toBe(1910 * 478 * 3);
-    expect(decodeBytes(jpeg(3820, 955), 478)).toBe(3820 * 955 * 3);
+    expect(decodeBytes(jpeg(3820, 957), 478)).toBe(1910 * 479 * 3);
+    // At exactly twice (or four or eight times) the box, the next step down is taken.
+    expect(decodeBytes(jpeg(3820, 956), 478)).toBe(3820 * 956 * 3);
+    expect(decodeBytes(jpeg(3824, 3824), 478)).toBe(956 * 956 * 3);
   });
 
   it("are the whole picture for everything else", () => {

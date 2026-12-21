@@ -16,7 +16,8 @@
  *    reaches the decoder (lib/rasterGuard.ts). What a picture costs to draw is
  *    its decoded size, not its file size, so one that would cost too much is
  *    refused from its header, and the rest are re-encoded as a JPEG no larger
- *    than the box the card draws them in.
+ *    than the box the card draws them in. A colour profile is not applied:
+ *    the picture is drawn as if it were sRGB.
  */
 import sharp from "sharp";
 import { readFile, stat } from "node:fs/promises";
@@ -33,10 +34,12 @@ const BLOB_PATH = /^\/([0-9a-f]{64})(?:\.[a-z0-9]{1,5})?$/;
 const MAX_BYTES = 4 * 1024 * 1024;
 /** 4096²: no picture with more pixels is opened. */
 export const MAX_INPUT_PIXELS = 4096 * 4096;
-/** What a decoder may hold for one picture: 2048² at 16-bit RGBA, about 3300²
- *  at 8-bit RGB, any baseline JPEG that fits the other two limits. Measured,
- *  a decode at this limit peaks 60 to 90 MB over an idle process. */
-export const MAX_DECODE_BYTES = 32 * 1024 * 1024;
+/** What decoding one picture may hold. Under the pixel limit it lets through
+ *  every 8-bit PNG and baseline JPEG, a progressive JPEG up to about 3300²
+ *  with colour at full size (any, with it halved), and a 16-bit RGBA PNG up
+ *  to about 2300². Measured, a decode at this limit peaks 55 to 125 MB over
+ *  an idle process, and takes up to a quarter of a second. */
+export const MAX_DECODE_BYTES = 64 * 1024 * 1024;
 /** Longer or taller than this is refused: a card shows a square, and a
  *  decoder's memory grows with the width of a row. */
 export const MAX_ASPECT = 4;
@@ -102,7 +105,9 @@ async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer | null> {
   if (width * height > MAX_INPUT_PIXELS) return null;
   if (Math.max(width, height) > MAX_ASPECT * Math.min(width, height)) return null;
   if (decodeBytes(info, size) > MAX_DECODE_BYTES) return null;
-  return sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true })
+  // rasterGuard has left the colour profile out. `ignoreIcc` is the second
+  // lock: should one ever get past it, the colour engine still isn't run.
+  return sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true, ignoreIcc: true })
     .autoOrient()
     .resize({ width: size, height: size, fit: "cover", withoutEnlargement: true })
     .flatten({ background: box.background })

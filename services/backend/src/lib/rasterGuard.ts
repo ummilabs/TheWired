@@ -9,25 +9,29 @@
  *  - its pixel data is compressed too: 31 KB can be 16000 px square;
  *  - a progressive JPEG can carry hundreds of thousands of tiny scans, each a
  *    pass over the whole picture, and whatever follows its end marker (a
- *    second picture, a gain map) is decoded by some loaders as well.
+ *    second picture, a gain map) is decoded by some loaders as well;
+ *  - a colour profile is a program for the colour engine: 130 KB of lookup
+ *    tables takes it a minute to set up, and nothing can interrupt it.
  *
- * So the PNG is rebuilt from the chunks that make its pixels, the JPEG is cut
- * at its end marker and refused past MAX_JPEG_SCANS, and both report their
- * size and how many bytes a decoder holds per pixel.
+ * So both are rebuilt from the parts that make their pixels. The PNG keeps
+ * its header, palette, transparency and pixel data; the JPEG its tables,
+ * frame, scans and the three application segments that say how to read them
+ * (JFIF, Adobe, and EXIF for the orientation), cut at its end marker and
+ * refused past MAX_JPEG_SCANS. Both report their size and how many bytes a
+ * decode holds per pixel.
  *
- * The decoder must not see a marker or chunk this file didn't. The PNG it gets
- * is built here, chunk by chunk. The JPEG it gets ends where this walk ended,
- * and the walk refuses whatever it can't place (a marker it doesn't know,
- * bytes between segments, a file with no end marker), because a decoder that
- * skips such bytes to the next marker would find scans that were never
- * counted here.
+ * The decoder must not see a marker or chunk this file didn't. What it gets is
+ * built here, piece by piece, and the JPEG walk refuses whatever it can't
+ * place (a marker it doesn't know, bytes between segments, a file with no end
+ * marker), because a decoder that skips such bytes to the next marker would
+ * find scans that were never counted here.
  */
 
 export interface RasterInfo {
   format: "jpeg" | "png";
   width: number;
   height: number;
-  /** Bytes a decoder holds for one pixel of the picture at full size. Not
+  /** Bytes a decode holds for one pixel of the picture at full size. Not
    *  always whole: a JPEG's colour planes are often stored at half size. */
   bytesPerPixel: number;
   /** A sequential JPEG in one scan: a decoder can shrink it by 2, 4 or 8 as it
@@ -40,6 +44,9 @@ export interface RasterInfo {
 /** libjpeg-turbo writes ten scans for a progressive picture; libvips refuses
  *  past a hundred when it is strict. */
 export const MAX_JPEG_SCANS = 100;
+/** Chunks in a PNG, segments in a JPEG. An encoder writes a few hundred at
+ *  most; a file made of nothing but empty ones costs this walk time and memory. */
+export const MAX_PARTS = 8192;
 /** Orientation lives in `eXIf`; nothing larger than this is needed for it. */
 const MAX_EXIF_BYTES = 64 * 1024;
 
@@ -49,18 +56,23 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
 const PNG_PIXEL_CHUNKS = new Set(["IHDR", "PLTE", "tRNS", "IDAT", "IEND"]);
 /** Channels a decoder produces per PNG colour type (a palette becomes RGBA). */
 const PNG_CHANNELS: Record<number, number> = { 0: 1, 2: 3, 3: 4, 4: 2, 6: 4 };
+/** A 16-bit sample is two bytes in the file and, measured, costs the decode
+ *  and resize half as much again as two 8-bit ones. */
+const PNG_16_BIT_SAMPLE_BYTES = 3;
 
 function inspectPng(buf: Buffer): RasterInfo | null {
   const kept: Buffer[] = [PNG_SIGNATURE];
   let header: { width: number; height: number; channels: number; bytesPerSample: number } | null = null;
   /** A `tRNS` chunk gives greyscale and RGB pictures an alpha channel. */
   let transparency = false;
+  let parts = 0;
   let pos = PNG_SIGNATURE.length;
   while (pos + 12 <= buf.length) {
     const length = buf.readUInt32BE(pos);
     const type = buf.toString("latin1", pos + 4, pos + 8);
     const end = pos + 12 + length;
-    if (end > buf.length) return null;
+    parts += 1;
+    if (end > buf.length || parts > MAX_PARTS) return null;
     if (header && type === "IHDR") return null;
     if (!header) {
       if (type !== "IHDR" || length !== 13) return null;
@@ -69,7 +81,7 @@ function inspectPng(buf: Buffer): RasterInfo | null {
       const depth = buf[pos + 16];
       const channels = PNG_CHANNELS[buf[pos + 17]];
       if (width < 1 || height < 1 || !channels || ![1, 2, 4, 8, 16].includes(depth)) return null;
-      header = { width, height, channels, bytesPerSample: depth === 16 ? 2 : 1 };
+      header = { width, height, channels, bytesPerSample: depth === 16 ? PNG_16_BIT_SAMPLE_BYTES : 1 };
     }
     if (type === "tRNS") transparency = true;
     if (PNG_PIXEL_CHUNKS.has(type) || (type === "eXIf" && length <= MAX_EXIF_BYTES)) kept.push(buf.subarray(pos, end));
@@ -92,20 +104,31 @@ const SOS = 0xda;
  *  arithmetic-coded frames are not on this list, so they are refused. */
 const JPEG_SEQUENTIAL = new Set([0xc0, 0xc1]);
 const JPEG_PROGRESSIVE = 0xc2;
-/** The other segments a picture is made of: Huffman tables (0xC4),
- *  quantization tables (0xDB), the restart interval (0xDD), application data
- *  (0xE0–0xEF) and comments (0xFE). */
-const isPlainSegment = (marker: number) => marker === 0xc4 || marker === 0xdb || marker === 0xdd || (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+/** Huffman tables, quantization tables and the restart interval. */
+const isTable = (marker: number) => marker === 0xc4 || marker === 0xdb || marker === 0xdd;
+/** Application data (0xE0–0xEF) and comments (0xFE): nothing in them makes a
+ *  pixel, and all but the three in KEPT_APPLICATION_DATA are left out. */
+const isExtra = (marker: number) => (marker >= 0xe0 && marker <= 0xef) || marker === 0xfe;
+/** What a decoder reads to interpret the pixels: JFIF and Adobe say which
+ *  colour space the components are in, EXIF which way up the picture is. A
+ *  colour profile, XMP, a second picture's index and the rest are dropped. */
+const KEPT_APPLICATION_DATA: Array<[marker: number, starts: Buffer]> = [
+  [0xe0, Buffer.from("JFIF\0", "latin1")],
+  [0xe1, Buffer.from("Exif\0\0", "latin1")],
+  [0xee, Buffer.from("Adobe", "latin1")],
+];
 
 /** Where the entropy-coded data that starts at `pos` ends: the next marker
  *  that isn't a stuffed zero, a restart or a fill byte. */
 function endOfScanData(buf: Buffer, pos: number): number {
   for (;;) {
-    const at = buf.indexOf(0xff, pos);
-    if (at < 0 || at + 1 >= buf.length) return buf.length;
+    let at = buf.indexOf(0xff, pos);
+    if (at < 0) return buf.length;
+    // A run of 0xFF is fill; what follows the last one says what it is.
+    while (at + 1 < buf.length && buf[at + 1] === 0xff) at += 1;
+    if (at + 1 >= buf.length) return buf.length;
     const next = buf[at + 1];
     if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) pos = at + 2;
-    else if (next === 0xff) pos = at + 1;
     else return at;
   }
 }
@@ -117,6 +140,10 @@ function inspectJpeg(buf: Buffer): RasterInfo | null {
   let scans = 0;
   /** Every component is in the first scan: the picture can be decoded as it is read. */
   let oneScan = false;
+  /** The file without the segments left out: `buf` up to `from` is in `kept`. */
+  const kept: Buffer[] = [];
+  let from = 0;
+  let parts = 0;
   let pos = 2;
   while (pos + 2 <= buf.length) {
     if (buf[pos] !== 0xff) return null;
@@ -125,19 +152,23 @@ function inspectJpeg(buf: Buffer): RasterInfo | null {
       pos += 1; // a fill byte before the marker
       continue;
     }
+    const start = pos;
     pos += 2;
     if (marker === EOI) {
       if (!frame || scans === 0) return null;
+      kept.push(buf.subarray(from, pos));
       // A sequential picture in one scan is decoded straight to pixels, one
       // byte a component. Any other keeps every coefficient it has read, two
       // bytes each, until its last scan.
       const shrinksOnLoad = frame.sequential && oneScan && scans === 1;
       const bytesPerPixel = shrinksOnLoad ? frame.components : frame.planes * 2;
-      return { format: "jpeg", width: frame.width, height: frame.height, bytesPerPixel, shrinksOnLoad, data: buf.subarray(0, pos) };
+      const data = kept.length === 1 ? kept[0] : Buffer.concat(kept);
+      return { format: "jpeg", width: frame.width, height: frame.height, bytesPerPixel, shrinksOnLoad, data };
     }
     const isFrame = JPEG_SEQUENTIAL.has(marker) || marker === JPEG_PROGRESSIVE;
-    if (!isFrame && marker !== SOS && !isPlainSegment(marker)) return null;
-    if (pos + 2 > buf.length) return null;
+    if (!isFrame && marker !== SOS && !isTable(marker) && !isExtra(marker)) return null;
+    parts += 1;
+    if (pos + 2 > buf.length || parts > MAX_PARTS) return null;
     const length = buf.readUInt16BE(pos);
     if (length < 2 || pos + length > buf.length) return null;
     if (isFrame) {
@@ -163,6 +194,14 @@ function inspectJpeg(buf: Buffer): RasterInfo | null {
       }
       frame = { width, height, components, planes: samples / (widest * tallest), sequential: marker !== JPEG_PROGRESSIVE };
     }
+    if (isExtra(marker)) {
+      const body = buf.subarray(pos + 2, pos + length);
+      const keep = KEPT_APPLICATION_DATA.some(([m, starts]) => m === marker && body.subarray(0, starts.length).equals(starts));
+      if (!keep) {
+        kept.push(buf.subarray(from, start));
+        from = pos + length;
+      }
+    }
     pos += length;
     if (marker === SOS) {
       if (!frame || length < 3) return null;
@@ -184,15 +223,15 @@ export function inspectRaster(buf: Buffer): RasterInfo | null {
 }
 
 /**
- * The bytes a decoder holds while it reads `info` to fill a square of `box`
+ * The bytes a decode holds while it reads `info` to fill a square of `box`
  * px, cropped to cover it. A sequential JPEG is shrunk as it is read, by the
- * largest of 8, 4 and 2 that still leaves its short side at least `box`.
+ * largest of 8, 4 and 2 that leaves its short side more than `box`.
  */
 export function decodeBytes(info: RasterInfo, box: number): number {
   let shrink = 1;
   if (info.shrinksOnLoad) {
     const ratio = Math.min(info.width, info.height) / box;
-    shrink = ratio >= 8 ? 8 : ratio >= 4 ? 4 : ratio >= 2 ? 2 : 1;
+    shrink = ratio > 8 ? 8 : ratio > 4 ? 4 : ratio > 2 ? 2 : 1;
   }
   return Math.ceil(info.width / shrink) * Math.ceil(info.height / shrink) * info.bytesPerPixel;
 }
