@@ -561,18 +561,32 @@ function inputFor(page: Page, L: Look): CardInput | null {
   }
 }
 
-async function picturesFor(L: Look, c: CardInput): Promise<Pictures> {
-  const box = (size: number) => ({ size, background: L.bg });
+/** The card's pictures, and whether each could be checked. When the database
+ *  couldn't say whether one is public, the card goes without it and `checked`
+ *  is false, so that card isn't kept. */
+async function picturesFor(L: Look, c: CardInput): Promise<{ pics: Pictures; checked: boolean }> {
+  let checked = true;
+  const load = (url: string | null, size: number) =>
+    localImage(url, { size, background: L.bg }).catch((err: unknown) => {
+      checked = false;
+      console.warn("[share] card picture left out, the blob gate failed:", (err as Error).message);
+      return null;
+    });
+  let pics: Pictures;
   switch (c.kind) {
     case "note":
     case "article":
     case "profile":
-      return { author: await localImage(c.author.picture, box(AVATAR_PX)), cover: null };
+      pics = { author: await load(c.author.picture, AVATAR_PX), cover: null };
+      break;
     case "music":
-      return { author: null, cover: await localImage(c.cover, box(MUSIC_COVER_PX)) };
+      pics = { author: null, cover: await load(c.cover, MUSIC_COVER_PX) };
+      break;
     case "space":
-      return { author: null, cover: await localImage(c.picture, box(SPACE_ICON_PX)) };
+      pics = { author: null, cover: await load(c.picture, SPACE_ICON_PX) };
+      break;
   }
+  return { pics, checked };
 }
 
 async function render(L: Look, tree: Node): Promise<Buffer> {
@@ -592,6 +606,8 @@ const CACHE_MAX = 200;
  *  renders after this, and out of downstream caches an hour later. */
 const CACHE_TTL_MS = 10 * 60_000;
 const cache = new Map<string, { png: Buffer; at: number }>();
+/** Renders under way, by cache key: requests for the same card share one. */
+const rendering = new Map<string, Promise<Buffer>>();
 const generic = new Map<ShareBrand, Promise<Buffer>>();
 
 const MAX_CONCURRENT = 2;
@@ -642,17 +658,27 @@ export async function renderOgImage(page: Page, brand: ShareBrand = "soot"): Pro
     if (Date.now() - hit.at < CACHE_TTL_MS) return hit.png;
     cache.delete(key);
   }
-  try {
+  let job = rendering.get(key);
+  if (!job) {
     // The pictures are decoded inside the slot too: that is the other half of
     // a render's memory, and the cap is what bounds it.
-    const png = await withSlot(async () => render(L, cardTree(L, input, await picturesFor(L, input))));
-    cache.set(key, { png, at: Date.now() });
-    while (cache.size > CACHE_MAX) {
-      const oldest = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-    return png;
+    job = withSlot(async () => {
+      const { pics, checked } = await picturesFor(L, input);
+      const png = await render(L, cardTree(L, input, pics));
+      if (checked) {
+        cache.set(key, { png, at: Date.now() });
+        while (cache.size > CACHE_MAX) {
+          const oldest = cache.keys().next().value;
+          if (oldest === undefined) break;
+          cache.delete(oldest);
+        }
+      }
+      return png;
+    }).finally(() => rendering.delete(key));
+    rendering.set(key, job);
+  }
+  try {
+    return await job;
   } catch {
     return genericOgImage(brand);
   }

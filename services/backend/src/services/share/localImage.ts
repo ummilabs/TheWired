@@ -7,16 +7,16 @@
  *
  * Two rules, both because a card is public and anyone can ask for one:
  *
- *  - Only a blob the blob route would serve to anyone is drawn: it has a row,
- *    and the read gate (services/blobReadAccess.ts) calls it public for a
- *    request with no token and no viewer. A private or members-only picture is
- *    left out like a remote one. Naming its URL in a public profile or event
- *    must not publish it.
- *  - The stored bytes never reach the renderer. What a picture costs to draw
- *    is its decoded size, not its file size (a 31 KB PNG can be 16000 px
- *    square, over a gigabyte once decoded), so a picture with too many pixels
- *    is refused from its header, and the rest are re-encoded as a JPEG no
- *    larger than the box the card draws them in.
+ *  - Only a blob the blob route would serve to anyone is drawn: it has a row
+ *    and a file, and the read gate (services/blobReadAccess.ts) calls it public
+ *    for a request with no token and no viewer. A private or members-only
+ *    picture is left out like a remote one. Naming its URL in a public profile
+ *    or event must not publish it.
+ *  - The stored bytes never reach the renderer, and only what makes the pixels
+ *    reaches the decoder (lib/rasterGuard.ts). What a picture costs to draw is
+ *    its decoded size, not its file size, so one that would cost too much is
+ *    refused from its header, and the rest are re-encoded as a JPEG no larger
+ *    than the box the card draws them in.
  */
 import sharp from "sharp";
 import { readFile, stat } from "node:fs/promises";
@@ -25,20 +25,25 @@ import { eq } from "drizzle-orm";
 import { config } from "../../config.js";
 import { db } from "../../db/connection.js";
 import { blobs } from "../../db/schema/blobs.js";
+import { decodeBytes, inspectRaster } from "../../lib/rasterGuard.js";
 import { authorizeBlobRead } from "../blobReadAccess.js";
 
 const BLOB_PATH = /^\/([0-9a-f]{64})(?:\.[a-z0-9]{1,5})?$/;
 /** Larger originals are skipped rather than read into memory. */
 const MAX_BYTES = 4 * 1024 * 1024;
-/** 4096², for a baseline JPEG only: it is shrunk as it is read, so it is never
- *  held at full size. */
+/** 4096²: no picture with more pixels is opened. */
 export const MAX_INPUT_PIXELS = 4096 * 4096;
-/** Everything else is held whole while it is decoded, at up to 8 bytes a pixel
- *  (16-bit RGBA) and more when interlaced: every PNG, and a progressive JPEG. */
-export const MAX_WHOLE_PIXELS = 2048 * 2048;
+/** What a decoder may hold for one picture: 2048² at 16-bit RGBA, about 3300²
+ *  at 8-bit RGB, any baseline JPEG that fits the other two limits. Measured,
+ *  a decode at this limit peaks 60 to 90 MB over an idle process. */
+export const MAX_DECODE_BYTES = 32 * 1024 * 1024;
+/** Longer or taller than this is refused: a card shows a square, and a
+ *  decoder's memory grows with the width of a row. */
+export const MAX_ASPECT = 4;
 /** The largest box a card may ask for. */
 const MAX_BOX = 1024;
-/** A decode that takes longer than this is abandoned. */
+/** Stops a slow PNG decode or resize. It can't interrupt a JPEG's scans, which
+ *  is why rasterGuard counts them. */
 const DECODE_TIMEOUT_S = 5;
 
 /** The box a card draws a picture in. */
@@ -63,19 +68,17 @@ export function ownBlobSha(url: string | null | undefined): string | null {
   return BLOB_PATH.exec(u.pathname)?.[1] ?? null;
 }
 
-/** Would `GET /<sha>` with no token and no viewer serve this blob, cacheably? */
-async function servedToAnyone(sha: string): Promise<boolean> {
+/** Would `GET /<sha>` with no token and no viewer serve this blob, cacheably?
+ *  Rejects when the database can't be asked. */
+async function servedToAnyone(sha: string, original: string): Promise<boolean> {
   const [row] = await db.select({ sha256: blobs.sha256 }).from(blobs).where(eq(blobs.sha256, sha)).limit(1);
   if (!row) return false;
   const access = await authorizeBlobRead(sha, {});
   // `gated` covers log mode too: the route serves such a read, but never to a
   // shared cache, and a card is one.
-  return access.ok && !access.gated;
-}
-
-function isJpegOrPng(buf: Buffer): boolean {
-  if (buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
-  return buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (!access.ok || access.gated) return false;
+  // The route answers 404 without the original, whatever variants are left.
+  return stat(original).then((s) => s.isFile(), () => false);
 }
 
 async function readCapped(path: string): Promise<Buffer | null> {
@@ -88,21 +91,23 @@ async function readCapped(path: string): Promise<Buffer | null> {
   }
 }
 
-/** `buf` cropped to the box and re-encoded. Rejects on a picture that won't
- *  be decoded: too many pixels, damaged, or too slow. */
-async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer> {
+/** `buf` cropped to the box and re-encoded, or null for a picture that isn't
+ *  a JPEG or PNG or would cost too much to decode. Rejects when the decode
+ *  fails: damaged, or too slow. */
+async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer | null> {
   const size = Math.min(MAX_BOX, Math.max(1, Math.round(box.size)));
-  const image = sharp(buf, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true });
-  // Read from the header, before any pixel is decoded.
-  const { width = 0, height = 0, format, isProgressive } = await image.metadata();
-  const pixels = width * height;
-  const limit = format === "jpeg" && !isProgressive ? MAX_INPUT_PIXELS : MAX_WHOLE_PIXELS;
-  if (pixels <= 0 || pixels > limit) throw new Error("picture has too many pixels for a card");
-  return image
+  const info = inspectRaster(buf);
+  if (!info) return null;
+  const { width, height } = info;
+  if (width * height > MAX_INPUT_PIXELS) return null;
+  if (Math.max(width, height) > MAX_ASPECT * Math.min(width, height)) return null;
+  if (decodeBytes(info, size) > MAX_DECODE_BYTES) return null;
+  return sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true })
     .autoOrient()
     .resize({ width: size, height: size, fit: "cover", withoutEnlargement: true })
     .flatten({ background: box.background })
-    .jpeg({ quality: 88 })
+    // Full-resolution chroma: at these sizes 4:2:0 smears a logo's edges.
+    .jpeg({ quality: 88, chromaSubsampling: "4:4:4" })
     .timeout({ seconds: DECODE_TIMEOUT_S })
     .toBuffer();
 }
@@ -110,25 +115,21 @@ async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer> {
 /**
  * A data: URI for one of our blob URLs, sized for `box`, or null: not ours,
  * not public, missing, too big (bytes or pixels), or not a JPEG/PNG. Prefers
- * the 1024 px JPEG a music cover gets on upload. Never throws.
+ * the 1024 px JPEG a music cover gets on upload. Rejects only when the
+ * database can't be asked whether the blob is public.
  */
 export async function localImage(url: string | null | undefined, box: PictureBox): Promise<string | null> {
   const sha = ownBlobSha(url);
   if (!sha) return null;
-  try {
-    if (!(await servedToAnyone(sha))) return null;
-    const dir = resolve(process.cwd(), config.blobDir);
-    for (const path of [join(dir, "covers", sha, "1024.jpg"), join(dir, sha)]) {
-      const buf = await readCapped(path);
-      if (!buf || !isJpegOrPng(buf)) continue;
-      try {
-        return `data:image/jpeg;base64,${(await fitted(buf, box)).toString("base64")}`;
-      } catch {
-        // This copy can't be drawn; the other one may be.
-      }
-    }
-  } catch {
-    // The gate couldn't be asked: the card goes without the picture.
+  const dir = resolve(process.cwd(), config.blobDir);
+  const original = join(dir, sha);
+  if (!(await servedToAnyone(sha, original))) return null;
+  for (const path of [join(dir, "covers", sha, "1024.jpg"), original]) {
+    const buf = await readCapped(path);
+    if (!buf) continue;
+    // A copy that fails to decode is skipped; the other one may be drawn.
+    const out = await fitted(buf, box).catch(() => null);
+    if (out) return `data:image/jpeg;base64,${out.toString("base64")}`;
   }
   return null;
 }
