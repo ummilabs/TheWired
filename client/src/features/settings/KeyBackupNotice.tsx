@@ -12,8 +12,8 @@ interface KeyBackupNoticeProps {
 /**
  * Asks the user to back up the identity key and confirm it. The key exists only
  * on this computer, so without a backup a lost disk is a lost identity. Where
- * the key is stored, and whether a plaintext copy exists, is `KeyStorageNotice`'s
- * job: confirming a backup doesn't change it.
+ * the key is stored, and why a plaintext copy exists, is `KeyStorageNotice`'s
+ * job. Confirming here is what lets a signed build delete that copy.
  */
 export function KeyBackupNotice({ status, canConfirm, onConfirm }: KeyBackupNoticeProps) {
   if (status.backedUp) {

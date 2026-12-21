@@ -45,7 +45,12 @@ const FALLBACK_COPY: Record<KeyFallbackReason, string> = {
     "The OS keychain refused your key, so The Wired saved it in a file on this computer instead. Other programs running as you, and backups of this computer, can read that file. The Wired tries the keychain again each time it starts and deletes the file once that works.",
   keychain_unverified:
     "Your key is in the OS keychain, but it couldn't be read back to check it (a cancelled Touch ID prompt does this), so a copy is also kept in a file on this computer. Other programs running as you can read that file. The Wired checks again next time it starts and deletes the file once the keychain copy reads back.",
+  backup_not_confirmed:
+    "You haven't confirmed a backup yet, so The Wired also keeps a copy of your key in a file on this computer: if the keychain copy were ever lost, that file is what keeps your account. Other programs running as you can read it. It is deleted once you confirm a backup.",
 };
+
+/** A file that is there by design, not because something went wrong. */
+const EXPECTED_FILE: ReadonlySet<KeyFallbackReason> = new Set(["unsigned_build", "backup_not_confirmed"]);
 
 /**
  * Where the identity key lives (Settings → Security). A key that lost Touch
@@ -55,7 +60,8 @@ const FALLBACK_COPY: Record<KeyFallbackReason, string> = {
 export function KeyStorageNotice({ status }: { status: KeyBackupStatus }) {
   const tier = status.keychainTier ? TIER_COPY[status.keychainTier] : null;
   const reason = status.fallbackReason;
-  const warn = (tier?.downgraded ?? false) || (reason !== null && reason !== "unsigned_build");
+  const fileIsAProblem = reason !== null && !EXPECTED_FILE.has(reason);
+  const warn = (tier?.downgraded ?? false) || fileIsAProblem;
   if (!tier && !reason) return null;
 
   return (
@@ -87,7 +93,7 @@ export function KeyStorageNotice({ status }: { status: KeyBackupStatus }) {
       )}
       {reason && (
         <p
-          className={reason === "unsigned_build" ? "text-xs text-muted" : "text-xs text-amber-200/90"}
+          className={fileIsAProblem ? "text-xs text-amber-200/90" : "text-xs text-muted"}
           data-testid="key-storage-file"
           data-reason={reason}
         >

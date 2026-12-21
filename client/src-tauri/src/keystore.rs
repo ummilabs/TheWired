@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 const SERVICE_NAME: &str = "app.thewired.desktop";
 
 /// Set by the release workflow (`WIRED_SIGNED_RELEASE=1`) for CI-built, signed
-/// bundles. Only such builds may go without the plaintext identity-key file.
+/// bundles. Only such builds may go without the plaintext identity-key file,
+/// and only for a key whose backup is confirmed (see `fallback_policy`).
 /// On macOS, Data Protection keychain items are bound to the app's code
 /// signature, so an ad-hoc/dev build without the file would lose the key on the
 /// next rebuild. Windows Credential Manager and Linux Secret Service are not
@@ -68,6 +69,9 @@ pub enum FallbackReason {
     KeychainWriteFailed,
     /// The keychain took the key but it didn't read back identical (or the read was cancelled).
     KeychainUnverified,
+    /// Nobody has confirmed a backup of this key, so the file stays as the
+    /// second copy, however good the keychain copy is.
+    BackupNotConfirmed,
 }
 
 /// What a keychain write plus read-back proved about an identity key.
@@ -77,8 +81,9 @@ enum KeychainCheck {
     Verified,
     /// The keychain refused the write.
     WriteFailed,
-    /// Written, but not read back identical. Unsigned builds skip the read-back
-    /// (it can prompt and changes nothing there) and land here too.
+    /// Written, but not read back identical. Where the read-back could change
+    /// nothing (an unsigned build, a key with no confirmed backup) it is
+    /// skipped, since it can prompt, and the key lands here too.
     Unverified,
 }
 
@@ -86,23 +91,28 @@ enum KeychainCheck {
 enum FallbackPolicy {
     /// (Re)write the plaintext file: the keychain alone can't be trusted with this key.
     Keep(FallbackReason),
-    /// Delete the plaintext file: the keychain copy is proven on a signed build.
+    /// Delete the plaintext file: a signed build, a keychain copy that read
+    /// back, and a confirmed backup.
     Drop,
 }
 
-/// Decide whether an identity key's plaintext file must exist.
-/// - Unsigned/dev builds always keep it: the keychain item is bound to a code
-///   signature that changes with every rebuild, and losing the file loses the key.
-/// - Signed builds keep it only while the keychain copy is not proven (the
-///   write failed, or the read-back didn't match), and drop it once it is.
-///   Whether the user ticked "I've saved my key" plays no part.
-fn fallback_policy(check: KeychainCheck, signed_release: bool) -> FallbackPolicy {
+/// Decide whether an identity key's plaintext file must exist. The file is the
+/// second copy of a key that exists nowhere else, so the app removes it only
+/// when ALL of these hold, and keeps (or rewrites) it otherwise:
+/// - a signed release build: an unsigned/dev build's keychain item is bound to
+///   a code signature that changes with every rebuild;
+/// - the keychain copy read back identical;
+/// - the person confirmed they hold a backup (or imported the key, which shows
+///   they have it). Without one the keychain would be the only copy, and a
+///   keychain reset, a new computer or a changed signature would end the account.
+fn fallback_policy(check: KeychainCheck, backed_up: bool, signed_release: bool) -> FallbackPolicy {
     if !signed_release {
         return FallbackPolicy::Keep(FallbackReason::UnsignedBuild);
     }
     match check {
-        KeychainCheck::Verified => FallbackPolicy::Drop,
         KeychainCheck::WriteFailed => FallbackPolicy::Keep(FallbackReason::KeychainWriteFailed),
+        _ if !backed_up => FallbackPolicy::Keep(FallbackReason::BackupNotConfirmed),
+        KeychainCheck::Verified => FallbackPolicy::Drop,
         KeychainCheck::Unverified => FallbackPolicy::Keep(FallbackReason::KeychainUnverified),
     }
 }
@@ -195,6 +205,18 @@ fn validate_secret_key(key: &str) -> Result<String, String> {
     Ok(key.to_string())
 }
 
+/// Validate a `pubkey` argument at the IPC boundary: 64 lowercase hex
+/// characters, the only form the app uses. It becomes part of keychain account
+/// names and of file names under the app data dir, so nothing else gets that far.
+fn validate_pubkey(pubkey: &str) -> Result<(), String> {
+    let ok = pubkey.len() == 64 && pubkey.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    if ok {
+        Ok(())
+    } else {
+        Err("invalid public key".to_string())
+    }
+}
+
 /// Fallback file for a (validated) secret key inside `dir` — a pure helper so
 /// the path shape is unit-testable without an app handle.
 fn secret_fallback_path_in(dir: &Path, key: &str) -> PathBuf {
@@ -243,6 +265,9 @@ mod platform {
     fn is_not_found(e: &security_framework::base::Error) -> bool {
         e.code() == ITEM_NOT_FOUND
     }
+
+    /// errSecMissingEntitlement: this build cannot use the Data Protection keychain.
+    const MISSING_ENTITLEMENT: i32 = -34018;
 
     /// Check if the key marker exists in the Data Protection keychain.
     /// The marker has no biometric access control — no auth prompt is triggered.
@@ -502,6 +527,35 @@ mod platform {
         Ok(())
     }
 
+    /// Whether either keychain still has an item for `account`, asked after a
+    /// delete so that "removed" is only said when it is true. Attribute-only
+    /// searches: no secret is read, so nothing prompts.
+    pub fn key_item_exists(service: &str, account: &str) -> Result<bool, String> {
+        use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
+
+        for data_protection in [true, false] {
+            let mut q = ItemSearchOptions::new();
+            q.class(ItemClass::generic_password())
+                .service(service)
+                .account(account)
+                .load_attributes(true)
+                .limit(Limit::All);
+            if data_protection {
+                q.ignore_legacy_keychains();
+            }
+            match q.search() {
+                Ok(found) if !found.is_empty() => return Ok(true),
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                // A Data Protection keychain this build cannot use never took
+                // the key either.
+                Err(e) if data_protection && e.code() == MISSING_ENTITLEMENT => {}
+                Err(e) => return Err(format!("keychain search failed ({})", e.code())),
+            }
+        }
+        Ok(false)
+    }
+
     /// Read key from the legacy keychain (old keyring crate storage).
     /// Does NOT set use_protected_keychain so it searches the legacy keychain.
     /// On unsigned dev builds this may trigger one macOS password dialog.
@@ -609,6 +663,20 @@ mod platform {
         Ok(())
     }
 
+    /// Whether the store still has an item for `account`, asked after a
+    /// delete. An error means the store could not be reached, so it cannot say.
+    pub fn key_item_exists(service: &str, account: &str) -> Result<bool, String> {
+        let entry = Entry::new(service, account).map_err(|e| e.to_string())?;
+        match entry.get_password() {
+            Ok(pw) => {
+                drop(zeroize::Zeroizing::new(pw));
+                Ok(true)
+            }
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     pub fn read_legacy_key(_service: &str, _account: &str) -> Result<Option<Vec<u8>>, String> {
         Ok(None) // No migration needed on non-macOS
     }
@@ -621,22 +689,50 @@ mod platform {
 // ─── Account list persistence ───────────────────────────────────────────
 
 /// `<platform app-data root>/app.thewired.desktop` — home of the account list,
-/// fallback key files, transport-secret fallbacks and backup-ack markers.
+/// fallback key files, transport-secret fallbacks, backup-ack markers and tier
+/// records.
 fn app_data_dir() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    let mut dir = PathBuf::from(home);
-    #[cfg(target_os = "macos")]
-    dir.push("Library/Application Support");
-    #[cfg(target_os = "linux")]
-    dir.push(".local/share");
-    #[cfg(target_os = "windows")]
-    dir.push("AppData/Roaming");
-    dir.push(SERVICE_NAME);
-    Some(dir)
+    resolve_app_data_dir(std::env::consts::OS, |name| {
+        std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from)
+    })
 }
 
-fn account_list_path() -> Option<PathBuf> {
-    Some(app_data_dir()?.join(format!("account_list{}.json", instance_suffix())))
+/// `app_data_dir` for a given platform and environment.
+///
+/// `HOME` decides wherever it is set, as it always has. A Windows app started
+/// from the Start menu has no `HOME`, and used to get no data dir at all: no
+/// key file, no backup marker, no tier record, and nowhere for a key the
+/// credential store refused. There it is the per-user local app data folder
+/// (not the roaming one: a roaming profile would copy a key file to a server).
+fn resolve_app_data_dir(os: &str, env: impl Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let root = match (env("HOME"), os) {
+        (Some(home), "macos") => home.join("Library/Application Support"),
+        (Some(home), "linux") => home.join(".local/share"),
+        (Some(home), "windows") => home.join("AppData/Roaming"),
+        (Some(home), _) => home,
+        (None, "windows") => match env("LOCALAPPDATA") {
+            Some(local) => local,
+            None => env("USERPROFILE")?.join("AppData").join("Local"),
+        },
+        (None, _) => return None,
+    };
+    Some(root.join(SERVICE_NAME))
+}
+
+fn account_list_path_in(dir: &Path) -> PathBuf {
+    dir.join(format!("account_list{}.json", instance_suffix()))
+}
+
+/// The account list as the file under `dir` has it; `None` when there is no
+/// readable list file.
+fn read_account_list_file_in(dir: &Path) -> Option<Vec<String>> {
+    let json = std::fs::read_to_string(account_list_path_in(dir)).ok()?;
+    serde_json::from_str::<Vec<String>>(&json).ok()
+}
+
+fn write_account_list_file_in(dir: &Path, list: &[String]) -> std::io::Result<()> {
+    let json = serde_json::to_string(list).unwrap_or_else(|_| "[]".to_string());
+    write_private(&account_list_path_in(dir), json.as_bytes())
 }
 
 fn load_account_list() -> Vec<String> {
@@ -650,14 +746,7 @@ fn load_account_list() -> Vec<String> {
         }
     }
     // Fallback file
-    if let Some(path) = account_list_path() {
-        if let Ok(json) = std::fs::read_to_string(&path) {
-            if let Ok(list) = serde_json::from_str::<Vec<String>>(&json) {
-                return list;
-            }
-        }
-    }
-    Vec::new()
+    app_data_dir().and_then(|dir| read_account_list_file_in(&dir)).unwrap_or_default()
 }
 
 fn save_account_list(list: &[String]) {
@@ -669,12 +758,59 @@ fn save_account_list(list: &[String]) {
     let _ = platform::store_key(SERVICE_NAME, &acct, &marker, json.as_bytes());
 
     // Always save fallback file
-    if let Some(path) = account_list_path() {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+    if let Some(dir) = app_data_dir() {
+        if let Err(e) = write_account_list_file_in(&dir, list) {
+            log::warn!("Failed to write the account list file: {e}");
         }
-        let _ = std::fs::write(&path, &json);
     }
+}
+
+/// The account list for a screen that only shows it (the login screen's "keys
+/// on this computer"): from the file where there is one, since the keychain
+/// copy can sit behind an auth prompt on macOS.
+fn load_account_list_quietly() -> Vec<String> {
+    app_data_dir()
+        .and_then(|dir| read_account_list_file_in(&dir))
+        .unwrap_or_else(load_account_list)
+}
+
+/// Pubkeys with a key file in `dir`, for the instance `suffix` names.
+fn pubkeys_with_key_files_in(dir: &Path, suffix: &str) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let tail = format!("{suffix}.key");
+    let mut found: Vec<String> = entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|name| {
+            let pubkey = name.strip_prefix("nostr_pk_")?.strip_suffix(&tail)?;
+            let is_pubkey = pubkey.len() == 64 && pubkey.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            is_pubkey.then(|| pubkey.to_string())
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// Every account the keystore can offer: the saved list, then any key file
+/// the list does not name. The list is one small file and one keychain item;
+/// losing it must not hide a key that is still on the disk.
+fn known_accounts(listed: Vec<String>, on_disk: Vec<String>) -> Vec<String> {
+    let mut all = listed;
+    for pubkey in on_disk {
+        if !all.contains(&pubkey) {
+            all.push(pubkey);
+        }
+    }
+    all
+}
+
+/// What the login screen and Add Account are offered, from `dir`: the list
+/// file (the keychain's copy, `keychain_list`, only when there is no file),
+/// then any key file the list does not name.
+fn accounts_offered_in(dir: &Path, keychain_list: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    let listed = read_account_list_file_in(dir).unwrap_or_else(keychain_list);
+    known_accounts(listed, pubkeys_with_key_files_in(dir, &instance_suffix()))
 }
 
 fn add_to_account_list(pubkey: &str) {
@@ -750,8 +886,8 @@ fn fallback_key_path_for(pubkey: &str) -> Option<PathBuf> {
 
 /// Marker file recording that the user confirmed they hold a backup of this
 /// key (onboarding checkbox, Settings "I've saved my key", or an import — which
-/// proves possession). Drives the Settings backup reminder; it plays no part in
-/// whether the plaintext file exists (see `fallback_policy`).
+/// proves possession). Drives the Settings backup reminder, and is one of the
+/// three conditions for removing the plaintext file (see `fallback_policy`).
 fn backup_ack_path_in(dir: &Path, pubkey: &str) -> PathBuf {
     dir.join(format!("nostr_backup_ack_{}{}", pubkey, instance_suffix()))
 }
@@ -782,8 +918,12 @@ fn delete_backup_ack(pubkey: &str) {
 }
 
 /// Legacy fallback path (single-key era)
+fn legacy_fallback_key_path_in(dir: &Path) -> PathBuf {
+    dir.join(format!("{}.key", get_legacy_key_account()))
+}
+
 fn legacy_fallback_key_path() -> Option<PathBuf> {
-    Some(app_data_dir()?.join(format!("{}.key", get_legacy_key_account())))
+    Some(legacy_fallback_key_path_in(&app_data_dir()?))
 }
 
 fn read_fallback_key_for(pubkey: &str) -> Option<SecretKey> {
@@ -808,7 +948,7 @@ fn read_legacy_fallback_key() -> Option<SecretKey> {
 
 /// Restrict a plaintext key or secret file (and its parent dir) to owner-only
 /// on Unix. Unsigned/dev builds always keep the identity-key file; signed builds
-/// write it only when the keychain write or its read-back fails (see
+/// keep it until a backup is confirmed and the keychain copy reads back (see
 /// `fallback_policy`), and transport secrets get one only when the keychain
 /// can't round-trip them (`keystore_set_secret`). When such a file must exist
 /// it should at least not be group/other-readable. Owner-only does not stop
@@ -829,24 +969,66 @@ fn harden_perms(path: &std::path::Path) {
     }
 }
 
-/// Write a secret file that is owner-only from the moment it exists. On Unix
-/// the file is created with mode 0600 (no umask window); `harden_perms` then
-/// also tightens the parent directory. Truncates any existing file.
+/// The temp file a private write goes through, next to its target.
+fn private_tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".tmp");
+    path.with_file_name(name)
+}
+
+/// Remove a private file and the temp file a failed write may have left
+/// beside it: a deleted key must not survive in a `.tmp`.
+fn remove_private_file(path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(private_tmp_path(path));
+}
+
+/// One private write at a time: each target has a single temp file.
+static PRIVATE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Write a secret file that is owner-only from the moment it exists, without
+/// ever leaving its target half-written. The target may be the only copy of an
+/// identity key, so the new content goes to a temp file beside it (created
+/// with mode 0600 on Unix, no umask window), is flushed to disk, and is then
+/// renamed over the target: a full disk or a crash leaves the old file whole.
+/// A target that already holds exactly `contents` is not written at all.
 fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    let _one_at_a_time = PRIVATE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    if std::fs::read(path).map(Zeroizing::new).is_ok_and(|existing| existing.as_slice() == contents) {
+        harden_perms(path);
+        return Ok(());
     }
-    let mut f = opts.open(path)?;
-    f.write_all(contents)?;
-    f.sync_all()?;
+
+    let tmp = private_tmp_path(path);
+    let write_tmp = || -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(contents)?;
+        f.sync_all()
+    };
+    if let Err(e) = write_tmp().and_then(|()| std::fs::rename(&tmp, path)) {
+        // Whatever is at the temp path is ours to clear, unless something else
+        // put a directory there (then it stays, and so does the error).
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    // Make the rename itself durable (Unix: the directory entry is data too).
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
     harden_perms(path);
     Ok(())
 }
@@ -903,6 +1085,23 @@ fn read_key_tier_in(dir: &Path, pubkey: &str) -> Option<KeychainTier> {
     KeychainTier::parse(&std::fs::read_to_string(key_tier_path_in(dir, pubkey)).ok()?)
 }
 
+/// A key the keychain just gave back is not "file only". A record that says
+/// so is from a launch where the store could not be written (it was locked or
+/// not running), and Settings would go on saying the key is only in a file.
+/// Where the platform has one tier it is recorded; on macOS a read does not
+/// say which tier answered, so the record is removed rather than guessed.
+fn correct_stale_tier_in(dir: &Path, pubkey: &str, only_tier: Option<KeychainTier>) {
+    if read_key_tier_in(dir, pubkey) != Some(KeychainTier::FileOnly) {
+        return;
+    }
+    match only_tier {
+        Some(tier) => record_key_tier_in(dir, pubkey, tier),
+        None => {
+            let _ = std::fs::remove_file(key_tier_path_in(dir, pubkey));
+        }
+    }
+}
+
 fn delete_key_tier(pubkey: &str) {
     if let Some(dir) = app_data_dir() {
         let _ = std::fs::remove_file(key_tier_path_in(&dir, pubkey));
@@ -922,12 +1121,13 @@ fn key_tier_for(pubkey: &str) -> Option<KeychainTier> {
 }
 
 /// Make `policy` true on disk under `dir`: write the owner-only plaintext file,
-/// or remove it.
-fn apply_fallback_policy_in(dir: &Path, pubkey: &str, hex_str: &str, policy: FallbackPolicy) {
+/// or remove it. Returns whether the file now holds this key, which is read
+/// from the file rather than taken from a write that reported success.
+fn apply_fallback_policy_in(dir: &Path, pubkey: &str, hex_str: &str, policy: FallbackPolicy) -> bool {
     let path = fallback_key_path_in(dir, pubkey);
     match policy {
         FallbackPolicy::Keep(reason) => {
-            if reason != FallbackReason::UnsignedBuild {
+            if matches!(reason, FallbackReason::KeychainWriteFailed | FallbackReason::KeychainUnverified) {
                 log::warn!(
                     "keeping a plaintext copy of identity key {} ({:?})",
                     &pubkey[..12.min(pubkey.len())],
@@ -935,17 +1135,21 @@ fn apply_fallback_policy_in(dir: &Path, pubkey: &str, hex_str: &str, policy: Fal
                 );
             }
             if let Err(e) = write_private(&path, hex_str.as_bytes()) {
-                log::warn!("Failed to write fallback key file: {e}");
+                log::error!("Failed to write fallback key file: {e}");
             }
+            std::fs::read(&path)
+                .map(Zeroizing::new)
+                .is_ok_and(|read| read.as_slice() == hex_str.as_bytes())
         }
         FallbackPolicy::Drop => {
             if path.exists() {
                 log::info!(
-                    "keychain copy verified: removing plaintext key file for {}",
+                    "keychain copy verified and backup confirmed: removing plaintext key file for {}",
                     &pubkey[..12.min(pubkey.len())]
                 );
-                let _ = std::fs::remove_file(&path);
             }
+            remove_private_file(&path);
+            false
         }
     }
 }
@@ -955,22 +1159,34 @@ fn apply_fallback_policy_in(dir: &Path, pubkey: &str, hex_str: &str, policy: Fal
 struct PersistOutcome {
     tier: KeychainTier,
     policy: FallbackPolicy,
+    /// Some store provably holds the key: the file holds it, or the keychain
+    /// copy read back identical. False means the key exists in memory only.
+    durable: bool,
 }
 
 /// Store an identity key in the keychain, record the tier it landed in, and
 /// settle its plaintext file under `dir`. `store` writes the keychain item and
-/// returns its tier; `read_back` reads it again. Only signed builds read back:
-/// on macOS the read can prompt for Touch ID, and unsigned builds keep the file
-/// whatever it says. A key that loses the read-back (or whose prompt the user
-/// dismisses) keeps its file until the next launch reads the keychain copy.
+/// returns its tier; `read_back` reads it again and is called at most once.
+///
+/// The read-back can prompt (Touch ID on macOS), so it runs only where its
+/// answer matters: on a signed build for a key with a confirmed backup, where
+/// a match lets the file go, and for a key whose file could not be written,
+/// where the keychain copy is the only one and has to be known good.
 fn persist_identity_key_in(
     dir: &Path,
     pubkey: &str,
     hex_str: &str,
     signed_release: bool,
+    backed_up: bool,
     store: impl FnOnce() -> Result<KeychainTier, String>,
     read_back: impl FnOnce() -> Option<Zeroizing<Vec<u8>>>,
 ) -> PersistOutcome {
+    let mut read_back = Some(read_back);
+    let mut keychain_reads_back = || {
+        read_back
+            .take()
+            .is_some_and(|read| read().is_some_and(|got| got.as_slice() == hex_str.as_bytes()))
+    };
     let (tier, check) = match store() {
         Err(e) => {
             log::error!("Failed to persist identity key to the keychain: {e}");
@@ -980,9 +1196,7 @@ fn persist_identity_key_in(
             if tier != KeychainTier::Biometric && tier != KeychainTier::OsStore {
                 log::warn!("identity key stored without Touch ID (tier: {})", tier.as_str());
             }
-            let check = if !signed_release {
-                KeychainCheck::Unverified
-            } else if read_back().is_some_and(|read| read.as_slice() == hex_str.as_bytes()) {
+            let check = if signed_release && backed_up && keychain_reads_back() {
                 KeychainCheck::Verified
             } else {
                 KeychainCheck::Unverified
@@ -990,10 +1204,27 @@ fn persist_identity_key_in(
             (tier, check)
         }
     };
-    record_key_tier_in(dir, pubkey, tier);
-    let policy = fallback_policy(check, signed_release);
-    apply_fallback_policy_in(dir, pubkey, hex_str, policy);
-    PersistOutcome { tier, policy }
+    // A write that failed says nothing about an item an earlier launch stored
+    // (the store may be locked today, or not running). The record of that one
+    // stays: "file only" is what lets a key be removed without the store
+    // confirming it (`remove_account_key_in`), so it must not be written over
+    // a record that the store took the key.
+    let stored_before = check == KeychainCheck::WriteFailed
+        && read_key_tier_in(dir, pubkey).is_some_and(|known| known != KeychainTier::FileOnly);
+    if !stored_before {
+        record_key_tier_in(dir, pubkey, tier);
+    }
+    let policy = fallback_policy(check, backed_up, signed_release);
+    let in_file = apply_fallback_policy_in(dir, pubkey, hex_str, policy);
+    let durable = in_file
+        || match check {
+            KeychainCheck::Verified => true,
+            KeychainCheck::WriteFailed => false,
+            // No file to vouch for it. If the keychain was already asked, it
+            // said no (and is not asked twice); otherwise ask it now.
+            KeychainCheck::Unverified => keychain_reads_back(),
+        };
+    PersistOutcome { tier, policy, durable }
 }
 
 /// Read an identity key back from the keychain: the Data Protection keychain
@@ -1006,9 +1237,9 @@ fn read_back_identity_key(key_account: &str) -> Option<Zeroizing<Vec<u8>>> {
 }
 
 /// `persist_identity_key_in` against the real keychain and app data dir.
-/// Without a data dir (no HOME) there is nowhere for a file or a tier record,
-/// so the key goes to the keychain alone, as it always has there.
-fn persist_identity_key(pubkey: &str, hex_str: &str) -> Option<PersistOutcome> {
+/// Returns whether some store provably holds the key (`PersistOutcome::durable`).
+#[must_use = "a key that is not durable exists in memory only"]
+fn persist_identity_key(pubkey: &str, hex_str: &str) -> bool {
     persist_identity_key_with(pubkey, hex_str, platform::store_key)
 }
 
@@ -1019,38 +1250,95 @@ type KeychainStore = fn(&str, &str, &str, &[u8]) -> Result<KeychainTier, String>
 /// `persist_identity_key` with the keychain write chosen by the caller:
 /// `platform::store_key` for a key that has another copy while it is written,
 /// `platform::promote_legacy_key` for one read from the legacy keychain.
-fn persist_identity_key_with(pubkey: &str, hex_str: &str, write: KeychainStore) -> Option<PersistOutcome> {
+#[must_use = "a key that is not durable exists in memory only"]
+fn persist_identity_key_with(pubkey: &str, hex_str: &str, write: KeychainStore) -> bool {
     let key_account = get_key_account_for(pubkey);
     let marker_account = get_marker_account_for(pubkey);
     let store = || write(SERVICE_NAME, &key_account, &marker_account, hex_str.as_bytes());
     let Some(dir) = app_data_dir() else {
+        // Nowhere for a file or a tier record: the keychain is the only store,
+        // so the key counts as stored only once it reads back.
         log::error!("no app data dir: identity key stored in the keychain only");
-        if let Err(e) = store() {
-            log::error!("Failed to persist identity key to the keychain: {e}");
-        }
-        return None;
+        return match store() {
+            Ok(_) => read_back_identity_key(&key_account).is_some_and(|read| read.as_slice() == hex_str.as_bytes()),
+            Err(e) => {
+                log::error!("Failed to persist identity key to the keychain: {e}");
+                false
+            }
+        };
     };
-    Some(persist_identity_key_in(
+    persist_identity_key_in(
         &dir,
         pubkey,
         hex_str,
         SIGNED_RELEASE_BUILD,
+        is_backed_up(pubkey),
         store,
         || read_back_identity_key(&key_account),
-    ))
+    )
+    .durable
 }
 
 /// Apply `fallback_policy` to a key that was just read from the keychain (a
 /// successful read that derives to the account IS the verification).
 fn settle_fallback(pubkey: &str, hex_str: &str, check: KeychainCheck) {
     if let Some(dir) = app_data_dir() {
-        apply_fallback_policy_in(&dir, pubkey, hex_str, fallback_policy(check, SIGNED_RELEASE_BUILD));
+        let only_tier = (!cfg!(target_os = "macos")).then_some(KeychainTier::OsStore);
+        correct_stale_tier_in(&dir, pubkey, only_tier);
+        let policy = fallback_policy(check, is_backed_up(pubkey), SIGNED_RELEASE_BUILD);
+        apply_fallback_policy_in(&dir, pubkey, hex_str, policy);
     }
+}
+
+/// A backup was just confirmed for `pubkey`: on a signed build that was the
+/// last thing its plaintext file was waiting for, so the keychain copy is read
+/// back now (this can prompt) and the file goes if it matches. Nothing is read
+/// where the answer could change nothing: an unsigned build keeps the file
+/// regardless, and so does a key whose marker did not reach the disk.
+fn settle_after_backup_in(
+    dir: &Path,
+    pubkey: &str,
+    hex_str: &str,
+    signed_release: bool,
+    read_back: impl FnOnce() -> Option<Zeroizing<Vec<u8>>>,
+) {
+    if !signed_release || !backup_ack_path_in(dir, pubkey).exists() {
+        return;
+    }
+    let check = if read_back().is_some_and(|read| read.as_slice() == hex_str.as_bytes()) {
+        KeychainCheck::Verified
+    } else {
+        KeychainCheck::Unverified
+    };
+    apply_fallback_policy_in(dir, pubkey, hex_str, fallback_policy(check, true, signed_release));
+}
+
+/// Move a key from the single-key-era stores to the per-account ones.
+/// `read_legacy` finds it, `persist` stores it under the new naming and says
+/// whether that copy is durable, `remove_legacy` deletes the old copies. They
+/// go only once the new copy is durable: until then they may be the only ones.
+fn migrate_legacy_key_with(
+    read_legacy: impl FnOnce() -> Option<Zeroizing<String>>,
+    persist: impl FnOnce(&str, &str) -> bool,
+    remove_legacy: impl FnOnce(),
+) -> Option<(String, SecretKey)> {
+    let hex_str = read_legacy()?;
+    let sk = parse_hex_secret_key(&hex_str).ok()?;
+    let pubkey = compute_pubkey(&sk);
+    if persist(&pubkey, &hex_str) {
+        remove_legacy();
+    } else {
+        log::error!(
+            "legacy key for {} left where it is: its new copy could not be confirmed",
+            &pubkey[..12]
+        );
+    }
+    Some((pubkey, sk))
 }
 
 fn delete_fallback_key_for(pubkey: &str) {
     if let Some(path) = fallback_key_path_for(pubkey) {
-        let _ = std::fs::remove_file(path);
+        remove_private_file(&path);
     }
 }
 
@@ -1095,40 +1383,37 @@ fn migrate_legacy_key() -> Option<String> {
     let legacy_account = get_legacy_key_account();
     let legacy_marker = get_legacy_marker_account();
 
-    // Try to read from legacy keychain locations
-    let hex_str: Zeroizing<String> = if let Ok(Some(data)) = platform::read_key(SERVICE_NAME, &legacy_account) {
-        Zeroizing::new(String::from_utf8(data).ok()?)
-    } else if let Ok(Some(data)) = platform::read_legacy_key(SERVICE_NAME, &legacy_account) {
-        Zeroizing::new(String::from_utf8(data).ok()?)
-    } else if let Some(sk) = read_legacy_fallback_key() {
-        Zeroizing::new(hex::encode(sk.to_secret_bytes()))
-    } else {
-        return None;
-    };
+    let (pubkey, sk) = migrate_legacy_key_with(
+        // The legacy keychain locations, then the legacy file.
+        || {
+            if let Ok(Some(data)) = platform::read_key(SERVICE_NAME, &legacy_account) {
+                String::from_utf8(data).ok().map(Zeroizing::new)
+            } else if let Ok(Some(data)) = platform::read_legacy_key(SERVICE_NAME, &legacy_account) {
+                String::from_utf8(data).ok().map(Zeroizing::new)
+            } else {
+                read_legacy_fallback_key().map(|sk| Zeroizing::new(hex::encode(sk.to_secret_bytes())))
+            }
+        },
+        // Per-account naming; the new file stays until a backup is confirmed
+        // and the new item reads back on a signed build.
+        persist_identity_key,
+        || {
+            let _ = platform::delete_items(SERVICE_NAME, &legacy_account, &legacy_marker);
+            let _ = platform::delete_legacy_key(SERVICE_NAME, &legacy_account);
+            delete_legacy_fallback_key();
+        },
+    )?;
 
-    let sk = parse_hex_secret_key(&hex_str).ok()?;
-    let pubkey = compute_pubkey(&sk);
-
-    // Store under new per-account naming; the file stays unless the new item
-    // verifiably reads back on a signed build.
-    persist_identity_key(&pubkey, &hex_str);
-
-    // Add to account list
     add_to_account_list(&pubkey);
-
-    // Cache it
-    let mut cache = get_cache();
-    let map = cache.get_or_insert_with(HashMap::new);
-    map.insert(pubkey.clone(), sk);
-
-    // Set as active
-    let mut active = get_active();
-    *active = Some(pubkey.clone());
-
-    // Clean up legacy entries (best-effort)
-    let _ = platform::delete_items(SERVICE_NAME, &legacy_account, &legacy_marker);
-    let _ = platform::delete_legacy_key(SERVICE_NAME, &legacy_account);
-    delete_legacy_fallback_key();
+    {
+        let mut cache = get_cache();
+        let map = cache.get_or_insert_with(HashMap::new);
+        map.insert(pubkey.clone(), sk);
+    }
+    {
+        let mut active = get_active();
+        *active = Some(pubkey.clone());
+    }
 
     log::info!("Migrated legacy key to multi-account storage for {}", &pubkey[..12]);
     Some(pubkey)
@@ -1146,7 +1431,8 @@ enum KeySource {
 }
 
 /// One place an identity key may be stored, read only when its turn comes.
-/// `Ok(None)`: nothing there. `Err`: stop looking (a dismissed keychain prompt).
+/// `Ok(None)`: nothing there. `Err`: stop looking (a dismissed keychain prompt;
+/// see `os_store_read_for_lookup` for a store that could not be reached).
 type KeyRead<'a> = Box<dyn FnOnce() -> Result<Option<Zeroizing<Vec<u8>>>, String> + 'a>;
 
 /// The stored key for `pubkey`: the first source whose content is a key that
@@ -1177,6 +1463,41 @@ fn first_key_for_account<'a>(
     Ok(None)
 }
 
+/// What a failed read of the OS store means while looking for a key.
+///
+/// On macOS the only failure `platform::read_key` reports is a dismissed
+/// prompt, and the lookup stops there rather than go around it. Elsewhere a
+/// failure means the store itself could not be reached (no Secret Service
+/// running, a locked collection, a Credential Manager error). That must not
+/// hide a key file sitting on the disk, so there the lookup goes on.
+fn os_store_read_for_lookup(
+    read: Result<Option<Vec<u8>>, String>,
+    failure_stops_lookup: bool,
+) -> Result<Option<Zeroizing<Vec<u8>>>, String> {
+    match read {
+        Ok(found) => Ok(found.map(Zeroizing::new)),
+        Err(e) if failure_stops_lookup => Err(e),
+        Err(e) => {
+            log::warn!("the OS credential store could not be read ({e}); looking for the key elsewhere");
+            Ok(None)
+        }
+    }
+}
+
+/// What to say when no store gave up a key for `pubkey`. If the OS store
+/// could not be read at all, the key may well still be in it, and "no key
+/// found" would send the person off to import or generate another one.
+fn no_key_error(pubkey: &str, store_error: Option<&str>) -> String {
+    let short = &pubkey[..12.min(pubkey.len())];
+    match store_error {
+        Some(e) => format!(
+            "Couldn't read the system keychain ({e}), and there is no key file for account {short}. \
+             The key may still be in the keychain: unlock it or start its service, then try again."
+        ),
+        None => format!("No key found for account {short}"),
+    }
+}
+
 /// Load a specific account's secret key from keychain/fallback.
 /// Does NOT generate a new key.
 fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
@@ -1191,13 +1512,21 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
     }
 
     let key_account = get_key_account_for(pubkey);
+    // Kept for the message if nothing else has the key either.
+    let store_error = std::cell::RefCell::new(None::<String>);
 
     let found = first_key_for_account(
         pubkey,
         [
             (
                 KeySource::Keychain,
-                Box::new(|| Ok(platform::read_key(SERVICE_NAME, &key_account)?.map(Zeroizing::new))) as KeyRead,
+                Box::new(|| {
+                    let read = platform::read_key(SERVICE_NAME, &key_account);
+                    if let Err(e) = &read {
+                        *store_error.borrow_mut() = Some(e.clone());
+                    }
+                    os_store_read_for_lookup(read, cfg!(target_os = "macos"))
+                }) as KeyRead,
             ),
             (
                 KeySource::LegacyKeychain,
@@ -1213,7 +1542,7 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
         ],
     )?;
     let Some((source, sk, hex_str)) = found else {
-        return Err(format!("No key found for account {}", &pubkey[..12.min(pubkey.len())]));
+        return Err(no_key_error(pubkey, store_error.borrow().as_deref()));
     };
 
     {
@@ -1221,20 +1550,24 @@ fn load_account_key(pubkey: &str) -> Result<SecretKey, String> {
         let map = cache.get_or_insert_with(HashMap::new);
         map.insert(pubkey.to_string(), sk);
     }
+    // Each of these loads found a stored copy, which stays where it is: a
+    // second copy that can't be made is logged, not a reason to fail the load.
     match source {
         // A successful read of a key that derives to this account IS the
-        // verification: on a signed build its plaintext file can go.
+        // verification: on a signed build its plaintext file can go, once a
+        // backup is confirmed. Until then the file is kept, or put back.
         KeySource::Keychain => settle_fallback(pubkey, &hex_str, KeychainCheck::Verified),
         // Move it up to the Data Protection keychain where there is one. The
-        // legacy item goes only once the new one exists, and the file stays
-        // unless the keychain copy reads back on a signed build.
+        // legacy item goes only once the new one exists, and the file follows
+        // `fallback_policy`.
         KeySource::LegacyKeychain => {
-            persist_identity_key_with(pubkey, &hex_str, platform::promote_legacy_key);
+            let _ = persist_identity_key_with(pubkey, &hex_str, platform::promote_legacy_key);
         }
-        // Re-store in the keychain; the file goes only once that copy reads
-        // back on a signed build.
+        // Re-store in the keychain. The file it came from is not rewritten
+        // (`write_private` leaves identical content alone) and goes only under
+        // `fallback_policy`.
         KeySource::File => {
-            persist_identity_key(pubkey, &hex_str);
+            let _ = persist_identity_key(pubkey, &hex_str);
         }
     }
     Ok(sk)
@@ -1278,8 +1611,12 @@ pub fn keystore_get_public_key() -> Result<String, String> {
     Ok(compute_pubkey(&sk))
 }
 
+/// Shown when a new or imported key could not be stored anywhere.
+const KEY_NOT_SAVED: &str = "Couldn't save the key on this computer: the system keychain didn't take it, and the key file couldn't be written either. Check that the disk isn't full and the keychain is unlocked, then try again.";
+
 /// Generate a brand-new keypair, store it, add to account list, set as active.
-/// Unlike keystore_get_public_key, this ALWAYS creates a new key.
+/// Unlike keystore_get_public_key, this ALWAYS creates a new key. Fails,
+/// leaving no account behind, when the key could not be stored.
 #[tauri::command]
 pub fn keystore_generate_key() -> Result<String, String> {
     // Straight from the OS RNG; retry in the ~2^-128 case the bytes aren't a valid scalar.
@@ -1295,7 +1632,21 @@ pub fn keystore_generate_key() -> Result<String, String> {
     let hex_str = Zeroizing::new(hex::encode(sk.to_secret_bytes()));
     let pubkey = compute_pubkey(&sk);
 
-    // Cache immediately
+    // Store it before it becomes an account. Nobody holds a backup of a new
+    // key, so its plaintext file is written and stays until one is confirmed
+    // (`fallback_policy`); Settings → Security says so (`keystore_backup_status`).
+    delete_backup_ack(&pubkey);
+    if !persist_identity_key(&pubkey, &hex_str) {
+        // Neither the keychain nor the file holds it. Used anyway, it would
+        // work until the app closes and then be gone with everything made
+        // under it. Nothing has used it yet, so it is dropped.
+        let _ = platform::delete_items(SERVICE_NAME, &get_key_account_for(&pubkey), &get_marker_account_for(&pubkey));
+        let _ = platform::delete_legacy_key(SERVICE_NAME, &get_key_account_for(&pubkey));
+        delete_fallback_key_for(&pubkey);
+        delete_key_tier(&pubkey);
+        return Err(format!("{KEY_NOT_SAVED} No account was created."));
+    }
+
     {
         let mut cache = get_cache();
         let map = cache.get_or_insert_with(HashMap::new);
@@ -1305,22 +1656,51 @@ pub fn keystore_generate_key() -> Result<String, String> {
         let mut active = get_active();
         *active = Some(pubkey.clone());
     }
-
-    // Persist to the keychain. A signed build writes the plaintext file only if
-    // the keychain refuses the key or it doesn't read back; Settings → Security
-    // then warns (`keystore_backup_status`). Unsigned builds always keep it.
-    delete_backup_ack(&pubkey);
-    persist_identity_key(&pubkey, &hex_str);
     add_to_account_list(&pubkey);
 
     Ok(pubkey)
 }
 
-/// Clear the active pubkey (on logout). Next login will pick from account list or generate.
+/// Drop the in-memory copy of `pubkey`'s key (every key when `None`), and the
+/// active account if it is one of them. The stored copies are not touched.
+///
+/// A logout leaves the key in the keystore unless the person chose to remove
+/// it too, so this is what makes a logout that keeps it mean something: the
+/// next sign-in has to read the keystore again, which on
+/// the Touch ID tier asks for Touch ID. A key left in the cache would sign
+/// that account back in with one click, for as long as the app keeps running.
+fn forget_cached_keys(
+    cache: &mut Option<HashMap<String, SecretKey>>,
+    active: &mut Option<String>,
+    pubkey: Option<&str>,
+) {
+    match pubkey {
+        Some(pubkey) => {
+            if let Some(mut sk) = cache.as_mut().and_then(|map| map.remove(pubkey)) {
+                sk.non_secure_erase();
+            }
+            if active.as_deref() == Some(pubkey) {
+                *active = None;
+            }
+        }
+        None => {
+            for sk in cache.iter_mut().flat_map(|map| map.values_mut()) {
+                sk.non_secure_erase();
+            }
+            *cache = None;
+            *active = None;
+        }
+    }
+}
+
+/// Log an account out of the keystore: with `pubkey`, that account; without,
+/// every account (a full logout). Keys stay stored; only their in-memory
+/// copies and the active account go (see `forget_cached_keys`).
 #[tauri::command]
-pub fn keystore_clear_active() -> Result<(), String> {
+pub fn keystore_clear_active(pubkey: Option<String>) -> Result<(), String> {
     let mut active = get_active();
-    *active = None;
+    let mut cache = get_cache();
+    forget_cached_keys(&mut cache, &mut active, pubkey.as_deref());
     Ok(())
 }
 
@@ -1414,7 +1794,8 @@ pub struct BackupStatus {
     pub backed_up: bool,
     /// A plaintext copy of the active key currently exists on disk.
     pub fallback_present: bool,
-    /// Signed CI build: the only kind that can go without the plaintext file.
+    /// Signed CI build: the only kind that can go without the plaintext file,
+    /// once a backup is confirmed.
     pub signed_release: bool,
     /// Where the key is stored; null if never recorded and the keychain can't say.
     pub keychain_tier: Option<KeychainTier>,
@@ -1422,14 +1803,23 @@ pub struct BackupStatus {
     pub fallback_reason: Option<FallbackReason>,
 }
 
-/// Why `pubkey`'s plaintext file exists, given whether it does.
-fn fallback_reason_for(fallback_present: bool, signed_release: bool, tier: Option<KeychainTier>) -> Option<FallbackReason> {
+/// Why `pubkey`'s plaintext file exists, given whether it does. The same order
+/// as `fallback_policy`: a backed-up key on a signed build whose file is still
+/// there has a keychain copy that never read back.
+fn fallback_reason_for(
+    fallback_present: bool,
+    signed_release: bool,
+    backed_up: bool,
+    tier: Option<KeychainTier>,
+) -> Option<FallbackReason> {
     if !fallback_present {
         None
     } else if !signed_release {
         Some(FallbackReason::UnsignedBuild)
     } else if tier == Some(KeychainTier::FileOnly) {
         Some(FallbackReason::KeychainWriteFailed)
+    } else if !backed_up {
+        Some(FallbackReason::BackupNotConfirmed)
     } else {
         Some(FallbackReason::KeychainUnverified)
     }
@@ -1440,32 +1830,52 @@ fn fallback_reason_for(fallback_present: bool, signed_release: bool, tier: Optio
 fn backup_status_for(pubkey: &str) -> BackupStatus {
     let fallback_present = fallback_key_path_for(pubkey).map(|p| p.exists()).unwrap_or(false);
     let keychain_tier = app_data_dir().and_then(|dir| read_key_tier_in(&dir, pubkey));
+    let backed_up = is_backed_up(pubkey);
     BackupStatus {
-        backed_up: is_backed_up(pubkey),
+        backed_up,
         fallback_present,
         signed_release: SIGNED_RELEASE_BUILD,
         keychain_tier,
-        fallback_reason: fallback_reason_for(fallback_present, SIGNED_RELEASE_BUILD, keychain_tier),
+        fallback_reason: fallback_reason_for(fallback_present, SIGNED_RELEASE_BUILD, backed_up, keychain_tier),
     }
 }
 
 /// Backup and storage state of the active account (drives the Settings
-/// "back up your key" banner and the key storage line).
+/// "back up your key" banner and the key storage line), or of the account
+/// `pubkey` names: the question asked at logout is about the account being
+/// logged out, which is not always the active one.
 #[tauri::command]
-pub fn keystore_backup_status() -> Result<BackupStatus, String> {
-    let active = get_active().clone().ok_or_else(|| "No active account".to_string())?;
-    key_tier_for(&active);
-    Ok(backup_status_for(&active))
+pub fn keystore_backup_status(pubkey: Option<String>) -> Result<BackupStatus, String> {
+    let account = match pubkey {
+        Some(pubkey) => {
+            validate_pubkey(&pubkey)?;
+            pubkey
+        }
+        None => get_active().clone().ok_or_else(|| "No active account".to_string())?,
+    };
+    key_tier_for(&account);
+    Ok(backup_status_for(&account))
 }
 
 /// The user confirmed they hold a backup of the active key. Records the marker
-/// (the Settings reminder goes away) and returns the resulting status. Whether
-/// a plaintext file exists does not depend on it (see `fallback_policy`).
+/// (the Settings reminder goes away), then settles the plaintext file: a signed
+/// build reads the keychain copy back and removes the file if it matches (see
+/// `settle_after_backup_in`). Returns the resulting status.
 #[tauri::command]
 pub fn keystore_mark_backed_up() -> Result<BackupStatus, String> {
     let active = get_active().clone().ok_or_else(|| "No active account".to_string())?;
     write_backup_ack(&active);
     key_tier_for(&active);
+    if let (true, Some(dir)) = (SIGNED_RELEASE_BUILD, app_data_dir()) {
+        // A key that can't be loaded right now keeps its file.
+        if let Ok(sk) = load_account_key(&active) {
+            let hex_str = Zeroizing::new(hex::encode(sk.to_secret_bytes()));
+            let key_account = get_key_account_for(&active);
+            settle_after_backup_in(&dir, &active, &hex_str, SIGNED_RELEASE_BUILD, || {
+                read_back_identity_key(&key_account)
+            });
+        }
+    }
     Ok(backup_status_for(&active))
 }
 
@@ -1542,7 +1952,8 @@ pub fn keystore_has_key() -> Result<bool, String> {
     Ok(false)
 }
 
-/// Import a hex-encoded secret key into the keystore with biometric protection
+/// Import a hex-encoded secret key into the keystore with biometric protection.
+/// Fails when the key could not be stored.
 #[tauri::command]
 pub fn keystore_import_key(secret_hex: String) -> Result<String, String> {
     let secret_hex = Zeroizing::new(secret_hex);
@@ -1550,11 +1961,21 @@ pub fn keystore_import_key(secret_hex: String) -> Result<String, String> {
     let sk = secret_key_from_bytes(&secret_bytes)?;
     let pubkey = compute_pubkey(&sk);
 
-    // Same rule as a generated key: a signed build writes the plaintext file
-    // only if the keychain refuses the key or it doesn't read back.
-    persist_identity_key(&pubkey, &secret_hex);
     // The user just typed/scanned this key, so they demonstrably hold a copy.
+    // Recorded first: with it, a signed build that reads the keychain copy
+    // back writes no plaintext file for this key (`fallback_policy`).
+    let already_confirmed = is_backed_up(&pubkey);
     write_backup_ack(&pubkey);
+    if !persist_identity_key(&pubkey, &secret_hex) {
+        // Stored nowhere: it would be an account until the app closes. The
+        // person still has the key they typed. The marker goes back to what
+        // it was; anything else this key already had here (an earlier copy
+        // of the same account) is left alone.
+        if !already_confirmed {
+            delete_backup_ack(&pubkey);
+        }
+        return Err(format!("{KEY_NOT_SAVED} The account was not added."));
+    }
 
     // Update cache and set active
     {
@@ -1573,11 +1994,173 @@ pub fn keystore_import_key(secret_hex: String) -> Result<String, String> {
     Ok(pubkey)
 }
 
-/// Delete a private key from the keystore.
-/// If pubkey is provided, delete only that account. Otherwise delete the active account.
+/// Whether the single-key-era copy `legacy_hex` is `pubkey`'s key. It holds
+/// one key, for whichever account had this app before accounts were stored
+/// apart, so it goes with that account's key and with no other.
+fn legacy_key_is_for(pubkey: &str, legacy_hex: Option<Zeroizing<String>>) -> bool {
+    legacy_hex
+        .and_then(|hex_str| parse_hex_secret_key(&hex_str).ok())
+        .is_some_and(|sk| compute_pubkey(&sk) == pubkey)
+}
+
+/// What the OS store answered when asked to give up every copy of a key.
+#[derive(Debug, PartialEq)]
+enum StoreRemoval {
+    /// No item for the key is left in it.
+    Gone,
+    /// An item is still there, or one that may be this key could not be read.
+    /// Carries what to tell the person.
+    Kept(String),
+    /// The store itself could not be reached, so it cannot say.
+    Unreachable(String),
+}
+
+/// Remove every copy of `pubkey`'s key from this computer, and the records
+/// about it.
+///
+/// `Ok(())` means no copy is left: "removed" is said on that and nothing else.
+/// An error means a copy is still here and the account can still be signed in
+/// to. The order is what makes the second half true: the OS store first (the
+/// step that can really fail, with nothing touched yet), then the
+/// single-key-era file (a spare copy), then the account's own key file, and
+/// the records only once no copy is left.
+///
+/// `delete_from_store` deletes the store's items and reports what is left there.
+fn remove_account_key_in(
+    dir: &Path,
+    pubkey: &str,
+    delete_from_store: impl FnOnce() -> StoreRemoval,
+) -> Result<(), String> {
+    match delete_from_store() {
+        StoreRemoval::Gone => {}
+        StoreRemoval::Kept(why) => return Err(why),
+        // Recorded as never stored there (the write failed and no earlier one
+        // is on record): the file below is the only copy this app knows of.
+        // Without this, a computer with no credential store at all could
+        // never remove a key. What the record cannot rule out is an item put
+        // there by a version from before tiers were recorded, in a store that
+        // has not answered once since.
+        StoreRemoval::Unreachable(e) if read_key_tier_in(dir, pubkey) == Some(KeychainTier::FileOnly) => {
+            log::warn!("the OS credential store could not be reached ({e}); this key was only ever in its file");
+        }
+        StoreRemoval::Unreachable(e) => return Err(format!("the system keychain could not be reached: {e}")),
+    }
+
+    let legacy_file = legacy_fallback_key_path_in(dir);
+    let legacy_hex = std::fs::read_to_string(&legacy_file).ok().map(Zeroizing::new);
+    if legacy_key_is_for(pubkey, legacy_hex) {
+        remove_private_file(&legacy_file);
+        if legacy_file.exists() {
+            return Err("an older key file could not be removed".to_string());
+        }
+    }
+
+    let key_file = fallback_key_path_in(dir, pubkey);
+    remove_private_file(&key_file);
+    if key_file.exists() || private_tmp_path(&key_file).exists() {
+        return Err("its key file could not be removed".to_string());
+    }
+
+    // No copy is left. What is recorded about the key goes too, the list
+    // entry included, so that the login screen stops offering the account.
+    let _ = std::fs::remove_file(backup_ack_path_in(dir, pubkey));
+    let _ = std::fs::remove_file(key_tier_path_in(dir, pubkey));
+    if let Some(mut list) = read_account_list_file_in(dir) {
+        if list.iter().any(|p| p == pubkey) {
+            list.retain(|p| p != pubkey);
+            if let Err(e) = write_account_list_file_in(dir, &list) {
+                log::warn!("Failed to write the account list file: {e}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What removing a key means for the single-key-era keychain item.
+#[derive(Debug, PartialEq)]
+enum LegacyItem {
+    /// Not there, or another account's key.
+    Leave,
+    /// It holds the key being removed.
+    Delete,
+    /// There, but it could not be read: it may be the key being removed.
+    Unknown,
+}
+
+fn legacy_item_for_removal(pubkey: &str, exists: bool, held: Option<Zeroizing<String>>) -> LegacyItem {
+    if !exists {
+        LegacyItem::Leave
+    } else if held.is_none() {
+        LegacyItem::Unknown
+    } else if legacy_key_is_for(pubkey, held) {
+        LegacyItem::Delete
+    } else {
+        LegacyItem::Leave
+    }
+}
+
+/// Ask the OS store to give up every copy of `pubkey`'s key: the
+/// single-key-era item when it holds this key, then the account's own item.
+/// The older item goes first: if it will not, the account's own item has not
+/// been touched.
+fn remove_key_from_os_store(pubkey: &str) -> StoreRemoval {
+    let still_there = |account: &str| platform::key_item_exists(SERVICE_NAME, account);
+
+    let legacy_account = get_legacy_key_account();
+    let legacy_exists = match still_there(&legacy_account) {
+        Ok(exists) => exists,
+        Err(e) => return StoreRemoval::Unreachable(e),
+    };
+    // Read only when there is one (the read can ask for Touch ID or a password).
+    let held = legacy_exists
+        .then(|| {
+            platform::read_key(SERVICE_NAME, &legacy_account)
+                .ok()
+                .flatten()
+                .or_else(|| platform::read_legacy_key(SERVICE_NAME, &legacy_account).ok().flatten())
+                .map(Zeroizing::new)
+        })
+        .flatten()
+        .map(|bytes| Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned()));
+    match legacy_item_for_removal(pubkey, legacy_exists, held) {
+        LegacyItem::Leave => {}
+        LegacyItem::Unknown => {
+            return StoreRemoval::Kept(
+                "an older keychain item could not be read, and it may hold this key".to_string(),
+            )
+        }
+        LegacyItem::Delete => {
+            let _ = platform::delete_items(SERVICE_NAME, &legacy_account, &get_legacy_marker_account());
+            let _ = platform::delete_legacy_key(SERVICE_NAME, &legacy_account);
+            match still_there(&legacy_account) {
+                Ok(false) => {}
+                Ok(true) => return StoreRemoval::Kept("an older keychain item still holds it".to_string()),
+                Err(e) => return StoreRemoval::Unreachable(e),
+            }
+        }
+    }
+
+    let key_account = get_key_account_for(pubkey);
+    let _ = platform::delete_items(SERVICE_NAME, &key_account, &get_marker_account_for(pubkey));
+    let _ = platform::delete_legacy_key(SERVICE_NAME, &key_account);
+    match still_there(&key_account) {
+        Ok(false) => StoreRemoval::Gone,
+        Ok(true) => StoreRemoval::Kept("the system keychain still holds it".to_string()),
+        Err(e) => StoreRemoval::Unreachable(e),
+    }
+}
+
+/// Delete a private key from this computer: every stored copy, the records
+/// about it, and the copy in memory. With `pubkey`, that account; without, the
+/// active one.
+///
+/// Called when the person asks for it: Log Out's "also remove the key", and
+/// Settings → Security → Delete Key. An error means a copy is still here (see
+/// `remove_account_key_in`), and the caller keeps the account signed in.
 #[tauri::command]
 pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
     let target = if let Some(pk) = pubkey {
+        validate_pubkey(&pk)?;
         pk
     } else {
         // Delete active account
@@ -1597,14 +2180,16 @@ pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
         }
     };
 
-    let key_account = get_key_account_for(&target);
-    let marker_account = get_marker_account_for(&target);
-
-    platform::delete_items(SERVICE_NAME, &key_account, &marker_account)?;
-    let _ = platform::delete_legacy_key(SERVICE_NAME, &key_account);
-    delete_fallback_key_for(&target);
-    delete_backup_ack(&target);
-    delete_key_tier(&target);
+    match app_data_dir() {
+        Some(dir) => remove_account_key_in(&dir, &target, || remove_key_from_os_store(&target))?,
+        // No data dir: no key file was ever written, the store is all there is.
+        None => match remove_key_from_os_store(&target) {
+            StoreRemoval::Gone => {}
+            StoreRemoval::Kept(why) => return Err(why),
+            StoreRemoval::Unreachable(e) => return Err(format!("the system keychain could not be reached: {e}")),
+        },
+    }
+    // The keychain's copy of the account list (the file's entry is gone already).
     remove_from_account_list(&target);
 
     // Remove from cache and scrub the bytes
@@ -1632,7 +2217,10 @@ pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
 /// List all stored account pubkeys
 #[tauri::command]
 pub fn keystore_list_accounts() -> Result<Vec<String>, String> {
-    Ok(load_account_list())
+    Ok(match app_data_dir() {
+        Some(dir) => accounts_offered_in(&dir, load_account_list),
+        None => load_account_list(),
+    })
 }
 
 /// Switch the active account to a different stored pubkey
@@ -1640,6 +2228,11 @@ pub fn keystore_list_accounts() -> Result<Vec<String>, String> {
 pub fn keystore_switch_account(pubkey: String) -> Result<(), String> {
     // Verify the key exists by trying to load it
     let _sk = load_account_key(&pubkey)?;
+
+    // A key found on disk that the saved list had lost goes back on the list.
+    if !load_account_list_quietly().contains(&pubkey) {
+        add_to_account_list(&pubkey);
+    }
 
     let mut active = get_active();
     *active = Some(pubkey);
@@ -1879,31 +2472,63 @@ mod secret_key_tests {
 mod fallback_policy_tests {
     use super::*;
 
+    const CHECKS: [KeychainCheck; 3] = [KeychainCheck::Verified, KeychainCheck::WriteFailed, KeychainCheck::Unverified];
+
     #[test]
     fn unsigned_builds_always_keep_the_file() {
-        for check in [KeychainCheck::Verified, KeychainCheck::WriteFailed, KeychainCheck::Unverified] {
-            assert_eq!(
-                fallback_policy(check, false),
-                FallbackPolicy::Keep(FallbackReason::UnsignedBuild),
-                "{check:?}"
-            );
+        for check in CHECKS {
+            for backed_up in [false, true] {
+                assert_eq!(
+                    fallback_policy(check, backed_up, false),
+                    FallbackPolicy::Keep(FallbackReason::UnsignedBuild),
+                    "{check:?} backed_up={backed_up}"
+                );
+            }
+        }
+    }
+
+    /// The one case in which the app removes the file: a signed build, a
+    /// keychain copy that read back, and a confirmed backup. Any one missing
+    /// keeps it.
+    #[test]
+    fn the_file_is_dropped_only_when_all_three_conditions_hold() {
+        for check in CHECKS {
+            for backed_up in [false, true] {
+                for signed in [false, true] {
+                    let dropped = fallback_policy(check, backed_up, signed) == FallbackPolicy::Drop;
+                    assert_eq!(
+                        dropped,
+                        check == KeychainCheck::Verified && backed_up && signed,
+                        "{check:?} backed_up={backed_up} signed={signed}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
-    fn signed_builds_drop_the_file_once_the_keychain_copy_verifies() {
-        // No backup tick involved: the keychain copy alone decides.
-        assert_eq!(fallback_policy(KeychainCheck::Verified, true), FallbackPolicy::Drop);
+    fn without_a_confirmed_backup_a_good_keychain_copy_keeps_its_file() {
+        assert_eq!(
+            fallback_policy(KeychainCheck::Verified, false, true),
+            FallbackPolicy::Keep(FallbackReason::BackupNotConfirmed)
+        );
+        // Stored but not read back: the read-back is skipped while it could change nothing.
+        assert_eq!(
+            fallback_policy(KeychainCheck::Unverified, false, true),
+            FallbackPolicy::Keep(FallbackReason::BackupNotConfirmed)
+        );
     }
 
     #[test]
     fn signed_builds_keep_the_file_while_the_keychain_copy_is_unproven() {
+        for backed_up in [false, true] {
+            assert_eq!(
+                fallback_policy(KeychainCheck::WriteFailed, backed_up, true),
+                FallbackPolicy::Keep(FallbackReason::KeychainWriteFailed)
+            );
+        }
         assert_eq!(
-            fallback_policy(KeychainCheck::WriteFailed, true),
-            FallbackPolicy::Keep(FallbackReason::KeychainWriteFailed)
-        );
-        assert_eq!(
-            fallback_policy(KeychainCheck::Unverified, true),
+            fallback_policy(KeychainCheck::Unverified, true, true),
             FallbackPolicy::Keep(FallbackReason::KeychainUnverified)
         );
     }
@@ -1943,11 +2568,107 @@ mod fallback_policy_tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"secret");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
-        // Overwrite truncates and stays private.
+        // A rewrite replaces the content and stays private.
         write_private(&path, b"x").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"x");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The key file may be the only copy of a key. A rewrite that fails (a full
+    /// disk, a crash) must leave the old content whole, so the new content goes
+    /// to a temp file first. Here that temp file cannot be created.
+    #[test]
+    fn a_failed_rewrite_leaves_the_old_file_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nostr_pk_x.key");
+        write_private(&path, b"old key").unwrap();
+
+        std::fs::create_dir(private_tmp_path(&path)).unwrap();
+        assert!(write_private(&path, b"new key").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"old key");
+    }
+
+    #[test]
+    fn a_rewrite_swaps_the_file_in_whole_and_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nostr_pk_x.key");
+        write_private(&path, b"old key").unwrap();
+        #[cfg(unix)]
+        let before = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap());
+
+        write_private(&path, b"new key").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new key");
+        assert!(!private_tmp_path(&path).exists());
+        // Another file took its place: the old one was never opened for writing.
+        #[cfg(unix)]
+        assert_ne!(before, std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap()));
+    }
+
+    #[test]
+    fn writing_what_the_file_already_holds_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nostr_pk_x.key");
+        write_private(&path, b"the key").unwrap();
+        #[cfg(unix)]
+        let before = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap());
+
+        // Even with the temp file blocked: nothing needs writing.
+        std::fs::create_dir(private_tmp_path(&path)).unwrap();
+        write_private(&path, b"the key").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"the key");
+        #[cfg(unix)]
+        assert_eq!(before, std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&path).unwrap()));
+    }
+
+    fn env_of(vars: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<PathBuf> {
+        move |name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| PathBuf::from(v))
+    }
+
+    #[test]
+    fn the_data_dir_follows_home_where_home_is_set() {
+        let home = PathBuf::from("/Users/a");
+        for (os, root) in [
+            ("macos", "Library/Application Support"),
+            ("linux", ".local/share"),
+            ("windows", "AppData/Roaming"),
+        ] {
+            assert_eq!(
+                resolve_app_data_dir(os, env_of(&[("HOME", "/Users/a"), ("LOCALAPPDATA", "/elsewhere")])),
+                Some(home.join(root).join(SERVICE_NAME)),
+                "{os}"
+            );
+        }
+    }
+
+    /// A Windows app started from the Start menu has no `HOME`. Without a data
+    /// dir there is no key file, no backup marker and no tier record, and a key
+    /// the credential store refuses has nowhere to go.
+    #[test]
+    fn windows_without_home_still_has_a_data_dir() {
+        assert_eq!(
+            resolve_app_data_dir(
+                "windows",
+                env_of(&[("LOCALAPPDATA", "C:/Users/a/AppData/Local"), ("USERPROFILE", "C:/Users/a")])
+            ),
+            Some(PathBuf::from("C:/Users/a/AppData/Local").join(SERVICE_NAME))
+        );
+        assert_eq!(
+            resolve_app_data_dir("windows", env_of(&[("USERPROFILE", "C:/Users/a")])),
+            Some(PathBuf::from("C:/Users/a").join("AppData").join("Local").join(SERVICE_NAME))
+        );
+        assert_eq!(resolve_app_data_dir("windows", env_of(&[])), None);
+    }
+
+    #[test]
+    fn other_platforms_have_no_data_dir_without_home() {
+        for os in ["macos", "linux"] {
+            assert_eq!(
+                resolve_app_data_dir(os, env_of(&[("LOCALAPPDATA", "/x"), ("USERPROFILE", "/y")])),
+                None,
+                "{os}"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -2026,6 +2747,7 @@ mod key_file_policy_tests {
 
     const PK: &str = "aa00000000000000000000000000000000000000000000000000000000000001";
     const HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const OTHER_HEX: &[u8] = b"2222222222222222222222222222222222222222222222222222222222222222";
 
     fn read_back_hex() -> Option<Zeroizing<Vec<u8>>> {
         Some(Zeroizing::new(HEX.as_bytes().to_vec()))
@@ -2035,93 +2757,592 @@ mod key_file_policy_tests {
         panic!("the keychain must not be read back here (it can prompt for Touch ID)");
     }
 
+    fn key_file(dir: &Path) -> Option<String> {
+        std::fs::read_to_string(fallback_key_path_in(dir, PK)).ok()
+    }
+
+    fn confirm_backup(dir: &Path) {
+        std::fs::write(backup_ack_path_in(dir, PK), b"").unwrap();
+    }
+
+    /// A data dir nothing can be written to: its parent is a file.
+    fn unwritable_dir(root: &Path) -> PathBuf {
+        let blocker = root.join("not_a_dir");
+        std::fs::write(&blocker, b"").unwrap();
+        blocker.join("data")
+    }
+
     #[test]
-    fn a_signed_build_writes_no_key_file_when_the_keychain_copy_verifies() {
+    fn a_signed_build_writes_no_key_file_for_a_backed_up_key_the_keychain_verifies() {
+        // An imported key: the person typed it, so they hold a copy.
         let dir = tempfile::tempdir().unwrap();
-        let out = persist_identity_key_in(dir.path(), PK, HEX, true, || Ok(KeychainTier::Biometric), read_back_hex);
+        let out = persist_identity_key_in(dir.path(), PK, HEX, true, true, || Ok(KeychainTier::Biometric), read_back_hex);
         assert_eq!(out.policy, FallbackPolicy::Drop);
-        assert!(!fallback_key_path_in(dir.path(), PK).exists());
+        assert!(out.durable);
+        assert_eq!(key_file(dir.path()), None);
         assert_eq!(read_key_tier_in(dir.path(), PK), Some(KeychainTier::Biometric));
     }
 
     #[test]
-    fn a_signed_build_drops_an_existing_key_file_without_a_backup_tick() {
+    fn a_signed_build_keeps_a_new_keys_file_until_a_backup_is_confirmed() {
+        // A new key: the keychain took it, and nobody has confirmed a backup.
+        // The read-back is skipped: it can prompt, and the file stays either way.
+        let dir = tempfile::tempdir().unwrap();
+        let out = persist_identity_key_in(dir.path(), PK, HEX, true, false, || Ok(KeychainTier::Biometric), never_read_back);
+        assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::BackupNotConfirmed));
+        assert!(out.durable);
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(fallback_key_path_in(dir.path(), PK)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_signed_build_keeps_an_existing_key_file_without_a_backup_tick() {
         let dir = tempfile::tempdir().unwrap();
         write_private(&fallback_key_path_in(dir.path(), PK), HEX.as_bytes()).unwrap();
         assert!(!backup_ack_path_in(dir.path(), PK).exists());
 
-        persist_identity_key_in(dir.path(), PK, HEX, true, || Ok(KeychainTier::DataProtection), read_back_hex);
-        assert!(!fallback_key_path_in(dir.path(), PK).exists());
+        // Storing it again (a key found in the file at launch) keeps the file,
+        persist_identity_key_in(dir.path(), PK, HEX, true, false, || Ok(KeychainTier::DataProtection), read_back_hex);
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
 
-        // The same goes for a key read from the keychain at launch.
+        // and so does a launch that reads the key from the keychain.
+        apply_fallback_policy_in(dir.path(), PK, HEX, fallback_policy(KeychainCheck::Verified, false, true));
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+    }
+
+    #[test]
+    fn a_launch_puts_back_a_missing_key_file_while_no_backup_is_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(apply_fallback_policy_in(dir.path(), PK, HEX, fallback_policy(KeychainCheck::Verified, false, true)));
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+    }
+
+    #[test]
+    fn confirming_a_backup_removes_the_file_once_the_keychain_copy_reads_back() {
+        let dir = tempfile::tempdir().unwrap();
         write_private(&fallback_key_path_in(dir.path(), PK), HEX.as_bytes()).unwrap();
-        apply_fallback_policy_in(dir.path(), PK, HEX, fallback_policy(KeychainCheck::Verified, true));
-        assert!(!fallback_key_path_in(dir.path(), PK).exists());
+        confirm_backup(dir.path());
+
+        settle_after_backup_in(dir.path(), PK, HEX, true, read_back_hex);
+        assert_eq!(key_file(dir.path()), None);
+    }
+
+    #[test]
+    fn confirming_a_backup_keeps_the_file_when_the_keychain_copy_does_not_read_back() {
+        for read_back in [None, Some(Zeroizing::new(OTHER_HEX.to_vec()))] {
+            let dir = tempfile::tempdir().unwrap();
+            write_private(&fallback_key_path_in(dir.path(), PK), HEX.as_bytes()).unwrap();
+            confirm_backup(dir.path());
+
+            settle_after_backup_in(dir.path(), PK, HEX, true, || read_back);
+            assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+        }
+    }
+
+    #[test]
+    fn confirming_a_backup_changes_nothing_unsigned_or_without_the_marker() {
+        // Unsigned: the file stays whatever the keychain says, so it isn't asked.
+        let dir = tempfile::tempdir().unwrap();
+        write_private(&fallback_key_path_in(dir.path(), PK), HEX.as_bytes()).unwrap();
+        confirm_backup(dir.path());
+        settle_after_backup_in(dir.path(), PK, HEX, false, never_read_back);
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+
+        // Signed, but the marker never made it to disk: still not confirmed.
+        let dir = tempfile::tempdir().unwrap();
+        write_private(&fallback_key_path_in(dir.path(), PK), HEX.as_bytes()).unwrap();
+        settle_after_backup_in(dir.path(), PK, HEX, true, never_read_back);
+        assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
     }
 
     #[test]
     fn a_signed_build_keeps_an_owner_only_file_when_the_keychain_refuses_the_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = persist_identity_key_in(
-            dir.path(),
-            PK,
-            HEX,
-            true,
-            || Err("errSecMissingEntitlement".to_string()),
-            never_read_back,
-        );
-        assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::KeychainWriteFailed));
-        assert_eq!(out.tier, KeychainTier::FileOnly);
-        let path = fallback_key_path_in(dir.path(), PK);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), HEX);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        for backed_up in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let out = persist_identity_key_in(
+                dir.path(),
+                PK,
+                HEX,
+                true,
+                backed_up,
+                || Err("errSecMissingEntitlement".to_string()),
+                never_read_back,
+            );
+            assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::KeychainWriteFailed));
+            assert_eq!(out.tier, KeychainTier::FileOnly);
+            // The file took it: the key is stored.
+            assert!(out.durable);
+            let path = fallback_key_path_in(dir.path(), PK);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), HEX);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            assert_eq!(read_key_tier_in(dir.path(), PK), Some(KeychainTier::FileOnly));
         }
-        assert_eq!(read_key_tier_in(dir.path(), PK), Some(KeychainTier::FileOnly));
     }
 
     #[test]
     fn a_signed_build_keeps_the_file_when_the_read_back_differs_or_is_cancelled() {
-        for read_back in [
-            None,
-            Some(Zeroizing::new(b"2222222222222222222222222222222222222222222222222222222222222222".to_vec())),
-        ] {
+        for read_back in [None, Some(Zeroizing::new(OTHER_HEX.to_vec()))] {
             let dir = tempfile::tempdir().unwrap();
-            let out = persist_identity_key_in(dir.path(), PK, HEX, true, || Ok(KeychainTier::Legacy), || read_back);
+            let out = persist_identity_key_in(dir.path(), PK, HEX, true, true, || Ok(KeychainTier::Legacy), || read_back);
             assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::KeychainUnverified));
-            assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir.path(), PK)).unwrap(), HEX);
+            assert!(out.durable);
+            assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
             assert_eq!(read_key_tier_in(dir.path(), PK), Some(KeychainTier::Legacy));
         }
     }
 
     #[test]
     fn an_unsigned_build_always_keeps_the_file_and_never_reads_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let out = persist_identity_key_in(dir.path(), PK, HEX, false, || Ok(KeychainTier::Biometric), never_read_back);
-        assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::UnsignedBuild));
-        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir.path(), PK)).unwrap(), HEX);
+        for backed_up in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let out =
+                persist_identity_key_in(dir.path(), PK, HEX, false, backed_up, || Ok(KeychainTier::Biometric), never_read_back);
+            assert_eq!(out.policy, FallbackPolicy::Keep(FallbackReason::UnsignedBuild));
+            assert!(out.durable);
+            assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
 
-        // A keychain read at launch doesn't remove it either.
-        apply_fallback_policy_in(dir.path(), PK, HEX, fallback_policy(KeychainCheck::Verified, false));
-        assert!(fallback_key_path_in(dir.path(), PK).exists());
+            // A keychain read at launch doesn't remove it either.
+            apply_fallback_policy_in(dir.path(), PK, HEX, fallback_policy(KeychainCheck::Verified, backed_up, false));
+            assert_eq!(key_file(dir.path()).as_deref(), Some(HEX));
+        }
+    }
+
+    /// The login screen offers what this returns. A key file is an account
+    /// whether or not the saved list still names it.
+    #[test]
+    fn key_files_on_disk_name_their_accounts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let other = "bb00000000000000000000000000000000000000000000000000000000000002";
+        // Its own account, so that it is its own file on a file system that
+        // ignores case too.
+        let shouting = "CC00000000000000000000000000000000000000000000000000000000000003";
+        for name in [
+            format!("nostr_pk_{PK}.key"),
+            // Another instance's key, a half-written file, and files that are not keys.
+            format!("nostr_pk_{other}_2.key"),
+            format!("nostr_pk_{PK}.key.tmp"),
+            format!("nostr_pk_{shouting}.key"),
+            "nostr_pk_short.key".to_string(),
+            format!("nostr_backup_ack_{PK}"),
+            "account_list.json".to_string(),
+        ] {
+            std::fs::write(dir.join(name), HEX).unwrap();
+        }
+
+        assert_eq!(pubkeys_with_key_files_in(dir, ""), vec![PK.to_string()]);
+        assert_eq!(pubkeys_with_key_files_in(dir, "_2"), vec![other.to_string()]);
+        assert!(pubkeys_with_key_files_in(&dir.join("missing"), "").is_empty());
+    }
+
+    #[test]
+    fn removing_a_key_file_takes_a_leftover_temp_file_with_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = fallback_key_path_in(tmp.path(), PK);
+        std::fs::write(&path, HEX).unwrap();
+        std::fs::write(private_tmp_path(&path), HEX).unwrap();
+
+        remove_private_file(&path);
+        assert!(!path.exists());
+        assert!(!private_tmp_path(&path).exists(), "the key outlived its deletion in a temp file");
+
+        // Dropping the file under the policy clears a temp file even when the
+        // file itself is already gone.
+        std::fs::write(private_tmp_path(&path), HEX).unwrap();
+        assert!(!apply_fallback_policy_in(tmp.path(), PK, HEX, FallbackPolicy::Drop));
+        assert!(!private_tmp_path(&path).exists());
+    }
+
+    /// A launch where the credential store could not be written records
+    /// `file_only`. Once the store gives the key back, that record is wrong.
+    #[test]
+    fn a_key_the_keychain_gave_back_is_no_longer_recorded_as_file_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+
+        record_key_tier_in(dir, PK, KeychainTier::FileOnly);
+        correct_stale_tier_in(dir, PK, Some(KeychainTier::OsStore));
+        assert_eq!(read_key_tier_in(dir, PK), Some(KeychainTier::OsStore));
+
+        // macOS: a read does not say which tier answered, so nothing is claimed.
+        record_key_tier_in(dir, PK, KeychainTier::FileOnly);
+        correct_stale_tier_in(dir, PK, None);
+        assert_eq!(read_key_tier_in(dir, PK), None);
+
+        // A record that is not `file_only` is what the last write found: kept.
+        for tier in [KeychainTier::Biometric, KeychainTier::DataProtection, KeychainTier::Legacy] {
+            record_key_tier_in(dir, PK, tier);
+            correct_stale_tier_in(dir, PK, None);
+            correct_stale_tier_in(dir, PK, Some(KeychainTier::OsStore));
+            assert_eq!(read_key_tier_in(dir, PK), Some(tier));
+        }
+    }
+
+    #[test]
+    fn a_key_file_the_saved_list_lost_is_still_offered() {
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+
+        assert_eq!(known_accounts(vec![b.clone()], vec![a.clone(), b.clone()]), vec![b.clone(), a.clone()]);
+        assert_eq!(known_accounts(Vec::new(), vec![c.clone()]), vec![c.clone()]);
+        // A listed account with no file (a signed build, backup confirmed) stays listed.
+        assert_eq!(known_accounts(vec![a.clone()], Vec::new()), vec![a]);
+    }
+
+    /// Generate and import turn this into an error: an account whose key no
+    /// store holds would work until the app closes and then be gone.
+    #[test]
+    fn a_key_that_no_store_took_is_not_durable() {
+        for signed in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = unwritable_dir(root.path());
+            let out = persist_identity_key_in(&dir, PK, HEX, signed, false, || Err("keychain locked".to_string()), never_read_back);
+            assert!(!out.durable, "signed={signed}");
+        }
+    }
+
+    /// With no file to vouch for the key, the keychain copy is all there is, so
+    /// it is read back even where that is otherwise skipped.
+    #[test]
+    fn a_key_only_the_keychain_took_is_durable_once_it_reads_back() {
+        for signed in [false, true] {
+            for backed_up in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let dir = unwritable_dir(root.path());
+                let stored = persist_identity_key_in(&dir, PK, HEX, signed, backed_up, || Ok(KeychainTier::Legacy), read_back_hex);
+                assert!(stored.durable, "signed={signed} backed_up={backed_up}");
+
+                let lost = persist_identity_key_in(&dir, PK, HEX, signed, backed_up, || Ok(KeychainTier::Legacy), || None);
+                assert!(!lost.durable, "signed={signed} backed_up={backed_up}");
+
+                let wrong = persist_identity_key_in(&dir, PK, HEX, signed, backed_up, || Ok(KeychainTier::Legacy), || {
+                    Some(Zeroizing::new(OTHER_HEX.to_vec()))
+                });
+                assert!(!wrong.durable, "signed={signed} backed_up={backed_up}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_old_single_key_copies_go_only_once_the_new_copy_is_durable() {
+        use std::cell::Cell;
+        let pubkey = compute_pubkey(&parse_hex_secret_key(HEX).unwrap());
+        for durable in [false, true] {
+            let removed = Cell::new(false);
+            let migrated = migrate_legacy_key_with(
+                || Some(Zeroizing::new(HEX.to_string())),
+                |pk, hex| {
+                    assert_eq!((pk, hex), (pubkey.as_str(), HEX));
+                    durable
+                },
+                || removed.set(true),
+            );
+            // The key is usable this session either way.
+            assert_eq!(migrated.map(|(pk, _)| pk), Some(pubkey.clone()));
+            assert_eq!(removed.get(), durable);
+        }
+        // Nothing to migrate: nothing is stored and nothing is removed.
+        let nothing = migrate_legacy_key_with(|| None, |_, _| panic!("stored"), || panic!("removed"));
+        assert!(nothing.is_none());
     }
 
     #[test]
     fn the_fallback_reason_says_why_the_file_exists() {
-        assert_eq!(fallback_reason_for(false, true, Some(KeychainTier::Biometric)), None);
-        assert_eq!(fallback_reason_for(false, false, None), None);
-        assert_eq!(fallback_reason_for(true, false, Some(KeychainTier::Biometric)), Some(FallbackReason::UnsignedBuild));
-        assert_eq!(
-            fallback_reason_for(true, true, Some(KeychainTier::FileOnly)),
-            Some(FallbackReason::KeychainWriteFailed)
+        // (file present, signed build, backup confirmed, keychain tier)
+        assert_eq!(fallback_reason_for(false, true, false, Some(KeychainTier::Biometric)), None);
+        assert_eq!(fallback_reason_for(false, false, false, None), None);
+        for backed_up in [false, true] {
+            assert_eq!(
+                fallback_reason_for(true, false, backed_up, Some(KeychainTier::Biometric)),
+                Some(FallbackReason::UnsignedBuild)
+            );
+            assert_eq!(
+                fallback_reason_for(true, true, backed_up, Some(KeychainTier::FileOnly)),
+                Some(FallbackReason::KeychainWriteFailed)
+            );
+        }
+        // The keychain has it and no backup is confirmed: the file is the safety net.
+        for tier in [Some(KeychainTier::Biometric), None] {
+            assert_eq!(fallback_reason_for(true, true, false, tier), Some(FallbackReason::BackupNotConfirmed));
+        }
+        // Backup confirmed and the file is still there: the keychain copy never read back.
+        for tier in [Some(KeychainTier::Biometric), None] {
+            assert_eq!(fallback_reason_for(true, true, true, tier), Some(FallbackReason::KeychainUnverified));
+        }
+    }
+
+    // ─── Removing a key: Log Out → "also remove", Settings → Delete Key ───
+
+    const OTHER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn account_of(hex: &str) -> String {
+        compute_pubkey(&parse_hex_secret_key(hex).unwrap())
+    }
+
+    /// What a key that has been in use leaves under the data dir.
+    fn stored_account(dir: &Path, pubkey: &str, hex: &str) {
+        let key = fallback_key_path_in(dir, pubkey);
+        std::fs::write(&key, hex).unwrap();
+        std::fs::write(private_tmp_path(&key), hex).unwrap();
+        std::fs::write(backup_ack_path_in(dir, pubkey), b"").unwrap();
+        record_key_tier_in(dir, pubkey, KeychainTier::OsStore);
+    }
+
+    /// The OS store, asked to give up every copy of the key.
+    fn store_gave_it_up() -> StoreRemoval {
+        StoreRemoval::Gone
+    }
+
+    fn store_kept_it() -> StoreRemoval {
+        StoreRemoval::Kept("the system keychain still holds it".to_string())
+    }
+
+    fn store_out_of_reach(why: &'static str) -> impl FnOnce() -> StoreRemoval {
+        move || StoreRemoval::Unreachable(why.to_string())
+    }
+
+    #[test]
+    fn a_removed_key_leaves_no_copy_and_the_account_is_no_longer_offered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (gone, kept) = (account_of(HEX), account_of(OTHER));
+        stored_account(dir, &gone, HEX);
+        stored_account(dir, &kept, OTHER);
+        // The single-key-era file still holds the same key.
+        std::fs::write(legacy_fallback_key_path_in(dir), HEX).unwrap();
+        write_account_list_file_in(dir, &[gone.clone(), kept.clone()]).unwrap();
+        assert_eq!(accounts_offered_in(dir, Vec::new), vec![gone.clone(), kept.clone()]);
+
+        remove_account_key_in(dir, &gone, store_gave_it_up).expect("the key is removed");
+
+        let key = fallback_key_path_in(dir, &gone);
+        for left in [
+            key.clone(),
+            private_tmp_path(&key),
+            backup_ack_path_in(dir, &gone),
+            key_tier_path_in(dir, &gone),
+            legacy_fallback_key_path_in(dir),
+        ] {
+            assert!(!left.exists(), "left behind: {left:?}");
+        }
+        // Neither the saved list nor the scan for key files brings it back,
+        // and a keychain copy of the list is not consulted while the file is there.
+        assert_eq!(accounts_offered_in(dir, Vec::new), vec![kept.clone()]);
+        assert_eq!(accounts_offered_in(dir, || vec![gone.clone()]), vec![kept.clone()]);
+
+        // The other account is as it was.
+        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir, &kept)).unwrap(), OTHER);
+        assert!(backup_ack_path_in(dir, &kept).exists());
+        assert_eq!(read_key_tier_in(dir, &kept), Some(KeychainTier::OsStore));
+    }
+
+    /// "Removed" is only said when it is true. With a copy still in the OS
+    /// store, nothing else is touched: the account goes on working.
+    #[test]
+    fn a_key_the_os_store_still_holds_is_not_called_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        stored_account(dir, &pubkey, HEX);
+        write_account_list_file_in(dir, &[pubkey.clone()]).unwrap();
+
+        // The single-key-era file is a copy too, and it is not touched either.
+        std::fs::write(legacy_fallback_key_path_in(dir), HEX).unwrap();
+
+        let err = remove_account_key_in(dir, &pubkey, store_kept_it).unwrap_err();
+        assert_eq!(err, "the system keychain still holds it");
+
+        assert_eq!(std::fs::read_to_string(legacy_fallback_key_path_in(dir)).unwrap(), HEX);
+
+        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir, &pubkey)).unwrap(), HEX);
+        assert!(backup_ack_path_in(dir, &pubkey).exists());
+        assert_eq!(read_key_tier_in(dir, &pubkey), Some(KeychainTier::OsStore));
+        assert_eq!(accounts_offered_in(dir, Vec::new), vec![pubkey]);
+    }
+
+    /// A store that cannot be reached may still hold the key. The one case
+    /// where it cannot: the key was recorded as never having gone into it.
+    #[test]
+    fn a_store_that_cannot_be_reached_stops_the_removal_unless_the_key_was_only_ever_a_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        stored_account(dir, &pubkey, HEX);
+        let key = fallback_key_path_in(dir, &pubkey);
+
+        let err = remove_account_key_in(dir, &pubkey, store_out_of_reach("locked collection")).unwrap_err();
+        assert!(err.contains("locked collection"), "{err}");
+        assert_eq!(std::fs::read_to_string(&key).unwrap(), HEX);
+        assert!(backup_ack_path_in(dir, &pubkey).exists());
+
+        record_key_tier_in(dir, &pubkey, KeychainTier::FileOnly);
+        remove_account_key_in(dir, &pubkey, store_out_of_reach("no secret service")).expect("file-only key");
+        assert!(!key.exists());
+        assert!(!backup_ack_path_in(dir, &pubkey).exists());
+    }
+
+    /// "Only ever in its file" has to stay true for the removal above to lean
+    /// on it. A launch where the store could not be written (locked, not
+    /// running) must not replace the record of a store that took the key
+    /// earlier: its copy is still there, and removing the key has to wait for it.
+    #[test]
+    fn a_failed_write_does_not_forget_that_the_store_took_the_key_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        persist_identity_key_in(dir, &pubkey, HEX, false, false, || Ok(KeychainTier::OsStore), never_read_back);
+        assert_eq!(read_key_tier_in(dir, &pubkey), Some(KeychainTier::OsStore));
+
+        let later = persist_identity_key_in(
+            dir,
+            &pubkey,
+            HEX,
+            false,
+            false,
+            || Err("locked collection".to_string()),
+            never_read_back,
         );
-        assert_eq!(
-            fallback_reason_for(true, true, Some(KeychainTier::Biometric)),
-            Some(FallbackReason::KeychainUnverified)
-        );
-        assert_eq!(fallback_reason_for(true, true, None), Some(FallbackReason::KeychainUnverified));
+        assert!(later.durable, "the file still has it");
+        assert_eq!(read_key_tier_in(dir, &pubkey), Some(KeychainTier::OsStore));
+
+        let err = remove_account_key_in(dir, &pubkey, store_out_of_reach("locked collection")).unwrap_err();
+        assert!(err.contains("could not be reached"), "{err}");
+        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir, &pubkey)).unwrap(), HEX);
+    }
+
+    #[test]
+    fn a_key_file_that_will_not_go_is_reported_and_its_records_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        // A directory with something in it, where the key file would be:
+        // removing it as a file fails on every platform.
+        let key = fallback_key_path_in(dir, &pubkey);
+        std::fs::create_dir(&key).unwrap();
+        std::fs::write(key.join("in_the_way"), b"").unwrap();
+        std::fs::write(backup_ack_path_in(dir, &pubkey), b"").unwrap();
+        write_account_list_file_in(dir, &[pubkey.clone()]).unwrap();
+
+        let err = remove_account_key_in(dir, &pubkey, store_gave_it_up).unwrap_err();
+        assert!(err.contains("key file"), "{err}");
+        assert!(backup_ack_path_in(dir, &pubkey).exists());
+        assert_eq!(read_account_list_file_in(dir), Some(vec![pubkey]));
+    }
+
+    /// The single-key-era file holds one key, for whichever account had this
+    /// app first. Another account's removal must not take it.
+    #[test]
+    fn the_old_single_key_file_goes_only_with_its_own_account() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        stored_account(dir, &pubkey, HEX);
+        std::fs::write(legacy_fallback_key_path_in(dir), OTHER).unwrap();
+
+        remove_account_key_in(dir, &pubkey, store_gave_it_up).expect("the key is removed");
+        assert_eq!(std::fs::read_to_string(legacy_fallback_key_path_in(dir)).unwrap(), OTHER);
+
+        assert!(legacy_key_is_for(&pubkey, Some(Zeroizing::new(HEX.to_string()))));
+        assert!(!legacy_key_is_for(&pubkey, Some(Zeroizing::new(OTHER.to_string()))));
+        assert!(!legacy_key_is_for(&pubkey, Some(Zeroizing::new("not a key".to_string()))));
+        assert!(!legacy_key_is_for(&pubkey, None));
+    }
+
+    /// The older copy goes before the account's own file: if it will not go,
+    /// the file the app signs in from is still there.
+    #[cfg(unix)]
+    #[test]
+    fn an_old_single_key_file_that_will_not_go_leaves_the_account_usable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let pubkey = account_of(HEX);
+        stored_account(dir, &pubkey, HEX);
+        std::fs::write(legacy_fallback_key_path_in(dir), HEX).unwrap();
+
+        // A directory nothing can be removed from.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let read_only = std::fs::write(dir.join("probe"), b"").is_err();
+        let outcome = remove_account_key_in(dir, &pubkey, store_gave_it_up);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if !read_only {
+            // Running as a user the permission does not bind (root).
+            return;
+        }
+
+        assert_eq!(outcome.unwrap_err(), "an older key file could not be removed");
+        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir, &pubkey)).unwrap(), HEX);
+        assert!(backup_ack_path_in(dir, &pubkey).exists());
+        assert_eq!(read_key_tier_in(dir, &pubkey), Some(KeychainTier::OsStore));
+    }
+
+    /// The single-key-era keychain item: it goes with the account whose key
+    /// it holds, stays for any other, and one that is there but cannot be read
+    /// may be this key, so it is not passed over.
+    #[test]
+    fn the_old_single_key_keychain_item_is_judged_by_whose_key_it_holds() {
+        let pubkey = account_of(HEX);
+        let held = |hex: &str| Some(Zeroizing::new(hex.to_string()));
+
+        assert_eq!(legacy_item_for_removal(&pubkey, false, None), LegacyItem::Leave);
+        assert_eq!(legacy_item_for_removal(&pubkey, true, held(HEX)), LegacyItem::Delete);
+        assert_eq!(legacy_item_for_removal(&pubkey, true, held(OTHER)), LegacyItem::Leave);
+        assert_eq!(legacy_item_for_removal(&pubkey, true, held("not a key")), LegacyItem::Leave);
+        assert_eq!(legacy_item_for_removal(&pubkey, true, None), LegacyItem::Unknown);
+    }
+
+    /// With no list file (it was lost, or never written), the keychain copy of
+    /// the list is what is offered, plus any key file on disk.
+    #[test]
+    fn the_offered_accounts_fall_back_to_the_keychain_list_when_the_file_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (listed, on_disk) = (account_of(HEX), account_of(OTHER));
+        std::fs::write(fallback_key_path_in(dir, &on_disk), OTHER).unwrap();
+
+        assert_eq!(accounts_offered_in(dir, || vec![listed.clone()]), vec![listed, on_disk]);
+    }
+}
+
+/// Commands that build keychain account names and file paths from a pubkey
+/// the webview sends.
+#[cfg(test)]
+mod pubkey_argument_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_lowercase_hex_pubkey_is_accepted() {
+        assert!(validate_pubkey(&"a1".repeat(32)).is_ok());
+        for bad in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            format!("../{}", "a".repeat(61)),
+            format!("{}/", "a".repeat(63)),
+            format!("{}\0", "a".repeat(63)),
+            format!("{}g", "a".repeat(63)),
+        ] {
+            assert!(validate_pubkey(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_commands_reject_anything_else_before_touching_storage() {
+        // Each fails on validation alone, so this is safe to run anywhere.
+        for bad in ["../../outside", "", "nostr_account_list"] {
+            assert!(keystore_delete_key(Some(bad.to_string())).is_err(), "{bad:?}");
+            assert!(keystore_backup_status(Some(bad.to_string())).is_err(), "{bad:?}");
+        }
     }
 }
 
@@ -2168,6 +3389,107 @@ mod key_source_tests {
         assert_eq!(found.0, KeySource::File);
         assert_eq!(compute_pubkey(&found.1), pk);
         assert_eq!(found.2.as_str(), HEX);
+    }
+
+    /// Linux with no Secret Service running, a locked collection, a Credential
+    /// Manager error: the key file is the copy that is left, and it was never
+    /// read, so the account could not be opened although its key was on disk.
+    #[test]
+    fn a_credential_store_that_cannot_be_reached_does_not_hide_the_key_file() {
+        let pk = account();
+        let found = first_key_for_account(
+            &pk,
+            [
+                (
+                    KeySource::Keychain,
+                    Box::new(|| os_store_read_for_lookup(Err("no secret service".to_string()), false)) as KeyRead,
+                ),
+                (KeySource::File, holds(HEX.as_bytes())),
+            ],
+        )
+        .expect("an unreachable store is not the end of the lookup")
+        .expect("the file's key");
+        assert_eq!(found.0, KeySource::File);
+        assert_eq!(compute_pubkey(&found.1), pk);
+    }
+
+    /// macOS reports one failure, a dismissed Touch ID prompt. Going on to the
+    /// next store there would ask again or walk around the prompt.
+    #[test]
+    fn a_dismissed_prompt_still_ends_the_lookup() {
+        let pk = account();
+        let result = first_key_for_account(
+            &pk,
+            [
+                (
+                    KeySource::Keychain,
+                    Box::new(|| os_store_read_for_lookup(Err("Authentication cancelled".to_string()), true)) as KeyRead,
+                ),
+                (KeySource::File, never_read("key file")),
+            ],
+        );
+        assert_eq!(result.err().as_deref(), Some("Authentication cancelled"));
+    }
+
+    /// "No key found" sends people off to import or generate another key.
+    /// When the store could not be read, the key may still be in it.
+    #[test]
+    fn an_unreadable_store_is_not_reported_as_a_missing_key() {
+        let pk = account();
+        let missing = no_key_error(&pk, None);
+        assert_eq!(missing, format!("No key found for account {}", &pk[..12]));
+
+        let unreadable = no_key_error(&pk, Some("no secret service"));
+        assert!(!unreadable.contains("No key found"), "{unreadable}");
+        assert!(unreadable.contains("no secret service"), "{unreadable}");
+        assert!(unreadable.contains("may still be in the keychain"), "{unreadable}");
+        assert!(!unreadable.contains(&pk[12..]), "only the short form of the account is shown");
+    }
+
+    /// A logout that keeps the key stored must still take the in-memory copy:
+    /// with it still cached, signing back in would skip the keystore, and with it
+    /// Touch ID, for as long as the app runs.
+    #[test]
+    fn logging_an_account_out_forgets_its_key_and_only_its_key() {
+        let key = |hex: &str| parse_hex_secret_key(hex).unwrap();
+        let (me, other) = (account(), compute_pubkey(&key(OTHER_HEX)));
+        let filled = || Some(HashMap::from([(me.clone(), key(HEX)), (other.clone(), key(OTHER_HEX))]));
+
+        // The active account logs out: its key and the active marker go.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, Some(&me));
+        let left = cache.as_ref().unwrap();
+        assert!(!left.contains_key(&me));
+        assert!(left.contains_key(&other));
+        assert_eq!(active, None);
+
+        // A background account logs out: the active account is untouched.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, Some(&other));
+        assert!(cache.as_ref().unwrap().contains_key(&me));
+        assert!(!cache.as_ref().unwrap().contains_key(&other));
+        assert_eq!(active.as_deref(), Some(me.as_str()));
+
+        // A full logout: nothing is left in memory.
+        let (mut cache, mut active) = (filled(), Some(me.clone()));
+        forget_cached_keys(&mut cache, &mut active, None);
+        assert!(cache.is_none());
+        assert_eq!(active, None);
+
+        // Nothing cached, an unknown account: nothing to do, nothing breaks.
+        let (mut cache, mut active) = (None, None);
+        forget_cached_keys(&mut cache, &mut active, Some(&me));
+        forget_cached_keys(&mut cache, &mut active, None);
+        assert!(cache.is_none() && active.is_none());
+    }
+
+    #[test]
+    fn a_store_that_answers_is_passed_through_as_it_is() {
+        for stops in [true, false] {
+            assert!(os_store_read_for_lookup(Ok(None), stops).unwrap().is_none());
+            let found = os_store_read_for_lookup(Ok(Some(HEX.as_bytes().to_vec())), stops).unwrap();
+            assert_eq!(found.expect("the stored bytes").as_slice(), HEX.as_bytes());
+        }
     }
 
     #[test]
@@ -2306,13 +3628,15 @@ mod keychain_tier_tests {
             FallbackReason::UnsignedBuild,
             FallbackReason::KeychainWriteFailed,
             FallbackReason::KeychainUnverified,
+            FallbackReason::BackupNotConfirmed,
         ]
         .iter()
         .map(|r| serde_json::to_value(r).unwrap())
         .collect();
         assert_eq!(
             reasons,
-            ["unsigned_build", "keychain_write_failed", "keychain_unverified"].map(serde_json::Value::from)
+            ["unsigned_build", "keychain_write_failed", "keychain_unverified", "backup_not_confirmed"]
+                .map(serde_json::Value::from)
         );
     }
 
@@ -2431,7 +3755,7 @@ mod keychain_cleanup_tests {
             .expect("store_key");
         assert!(scratch.items_left(key) > 0, "store_key wrote no key item");
 
-        // What keystore_delete_key does on logout.
+        // What keystore_delete_key does to the keychain.
         platform::delete_items(&scratch.service, key, marker).unwrap();
         platform::delete_legacy_key(&scratch.service, key).unwrap();
 
@@ -2440,6 +3764,23 @@ mod keychain_cleanup_tests {
             (0, 0),
             "items left after deleting a key stored at tier {tier:?}"
         );
+    }
+
+    /// `key_item_exists` is how a removal is seen to have worked: it must see
+    /// a stored key, and stop seeing it once the key is deleted.
+    #[test]
+    #[ignore = "writes to the login keychain"]
+    fn a_stored_key_is_seen_until_it_is_deleted_and_not_after() {
+        let (key, marker) = ("nostr_pk_exists_test", "nostr_mk_exists_test");
+        let scratch = Scratch::new(&[key, marker]);
+        assert_eq!(platform::key_item_exists(&scratch.service, key), Ok(false));
+
+        platform::store_key(&scratch.service, key, marker, b"not a real key").expect("store_key");
+        assert_eq!(platform::key_item_exists(&scratch.service, key), Ok(true));
+
+        platform::delete_items(&scratch.service, key, marker).unwrap();
+        platform::delete_legacy_key(&scratch.service, key).unwrap();
+        assert_eq!(platform::key_item_exists(&scratch.service, key), Ok(false));
     }
 
     /// When the legacy item was created, as the keychain reports it.

@@ -143,7 +143,8 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           # Marks this as a signed CI build: the ONLY kind that goes without the
-          # plaintext identity-key file, once the keychain copy is verified
+          # plaintext identity-key file, and only once the keychain copy is
+          # verified AND the user has confirmed a backup of the key
           # (client/src-tauri/src/keystore.rs). Local `tauri build`s are ad-hoc
           # signed and must keep the file.
           WIRED_SIGNED_RELEASE: "1"
