@@ -20,11 +20,11 @@ import { isDenylisted, recordBlobOwner } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
-import { ensureCoverVariants, removeCoverVariants } from "../lib/coverVariants.js";
+import { MAX_COVER_BYTES, ensureCoverVariants, removeCoverVariants } from "../lib/coverVariants.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 const MAX_AUDIO_SIZE = config.maxBlobSize;
-const MAX_COVER_SIZE = 10 * 1024 * 1024; // 10MB
+const MAX_COVER_SIZE = MAX_COVER_BYTES;
 
 const ALLOWED_IMAGE_TYPES = new Set([
   "image/jpeg",
@@ -364,7 +364,8 @@ export const musicService = {
     await recordBlobOwner(sha256, pubkey, { state: "neutral" });
 
     // Resized copies for `GET /<sha>?w=`; the original stays as uploaded. A
-    // failed render doesn't fail the upload — sized requests fall back to it.
+    // cover that gets none (a type we don't resize, a render that is refused
+    // or fails) is still uploaded — sized requests fall back to the original.
     await ensureCoverVariants(sha256, storagePath, BLOB_DIR);
 
     return { url, sha256, size };

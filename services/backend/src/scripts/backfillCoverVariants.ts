@@ -8,7 +8,9 @@
  *   node dist/scripts/backfillCoverVariants.js
  *
  * Re-runnable: blobs whose variants are already on disk are skipped. Renders
- * run one at a time, the same queue the blob route uses.
+ * run one at a time, the same queue the blob route uses. A picture the resize
+ * refuses (lib/coverVariants.ts) is counted apart: it has no variants to make,
+ * and is not a failure.
  */
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -16,7 +18,7 @@ import { like } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { blobs } from "../db/schema/blobs.js";
 import { config } from "../config.js";
-import { ensureCoverVariants, isCoverSourceType } from "../lib/coverVariants.js";
+import { ensureCoverVariants, isCoverRefused, isCoverSourceType } from "../lib/coverVariants.js";
 
 async function main() {
   const blobDir = resolve(process.cwd(), config.blobDir);
@@ -29,6 +31,7 @@ async function main() {
 
   let done = 0;
   let failed = 0;
+  let refused = 0;
   let missing = 0;
   for (const { sha256 } of sources) {
     const srcPath = join(blobDir, sha256);
@@ -37,11 +40,12 @@ async function main() {
       continue;
     }
     if (await ensureCoverVariants(sha256, srcPath, blobDir)) done++;
+    else if (isCoverRefused(sha256)) refused++;
     else failed++;
-    if ((done + failed) % 50 === 0) console.log(`[covers] ${done + failed}/${sources.length}`);
+    if ((done + failed + refused) % 50 === 0) console.log(`[covers] ${done + failed + refused}/${sources.length}`);
   }
 
-  console.log(`[covers] done — ${done} ready, ${failed} failed, ${missing} missing on disk`);
+  console.log(`[covers] done — ${done} ready, ${refused} not resized, ${failed} failed, ${missing} missing on disk`);
   process.exit(failed > 0 ? 1 : 0);
 }
 
