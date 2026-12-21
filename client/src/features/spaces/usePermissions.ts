@@ -84,10 +84,12 @@ export function usePermissions(spaceId: string | null) {
         return permissions.includes(permission);
       }
 
-      // Channel-level check with deny-wins model
+      // The server resolves the channel permission order (an allow on a role
+      // beats an @everyone deny) and answers lists that never conflict, so
+      // checking deny, then allow, then the space list is exact.
       const ov = channelOverrides[channelId];
-      if (ov?.deny.includes(permission)) return false;   // deny wins, period
-      if (ov?.allow.includes(permission)) return true;    // explicit allow
+      if (ov?.deny.includes(permission)) return false;
+      if (ov?.allow.includes(permission)) return true;
       return permissions.includes(permission);             // inherit from space
     },
     [permissions, isAdmin, channelOverrides],

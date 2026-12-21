@@ -1,4 +1,5 @@
 pub mod access;
+pub mod channel_gate;
 pub mod event;
 pub mod filter;
 pub mod firehose;

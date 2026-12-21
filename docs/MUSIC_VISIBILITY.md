@@ -149,7 +149,10 @@ and media (`blobAccess.ts` `authorizeProtectedRef`):
    non-member is let into a space exclusive; WIR-76).
 5. Any valued `visibility` tag → **denied** (private is private even when it
    also carries `h`: a space never widens a private event to its members).
-6. `h` only → allowed iff the reader is a member of **any** listed space.
+6. `h` only → allowed iff the reader is a member of **any** listed space and,
+   in every listed space they belong to, the event's `channel` is open to them
+   (VIEW_CHANNEL, docs/CHANNEL_LAYOUT.md § VIEW_CHANNEL is enforced by the
+   server; backend `musicVisibility.memberMayView`).
 
 Membership is the union of both worlds the relay knows
 (`services/relay/src/db/membership_source.rs`): `app.space_members` (Platform

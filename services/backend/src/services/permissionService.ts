@@ -1,9 +1,10 @@
 import { db } from "../db/connection.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
-import { spaceRoles, rolePermissions, channelOverrides } from "../db/schema/permissions.js";
+import { spaceRoles } from "../db/schema/permissions.js";
 import { bans, timedMutes } from "../db/schema/moderation.js";
 import { spaces } from "../db/schema/spaces.js";
-import { eq, and, gt, or, isNull, inArray } from "drizzle-orm";
+import { eq, and, gt, or, isNull } from "drizzle-orm";
+import { can, loadOneSpaceAccess } from "./channelAccess.js";
 import { roleService } from "./roleService.js";
 import { refreshMemberCount } from "./membershipService.js";
 
@@ -78,13 +79,16 @@ export const permissionService = {
       if (readded.length > 0) await refreshMemberCount(db, spaceId);
     }
 
-    // Get member's roles
-    const roles = await db
-      .select({ roleId: memberRoles.roleId })
-      .from(memberRoles)
-      .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, pubkey)));
+    // Roles, grants and overrides for this permission (and channel), in a
+    // constant number of queries. The order is in channelAccess.ts.
+    const access = await loadOneSpaceAccess(spaceId, pubkey, {
+      permission,
+      channelId,
+      // The creator is recovered to the Admin role below instead.
+      creatorIsAdmin: false,
+    });
 
-    if (roles.length === 0) {
+    if (!access.holdsRoles) {
       // Auto-recover: if this user is the space creator but has no roles,
       // seed roles and assign admin (handles registerSpace failures / old spaces)
       try {
@@ -120,64 +124,11 @@ export const permissionService = {
       return { allowed: false, reason: "Not a member" };
     }
 
-    // Batched (#105): load the member's roles, channel overrides, and base grants
-    // for THIS permission in a constant number of queries instead of per role.
-    const roleIds = roles.map((r) => r.roleId);
-
-    // Admin bypass.
-    // Scoped to THIS space: a member_roles row naming another space's role
-    // (however it got there) must never carry that space's Admin flag here.
-    const roleRows = await db
-      .select()
-      .from(spaceRoles)
-      .where(and(eq(spaceRoles.spaceId, spaceId), inArray(spaceRoles.id, roleIds)));
-    if (roleRows.some((r) => r.isAdmin)) return { allowed: true, reason: "Admin role" };
-
-    // Per-role channel override for this channel+permission (first wins per role,
-    // mirroring the original `overrides[0]`).
-    const overrideEffectByRole = new Map<string, string>();
-    if (channelId) {
-      const overrideRows = await db
-        .select()
-        .from(channelOverrides)
-        .where(
-          and(
-            inArray(channelOverrides.roleId, roleIds),
-            eq(channelOverrides.channelId, channelId),
-            eq(channelOverrides.permission, permission),
-          ),
-        );
-      for (const o of overrideRows) {
-        if (!overrideEffectByRole.has(o.roleId)) overrideEffectByRole.set(o.roleId, o.effect);
-      }
-    }
-
-    // Roles that grant this permission at the base level.
-    const basePermRows = await db
-      .select({ roleId: rolePermissions.roleId })
-      .from(rolePermissions)
-      .where(and(inArray(rolePermissions.roleId, roleIds), eq(rolePermissions.permission, permission)));
-    const baseGrantRoles = new Set(basePermRows.map((r) => r.roleId));
-
-    // Deny-wins, evaluated per role exactly as before: a channel override (deny or
-    // allow) decides that role and skips its base check; otherwise the base grant
-    // applies.
-    let anyAllows = false;
-    let anyDenies = false;
-    for (const roleId of roleIds) {
-      const effect = overrideEffectByRole.get(roleId);
-      if (effect === "deny") { anyDenies = true; continue; }
-      if (effect === "allow") { anyAllows = true; continue; }
-      if (baseGrantRoles.has(roleId)) anyAllows = true;
-    }
-
-    if (anyDenies) {
+    if (access.admin) return { allowed: true, reason: "Admin role" };
+    if (can(access, permission, channelId)) return { allowed: true };
+    if (channelId && can(access, permission)) {
       return { allowed: false, reason: "Denied by channel override" };
     }
-    if (anyAllows) {
-      return { allowed: true };
-    }
-
     return { allowed: false, reason: "No permission" };
   },
 

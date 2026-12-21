@@ -962,15 +962,15 @@ describe("category permissions", () => {
     expect(await db.select().from(categoryOverrides).where(eq(categoryOverrides.spaceId, SPACE))).toEqual([]);
   });
 
-  it("documents the deny-wins model: one role's deny beats another role's allow", async () => {
+  it("folder templates follow the channel permission order: a role's allow beats an @everyone deny", async () => {
     const { member } = await setup();
     const vip = await addRole(SPACE, "VIP", 2, []);
     await addMember(SPACE, MARCUS, [vip]);
     await putCategoryOverrides(LUNA, member.id, [{ categoryId: "Text", allow: [], deny: ["SEND_MESSAGES"] }]);
     await putCategoryOverrides(LUNA, vip, [{ categoryId: "Text", allow: ["SEND_MESSAGES"], deny: [] }]);
     const general = byLabel(await getLayout(), "#general");
-    // Not Discord's precedence: MARCUS holds both roles and stays denied.
-    expect(await can(MARCUS, "SEND_MESSAGES", general.id)).toBe(false);
+    // MARCUS holds both roles: VIP's allow wins (src/services/channelAccess.ts).
+    expect(await can(MARCUS, "SEND_MESSAGES", general.id)).toBe(true);
   });
 
   it("deleting a role cascades its category overrides", async () => {

@@ -4,6 +4,7 @@ import { livekitService } from "../services/livekitService.js";
 import { trackMatchesSource } from "../lib/trackSource.js";
 import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
+import { VIEW_CHANNEL, can, loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { db } from "../db/connection.js";
 import { spaceMembers } from "../db/schema/members.js";
@@ -127,7 +128,12 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     // Verify channel exists and is voice/video type
     const channels = await channelService.listChannels(spaceId);
     const channel = channels.find((c: any) => c.id === channelId);
-    if (!channel) {
+    // A channel you may not view answers exactly like one that doesn't exist,
+    // before anything else about it (its type, your other permissions) can.
+    const viewAccess = channel
+      ? await loadOneSpaceAccess(spaceId, pubkey, { permission: VIEW_CHANNEL, channelId })
+      : undefined;
+    if (!channel || !viewAccess || !can(viewAccess, VIEW_CHANNEL, channelId)) {
       return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
     if (channel.type !== "voice" && channel.type !== "video") {
@@ -314,7 +320,13 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     try {
       // Exactly this space's channel rooms: a prefix match would also take
       // another namespace's rooms (`dm:<roomId>` for a space named "dm").
-      const [rooms, channels] = await Promise.all([livekitService.listRooms(), channelService.listChannels(spaceId)]);
+      const [rooms, allChannels, access] = await Promise.all([
+        livekitService.listRooms(),
+        channelService.listChannels(spaceId),
+        loadOneSpaceAccess(spaceId, pubkey),
+      ]);
+      // Who is in a channel is for the people who may view it.
+      const channels = visibleLayout(access, allChannels, []).channels;
       const roomNames = new Map(channels.map((c: any) => [`${spaceId}:${c.id}`, c.id as string]));
       const spaceRooms = rooms.filter((r: any) => typeof r.name === "string" && roomNames.has(r.name));
 

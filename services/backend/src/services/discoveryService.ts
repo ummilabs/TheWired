@@ -358,6 +358,14 @@ export const discoveryService = {
         WHERE e.kind = 9
           AND e.created_at >= ${since}
           AND e.tags @> jsonb_build_array(jsonb_build_array('channel'::text, c.id))
+          -- Not a channel hidden from @everyone (channelAccess.ts): its
+          -- shares are for the people who may view it, not for the rail.
+          AND NOT EXISTS (
+            SELECT 1 FROM app.channel_overrides o
+            JOIN app.space_roles d ON d.id = o.role_id AND d.space_id = s.id AND d.is_default
+            WHERE o.channel_id = c.id AND o.permission = 'VIEW_CHANNEL'
+            HAVING bool_or(o.effect = 'deny') AND NOT bool_or(o.effect = 'allow')
+          )
       )
       , counts AS (
         SELECT addr, COUNT(DISTINCT space_id)::int AS share_count FROM posts GROUP BY addr

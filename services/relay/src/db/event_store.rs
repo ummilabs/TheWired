@@ -314,6 +314,11 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
             let pk = format!("${auth_param}[1]");
             let members_any = access::pg_members_any(&pk, ctx.serve_all_spaces);
             conditions.push(access::pg_visible_predicate(&pk, &members_any, ""));
+            // Platform-space channels the reader may not view
+            // (nostr::channel_gate). The ingest role reads every space.
+            if !ctx.serve_all_spaces {
+                conditions.push(crate::nostr::channel_gate::pg_channel_visible_predicate(&pk));
+            }
 
             if !ctx.serve_all_wraps {
                 conditions.push(format!(
