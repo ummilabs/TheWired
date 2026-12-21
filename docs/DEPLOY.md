@@ -11,14 +11,17 @@ they live in the private ops runbook.
   `ghcr.io/ummilabs/thewired-{backend,gateway,relay,landing,proxy}:latest`.
   Application code — and the Caddyfile, which is baked into `thewired-proxy` —
   only reaches production through these images.
-- **Host.** One Docker host running `docker-compose.prod.yml`. Three things
-  live on it and are edited by hand: that compose file, `.env`, and
-  `deploy/deploy-all.sh`. They are **not** updated by pulling images.
+- **Host.** One Docker host running `docker-compose.prod.yml`. Four things
+  live on it and are edited by hand: that compose file, `.env`,
+  `deploy/deploy-all.sh` and `caddy-sites/` (host-only Caddy sites, see
+  [Edge config](#edge-config-caddy)). They are **not** updated by pulling
+  images.
 - **Edge.** Caddy (the `proxy` image) terminates TLS for the apex, `api.`,
   `relay.` and `livekit.` hostnames and routes to the containers over the
   compose network. If DNS is behind Cloudflare it must be DNS-only (grey
   cloud): the relay and LiveKit are WebSockets/UDP, and LiveKit media never
-  goes through Caddy at all.
+  goes through Caddy at all. Its Caddyfile is the one in the image
+  ([Edge config](#edge-config-caddy)).
 
 ## Routine deploy (code change only)
 
@@ -46,6 +49,56 @@ on the host is edited in place, the flow is:
 
 Keep the repo copy identical to the host copy; drift between them is how
 settings silently stop reaching containers.
+
+## Edge config (Caddy)
+
+`services/proxy/Caddyfile` is baked into the `thewired-proxy` image, so a
+routine deploy is all it takes to change routes, headers or limits.
+
+**Never bind-mount a host file over `/etc/caddy/Caddyfile`.** Caddy then reads
+that file and ignores the one in the image: every later proxy image is pulled,
+recreated and changes nothing, with no error anywhere. That is how merged edge
+changes (share routes, security headers, the API body cap) once sat
+undeployed for months. `deploy/deploy-all.sh` refuses to run while
+`docker-compose.prod.yml` has such a mount.
+
+Sites the proxy serves that don't belong in the public Caddyfile go on the
+host instead, one file per site:
+
+```
+/opt/thewired/caddy-sites/<name>.caddy   →   /etc/caddy/sites/<name>.caddy (read-only)
+```
+
+The Caddyfile imports `/etc/caddy/sites/*.caddy` after its snippets, so a site
+file can `import security_headers`. An empty or missing folder is fine.
+
+The admin API is off (`admin off`), so Caddy cannot reload in place. After
+adding or editing a site file, check it, then restart the proxy (a few seconds
+of downtime for every hostname):
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps --entrypoint caddy \
+  proxy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+docker compose -f docker-compose.prod.yml restart proxy
+```
+
+### Moving off a host Caddyfile mount
+
+If the host's compose file still mounts a whole Caddyfile (`deploy-all.sh`
+says so):
+
+1. Wait until the published proxy image contains the `import /etc/caddy/sites/*.caddy`
+   line (`docker run --rm --entrypoint cat ghcr.io/ummilabs/thewired-proxy:latest /etc/caddy/Caddyfile`
+   after a `pull`).
+2. Copy every site block that exists only in the host file into
+   `/opt/thewired/caddy-sites/<name>.caddy`. Compare the host file with
+   `services/proxy/Caddyfile`: anything else that differs is drift and should be
+   resolved in the repo.
+3. In the host's `docker-compose.prod.yml`, replace the Caddyfile mount with the
+   `./caddy-sites:/etc/caddy/sites:ro` line from the repo copy.
+4. `./deploy/deploy-all.sh` (it recreates the proxy because its volumes
+   changed), then run the smoke checks below. Keep the old host file as a
+   backup until they pass.
 
 ## Required variables
 
@@ -127,6 +180,9 @@ docker compose -f docker-compose.prod.yml logs livekit --tail 50 | grep -iE "nod
 curl -sf https://api.thewired.app/health
 curl -s https://thewired.app/.well-known/assetlinks.json
 curl -s -A "iPhone" "https://thewired.app/profile/<pubkey>?section=music" | grep -o "Get soot"
+# The image's Caddyfile is the one running (both come from it):
+curl -sI https://thewired.app/ | grep -i strict-transport-security
+curl -s -o /dev/null -w "%{http_code}\n" https://soot.win/.well-known/apple-app-site-association
 ```
 
 The LiveKit log line must show `nodeIP` equal to the host's public IP. Then,

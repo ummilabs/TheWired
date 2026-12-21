@@ -574,6 +574,12 @@ describe("E2EE", () => {
     expect(h.state.lastRoom).toBeNull();
   });
 
+  /** A remote as LiveKit hands it to the status event: what it publishes. */
+  const publishing = (...encrypted: boolean[]) => ({
+    identity: REMOTE,
+    trackPublications: new Map(encrypted.map((isEncrypted, i) => [`TR_${i}`, { isEncrypted }])),
+  });
+
   it("local encryption status → voice.e2ee.active; remote status → participant.encrypted + listener", async () => {
     await connectToRoom("wss://x", "token", { e2ee: CALL_CTX });
     const seen: Array<[string, boolean]> = [];
@@ -581,9 +587,33 @@ describe("E2EE", () => {
     seedRemote();
     room().emit("participantEncryptionStatusChanged", true, local);
     expect(store.getState().voice.e2ee.active).toBe(true);
-    room().emit("participantEncryptionStatusChanged", false, remote);
+    room().emit("participantEncryptionStatusChanged", false, publishing(true, false));
     expect(store.getState().voice.participants[REMOTE].encrypted).toBe(false);
     expect(seen).toEqual([[REMOTE, false]]);
+    off();
+  });
+
+  // livekit-client 2.26.3 reports `participant.isEncrypted`, which is false
+  // with no publications, and reports it again after a participant update. A
+  // partner who joined muted, shared a screen and stopped: their last
+  // publication goes away, and reading that as "plaintext" ended the 1:1 call
+  // as "outdated client".
+  it("a remote with no publications left is unknown, not plaintext", async () => {
+    await connectToRoom("wss://x", "token", { e2ee: CALL_CTX });
+    const seen: Array<[string, boolean]> = [];
+    const off = addRoomListener({ onParticipantEncryption: (id, enc) => seen.push([id, enc]) });
+    seedRemote();
+    room().emit("participantEncryptionStatusChanged", true, publishing(true));
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBe(true);
+
+    room().emit("participantEncryptionStatusChanged", false, publishing());
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBeUndefined();
+    expect(seen).toEqual([[REMOTE, true]]);
+
+    // A plaintext publication afterwards is still caught.
+    room().emit("participantEncryptionStatusChanged", false, publishing(false));
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBe(false);
+    expect(seen).toEqual([[REMOTE, true], [REMOTE, false]]);
     off();
   });
 

@@ -207,7 +207,7 @@ jobs:
           cargo test --locked --lib background::
           cargo test --locked --lib relaunch::
           cargo test --locked --lib llm::
-          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests::
+          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
 
   # ── Tauri shell on Windows ─────────────────────
   # The production asset port (localhost.rs) follows Windows' socket rules on
@@ -216,7 +216,8 @@ jobs:
   # These tests take the port across processes and check that the previous
   # holder's closed connections do not keep it busy. The background-mode
   # tests run here too, for their Windows branches (tray, wording), and the
-  # keystore policy tests, which also compile the Windows Hello reveal check.
+  # keystore policy tests, which also compile the Windows Hello reveal check,
+  # and the authentication tests, which pin the Windows Hello codes.
   tauri-windows:
     name: Tauri Shell Tests (Windows)
     runs-on: windows-latest
@@ -236,7 +237,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p ../dist
-          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests::
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:

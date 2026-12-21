@@ -167,3 +167,11 @@ soot.win {
 www.soot.win, getsoot.app, www.getsoot.app {
 	redir https://soot.win{uri} permanent
 }
+
+# Host-only sites: sites served by this proxy that don't belong in this public
+# file, one `<name>.caddy` per site in caddy-sites/ next to the compose file on
+# the server, mounted read-only at /etc/caddy/sites (docker-compose.prod.yml).
+# They load after the snippets above, so they can `import security_headers`.
+# A glob that matches nothing is only a warning: without the mount, or with an
+# empty folder, the sites above still load.
+import /etc/caddy/sites/*.caddy

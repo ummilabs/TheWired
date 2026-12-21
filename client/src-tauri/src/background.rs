@@ -7,7 +7,8 @@
 //!   macOS 14 and later only: before that a hidden window's page stops
 //!   running after a few minutes (see `backgroundThrottling` in
 //!   `tauri.conf.json`), and an app that looks open but hears nothing is
-//!   worse than one that is closed.
+//!   worse than one that is closed. While the window is hidden the app also
+//!   keeps macOS from napping its process (`awake.rs`).
 //! - **Windows and Linux**: the window is hidden behind a tray icon with Open
 //!   and Quit (`tray.rs`). Only while that icon exists: with no way back, the
 //!   window closes and the app ends, as it always did.
@@ -24,6 +25,8 @@
 //! A live microphone with no window on screen is the risk in all this, so a
 //! close during a call asks first, in a native dialog.
 
+#[cfg(target_os = "macos")]
+mod awake;
 mod tray;
 
 use std::path::{Path, PathBuf};
@@ -124,6 +127,9 @@ pub struct BackgroundState {
     hint_settled: AtomicBool,
     /// What waits in the bell, for the tray icon.
     unread: std::sync::Mutex<tray::Unread>,
+    /// Keeps macOS from napping the app while the window is hidden.
+    #[cfg(target_os = "macos")]
+    awake: awake::Awake,
 }
 
 /// Set from Settings → App, and once at startup with the stored value.
@@ -148,6 +154,7 @@ pub fn background_set_keep_running(
         false
     };
     state.keep_running.store(active, Ordering::Relaxed);
+    settle_awake(&app);
     active
 }
 
@@ -268,7 +275,11 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
         {
             state.hide_after_fullscreen.store(false, Ordering::Relaxed);
             let _ = window.hide();
+            settle_awake(window.app_handle());
         }
+        // Back in front, by whichever way. The page brings the window back
+        // itself after a click on a notification, without asking here.
+        WindowEvent::Focused(true) if window.label() == MAIN_WINDOW => settle_awake(window.app_handle()),
         _ => {}
     }
 }
@@ -289,6 +300,7 @@ fn send_to_background<R: Runtime>(window: &Window<R>, state: &BackgroundState) -
     } else {
         window.hide().is_ok()
     };
+    settle_awake(window.app_handle());
     if going {
         hint_on_first_close(window.app_handle(), state);
     }
@@ -353,12 +365,19 @@ fn on_answer<R: Runtime>(app: &AppHandle<R>, answer: Answer) {
 
 /// Called from the app's run loop for every event.
 pub fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: &RunEvent) {
-    // A click on the Dock icon with no window on screen. tao answers AppKit
-    // "not handled" in that case, so nothing else brings a hidden or
-    // minimised window back.
     #[cfg(target_os = "macos")]
-    if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
-        show_main_window(app);
+    match event {
+        // A click on the Dock icon with no window on screen. tao answers
+        // AppKit "not handled" in that case, so nothing else brings a hidden
+        // or minimised window back.
+        RunEvent::Reopen { has_visible_windows: false, .. } => show_main_window(app),
+        // Quit from the background: nothing is left to stay awake for.
+        RunEvent::Exit => {
+            if let Some(state) = app.try_state::<BackgroundState>() {
+                state.awake.set(false);
+            }
+        }
+        _ => {}
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, event);
@@ -373,6 +392,40 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+    settle_awake(app);
+}
+
+// ── awake while hidden (macOS) ─────────────────────────────────────────────
+
+/// Whether macOS is to be kept from napping the app (`awake.rs`): while the
+/// window is closed to the background, which only happens with keep-running
+/// on. A minimised window also reports that it is not visible, and is left to
+/// macOS like one behind other windows. A window that cannot be read counts
+/// as on screen.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn held_awake(keep_running: bool, visible: Option<bool>, minimized: Option<bool>) -> bool {
+    keep_running && visible == Some(false) && minimized == Some(false)
+}
+
+/// Holds the nap off or lets go, by where the window is now. Called after
+/// anything that may have taken it off screen or brought it back. It reads
+/// the window instead of being told: a hide asked for from another thread has
+/// not happened yet when that call returns. Run on the main thread for the
+/// same reason, where it waits in line behind that hide.
+fn settle_awake<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(state) = handle.try_state::<BackgroundState>() else { return };
+            let window = main_window(&handle);
+            let visible = window.as_ref().and_then(|window| window.is_visible().ok());
+            let minimized = window.as_ref().and_then(|window| window.is_minimized().ok());
+            state.awake.set(held_awake(state.keep_running.load(Ordering::Relaxed), visible, minimized));
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 // ── first-close hint ───────────────────────────────────────────────────────
@@ -544,6 +597,24 @@ mod tests {
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json is valid JSON");
         assert_eq!(config["app"]["windows"][0]["backgroundThrottling"], "disabled");
+    }
+
+    #[test]
+    fn the_nap_is_held_off_only_while_the_window_is_closed_to_the_background() {
+        const HIDDEN: Option<bool> = Some(false);
+        const IN_PLACE: Option<bool> = Some(false);
+        assert!(held_awake(true, HIDDEN, IN_PLACE));
+        // Back on screen: macOS decides again.
+        assert!(!held_awake(true, Some(true), IN_PLACE));
+        // Minimised, which macOS also reports as not visible.
+        assert!(!held_awake(true, HIDDEN, Some(true)));
+        // Not kept running: a window out of sight is not this module's doing.
+        assert!(!held_awake(false, HIDDEN, IN_PLACE));
+        assert!(!held_awake(false, Some(true), IN_PLACE));
+        // No window, or one that cannot be read: nothing is held on a guess.
+        assert!(!held_awake(true, None, None));
+        assert!(!held_awake(true, HIDDEN, None));
+        assert!(!held_awake(true, None, IN_PLACE));
     }
 
     #[test]

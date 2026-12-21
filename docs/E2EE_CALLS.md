@@ -116,7 +116,10 @@ any Room exists) → `new Room({ encryption })` → `room.setE2EEEnabled(true)` 
 pre-known keys (calls) → `connect()` → `session.start(roster)` (channels: fan-out).
 `ParticipantConnected/Disconnected/Reconnected` are forwarded to the session;
 `Disconnected` disposes it (worker terminated). `ParticipantEncryptionStatusChanged`
-→ `voice.e2ee.active` (local) / `participant.encrypted` (remote); `EncryptionError`
+→ `voice.e2ee.active` (local) / `participant.encrypted` (remote). Since
+livekit-client 2.26.3 the remote value is `participant.isEncrypted`, which is
+also false for a participant with no publications left; that case is read as
+unknown, not plaintext, so it never ends a call as "outdated". `EncryptionError`
 → debounced banner (5 s per participant, suppressed 8 s after a join — the
 key-in-flight race). Data packets with `encryptionType === NONE` are ignored in an
 encrypted room. Listen Together's late-joiner re-announce waits 1.5 s after the

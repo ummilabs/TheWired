@@ -1734,14 +1734,14 @@ const REVEAL_REASON: &str = "show your secret key";
 
 /// The OS-authentication step of a reveal. A verified device owner passes.
 /// Where the OS can't authenticate anyone (Linux, Windows without Hello, a Mac
-/// that can't evaluate the policy) the native confirm dialog that already ran
-/// is the floor. A cancelled or failed attempt refuses the reveal: it never
-/// falls back to a weaker check or to the in-memory key.
+/// with no password) or can't be asked right now, the native confirm dialog
+/// that already ran is the floor. A cancelled or failed attempt refuses the
+/// reveal: it never falls back to a weaker check or to the in-memory key.
 fn reveal_gate(outcome: &crate::os_auth::OsAuthOutcome) -> Result<(), String> {
     use crate::os_auth::OsAuthOutcome;
     match outcome {
         OsAuthOutcome::Verified => Ok(()),
-        OsAuthOutcome::Unavailable(why) => {
+        OsAuthOutcome::NoWayToCheck(why) | OsAuthOutcome::CouldNotAsk(why) => {
             log::warn!("secret key reveal without OS authentication: {why}");
             Ok(())
         }
@@ -2150,53 +2150,217 @@ fn remove_key_from_os_store(pubkey: &str) -> StoreRemoval {
     }
 }
 
-/// Delete a private key from this computer: every stored copy, the records
-/// about it, and the copy in memory. With `pubkey`, that account; without, the
-/// active one.
-///
-/// Called when the person asks for it: Log Out's "also remove the key", and
-/// Settings → Security → Delete Key. An error means a copy is still here (see
-/// `remove_account_key_in`), and the caller keeps the account signed in.
-#[tauri::command]
-pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
-    let target = if let Some(pk) = pubkey {
-        validate_pubkey(&pk)?;
-        pk
+/// Which key a removal is about.
+#[derive(Debug, Clone, PartialEq)]
+enum RemovalTarget {
+    /// This account's key.
+    Account(String),
+    /// No account was named and none is active: whatever the single-key era
+    /// left behind.
+    SingleKeyEra,
+}
+
+/// The key `keystore_delete_key` was asked about: the account `pubkey` names,
+/// else the active one. A pubkey from the webview is checked before anything
+/// is built from it.
+fn removal_target(pubkey: Option<String>, active: Option<String>) -> Result<RemovalTarget, String> {
+    match pubkey {
+        Some(pubkey) => {
+            validate_pubkey(&pubkey)?;
+            Ok(RemovalTarget::Account(pubkey))
+        }
+        None => Ok(active.map_or(RemovalTarget::SingleKeyEra, RemovalTarget::Account)),
+    }
+}
+
+// ─── The system check before a key that is not unlocked is removed ───
+//
+// Removing a key ends its account for anyone without a backup, so it takes
+// more than being at the keyboard. An account that is signed in had its key
+// read from the keystore to get there (Touch ID on that tier), and that is the
+// check for the removals offered inside it: Log Out's "also remove the key"
+// and Delete Key. A key nobody has unlocked in this run (a row of the list of
+// stored keys, on the login screen or in Add Account) has had no check at
+// all, so the device owner authenticates first, with the OS prompt the reveal
+// uses (os_auth.rs).
+//
+// Where the computer has no way to authenticate anyone (Linux, Windows
+// without Hello, a Mac with no login password), the removal goes ahead after
+// the dialog's warning: the owner's decision, since signing in asks for
+// nothing there either. A check that exists but could not be asked right now
+// (Hello busy, no prompt possible in this session) is not the same thing and
+// refuses; os_auth.rs tells the two apart.
+//
+// Which of the two it is is read here, from the keys held in memory. The
+// webview does not say, so a page that calls the command itself meets the
+// same prompt.
+//
+// What this does not cover: on every tier but Touch ID, signing in reads the
+// key with no prompt, so signing in and then removing the key at logout takes
+// no authentication at all. This check guards the key nobody signed in to,
+// and no more than that.
+
+/// Whether `pubkey`'s key has been unlocked in this run: it is in memory.
+/// A key gets there when its account is signed in to, generated or imported,
+/// and leaves when the account logs out (`forget_cached_keys`) or the app
+/// closes.
+fn key_is_unlocked(cache: &Option<HashMap<String, SecretKey>>, pubkey: &str) -> bool {
+    cache.as_ref().is_some_and(|keys| keys.contains_key(pubkey))
+}
+
+/// Said when the person dismissed the system prompt.
+const REMOVAL_CHECK_CANCELLED: &str = "the system check was cancelled";
+
+/// Said when a check exists but could not be asked right now (Windows Hello
+/// busy, a session that cannot show a prompt, an answer the keystore does not
+/// know).
+const REMOVAL_CHECK_NOT_NOW: &str = "the system check could not be started right now: try again in a moment";
+
+/// What the system check means for a removal. A verified device owner
+/// passes, and so does a computer that has no way to authenticate anyone:
+/// signing in asks for nothing there either, and the dialog's warning (and its
+/// tick when no backup is confirmed) is the check there is. A check that
+/// exists but could not be asked is refused, as are a cancel and a failure:
+/// that computer may well have Hello or a password. The texts are fragments:
+/// the screens show them as the reason a key was not removed.
+fn removal_gate(outcome: &crate::os_auth::OsAuthOutcome) -> Result<(), String> {
+    use crate::os_auth::OsAuthOutcome;
+    match outcome {
+        OsAuthOutcome::Verified => Ok(()),
+        OsAuthOutcome::Cancelled => Err(REMOVAL_CHECK_CANCELLED.to_string()),
+        OsAuthOutcome::Failed(why) => Err(format!(
+            "the system could not confirm it's you: {}",
+            why.trim().trim_end_matches('.')
+        )),
+        OsAuthOutcome::NoWayToCheck(why) => {
+            log::warn!("key removal without OS authentication, none on this computer: {why}");
+            Ok(())
+        }
+        OsAuthOutcome::CouldNotAsk(why) => {
+            log::warn!("key removal refused, the OS check could not be asked: {why}");
+            Err(REMOVAL_CHECK_NOT_NOW.to_string())
+        }
+    }
+}
+
+/// Run `remove`, after the system check when the key is not unlocked. A
+/// check that is not passed returns before `remove` is called: nothing has
+/// been deleted and no record has been touched.
+fn remove_after_check(
+    unlocked: bool,
+    authenticate: impl FnOnce() -> crate::os_auth::OsAuthOutcome,
+    remove: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if !unlocked {
+        removal_gate(&authenticate())?;
+    }
+    remove()
+}
+
+/// What the system prompt says is about to happen. On macOS it finishes the
+/// sentence "The Wired is trying to …"; elsewhere it is the whole message.
+fn removal_reason(target: &RemovalTarget, completes_a_sentence: bool) -> String {
+    let act = match target {
+        RemovalTarget::Account(pubkey) => format!("remove the key for {} from this computer", short_npub(pubkey)),
+        RemovalTarget::SingleKeyEra => "remove an identity key from this computer".to_string(),
+    };
+    if completes_a_sentence {
+        act
     } else {
-        // Delete active account
-        let active = get_active();
-        match active.as_ref() {
-            Some(pk) => pk.clone(),
-            None => {
-                // Fallback: try legacy delete
-                let legacy_account = get_legacy_key_account();
-                let legacy_marker = get_legacy_marker_account();
-                let _ = platform::delete_items(SERVICE_NAME, &legacy_account, &legacy_marker);
-                let _ = platform::delete_legacy_key(SERVICE_NAME, &legacy_account);
-                delete_legacy_fallback_key();
-                invalidate_cache();
-                return Ok(());
+        format!("The Wired is about to {act}.")
+    }
+}
+
+/// The account as its row in the list of stored keys names it (`shortNpub`
+/// in StoredKeys.tsx): the first 14 and the last 8 characters of its npub.
+fn short_npub(pubkey: &str) -> String {
+    match npub_of(pubkey) {
+        Some(npub) => format!("{}\u{2026}{}", &npub[..14], &npub[npub.len() - 8..]),
+        None => pubkey.to_string(),
+    }
+}
+
+/// NIP-19 `npub` of a hex pubkey: bech32 (BIP-173) over its 32 bytes.
+fn npub_of(pubkey: &str) -> Option<String> {
+    const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    const GENERATOR: [u32; 5] = [0x3b6a_57b2, 0x2650_8e6d, 0x1ea1_19fa, 0x3d42_33dd, 0x2a14_62b3];
+    const HRP: &[u8] = b"npub";
+
+    let bytes = hex::decode(pubkey).ok().filter(|bytes| bytes.len() == 32)?;
+
+    // The bytes as 5-bit groups, the last one padded with zero bits.
+    let mut groups: Vec<u8> = Vec::with_capacity(52);
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for byte in bytes {
+        acc = ((acc << 8) | u32::from(byte)) & 0x1fff;
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            groups.push(((acc >> bits) & 31) as u8);
+        }
+    }
+    if bits > 0 {
+        groups.push(((acc << (5 - bits)) & 31) as u8);
+    }
+
+    let checksum_input = HRP
+        .iter()
+        .map(|c| c >> 5)
+        .chain([0])
+        .chain(HRP.iter().map(|c| c & 31))
+        .chain(groups.iter().copied())
+        .chain([0; 6]);
+    let mut polymod: u32 = 1;
+    for value in checksum_input {
+        let top = polymod >> 25;
+        polymod = ((polymod & 0x01ff_ffff) << 5) ^ u32::from(value);
+        for (bit, generator) in GENERATOR.iter().enumerate() {
+            if (top >> bit) & 1 == 1 {
+                polymod ^= generator;
             }
+        }
+    }
+    polymod ^= 1;
+    let checksum = (0..6).map(|i| ((polymod >> (5 * (5 - i))) & 31) as u8);
+
+    let mut npub = String::from("npub1");
+    npub.extend(groups.iter().copied().chain(checksum).map(|group| CHARSET[group as usize] as char));
+    Some(npub)
+}
+
+/// Remove `target` from every store, the records about it and the copy in
+/// memory. No check is made here: `keystore_delete_key` makes it first.
+fn delete_stored_key(target: &RemovalTarget) -> Result<(), String> {
+    let target = match target {
+        RemovalTarget::Account(pubkey) => pubkey.as_str(),
+        RemovalTarget::SingleKeyEra => {
+            let legacy_account = get_legacy_key_account();
+            let legacy_marker = get_legacy_marker_account();
+            let _ = platform::delete_items(SERVICE_NAME, &legacy_account, &legacy_marker);
+            let _ = platform::delete_legacy_key(SERVICE_NAME, &legacy_account);
+            delete_legacy_fallback_key();
+            invalidate_cache();
+            return Ok(());
         }
     };
 
     match app_data_dir() {
-        Some(dir) => remove_account_key_in(&dir, &target, || remove_key_from_os_store(&target))?,
+        Some(dir) => remove_account_key_in(&dir, target, || remove_key_from_os_store(target))?,
         // No data dir: no key file was ever written, the store is all there is.
-        None => match remove_key_from_os_store(&target) {
+        None => match remove_key_from_os_store(target) {
             StoreRemoval::Gone => {}
             StoreRemoval::Kept(why) => return Err(why),
             StoreRemoval::Unreachable(e) => return Err(format!("the system keychain could not be reached: {e}")),
         },
     }
     // The keychain's copy of the account list (the file's entry is gone already).
-    remove_from_account_list(&target);
+    remove_from_account_list(target);
 
     // Remove from cache and scrub the bytes
     {
         let mut cache = get_cache();
         if let Some(map) = cache.as_mut() {
-            if let Some(mut sk) = map.remove(&target) {
+            if let Some(mut sk) = map.remove(target) {
                 sk.non_secure_erase();
             }
         }
@@ -2205,13 +2369,44 @@ pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
     // If we deleted the active account, switch to another or clear
     {
         let mut active = get_active();
-        if active.as_ref() == Some(&target) {
+        if active.as_deref() == Some(target) {
             let accounts = load_account_list();
             *active = accounts.first().cloned();
         }
     }
 
     Ok(())
+}
+
+/// Delete a private key from this computer: every stored copy, the records
+/// about it, and the copy in memory. With `pubkey`, that account; without, the
+/// active one.
+///
+/// Called when the person asks for it: Log Out's "also remove the key",
+/// Settings → Security → Delete Key, and the control on a row of the list of
+/// stored keys (an account nobody is signed in to). An error means a copy is
+/// still here (see `remove_account_key_in`), and the caller leaves the account
+/// as it was: signed in, or still in the list.
+///
+/// A key that has not been unlocked in this run goes only after the device
+/// owner passed the OS prompt, asked for here, in the same call (see "The
+/// system check" above). Async so the prompt waits off the main thread.
+#[tauri::command]
+pub async fn keystore_delete_key(app: tauri::AppHandle, pubkey: Option<String>) -> Result<(), String> {
+    let target = removal_target(pubkey, get_active().clone())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let unlocked = match &target {
+            RemovalTarget::Account(pubkey) => key_is_unlocked(&get_cache(), pubkey),
+            RemovalTarget::SingleKeyEra => false,
+        };
+        remove_after_check(
+            unlocked,
+            || crate::os_auth::authenticate_device_owner(&app, &removal_reason(&target, cfg!(target_os = "macos"))),
+            || delete_stored_key(&target),
+        )
+    })
+    .await
+    .map_err(|e| format!("the removal did not finish: {e}"))?
 }
 
 /// List all stored account pubkeys
@@ -3340,7 +3535,7 @@ mod pubkey_argument_tests {
     fn the_commands_reject_anything_else_before_touching_storage() {
         // Each fails on validation alone, so this is safe to run anywhere.
         for bad in ["../../outside", "", "nostr_account_list"] {
-            assert!(keystore_delete_key(Some(bad.to_string())).is_err(), "{bad:?}");
+            assert!(removal_target(Some(bad.to_string()), None).is_err(), "{bad:?}");
             assert!(keystore_backup_status(Some(bad.to_string())).is_err(), "{bad:?}");
         }
     }
@@ -3656,6 +3851,274 @@ mod keychain_tier_tests {
     }
 }
 
+/// A key that has not been unlocked in this run is removed only after the
+/// device owner passed the system check, made in the same call as the removal.
+#[cfg(test)]
+mod removal_check_tests {
+    use super::*;
+    use crate::os_auth::OsAuthOutcome;
+    use std::cell::RefCell;
+
+    const HEX: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const OTHER: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn account_of(hex: &str) -> String {
+        compute_pubkey(&parse_hex_secret_key(hex).unwrap())
+    }
+
+    /// What a key that has been in use leaves under the data dir.
+    fn stored_account(dir: &Path, pubkey: &str, hex: &str) {
+        let key = fallback_key_path_in(dir, pubkey);
+        std::fs::write(&key, hex).unwrap();
+        std::fs::write(backup_ack_path_in(dir, pubkey), b"").unwrap();
+        record_key_tier_in(dir, pubkey, KeychainTier::OsStore);
+    }
+
+    /// Two stored accounts, the first of which also has the single-key-era file.
+    fn two_accounts(dir: &Path) -> (String, String) {
+        let (mine, other) = (account_of(HEX), account_of(OTHER));
+        stored_account(dir, &mine, HEX);
+        stored_account(dir, &other, OTHER);
+        std::fs::write(legacy_fallback_key_path_in(dir), HEX).unwrap();
+        write_account_list_file_in(dir, &[mine.clone(), other.clone()]).unwrap();
+        (mine, other)
+    }
+
+    /// Every file under the data dir with what it holds.
+    fn everything_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Removes `pubkey` the way the command does, with a store that gives the
+    /// key up when asked. Returns the result and the order things were asked in.
+    fn remove(dir: &Path, pubkey: &str, unlocked: bool, answer: Option<OsAuthOutcome>) -> (Result<(), String>, Vec<&'static str>) {
+        let asked = RefCell::new(Vec::new());
+        let result = remove_after_check(
+            unlocked,
+            || {
+                asked.borrow_mut().push("system check");
+                answer.expect("the system check was asked for a key that is unlocked")
+            },
+            || {
+                remove_account_key_in(dir, pubkey, || {
+                    asked.borrow_mut().push("store");
+                    StoreRemoval::Gone
+                })
+            },
+        );
+        (result, asked.into_inner())
+    }
+
+    #[test]
+    fn a_check_that_is_not_passed_removes_nothing_and_touches_no_record() {
+        for (denied, says) in [
+            (OsAuthOutcome::Cancelled, "cancelled"),
+            (OsAuthOutcome::Failed("too many attempts".into()), "too many attempts"),
+            (OsAuthOutcome::Failed("the request timed out".into()), "timed out"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mine, other) = two_accounts(dir);
+            let before = everything_in(dir);
+
+            let (result, asked) = remove(dir, &mine, false, Some(denied.clone()));
+
+            let err = result.expect_err("a key was removed without the check passing");
+            assert!(err.contains(says), "{denied:?}: {err}");
+            // The store was never asked to give the key up.
+            assert_eq!(asked, ["system check"], "{denied:?}");
+            assert_eq!(everything_in(dir), before, "{denied:?}");
+            assert_eq!(accounts_offered_in(dir, Vec::new), vec![mine, other], "{denied:?}");
+        }
+    }
+
+    #[test]
+    fn a_passed_check_removes_the_key_and_the_account_is_not_offered_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (mine, other) = two_accounts(dir);
+
+        let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::Verified));
+
+        result.expect("the key is removed");
+        // The check comes first, and the removal after it in the same call.
+        assert_eq!(asked, ["system check", "store"]);
+        let key = fallback_key_path_in(dir, &mine);
+        for left in [key, backup_ack_path_in(dir, &mine), key_tier_path_in(dir, &mine), legacy_fallback_key_path_in(dir)] {
+            assert!(!left.exists(), "left behind: {left:?}");
+        }
+        assert_eq!(accounts_offered_in(dir, Vec::new), vec![other.clone()]);
+        assert_eq!(accounts_offered_in(dir, || vec![mine.clone()]), vec![other.clone()]);
+        // The other account is as it was.
+        assert_eq!(std::fs::read_to_string(fallback_key_path_in(dir, &other)).unwrap(), OTHER);
+        assert!(backup_ack_path_in(dir, &other).exists());
+    }
+
+    /// The owner's decision: where the computer cannot authenticate anyone
+    /// (signing in asks for nothing there either), the dialog's warning is the
+    /// check, and the removal goes ahead in the same call.
+    #[test]
+    fn where_the_computer_has_no_way_to_check_the_removal_goes_ahead() {
+        for why in ["no OS authentication API on this platform", "Windows Hello is not set up (2)", "this Mac has no login password (-5)"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mine, other) = two_accounts(dir);
+
+            let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::NoWayToCheck(why.into())));
+
+            result.unwrap_or_else(|err| panic!("{why}: not removed: {err}"));
+            assert_eq!(asked, ["system check", "store"], "{why}");
+            assert!(!fallback_key_path_in(dir, &mine).exists(), "{why}");
+            assert_eq!(accounts_offered_in(dir, Vec::new), vec![other], "{why}");
+        }
+    }
+
+    /// A check that exists but could not be asked is not "no check": the
+    /// computer may well have Hello or a password. Nothing goes, and the
+    /// person is told to try again.
+    #[test]
+    fn a_check_that_could_not_be_asked_removes_nothing_and_says_to_try_again() {
+        for why in ["Windows Hello is busy (4)", "Windows Hello availability check failed: 0x80004005", "the session cannot show a prompt (-1004)"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path();
+            let (mine, other) = two_accounts(dir);
+            let before = everything_in(dir);
+
+            let (result, asked) = remove(dir, &mine, false, Some(OsAuthOutcome::CouldNotAsk(why.into())));
+
+            let err = result.expect_err("a key was removed when the check could not be asked");
+            assert_eq!(err, REMOVAL_CHECK_NOT_NOW, "{why}");
+            assert!(err.contains("try again"), "{err}");
+            assert_eq!(asked, ["system check"], "{why}");
+            assert_eq!(everything_in(dir), before, "{why}");
+            assert_eq!(accounts_offered_in(dir, Vec::new), vec![mine, other], "{why}");
+        }
+    }
+
+    /// Logout's "also remove the key" and Delete Key: the account is signed
+    /// in, its key was unlocked to get there, and nothing more is asked.
+    #[test]
+    fn a_key_unlocked_in_this_run_is_removed_without_a_second_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (mine, other) = two_accounts(dir);
+
+        let (result, asked) = remove(dir, &mine, true, None);
+
+        result.expect("the key is removed");
+        assert_eq!(asked, ["store"]);
+        assert_eq!(accounts_offered_in(dir, Vec::new), vec![other]);
+    }
+
+    /// The store saying no still counts after a passed check.
+    #[test]
+    fn a_passed_check_does_not_make_a_key_the_store_kept_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let (mine, _) = two_accounts(dir);
+        let before = everything_in(dir);
+
+        let result = remove_after_check(
+            false,
+            || OsAuthOutcome::Verified,
+            || remove_account_key_in(dir, &mine, || StoreRemoval::Kept("the system keychain still holds it".into())),
+        );
+
+        assert_eq!(result.unwrap_err(), "the system keychain still holds it");
+        assert_eq!(everything_in(dir), before);
+    }
+
+    /// "Unlocked" is the keystore's own fact: the key is in memory. That is
+    /// so from signing in (which reads the keystore, Touch ID where the key
+    /// has it) until the account logs out.
+    #[test]
+    fn only_a_key_held_in_memory_counts_as_unlocked() {
+        let key = |hex: &str| parse_hex_secret_key(hex).unwrap();
+        let (mine, other) = (account_of(HEX), account_of(OTHER));
+
+        assert!(!key_is_unlocked(&None, &mine));
+        assert!(!key_is_unlocked(&Some(HashMap::new()), &mine));
+
+        let mut cache = Some(HashMap::from([(mine.clone(), key(HEX))]));
+        assert!(key_is_unlocked(&cache, &mine));
+        // Another account being signed in unlocks nothing but its own key.
+        assert!(!key_is_unlocked(&cache, &other));
+
+        // Logged out with the key kept: locked again.
+        let mut active = Some(mine.clone());
+        forget_cached_keys(&mut cache, &mut active, Some(&mine));
+        assert!(!key_is_unlocked(&cache, &mine));
+    }
+
+    #[test]
+    fn each_refusal_says_why() {
+        assert_eq!(removal_gate(&OsAuthOutcome::Verified), Ok(()));
+        assert_eq!(removal_gate(&OsAuthOutcome::Cancelled), Err("the system check was cancelled".to_string()));
+        assert_eq!(
+            removal_gate(&OsAuthOutcome::Failed("Authentication failed.".into())),
+            Err("the system could not confirm it's you: Authentication failed".to_string())
+        );
+        assert_eq!(
+            removal_gate(&OsAuthOutcome::CouldNotAsk("Windows Hello is busy (4)".into())),
+            Err("the system check could not be started right now: try again in a moment".to_string())
+        );
+        assert_eq!(removal_gate(&OsAuthOutcome::NoWayToCheck("no OS authentication API on this platform".into())), Ok(()));
+    }
+
+    /// The same short form the list of stored keys shows on the account's
+    /// row, so the prompt can be matched to it.
+    #[test]
+    fn an_account_is_named_by_its_short_npub() {
+        assert_eq!(
+            short_npub("3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"),
+            "npub180cvv07tj\u{2026}wsyjh6w6"
+        );
+        assert_eq!(
+            short_npub("7e7e9c42a91bfef19fa929e5fda1b72e0ebc1a4c1141673e2794234d86addf4e"),
+            "npub10elfcs4fr\u{2026}8qzvjptg"
+        );
+        assert_eq!(
+            npub_of("3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d").as_deref(),
+            Some("npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6")
+        );
+        // Never a panic on something that is not a pubkey.
+        assert_eq!(npub_of("not hex"), None);
+        assert_eq!(npub_of("abcd"), None);
+        assert_eq!(short_npub("abcd"), "abcd");
+    }
+
+    /// macOS finishes "The Wired is trying to …" with it; elsewhere it is the
+    /// whole message.
+    #[test]
+    fn the_prompt_says_what_is_about_to_happen_and_to_which_account() {
+        let target = RemovalTarget::Account("3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d".into());
+        assert_eq!(
+            removal_reason(&target, true),
+            "remove the key for npub180cvv07tj\u{2026}wsyjh6w6 from this computer"
+        );
+        assert_eq!(
+            removal_reason(&target, false),
+            "The Wired is about to remove the key for npub180cvv07tj\u{2026}wsyjh6w6 from this computer."
+        );
+        assert_eq!(removal_reason(&RemovalTarget::SingleKeyEra, true), "remove an identity key from this computer");
+    }
+
+    #[test]
+    fn the_key_asked_about_is_the_named_account_or_else_the_active_one() {
+        let (mine, other) = (account_of(HEX), account_of(OTHER));
+        assert_eq!(removal_target(Some(mine.clone()), Some(other.clone())), Ok(RemovalTarget::Account(mine.clone())));
+        assert_eq!(removal_target(None, Some(other.clone())), Ok(RemovalTarget::Account(other)));
+        assert_eq!(removal_target(None, None), Ok(RemovalTarget::SingleKeyEra));
+        assert!(removal_target(Some("../../outside".into()), Some(mine)).is_err());
+    }
+}
+
 /// A reveal needs a verified device owner wherever the OS can tell; a cancel or
 /// a failure never falls back to the cached key.
 #[cfg(test)]
@@ -3668,9 +4131,12 @@ mod reveal_gate_tests {
         assert!(reveal_gate(&OsAuthOutcome::Verified).is_ok());
     }
 
+    /// Both ways of having no prompt go on, as the one did before they were
+    /// told apart: the reveal is unchanged by the removal's rule.
     #[test]
     fn without_os_authentication_the_confirm_dialog_is_the_floor() {
-        assert!(reveal_gate(&OsAuthOutcome::Unavailable("no Hello".into())).is_ok());
+        assert!(reveal_gate(&OsAuthOutcome::NoWayToCheck("no OS authentication API on this platform".into())).is_ok());
+        assert!(reveal_gate(&OsAuthOutcome::CouldNotAsk("Windows Hello is busy (4)".into())).is_ok());
     }
 
     #[test]

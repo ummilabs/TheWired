@@ -204,7 +204,7 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
       - dependency-name: rfd
-        versions: [">= 0.17.0"]
+        versions: [">= 0.19.0"]
       - dependency-name: sysinfo
         versions: [">= 0.37.0"]
     commit-message:
