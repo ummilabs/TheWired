@@ -6,6 +6,7 @@ import {
   websiteUrl,
 } from "../profileParser";
 import type { NostrEvent } from "@ishtarservices/shared-types";
+import { parseUrl } from "../../media/url";
 
 /** Minimal kind:0 event — parseProfile only reads kind/content/created_at. */
 function k0(content: string, created_at = 1000): NostrEvent {
@@ -280,6 +281,53 @@ describe("parseProfile — a website as people type it", () => {
 
   it("drops a bare host over 2048 characters", () => {
     expect(website(`soot.win/${"a".repeat(2040)}`)).toBeUndefined();
+  });
+
+  it("caps what is stored, https:// included, so a republished website reads back", () => {
+    // 2040 typed + "https://" = 2048: kept, and it parses again after a republish.
+    const fits = `soot.win/${"a".repeat(2031)}`;
+    expect(fits).toHaveLength(2040);
+    const stored = website(fits);
+    expect(stored).toHaveLength(2048);
+    expect(website(stored)).toBe(stored);
+    // 2041 typed would store 2049, which the next read would drop.
+    expect(website(`soot.win/${"a".repeat(2032)}`)).toBeUndefined();
+  });
+
+  it("drops a port past 65535", () => {
+    expect(website("soot.win:65536")).toBeUndefined();
+    expect(website("soot.win:99999/x")).toBeUndefined();
+    expect(website("soot.win:65535")).toBe("https://soot.win:65535");
+  });
+
+  it("an @ after the host stays in the path, query or fragment: the host is still soot.win", () => {
+    for (const value of ["soot.win/@evil.example", "soot.win?@evil.example", "soot.win#@evil.example"]) {
+      const href = website(value);
+      expect(href).toBe(`https://${value}`);
+      expect(parseUrl(href!).hostname).toBe("soot.win");
+    }
+  });
+
+  it("drops an absolute website that reads as one host and opens another", () => {
+    for (const value of [
+      "https://soot.win@evil.example",
+      "https://soot.win:pw@evil.example/x",
+      "https://@evil.example",
+      "http://evil.example\\@soot.win",
+      "http:soot.win",
+      "https:/soot.win",
+    ]) {
+      expect(website(value), JSON.stringify(value)).toBeUndefined();
+    }
+    // An @ past the host is fine there too.
+    expect(website("https://soot.win/@me")).toBe("https://soot.win/@me");
+  });
+
+  it("drops bidi controls and zero-width characters in either form", () => {
+    for (const ch of ["\u202e", "\u202a", "\u2066", "\u200e", "\u200b", "\u2060", "\ufeff"]) {
+      expect(website(`soot.win/${ch}niw.live`), JSON.stringify(ch)).toBeUndefined();
+      expect(website(`https://soot.win/${ch}x`), JSON.stringify(ch)).toBeUndefined();
+    }
   });
 
   it("keeps picture and banner strict: a bare host there is still dropped", () => {

@@ -82,29 +82,54 @@ export function parseProfile(event: NostrEvent): ParsedProfile | null {
 const BARE_AUTHORITY_RE =
   /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?$/i;
 
+/** Bidi controls and zero-width characters: they can make a website read as
+ *  one address while it opens another, and a website never needs them. */
+const INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+const MAX_URL_LEN = 2048;
+
 /**
- * A profile's `website`. An absolute `http:`/`https:` URL is kept exactly as
- * `httpUrl` keeps it. A website typed without a scheme — a bare host
- * ("soot.win", "www.example.com/tapes") or a protocol-relative "//soot.win",
- * as many profiles carry it — comes back with `https://` in front, so every
- * client gets an absolute href and a republish keeps the website instead of
- * deleting it. The host part of a bare value must be a named host (see
- * BARE_AUTHORITY_RE); anything else is dropped like `httpUrl` drops it.
+ * A profile's `website`, as an href whose text says where it goes.
+ *
+ * An absolute `http://`/`https://` URL is kept exactly as published (see
+ * `httpUrl`), unless it has a `user@` part ("https://soot.win@evil.example"
+ * reads as soot.win and opens evil.example) or no "//" ("http:soot.win"
+ * resolves against the page it is shown on).
+ *
+ * A website typed without a scheme — a bare host ("soot.win",
+ * "www.example.com/tapes") or a protocol-relative "//soot.win", as many
+ * profiles carry it — comes back with `https://` in front, so every client
+ * gets an absolute href and a republish keeps the website instead of
+ * deleting it. Its host part must be a named host (see BARE_AUTHORITY_RE).
+ * An http-only site typed bare is read as https: the value never said which.
+ *
+ * Backslashes, bidi controls and zero-width characters drop the value in
+ * either form, as does anything `httpUrl` drops.
  */
 export function websiteUrl(v: unknown): string | undefined {
-  const absolute = httpUrl(v);
-  if (absolute !== undefined) return absolute;
   if (typeof v !== "string") return undefined;
-  let s = v.trim();
-  if (!s || s.length > 2048) return undefined;
+  const s = v.trim();
+  if (!s) return undefined;
   // A backslash reads as "/" to the URL parser but not to a person.
+  if (s.includes("\\") || INVISIBLE_RE.test(s)) return undefined;
+
+  if (/^https?:/i.test(s)) {
+    if (!/^https?:\/\//i.test(s)) return undefined;
+    const absolute = httpUrl(s);
+    if (absolute === undefined) return undefined;
+    const authority = absolute.replace(/^https?:\/\//i, "").split(/[/?#]/, 1)[0];
+    return authority.includes("@") ? undefined : absolute;
+  }
+
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f\s\\]/.test(s)) return undefined;
-  if (s.startsWith("//")) s = s.slice(2);
+  if (/[\u0000-\u001f\u007f\s]/.test(s)) return undefined;
+  const rest = s.startsWith("//") ? s.slice(2) : s;
   // Checked before parsing: WHATWG quietly accepts "@soot.win" and "///soot.win".
-  const authority = s.split(/[/?#]/, 1)[0];
+  const authority = rest.split(/[/?#]/, 1)[0];
   if (!BARE_AUTHORITY_RE.test(authority)) return undefined;
-  const candidate = `https://${s}`;
+  const candidate = `https://${rest}`;
+  // The cap holds for what is stored: a republish writes the candidate, and
+  // the next read must accept it again or the website is lost.
+  if (candidate.length > MAX_URL_LEN) return undefined;
   try {
     if (parseUrl(candidate).protocol !== "https:") return undefined;
   } catch {
@@ -123,7 +148,7 @@ export function websiteUrl(v: unknown): string | undefined {
 export function httpUrl(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
   const s = v.trim();
-  if (!s || s.length > 2048) return undefined;
+  if (!s || s.length > MAX_URL_LEN) return undefined;
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f\s]/.test(s)) return undefined;
   try {
