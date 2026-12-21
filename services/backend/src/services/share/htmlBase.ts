@@ -79,6 +79,16 @@ export function deepLink(path: string): string {
 }
 
 /** The two `theme-color` values a design declares (browser chrome). */
+/** Every link in `html` opens in a new tab without handing the page that
+ *  opened it over (embeds live in someone else's page). A link that already
+ *  has a `rel` (outside links: "nofollow ugc noopener") keeps it: a second
+ *  `rel` attribute would be ignored. */
+export function newTab(html: string): string {
+  return html.replace(/<a ([^>]*)>/g, (_, attrs: string) =>
+    /(?:^|\s)rel="/.test(attrs) ? `<a target="_blank" ${attrs}>` : `<a target="_blank" rel="noopener" ${attrs}>`,
+  );
+}
+
 /** What a page's head says about its host: the browser bar colours (dark and
  *  light) and the site icons link unfurls show. Constant per host, so each
  *  host's denial page stays one fixed page. */

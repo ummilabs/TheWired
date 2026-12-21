@@ -1005,6 +1005,25 @@ describe("GET /embed/<entity>", () => {
     expect(res.payload).not.toContain("View on The Wired");
   });
 
+  it("opens every link in a new tab without handing over the opener, on both hosts", async () => {
+    const quoted = await put(mk(1, [], "quoted words", LUNAR_SK));
+    const note = await put(
+      mk(1, [["p", LUNAR], ["q", quoted.id]], `hi nostr:${nip19.npubEncode(LUNAR)} see https://example.org/x and nostr:${nip19.noteEncode(quoted.id)}`),
+    );
+    for (const host of [SOOT, WIRED]) {
+      const html = (await server.inject({ method: "GET", url: `/embed/${nevent(note)}`, headers: host })).payload;
+      const anchors = html.match(/<a [^>]*>/g) ?? [];
+      expect(anchors.length, host.host).toBeGreaterThan(3);
+      for (const a of anchors) {
+        expect(a, host.host).toContain('target="_blank"');
+        expect(a, host.host).toMatch(/ rel="[^"]*\bnoopener\b[^"]*"/);
+        expect(a.match(/ rel="/g)?.length, a).toBe(1);
+      }
+      // An outside link keeps its own rel.
+      expect(html, host.host).toContain('href="https://example.org/x" rel="nofollow ugc noopener"');
+    }
+  });
+
   it("is the same generic card for every denial", async () => {
     const priv = await put(mk(1, [["h", "s"]], "hidden embed"));
     const embed = async (entity: string, host: { host: string }) =>

@@ -30,6 +30,7 @@ import {
   durationLabel,
   escapeHtml,
   image,
+  newTab,
   platformFromUserAgent,
   segsHtml,
   type DocumentTheme,
@@ -731,7 +732,7 @@ function embedInner(page: Page): string {
     case "unavailable":
       return `<div class="stub">${lurker("lu", 36, 16)}<p>nothing to see here.</p></div>`;
     case "note":
-      return `${page.repostedBy ? `<p class="ctx">↻ reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}${whoRow(page.author, page.createdAt)}${page.title ? `<p class="title">${e(page.title)}</p>` : ""}${page.segs.length ? `<p class="text">${segsHtml(page.segs).replace(/<a /g, '<a target="_blank" ')}</p>` : ""}${page.variant === "video" ? (page.poster ? image(page.poster, "media", '<span class="play" aria-hidden="true"></span>') : "") : page.images[0] ? image(page.images[0]) : ""}${page.quote ? cardHtml(page.quote).replace(/<a /g, '<a target="_blank" ') : ""}`;
+      return `${page.repostedBy ? `<p class="ctx">↻ reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}${whoRow(page.author, page.createdAt)}${page.title ? `<p class="title">${e(page.title)}</p>` : ""}${page.segs.length ? `<p class="text">${newTab(segsHtml(page.segs))}</p>` : ""}${page.variant === "video" ? (page.poster ? image(page.poster, "media", '<span class="play" aria-hidden="true"></span>') : "") : page.images[0] ? image(page.images[0]) : ""}${page.quote ? newTab(cardHtml(page.quote)) : ""}`;
     case "sensitive":
       return `${whoRow(page.author, page.createdAt)}<div class="stub">${lurker("lu", 36, 16)}<p>sensitive post</p></div>`;
     case "article":

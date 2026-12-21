@@ -17,9 +17,10 @@ import {
   durationLabel,
   escapeHtml,
   image,
+  newTab,
   segsHtml,
-  type SharePlatform,
   type DocumentTheme,
+  type SharePlatform,
 } from "./htmlBase.js";
 import type {
   ArticlePage,
@@ -408,10 +409,6 @@ ${actions(platform, null, { lead: "get", open: "Have access? Open in soot" })}`)
 }
 
 const NEW_TAB = ' target="_blank" rel="noopener"';
-
-function newTab(html: string): string {
-  return html.replace(/<a /g, '<a target="_blank" ');
-}
 
 function embedInner(page: Page): string {
   switch (page.type) {
