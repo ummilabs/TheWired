@@ -78,7 +78,6 @@ export function deepLink(path: string): string {
   return `soot://${path.replace(/^\/+/, "")}`;
 }
 
-/** The two `theme-color` values a design declares (browser chrome). */
 /** Every link in `html` opens in a new tab without handing the page that
  *  opened it over (embeds live in someone else's page). A link that already
  *  has a `rel` (outside links: "nofollow ugc noopener") keeps it: a second

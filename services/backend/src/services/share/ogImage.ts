@@ -18,7 +18,8 @@
  * Rendered with satori (layout → SVG, glyphs as paths) and resvg (SVG → PNG)
  * from the TTF copies of the fonts. Pictures come only from this server's own
  * blob store (localImage.ts): no request is ever made to draw a card, so a
- * remote avatar becomes the letter avatar.
+ * remote avatar becomes the letter avatar. So does one that isn't public, and
+ * every picture is shrunk to the box it is drawn in before it is embedded.
  */
 import satori from "satori";
 import { renderAsync } from "@resvg/resvg-js";
@@ -396,6 +397,12 @@ interface Pictures {
   cover: string | null;
 }
 
+/** The side localImage sizes each picture to: the largest box cardTree draws
+ *  it in. */
+const AVATAR_PX = 150;
+const MUSIC_COVER_PX = H - TOP - BOTTOM;
+const SPACE_ICON_PX = 150;
+
 function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
   switch (c.kind) {
     case "note":
@@ -413,7 +420,7 @@ function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
       return frame(L, [label(L, c.label), middle(body), footer(L, authorRow(L, c.author, pics.author))]);
     }
     case "music": {
-      const side = H - TOP - BOTTOM;
+      const side = MUSIC_COVER_PX;
       return frame(L, [
         el("div", { display: "flex", gap: 56, height: side }, [
           tile(L, side, 22, pics.cover, null),
@@ -427,7 +434,7 @@ function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
       ]);
     }
     case "profile": {
-      const art = avatar(L, c.author, 150, pics.author);
+      const art = avatar(L, c.author, AVATAR_PX, pics.author);
       return frame(L, [
         label(L, c.label),
         middle([hero(L, art, c.author.name, c.author.domain), ...(c.about ? [quiet(L, c.about, 30, 2, 34)] : [])]),
@@ -435,7 +442,7 @@ function cardTree(L: Look, c: CardInput, pics: Pictures): Node {
       ]);
     }
     case "space": {
-      const art = tile(L, 150, 38, pics.cover, pics.cover ? null : c.name);
+      const art = tile(L, SPACE_ICON_PX, 38, pics.cover, pics.cover ? null : c.name);
       const chip = c.channel
         ? el("div", { display: "flex", flexGrow: 1 }, [
             el(
@@ -554,16 +561,17 @@ function inputFor(page: Page, L: Look): CardInput | null {
   }
 }
 
-async function picturesFor(c: CardInput): Promise<Pictures> {
+async function picturesFor(L: Look, c: CardInput): Promise<Pictures> {
+  const box = (size: number) => ({ size, background: L.bg });
   switch (c.kind) {
     case "note":
     case "article":
     case "profile":
-      return { author: await localImage(c.author.picture), cover: null };
+      return { author: await localImage(c.author.picture, box(AVATAR_PX)), cover: null };
     case "music":
-      return { author: null, cover: await localImage(c.cover) };
+      return { author: null, cover: await localImage(c.cover, box(MUSIC_COVER_PX)) };
     case "space":
-      return { author: null, cover: await localImage(c.picture) };
+      return { author: null, cover: await localImage(c.picture, box(SPACE_ICON_PX)) };
   }
 }
 
@@ -578,7 +586,12 @@ async function render(L: Look, tree: Node): Promise<Buffer> {
 // ── Cache and concurrency ───────────────────────────────────────────────────
 
 const CACHE_MAX = 200;
-const cache = new Map<string, Buffer>();
+/** A rendered card is reused for this long. Its key holds what the card says,
+ *  not whether its picture is still public or still stored, so a card must not
+ *  outlive that for long: a picture made private or deleted drops out of new
+ *  renders after this, and out of downstream caches an hour later. */
+const CACHE_TTL_MS = 10 * 60_000;
+const cache = new Map<string, { png: Buffer; at: number }>();
 const generic = new Map<ShareBrand, Promise<Buffer>>();
 
 const MAX_CONCURRENT = 2;
@@ -625,11 +638,15 @@ export async function renderOgImage(page: Page, brand: ShareBrand = "soot"): Pro
   if (!input) return genericOgImage(brand);
   const key = JSON.stringify([brand, input]);
   const hit = cache.get(key);
-  if (hit) return hit;
+  if (hit) {
+    if (Date.now() - hit.at < CACHE_TTL_MS) return hit.png;
+    cache.delete(key);
+  }
   try {
-    const pics = await picturesFor(input);
-    const png = await withSlot(() => render(L, cardTree(L, input, pics)));
-    cache.set(key, png);
+    // The pictures are decoded inside the slot too: that is the other half of
+    // a render's memory, and the cap is what bounds it.
+    const png = await withSlot(async () => render(L, cardTree(L, input, await picturesFor(L, input))));
+    cache.set(key, { png, at: Date.now() });
     while (cache.size > CACHE_MAX) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) break;
