@@ -199,26 +199,38 @@ describe("GET /profile/:pubkey — OG share page", () => {
     });
     expect(iphone.headers["vary"]).toContain("User-Agent");
     // No store URL configured (pre-launch): soot's own site, not desktop downloads.
-    expect(iphone.payload).toContain('<a class="cta primary" href="https://soot.win">get soot for iphone</a>');
-    expect(iphone.payload).toContain(`href="soot://profile/${LUNA.pubkey}?section=music"`);
-    expect(iphone.payload).toContain("already have it? open in soot");
-    expect(iphone.payload).not.toContain("get the wired for desktop");
+    expect(iphone.payload).toContain('<a class="btn" href="https://soot.win">Get soot for iPhone</a>');
+    expect(iphone.payload).toContain(`<a class="alt" href="soot://profile/${LUNA.pubkey}?section=music">Already have it? Open in soot</a>`);
+    expect(iphone.payload).not.toContain("Download The Wired");
 
     const android = await server.inject({
       method: "GET", url: path,
       headers: { "user-agent": "Mozilla/5.0 (Linux; Android 15; Pixel 9) Chrome/128 Mobile" },
     });
-    expect(android.payload).toContain("get soot for android");
+    expect(android.payload).toContain("Get soot for Android");
 
     const mac = await server.inject({
       method: "GET", url: path,
       headers: { "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) Chrome/128" },
     });
-    expect(mac.payload).toContain("get the wired for desktop");
-    expect(mac.payload).toContain("https://thewired.app/#download");
+    expect(mac.payload).toContain('<a class="btn" href="https://thewired.app/#download">Download The Wired</a>');
     // soot isn't music-only: the desktop hint fits a profile, space or note too.
-    expect(mac.payload).toContain("Open this link on your phone to view it in soot.");
+    expect(mac.payload).toContain("On a phone, this link opens in");
     expect(mac.payload).not.toContain("soot://");
+
+    // soot.win keeps soot's own buttons.
+    const sootPhone = await server.inject({
+      method: "GET", url: path,
+      headers: { host: "soot.win", "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) Safari/605.1.15" },
+    });
+    expect(sootPhone.payload).toContain('<a class="cta primary" href="https://soot.win">get soot for iphone</a>');
+    expect(sootPhone.payload).toContain("already have it? open in soot");
+    const sootMac = await server.inject({
+      method: "GET", url: path,
+      headers: { host: "soot.win", "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0) Chrome/128" },
+    });
+    expect(sootMac.payload).toContain("get the wired for desktop");
+    expect(sootMac.payload).toContain("Open this link on your phone to view it in soot.");
   });
 
   it("falls back to a shortened npub for unknown profiles", async () => {
@@ -251,8 +263,8 @@ describe("share pages for the other universal-link paths", () => {
     for (const url of ["/note/abc", "/article/naddr1xyz", "/dm/room", "/invite/CODE"]) {
       const res = await server.inject({ method: "GET", url, headers: { "user-agent": "iPhone" } });
       expect(res.statusCode, url).toBe(200);
-      expect(res.payload).toContain("get soot for iphone");
-      expect(res.payload).toContain("nothing to see here.");
+      expect(res.payload).toContain("Get soot for iPhone");
+      expect(res.payload).toContain("<h1>Nothing to see here</h1>");
     }
   });
 
@@ -261,6 +273,6 @@ describe("share pages for the other universal-link paths", () => {
     const res = await server.inject({ method: "GET", url: `/e/${nip19.npubEncode(LUNA.pubkey)}` });
     expect(res.payload).toContain("<title>luna</title>");
     const other = await server.inject({ method: "GET", url: "/e/nevent1notreal" });
-    expect(other.payload).toContain("<title>nothing to see here.</title>");
+    expect(other.payload).toContain("<title>Nothing to see here</title>");
   });
 });

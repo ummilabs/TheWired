@@ -17,9 +17,10 @@ import { renderOgImage } from "../services/share/ogImage.js";
 export { platformFromUserAgent, SHARE_PAGE_CSP };
 
 /**
- * Server-rendered share pages for soot.win and thewired.app: every path soot
- * claims as a universal link (routes/wellKnown.ts) answers here, past the
- * gateway, when the app isn't there to open it. Plus the preview image
+ * Server-rendered share pages for soot.win and thewired.app, each in its own
+ * design (services/share/site.ts picks by Host): every path soot claims as a
+ * universal link (routes/wellKnown.ts) answers here, past the gateway, when
+ * the app isn't there to open it. Plus the preview image
  * (/og), the iframe card (/embed), oEmbed discovery (/oembed) and the public
  * JSON preview (/public/events, through the gateway as /api/public/events).
  *
@@ -235,9 +236,9 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
   });
 
   // GET /og/<entity>.png — the preview image for text-only notes and
-  // image-less articles. The gate applies; anything else (denied, missing, not
-  // a note) gets the same generic card, with the same headers (a different
-  // header would be an oracle). Cached for an hour, not for good: a note its
+  // image-less articles, in the design of the host it is asked on. The gate
+  // applies; anything else (denied, missing, not a note) gets the same generic
+  // card, with the same headers (a different header would be an oracle). Cached for an hour, not for good: a note its
   // author deletes must drop out of caches, and a card served before a note
   // reached this server must not stick.
   server.get<{ Params: { "*": string } }>("/og/*", { onRequest: imageLimit }, async (request, reply) => {
@@ -245,7 +246,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     const entity = file.endsWith(".png") ? file.slice(0, -4) : "";
     const target = entity ? entityTarget(entity, `/${entity}`) : null;
     const page = await pageFor(request, target);
-    const png = await renderOgImage(page);
+    const png = await renderOgImage(page, siteFor(request).brand);
     return reply
       .header("Content-Type", "image/png")
       .header("Cache-Control", OG_CACHE_CONTROL)

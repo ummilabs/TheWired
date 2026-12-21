@@ -1,15 +1,17 @@
 /**
- * The share pages' own files: the soot fonts (woff2 for browsers, TTF copies
- * for the preview-image renderer, which can't read woff2) and the grain tile.
- * They live in services/backend/assets/share/ (copied from the soot landing,
- * see the NOTICE there) and are served by routes/shareAssets.ts under one
- * versioned path, so both hosts load them from their own origin.
+ * The share pages' own files, for both designs: the fonts (woff2 for browsers,
+ * TTF copies for the preview-image renderer, which can't read woff2), soot's
+ * grain tile and The Wired's mark. They live in services/backend/assets/share/
+ * (copied from the two landing pages, see the NOTICE there) and are served by
+ * routes/shareAssets.ts under one versioned path, so both hosts load them
+ * from their own origin.
  */
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-/** Bump when a file changes: the path is cached for a year. */
+/** Bump when a file changes: the path is cached for a year. A new file under
+ *  a new name needs no bump. The edge only passes lowercase names. */
 export const SHARE_ASSET_VERSION = "v1";
 export const SHARE_ASSET_PREFIX = `/_share/${SHARE_ASSET_VERSION}`;
 
@@ -22,6 +24,10 @@ export const SHARE_ASSET_FILES: Record<string, { file: string; type: string }> =
   "fonts/nunito-sans-700.woff2": { file: "fonts/nunito-sans-700.woff2", type: "font/woff2" },
   "fonts/jetbrains-mono.woff2": { file: "fonts/jetbrains-mono.woff2", type: "font/woff2" },
   "img/grain.png": { file: "img/grain.png", type: "image/png" },
+  // The Wired's design (wiredHtml.ts).
+  "fonts/geist.woff2": { file: "fonts/geist.woff2", type: "font/woff2" },
+  "fonts/wired-wordmark.woff2": { file: "fonts/wired-wordmark.woff2", type: "font/woff2" },
+  "img/wired-logo.png": { file: "img/wired-logo.png", type: "image/png" },
 };
 
 const loaded = new Map<string, Buffer>();
@@ -41,6 +47,14 @@ export const OG_FONTS = {
   body: "fonts/nunito-sans-400.ttf",
   bold: "fonts/nunito-sans-700.ttf",
   mono: "fonts/jetbrains-mono.ttf",
+} as const;
+
+/** The Wired's preview-image fonts. Geist draws every character the soot
+ *  fonts do (bar the invisible soft hyphen), so `fontsCover` holds for both. */
+export const WIRED_OG_FONTS = {
+  body: "fonts/geist-400.ttf",
+  bold: "fonts/geist-600.ttf",
+  wordmark: "fonts/wired-wordmark.ttf",
 } as const;
 
 // ── cmap coverage ───────────────────────────────────────────────────────────

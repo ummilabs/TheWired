@@ -1,13 +1,14 @@
 /**
- * The share pages' HTML: one template for soot.win and thewired.app, in the
- * soot design (tokens from the soot.win landing). Dark (soot) or light (bone)
- * follows `prefers-color-scheme`; there is no script at all. Every value that
- * comes from an event, a profile or a space is escaped here, and URLs are
- * https (images) or our own paths by the time they arrive.
+ * The share pages' HTML. The Host picks the design (site.ts): soot.win gets
+ * the soot design in this file (tokens from the soot.win landing), every other
+ * host gets The Wired's (wiredHtml.ts). Both follow `prefers-color-scheme` and
+ * carry no script at all. Every value that comes from an event, a profile or
+ * a space is escaped here, and URLs are https (images) or our own paths by the
+ * time they arrive.
  */
 import { config } from "../../config.js";
 import { SHARE_ASSET_PREFIX, fontsCover } from "./assets.js";
-import type { Seg, ImageView } from "./content.js";
+import type { ImageView } from "./content.js";
 import type { ShareSite } from "./site.js";
 import {
   describe,
@@ -22,24 +23,27 @@ import {
   type SpacePage,
 } from "./model.js";
 import { shortEntity } from "./entity.js";
+import {
+  avatar,
+  deepLink,
+  documentHtml,
+  durationLabel,
+  escapeHtml,
+  image,
+  platformFromUserAgent,
+  segsHtml,
+  type SharePlatform,
+} from "./htmlBase.js";
+import {
+  WIRED_CSS,
+  WIRED_EMBED_CSS,
+  WIRED_THEME_COLORS,
+  wiredEmbedBody,
+  wiredPageBody,
+  wiredUnavailableBody,
+} from "./wiredHtml.js";
 
-export type SharePlatform = "ios" | "android" | "desktop";
-
-export function platformFromUserAgent(ua: string | undefined): SharePlatform {
-  const s = (ua ?? "").toLowerCase();
-  if (/iphone|ipad|ipod/.test(s)) return "ios";
-  if (/android/.test(s)) return "android";
-  return "desktop";
-}
-
-export function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+export { escapeHtml, platformFromUserAgent, type SharePlatform };
 
 const e = escapeHtml;
 
@@ -209,43 +213,6 @@ function timeOf(sec: number): string {
   return `<time datetime="${d.toISOString()}">${dayOf(sec)} · ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} utc</time>`;
 }
 
-function avatar(a: AuthorView, cls = "av"): string {
-  const img = a.picture ? `<img src="${e(a.picture)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : "";
-  return `<span class="${cls}" style="background:${a.color}" aria-hidden="true">${e(a.initial)}${img}</span>`;
-}
-
-/** Text segments as HTML. `links` false renders mentions and refs as plain
- *  spans (inside a card that is itself a link). */
-function segsHtml(segs: Seg[], links = true): string {
-  return segs
-    .map((s) => {
-      switch (s.t) {
-        case "text":
-          return e(s.v);
-        case "br":
-          return "<br>";
-        case "tag":
-          return `<span class="tag">${e(s.v)}</span>`;
-        case "mention":
-          return links
-            ? `<a class="mention" href="${e(s.href)}">@${e(s.name)}</a>`
-            : `<span class="mention">@${e(s.name)}</span>`;
-        case "ref":
-          return links ? `<a class="ref" href="${e(s.href)}">↗ post</a>` : `<span class="ref">↗ post</span>`;
-        case "link":
-          return links
-            ? `<a class="link" href="${e(s.href)}" rel="nofollow ugc noopener">${e(s.label)}</a>`
-            : `<span class="link">${e(s.label)}</span>`;
-      }
-    })
-    .join("");
-}
-
-function image(img: ImageView, cls = "media", extra = ""): string {
-  const dims = img.width && img.height ? ` width="${img.width}" height="${img.height}"` : "";
-  return `<div class="${cls}"><img src="${e(img.url)}" alt="${e(img.alt ?? "")}"${dims} loading="lazy" referrerpolicy="no-referrer">${extra}</div>`;
-}
-
 const GONE_CARD = `<div class="quote gone">${lurker("lu", 30, 14)}<p>this post is unavailable</p></div>`;
 
 function cardHtml(card: Card): string {
@@ -267,10 +234,6 @@ function cardHtml(card: Card): string {
 
 function whoRow(a: AuthorView, createdAt: number | null): string {
   return `<div class="who">${avatar(a)}<div class="names"><span class="name">${e(a.name)}</span>${a.nip05Domain ? `<span class="sub">${e(a.nip05Domain)}</span>` : ""}</div>${createdAt ? `<span class="time">${timeOf(createdAt)}</span>` : ""}</div>`;
-}
-
-function deepLink(path: string): string {
-  return `soot://${path.replace(/^\/+/, "")}`;
 }
 
 interface CtaLabels {
@@ -446,26 +409,10 @@ function metaTags(og: Og, site: ShareSite, canonicalUrl: string, withOembed: boo
   return lines.filter(Boolean).join("\n");
 }
 
-function documentHtml(head: string, body: string, css = CSS): string {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark light">
-<meta name="theme-color" content="#0f0e0d" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
-<meta name="referrer" content="strict-origin-when-cross-origin">
-${head}
-<style>
-${css}
-</style>
-</head>
-<body>
-${body}
-</body>
-</html>
-`;
+const SOOT_THEME_COLORS = { dark: "#0f0e0d", light: "#f4f1ea" };
+
+function sootDocument(head: string, body: string, css = CSS): string {
+  return documentHtml(head, body, css, SOOT_THEME_COLORS);
 }
 
 // ── Bodies per page type ────────────────────────────────────────────────────
@@ -503,14 +450,6 @@ ${article}
 ${ctas(platform, page.canonicalPath, { lead: "get", hint: "The rest of the thread lives in the app." })}
 ${otherClient(page.nostrId)}
 </main>`;
-}
-
-function durationLabel(seconds: number): string {
-  const s = Math.round(seconds);
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = String(s % 60).padStart(2, "0");
-  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 }
 
 function sensitiveBody(page: SensitivePage, platform: SharePlatform): string {
@@ -638,6 +577,9 @@ export function renderPage(page: Exclude<Page, { type: "unavailable" }>, site: S
   const canonicalUrl = absolute(site, page.canonicalPath);
   const og = ogFor(page, site);
   const head = metaTags(og, site, canonicalUrl, page.entity !== null);
+  if (site.brand === "wired") {
+    return documentHtml(head, wiredPageBody(page, platform), WIRED_CSS, WIRED_THEME_COLORS);
+  }
   let body: string;
   switch (page.type) {
     case "note":
@@ -659,7 +601,7 @@ export function renderPage(page: Exclude<Page, { type: "unavailable" }>, site: S
       body = spaceBody(page, platform);
       break;
   }
-  return documentHtml(head, `<div class="wrap">\n${body}\n${FOOTER}\n</div>`);
+  return sootDocument(head, `<div class="wrap">\n${body}\n${FOOTER}\n</div>`);
 }
 
 const unavailableCache = new Map<string, string>();
@@ -670,7 +612,7 @@ const unavailableCache = new Map<string, string>();
  * and per phone/desktop). Nothing from the request is in it.
  */
 export function renderUnavailable(site: ShareSite, platform: SharePlatform): string {
-  const key = `${site.origin}|${site.name}|${platform}`;
+  const key = `${site.brand}|${site.origin}|${site.name}|${platform}`;
   const cached = unavailableCache.get(key);
   if (cached) return cached;
   const og: Og = {
@@ -681,7 +623,7 @@ export function renderUnavailable(site: ShareSite, platform: SharePlatform): str
     extra: [],
   };
   const head = [
-    `<title>nothing to see here.</title>`,
+    `<title>${site.brand === "wired" ? "Nothing to see here" : "nothing to see here."}</title>`,
     `<meta name="robots" content="noindex">`,
     `<meta name="description" content="${e(og.description)}">`,
     `<meta property="og:site_name" content="${e(site.name)}">`,
@@ -696,6 +638,11 @@ export function renderUnavailable(site: ShareSite, platform: SharePlatform): str
   ]
     .filter(Boolean)
     .join("\n");
+  if (site.brand === "wired") {
+    const wired = documentHtml(head, wiredUnavailableBody(platform), WIRED_CSS, WIRED_THEME_COLORS);
+    unavailableCache.set(key, wired);
+    return wired;
+  }
   const body = `<div class="wrap">
 ${header(null)}
 <main class="gone-main">
@@ -706,7 +653,7 @@ ${lurker("lu", 132, 60)}
 ${ctas(platform, null, { lead: "get", open: "have access? open in soot" })}
 ${FOOTER}
 </div>`;
-  const html = documentHtml(head, body);
+  const html = sootDocument(head, body);
   unavailableCache.set(key, html);
   return html;
 }
@@ -735,10 +682,13 @@ function embedInner(page: Page): string {
 /** The compact card for iframes (oEmbed). Links open in a new tab. */
 export function renderEmbed(page: Page, site: ShareSite): string {
   const href = page.type === "unavailable" ? site.origin : absolute(site, page.canonicalPath);
-  const head = `<title>${e(page.type === "unavailable" ? "nothing to see here." : ogFor(page, site).title)}</title>\n<meta name="robots" content="noindex">`;
+  const wired = site.brand === "wired";
+  const gone = wired ? "Nothing to see here" : "nothing to see here.";
+  const head = `<title>${e(page.type === "unavailable" ? gone : ogFor(page, site).title)}</title>\n<meta name="robots" content="noindex">`;
+  if (wired) return documentHtml(head, wiredEmbedBody(page, href), WIRED_EMBED_CSS, WIRED_THEME_COLORS);
   const body = `<div class="embed"><article class="card">
 ${embedInner(page)}
 <div class="brand"><a class="wm" href="${e(config.sootWebBaseUrl)}" target="_blank" rel="noopener">soot</a><a href="${e(href)}" target="_blank" rel="noopener">${page.type === "unavailable" ? "soot.win" : "view on soot ↗"}</a></div>
 </article></div>`;
-  return documentHtml(head, body, EMBED_CSS);
+  return sootDocument(head, body, EMBED_CSS);
 }
