@@ -107,7 +107,7 @@ Category permissions are **templates**. A channel follows its category's templat
 
 For anyone who isn't an admin (admin role, or the space's creator), a permission in a channel is decided in this order, and later steps win:
 
-1. **Base:** what the person's roles grant at the space level. For VIEW_CHANNEL only, what @everyone (the space's default role) grants counts too, so taking the default role away from someone never hides channels by itself. A space with no default role has no channel limits.
+1. **Base:** what the person's roles grant at the space level. VIEW_CHANNEL is the exception: every member starts able to view every channel, and only channel overrides hide one. (The space-level VIEW_CHANNEL grant was never enforced, so enforcing it now would blank spaces whose roles were set up without it.)
 2. **@everyone:** the default role's override on the channel. It applies to every member, whether or not they still hold the default role.
 3. **The person's other roles:** their overrides on the channel. An allow on any of them beats a deny on any other.
 

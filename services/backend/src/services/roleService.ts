@@ -3,9 +3,8 @@ import { db } from "../db/connection.js";
 import { spaceRoles, rolePermissions, channelOverrides } from "../db/schema/permissions.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
-import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, asc, inArray } from "drizzle-orm";
-import { VIEW_CHANNEL, can, loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
+import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -397,10 +396,7 @@ export const roleService = {
     if (!access.holdsRoles || access.admin) {
       return { spacePermissions: spacePerms, channelOverrides: {} };
     }
-    const channelIds = can(access, VIEW_CHANNEL)
-      ? []
-      : (await db.select({ id: spaceChannels.id }).from(spaceChannels).where(eq(spaceChannels.spaceId, spaceId))).map((c) => c.id);
-    return { spacePermissions: spacePerms, channelOverrides: resolvedChannelLists(access, channelIds) };
+    return { spacePermissions: spacePerms, channelOverrides: resolvedChannelLists(access) };
   },
 
   /** Get member roles */

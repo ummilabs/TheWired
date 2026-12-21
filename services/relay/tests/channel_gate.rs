@@ -198,18 +198,19 @@ async fn the_ingest_role_and_spaces_without_roles_are_not_limited() {
 }
 
 #[tokio::test]
-async fn a_member_without_any_view_grant_is_limited_everywhere_unless_everyone_can_view() {
+async fn only_channel_overrides_hide_a_channel() {
     let _serial = SERIAL.lock().await;
     let w = world(pool_or_skip!()).await;
-    // Taking VIEW_CHANNEL away from @everyone: members without another role
-    // granting it see nothing; Mods still see every channel.
-    sqlx::query("DELETE FROM app.role_permissions WHERE role_id = 'cg-member' AND permission = 'VIEW_CHANNEL'")
+    // The space-level VIEW_CHANNEL grant was never enforced; taking it away
+    // from @everyone (or a default role seeded with no permissions at all)
+    // must not blank the space. Only the staff override still hides.
+    sqlx::query("DELETE FROM app.role_permissions WHERE role_id = 'cg-member'")
         .execute(&w.pool)
         .await
         .unwrap();
     let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
-    assert_eq!(limits.hidden.len(), 3);
-    assert!(limits.hidden_default_spaces.contains(SPACE));
+    assert_eq!(limits.hidden, [STAFF.to_string()].into_iter().collect());
+    assert!(limits.hidden_default_spaces.is_empty());
     assert!(w.db.channel_limits(&w.moderator.pubkey).await.unwrap().is_empty());
 }
 

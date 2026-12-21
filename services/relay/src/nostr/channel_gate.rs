@@ -4,9 +4,9 @@
 //!
 //! The permission order is the backend's (`services/backend/src/services/channelAccess.ts`,
 //! docs/CHANNEL_LAYOUT.md § Permissions); keep the two in step:
-//!  1. base: a role the reader holds grants it. For VIEW_CHANNEL, what the
-//!     space's default role (@everyone) grants counts too, and a space with
-//!     no default role has no limits;
+//!  1. base: a role the reader holds grants it. VIEW_CHANNEL is the
+//!     exception: every member starts able to view every channel, and only
+//!     channel overrides hide one;
 //!  2. @everyone: the default role's override on the channel, for every member;
 //!  3. the reader's other roles' overrides on the channel, where an allow on
 //!     any of them beats a deny.
@@ -100,7 +100,8 @@ pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
 /// SQL yielding `(id, space_id, default_chat)` for every channel the reader
 /// `{pk}` (a SQL text expression) may not view, in the spaces they belong to.
 /// Set-based (a few hash joins over the reader's spaces), so it stays cheap
-/// on every stored query: most spaces have no VIEW_CHANNEL overrides at all.
+/// on every stored query. Only channels with a VIEW_CHANNEL override can be
+/// hidden, and most spaces have none.
 pub fn pg_hidden_channels_sql(pk: &str) -> String {
     format!(
         "WITH ms AS (SELECT space_id FROM app.space_members WHERE pubkey = {pk}), \
@@ -119,13 +120,6 @@ pub fn pg_hidden_channels_sql(pk: &str) -> String {
             SELECT d.id, d.space_id FROM app.space_roles d \
               JOIN open_spaces os ON os.space_id = d.space_id \
              WHERE d.is_default), \
-         view_base AS ( \
-            SELECT os.space_id FROM open_spaces os \
-             WHERE NOT EXISTS (SELECT 1 FROM defaults d WHERE d.space_id = os.space_id) \
-                OR EXISTS (SELECT 1 FROM defaults d JOIN app.role_permissions p ON p.role_id = d.id \
-                            WHERE d.space_id = os.space_id AND p.permission = 'VIEW_CHANNEL') \
-                OR EXISTS (SELECT 1 FROM held h JOIN app.role_permissions p ON p.role_id = h.id \
-                            WHERE h.space_id = os.space_id AND p.permission = 'VIEW_CHANNEL')), \
          everyone_votes AS ( \
             SELECT o.channel_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
               FROM app.channel_overrides o JOIN defaults d ON d.id = o.role_id \
@@ -147,7 +141,7 @@ pub fn pg_hidden_channels_sql(pk: &str) -> String {
                 WHEN rv.deny THEN FALSE \
                 WHEN ev.allow THEN TRUE \
                 WHEN ev.deny THEN FALSE \
-                ELSE EXISTS (SELECT 1 FROM view_base vb WHERE vb.space_id = c.space_id) \
+                ELSE TRUE \
             END)"
     )
 }

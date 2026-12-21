@@ -3,9 +3,10 @@
  * in a channel, and which channels and subfolders they may see.
  *
  * Order, for anyone who is not an admin (docs/CHANNEL_LAYOUT.md § Permissions):
- *  1. Base: what the person's roles grant at the space level. For VIEW_CHANNEL
- *     only, what @everyone (the default role) grants counts too, so taking the
- *     default role away from someone never hides channels by itself.
+ *  1. Base: what the person's roles grant at the space level. VIEW_CHANNEL is
+ *     the exception: every member starts able to view every channel, and only
+ *     channel overrides hide one. (The space-level VIEW_CHANNEL grant was never
+ *     enforced, so roles set up before this would otherwise blank whole spaces.)
  *  2. @everyone: the default role's override on the channel. It applies to
  *     every member, whether or not they still hold the default role.
  *  3. The person's other roles' overrides on the channel: an allow on any of
@@ -59,8 +60,6 @@ export interface SpaceAccess {
   grants: Set<string>;
   /** Space-level grants of the default role(s). */
   everyoneGrants: Set<string>;
-  /** The space has a default role at all (legacy spaces may not). */
-  hasDefaultRole: boolean;
   /** channelId → permission → vote, for the @everyone layer and the person's other roles. */
   everyone: Votes;
   roles: Votes;
@@ -79,9 +78,7 @@ function vote(map: Votes, key: string, permission: string, effect: string): void
 }
 
 function base(access: SpaceAccess, permission: string): boolean {
-  if (access.grants.has(permission)) return true;
-  if (permission !== VIEW_CHANNEL) return false;
-  return !access.hasDefaultRole || access.everyoneGrants.has(VIEW_CHANNEL);
+  return permission === VIEW_CHANNEL || access.grants.has(permission);
 }
 
 /** May this person use `permission`, in `channelId` when given? */
@@ -164,7 +161,6 @@ export async function loadSpaceAccess(
       holdsRoles: false,
       grants: new Set(),
       everyoneGrants: new Set(),
-      hasDefaultRole: false,
       everyone: new Map(),
       roles: new Map(),
       categoryEveryone: new Map(),
@@ -203,10 +199,7 @@ export async function loadSpaceAccess(
 
   const defaultIds = new Set(defaults.map((d) => d.id));
   const spaceOfRole = new Map<string, string>();
-  for (const d of defaults) {
-    spaceOfRole.set(d.id, d.spaceId);
-    out.get(d.spaceId)!.hasDefaultRole = true;
-  }
+  for (const d of defaults) spaceOfRole.set(d.id, d.spaceId);
   const heldIds = new Set<string>();
   const holdsAny = new Set<string>();
   for (const r of held) {
@@ -288,15 +281,11 @@ export async function loadOneSpaceAccess(
 
 /**
  * Per-channel answers for the person's clients (`GET /permissions/me/channels`),
- * already resolved: for every channel an override touches (and every channel,
- * for VIEW_CHANNEL, when the person can't view by default), each permission is
+ * already resolved: for every channel an override touches, each permission is
  * in `allow` or in `deny`, never both. Clients that apply "deny, then allow,
  * then the space-level list" therefore get the order above without knowing it.
  */
-export function resolvedChannelLists(
-  access: SpaceAccess,
-  channelIds: string[],
-): Record<string, { allow: string[]; deny: string[] }> {
+export function resolvedChannelLists(access: SpaceAccess): Record<string, { allow: string[]; deny: string[] }> {
   if (access.admin) return {};
   const touched = new Map<string, Set<string>>();
   const touch = (channelId: string, permission: string) => {
@@ -307,7 +296,6 @@ export function resolvedChannelLists(
   for (const votes of [access.everyone, access.roles]) {
     for (const [channelId, perms] of votes) for (const p of perms.keys()) touch(channelId, p);
   }
-  if (!base(access, VIEW_CHANNEL)) for (const id of channelIds) touch(id, VIEW_CHANNEL);
 
   const out: Record<string, { allow: string[]; deny: string[] }> = {};
   for (const [channelId, perms] of touched) {

@@ -187,6 +187,13 @@ describe("the permission order", () => {
     expect(await can(MARCUS, "VIEW_CHANNEL", general.id)).toBe(true);
     expect(labels(await listChannels(MARCUS))).toEqual(["#backroom", "#general"]);
   });
+  it("only channel overrides hide a channel: a default role without VIEW_CHANNEL blanks nothing", async () => {
+    const { member, staff, general } = await setup();
+    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, member));
+    expect(await can(MARCUS, "VIEW_CHANNEL", general.id)).toBe(true);
+    expect(await can(MARCUS, "VIEW_CHANNEL", staff.id)).toBe(false);
+    expect(labels(await listChannels(MARCUS))).toEqual(["#backroom", "#general"]);
+  });
 });
 
 describe("channel lists", () => {
