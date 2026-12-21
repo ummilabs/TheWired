@@ -225,6 +225,8 @@ services:
       IOS_APP_URL: ${IOS_APP_URL:-}
       ANDROID_APP_URL: ${ANDROID_APP_URL:-}
       DESKTOP_APP_URL: ${DESKTOP_APP_URL:-}
+      # Numeric App Store id: share pages add Safari's smart app banner.
+      IOS_APP_ID: ${IOS_APP_ID:-}
       # Voice/video E2EE token gate (docs/E2EE_CALLS.md §6). On by default: the
       # LiveKit token routes refuse clients that don't send supportsE2EE=true
       # (409 E2EE_REQUIRED). "false" only to bridge a client that can't encrypt yet.
@@ -376,6 +378,11 @@ services:
     volumes:
       - caddy_data:/data
       - caddy_config:/config
+      # Host-only sites (services/proxy/Caddyfile imports /etc/caddy/sites/*.caddy).
+      # The Caddyfile itself ships in the image: never mount a host file over
+      # /etc/caddy/Caddyfile, or new proxy images stop changing the edge
+      # (deploy/deploy-all.sh refuses to run with one; docs/DEPLOY.md).
+      - ./caddy-sites:/etc/caddy/sites:ro
     depends_on:
       gateway:
         condition: service_healthy
