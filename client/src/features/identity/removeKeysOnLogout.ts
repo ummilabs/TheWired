@@ -1,23 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
+import { store } from "@/store";
 import { removeAccount } from "@/lib/nostr/loginFlow";
+import { forgetSignedOutAccount } from "./forgetSignedOutAccount";
 import { endMediaSessionsForAccountChange } from "@/features/calling/accountChangeMedia";
 
 /**
- * Logging out with the key taken off this computer too.
+ * Taking an identity key off this computer.
  *
  * Logging out keeps an account's key (see `removeAccount`). Removing it is the
- * person's own choice, made in the question asked at logout or with Settings ›
- * Security › Delete Key, and this is the one function that carries it out:
- * `keyDeletionCallers.test.ts` fails on any other caller of the keystore
- * command.
+ * person's own choice, made in one of three places, and the two functions here
+ * are the only code that carries it out: `keyDeletionCallers.test.ts` fails on
+ * any other caller of the keystore command.
  *
- * The key goes first, and the logout happens only once the keystore has said
- * that no copy is left. If it says otherwise the account stays signed in and
- * the caller shows the reason: logging out anyway would look like the key was
- * gone when it is not.
+ *  - `logOutRemovingKeys`: the question asked at logout, and Settings ›
+ *    Security › Delete Key. The account is signed in, so the key goes first
+ *    and the logout follows.
+ *  - `removeStoredKey`: the list of stored keys on the login screen and in
+ *    Add Account. The account is not signed in, so there is no logout.
+ *
+ * Either way the key counts as removed only once the keystore has said that
+ * no copy is left. If it says otherwise nothing else happens and the caller
+ * shows the reason: carrying on would look like the key was gone when it is
+ * not.
  */
 
-/** A key the keystore did not remove. Its account is still signed in. */
+/** A key the keystore did not remove. Its account is as it was: still signed in, or still offered. */
 export class KeyNotRemovedError extends Error {
   constructor(
     /** The account whose key is still on this computer. */
@@ -30,6 +37,11 @@ export class KeyNotRemovedError extends Error {
     super(reason || "The key could not be removed");
     this.name = "KeyNotRemovedError";
   }
+}
+
+/** What a keystore command rejected with: a plain string, as a rule. */
+function reasonOf(err: unknown): string {
+  return err instanceof Error ? err.message : typeof err === "string" ? err : "";
 }
 
 interface RemoveKeysOptions {
@@ -54,10 +66,41 @@ export async function logOutRemovingKeys({ pubkeys, activePubkey, logOut }: Remo
     } catch (err) {
       // An account whose key is gone cannot stay signed in.
       for (const gone of removed) await removeAccount(gone).catch(() => {});
-      const reason = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-      throw new KeyNotRemovedError(pubkey, reason, removed);
+      throw new KeyNotRemovedError(pubkey, reasonOf(err), removed);
     }
     removed.push(pubkey);
   }
   await logOut();
+}
+
+/**
+ * Remove the key of an account that is not signed in: one offered by the list
+ * of stored keys, on the login screen or in Add Account.
+ *
+ * There is no session to end here, so this asks the keystore and nothing
+ * else: no logout, no account switch, no call ended. Add Account is open
+ * while another account is signed in, and that account and its key are not
+ * this function's business. An account that is in the running session is
+ * refused before the keystore hears of it: its key goes with a logout
+ * (`logOutRemovingKeys`), which ends its call and signs it out first.
+ *
+ * Resolves only when the keystore said no copy is left. Otherwise throws
+ * `KeyNotRemovedError` with its reason, and the key is still offered.
+ */
+export async function removeStoredKey(pubkey: string): Promise<void> {
+  const { pubkey: active, accounts } = store.getState().identity;
+  // With nobody signed in (the login screen) the account list can still hold
+  // the accounts of a session that was not restored at startup. Those are
+  // exactly the keys the login screen offers, so the list alone refuses nothing.
+  if (active !== null && (active === pubkey || accounts.some((a) => a.pubkey === pubkey))) {
+    throw new KeyNotRemovedError(pubkey, "this account is signed in: log out of it to remove its key", []);
+  }
+  try {
+    await invoke("keystore_delete_key", { pubkey });
+  } catch (err) {
+    throw new KeyNotRemovedError(pubkey, reasonOf(err), []);
+  }
+  // The key is gone whatever happens next. A session that was not restored
+  // may still list the account: without its key it could never be opened.
+  await forgetSignedOutAccount(pubkey).catch(() => {});
 }

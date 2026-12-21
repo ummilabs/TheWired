@@ -32,4 +32,5 @@ export {
   removeAccount,
 } from "./login/accounts";
 export type { AddAccountResult } from "./login/accounts";
+export type { MultiAccountSession } from "./login/sessionStore";
 export { performCleanup, performLogout } from "./login/cleanup";

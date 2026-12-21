@@ -2154,9 +2154,11 @@ fn remove_key_from_os_store(pubkey: &str) -> StoreRemoval {
 /// about it, and the copy in memory. With `pubkey`, that account; without, the
 /// active one.
 ///
-/// Called when the person asks for it: Log Out's "also remove the key", and
-/// Settings → Security → Delete Key. An error means a copy is still here (see
-/// `remove_account_key_in`), and the caller keeps the account signed in.
+/// Called when the person asks for it: Log Out's "also remove the key",
+/// Settings → Security → Delete Key, and the control on a row of the list of
+/// stored keys (an account nobody is signed in to). An error means a copy is
+/// still here (see `remove_account_key_in`), and the caller leaves the account
+/// as it was: signed in, or still in the list.
 #[tauri::command]
 pub fn keystore_delete_key(pubkey: Option<String>) -> Result<(), String> {
     let target = if let Some(pk) = pubkey {

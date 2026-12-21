@@ -19,6 +19,8 @@
  *    and what must be loaded before which subscription opens,
  *  - the relay-list (kind 10002) and DM-relay (kind 10050) bootstraps,
  *  - account switch, add, remove,
+ *  - what a saved session forgets when a stored key is removed with nobody
+ *    signed in (`features/identity/forgetSignedOutAccount.ts`, loaded on demand),
  *  - cleanup and logout: what is torn down, and in which order.
  *
  * The real `loginFlow`, store, slices and IndexedDB user state run; every
@@ -596,6 +598,9 @@ import {
   getSigner,
   getSignerTimeoutMs,
 } from "../loginFlow";
+// Not part of `loginFlow`: it rewrites the session `loginFlow` saves, and is
+// pinned here because this file is where that session is recorded.
+import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccount";
 import { store, resetAll } from "@/store";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
@@ -2084,5 +2089,136 @@ describe("account switching", () => {
     `);
     expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
     expect(h.cfg.secrets.has(nip46SecretKey(ME))).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Removing a stored key from the login screen is not a logout: nobody is
+// signed in. But a session that could not be restored at startup is still
+// saved, and still lists the account whose key just went. Left there, that
+// account is what the next start tries to open, and it sits in the account
+// menu as an entry nothing can open.
+describe("forgetSignedOutAccount — a stored key was removed with nobody signed in", () => {
+  const keystore = (pubkey: string, addedAt: number) => ({ pubkey, signerType: "tauri_keystore", addedAt });
+
+  /** The desktop app starts and the keystore will not open the active account's key: the login screen. */
+  async function sessionNotRestored(accounts: Array<{ pubkey: string; signerType: string; addedAt: number }>) {
+    await saveUserState("session", { accounts, activePubkey: accounts[0].pubkey });
+    for (const { pubkey } of accounts) {
+      setActivePubkey(pubkey);
+      await saveUserState("dm_state", { of: pubkey });
+    }
+    setActivePubkey(null);
+    win.__TAURI_INTERNALS__ = {};
+    // The keystore opens no key, so the signer cannot answer for the session's account.
+    h.cfg.missingKeys = accounts.map((a) => a.pubkey);
+    h.cfg.signerPubkey = "";
+    const mismatch = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await tryRestoreSession()).toBe(false);
+    mismatch.mockRestore();
+    await settle();
+    expect(store.getState().identity.pubkey).toBeNull();
+    take();
+  }
+
+  async function cachedStateOf(pubkey: string) {
+    setActivePubkey(pubkey);
+    const state = await getUserState("dm_state");
+    setActivePubkey(null);
+    take();
+    return state;
+  }
+
+  it("drops the account from the saved session and clears its cached state, and touches nothing else", async () => {
+    await sessionNotRestored([keystore(ME, 1), keystore(ALT, 2)]);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toMatchInlineSnapshot(`
+      [
+        "getUserState("session")",
+        "clearAccountState("#a11")",
+        "saveUserState("session", {"accounts":[{"pubkey":"#a17","signerType":"tauri_keystore","addedAt":2}],"activePubkey":"#a17"})",
+        "dispatch identity/setAccounts [{"pubkey":"#a17","signerType":"tauri_keystore","addedAt":2}]",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBeNull();
+    expect(await cachedStateOf(ME)).toBeUndefined();
+    expect(await cachedStateOf(ALT)).toEqual({ of: ALT });
+  });
+
+  it("leaves the session's active account alone when another one is forgotten", async () => {
+    await sessionNotRestored([keystore(ME, 1), keystore(ALT, 2)]);
+
+    await forgetSignedOutAccount(ALT);
+    await settle();
+    take();
+
+    expect(await getUserState("session")).toEqual({ accounts: [keystore(ME, 1)], activePubkey: ME });
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME]);
+    expect(await cachedStateOf(ME)).toEqual({ of: ME });
+    expect(await cachedStateOf(ALT)).toBeUndefined();
+  });
+
+  it("forgetting the only account leaves no saved session", async () => {
+    await sessionNotRestored([keystore(ME, 1)]);
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+    take();
+
+    expect(await getUserState("session")).toBeUndefined();
+    expect(store.getState().identity.accounts).toEqual([]);
+    expect(await tryRestoreSession()).toBe(false);
+  });
+
+  it("does nothing for an account the saved session does not list", async () => {
+    await sessionNotRestored([keystore(ME, 1)]);
+
+    await forgetSignedOutAccount(OTHER);
+    await settle();
+
+    expect(take()).toEqual([`getUserState("session")`]);
+    expect(await getUserState("session")).toEqual({ accounts: [keystore(ME, 1)], activePubkey: ME });
+  });
+
+  // The same person can be in the session through a remote signer while an
+  // older copy of their key sits in the keystore. Removing that copy does not
+  // end the remote-signer account.
+  it("keeps an entry for the same pubkey that signs with a remote signer", async () => {
+    const remote = { pubkey: ME, signerType: "nip46", addedAt: 1 };
+    await saveUserState("session", { accounts: [remote], activePubkey: ME });
+    setActivePubkey(ME);
+    await saveUserState("dm_state", { of: ME });
+    setActivePubkey(null);
+    take();
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toEqual([`getUserState("session")`]);
+    expect(await getUserState("session")).toEqual({ accounts: [remote], activePubkey: ME });
+    expect(await cachedStateOf(ME)).toEqual({ of: ME });
+  });
+
+  // An account in a running session is logged out with removeAccount, which
+  // ends its call and switches away first. This is not that.
+  it("does nothing while anyone is signed in", async () => {
+    await saveUserState("session", { accounts: [{ pubkey: ME, signerType: "nip07", addedAt: 1 }, keystore(ALT, 2)], activePubkey: ME });
+    await performLogin("nip07", ME);
+    await settle();
+    take();
+
+    await forgetSignedOutAccount(ALT);
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+    expect((await getUserState<{ accounts: unknown[] }>("session"))?.accounts).toHaveLength(2);
   });
 });

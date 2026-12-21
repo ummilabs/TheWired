@@ -241,11 +241,57 @@ describe("the logout question stays out of the startup bundle", () => {
     expect(offenders((s) => /(^|\/)LogoutKeyDialog$/.test(s), () => false)).toEqual([]);
   });
 
-  it("the key removal code is imported statically only by the dialog and Settings › Security", () => {
-    const lazy = new Set(["features/identity/LogoutKeyDialog.tsx", "features/settings/SecuritySettingsTab.tsx"]);
+  it("the key removal code is imported statically only by the two dialogs and Settings › Security", () => {
+    const lazy = new Set([
+      "features/identity/LogoutKeyDialog.tsx",
+      "features/identity/RemoveStoredKeyDialog.tsx",
+      "features/settings/SecuritySettingsTab.tsx",
+    ]);
     expect(
       offenders((s) => /(^|\/)(removeKeysOnLogout|KeyRemovalWarning)$/.test(s), (rel) => lazy.has(rel)),
     ).toEqual([]);
+  });
+});
+
+describe("the list of stored keys stays out of the startup bundle", () => {
+  // The login screen is in the startup bundle and loads the list with
+  // lazyView. Add Account imports it directly, and is itself loaded on demand:
+  // with lazyModal from the profile menu, and inside the Settings route.
+  it("StoredKeys is imported statically only by Add Account", () => {
+    expect(
+      offenders((s) => /(^|\/)StoredKeys$/.test(s), (rel) => rel === "features/identity/AddAccountModal.tsx"),
+    ).toEqual([]);
+  });
+
+  it("Add Account is imported statically only by Settings › App", () => {
+    expect(
+      offenders((s) => /(^|\/)AddAccountModal$/.test(s), (rel) => rel === "features/settings/AppSettingsTab.tsx"),
+    ).toEqual([]);
+  });
+
+  // "Remove from this computer": the list loads the dialog with lazyModal the
+  // first time a row asks for it.
+  it("nothing imports the dialog that removes a stored key statically", () => {
+    expect(offenders((s) => /(^|\/)RemoveStoredKeyDialog$/.test(s), () => false)).toEqual([]);
+  });
+
+  it("that dialog is loaded in one place: the list", () => {
+    expect(
+      dynamicOffenders((s) => /(^|\/)RemoveStoredKeyDialog$/.test(s), (rel) => rel === "features/identity/StoredKeys.tsx"),
+    ).toEqual([]);
+    const list = FILES.find((f) => f.rel === "features/identity/StoredKeys.tsx");
+    expect(list && dynamicImports(list.text)).toContain("./RemoveStoredKeyDialog");
+  });
+
+  // It rewrites the saved session, which the login code owns, and the login
+  // code is in the startup bundle. It is a file of its own so that it loads
+  // with the removal code instead.
+  it("the code that forgets a removed key's account is imported only by the removal code", () => {
+    expect(
+      offenders((s) => /(^|\/)forgetSignedOutAccount$/.test(s), (rel) => rel === "features/identity/removeKeysOnLogout.ts"),
+    ).toEqual([]);
+    const remover = FILES.find((f) => f.rel === "features/identity/removeKeysOnLogout.ts");
+    expect(remover && staticValueImports(remover.text).map((i) => i.spec)).toContain("./forgetSignedOutAccount");
   });
 });
 
