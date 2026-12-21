@@ -17,6 +17,9 @@ import { eq } from "drizzle-orm";
 import { sql } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
+import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
+import { spaceRoles, rolePermissions, channelOverrides } from "../../src/db/schema/permissions.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { profileCacheService } from "../../src/services/profileCacheService.js";
@@ -170,6 +173,55 @@ describe("kind 9 space mention through processEvent", () => {
     // chat indexing may run, but notifications never do.
     await db.delete(notificationQueue).where(eq(notificationQueue.pubkey, LUNA.pubkey));
     await processEvent(chat, ext);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+  });
+});
+
+describe("space pushes and private channels", () => {
+  it("a mention from a channel hidden from the recipient never queues", async () => {
+    await db.insert(spaces).values({ id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", createdAt: Date.now() });
+    await db.insert(spaceRoles).values({ id: "emit-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false });
+    await db.insert(rolePermissions).values([
+      { roleId: "emit-member", permission: "VIEW_CHANNEL" },
+      { roleId: "emit-member", permission: "SEND_MESSAGES" },
+    ]);
+    for (const pk of [LUNA.pubkey, MARCUS.pubkey]) {
+      await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: pk });
+      await db.insert(memberRoles).values({ spaceId: SPACE, pubkey: pk, roleId: "emit-member" });
+    }
+    await db.insert(spaceChannels).values([
+      { id: "emit-general", spaceId: SPACE, type: "chat", label: "#general", position: 0, isDefault: true },
+      { id: "emit-staff", spaceId: SPACE, type: "chat", label: "#staff", position: 1 },
+    ]);
+    await db.insert(channelOverrides).values({ roleId: "emit-member", channelId: "emit-staff", permission: "VIEW_CHANNEL", effect: "deny" });
+
+    let n = 0;
+    const mention = (channel?: string) =>
+      signed(MARCUS.secretKey, {
+        kind: 9,
+        tags: [["h", SPACE], ...(channel ? [["channel", channel]] : []), ["p", LUNA.pubkey]],
+        content: `yo luna ${++n}`,
+      });
+    const reset = async () => {
+      await db.delete(notificationQueue).where(eq(notificationQueue.pubkey, LUNA.pubkey));
+      const keys = await getRedis().keys("notif:*");
+      if (keys.length > 0) await getRedis().del(...keys);
+    };
+
+    await processEvent(mention("emit-staff"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    await processEvent(mention("emit-general"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+
+    // Untagged chat belongs to the default channel.
+    await reset();
+    await processEvent(mention(), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+
+    await reset();
+    await db.insert(channelOverrides).values({ roleId: "emit-member", channelId: "emit-general", permission: "VIEW_CHANNEL", effect: "deny" });
+    await processEvent(mention(), own);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
   });
 });

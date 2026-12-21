@@ -4,6 +4,7 @@ import { livekitService } from "../services/livekitService.js";
 import { trackMatchesSource } from "../lib/trackSource.js";
 import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
+import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { db } from "../db/connection.js";
 import { spaceMembers } from "../db/schema/members.js";
@@ -137,9 +138,16 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     // Closes #75. Gate entry on the channel-scoped CONNECT permission (this also
     // folds in the ban check — bans deny everything inside permissionService).
     // The real permission is CONNECT, not the non-existent "JOIN_VOICE".
-    const connect = await permissionService.check(spaceId, pubkey, "CONNECT", channelId);
+    const [view, connect] = await Promise.all([
+      permissionService.check(spaceId, pubkey, "VIEW_CHANNEL", channelId),
+      permissionService.check(spaceId, pubkey, "CONNECT", channelId),
+    ]);
     if (!connect.allowed) {
       return reply.status(403).send({ error: connect.reason ?? "Cannot connect to this channel", code: "FORBIDDEN" });
+    }
+    // A channel you may not view is not one you can join either.
+    if (!view.allowed) {
+      return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
 
     // Compute publish grants from effective (channel-scoped) permissions. The base
@@ -314,7 +322,13 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     try {
       // Exactly this space's channel rooms: a prefix match would also take
       // another namespace's rooms (`dm:<roomId>` for a space named "dm").
-      const [rooms, channels] = await Promise.all([livekitService.listRooms(), channelService.listChannels(spaceId)]);
+      const [rooms, allChannels, access] = await Promise.all([
+        livekitService.listRooms(),
+        channelService.listChannels(spaceId),
+        loadOneSpaceAccess(spaceId, pubkey),
+      ]);
+      // Who is in a channel is for the people who may view it.
+      const channels = visibleLayout(access, allChannels, []).channels;
       const roomNames = new Map(channels.map((c: any) => [`${spaceId}:${c.id}`, c.id as string]));
       const spaceRooms = rooms.filter((r: any) => typeof r.name === "string" && roomNames.has(r.name));
 

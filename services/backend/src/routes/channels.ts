@@ -4,6 +4,7 @@ import { validate, nonEmptyString, nonNegativeInt } from "../lib/validation.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
 import { permissionService } from "../services/permissionService.js";
+import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { notifySpaceChanged, type SpaceChange } from "../services/spaceSignalService.js";
 import { getActorRank } from "../lib/authz.js";
@@ -62,8 +63,9 @@ const layoutBody = z.object({
 });
 
 export const channelsRoutes: FastifyPluginAsync = async (server) => {
-  /** GET /:spaceId/channels — List channels (canonical order).
-   *  VIEW_CHANNEL filtering is handled client-side via channel overrides. */
+  /** GET /:spaceId/channels — List channels (canonical order), without the
+   *  ones the reader may not view (channelAccess.ts; admins and channel
+   *  managers get all of them). */
   server.get<{ Params: { spaceId: string } }>(
     "/:spaceId/channels",
     async (request, reply) => {
@@ -71,13 +73,16 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       if (!params) return;
 
       if (!(await gateSpaceRead(request, reply, params.spaceId, "channels"))) return;
-      const channels = await channelService.listChannels(params.spaceId);
-      return { data: channels };
+      const [channels, access] = await Promise.all([
+        channelService.listChannels(params.spaceId),
+        loadOneSpaceAccess(params.spaceId, (request as any).pubkey as string | undefined),
+      ]);
+      return { data: visibleLayout(access, channels, []).channels };
     },
   );
 
   /** GET /:spaceId/channels/layout — Categories + channels + revision. Same read
-   *  gate as GET /channels (unlisted spaces are for members). */
+   *  gate and the same per-reader filtering as GET /channels. */
   server.get<{ Params: { spaceId: string } }>(
     "/:spaceId/channels/layout",
     async (request, reply) => {
@@ -85,9 +90,12 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       if (!params) return;
 
       if (!(await gateSpaceRead(request, reply, params.spaceId, "channels"))) return;
-      const layout = await channelLayoutService.getLayout(params.spaceId);
+      const [layout, access] = await Promise.all([
+        channelLayoutService.getLayout(params.spaceId),
+        loadOneSpaceAccess(params.spaceId, (request as any).pubkey as string | undefined, { categories: true }),
+      ]);
       if (!layout) return reply.status(404).send({ error: "Space not found", code: "NOT_FOUND" });
-      return { data: layout };
+      return { data: { revision: layout.revision, ...visibleLayout(access, layout.channels, layout.categories) } };
     },
   );
 

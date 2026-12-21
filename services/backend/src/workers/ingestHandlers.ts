@@ -33,6 +33,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
+import { mayViewChannel } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -411,6 +412,42 @@ export async function isSelfPublishedWrap(eventId: string): Promise<boolean> {
   }
 }
 
+/** The channel a space push comes from: the message's own `channel` tag, or,
+ *  for a reaction, its target's. Undefined means the default chat channel. */
+async function spaceChannelOf(event: NostrEvent, targetEventId: unknown): Promise<string | undefined> {
+  if (event.kind !== 7) return getTagValue(event, "channel");
+  if (typeof targetEventId !== "string") return undefined;
+  const rows = (await db.execute(
+    sql`SELECT tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
+  )) as unknown as Array<{ tags: string[][] }>;
+  return rows[0]?.tags?.find((t) => t[0] === "channel")?.[1];
+}
+
+/** Space pushes go only to people who may view the channel they come from
+ *  (channelAccess.ts). A lookup that fails drops the push: a missed push beats
+ *  telling someone about a channel hidden from them. */
+async function viewableSpaceIntents<I extends { recipient: string; data?: Record<string, unknown> }>(
+  event: NostrEvent,
+  intents: I[],
+): Promise<I[]> {
+  const out: I[] = [];
+  let channel: { id: string | undefined } | undefined;
+  for (const intent of intents) {
+    const spaceId = intent.data?.spaceId;
+    if (typeof spaceId !== "string") {
+      out.push(intent);
+      continue;
+    }
+    try {
+      channel ??= { id: await spaceChannelOf(event, intent.data?.targetEventId) };
+      if (await mayViewChannel(spaceId, intent.recipient, channel.id)) out.push(intent);
+    } catch {
+      // dropped, see above
+    }
+  }
+  return out;
+}
+
 /** Plan + enqueue pushes for one ingested event. Never throws into ingest. */
 export async function emitNotifications(event: NostrEvent, ctx: IngestContext): Promise<void> {
   if (!ctx.isOwnRelay || !NOTIFYING_KINDS.has(event.kind)) return;
@@ -427,7 +464,7 @@ export async function emitNotifications(event: NostrEvent, ctx: IngestContext): 
       }
     }
     const deps = await collectPlanDeps(event);
-    const intents = planNotifications(event, ctx, deps);
+    const intents = await viewableSpaceIntents(event, planNotifications(event, ctx, deps));
     for (const intent of intents) {
       await enqueueNotification({
         pubkey: intent.recipient,

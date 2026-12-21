@@ -3,7 +3,9 @@ import { db } from "../db/connection.js";
 import { spaceRoles, rolePermissions, channelOverrides } from "../db/schema/permissions.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
+import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, asc, inArray } from "drizzle-orm";
+import { VIEW_CHANNEL, can, loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -376,8 +378,11 @@ export const roleService = {
     return [...new Set(permRows.map((p) => p.permission))];
   },
 
-  /** Get effective permissions for a user in a space, including per-channel overrides.
-   *  Returns space-level permissions + aggregated channel overrides (deny-wins model). */
+  /** Get effective permissions for a user in a space, including per-channel
+   *  answers. The per-channel lists are already resolved in the order of
+   *  channelAccess.ts (each permission is in `allow` or `deny`, never both), so
+   *  clients that apply "deny, then allow, then the space list" agree with the
+   *  server without knowing the order. */
   async getEffectiveChannelPermissions(
     spaceId: string,
     pubkey: string,
@@ -387,54 +392,15 @@ export const roleService = {
   }> {
     const spacePerms = await this.getEffectivePermissions(spaceId, pubkey);
 
-    // Get member's role IDs
-    const roles = await db
-      .select({ roleId: memberRoles.roleId })
-      .from(memberRoles)
-      .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, pubkey)));
-    const roleIds = roles.map((r) => r.roleId);
-    if (roleIds.length === 0) {
+    const access = await loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false });
+    // No role here (not a member): nothing per channel. Admins: no limits.
+    if (!access.holdsRoles || access.admin) {
       return { spacePermissions: spacePerms, channelOverrides: {} };
     }
-
-    // Check if user is admin — admins have no overrides (all perms everywhere).
-    // Batched (#105): one query for the roles + one for all their overrides.
-    const roleRows = await db
-      .select()
-      .from(spaceRoles)
-      .where(and(eq(spaceRoles.spaceId, spaceId), inArray(spaceRoles.id, roleIds)));
-    if (roleRows.some((r) => r.isAdmin)) {
-      return { spacePermissions: spacePerms, channelOverrides: {} };
-    }
-
-    // Aggregate channel overrides across all roles (deny-wins model)
-    const aggregated: Record<string, { allow: Set<string>; deny: Set<string> }> = {};
-    const overrideRows = await db
-      .select()
-      .from(channelOverrides)
-      .where(inArray(channelOverrides.roleId, roleIds));
-
-    for (const row of overrideRows) {
-      if (!aggregated[row.channelId]) {
-        aggregated[row.channelId] = { allow: new Set(), deny: new Set() };
-      }
-      if (row.effect === "deny") {
-        aggregated[row.channelId].deny.add(row.permission);
-      } else if (row.effect === "allow") {
-        aggregated[row.channelId].allow.add(row.permission);
-      }
-    }
-
-    // Apply deny-wins: remove from allow anything that's also in deny
-    const result: Record<string, { allow: string[]; deny: string[] }> = {};
-    for (const [channelId, { allow, deny }] of Object.entries(aggregated)) {
-      for (const p of deny) {
-        allow.delete(p); // deny wins over allow
-      }
-      result[channelId] = { allow: [...allow], deny: [...deny] };
-    }
-
-    return { spacePermissions: spacePerms, channelOverrides: result };
+    const channelIds = can(access, VIEW_CHANNEL)
+      ? []
+      : (await db.select({ id: spaceChannels.id }).from(spaceChannels).where(eq(spaceChannels.spaceId, spaceId))).map((c) => c.id);
+    return { spacePermissions: spacePerms, channelOverrides: resolvedChannelLists(access, channelIds) };
   },
 
   /** Get member roles */

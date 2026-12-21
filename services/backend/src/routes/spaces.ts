@@ -8,6 +8,7 @@ import { eq, and, inArray, asc, sql } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
+import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
@@ -127,7 +128,17 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     for (const f of feedRows) {
       (feedsBySpace[f.spaceId] ??= []).push(f.pubkey);
     }
-    const { categoriesBySpace, revisionBySpace } = await channelLayoutService.layoutsForSpaces(spaceIds);
+    const [{ categoriesBySpace, revisionBySpace }, accessBySpace] = await Promise.all([
+      channelLayoutService.layoutsForSpaces(spaceIds),
+      loadSpaceAccess(spaceIds, pubkey, { categories: true }),
+    ]);
+    // Only the channels (and subfolders) this member may view.
+    const visibleBySpace = new Map(
+      spaceIds.map((id) => [
+        id,
+        visibleLayout(accessBySpace.get(id)!, channelsBySpace[id] ?? [], categoriesBySpace[id] ?? []),
+      ]),
+    );
 
     const result = spaceRows.map((s) => ({
       space: {
@@ -141,8 +152,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
         memberCount: s.memberCount ?? 0,
         listed: s.listed,
       },
-      channels: channelsBySpace[s.id] ?? [],
-      categories: categoriesBySpace[s.id] ?? [],
+      channels: visibleBySpace.get(s.id)?.channels ?? [],
+      categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
       feedPubkeys: feedsBySpace[s.id] ?? [],
     }));
