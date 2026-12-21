@@ -15,8 +15,9 @@ import { db } from "../../src/db/connection.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from "../../src/db/schema/permissions.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
 import { permissionService } from "../../src/services/permissionService.js";
-import { resolveChannelPermission } from "../../src/services/channelAccess.js";
+import { mayViewEvent, resolveChannelPermission } from "../../src/services/channelAccess.js";
 
 let server: FastifyInstance;
 
@@ -254,6 +255,14 @@ describe("channel lists", () => {
     expect((await getLayout(LUNA)).categories.map((c) => c.name).sort()).toEqual(["Open", "Secret", "Staff room"]);
   });
 
+  it("roles left behind after a kick open nothing", async () => {
+    await setup();
+    // ZARA (a Mod) is removed from the space; her role rows stay behind.
+    await db.delete(spaceMembers).where(and(eq(spaceMembers.spaceId, SPACE), eq(spaceMembers.pubkey, ZARA.pubkey)));
+    expect(labels(await listChannels(ZARA))).toEqual(["#backroom", "#general"]);
+    expect(labels((await getLayout(ZARA)).channels)).toEqual(["#backroom", "#general"]);
+  });
+
   it("my-spaces carries only the channels the member may view", async () => {
     await setup();
     const res = await server.inject({ method: "GET", url: "/spaces/my-spaces", headers: as(MARCUS) });
@@ -313,5 +322,52 @@ describe("voice", () => {
       payload: { spaceId: SPACE, channelId: backroom.id, supportsE2EE: true },
     });
     expect(owner.statusCode).not.toBe(404);
+  });
+
+  it("a hidden channel of another type answers 404 too, not 400 (no existence oracle)", async () => {
+    const { staff } = await setup();
+    const token = (u: TestUser) =>
+      server.inject({
+        method: "POST",
+        url: "/voice/token",
+        headers: as(u),
+        payload: { spaceId: SPACE, channelId: staff.id, supportsE2EE: true },
+      });
+    expect((await token(MARCUS)).statusCode).toBe(404);
+    expect((await token(ZARA)).statusCode).toBe(400);
+  });
+});
+
+describe("mayViewEvent (the relay's read gate, for pushes)", () => {
+  const chat = (channel?: string, spaces: string[] = [SPACE], kind = 9) => ({
+    kind,
+    tags: [...spaces.map((h) => ["h", h]), ...(channel !== undefined ? [["channel", channel]] : [])],
+  });
+
+  it("a channel's events follow VIEW_CHANNEL; untagged chat follows the default channel", async () => {
+    const { member, general, staff } = await setup();
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(staff.id))).toBe(false);
+    expect(await mayViewEvent(SPACE, ZARA.pubkey, chat(staff.id))).toBe(true);
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(general.id))).toBe(true);
+    await override(member, general.id, "VIEW_CHANNEL", "deny");
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat())).toBe(false);
+    // An empty channel tag is untagged, as clients file it.
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(""))).toBe(false);
+    // Kinds other than chat and polls belong to no channel when untagged.
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(undefined, [SPACE], 1))).toBe(true);
+    expect(await mayViewEvent(SPACE, LUNA.pubkey, chat())).toBe(true);
+  });
+
+  it("a deleted channel's events stay closed to members, not to admins", async () => {
+    const { staff, backroom } = await setup();
+    await db.delete(channelOverrides).where(eq(channelOverrides.channelId, backroom.id));
+    await db.delete(spaceChannels).where(eq(spaceChannels.id, backroom.id));
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(backroom.id))).toBe(false);
+    expect(await mayViewEvent(SPACE, ZARA.pubkey, chat("no-such-channel"))).toBe(false);
+    expect(await mayViewEvent(SPACE, LUNA.pubkey, chat(backroom.id))).toBe(true);
+    // Shared into two spaces: the one channel tag is the uploading space's.
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat("elsewhere", [SPACE, "other-space"], 31683))).toBe(true);
+    // ...but a hidden channel is still hidden.
+    expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(staff.id, [SPACE, "other-space"], 31683))).toBe(false);
   });
 });

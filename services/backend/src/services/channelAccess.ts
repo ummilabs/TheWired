@@ -14,11 +14,11 @@
  * Later steps win. Admins (and the space's creator, where the caller asks for
  * it) skip all of it.
  *
- * The relay decides the same way in SQL (services/relay/src/db/space_permissions.rs);
+ * The relay decides the same way (services/relay/src/nostr/channel_gate.rs);
  * keep the two in step.
  */
 import { db } from "../db/connection.js";
-import { memberRoles } from "../db/schema/members.js";
+import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from "../db/schema/permissions.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceChannels } from "../db/schema/channels.js";
@@ -54,7 +54,9 @@ export interface SpaceAccess {
   spaceId: string;
   /** Admin role (or creator, when asked): every permission everywhere. */
   admin: boolean;
-  /** The person holds at least one of this space's roles. */
+  /** The person is a member of this space. */
+  member: boolean;
+  /** The person, a member, holds at least one of this space's roles. */
   holdsRoles: boolean;
   /** Space-level grants of the person's roles; @everyone's when they hold none. */
   grants: Set<string>;
@@ -143,9 +145,11 @@ export interface LoadOptions {
 
 /**
  * Load access facts for `pubkey` (or an anonymous reader) in each space, in a
- * constant number of queries whatever the number of spaces and roles. A reader
- * who holds no role in a space (a non-member previewing a listed space, or a
- * member stripped of every role) is judged as @everyone.
+ * constant number of queries whatever the number of spaces and roles. Roles
+ * count only while the person is a member: a kicked moderator's leftover role
+ * rows give them nothing. A reader who holds no role in a space (a non-member
+ * previewing a listed space, or a member stripped of every role) is judged as
+ * @everyone.
  */
 export async function loadSpaceAccess(
   spaceIds: string[],
@@ -158,6 +162,7 @@ export async function loadSpaceAccess(
     out.set(spaceId, {
       spaceId,
       admin: false,
+      member: false,
       holdsRoles: false,
       grants: new Set(),
       everyoneGrants: new Set(),
@@ -168,7 +173,13 @@ export async function loadSpaceAccess(
     });
   }
 
-  const [held, creators] = await Promise.all([
+  const [memberships, roleRows, creators] = await Promise.all([
+    pubkey
+      ? db
+          .select({ spaceId: spaceMembers.spaceId })
+          .from(spaceMembers)
+          .where(and(eq(spaceMembers.pubkey, pubkey), inArray(spaceMembers.spaceId, spaceIds)))
+      : Promise.resolve([] as Array<{ spaceId: string }>),
     pubkey
       ? db
           .select({ spaceId: spaceRoles.spaceId, id: spaceRoles.id, isAdmin: spaceRoles.isAdmin, isDefault: spaceRoles.isDefault })
@@ -183,6 +194,8 @@ export async function loadSpaceAccess(
       : Promise.resolve([] as Array<{ id: string; creator: string | null }>),
   ]);
 
+  for (const m of memberships) out.get(m.spaceId)!.member = true;
+  const held = roleRows.filter((r) => out.get(r.spaceId)!.member);
   for (const c of creators) if (c.creator === pubkey) out.get(c.id)!.admin = true;
   for (const r of held) {
     const access = out.get(r.spaceId)!;
@@ -318,11 +331,46 @@ export async function defaultChatChannelId(spaceId: string): Promise<string | un
   return row?.id;
 }
 
-/** May `pubkey` view `channelId` in `spaceId` (untagged → the default chat)?
- *  A space the backend doesn't know, or one without roles, has no limits. */
-export async function mayViewChannel(spaceId: string, pubkey: string, channelId: string | undefined): Promise<boolean> {
-  const id = channelId ?? (await defaultChatChannelId(spaceId));
-  if (!id) return true;
-  const access = await loadOneSpaceAccess(spaceId, pubkey, { permission: VIEW_CHANNEL, channelId: id });
-  return can(access, VIEW_CHANNEL, id);
+/** Kinds that clients file under the default chat channel when they carry no
+ *  channel tag: chat and polls (the relay's `UNTAGGED_CHAT_KINDS`). */
+const UNTAGGED_CHAT_KINDS = new Set([9, 1068]);
+
+/** The channel an event belongs to: its first `channel` tag's value. An empty
+ *  one counts as none, as clients file it. */
+export function channelTagOf(tags: string[][]): string | undefined {
+  const value = tags.find((t) => t[0] === "channel")?.[1];
+  return value ? value : undefined;
+}
+
+/**
+ * May `pubkey` be shown this event of `spaceId`? The relay's read gate
+ * (services/relay/src/nostr/channel_gate.rs), for pushes and anything else
+ * that tells people about a space event:
+ *  - a `channel` tag names the channel; with none, chat and polls belong to
+ *    the default chat channel and other kinds to no channel (always shown);
+ *  - a member who is not an admin is not shown an event scoped to this one
+ *    space whose channel is not one of its current channels (a deleted
+ *    channel's history stays closed);
+ *  - otherwise, VIEW_CHANNEL on that channel decides.
+ */
+export async function mayViewEvent(
+  spaceId: string,
+  pubkey: string,
+  event: { kind: number; tags: string[][] },
+): Promise<boolean> {
+  const tagged = channelTagOf(event.tags);
+  const channelId = tagged ?? (UNTAGGED_CHAT_KINDS.has(event.kind) ? await defaultChatChannelId(spaceId) : undefined);
+  if (!channelId) return true;
+  const access = await loadOneSpaceAccess(spaceId, pubkey, { permission: VIEW_CHANNEL, channelId });
+  if (access.admin) return true;
+  const oneSpace = event.tags.filter((t) => t[0] === "h" && typeof t[1] === "string").length === 1;
+  if (tagged && oneSpace && access.member) {
+    const [row] = await db
+      .select({ id: spaceChannels.id })
+      .from(spaceChannels)
+      .where(and(eq(spaceChannels.id, tagged), eq(spaceChannels.spaceId, spaceId)))
+      .limit(1);
+    if (!row) return false;
+  }
+  return can(access, VIEW_CHANNEL, channelId);
 }

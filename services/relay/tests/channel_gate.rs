@@ -174,7 +174,8 @@ async fn untagged_chat_follows_the_default_channel_and_reactions_are_not_gated()
     let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
     assert!(limits.hidden.contains(GENERAL));
     assert!(limits.hidden_default_spaces.contains(SPACE));
-    assert_eq!(served_to(&w, &w.member).await, sorted(&[&random, &reaction, &empty_tag]));
+    // An empty channel tag is untagged (clients file it under the default chat).
+    assert_eq!(served_to(&w, &w.member).await, sorted(&[&random, &reaction]));
     assert_parity(&w, &w.member, &[&general, &random, &untagged, &poll, &reaction, &empty_tag]).await;
 }
 
@@ -198,6 +199,48 @@ async fn the_ingest_role_and_spaces_without_roles_are_not_limited() {
 }
 
 #[tokio::test]
+async fn a_deleted_channels_history_stays_closed() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    let staff = store(&w, 9, Some(STAFF), "staff only").await;
+    let random = store(&w, 9, Some(RANDOM), "random").await;
+    let general = store(&w, 9, Some(GENERAL), "hello").await;
+    // The staff channel is deleted (its overrides go with it), and an event
+    // names a channel that only another space has.
+    sqlx::query("DELETE FROM app.channel_overrides WHERE channel_id = $1").bind(STAFF).execute(&w.pool).await.unwrap();
+    sqlx::query("DELETE FROM app.space_channels WHERE id = $1").bind(STAFF).execute(&w.pool).await.unwrap();
+    let other = TestIdentity::from_seed(0x67);
+    insert_platform_space(&w.pool, "cg-other", &other.pubkey).await.unwrap();
+    insert_channel(&w.pool, "cg-other", "cg-other-chat", "chat", true).await.unwrap();
+    let borrowed = store(&w, 9, Some("cg-other-chat"), "wrong space").await;
+
+    let all = [&staff, &random, &general, &borrowed];
+    assert_eq!(served_to(&w, &w.member).await, sorted(&[&random, &general]));
+    assert_eq!(served_to(&w, &w.moderator).await, sorted(&[&random, &general]));
+    // The owner still has the whole record.
+    assert_eq!(served_to(&w, &w.owner).await, sorted(&all));
+    for reader in [&w.member, &w.moderator, &w.owner] {
+        assert_parity(&w, reader, &all).await;
+    }
+
+    // Shared into two spaces (music): the one channel tag names a channel of
+    // the uploading space only, so it is not judged against the other.
+    add_member(&w.pool, "cg-other", &w.member.pubkey).await.unwrap();
+    let shared = {
+        let tags = vec![
+            vec!["h".to_string(), "cg-other".to_string()],
+            vec!["h".to_string(), SPACE.to_string()],
+            vec!["channel".to_string(), RANDOM.to_string()],
+        ];
+        let ev = sign_event(&w.author, 31683, tags, "", 1_700_000_002);
+        assert!(w.db.store_event(&ev).await.unwrap());
+        ev
+    };
+    assert!(served_to(&w, &w.member).await.contains(&shared.id));
+    assert_parity(&w, &w.member, &[&shared]).await;
+}
+
+#[tokio::test]
 async fn only_channel_overrides_hide_a_channel() {
     let _serial = SERIAL.lock().await;
     let w = world(pool_or_skip!()).await;
@@ -211,7 +254,7 @@ async fn only_channel_overrides_hide_a_channel() {
     let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
     assert_eq!(limits.hidden, [STAFF.to_string()].into_iter().collect());
     assert!(limits.hidden_default_spaces.is_empty());
-    assert!(w.db.channel_limits(&w.moderator.pubkey).await.unwrap().is_empty());
+    assert!(w.db.channel_limits(&w.moderator.pubkey).await.unwrap().hidden.is_empty());
 }
 
 // ── live, on the production server path ──────────────────────────────────

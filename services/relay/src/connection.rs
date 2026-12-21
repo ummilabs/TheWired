@@ -61,27 +61,56 @@ async fn maybe_refresh_memberships(
     }
 }
 
-/// Refresh the reader's channel limits (`nostr::channel_gate`) when they are
-/// unknown or older than [`MEMBERSHIP_TTL`]. Like the membership cache it is
-/// lazy (only when a space event is about to be forwarded). A failed refresh
-/// keeps the old limits; until the first one succeeds the caller holds back
-/// space events, so a database hiccup never opens a hidden channel.
-async fn maybe_refresh_channel_limits(
-    state: &Arc<AppState>,
-    authed_pubkey: &Option<String>,
-    limits: &mut channel_gate::ChannelLimits,
-    refreshed_at: &mut Option<Instant>,
-) {
+/// After a failed channel-limits refresh, how long to wait before the next try
+/// (so a database outage costs one query per socket per interval, not one per
+/// live event).
+const CHANNEL_LIMITS_RETRY: Duration = Duration::from_secs(5);
+
+/// One socket's cached channel limits (`nostr::channel_gate`).
+#[derive(Default)]
+struct ChannelLimitsCache {
+    limits: channel_gate::ChannelLimits,
+    /// When the limits were last read; `None` while unknown or ended early.
+    refreshed_at: Option<Instant>,
+    /// No new attempt before this, after a failure.
+    retry_at: Option<Instant>,
+}
+
+impl ChannelLimitsCache {
+    /// Known limits, or `None` while they have never been read (or were ended).
+    fn known(&self) -> Option<&channel_gate::ChannelLimits> {
+        self.refreshed_at.map(|_| &self.limits)
+    }
+
+    /// Ends the cached limits: the next space event reads them again.
+    fn end(&mut self) {
+        self.refreshed_at = None;
+        self.retry_at = None;
+    }
+}
+
+/// Refresh the reader's channel limits when they are unknown or older than
+/// [`MEMBERSHIP_TTL`]. Like the membership cache it is lazy (only when a
+/// space event is about to be forwarded). A failed refresh keeps the old
+/// limits and waits [`CHANNEL_LIMITS_RETRY`] before trying again; until the
+/// first one succeeds the caller holds back space events, so a database
+/// hiccup never opens a hidden channel.
+async fn maybe_refresh_channel_limits(state: &Arc<AppState>, authed_pubkey: &Option<String>, cache: &mut ChannelLimitsCache) {
     let Some(pk) = authed_pubkey else { return };
-    if refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
+    if cache.refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
+        return;
+    }
+    if cache.retry_at.is_some_and(|t| Instant::now() < t) {
         return;
     }
     match state.pool.channel_limits(pk).await {
         Ok(fresh) => {
-            *limits = fresh;
-            *refreshed_at = Some(Instant::now());
+            cache.limits = fresh;
+            cache.refreshed_at = Some(Instant::now());
+            cache.retry_at = None;
         }
         Err(e) => {
+            cache.retry_at = Some(Instant::now() + CHANNEL_LIMITS_RETRY);
             tracing::warn!(
                 pubkey = &pk[..12.min(pk.len())],
                 error = %e,
@@ -560,8 +589,7 @@ pub async fn handle_connection(
     let mut memberships_stale = false;
     // Channels this reader may not view (platform spaces), loaded lazily like
     // the membership cache; `None` until the first load succeeds.
-    let mut channel_limits = channel_gate::ChannelLimits::default();
-    let mut channel_limits_at: Option<Instant> = None;
+    let mut channel_limits = ChannelLimitsCache::default();
     // Per-connection rate window — always on; nothing else limits WebSocket
     // traffic (the Caddy proxy routes the relay around the gateway).
     let rate_window = Duration::from_secs(state.config.rate_window_secs.max(1));
@@ -702,8 +730,7 @@ pub async fn handle_connection(
                             memberships_refreshed_at = Instant::now();
                         }
                         if authed_pubkey != authed_before {
-                            channel_limits = channel_gate::ChannelLimits::default();
-                            channel_limits_at = None;
+                            channel_limits = ChannelLimitsCache::default();
                         }
 
                         for response in responses {
@@ -765,7 +792,7 @@ pub async fn handle_connection(
                         // receiving the channel until they reconnect.
                         if ends_space_caches(&state, &event, &space_memberships) {
                             memberships_stale = true;
-                            channel_limits_at = None;
+                            channel_limits.end();
                         }
                         let ctx = handler::read_ctx(&state, &authed_pubkey);
                         let space_event = !event.get_tag_values("h").is_empty();
@@ -780,12 +807,7 @@ pub async fn handle_connection(
                                 memberships_stale = false;
                             }
                             if !ctx.serve_all_spaces {
-                                maybe_refresh_channel_limits(
-                                    &state,
-                                    &authed_pubkey,
-                                    &mut channel_limits,
-                                    &mut channel_limits_at,
-                                ).await;
+                                maybe_refresh_channel_limits(&state, &authed_pubkey, &mut channel_limits).await;
                             }
                         }
 
@@ -798,7 +820,7 @@ pub async fn handle_connection(
                         if space_event
                             && !ctx.serve_all_spaces
                             && ctx.authed.is_some()
-                            && (channel_limits_at.is_none() || !channel_gate::channel_visible(&event, &channel_limits))
+                            && !channel_limits.known().is_some_and(|limits| channel_gate::channel_visible(&event, limits))
                         {
                             continue;
                         }

@@ -87,17 +87,10 @@ pub async fn permission_facts(
     })
 }
 
-/// The platform-space channels `pubkey` may not view, across the spaces they
-/// belong to (nostr::channel_gate). One query.
+/// What `pubkey` may see in the platform spaces they are limited in
+/// (nostr::channel_gate). One query.
 pub async fn channel_limits(pool: &PgPool, pubkey: &str) -> anyhow::Result<ChannelLimits> {
-    let sql = channel_gate::pg_hidden_channels_sql("$1");
-    let rows: Vec<(String, String, Option<bool>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;
-    let mut limits = ChannelLimits::default();
-    for (id, space_id, default_chat) in rows {
-        if default_chat == Some(true) {
-            limits.hidden_default_spaces.insert(space_id);
-        }
-        limits.hidden.insert(id);
-    }
-    Ok(limits)
+    let sql = channel_gate::pg_channel_limits_sql("$1", true);
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;
+    Ok(channel_gate::limits_from_rows(rows))
 }

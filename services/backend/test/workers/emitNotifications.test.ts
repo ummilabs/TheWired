@@ -219,6 +219,19 @@ describe("space pushes and private channels", () => {
     await processEvent(mention(), own);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
 
+    // A space note names no space in its push: its h tag does.
+    const note = (channel: string) =>
+      signed(MARCUS.secretKey, {
+        kind: 1,
+        tags: [["h", SPACE], ["channel", channel], ["p", LUNA.pubkey]],
+        content: `a note for luna ${++n}`,
+      });
+    await reset();
+    await processEvent(note("emit-staff"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    await processEvent(note("emit-general"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+
     await reset();
     await db.insert(channelOverrides).values({ roleId: "emit-member", channelId: "emit-general", permission: "VIEW_CHANNEL", effect: "deny" });
     await processEvent(mention(), own);

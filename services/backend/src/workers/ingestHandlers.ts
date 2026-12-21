@@ -33,7 +33,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
-import { mayViewChannel } from "../services/channelAccess.js";
+import { mayViewEvent } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -412,35 +412,47 @@ export async function isSelfPublishedWrap(eventId: string): Promise<boolean> {
   }
 }
 
-/** The channel a space push comes from: the message's own `channel` tag, or,
- *  for a reaction, its target's. Undefined means the default chat channel. */
-async function spaceChannelOf(event: NostrEvent, targetEventId: unknown): Promise<string | undefined> {
-  if (event.kind !== 7) return getTagValue(event, "channel");
-  if (typeof targetEventId !== "string") return undefined;
+/** The event whose channel a push is about: a reaction's target (looked up in
+ *  the relay's store), anything else itself. A reaction whose target isn't
+ *  stored is judged on its own tags. */
+async function channelSourceOf(
+  event: NostrEvent,
+  targetEventId: unknown,
+): Promise<{ kind: number; tags: string[][] }> {
+  if (event.kind !== 7 || typeof targetEventId !== "string") return event;
   const rows = (await db.execute(
-    sql`SELECT tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
-  )) as unknown as Array<{ tags: string[][] }>;
-  return rows[0]?.tags?.find((t) => t[0] === "channel")?.[1];
+    sql`SELECT kind, tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
+  )) as unknown as Array<{ kind: number; tags: string[][] }>;
+  return rows[0] ?? event;
 }
 
-/** Space pushes go only to people who may view the channel they come from
- *  (channelAccess.ts). A lookup that fails drops the push: a missed push beats
- *  telling someone about a channel hidden from them. */
+/** Space pushes go only to people who may be shown the event they are about,
+ *  in every space it belongs to (channelAccess.ts `mayViewEvent`, the relay's
+ *  read gate). An intent names its space, or the event's `h` tags do. A
+ *  lookup that fails drops the push: a missed push beats telling someone
+ *  about a channel hidden from them. */
 async function viewableSpaceIntents<I extends { recipient: string; data?: Record<string, unknown> }>(
   event: NostrEvent,
   intents: I[],
 ): Promise<I[]> {
   const out: I[] = [];
-  let channel: { id: string | undefined } | undefined;
+  let source: { kind: number; tags: string[][] } | undefined;
   for (const intent of intents) {
-    const spaceId = intent.data?.spaceId;
-    if (typeof spaceId !== "string") {
-      out.push(intent);
-      continue;
-    }
     try {
-      channel ??= { id: await spaceChannelOf(event, intent.data?.targetEventId) };
-      if (await mayViewChannel(spaceId, intent.recipient, channel.id)) out.push(intent);
+      source ??= await channelSourceOf(event, intent.data?.targetEventId);
+      const named = intent.data?.spaceId;
+      const spaceIds =
+        typeof named === "string"
+          ? [named]
+          : [...new Set(source.tags.filter((t) => t[0] === "h" && typeof t[1] === "string").map((t) => t[1]))];
+      let shown = true;
+      for (const spaceId of spaceIds) {
+        if (!(await mayViewEvent(spaceId, intent.recipient, source))) {
+          shown = false;
+          break;
+        }
+      }
+      if (shown) out.push(intent);
     } catch {
       // dropped, see above
     }

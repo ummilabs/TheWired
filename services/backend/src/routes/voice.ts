@@ -4,7 +4,7 @@ import { livekitService } from "../services/livekitService.js";
 import { trackMatchesSource } from "../lib/trackSource.js";
 import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
-import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
+import { VIEW_CHANNEL, can, loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { db } from "../db/connection.js";
 import { spaceMembers } from "../db/schema/members.js";
@@ -128,7 +128,12 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     // Verify channel exists and is voice/video type
     const channels = await channelService.listChannels(spaceId);
     const channel = channels.find((c: any) => c.id === channelId);
-    if (!channel) {
+    // A channel you may not view answers exactly like one that doesn't exist,
+    // before anything else about it (its type, your other permissions) can.
+    const viewAccess = channel
+      ? await loadOneSpaceAccess(spaceId, pubkey, { permission: VIEW_CHANNEL, channelId })
+      : undefined;
+    if (!channel || !viewAccess || !can(viewAccess, VIEW_CHANNEL, channelId)) {
       return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
     if (channel.type !== "voice" && channel.type !== "video") {
@@ -138,16 +143,9 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     // Closes #75. Gate entry on the channel-scoped CONNECT permission (this also
     // folds in the ban check — bans deny everything inside permissionService).
     // The real permission is CONNECT, not the non-existent "JOIN_VOICE".
-    const [view, connect] = await Promise.all([
-      permissionService.check(spaceId, pubkey, "VIEW_CHANNEL", channelId),
-      permissionService.check(spaceId, pubkey, "CONNECT", channelId),
-    ]);
+    const connect = await permissionService.check(spaceId, pubkey, "CONNECT", channelId);
     if (!connect.allowed) {
       return reply.status(403).send({ error: connect.reason ?? "Cannot connect to this channel", code: "FORBIDDEN" });
-    }
-    // A channel you may not view is not one you can join either.
-    if (!view.allowed) {
-      return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
 
     // Compute publish grants from effective (channel-scoped) permissions. The base

@@ -121,9 +121,11 @@ The order is implemented in `services/backend/src/services/channelAccess.ts` and
 
 A channel the reader may not view:
 
-- is left out of `GET /channels`, `GET /channels/layout`, `GET /spaces/my-spaces` and the join response. A folder is left out when all its channels are, or, when it holds none, when its own template hides it. Admins and holders of MANAGE_CHANNELS still get every channel, because the layout editor sends the whole layout; seeing a channel's name is not reading it.
-- is not served by the relay: REQ, NIP-50 search, negentropy and live delivery all drop its events. An event belongs to the channel its first `channel` tag names. Untagged chat (kinds 9 and 1068) belongs to the space's default chat channel. Reactions and deletions name no channel and are not gated; they carry no content.
-- sends no pushes (mentions, reactions) to people who may not view it, and is left out of the voice participant list. A hidden voice channel answers 404 for a token.
+- is left out of `GET /channels`, `GET /channels/layout`, `GET /spaces/my-spaces` and the join response. A folder is left out when all its channels are, or, when it holds none, when its own template hides it. Admins and holders of MANAGE_CHANNELS still get every channel, because the layout editor sends the whole layout; seeing a channel's name is not reading it. Roles count only while their holder is a member: a kicked moderator's leftover role rows open nothing.
+- is not served by the relay: REQ, NIP-50 search, negentropy and live delivery all drop its events. An event belongs to the channel its first `channel` tag names; an empty tag counts as none, as clients file it. Untagged chat (kinds 9 and 1068) belongs to the space's default chat channel. Reactions and deletions name no channel and are not gated; they carry no content.
+- sends no pushes (mentions, replies, reactions) to people who may not view it, is left out of the voice participant list and the "shared in spaces" music rail (when hidden from @everyone). A hidden channel answers 404 for a voice token, before its type or the caller's other permissions are looked at.
+
+A deleted channel's history stays closed: a member who is not an admin is not served an event scoped to one space whose `channel` tag names no current channel of that space. Admins and the creator keep the whole record. An event shared into several spaces (music) carries one `channel` tag, from the space it was uploaded in, so only the hidden-channel rule applies to it.
 
 The relay caches a reader's limits for at most 30 seconds, and drops the cache when the backend's kind 20900 nudge names one of the reader's spaces, which it sends after every role, channel and membership change.
 

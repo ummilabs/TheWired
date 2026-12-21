@@ -12,15 +12,23 @@
 //!     any of them beats a deny.
 //! Admins and the space's creator see everything.
 //!
-//! Which channel an event belongs to: its first `channel` tag. An event with
-//! no `channel` tag belongs to the space's default chat channel only when it
-//! is chat that clients file there (kinds [`UNTAGGED_CHAT_KINDS`]). Reactions
-//! and deletions name no channel and are not gated (they carry no content).
+//! Which channel an event belongs to: the value of its first `channel` tag. An
+//! event with no `channel` tag (or an empty one, as clients read it) belongs to
+//! the space's default chat channel only when it is chat that clients file
+//! there (kinds [`UNTAGGED_CHAT_KINDS`]). Reactions and deletions name no
+//! channel and are not gated (they carry no content).
+//!
+//! A reader is *limited* in a platform space they belong to without being its
+//! admin or creator. There, an event is withheld when its channel is one they
+//! may not view, and — for an event scoped to that one space — when its
+//! channel no longer exists (a deleted channel's history stays closed). An
+//! event shared into several spaces (music) is judged by the hidden rule only,
+//! since its one `channel` tag names a channel of just one of them.
 //!
 //! Spaces with no backend roles (NIP-29-native groups, the embedded SQLite
 //! build) have no channel limits.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::nostr::event::Event;
 
@@ -53,29 +61,34 @@ pub fn resolve_channel_permission(base: bool, everyone: LayerVote, roles: LayerV
     base
 }
 
-/// The channels one reader may not view, across their platform spaces.
+/// What one reader may see in the platform spaces they are limited in.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ChannelLimits {
-    /// Channel ids (unique across spaces).
+    /// Platform spaces the reader belongs to without admin rights.
+    pub limited_spaces: HashSet<String>,
+    /// Every current channel of those spaces → its space (ids are unique).
+    pub channel_space: HashMap<String, String>,
+    /// Channels of those spaces the reader may not view.
     pub hidden: HashSet<String>,
-    /// Spaces whose default chat channel is hidden (for untagged chat).
+    /// Limited spaces whose default chat channel is hidden (for untagged chat).
     pub hidden_default_spaces: HashSet<String>,
 }
 
 impl ChannelLimits {
     pub fn is_empty(&self) -> bool {
-        self.hidden.is_empty() && self.hidden_default_spaces.is_empty()
+        self.limited_spaces.is_empty()
     }
 }
 
-/// The value of an event's first `channel` tag: `Some("")` when the tag has
-/// no value, `None` when there is no such tag.
+/// The value of an event's first `channel` tag, or `None` when there is no
+/// such tag or its value is empty (clients file both as untagged).
 fn channel_of(event: &Event) -> Option<&str> {
     event
         .tags
         .iter()
         .find(|t| t.first().map(String::as_str) == Some("channel"))
-        .map(|t| t.get(1).map(String::as_str).unwrap_or(""))
+        .and_then(|t| t.get(1).map(String::as_str))
+        .filter(|v| !v.is_empty())
 }
 
 /// May a reader with these limits be served this event? (In-memory twin of
@@ -89,7 +102,17 @@ pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
         return true;
     }
     match channel_of(event) {
-        Some(channel) => !limits.hidden.contains(channel),
+        Some(channel) => {
+            if limits.hidden.contains(channel) {
+                return false;
+            }
+            // Scoped to one space the reader is limited in: the channel must
+            // still be one of that space's (a deleted channel stays closed).
+            let only = &h_tags[0];
+            !(h_tags.len() == 1
+                && limits.limited_spaces.contains(only)
+                && limits.channel_space.get(channel) != Some(only))
+        }
         None => {
             !(UNTAGGED_CHAT_KINDS.contains(&event.kind)
                 && h_tags.iter().any(|h| limits.hidden_default_spaces.contains(h)))
@@ -97,23 +120,30 @@ pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
     }
 }
 
-/// SQL yielding `(id, space_id, default_chat)` for every channel the reader
-/// `{pk}` (a SQL text expression) may not view, in the spaces they belong to.
-/// Set-based (a few hash joins over the reader's spaces), so it stays cheap
-/// on every stored query. Only channels with a VIEW_CHANNEL override can be
-/// hidden, and most spaces have none.
-pub fn pg_hidden_channels_sql(pk: &str) -> String {
+/// SQL yielding `(entry, space_id)` rows that describe what the reader `{pk}`
+/// (a SQL text expression) may see in the platform spaces they are limited in:
+/// `l:<space>` per limited space, `h:<channel>` per channel they may not view
+/// there, `d:<space>` where the default chat channel is hidden and, with
+/// `with_channels`, `c:<channel>` (with its `space_id`) per current channel.
+/// Set-based (a few hash joins over the reader's spaces); only channels with
+/// a VIEW_CHANNEL override can be hidden, and most spaces have none.
+pub fn pg_channel_limits_sql(pk: &str, with_channels: bool) -> String {
+    let channels = if with_channels {
+        " UNION ALL SELECT 'c:' || id, space_id FROM judged"
+    } else {
+        ""
+    };
     format!(
-        "WITH ms AS (SELECT space_id FROM app.space_members WHERE pubkey = {pk}), \
-         open_spaces AS ( \
-            SELECT ms.space_id FROM ms \
-             WHERE NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = ms.space_id AND s.creator_pubkey = {pk}) \
+        "WITH open_spaces AS ( \
+            SELECT ms.space_id FROM app.space_members ms \
+             WHERE ms.pubkey = {pk} \
+               AND NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = ms.space_id AND s.creator_pubkey = {pk}) \
                AND NOT EXISTS (SELECT 1 FROM app.member_roles mr \
                                  JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
                                 WHERE mr.space_id = ms.space_id AND mr.pubkey = {pk} AND r.is_admin)), \
          held AS ( \
-            SELECT r.id, r.space_id, r.is_default FROM app.member_roles mr \
-              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
+            SELECT r.id, r.space_id FROM app.member_roles mr \
+              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id AND NOT r.is_default \
               JOIN open_spaces os ON os.space_id = mr.space_id \
              WHERE mr.pubkey = {pk}), \
          defaults AS ( \
@@ -121,28 +151,33 @@ pub fn pg_hidden_channels_sql(pk: &str) -> String {
               JOIN open_spaces os ON os.space_id = d.space_id \
              WHERE d.is_default), \
          everyone_votes AS ( \
-            SELECT o.channel_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
+            SELECT o.channel_id, d.space_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
               FROM app.channel_overrides o JOIN defaults d ON d.id = o.role_id \
-             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id), \
+             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id, d.space_id), \
          role_votes AS ( \
-            SELECT o.channel_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
-              FROM app.channel_overrides o JOIN held h ON h.id = o.role_id AND NOT h.is_default \
-             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id) \
-         SELECT c.id, c.space_id, \
-                c.id = (SELECT dc.id FROM app.space_channels dc \
-                         WHERE dc.space_id = c.space_id AND dc.is_default AND dc.type = 'chat' \
-                         ORDER BY dc.position LIMIT 1) AS default_chat \
-           FROM app.space_channels c \
-           JOIN open_spaces os ON os.space_id = c.space_id \
-           LEFT JOIN everyone_votes ev ON ev.channel_id = c.id \
-           LEFT JOIN role_votes rv ON rv.channel_id = c.id \
-          WHERE NOT (CASE \
-                WHEN rv.allow THEN TRUE \
-                WHEN rv.deny THEN FALSE \
-                WHEN ev.allow THEN TRUE \
-                WHEN ev.deny THEN FALSE \
-                ELSE TRUE \
-            END)"
+            SELECT o.channel_id, h.space_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
+              FROM app.channel_overrides o JOIN held h ON h.id = o.role_id \
+             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id, h.space_id), \
+         judged AS ( \
+            SELECT c.id, c.space_id, \
+                   CASE WHEN rv.allow THEN TRUE \
+                        WHEN rv.deny THEN FALSE \
+                        WHEN ev.allow THEN TRUE \
+                        WHEN ev.deny THEN FALSE \
+                        ELSE TRUE END AS can_view \
+              FROM app.space_channels c \
+              JOIN open_spaces os ON os.space_id = c.space_id \
+              LEFT JOIN everyone_votes ev ON ev.channel_id = c.id AND ev.space_id = c.space_id \
+              LEFT JOIN role_votes rv ON rv.channel_id = c.id AND rv.space_id = c.space_id), \
+         default_chat AS ( \
+            SELECT DISTINCT ON (c.space_id) c.id, c.space_id FROM app.space_channels c \
+              JOIN open_spaces os ON os.space_id = c.space_id \
+             WHERE c.is_default AND c.type = 'chat' \
+             ORDER BY c.space_id, c.position) \
+         SELECT 'l:' || space_id AS entry, NULL::text AS space_id FROM open_spaces \
+         UNION ALL SELECT 'h:' || id, space_id FROM judged WHERE NOT can_view \
+         UNION ALL SELECT 'd:' || dc.space_id, dc.space_id FROM default_chat dc \
+                     JOIN judged j ON j.id = dc.id WHERE NOT j.can_view{channels}"
     )
 }
 
@@ -153,20 +188,55 @@ pub fn pg_hidden_channels_sql(pk: &str) -> String {
 const PG_CHANNEL_TAG: &str = "jsonb_path_query_first(tags, 'strict $[*] ? (@[0] == \"channel\")')";
 
 /// Postgres predicate over `relay.events` (unqualified columns): the row is
-/// not from a channel the reader `{pk}` may not view. Public rows (no `h`)
-/// pass before the reader's hidden channels are ever computed; the two
-/// sub-selects do not depend on the row, so Postgres runs each once per query.
+/// not withheld from the reader `{pk}` by [`channel_visible`]'s rules. Rows
+/// without an `h` tag pass before the reader's limits are looked at. The
+/// limits list does not depend on the row: Postgres computes it once per
+/// query (an InitPlan), however many rows it judges.
 pub fn pg_channel_visible_predicate(pk: &str) -> String {
-    let hidden = pg_hidden_channels_sql(pk);
     format!(
-        "(h_tag IS NULL OR NOT ( \
-            COALESCE({PG_CHANNEL_TAG} ->> 1, '') = ANY(ARRAY(SELECT hc.id FROM ({hidden}) hc)) \
-            OR (kind IN ({k0}, {k1}) \
-                AND {PG_CHANNEL_TAG} IS NULL \
-                AND h_tags && ARRAY(SELECT hc.space_id FROM ({hidden}) hc WHERE hc.default_chat))))",
+        "(h_tag IS NULL OR (SELECT CASE \
+            WHEN t.ch IS NOT NULL THEN \
+                NOT ('h:' || t.ch) = ANY(lim.a) \
+                AND NOT (cardinality(h_tags) = 1 \
+                         AND ('l:' || h_tag) = ANY(lim.a) \
+                         AND NOT EXISTS (SELECT 1 FROM app.space_channels sc \
+                                          WHERE sc.id = t.ch AND sc.space_id = h_tag)) \
+            ELSE NOT (kind IN ({k0}, {k1}) \
+                      AND EXISTS (SELECT 1 FROM unnest(h_tags) hh WHERE ('d:' || hh) = ANY(lim.a))) \
+          END \
+          FROM (SELECT ARRAY(SELECT x.entry FROM ({limits}) x) AS a) lim, \
+               (SELECT NULLIF({PG_CHANNEL_TAG} ->> 1, '') AS ch) t))",
+        limits = pg_channel_limits_sql(pk, false),
         k0 = UNTAGGED_CHAT_KINDS[0],
         k1 = UNTAGGED_CHAT_KINDS[1],
     )
+}
+
+/// Parse [`pg_channel_limits_sql`] rows into [`ChannelLimits`].
+pub fn limits_from_rows(rows: impl IntoIterator<Item = (String, Option<String>)>) -> ChannelLimits {
+    let mut limits = ChannelLimits::default();
+    for (entry, space) in rows {
+        let Some((kind, value)) = entry.split_once(':') else { continue };
+        let value = value.to_string();
+        match kind {
+            "l" => {
+                limits.limited_spaces.insert(value);
+            }
+            "c" => {
+                if let Some(space) = space {
+                    limits.channel_space.insert(value, space);
+                }
+            }
+            "h" => {
+                limits.hidden.insert(value);
+            }
+            "d" => {
+                limits.hidden_default_spaces.insert(value);
+            }
+            _ => {}
+        }
+    }
+    limits
 }
 
 #[cfg(test)]
@@ -185,8 +255,11 @@ mod tests {
         }
     }
 
+    /// Limits in space `s1` with channels general, staff, random.
     fn limits(hidden: &[&str], default_spaces: &[&str]) -> ChannelLimits {
         ChannelLimits {
+            limited_spaces: ["s1".to_string()].into_iter().collect(),
+            channel_space: ["general", "staff", "random"].iter().map(|c| (c.to_string(), "s1".to_string())).collect(),
             hidden: hidden.iter().map(|s| s.to_string()).collect(),
             hidden_default_spaces: default_spaces.iter().map(|s| s.to_string()).collect(),
         }
@@ -216,8 +289,28 @@ mod tests {
         assert!(!channel_visible(&ev(30023, &[&["h", "s1"], &["channel", "staff"]]), &l));
         // The first channel tag decides.
         assert!(channel_visible(&ev(9, &[&["h", "s1"], &["channel", "general"], &["channel", "staff"]]), &l));
-        // A channel tag without a value names no hidden channel.
-        assert!(channel_visible(&ev(9, &[&["h", "s1"], &["channel"]]), &l));
+    }
+
+    #[test]
+    fn an_empty_channel_tag_is_untagged() {
+        let l = limits(&["general"], &["s1"]);
+        assert!(!channel_visible(&ev(9, &[&["h", "s1"], &["channel"]]), &l));
+        assert!(!channel_visible(&ev(9, &[&["h", "s1"], &["channel", ""]]), &l));
+        assert!(channel_visible(&ev(1, &[&["h", "s1"], &["channel", ""]]), &l));
+    }
+
+    #[test]
+    fn a_channel_that_is_not_the_spaces_stays_closed() {
+        let mut l = limits(&[], &[]);
+        // Deleted (or never existed).
+        assert!(!channel_visible(&ev(9, &[&["h", "s1"], &["channel", "gone"]]), &l));
+        // Another space's channel, named from s1.
+        l.channel_space.insert("elsewhere".into(), "s2".into());
+        assert!(!channel_visible(&ev(9, &[&["h", "s1"], &["channel", "elsewhere"]]), &l));
+        // A space the reader is not limited in (admin there): not judged.
+        assert!(channel_visible(&ev(9, &[&["h", "s3"], &["channel", "gone"]]), &l));
+        // Shared into two spaces: its one channel tag names one of them only.
+        assert!(channel_visible(&ev(31683, &[&["h", "s1"], &["h", "s3"], &["channel", "gone"]]), &l));
     }
 
     #[test]
@@ -239,5 +332,20 @@ mod tests {
         let l = limits(&["staff"], &["s1"]);
         assert!(channel_visible(&ev(1, &[&["channel", "staff"]]), &l));
         assert!(channel_visible(&ev(9, &[&["h", "s1"], &["channel", "staff"]]), &ChannelLimits::default()));
+    }
+
+    #[test]
+    fn rows_parse() {
+        let l = limits_from_rows([
+            ("l:s1".to_string(), None),
+            ("c:general".to_string(), Some("s1".to_string())),
+            ("h:staff".to_string(), Some("s1".to_string())),
+            ("d:s1".to_string(), Some("s1".to_string())),
+            ("junk".to_string(), None),
+        ]);
+        assert!(l.limited_spaces.contains("s1"));
+        assert_eq!(l.channel_space.get("general").map(String::as_str), Some("s1"));
+        assert!(l.hidden.contains("staff"));
+        assert!(l.hidden_default_spaces.contains("s1"));
     }
 }
