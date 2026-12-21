@@ -24,6 +24,7 @@
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::membership_gate::SpaceMembership;
+use crate::nostr::channel_gate::ChannelLimits;
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
 use crate::nostr::wrap_gate::{ReadCtx, StoredRelayList};
 use sqlx::PgPool;
@@ -433,6 +434,16 @@ impl Db {
             Db::Pg(p) => space_permissions::permission_facts(p, space_id, pubkey, permission, channel, now).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(_) => Ok(ManageMessagesFacts::default()),
+        }
+    }
+
+    /// The platform-space channels `pubkey` may not view (nostr::channel_gate),
+    /// for the live broadcast path. The embedded relay has no platform spaces.
+    pub async fn channel_limits(&self, pubkey: &str) -> anyhow::Result<ChannelLimits> {
+        match self {
+            Db::Pg(p) => space_permissions::channel_limits(p, pubkey).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(ChannelLimits::default()),
         }
     }
 

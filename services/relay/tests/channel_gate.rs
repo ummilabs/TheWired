@@ -1,0 +1,382 @@
+//! DB-backed tests for the channel read gate (`nostr::channel_gate`): a member
+//! of a platform space is not served the events of a channel they may not
+//! view, by REQ (and so NIP-50 search and negentropy, which share the SQL),
+//! and the in-memory live check agrees with the SQL on every event.
+
+mod common;
+
+use common::{add_member, insert_channel, insert_override, insert_platform_space, insert_role, setup_test_pool, sign_event, TestIdentity};
+use thewired_relay::db::Db;
+use thewired_relay::nostr::channel_gate::{channel_visible, ChannelLimits};
+use thewired_relay::nostr::event::Event;
+use thewired_relay::nostr::filter::Filter;
+use thewired_relay::nostr::wrap_gate::ReadCtx;
+
+/// Every test truncates the shared test DB; run them one at a time.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const SPACE: &str = "cg-space";
+const GENERAL: &str = "cg-general";
+const STAFF: &str = "cg-staff";
+const RANDOM: &str = "cg-random";
+
+macro_rules! pool_or_skip {
+    () => {
+        match setup_test_pool().await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("SKIP: relay integration test — DB unreachable ({e}).");
+                return;
+            }
+        }
+    };
+}
+
+struct World {
+    pool: sqlx::PgPool,
+    db: Db,
+    owner: TestIdentity,
+    member: TestIdentity,
+    moderator: TestIdentity,
+    /// Holds only the Mods role (the default role was taken away).
+    mod_only: TestIdentity,
+    author: TestIdentity,
+}
+
+/// A platform space: `general` (default chat), `staff`, `random`. The default
+/// role `cg-member` grants VIEW_CHANNEL and SEND_MESSAGES; `cg-mods` grants
+/// VIEW_CHANNEL. @everyone may not view `staff`; Mods may.
+async fn world(pool: sqlx::PgPool) -> World {
+    let owner = TestIdentity::from_seed(0x61);
+    let member = TestIdentity::from_seed(0x62);
+    let moderator = TestIdentity::from_seed(0x63);
+    let mod_only = TestIdentity::from_seed(0x64);
+    let author = TestIdentity::from_seed(0x65);
+    insert_platform_space(&pool, SPACE, &owner.pubkey).await.unwrap();
+    insert_channel(&pool, SPACE, GENERAL, "chat", true).await.unwrap();
+    insert_channel(&pool, SPACE, STAFF, "chat", false).await.unwrap();
+    insert_channel(&pool, SPACE, RANDOM, "chat", false).await.unwrap();
+    for who in [&owner, &member, &moderator, &mod_only, &author] {
+        add_member(&pool, SPACE, &who.pubkey).await.unwrap();
+    }
+    insert_role(
+        &pool,
+        SPACE,
+        "cg-member",
+        false,
+        &["VIEW_CHANNEL", "SEND_MESSAGES"],
+        &[&member.pubkey, &moderator.pubkey, &author.pubkey],
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE app.space_roles SET is_default = true WHERE id = 'cg-member'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_role(&pool, SPACE, "cg-mods", false, &["VIEW_CHANNEL"], &[&moderator.pubkey, &mod_only.pubkey])
+        .await
+        .unwrap();
+    insert_override(&pool, "cg-member", STAFF, "VIEW_CHANNEL", "deny").await.unwrap();
+    insert_override(&pool, "cg-mods", STAFF, "VIEW_CHANNEL", "allow").await.unwrap();
+    World { db: Db::Pg(pool.clone()), pool, owner, member, moderator, mod_only, author }
+}
+
+async fn store(w: &World, kind: i32, channel: Option<&str>, text: &str) -> Event {
+    let mut tags = vec![vec!["h".to_string(), SPACE.to_string()]];
+    if let Some(ch) = channel {
+        tags.push(vec!["channel".to_string(), ch.to_string()]);
+    }
+    let ev = sign_event(&w.author, kind, tags, text, 1_700_000_000);
+    assert!(w.db.store_event(&ev).await.unwrap(), "setup: event not stored");
+    ev
+}
+
+fn space_filter() -> Filter {
+    Filter { h_tags: vec![SPACE.to_string()], ..Default::default() }
+}
+
+async fn served_to(w: &World, reader: &TestIdentity) -> Vec<String> {
+    let mut ids: Vec<String> = w
+        .db
+        .query_events_ctx(&space_filter(), &ReadCtx::plain(Some(&reader.pubkey)))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+fn sorted(events: &[&Event]) -> Vec<String> {
+    let mut ids: Vec<String> = events.iter().map(|e| e.id.clone()).collect();
+    ids.sort();
+    ids
+}
+
+/// The live check must agree with the SQL on every stored event.
+async fn assert_parity(w: &World, reader: &TestIdentity, all: &[&Event]) {
+    let limits = w.db.channel_limits(&reader.pubkey).await.unwrap();
+    let served = served_to(w, reader).await;
+    for ev in all {
+        assert_eq!(
+            channel_visible(ev, &limits),
+            served.contains(&ev.id),
+            "live and stored disagree on kind {} tags {:?}",
+            ev.kind,
+            ev.tags
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_everyone_deny_hides_a_channel_and_a_roles_allow_opens_it() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    let general = store(&w, 9, Some(GENERAL), "hello").await;
+    let staff = store(&w, 9, Some(STAFF), "staff only").await;
+    let untagged = store(&w, 9, None, "old client").await;
+
+    let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
+    assert_eq!(limits.hidden, [STAFF.to_string()].into_iter().collect());
+    assert!(limits.hidden_default_spaces.is_empty());
+
+    assert_eq!(served_to(&w, &w.member).await, sorted(&[&general, &untagged]));
+    assert_eq!(served_to(&w, &w.moderator).await, sorted(&[&general, &staff, &untagged]));
+    // Not holding the default role doesn't dodge @everyone, but Mods' allow wins.
+    assert_eq!(served_to(&w, &w.mod_only).await, sorted(&[&general, &staff, &untagged]));
+    // The owner sees everything with no role at all.
+    assert_eq!(w.db.channel_limits(&w.owner.pubkey).await.unwrap(), ChannelLimits::default());
+    assert_eq!(served_to(&w, &w.owner).await, sorted(&[&general, &staff, &untagged]));
+
+    for reader in [&w.member, &w.moderator, &w.mod_only, &w.owner] {
+        assert_parity(&w, reader, &[&general, &staff, &untagged]).await;
+    }
+}
+
+#[tokio::test]
+async fn untagged_chat_follows_the_default_channel_and_reactions_are_not_gated() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    insert_override(&w.pool, "cg-member", GENERAL, "VIEW_CHANNEL", "deny").await.unwrap();
+    let general = store(&w, 9, Some(GENERAL), "hello").await;
+    let random = store(&w, 9, Some(RANDOM), "random").await;
+    let untagged = store(&w, 9, None, "old client").await;
+    let poll = store(&w, 1068, None, "poll").await;
+    let reaction = store(&w, 7, None, "+").await;
+    let empty_tag = {
+        let tags = vec![vec!["h".to_string(), SPACE.to_string()], vec!["channel".to_string()]];
+        let ev = sign_event(&w.author, 9, tags, "odd", 1_700_000_001);
+        assert!(w.db.store_event(&ev).await.unwrap());
+        ev
+    };
+
+    let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
+    assert!(limits.hidden.contains(GENERAL));
+    assert!(limits.hidden_default_spaces.contains(SPACE));
+    assert_eq!(served_to(&w, &w.member).await, sorted(&[&random, &reaction, &empty_tag]));
+    assert_parity(&w, &w.member, &[&general, &random, &untagged, &poll, &reaction, &empty_tag]).await;
+}
+
+#[tokio::test]
+async fn the_ingest_role_and_spaces_without_roles_are_not_limited() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    let staff = store(&w, 9, Some(STAFF), "staff only").await;
+
+    let ingest = ReadCtx { serve_all_spaces: true, ..ReadCtx::plain(Some(&w.member.pubkey)) };
+    let ids: Vec<String> = w.db.query_events_ctx(&space_filter(), &ingest).await.unwrap().into_iter().map(|e| e.id).collect();
+    assert!(ids.contains(&staff.id));
+
+    // A space with channels but no roles at all (legacy): nothing is hidden.
+    let other = TestIdentity::from_seed(0x66);
+    insert_platform_space(&w.pool, "cg-legacy", &other.pubkey).await.unwrap();
+    insert_channel(&w.pool, "cg-legacy", "cg-legacy-chat", "chat", true).await.unwrap();
+    add_member(&w.pool, "cg-legacy", &w.member.pubkey).await.unwrap();
+    let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
+    assert!(!limits.hidden.contains("cg-legacy-chat"));
+}
+
+#[tokio::test]
+async fn a_member_without_any_view_grant_is_limited_everywhere_unless_everyone_can_view() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    // Taking VIEW_CHANNEL away from @everyone: members without another role
+    // granting it see nothing; Mods still see every channel.
+    sqlx::query("DELETE FROM app.role_permissions WHERE role_id = 'cg-member' AND permission = 'VIEW_CHANNEL'")
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
+    assert_eq!(limits.hidden.len(), 3);
+    assert!(limits.hidden_default_spaces.contains(SPACE));
+    assert!(w.db.channel_limits(&w.moderator.pubkey).await.unwrap().is_empty());
+}
+
+// ── live, on the production server path ──────────────────────────────────
+
+mod live {
+    use super::*;
+    use common::test_db_url;
+    use futures::stream::{SplitSink, SplitStream};
+    use futures::{SinkExt, StreamExt};
+    use std::time::Duration;
+    use thewired_relay::config::Config;
+    use thewired_relay::server;
+    use tokio::time::{sleep, timeout, Instant};
+    use tokio_tungstenite::{connect_async, tungstenite::Message, MaybeTlsStream, WebSocketStream};
+
+    type Ws = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+    type Tx = SplitSink<Ws, Message>;
+    type Rx = SplitStream<Ws>;
+
+    fn now() -> i64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
+    }
+
+    async fn boot(pool: sqlx::PgPool, ingest: &str) -> String {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let config = Config {
+            port,
+            database_url: test_db_url(),
+            rust_env: "test".to_string(),
+            ingest_pubkeys: vec![ingest.to_string()],
+            ..Config::default()
+        };
+        tokio::spawn(async move {
+            if let Err(e) = server::run(config, Db::Pg(pool)).await {
+                eprintln!("relay server exited: {e}");
+            }
+        });
+        let url = format!("ws://127.0.0.1:{port}");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                Ok(_) => return url,
+                Err(_) if Instant::now() < deadline => sleep(Duration::from_millis(50)).await,
+                Err(e) => panic!("could not connect to {url}: {e}"),
+            }
+        }
+    }
+
+    async fn read_until(rx: &mut Rx, pred: impl Fn(&serde_json::Value) -> bool, t: Duration) -> Option<serde_json::Value> {
+        let deadline = Instant::now() + t;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let msg = match timeout(remaining, rx.next()).await {
+                Ok(Some(Ok(m))) => m,
+                _ => return None,
+            };
+            if let Message::Text(t) = msg {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) {
+                    if pred(&v) {
+                        return Some(v);
+                    }
+                }
+            }
+        }
+    }
+
+    fn typ(v: &serde_json::Value) -> &str {
+        v.get(0).and_then(|x| x.as_str()).unwrap_or_default()
+    }
+
+    /// Connect, AUTH as `who`, and open a live `#h` subscription `sub`.
+    async fn reader(url: &str, who: &TestIdentity, sub: &str) -> (Tx, Rx) {
+        let (ws, _) = connect_async(url).await.expect("connect");
+        let (mut tx, mut rx) = ws.split();
+        let auth = read_until(&mut rx, |v| typ(v) == "AUTH", Duration::from_secs(5)).await.expect("AUTH challenge");
+        let challenge = auth[1].as_str().unwrap().to_string();
+        let ev = sign_event(who, 22242, vec![vec!["relay".into(), url.to_string()], vec!["challenge".into(), challenge]], "", now());
+        tx.send(Message::Text(format!(r#"["AUTH",{}]"#, serde_json::to_string(&ev).unwrap()).into())).await.unwrap();
+        let ok = read_until(&mut rx, |v| typ(v) == "OK", Duration::from_secs(5)).await.expect("OK for AUTH");
+        assert_eq!(ok[2].as_bool(), Some(true), "AUTH rejected: {ok}");
+        let filter = serde_json::json!({ "#h": [SPACE], "since": now() - 5 });
+        tx.send(Message::Text(serde_json::json!(["REQ", sub, filter]).to_string().into())).await.unwrap();
+        read_until(&mut rx, |v| typ(v) == "EOSE", Duration::from_secs(5)).await.expect("EOSE");
+        (tx, rx)
+    }
+
+    async fn publish(tx: &mut Tx, rx: &mut Rx, ev: &Event) {
+        tx.send(Message::Text(format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap()).into())).await.unwrap();
+        let id = ev.id.clone();
+        let ok = read_until(rx, |v| typ(v) == "OK" && v[1].as_str() == Some(&id), Duration::from_secs(5))
+            .await
+            .expect("OK for EVENT");
+        assert_eq!(ok[2].as_bool(), Some(true), "publish rejected: {ok}");
+    }
+
+    fn chat(author: &TestIdentity, channel: &str, text: &str) -> Event {
+        sign_event(
+            author,
+            9,
+            vec![vec!["h".into(), SPACE.into()], vec!["channel".into(), channel.into()]],
+            text,
+            now(),
+        )
+    }
+
+    /// The next live EVENT `rx` receives on `sub`, within a short wait.
+    async fn next_live(rx: &mut Rx, sub: &str) -> Option<String> {
+        read_until(rx, |v| typ(v) == "EVENT" && v[1].as_str() == Some(sub), Duration::from_secs(2))
+            .await
+            .and_then(|v| v[2]["id"].as_str().map(String::from))
+    }
+
+    #[tokio::test]
+    async fn live_events_skip_hidden_channels_and_the_nudge_applies_new_rules_at_once() {
+        let _serial = SERIAL.lock().await;
+        let w = world(pool_or_skip!()).await;
+        let ingest = TestIdentity::from_seed(0x6f);
+        let url = boot(w.pool.clone(), &ingest.pubkey).await;
+
+        let (mut m_tx, mut m_rx) = reader(&url, &w.member, "m").await;
+        let (_mod_tx, mut mod_rx) = reader(&url, &w.moderator, "mod").await;
+        let (mut a_tx, mut a_rx) = reader(&url, &w.author, "a").await;
+
+        // A staff message reaches the moderator, not the member; the general
+        // one after it reaches both (so the member's socket is live).
+        let staff = chat(&w.author, STAFF, "staff only");
+        publish(&mut a_tx, &mut a_rx, &staff).await;
+        let general = chat(&w.author, GENERAL, "hello");
+        publish(&mut a_tx, &mut a_rx, &general).await;
+        assert_eq!(next_live(&mut mod_rx, "mod").await.as_deref(), Some(staff.id.as_str()));
+        assert_eq!(next_live(&mut mod_rx, "mod").await.as_deref(), Some(general.id.as_str()));
+        assert_eq!(next_live(&mut m_rx, "m").await.as_deref(), Some(general.id.as_str()));
+
+        // #general is hidden from @everyone now. The backend's nudge ends the
+        // member's cached limits, well inside the 30 s cache lifetime.
+        insert_override(&w.pool, "cg-member", GENERAL, "VIEW_CHANNEL", "deny").await.unwrap();
+        let nudge = sign_event(
+            &ingest,
+            20900,
+            vec![vec!["d".into(), SPACE.into()], vec!["what".into(), "roles".into()]],
+            "",
+            now(),
+        );
+        let (mut i_tx, mut i_rx) = reader(&url, &ingest, "i").await;
+        publish(&mut i_tx, &mut i_rx, &nudge).await;
+        let hidden_now = chat(&w.author, GENERAL, "after the change");
+        publish(&mut a_tx, &mut a_rx, &hidden_now).await;
+        let random = chat(&w.author, RANDOM, "random");
+        publish(&mut a_tx, &mut a_rx, &random).await;
+        // The member's next live chat is #random, not the hidden #general one.
+        let mut seen = Vec::new();
+        let mut got_random = false;
+        while let Some(id) = next_live(&mut m_rx, "m").await {
+            if id == random.id {
+                got_random = true;
+                break;
+            }
+            seen.push(id);
+        }
+        assert!(got_random, "the member's socket stopped delivering");
+        assert!(!seen.contains(&hidden_now.id), "hidden channel delivered live after the nudge");
+        // Stored reads agree.
+        let _ = m_tx.send(Message::Close(None)).await;
+        assert!(!served_to(&w, &w.member).await.contains(&hidden_now.id));
+    }
+}

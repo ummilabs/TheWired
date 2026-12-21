@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 use tokio::sync::Mutex;
 
 use crate::nostr::access;
+use crate::nostr::channel_gate;
 use crate::nostr::event::Event;
 use crate::nostr::report_gate;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate};
@@ -25,7 +26,7 @@ use crate::server::AppState;
 /// forwarded — so idle connections do not poll the DB.
 const MEMBERSHIP_TTL: Duration = Duration::from_secs(30);
 
-/// If `last_refresh` is older than [`MEMBERSHIP_TTL`], re-query the membership
+/// If `last_refresh` is older than [`MEMBERSHIP_TTL`] (or `force`), re-query the membership
 /// set from `app.space_members`. Failures are logged and leave the cache
 /// untouched (and the timestamp un-bumped, so we'll retry on the next call).
 /// Returns `true` if a refresh happened.
@@ -34,12 +35,13 @@ async fn maybe_refresh_memberships(
     authed_pubkey: &Option<String>,
     space_memberships: &mut HashSet<String>,
     last_refresh: &mut Instant,
+    force: bool,
 ) -> bool {
     let pk = match authed_pubkey {
         Some(pk) => pk,
         None => return false,
     };
-    if last_refresh.elapsed() < MEMBERSHIP_TTL {
+    if !force && last_refresh.elapsed() < MEMBERSHIP_TTL {
         return false;
     }
     match state.pool.members_of(pk).await {
@@ -57,6 +59,48 @@ async fn maybe_refresh_memberships(
             false
         }
     }
+}
+
+/// Refresh the reader's channel limits (`nostr::channel_gate`) when they are
+/// unknown or older than [`MEMBERSHIP_TTL`]. Like the membership cache it is
+/// lazy (only when a space event is about to be forwarded). A failed refresh
+/// keeps the old limits; until the first one succeeds the caller holds back
+/// space events, so a database hiccup never opens a hidden channel.
+async fn maybe_refresh_channel_limits(
+    state: &Arc<AppState>,
+    authed_pubkey: &Option<String>,
+    limits: &mut channel_gate::ChannelLimits,
+    refreshed_at: &mut Option<Instant>,
+) {
+    let Some(pk) = authed_pubkey else { return };
+    if refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
+        return;
+    }
+    match state.pool.channel_limits(pk).await {
+        Ok(fresh) => {
+            *limits = fresh;
+            *refreshed_at = Some(Instant::now());
+        }
+        Err(e) => {
+            tracing::warn!(
+                pubkey = &pk[..12.min(pk.len())],
+                error = %e,
+                "Channel limits refresh failed; keeping the previous ones"
+            );
+        }
+    }
+}
+
+/// The backend's "space settings changed" nudge (ephemeral kind 20900,
+/// `["d", spaceId]`), signed by the ingest key. Roles, channels and members
+/// all decide what a reader may see, so it ends the reader's caches early.
+const SPACE_CONFIG_CHANGED_KIND: i32 = 20900;
+
+/// Does this event tell a reader in `memberships` to drop their caches?
+fn ends_space_caches(state: &AppState, event: &Event, memberships: &HashSet<String>) -> bool {
+    event.kind == SPACE_CONFIG_CHANGED_KIND
+        && state.config.is_ingest(&event.pubkey)
+        && event.get_tag_values("d").iter().any(|d| memberships.contains(d))
 }
 
 /// Maximum incoming WebSocket message size (128 KiB). Enforced at the upgrade
@@ -512,6 +556,12 @@ pub async fn handle_connection(
     // Last time `space_memberships` was refreshed from the DB. AUTH populates
     // the cache and stamps this; lazy refresh in the broadcast path bumps it.
     let mut memberships_refreshed_at: Instant = Instant::now();
+    // Set by the backend's 20900 nudge: refresh memberships on the next space event.
+    let mut memberships_stale = false;
+    // Channels this reader may not view (platform spaces), loaded lazily like
+    // the membership cache; `None` until the first load succeeds.
+    let mut channel_limits = channel_gate::ChannelLimits::default();
+    let mut channel_limits_at: Option<Instant> = None;
     // Per-connection rate window — always on; nothing else limits WebSocket
     // traffic (the Caddy proxy routes the relay around the gateway).
     let rate_window = Duration::from_secs(state.config.rate_window_secs.max(1));
@@ -632,6 +682,7 @@ pub async fn handle_connection(
                         }
                         events_received += 1;
                         let was_authed = authed_pubkey.is_some();
+                        let authed_before = authed_pubkey.clone();
                         let responses = handler::handle_message_tallied(
                             &text,
                             &state,
@@ -649,6 +700,10 @@ pub async fn handle_connection(
                         // immediately re-query the row we just fetched.
                         if !was_authed && authed_pubkey.is_some() {
                             memberships_refreshed_at = Instant::now();
+                        }
+                        if authed_pubkey != authed_before {
+                            channel_limits = channel_gate::ChannelLimits::default();
+                            channel_limits_at = None;
                         }
 
                         for response in responses {
@@ -708,18 +763,43 @@ pub async fn handle_connection(
                         // membership cache if it's older than MEMBERSHIP_TTL —
                         // otherwise a kicked user holding this socket keeps
                         // receiving the channel until they reconnect.
-                        if !event.get_tag_values("h").is_empty() {
-                            maybe_refresh_memberships(
+                        if ends_space_caches(&state, &event, &space_memberships) {
+                            memberships_stale = true;
+                            channel_limits_at = None;
+                        }
+                        let ctx = handler::read_ctx(&state, &authed_pubkey);
+                        let space_event = !event.get_tag_values("h").is_empty();
+                        if space_event {
+                            if maybe_refresh_memberships(
                                 &state,
                                 &authed_pubkey,
                                 &mut space_memberships,
                                 &mut memberships_refreshed_at,
-                            ).await;
+                                memberships_stale,
+                            ).await {
+                                memberships_stale = false;
+                            }
+                            if !ctx.serve_all_spaces {
+                                maybe_refresh_channel_limits(
+                                    &state,
+                                    &authed_pubkey,
+                                    &mut channel_limits,
+                                    &mut channel_limits_at,
+                                ).await;
+                            }
                         }
 
                         // Visibility check: don't send protected events to unauthorized clients
-                        let ctx = handler::read_ctx(&state, &authed_pubkey);
                         if !is_event_visible_to_ctx(&event, &ctx, &space_memberships) {
+                            continue;
+                        }
+                        // Channels this reader may not view (nostr::channel_gate);
+                        // held back while the limits are unknown.
+                        if space_event
+                            && !ctx.serve_all_spaces
+                            && ctx.authed.is_some()
+                            && (channel_limits_at.is_none() || !channel_gate::channel_visible(&event, &channel_limits))
+                        {
                             continue;
                         }
                         // Shadowed author (migration 008): only they see it live.

@@ -103,7 +103,31 @@ Category permissions are **templates**. A channel follows its category's templat
 - **Deleting a category** whose template covers roles the actor can't manage returns 403.
 - **Granting:** override writes may only *add* allow-permissions the actor holds. Permissions that were already allowed may be re-sent.
 
-**Evaluation model.** Permission checks use deny-wins: a deny on any of a member's roles beats an allow on another of their roles. This is *not* Discord's precedence, where a role allow can override an @everyone deny. Hiding a channel with VIEW_CHANNEL is enforced client-side only.
+### Evaluation order
+
+For anyone who isn't an admin (admin role, or the space's creator), a permission in a channel is decided in this order, and later steps win:
+
+1. **Base:** what the person's roles grant at the space level. For VIEW_CHANNEL only, what @everyone (the space's default role) grants counts too, so taking the default role away from someone never hides channels by itself. A space with no default role has no channel limits.
+2. **@everyone:** the default role's override on the channel. It applies to every member, whether or not they still hold the default role.
+3. **The person's other roles:** their overrides on the channel. An allow on any of them beats a deny on any other.
+
+So "deny @everyone VIEW_CHANNEL, allow Moderators VIEW_CHANNEL" makes a channel only moderators (and admins) can see. This is Discord's order, without per-member overrides. Someone who holds no role in the space (a reader who isn't a member) is judged as @everyone.
+
+The order is implemented in `services/backend/src/services/channelAccess.ts` and, in SQL, in `services/relay/src/nostr/channel_gate.rs`; the two must agree.
+
+**`GET /spaces/:id/permissions/me/channels` answers resolved lists:** for each channel an override touches, each permission is in `allow` or in `deny`, never both. A client that applies "deny, then allow, then the space-level list" therefore gets the order above without implementing it.
+
+### VIEW_CHANNEL is enforced by the server
+
+A channel the reader may not view:
+
+- is left out of `GET /channels`, `GET /channels/layout`, `GET /spaces/my-spaces` and the join response. A folder is left out when all its channels are, or, when it holds none, when its own template hides it. Admins and holders of MANAGE_CHANNELS still get every channel, because the layout editor sends the whole layout; seeing a channel's name is not reading it.
+- is not served by the relay: REQ, NIP-50 search, negentropy and live delivery all drop its events. An event belongs to the channel its first `channel` tag names. Untagged chat (kinds 9 and 1068) belongs to the space's default chat channel. Reactions and deletions name no channel and are not gated; they carry no content.
+- sends no pushes (mentions, reactions) to people who may not view it, and is left out of the voice participant list. A hidden voice channel answers 404 for a token.
+
+The relay caches a reader's limits for at most 30 seconds, and drops the cache when the backend's kind 20900 nudge names one of the reader's spaces, which it sends after every role, channel and membership change.
+
+Relay-only (NIP-29-native) spaces and self-hosted spaces have no server-side roles, so none of this applies to them. For privacy there, use an encrypted space.
 
 ## Relay-only spaces (NIP-29-native)
 

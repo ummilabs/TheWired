@@ -17,6 +17,7 @@
 //! The decisions here are pure; the handler (`nip29::moderation`) does the
 //! lookups and feeds the results in.
 
+use crate::nostr::channel_gate::{resolve_channel_permission, LayerVote};
 use crate::nostr::event::Event;
 
 /// The permission a platform-space role needs to delete others' messages.
@@ -61,15 +62,19 @@ pub struct ManageMessagesFacts {
     pub creator: bool,
     /// Holds a role with `is_admin` (the backend's admin bypass).
     pub admin: bool,
-    /// Some role has a `deny` channel override for MANAGE_MESSAGES here.
-    pub denied: bool,
-    /// Some role grants it: an `allow` override here, or a base grant with
-    /// no override for this channel.
-    pub granted: bool,
+    /// Holds any role in the space (the backend refuses everything otherwise).
+    pub holds_roles: bool,
+    /// A held role grants the permission at the space level.
+    pub base: bool,
+    /// The default role's (@everyone) override on this channel.
+    pub everyone: LayerVote,
+    /// The other held roles' overrides on this channel.
+    pub roles: LayerVote,
 }
 
 /// Mirrors `permissionService.check`: a ban denies everything, the owner and
-/// admin roles bypass, then a channel `deny` beats any `allow`.
+/// admin roles bypass, then the channel permission order of
+/// `nostr::channel_gate` (a role's allow beats an @everyone deny).
 ///
 /// The one deliberate difference: the backend only lets the creator through
 /// via their auto-assigned admin role; here the owner always passes, the same
@@ -81,10 +86,10 @@ pub fn may_manage_messages(facts: &ManageMessagesFacts) -> bool {
     if facts.creator || facts.admin {
         return true;
     }
-    if facts.denied {
+    if !facts.holds_roles {
         return false;
     }
-    facts.granted
+    resolve_channel_permission(facts.base, facts.everyone, facts.roles)
 }
 
 #[cfg(test)]
@@ -137,29 +142,58 @@ mod tests {
         assert!(!may_manage_messages(&ManageMessagesFacts::default()));
     }
 
+    const ALLOW: LayerVote = LayerVote { allow: true, deny: false };
+    const DENY: LayerVote = LayerVote { allow: false, deny: true };
+
     #[test]
     fn granted_role_may() {
-        let f = ManageMessagesFacts { granted: true, ..Default::default() };
+        let f = ManageMessagesFacts { holds_roles: true, base: true, ..Default::default() };
         assert!(may_manage_messages(&f));
     }
 
     #[test]
-    fn deny_override_beats_another_roles_grant() {
-        let f = ManageMessagesFacts { granted: true, denied: true, ..Default::default() };
+    fn no_roles_no_grant() {
+        // The backend refuses someone holding no role, whatever @everyone allows.
+        let f = ManageMessagesFacts { everyone: ALLOW, ..Default::default() };
+        assert!(!may_manage_messages(&f));
+    }
+
+    #[test]
+    fn a_roles_allow_beats_an_everyone_deny() {
+        let f = ManageMessagesFacts { holds_roles: true, everyone: DENY, roles: ALLOW, ..Default::default() };
+        assert!(may_manage_messages(&f));
+    }
+
+    #[test]
+    fn a_roles_allow_beats_another_roles_deny() {
+        let both = LayerVote { allow: true, deny: true };
+        let f = ManageMessagesFacts { holds_roles: true, roles: both, ..Default::default() };
+        assert!(may_manage_messages(&f));
+    }
+
+    #[test]
+    fn a_roles_deny_beats_a_base_grant_and_an_everyone_allow() {
+        let f = ManageMessagesFacts { holds_roles: true, base: true, everyone: ALLOW, roles: DENY, ..Default::default() };
+        assert!(!may_manage_messages(&f));
+    }
+
+    #[test]
+    fn an_everyone_deny_beats_a_base_grant() {
+        let f = ManageMessagesFacts { holds_roles: true, base: true, everyone: DENY, ..Default::default() };
         assert!(!may_manage_messages(&f));
     }
 
     #[test]
     fn admin_and_owner_bypass_a_deny() {
-        let admin = ManageMessagesFacts { admin: true, denied: true, ..Default::default() };
+        let admin = ManageMessagesFacts { admin: true, roles: DENY, ..Default::default() };
         assert!(may_manage_messages(&admin));
-        let owner = ManageMessagesFacts { creator: true, denied: true, ..Default::default() };
+        let owner = ManageMessagesFacts { creator: true, everyone: DENY, ..Default::default() };
         assert!(may_manage_messages(&owner));
     }
 
     #[test]
     fn ban_denies_everyone_including_admins() {
-        let f = ManageMessagesFacts { banned: true, admin: true, granted: true, ..Default::default() };
+        let f = ManageMessagesFacts { banned: true, admin: true, holds_roles: true, base: true, ..Default::default() };
         assert!(!may_manage_messages(&f));
     }
 }
