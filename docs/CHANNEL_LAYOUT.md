@@ -124,12 +124,23 @@ A channel the reader may not view:
 - is left out of `GET /channels`, `GET /channels/layout`, `GET /spaces/my-spaces` and the join response. A folder is left out when all its channels are, or, when it holds none, when its own template hides it. Admins and holders of MANAGE_CHANNELS still get every channel, because the layout editor sends the whole layout; seeing a channel's name is not reading it. Roles count only while their holder is a member: a kicked moderator's leftover role rows open nothing.
 - is not served by the relay: REQ, NIP-50 search, negentropy and live delivery all drop its events. An event belongs to the channel its first `channel` tag names; an empty tag counts as none, as clients file it. Untagged chat (kinds 9 and 1068) belongs to the space's default chat channel. Reactions and deletions name no channel and are not gated; they carry no content.
 - sends no pushes (mentions, replies, reactions) to people who may not view it, is left out of the voice participant list and the "shared in spaces" music rail (when hidden from @everyone). A hidden channel answers 404 for a voice token, before its type or the caller's other permissions are looked at.
+- keeps its music to the people who may view it: the backend's music routes (resolve, access tokens, media, HLS, revisions, proposals, insights) apply the relay's rule to the event (docs/MUSIC_VISIBILITY.md rule 6).
+- has its permissions read and changed only by people who may view it. The override routes leave its overrides out of a role's list and answer 404 for it; a whole-role replace leaves them alone; a subfolder's template is readable and editable only by someone who may view every channel in it. "Sync now" and moving a channel into a folder never change the permissions of a channel the actor may not view. An editor grants only what they hold in that channel. Admins and the creator are exempt.
+
+`GET /permissions/me/channels` still lists a hidden channel's id with VIEW_CHANNEL under `deny`: shipped clients use that entry to hide a channel they already hold in a cached list. It gives the ids (random) and their count, never names.
 
 A deleted channel's history stays closed: a member who is not an admin is not served an event scoped to one space whose `channel` tag names no current channel of that space. Admins and the creator keep the whole record. An event shared into several spaces (music) carries one `channel` tag, from the space it was uploaded in, so only the hidden-channel rule applies to it.
 
 For live delivery the relay reads a reader's spaces and their limits together, in one statement, and keeps that view for at most 30 seconds. It drops the view early when the backend's kind 20900 nudge names one of the reader's spaces, which it sends after every role, channel and membership change. Because both halves always come from the same read, a member who joins while connected is never judged with limits from before the join.
 
-Relay-only (NIP-29-native) spaces and self-hosted spaces have no server-side roles, so none of this applies to them. For privacy there, use an encrypted space.
+Not covered:
+
+- Relay-only (NIP-29-native) and self-hosted spaces have no server-side roles, so none of this applies to them.
+- A space hosted on a creator-chosen relay has backend roles and overrides, but that relay enforces none of them: the backend's lists, pushes and music routes follow them; the messages on that relay don't.
+- Encrypted spaces: sealed chat (kind 4290) carries only `h` and the epoch tag, and every member holds the space key, so a private channel in an encrypted space is hidden from the lists only. Encryption keeps content from the relay and from non-members, not from other members.
+- An `h`-tagged event without a `channel` tag, other than chat (kind 9) and polls (kind 1068), is served to every member: reactions, deletions and poll votes (kind 1018) among them, so who reacted, or voted in a hidden channel's poll, is visible to all members.
+- The relay's publish gate checks membership only: a member who may not view a channel can still post into it.
+- Media uploaded into a space is served to its members by its hash; the hash is only learned from an event the relay withholds.
 
 ## Relay-only spaces (NIP-29-native)
 

@@ -7,8 +7,7 @@ import { permissionService } from "../services/permissionService.js";
 import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { notifySpaceChanged, type SpaceChange } from "../services/spaceSignalService.js";
-import { getActorRank } from "../lib/authz.js";
-import { copyAuthority, copyAuthorityFor, sendLayoutError } from "../lib/layoutAuthority.js";
+import { copyAuthorityFor, sendLayoutError } from "../lib/layoutAuthority.js";
 
 const spaceIdParams = z.object({ spaceId: nonEmptyString });
 
@@ -116,7 +115,7 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_CHANNELS permission", code: "FORBIDDEN" });
 
       try {
-        const authority = copyAuthority(await getActorRank(params.spaceId, pubkey));
+        const authority = await copyAuthorityFor(params.spaceId, pubkey);
         const { layout, overridesChanged } = await channelLayoutService.putLayout(params.spaceId, body, authority);
         const changes: SpaceChange[] = overridesChanged ? ["channels", "roles"] : ["channels"];
         notifySpaceChanged(params.spaceId, changes);

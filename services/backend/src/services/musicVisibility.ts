@@ -10,6 +10,7 @@ import { db } from "../db/connection.js";
 import { pTagGrantsAccess } from "./blobAccess.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
+import { channelTagOf, mayViewEvent } from "./channelAccess.js";
 
 // Catalog-listing predicate lives in lib/ (pure) so the search-doc builder can
 // share it; re-exported here because this module is the visibility policy's
@@ -38,7 +39,9 @@ export function normalizeEvent(row: RelayEvent): RelayEvent {
  * is NOT a grant — see blobAccess.pTagGrantsAccess, the single source of truth)
  * may always see it. Beyond those, space-scoped (`h`) content is visible to a
  * member of ANY listed space (a multi-space event carries one `h` tag per
- * space); private/unlisted content is visible to nobody else. Anonymous
+ * space) when its channel isn't hidden from them in any of their spaces
+ * ({@link memberMayView}, the relay's read rule); private/unlisted content is
+ * visible to nobody else. Anonymous
  * viewers never see non-public content. This is the same order the blob layer
  * applies (blobAccess.authorizeProtectedRef), so a p-tag grantee of a
  * space-scoped release resolves it, mints a token, and fetches its media alike.
@@ -71,8 +74,8 @@ export async function isEventVisibleTo(
   // not widen it to the space).
   if (hasVisibility) return false;
 
-  // Space-scoped: membership of ANY listed space.
-  return isMemberOfAny(hTags, authPubkey, membershipCache);
+  // Space-scoped: membership of ANY listed space, and the channel open to them.
+  return memberMayView(event, hTags, authPubkey, membershipCache);
 }
 
 /**
@@ -86,29 +89,60 @@ export function hasProtectedVisibility(tags: string[][]): boolean {
 }
 
 /**
- * Is `authPubkey` a member of at least one of `spaceIds`? Consults the cache
- * per space, queries every uncached id in one select, and fills the cache for
- * each id (true for the hits, false for the rest) so a batch of events sharing
+ * The member leg of the music policy, as the relay reads a space event: the
+ * viewer is a member of at least one of `spaceIds`, and in every one of them
+ * they belong to, the event's channel is open to them (channelAccess.ts
+ * `mayViewEvent`: not hidden from them, and for a single-space event a
+ * channel the space still has). `cache` (keyed `${spaceId}:${pubkey}` for
+ * membership, `view:…` for channels) dedupes queries across a batch.
+ */
+export async function memberMayView(
+  event: { kind: number; tags: string[][] },
+  spaceIds: string[],
+  authPubkey: string,
+  cache?: Map<string, boolean>,
+): Promise<boolean> {
+  const memberOf = await memberSpaces(spaceIds, authPubkey, cache);
+  if (memberOf.length === 0) return false;
+  const hCount = event.tags.filter((t) => t[0] === "h" && typeof t[1] === "string").length;
+  for (const spaceId of memberOf) {
+    const key = `view:${spaceId}:${authPubkey}:${event.kind}:${hCount}:${channelTagOf(event.tags) ?? ""}`;
+    let open = cache?.get(key);
+    if (open === undefined) {
+      open = await mayViewEvent(spaceId, authPubkey, event);
+      cache?.set(key, open);
+    }
+    if (!open) return false;
+  }
+  return true;
+}
+
+/**
+ * Which of `spaceIds` is `authPubkey` a member of? Consults the cache per
+ * space, queries every uncached id in one select, and fills the cache for each
+ * id (true for the hits, false for the rest) so a batch of events sharing
  * spaces costs one round trip.
  */
-async function isMemberOfAny(
+async function memberSpaces(
   spaceIds: string[],
   authPubkey: string,
   membershipCache?: Map<string, boolean>,
-): Promise<boolean> {
+): Promise<string[]> {
+  const member: string[] = [];
   const uncached: string[] = [];
   for (const spaceId of spaceIds) {
     const cached = membershipCache?.get(`${spaceId}:${authPubkey}`);
-    if (cached === true) return true;
-    if (cached === undefined) uncached.push(spaceId);
+    if (cached === true) member.push(spaceId);
+    else if (cached === undefined) uncached.push(spaceId);
   }
-  if (uncached.length === 0) return false;
+  if (uncached.length === 0) return member;
 
   const memberOf = await spacesMemberOf(uncached, authPubkey);
   for (const spaceId of uncached) {
     membershipCache?.set(`${spaceId}:${authPubkey}`, memberOf.has(spaceId));
+    if (memberOf.has(spaceId)) member.push(spaceId);
   }
-  return memberOf.size > 0;
+  return member;
 }
 
 /**

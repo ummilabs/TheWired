@@ -11,7 +11,7 @@
 mod common;
 
 use common::{
-    insert_ban, insert_channel, insert_override, insert_platform_space, insert_role, insert_space,
+    add_member, insert_ban, insert_channel, insert_override, insert_platform_space, insert_role, insert_space,
     make_app_state, send_event, setup_test_pool, sign_event, TestIdentity,
 };
 use std::sync::Arc;
@@ -57,7 +57,8 @@ struct World {
 }
 
 /// A platform space owned by `owner` with a default `general` chat channel
-/// and a `music` channel. `author` and `moderator` hold no roles yet.
+/// and a `music` channel. `author` and `moderator` are members holding no
+/// roles yet.
 async fn platform_world(pool: sqlx::PgPool) -> World {
     let owner = TestIdentity::from_seed(0x51);
     let author = TestIdentity::from_seed(0x52);
@@ -65,6 +66,9 @@ async fn platform_world(pool: sqlx::PgPool) -> World {
     insert_platform_space(&pool, SPACE, &owner.pubkey).await.unwrap();
     insert_channel(&pool, SPACE, GENERAL, "chat", true).await.unwrap();
     insert_channel(&pool, SPACE, MUSIC, "chat", false).await.unwrap();
+    for who in [&owner, &author, &moderator] {
+        add_member(&pool, SPACE, &who.pubkey).await.unwrap();
+    }
     let (state, tx) = make_app_state(pool.clone());
     World { db: Db::Pg(pool), state, tx, owner, author, moderator }
 }
@@ -116,6 +120,28 @@ async fn platform_admin_role_deletes_a_members_message() {
     assert!(stored, "accepted 9005 must be stored so members' clients apply it");
 }
 
+/// A kick leaves the role rows behind; they must not keep moderating.
+#[tokio::test]
+async fn a_kicked_moderators_leftover_roles_delete_nothing() {
+    let _serial = SERIAL.lock().await;
+    let w = platform_world(pool_or_skip!()).await;
+    insert_role(&w.db_pool(), SPACE, "md-mod", false, &["MANAGE_MESSAGES"], &[&w.moderator.pubkey]).await.unwrap();
+    insert_role(&w.db_pool(), SPACE, "md-admin", true, &[], &[&w.moderator.pubkey]).await.unwrap();
+    sqlx::query("DELETE FROM app.space_members WHERE space_id = $1 AND pubkey = $2")
+        .bind(SPACE)
+        .bind(&w.moderator.pubkey)
+        .execute(&w.db_pool())
+        .await
+        .unwrap();
+    let msg = store_message(&w.db, &w.author, SPACE, Some(GENERAL), "still here").await;
+
+    let del = mod_delete(&w.moderator, SPACE, &[&msg.id], "ex-mod");
+    let (ok, reason, target_left, stored) = run(&w, &del, &msg.id).await;
+    assert!(!ok, "a kicked moderator's 9005 was accepted");
+    assert!(reason.starts_with("restricted:"), "unexpected reason: {reason}");
+    assert!(target_left && !stored);
+}
+
 #[tokio::test]
 async fn owner_deletes_without_any_role() {
     let _serial = SERIAL.lock().await;
@@ -133,6 +159,7 @@ async fn manage_messages_role_deletes_and_plain_member_cannot() {
     let _serial = SERIAL.lock().await;
     let w = platform_world(pool_or_skip!()).await;
     let member = TestIdentity::from_seed(0x54);
+    add_member(&w.db_pool(), SPACE, &member.pubkey).await.unwrap();
     insert_role(&w.db_pool(), SPACE, "md-mod", false, &["MANAGE_MESSAGES"], &[&w.moderator.pubkey]).await.unwrap();
     insert_role(&w.db_pool(), SPACE, "md-member", false, &["SEND_MESSAGES"], &[&member.pubkey]).await.unwrap();
     let first = store_message(&w.db, &w.author, SPACE, Some(GENERAL), "one").await;

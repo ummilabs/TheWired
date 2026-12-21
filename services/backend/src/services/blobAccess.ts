@@ -18,17 +18,19 @@
  * - Otherwise, if owner-authored protected events reference it, the blob is
  *   protected and a viewer must be authorized against AT LEAST ONE of them.
  *   For `h`-tagged content that means membership of ANY of the event's listed
- *   spaces (a multi-space track carries one `h` tag per space).
+ *   spaces (a multi-space track carries one `h` tag per space), with the
+ *   event's channel open to the viewer (musicVisibility.memberMayView).
  * - A blob with no owner-authored referencing events (just uploaded, not yet
  *   published, or referenced only via NIP-44-encrypted tags) is public by URL —
  *   the sha itself is the capability in that window.
  */
 import { sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
-import { spacesMemberOf } from "./musicVisibility.js";
+import { memberMayView } from "./musicVisibility.js";
 
 export interface ProtectedEventRef {
   pubkey: string;
+  kind: number;
   tags: string[][];
 }
 
@@ -110,7 +112,7 @@ export async function getMusicBlobStatus(sha256: string): Promise<MusicBlobStatu
   // `visibility` and `h_tag` are populated by the relay at insert time
   // (services/relay/src/db/event_store.rs) and backfilled by its migrations.
   const rows = (await db.execute(
-    sql`SELECT e.pubkey, e.tags,
+    sql`SELECT e.pubkey, e.kind, e.tags,
                (e.visibility IS NOT NULL OR e.h_tag IS NOT NULL) AS is_protected
         FROM relay.events e
         JOIN (
@@ -120,7 +122,7 @@ export async function getMusicBlobStatus(sha256: string): Promise<MusicBlobStatu
         ) owners ON owners.pubkey = e.pubkey
         WHERE e.kind IN (31683, 33123, 30119)
         AND e.tags::text LIKE ${"%" + sha256 + "%"}`,
-  )) as unknown as Array<{ pubkey: string; tags: unknown; is_protected: boolean }>;
+  )) as unknown as Array<{ pubkey: string; kind: number; tags: unknown; is_protected: boolean }>;
 
   let anyPublicRef = false;
   const protectedRefs: ProtectedEventRef[] = [];
@@ -128,7 +130,7 @@ export async function getMusicBlobStatus(sha256: string): Promise<MusicBlobStatu
     const tags = (typeof row.tags === "string" ? JSON.parse(row.tags) : row.tags) as string[][];
     if (!blobShaInTags(tags, sha256)) continue;
     if (row.is_protected) {
-      protectedRefs.push({ pubkey: row.pubkey, tags });
+      protectedRefs.push({ pubkey: row.pubkey, kind: Number(row.kind), tags });
     } else {
       anyPublicRef = true;
     }
@@ -146,8 +148,9 @@ export async function getMusicBlobStatus(sha256: string): Promise<MusicBlobStatu
  * Authorize a viewer against ONE protected event — the same policy and order as
  * musicVisibility.isEventVisibleTo: the author, an access-granting `p`-tag (see
  * {@link pTagGrantsAccess}), or — only when the event carries NO `visibility`
- * tag — a member of ANY of its listed `h` spaces (a private event shared into a
- * space is not widened to the space's members). Returns false if unauthenticated.
+ * tag — a member of ANY of its listed `h` spaces whose channel is open to them
+ * (a private event shared into a space is not widened to the space's members).
+ * Returns false if unauthenticated.
  */
 export async function authorizeProtectedRef(
   ref: ProtectedEventRef,
@@ -158,9 +161,9 @@ export async function authorizeProtectedRef(
   if (ref.tags.some((t) => pTagGrantsAccess(t, authPubkey))) return true;
   if (ref.tags.some((t) => t[0] === "visibility" && !!t[1])) return false;
 
-  const hTags = ref.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
+  const hTags = [...new Set(ref.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]))];
   if (hTags.length > 0) {
-    return (await spacesMemberOf(hTags, authPubkey)).size > 0;
+    return memberMayView({ kind: ref.kind, tags: ref.tags }, hTags, authPubkey);
   }
   return false;
 }

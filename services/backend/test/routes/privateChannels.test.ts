@@ -7,6 +7,9 @@
  * The harness TRUNCATEs app.* before every `it`. Needs Postgres (pnpm dev:infra).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
@@ -16,6 +19,11 @@ import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from "../../src/db/schema/permissions.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
+import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
+import { config } from "../../src/config.js";
+import { clearBlobAccessCache } from "../../src/services/blobAccess.js";
+import { clearBlobReadAccessCaches } from "../../src/services/blobReadAccess.js";
+import { ensureRelayEventsTable, insertMusicEvent, deleteRelayEventsBySlugPrefix } from "../helpers/relayEvents.js";
 import { permissionService } from "../../src/services/permissionService.js";
 import { mayViewEvent, resolveChannelPermission } from "../../src/services/channelAccess.js";
 
@@ -29,11 +37,18 @@ type Layout = { revision: number; categories: Category[]; channels: Channel[] };
 
 const as = (u: TestUser) => ({ "x-auth-pubkey": u.pubkey });
 
+const MUSIC_SLUG = "privch-vault";
+const SHA = createHash("sha256").update("private-channels vault track").digest("hex");
+const BLOB_DIR = resolve(process.cwd(), config.blobDir);
+
 beforeAll(async () => {
   server = await buildTestServer();
+  await ensureRelayEventsTable();
 });
 
 afterAll(async () => {
+  await deleteRelayEventsBySlugPrefix(MUSIC_SLUG);
+  await rm(join(BLOB_DIR, SHA), { force: true }).catch(() => {});
   await closeTestServer();
 });
 
@@ -369,5 +384,131 @@ describe("mayViewEvent (the relay's read gate, for pushes)", () => {
     expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat("elsewhere", [SPACE, "other-space"], 31683))).toBe(true);
     // ...but a hidden channel is still hidden.
     expect(await mayViewEvent(SPACE, MARCUS.pubkey, chat(staff.id, [SPACE, "other-space"], 31683))).toBe(false);
+  });
+});
+
+describe("role overrides on channels the editor may not view", () => {
+  /** MARCUS also holds RoleMgr (MANAGE_ROLES only), above the default role and
+   *  a Guest role, so the hierarchy lets him edit both. #staff stays hidden
+   *  from him. */
+  async function withRoleManager() {
+    const ids = await setup();
+    await db.update(spaceRoles).set({ position: 3 }).where(eq(spaceRoles.id, ids.member));
+    const roleMgr = await addRole("RoleMgr", 2, ["MANAGE_ROLES"]);
+    const guest = await addRole("Guest", 4, []);
+    await addMember(MARCUS, [roleMgr]);
+    return { ...ids, roleMgr, guest };
+  }
+  const put = (url: string, payload: object) =>
+    server.inject({ method: "PUT", url: `/spaces/${SPACE}${url}`, headers: as(MARCUS), payload });
+  const get = (url: string) => server.inject({ method: "GET", url: `/spaces/${SPACE}${url}`, headers: as(MARCUS) });
+
+  it("can't open the channel, read its overrides, or clear them in a whole-role replace", async () => {
+    const { member, mods, staff, general } = await withRoleManager();
+    expect(await can(MARCUS, "VIEW_CHANNEL", staff.id)).toBe(false);
+
+    const read = await get(`/roles/${mods}/overrides`);
+    expect(read.statusCode).toBe(200);
+    expect(read.json().data.map((o: { channelId: string }) => o.channelId)).not.toContain(staff.id);
+
+    for (const body of [{ allow: ["VIEW_CHANNEL"], deny: [] }, { allow: [], deny: [] }]) {
+      expect((await put(`/roles/${member}/overrides/${staff.id}`, body)).statusCode).toBe(404);
+    }
+    expect(
+      (await put(`/roles/${member}/overrides`, { overrides: [{ channelId: staff.id, allow: [], deny: [] }] })).statusCode,
+    ).toBe(404);
+    // A whole-role replace that leaves #staff out keeps its deny.
+    expect((await put(`/roles/${member}/overrides`, { overrides: [] })).statusCode).toBe(200);
+    expect(await can(MARCUS, "VIEW_CHANNEL", staff.id)).toBe(false);
+    expect(labels(await listChannels(MARCUS))).toEqual(["#backroom", "#general"]);
+
+    // Control: a channel he may view.
+    expect((await put(`/roles/${member}/overrides/${general.id}`, { allow: [], deny: ["EMBED_LINKS"] })).statusCode).toBe(200);
+    // The owner still sees and edits everything.
+    const owner = await server.inject({ method: "GET", url: `/spaces/${SPACE}/roles/${mods}/overrides`, headers: as(LUNA) });
+    expect(owner.json().data.map((o: { channelId: string }) => o.channelId)).toContain(staff.id);
+  });
+
+  it("grants only what the editor holds in that channel", async () => {
+    const { member, guest, general, backroom } = await withRoleManager();
+    await override(member, general.id, "SEND_MESSAGES", "deny");
+    expect((await put(`/roles/${guest}/overrides/${general.id}`, { allow: ["SEND_MESSAGES"], deny: [] })).statusCode).toBe(403);
+    expect((await put(`/roles/${guest}/overrides/${backroom.id}`, { allow: ["SEND_MESSAGES"], deny: [] })).statusCode).toBe(200);
+  });
+
+  it("can't touch a subfolder holding a hidden channel, or sync the hidden channel", async () => {
+    const { member, staff, general, backroom } = await withRoleManager();
+    const layout = await getLayout(LUNA);
+    const arranged = await server.inject({
+      method: "PUT",
+      url: `/spaces/${SPACE}/channels/layout`,
+      headers: as(LUNA),
+      payload: {
+        baseRevision: layout.revision,
+        uncategorized: [general.id],
+        categories: [
+          { name: "Staff room", channelIds: [staff.id] },
+          { name: "Lounge", channelIds: [backroom.id] },
+        ],
+      },
+    });
+    expect(arranged.statusCode).toBe(200);
+    const folders = (await getLayout(LUNA)).categories;
+    const staffRoom = folders.find((c) => c.name === "Staff room")!;
+    const lounge = folders.find((c) => c.name === "Lounge")!;
+    for (const categoryId of [staffRoom.id, lounge.id]) {
+      await db.insert(categoryOverrides).values({ roleId: member, spaceId: SPACE, categoryId, permission: "EMBED_LINKS", effect: "deny" });
+    }
+
+    const read = await get(`/roles/${member}/category-overrides`);
+    expect(read.statusCode).toBe(200);
+    expect(read.json().data.map((o: { categoryId: string }) => o.categoryId)).toEqual([lounge.id]);
+    expect(
+      (await put(`/roles/${member}/category-override`, { categoryId: staffRoom.id, allow: [], deny: [] })).statusCode,
+    ).toBe(400);
+    expect((await put(`/roles/${member}/category-overrides`, { overrides: [] })).statusCode).toBe(200);
+    const kept = await db
+      .select()
+      .from(categoryOverrides)
+      .where(and(eq(categoryOverrides.roleId, member), eq(categoryOverrides.categoryId, staffRoom.id)));
+    expect(kept).toHaveLength(1);
+
+    const sync = await server.inject({
+      method: "POST",
+      url: `/spaces/${SPACE}/channels/${staff.id}/sync-permissions`,
+      headers: as(MARCUS),
+    });
+    expect(sync.statusCode).toBe(404);
+    expect(await can(MARCUS, "VIEW_CHANNEL", staff.id)).toBe(false);
+  });
+});
+
+describe("music filed in a hidden channel", () => {
+  it("is not resolved, tokened or served to a member who may not view the channel", async () => {
+    const { member, mods } = await setup();
+    await db.insert(spaceChannels).values({ id: "privch-vault", spaceId: SPACE, type: "music", label: "#vault", position: 10 });
+    await override(member, "privch-vault", "VIEW_CHANNEL", "deny");
+    await override(mods, "privch-vault", "VIEW_CHANNEL", "allow");
+    clearBlobAccessCache();
+    clearBlobReadAccessCaches();
+    await mkdir(BLOB_DIR, { recursive: true });
+    await writeFile(join(BLOB_DIR, SHA), Buffer.alloc(1024, 1));
+    await db
+      .insert(blobs)
+      .values({ sha256: SHA, size: 1024, type: "audio/mpeg", uploaded: Math.floor(Date.now() / 1000) })
+      .onConflictDoNothing();
+    await db.insert(blobOwners).values({ sha256: SHA, pubkey: LUNA.pubkey }).onConflictDoNothing();
+    await insertMusicEvent({ kind: 31683, pubkey: LUNA.pubkey, slug: MUSIC_SLUG, hTag: SPACE, channel: "privch-vault", imetaSha: SHA });
+
+    const reads = async (u: TestUser) => {
+      const resolved = await server.inject({ method: "GET", url: `/music/resolve/track/${LUNA.pubkey}/${MUSIC_SLUG}`, headers: as(u) });
+      const access = await server.inject({ method: "GET", url: `/music/access/${LUNA.pubkey}/${MUSIC_SLUG}`, headers: as(u) });
+      const blob = await server.inject({ method: "GET", url: `/${SHA}`, headers: as(u) });
+      return { resolved: resolved.statusCode, access: access.statusCode, blob: blob.statusCode };
+    };
+    // MARCUS: a member, the channel hidden from him.
+    expect(await reads(MARCUS)).toEqual({ resolved: 404, access: 404, blob: 404 });
+    // ZARA (Mods) may view it.
+    expect(await reads(ZARA)).toEqual({ resolved: 200, access: 200, blob: 200 });
   });
 });

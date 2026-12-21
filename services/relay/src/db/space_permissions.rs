@@ -18,7 +18,8 @@ use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
 
 /// Facts for `permission` held by `pubkey` in `space_id`, with the channel
 /// overrides of `channel` (none for [`ChannelRef::Unscoped`]). `now` is unix
-/// seconds, for ban expiry.
+/// seconds, for ban expiry. Roles count only while their holder is a member
+/// (a kick leaves `member_roles` rows behind); the creator needs none.
 pub async fn permission_facts(
     pool: &PgPool,
     space_id: &str,
@@ -45,6 +46,7 @@ pub async fn permission_facts(
             SELECT r.id, r.is_admin, r.is_default \
               FROM app.member_roles mr \
               JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
+              JOIN app.space_members sm ON sm.space_id = mr.space_id AND sm.pubkey = mr.pubkey \
              WHERE mr.space_id = $1 AND mr.pubkey = $2 \
          ), \
          everyone AS ( \

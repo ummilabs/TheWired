@@ -102,7 +102,8 @@ export function seesAllChannels(access: SpaceAccess): boolean {
   return access.admin || can(access, MANAGE_CHANNELS);
 }
 
-function canViewCategory(access: SpaceAccess, categoryId: string): boolean {
+/** May this person see an empty subfolder (its own VIEW_CHANNEL template)? */
+export function canViewCategory(access: SpaceAccess, categoryId: string): boolean {
   if (access.admin) return true;
   return resolveChannelPermission(
     base(access, VIEW_CHANNEL),
