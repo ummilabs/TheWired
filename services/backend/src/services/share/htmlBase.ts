@@ -78,13 +78,29 @@ export function deepLink(path: string): string {
   return `soot://${path.replace(/^\/+/, "")}`;
 }
 
-/** The two `theme-color` values a design declares (browser chrome). */
-export interface ThemeColors {
-  dark: string;
-  light: string;
+/** Every link in `html` opens in a new tab without handing the page that
+ *  opened it over (embeds live in someone else's page). A link that already
+ *  has a `rel` (outside links: "nofollow ugc noopener") keeps it: a second
+ *  `rel` attribute would be ignored. */
+export function newTab(html: string): string {
+  return html.replace(/<a ([^>]*)>/g, (_, attrs: string) =>
+    /(?:^|\s)rel="/.test(attrs) ? `<a target="_blank" ${attrs}>` : `<a target="_blank" rel="noopener" ${attrs}>`,
+  );
 }
 
-export function documentHtml(head: string, body: string, css: string, theme: ThemeColors): string {
+/** What a page's head says about its host: the browser bar colours (dark and
+ *  light) and the site icons link unfurls show. Constant per host, so each
+ *  host's denial page stays one fixed page. */
+export interface DocumentTheme {
+  dark: string;
+  light: string;
+  /** 64 px PNG, `rel="icon"`. */
+  icon: string;
+  /** 180 px PNG, `rel="apple-touch-icon"`. */
+  touchIcon: string;
+}
+
+export function documentHtml(head: string, body: string, css: string, theme: DocumentTheme): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -94,6 +110,8 @@ export function documentHtml(head: string, body: string, css: string, theme: The
 <meta name="theme-color" content="${theme.dark}" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="${theme.light}" media="(prefers-color-scheme: light)">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="icon" type="image/png" sizes="64x64" href="${theme.icon}">
+<link rel="apple-touch-icon" href="${theme.touchIcon}">
 ${head}
 <style>
 ${css}

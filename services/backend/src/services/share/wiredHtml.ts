@@ -17,9 +17,10 @@ import {
   durationLabel,
   escapeHtml,
   image,
+  newTab,
   segsHtml,
+  type DocumentTheme,
   type SharePlatform,
-  type ThemeColors,
 } from "./htmlBase.js";
 import type {
   ArticlePage,
@@ -37,7 +38,12 @@ const e = escapeHtml;
 const A = SHARE_ASSET_PREFIX;
 
 /** The two page backgrounds, for the browser's own chrome. */
-export const WIRED_THEME_COLORS: ThemeColors = { dark: "#0f1012", light: "#f8f8fa" };
+export const WIRED_THEME: DocumentTheme = {
+  dark: "#0f1012",
+  light: "#f8f8fa",
+  icon: `${A}/img/wired-logo.png`,
+  touchIcon: `${A}/img/wired-icon-180.png`,
+};
 
 // ── Styles ──────────────────────────────────────────────────────────────────
 // --fg headings and the post itself · --body running text · --soft labels and
@@ -403,10 +409,6 @@ ${actions(platform, null, { lead: "get", open: "Have access? Open in soot" })}`)
 }
 
 const NEW_TAB = ' target="_blank" rel="noopener"';
-
-function newTab(html: string): string {
-  return html.replace(/<a /g, '<a target="_blank" ');
-}
 
 function embedInner(page: Page): string {
   switch (page.type) {

@@ -49,7 +49,7 @@ import {
   type ImageView,
   type Seg,
 } from "./content.js";
-import { fontsCover } from "./assets.js";
+import { drawable } from "./assets.js";
 
 // ── Views ───────────────────────────────────────────────────────────────────
 
@@ -591,17 +591,15 @@ async function notePage(ev: PublicEvent, path: string, repost: PublicEvent | nul
   const poster = isVideo ? videoPoster(ev.tags) : null;
   const variant = ev.kind === 20 ? "picture" : isVideo ? "video" : "note";
 
-  // The generated preview image: text-only notes the fonts can draw.
+  // The text for the generated preview image (text-only notes): emoji taken
+  // out, null when the fonts can't draw it (the card then shows the author).
   const ogPlain = seg.segs
     .filter((s) => s.t !== "ref")
     .map((s) => (s.t === "text" ? s.v : s.t === "mention" ? `@${s.name}` : s.t === "tag" ? s.v : s.t === "link" ? s.label : "\n"))
     .join("")
     .replace(/\n{2,}/g, "\n")
     .trim();
-  const ogText =
-    variant === "note" && images.length === 0 && ogPlain.length > 0 && fontsCover(ogPlain) && fontsCover(authorOf(views, ev.pubkey).name)
-      ? ogPlain
-      : null;
+  const ogText = variant === "note" && images.length === 0 ? drawable(ogPlain) : null;
 
   return {
     type: "note",

@@ -7,7 +7,8 @@
  * time they arrive.
  */
 import { config } from "../../config.js";
-import { SHARE_ASSET_PREFIX, fontsCover } from "./assets.js";
+import { SHARE_ASSET_PREFIX } from "./assets.js";
+import { ownBlobSha } from "./localImage.js";
 import type { ImageView } from "./content.js";
 import type { ShareSite } from "./site.js";
 import {
@@ -22,7 +23,6 @@ import {
   type SensitivePage,
   type SpacePage,
 } from "./model.js";
-import { shortEntity } from "./entity.js";
 import {
   avatar,
   deepLink,
@@ -30,14 +30,16 @@ import {
   durationLabel,
   escapeHtml,
   image,
+  newTab,
   platformFromUserAgent,
   segsHtml,
+  type DocumentTheme,
   type SharePlatform,
 } from "./htmlBase.js";
 import {
   WIRED_CSS,
   WIRED_EMBED_CSS,
-  WIRED_THEME_COLORS,
+  WIRED_THEME,
   wiredEmbedBody,
   wiredPageBody,
   wiredUnavailableBody,
@@ -72,41 +74,42 @@ const CSS = `@font-face{font-family:"Nunito";src:url("${A}/fonts/nunito-800.woff
 @font-face{font-family:"Nunito Sans";src:url("${A}/fonts/nunito-sans-400.woff2") format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"Nunito Sans";src:url("${A}/fonts/nunito-sans-700.woff2") format("woff2");font-weight:700;font-display:swap}
 @font-face{font-family:"JetBrains Mono";src:url("${A}/fonts/jetbrains-mono.woff2") format("woff2");font-weight:400;font-display:swap}
-:root{color-scheme:dark;--bg:#0f0e0d;--fg:#f4f1ea;--muted:#8a8680;--panel:#181716;--line:rgba(244,241,234,.12);--inv-bg:#f4f1ea;--inv-fg:#0f0e0d;--grain:.05}
-@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f1ea;--fg:#0f0e0d;--muted:#6b6862;--panel:#ebe7df;--line:rgba(15,14,13,.12);--inv-bg:#0f0e0d;--inv-fg:#f4f1ea;--grain:.035}}
+:root{color-scheme:dark;--bg:#0f0e0d;--fg:#f4f1ea;--muted:#8a8680;--panel:#181716;--line:rgba(244,241,234,.1);--inv-bg:#f4f1ea;--inv-fg:#0f0e0d;--grain:.05}
+@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#f4f1ea;--fg:#0f0e0d;--muted:#6b6862;--panel:#ebe7df;--line:rgba(15,14,13,.1);--inv-bg:#0f0e0d;--inv-fg:#f4f1ea;--grain:.035}}
 *{box-sizing:border-box}
 html{background:var(--bg)}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:"Nunito Sans",system-ui,sans-serif;font-size:17px;line-height:1.5;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
 body::after{content:"";position:fixed;inset:0;background:url("${A}/img/grain.png") repeat;background-size:128px 128px;opacity:var(--grain);pointer-events:none}
-a{color:inherit}
-.wrap{max-width:560px;min-height:100vh;margin:0 auto;padding:0 20px;display:flex;flex-direction:column}
-.top{display:flex;align-items:center;justify-content:space-between;padding:22px 0 18px}
-.wordmark{font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:28px;letter-spacing:-.02em;line-height:1;text-decoration:none}
+a{color:inherit;text-decoration-color:var(--line);text-underline-offset:3px}
+.wrap{max-width:540px;min-height:100vh;min-height:100dvh;margin:0 auto;padding:0 22px;display:flex;flex-direction:column}
+.top{display:flex;align-items:center;justify-content:space-between;padding:26px 0 22px}
+.wordmark{font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:24px;letter-spacing:-.02em;line-height:1;text-decoration:none}
 .eye{fill:var(--fg)}.pupil{fill:var(--bg)}
 main{flex:1 0 auto;display:flex;flex-direction:column}
-.mono,.ctx,.sub,.time,.foot,.meta,.other-label{font-family:"JetBrains Mono",ui-monospace,monospace}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:18px;display:flex;flex-direction:column;gap:14px}
-.ctx{margin:0;font-size:12px;color:var(--muted)}
+@media (min-width:720px) and (min-height:640px){main{justify-content:center;padding:12px 0 24px}}
+.mono,.ctx,.sub,.foot,.meta,.elsewhere summary,.elsewhere code{font-family:"JetBrains Mono",ui-monospace,monospace}
+.card{background:var(--panel);border-radius:22px;padding:22px;display:flex;flex-direction:column;gap:16px}
+.ctx{margin:0;font-size:11.5px;color:var(--muted)}
 .ctx b{color:var(--fg);font-weight:400}
 .who{display:flex;align-items:center;gap:12px;min-width:0}
-.av{position:relative;width:44px;height:44px;border-radius:50%;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;color:#f4f1ea;font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:19px;line-height:1;overflow:hidden}
+.av{position:relative;width:40px;height:40px;border-radius:50%;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;color:#f4f1ea;font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:17px;line-height:1;overflow:hidden}
 .av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.names{display:flex;flex-direction:column;min-width:0;flex:1}
+.names{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
 .name{font-weight:700;font-size:16px;line-height:1.3;overflow-wrap:anywhere}
-.sub{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
-.time{font-size:12px;color:var(--muted);align-self:flex-start;padding-top:2px;white-space:nowrap}
-.title{margin:0;font-weight:700;font-size:18px;line-height:1.35;overflow-wrap:anywhere}
-.text{margin:0;font-size:17px;line-height:1.5;overflow-wrap:anywhere}
+.sub{font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.title{margin:0;font-weight:700;font-size:19px;line-height:1.35;overflow-wrap:anywhere}
+.text{margin:0;font-size:17px;line-height:1.55;overflow-wrap:anywhere}
+.text.big{font-size:23px;line-height:1.38;letter-spacing:-.005em}
 .mention{font-weight:700;text-decoration:none}
 .tag{color:var(--muted)}
 .link{text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
 .ref{text-decoration:none;color:var(--muted)}
-.media{position:relative;border-radius:14px;overflow:hidden;line-height:0;background:var(--line)}
+.media{position:relative;border-radius:16px;overflow:hidden;line-height:0;background:var(--line)}
 .media img{display:block;width:100%;height:auto;max-height:560px;object-fit:cover}
 .play{position:absolute;left:50%;top:50%;width:56px;height:56px;margin:-28px 0 0 -28px;border-radius:50%;background:rgba(15,14,13,.72)}
 .play::after{content:"";position:absolute;left:22px;top:17px;border-style:solid;border-width:11px 0 11px 17px;border-color:transparent transparent transparent #f4f1ea}
 .len{position:absolute;right:10px;bottom:10px;padding:3px 7px;border-radius:6px;background:rgba(15,14,13,.72);color:#f4f1ea;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11px;line-height:1.4}
-.quote{border:1px solid var(--line);border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;text-decoration:none}
+.quote{border:1px solid var(--line);border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:6px;text-decoration:none}
 .quote .who{gap:8px}
 .quote .av{width:22px;height:22px;font-size:11px}
 .quote .name{font-size:14px}
@@ -117,61 +120,74 @@ main{flex:1 0 auto;display:flex;flex-direction:column}
 .quote.gone p{margin:0;font-size:14px;color:var(--muted)}
 .stub{padding:18px;border:1px dashed var(--line);border-radius:16px;display:flex;align-items:center;gap:14px}
 .stub p{margin:0;font-size:15px;line-height:1.45}
-.foot{display:flex;justify-content:space-between;gap:12px;font-size:11px;color:var(--muted)}
-.cover{border-radius:16px;overflow:hidden;line-height:0;background:var(--line)}
+.foot{margin:0;font-size:11.5px;color:var(--muted)}
+.cover{border-radius:18px;overflow:hidden;line-height:0;background:var(--line)}
 .cover img{display:block;width:100%;height:auto;max-height:420px;object-fit:cover}
-.cover.square{border:1px solid var(--line);aspect-ratio:1/1}
+.cover.square{aspect-ratio:1/1}
 .cover.square img{height:100%;max-height:none}
 .head{display:flex;flex-direction:column;gap:10px;padding:22px 0 18px}
-.meta{font-size:12px;color:var(--muted)}
+.meta{font-size:11.5px;color:var(--muted)}
 h1{margin:0;font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:30px;line-height:1.12;letter-spacing:-.015em;overflow-wrap:anywhere}
 .lede{margin:0;font-size:17px;line-height:1.5;color:var(--muted)}
 .byline{display:flex;align-items:center;gap:12px;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
-.byline .av{width:40px;height:40px;font-size:17px}
-.body{display:flex;flex-direction:column;gap:16px;padding-top:22px;font-size:17px;line-height:1.6}
+.byline .av{width:36px;height:36px;font-size:15px}
+.body{display:flex;flex-direction:column;gap:16px;padding-top:22px;font-size:17px;line-height:1.65}
 .body p{margin:0;overflow-wrap:anywhere}
-.more{margin-top:22px;padding-top:18px;border-top:1px dashed var(--line);display:flex;flex-direction:column;gap:12px}
+.more{margin-top:26px;padding-top:20px;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:12px}
 .more .meta{text-align:center}
+.more .ctas{margin-top:0}
 .artist{display:flex;align-items:center;gap:10px;padding-top:4px}
-.artist .av{width:28px;height:28px;font-size:13px}
-.tracks{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
-.tracks li{display:flex;align-items:center;gap:14px;min-height:48px;border-bottom:1px solid var(--line)}
-.tracks .n{width:20px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;color:var(--muted);text-align:right}
+.artist .av{width:26px;height:26px;font-size:12px}
+.tracks{list-style:none;margin:0;padding:0}
+.tracks li{display:flex;align-items:center;gap:14px;min-height:46px;border-bottom:1px solid var(--line)}
+.tracks li:last-child{border-bottom:0}
+.tracks .n{width:20px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:var(--muted);text-align:right}
 .tracks .t{flex:1;font-size:16px;min-width:0;overflow-wrap:anywhere;text-decoration:none}
-.tracks .d{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;color:var(--muted)}
-.space{background:var(--panel);border:1px solid var(--line);border-radius:20px;overflow:hidden}
+.tracks .d{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:var(--muted)}
+.space{background:var(--panel);border-radius:22px;overflow:hidden}
 .space .banner{height:72px;background:var(--line)}
-.space .inner{padding:0 18px 18px;display:flex;flex-direction:column;gap:6px}
+.space .inner{padding:0 22px 22px;display:flex;flex-direction:column;gap:6px}
 .icon{position:relative;width:56px;height:56px;margin-top:-30px;border-radius:16px;border:3px solid var(--panel);background:#0f0e0d;color:#f4f1ea;display:flex;align-items:center;justify-content:center;font-family:"Nunito",system-ui,sans-serif;font-weight:800;font-size:22px;overflow:hidden}
 .icon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .space h1{margin-top:6px;font-size:24px;line-height:1.15;letter-spacing:-.01em}
-.space .about{margin:6px 0 0;font-size:15px;line-height:1.45;overflow-wrap:anywhere}
+.space .about{margin:6px 0 0;font-size:15px;line-height:1.5;overflow-wrap:anywhere}
 .chan{margin-top:10px;display:flex;align-items:center;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:12px}
 .chan .hash{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:14px;color:var(--muted)}
 .chan .label{font-weight:700;font-size:15px;flex:1;overflow-wrap:anywhere}
 .chan .kind{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11px;color:var(--muted)}
-.profile .banner{height:120px;margin:-18px -18px 0;background:var(--line);overflow:hidden}
+.profile .banner{height:120px;margin:-22px -22px 0;background:var(--line);overflow:hidden}
 .profile .banner img{display:block;width:100%;height:100%;object-fit:cover}
 .profile .av.big{width:72px;height:72px;font-size:30px;border:3px solid var(--panel)}
 .profile .banner+.who .av.big{margin-top:-36px}
-.catalog{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.catalog{list-style:none;margin:0;padding:0}
 .catalog a{display:flex;gap:12px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--line);text-decoration:none}
+.catalog li:last-child a{border-bottom:0}
 .catalog .k{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11px;color:var(--muted);min-width:44px}
-.ctas{display:flex;flex-direction:column;gap:12px;margin-top:24px}
-.cta{display:flex;align-items:center;justify-content:center;min-height:48px;padding:0 20px;border-radius:999px;border:1px solid var(--line);font-weight:700;font-size:15px;text-align:center;text-decoration:none}
-.cta.primary{min-height:52px;background:var(--inv-bg);color:var(--inv-fg);border-color:transparent;font-size:16px}
-.cta:focus-visible{outline:2px solid currentColor;outline-offset:3px}
-.hint{margin:4px 0 0;text-align:center;font-size:14px;color:var(--muted)}
-.other{margin-top:28px;display:flex;flex-direction:column;gap:8px}
-.other-label{font-size:11px;color:var(--muted)}
-.other code{display:block;padding:12px 14px;border:1px dashed var(--line);border-radius:12px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;overflow-wrap:anywhere;line-height:1.5;-webkit-user-select:all;user-select:all}
+.ctas{display:flex;flex-direction:column;align-items:center;gap:4px;margin-top:22px}
+.cta{display:inline-flex;align-items:center;justify-content:center;padding:10px 8px;font-size:14px;color:var(--muted);text-align:center;text-decoration:none;transition:color .15s,opacity .15s}
+.cta:hover{color:var(--fg)}
+.cta.primary{align-self:stretch;min-height:52px;padding:0 24px;border-radius:999px;background:var(--inv-bg);color:var(--inv-fg);font-weight:700;font-size:16px}
+.cta.primary:hover{color:var(--inv-fg);opacity:.88}
+.cta:focus-visible,.elsewhere summary:focus-visible,.open-with:focus-visible{outline:2px solid currentColor;outline-offset:3px;border-radius:999px}
+.hint{margin:0;text-align:center;font-size:13px;color:var(--muted)}
+@media (min-width:720px){.ctas.desk{flex-direction:row;flex-wrap:wrap;justify-content:center;gap:6px 14px}.ctas.desk .cta.primary{align-self:auto;min-height:46px;padding:0 30px;font-size:15px}.ctas.desk .hint{flex-basis:100%;margin-top:6px}}
+.elsewhere{margin-top:18px;text-align:center}
+.elsewhere summary{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;list-style:none;cursor:pointer;font-size:11.5px;color:var(--muted);transition:color .15s}
+.elsewhere summary::-webkit-details-marker{display:none}
+.elsewhere summary::after{content:"+";width:9px}
+.elsewhere[open] summary::after{content:"−"}
+.elsewhere summary:hover,.elsewhere[open] summary{color:var(--fg)}
+.elsewhere .open-with{display:inline-block;margin-top:8px;font-weight:700;font-size:14px;text-decoration:none}
+.elsewhere code{display:block;margin-top:12px;padding:12px 14px;background:var(--panel);border-radius:12px;font-size:11.5px;line-height:1.6;color:var(--muted);text-align:left;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
 .gone-main{flex:1 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px 0}
 .gone-main h1{margin-top:8px}
 .gone-main p{margin:0;max-width:300px;font-size:16px;line-height:1.5;color:var(--muted)}
-.bottom{margin-top:32px;padding:20px 0 32px;border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:12px;color:var(--muted)}
-.bottom nav{display:flex;gap:16px}
-.bottom a{text-decoration:none}
-.spark{display:inline-block;width:7px;height:7px;border-radius:50%;background:#ff4d00;margin-right:9px;vertical-align:1px}`;
+.bottom{margin-top:36px;padding:20px 0 28px;display:flex;align-items:center;justify-content:space-between;gap:12px;font-family:"JetBrains Mono",ui-monospace,monospace;font-size:11.5px;color:var(--muted)}
+.bottom nav{display:flex;gap:18px}
+.bottom a{text-decoration:none;transition:color .15s}
+.bottom a:hover{color:var(--fg)}
+.spark{display:inline-block;width:6px;height:6px;border-radius:50%;background:#ff4d00;margin-right:8px;vertical-align:1px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}`;
 
 const EMBED_CSS = `${CSS}
 body{font-size:16px}
@@ -210,7 +226,8 @@ function dayOf(sec: number): string {
 
 function timeOf(sec: number): string {
   const d = new Date(sec * 1000);
-  return `<time datetime="${d.toISOString()}">${dayOf(sec)} · ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} utc</time>`;
+  const full = `${dayOf(sec)} · ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} utc`;
+  return `<time datetime="${d.toISOString()}" title="${full}">${dayOf(sec)}</time>`;
 }
 
 const GONE_CARD = `<div class="quote gone">${lurker("lu", 30, 14)}<p>this post is unavailable</p></div>`;
@@ -232,8 +249,10 @@ function cardHtml(card: Card): string {
   return `<a class="quote" href="${e(card.href)}"><span class="who">${avatar(card.author)}<span class="name">${e(card.author.name)}</span><span class="sub">· ${dayOf(card.createdAt)}</span></span>${body}</a>`;
 }
 
+/** Avatar, name, and one quiet line under it: the nip05 domain and the day. */
 function whoRow(a: AuthorView, createdAt: number | null): string {
-  return `<div class="who">${avatar(a)}<div class="names"><span class="name">${e(a.name)}</span>${a.nip05Domain ? `<span class="sub">${e(a.nip05Domain)}</span>` : ""}</div>${createdAt ? `<span class="time">${timeOf(createdAt)}</span>` : ""}</div>`;
+  const sub = [a.nip05Domain ? e(a.nip05Domain) : null, createdAt ? timeOf(createdAt) : null].filter(Boolean).join(" · ");
+  return `<div class="who">${avatar(a)}<div class="names"><span class="name">${e(a.name)}</span>${sub ? `<span class="sub">${sub}</span>` : ""}</div></div>`;
 }
 
 interface CtaLabels {
@@ -247,7 +266,7 @@ interface CtaLabels {
 function ctas(platform: SharePlatform, path: string | null, labels: CtaLabels): string {
   if (platform === "desktop") {
     const desktop = config.desktopAppUrl || `${config.webBaseUrl.replace(/\/+$/, "")}/#download`;
-    return `<div class="ctas"><a class="cta primary" href="${e(config.sootWebBaseUrl)}">get soot</a><a class="cta" href="${e(desktop)}">get the wired for desktop</a><p class="hint">Open this link on your phone to view it in soot.</p></div>`;
+    return `<div class="ctas desk"><a class="cta primary" href="${e(config.sootWebBaseUrl)}">get soot</a><a class="cta" href="${e(desktop)}">get the wired for desktop ↗</a><p class="hint">Open this link on your phone to view it in soot.</p></div>`;
   }
   const store = (platform === "ios" ? config.iosAppUrl : config.androidAppUrl) || config.sootWebBaseUrl;
   const phone = platform === "ios" ? "iphone" : "android";
@@ -260,15 +279,19 @@ function ctas(platform: SharePlatform, path: string | null, labels: CtaLabels): 
   return `<div class="ctas">${pair}${labels.hint ? `<p class="hint">${e(labels.hint)}</p>` : ""}</div>`;
 }
 
+/** Other Nostr apps: folded behind one quiet line (no script on these pages,
+ *  so `<details>`). Open, it offers a `nostr:` link the visitor's own app can
+ *  claim, and the id to paste. */
 function otherClient(nostrId: string | null): string {
   if (!nostrId) return "";
-  return `<div class="other"><span class="other-label">on another nostr client?</span><code>nostr:${e(nostrId)}</code></div>`;
+  const uri = `nostr:${e(nostrId)}`;
+  return `<details class="elsewhere"><summary>elsewhere on Nostr</summary><a class="open-with" href="${uri}">open in a Nostr app ↗</a><code>${uri}</code></details>`;
 }
 
 const FOOTER = `<footer class="bottom"><span><span class="spark"></span>soot.win</span><nav><a href="${e(`${config.sootWebBaseUrl.replace(/\/+$/, "")}/privacy`)}">privacy</a><a href="${e(`${config.sootWebBaseUrl.replace(/\/+$/, "")}/terms`)}">terms</a></nav></footer>`;
 
 function header(look: Look | null): string {
-  return `<header class="top"><a class="wordmark" href="${e(config.sootWebBaseUrl)}">soot</a>${look ? lurker(look) : ""}</header>`;
+  return `<header class="top"><a class="wordmark" href="${e(config.sootWebBaseUrl)}">soot</a>${look ? lurker(look, 38, 17) : ""}</header>`;
 }
 
 // ── OpenGraph ───────────────────────────────────────────────────────────────
@@ -293,13 +316,36 @@ function absolute(site: ShareSite, path: string): string {
   return `${site.origin}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-/** The generated preview image for a page, or null. */
+/**
+ * The generated preview card for a page (ogImage.ts), or null when the page
+ * has a better picture of its own: a photo, a video's poster, an article's
+ * cover, or a music cover hosted elsewhere (the card only draws covers this
+ * server holds). Notes and articles take their entity; music, profiles and
+ * spaces take their page path.
+ */
 export function ogImagePath(page: Page): string | null {
-  if (page.type === "note" && page.ogText && page.entity) return `/og/${page.entity}.png`;
-  if (page.type === "article" && !page.image && page.entity && fontsCover(page.title) && fontsCover(page.author.name)) {
-    return `/og/${page.entity}.png`;
+  switch (page.type) {
+    case "note":
+      return page.variant === "note" && page.images.length === 0 && page.entity ? `/og/${page.entity}.png` : null;
+    case "article":
+      return !page.image && page.entity ? `/og/${page.entity}.png` : null;
+    case "music":
+      return !page.image || ownBlobSha(page.image) ? pageCardPath(page.canonicalPath) : null;
+    case "profile":
+    case "space":
+      return pageCardPath(page.canonicalPath);
+    default:
+      return null;
   }
-  return null;
+}
+
+/** The brand card: no entity resolves to "site", so /og answers with the host's brand card. */
+export const BRAND_CARD_PATH = "/og/site.png";
+
+/** The card for any share page path (the edge only lets `/og/<word>.png`
+ *  through, so the path rides in the query). */
+export function pageCardPath(path: string): string {
+  return `/og/page.png?path=${encodeURIComponent(path)}`;
 }
 
 function fromView(img: ImageView | null, large = true): OgImage | null {
@@ -312,37 +358,45 @@ function avatarImage(a: AuthorView): OgImage | null {
 
 export function ogFor(page: Exclude<Page, { type: "unavailable" }>, site: ShareSite): Og {
   const generated = ogImagePath(page);
-  const card = generated
-    ? { url: absolute(site, generated), width: 1200, height: 630, alt: null, large: true }
-    : null;
   const description = describe(page);
+  const card = (alt: string): OgImage | null =>
+    generated ? { url: absolute(site, generated), width: 1200, height: 630, alt, large: true } : null;
   switch (page.type) {
     case "note":
       return {
         title: `${page.author.name} on ${site.name}`,
         description,
         type: page.variant === "video" ? "video.other" : "article",
-        image: fromView(page.images[0] ?? page.poster) ?? card ?? avatarImage(page.author),
+        image: fromView(page.images[0] ?? page.poster) ?? card(description) ?? avatarImage(page.author),
         extra: [["article:published_time", new Date(page.createdAt * 1000).toISOString()]],
       };
     case "sensitive":
-      return { title: `${page.author.name} on ${site.name}`, description, type: "article", image: null, extra: [] };
+      // The brand card: the post's own pictures and words stay out of previews.
+      return {
+        title: `${page.author.name} on ${site.name}`,
+        description,
+        type: "article",
+        image: { url: absolute(site, BRAND_CARD_PATH), width: 1200, height: 630, alt: null, large: true },
+        extra: [],
+      };
     case "article":
       return {
         title: page.title,
         description,
         type: "article",
-        image: fromView(page.image) ?? card ?? avatarImage(page.author),
+        image: fromView(page.image) ?? card(page.title) ?? avatarImage(page.author),
         extra: [["article:published_time", new Date(page.publishedAt * 1000).toISOString()]],
       };
-    case "music":
+    case "music": {
+      const title = page.artist ? `${page.title} — ${page.artist}` : page.title;
       return {
-        title: page.artist ? `${page.title} — ${page.artist}` : page.title,
+        title,
         description: `Listen on ${site.name} · ${page.meta}`,
         type: { track: "music.song", album: "music.album", playlist: "music.playlist" }[page.musicType],
-        image: page.image ? { url: page.image, width: null, height: null, alt: null, large: true } : null,
+        image: card(title) ?? (page.image ? { url: page.image, width: null, height: null, alt: null, large: true } : null),
         extra: [],
       };
+    }
     case "profile": {
       let desc = description === page.author.name ? `${page.author.name} on ${site.name}` : description;
       if (page.catalog) {
@@ -356,7 +410,7 @@ export function ogFor(page: Exclude<Page, { type: "unavailable" }>, site: ShareS
           .join(" · ");
         desc = `Music by ${page.author.name} on ${site.name}${counts ? ` · ${counts}` : ""}`;
       }
-      return { title: page.author.name, description: desc, type: "profile", image: avatarImage(page.author), extra: [] };
+      return { title: page.author.name, description: desc, type: "profile", image: card(page.author.name) ?? avatarImage(page.author), extra: [] };
     }
     case "space": {
       const title =
@@ -369,7 +423,7 @@ export function ogFor(page: Exclude<Page, { type: "unavailable" }>, site: ShareS
         title,
         description,
         type: "website",
-        image: page.picture ? { url: page.picture, width: null, height: null, alt: null, large: false } : null,
+        image: card(title) ?? (page.picture ? { url: page.picture, width: null, height: null, alt: null, large: false } : null),
         extra: [],
       };
     }
@@ -409,22 +463,27 @@ function metaTags(og: Og, site: ShareSite, canonicalUrl: string, withOembed: boo
   return lines.filter(Boolean).join("\n");
 }
 
-const SOOT_THEME_COLORS = { dark: "#0f0e0d", light: "#f4f1ea" };
+const SOOT_THEME: DocumentTheme = {
+  dark: "#0f0e0d",
+  light: "#f4f1ea",
+  icon: `${A}/img/soot-icon-64.png`,
+  touchIcon: `${A}/img/soot-icon-180.png`,
+};
 
 function sootDocument(head: string, body: string, css = CSS): string {
-  return documentHtml(head, body, css, SOOT_THEME_COLORS);
+  return documentHtml(head, body, css, SOOT_THEME);
 }
 
 // ── Bodies per page type ────────────────────────────────────────────────────
 
 function noteBody(page: NotePage, platform: SharePlatform): string {
   const ctx: string[] = [];
-  if (page.repostedBy) ctx.push(`<p class="ctx">reposted by <b>${e(page.repostedBy.name)}</b></p>`);
+  if (page.repostedBy) ctx.push(`<p class="ctx">↻ reposted by <b>${e(page.repostedBy.name)}</b></p>`);
   if (page.replyTo) {
     ctx.push(
       page.replyTo.type === "author"
-        ? `<p class="ctx">replying to <b>${e(page.replyTo.author.name)}</b></p>`
-        : `<p class="ctx">replying to a post that's unavailable</p>`,
+        ? `<p class="ctx">↳ replying to <b>${e(page.replyTo.author.name)}</b></p>`
+        : `<p class="ctx">↳ replying to a post that's unavailable</p>`,
     );
   }
   const media =
@@ -433,16 +492,20 @@ function noteBody(page: NotePage, platform: SharePlatform): string {
         ? image(page.poster, "media", `<span class="play" aria-hidden="true"></span>${page.duration ? `<span class="len">${durationLabel(page.duration)}</span>` : ""}`)
         : ""
       : page.images.map((img) => image(img)).join("");
-  const label = page.variant === "note" ? (page.replyTo ? "reply" : "note") : page.variant;
-  const replies = page.replyCount > 0 ? ` · ${page.replyCount > 999 ? "999+" : page.replyCount} ${page.replyCount === 1 ? "reply" : "replies"}` : "";
+  // A short, text-only note reads as a quote: set it larger.
+  const big = !page.title && !media && !page.quote && [...page.plain].length <= 140;
+  const replies =
+    page.replyCount > 0
+      ? `<p class="foot">${page.replyCount > 999 ? "999+" : page.replyCount} ${page.replyCount === 1 ? "reply" : "replies"}</p>`
+      : "";
   const article = `<article class="card">
 ${ctx.join("\n")}
 ${whoRow(page.author, page.createdAt)}
 ${page.title ? `<p class="title">${e(page.title)}</p>` : ""}
-${page.segs.length ? `<p class="text">${segsHtml(page.segs)}</p>` : ""}
+${page.segs.length ? `<p class="text${big ? " big" : ""}">${segsHtml(page.segs)}</p>` : ""}
 ${media}
 ${page.quote ? cardHtml(page.quote) : ""}
-<div class="foot"><span>${label}${replies}</span><span>${e(shortEntity(page.nostrId ?? ""))}</span></div>
+${replies}
 </article>`;
   return `${header("rd")}
 <main>
@@ -456,7 +519,7 @@ function sensitiveBody(page: SensitivePage, platform: SharePlatform): string {
   return `${header("rd")}
 <main>
 <article class="card">
-${page.repostedBy ? `<p class="ctx">reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}
+${page.repostedBy ? `<p class="ctx">↻ reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}
 ${whoRow(page.author, page.createdAt)}
 <div class="stub">${lurker("lu", 36, 16)}<p>sensitive post</p></div>
 </article>
@@ -488,7 +551,7 @@ ${page.paragraphs.map((p) => `<p>${segsHtml(p)}</p>`).join("\n")}
 </div>
 <div class="more">
 ${more}
-${buttons.replace('<div class="ctas">', '<div class="ctas" style="margin-top:0">')}
+${buttons}
 </div>
 ${otherClient(page.nostrId)}
 </main>`;
@@ -578,7 +641,7 @@ export function renderPage(page: Exclude<Page, { type: "unavailable" }>, site: S
   const og = ogFor(page, site);
   const head = metaTags(og, site, canonicalUrl, page.entity !== null);
   if (site.brand === "wired") {
-    return documentHtml(head, wiredPageBody(page, platform), WIRED_CSS, WIRED_THEME_COLORS);
+    return documentHtml(head, wiredPageBody(page, platform), WIRED_CSS, WIRED_THEME);
   }
   let body: string;
   switch (page.type) {
@@ -631,7 +694,11 @@ export function renderUnavailable(site: ShareSite, platform: SharePlatform): str
     `<meta property="og:title" content="${e(og.title)}">`,
     `<meta property="og:description" content="${e(og.description)}">`,
     `<meta property="og:url" content="${e(`${site.origin}/`)}">`,
-    `<meta name="twitter:card" content="summary">`,
+    `<meta property="og:image" content="${e(`${site.origin}${BRAND_CARD_PATH}`)}">`,
+    `<meta property="og:image:width" content="1200">`,
+    `<meta property="og:image:height" content="630">`,
+    `<meta name="twitter:card" content="summary_large_image">`,
+    `<meta name="twitter:image" content="${e(`${site.origin}${BRAND_CARD_PATH}`)}">`,
     `<meta name="twitter:title" content="${e(og.title)}">`,
     `<meta name="twitter:description" content="${e(og.description)}">`,
     config.iosAppId ? `<meta name="apple-itunes-app" content="${e(`app-id=${config.iosAppId}`)}">` : "",
@@ -639,7 +706,7 @@ export function renderUnavailable(site: ShareSite, platform: SharePlatform): str
     .filter(Boolean)
     .join("\n");
   if (site.brand === "wired") {
-    const wired = documentHtml(head, wiredUnavailableBody(platform), WIRED_CSS, WIRED_THEME_COLORS);
+    const wired = documentHtml(head, wiredUnavailableBody(platform), WIRED_CSS, WIRED_THEME);
     unavailableCache.set(key, wired);
     return wired;
   }
@@ -665,7 +732,7 @@ function embedInner(page: Page): string {
     case "unavailable":
       return `<div class="stub">${lurker("lu", 36, 16)}<p>nothing to see here.</p></div>`;
     case "note":
-      return `${page.repostedBy ? `<p class="ctx">reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}${whoRow(page.author, page.createdAt)}${page.title ? `<p class="title">${e(page.title)}</p>` : ""}${page.segs.length ? `<p class="text">${segsHtml(page.segs).replace(/<a /g, '<a target="_blank" ')}</p>` : ""}${page.variant === "video" ? (page.poster ? image(page.poster, "media", '<span class="play" aria-hidden="true"></span>') : "") : page.images[0] ? image(page.images[0]) : ""}${page.quote ? cardHtml(page.quote).replace(/<a /g, '<a target="_blank" ') : ""}`;
+      return `${page.repostedBy ? `<p class="ctx">↻ reposted by <b>${e(page.repostedBy.name)}</b></p>` : ""}${whoRow(page.author, page.createdAt)}${page.title ? `<p class="title">${e(page.title)}</p>` : ""}${page.segs.length ? `<p class="text">${newTab(segsHtml(page.segs))}</p>` : ""}${page.variant === "video" ? (page.poster ? image(page.poster, "media", '<span class="play" aria-hidden="true"></span>') : "") : page.images[0] ? image(page.images[0]) : ""}${page.quote ? newTab(cardHtml(page.quote)) : ""}`;
     case "sensitive":
       return `${whoRow(page.author, page.createdAt)}<div class="stub">${lurker("lu", 36, 16)}<p>sensitive post</p></div>`;
     case "article":
@@ -685,7 +752,7 @@ export function renderEmbed(page: Page, site: ShareSite): string {
   const wired = site.brand === "wired";
   const gone = wired ? "Nothing to see here" : "nothing to see here.";
   const head = `<title>${e(page.type === "unavailable" ? gone : ogFor(page, site).title)}</title>\n<meta name="robots" content="noindex">`;
-  if (wired) return documentHtml(head, wiredEmbedBody(page, href), WIRED_EMBED_CSS, WIRED_THEME_COLORS);
+  if (wired) return documentHtml(head, wiredEmbedBody(page, href), WIRED_EMBED_CSS, WIRED_THEME);
   const body = `<div class="embed"><article class="card">
 ${embedInner(page)}
 <div class="brand"><a class="wm" href="${e(config.sootWebBaseUrl)}" target="_blank" rel="noopener">soot</a><a href="${e(href)}" target="_blank" rel="noopener">${page.type === "unavailable" ? "soot.win" : "view on soot ↗"}</a></div>
