@@ -1,13 +1,25 @@
 Share-page assets
 
 These files are served by the backend under /_share/v1/ for the share pages
-on soot.win and thewired.app (routes/shareAssets.ts). They are copies of the
-soot landing's own files in services/landing/soot/public/.
+on soot.win and thewired.app (routes/shareAssets.ts). Each host has its own
+design, so there are two sets.
+
+soot's design (soot.win): the Nunito, Nunito Sans and JetBrains Mono fonts and
+img/grain.png are copies of the soot landing's own files in
+services/landing/soot/public/.
+
+The Wired's design (thewired.app): fonts/geist.woff2 and img/wired-logo.png
+are copies of The Wired landing's files in services/landing/public/
+(fonts/Geist-Variable.woff2 and logo-64.png). fonts/geist-400.ttf and
+fonts/geist-600.ttf are that variable font fixed at weights 400 and 600.
+fonts/wired-wordmark.woff2 and .ttf are Space Grotesk (the face the landing
+sets the wordmark in, services/landing/public/fonts/SpaceGrotesk-Variable.woff2)
+fixed at weight 500 and cut down to the letters of "THE WIRED".
 
 The fonts in fonts/ are licensed under the SIL Open Font License 1.1; see the
 OFL-*.txt file beside each one. The .ttf files are the same fonts as the
-.woff2 files, decompressed, for the preview-image renderer (satori cannot
-read woff2).
+.woff2 files for the preview-image renderer (satori can read neither woff2
+nor a variable font), and are not served.
 
 img/grain.png is one of the soot project's brand assets. It is NOT licensed
 under this repository's MIT license: all rights reserved. Do not reuse it in

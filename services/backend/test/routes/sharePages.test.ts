@@ -3,8 +3,10 @@
  * private, encrypted, deleted, expired, suspended and missing content all get
  * ONE generic page, byte for byte the same, and anything a page pulls in
  * (quote, reply parent, repost original) goes through the same gate.
- * Also: both hosts (soot.win, thewired.app), the preview image, the embed
- * card, oEmbed, the public JSON API and the pages' own assets.
+ * Also: the two hosts and their two designs (soot.win is soot's, thewired.app
+ * and any other host The Wired's), the preview image, the embed card, oEmbed,
+ * the public JSON API and the pages' own assets. A request with no Host here
+ * is The Wired's.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -18,6 +20,7 @@ import { spaceChannels } from "../../src/db/schema/channels.js";
 import { channelOverrides, spaceRoles } from "../../src/db/schema/permissions.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { config } from "../../src/config.js";
+import { SHARE_ASSET_FILES } from "../../src/services/share/assets.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
 import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
@@ -33,7 +36,11 @@ const MALLORY = getPublicKey(MALLORY_SK);
 const AUTHORS = [KAI, LUNAR, MALLORY];
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1";
+const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36";
+const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)";
 const FACEBOOK = "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)";
+const SOOT = { host: "soot.win" };
+const WIRED = { host: "thewired.app" };
 const now = () => Math.floor(Date.now() / 1000);
 
 let seq = 0;
@@ -55,6 +62,26 @@ async function get(url: string, opts: { host?: string; ua?: string } = {}) {
     url,
     headers: { "user-agent": opts.ua ?? IPHONE, ...(opts.host ? { host: opts.host } : {}) },
   });
+}
+
+/** A reply by kai to lunar: a mention, a tag, an image, a quote of lunar, one reply. */
+async function richNote(): Promise<PublicEvent> {
+  const parent = await put(mk(1, [], "the power cut out mid-set", LUNAR_SK));
+  const quoted = await put(mk(1, [], "We sang the hook in the dark.", LUNAR_SK));
+  const quoteRef = nip19.neventEncode({ id: quoted.id });
+  const note = await put(
+    mk(
+      1,
+      [
+        ["e", parent.id, "", "reply"],
+        ["p", LUNAR],
+        ["q", quoted.id],
+      ],
+      `Ridge St basement tonight. nostr:${nip19.npubEncode(LUNAR)} closes. #ridgest\nhttps://cdn.example.com/crowd.jpg\nnostr:${quoteRef}`,
+    ),
+  );
+  await put(mk(1, [["e", note.id, "", "reply"]], "see you there", LUNAR_SK));
+  return note;
 }
 
 /** The page a share URL gets for content that isn't there at all. */
@@ -94,39 +121,24 @@ afterAll(async () => {
 
 describe("kind 1 note", () => {
   it("renders the author, text with @names and #tags, images, reply context, quote, time and replies", async () => {
-    const parent = await put(mk(1, [], "the power cut out mid-set", LUNAR_SK));
-    const quoted = await put(mk(1, [], "We sang the hook in the dark.", LUNAR_SK));
-    const quoteRef = nip19.neventEncode({ id: quoted.id });
-    const note = await put(
-      mk(
-        1,
-        [
-          ["e", parent.id, "", "reply"],
-          ["p", LUNAR],
-          ["q", quoted.id],
-        ],
-        `Ridge St basement tonight. nostr:${nip19.npubEncode(LUNAR)} closes. #ridgest\nhttps://cdn.example.com/crowd.jpg\nnostr:${quoteRef}`,
-      ),
-    );
-    await put(mk(1, [["e", note.id, "", "reply"]], "see you there", LUNAR_SK));
-
+    const note = await richNote();
     const res = await get(`/e/${nevent(note)}`);
     expect(res.statusCode).toBe(200);
     const html = res.payload;
     expect(html).toContain('<span class="name">kai.wav</span>');
-    expect(html).toContain('<span class="sub">ridgest.net</span>');
+    expect(html).toContain('<span class="sub">ridgest.net · <time datetime="');
     expect(html).toContain("Ridge St basement tonight.");
     expect(html).toContain(`<a class="mention" href="/profile/${LUNAR}">@lunar</a>`);
     expect(html).toContain('<span class="tag">#ridgest</span>');
     expect(html).toContain('<img src="https://cdn.example.com/crowd.jpg"');
     expect(html).not.toContain("https://cdn.example.com/crowd.jpg\n");
-    expect(html).toContain("replying to <b>lunar</b>");
+    expect(html).toContain("Replying to <b>lunar</b>");
     // The quoted note is a card, not a "↗ post" link.
     expect(html).toContain('<a class="quote"');
     expect(html).toContain("We sang the hook in the dark.");
     expect(html).not.toContain("↗ post");
-    expect(html).toContain("reply · 1 reply");
-    expect(html).toMatch(/<time datetime="[^"]+">[a-z]{3} \d{1,2}(?: \d{4})? · \d{2}:\d{2} utc<\/time>/);
+    expect(html).toContain('<p class="meta">1 reply</p>');
+    expect(html).toMatch(/<time datetime="[^"]+">[A-Z][a-z]{2} \d{1,2}(?:, \d{4})? · \d{2}:\d{2} UTC<\/time>/);
     expect(html).toContain("nostr:nevent1");
     // OpenGraph and Twitter tags.
     expect(meta(html, "og:title")).toBe("kai.wav on The Wired");
@@ -151,9 +163,9 @@ describe("kind 1 note", () => {
     const note = await put(mk(1, [["e", "2".repeat(64), "", "reply"]], `look nostr:${first} and nostr:${other}`));
     const html = (await get(`/note/${note.id}`)).payload;
     // The first ref is the quote card (unavailable), the second a link.
-    expect(html).toContain("this post is unavailable");
+    expect(html).toContain('<p class="quote gone">This post is unavailable</p>');
     expect(html).toContain(`<a class="ref" href="/${other}">↗ post</a>`);
-    expect(html).toContain("replying to a post that's unavailable");
+    expect(html).toContain("Replying to a post that's unavailable");
   });
 
   it("is served for hex, note1, nevent1 on /note, /e and bare paths", async () => {
@@ -171,11 +183,11 @@ describe("kind 1 note", () => {
 });
 
 describe("reposts (kind 6 and 16)", () => {
-  it("shows the original with 'reposted by'", async () => {
+  it("shows the original with 'Reposted by'", async () => {
     const original = await put(mk(1, [], "original words", LUNAR_SK));
     const repost = await put(mk(6, [["e", original.id], ["p", LUNAR]], JSON.stringify(original)));
     const html = (await get(`/e/${nevent(repost)}`)).payload;
-    expect(html).toContain("reposted by <b>kai.wav</b>");
+    expect(html).toContain("Reposted by <b>kai.wav</b>");
     expect(html).toContain("original words");
     expect(html).toContain('<span class="name">lunar</span>');
     expect(meta(html, "og:title")).toBe("lunar on The Wired");
@@ -197,7 +209,7 @@ describe("reposts (kind 6 and 16)", () => {
     const repost = await put(mk(16, [["e", article.id], ["k", "30023"]], ""));
     const html = (await get(`/e/${nevent(repost)}`)).payload;
     expect(html).toContain("<h1>Reposted article</h1>");
-    expect(html).toContain("reposted by kai.wav");
+    expect(html).toContain("Reposted by kai.wav · Article");
   });
 
   it("an embedded original its author deleted by address here is not shown", async () => {
@@ -268,7 +280,7 @@ describe("kind 30023 article", () => {
       expect(html).not.toContain("Third paragraph");
       // 60 words in all (the heading counts, the code block doesn't), 17 shown.
       expect(html).toContain("43 more words in the app");
-      expect(html).toContain("keep reading in soot");
+      expect(html).toContain(">Keep reading in soot</a>");
       expect(meta(html, "og:type")).toBe("article");
       expect(meta(html, "og:title")).toBe("How a basement became a label");
       expect(meta(html, "og:image")).toBe("https://cdn.example.com/tape.jpg");
@@ -295,11 +307,11 @@ describe("music via naddr", () => {
     expect(html).toContain(`<link rel="canonical" href="https://thewired.app/music/album/${KAI}/nd-album">`);
     expect(meta(html, "og:type")).toBe("music.album");
     expect(meta(html, "og:title")).toBe("basement tapes vol. 2 — static.choir");
-    expect(html).toContain("album · 2 tracks · 5 min");
+    expect(html).toContain("Album · 2 tracks · 5 min");
     expect(html).toContain(`href="/music/track/${KAI}/nd-one">One</a><span class="d">3:20</span>`);
     expect(html).toContain(`href="/music/track/${KAI}/nd-three">Three</a>`);
     expect(html).not.toContain("Hidden");
-    expect(html).toContain("get soot to listen");
+    expect(html).toContain(">Get soot to listen</a>");
     expect((await get(`/music/album/${KAI}/nd-album`)).payload).toBe(html);
     expect(t1.id && t3.id).toBeTruthy();
   });
@@ -322,7 +334,8 @@ describe("profiles", () => {
   it("kind 0 through an nevent renders the profile", async () => {
     const profile = await put(mk(0, [], JSON.stringify({ name: "kai" })));
     const html = (await get(`/e/${nevent(profile)}`)).payload;
-    expect(html).toContain('<span class="name">kai.wav</span>');
+    expect(html).toContain("<h1>kai.wav</h1>");
+    expect(html).toContain('<p class="meta">ridgest.net</p>');
     expect(meta(html, "og:type")).toBe("profile");
   });
 
@@ -342,7 +355,7 @@ describe("every denial is the same generic page", () => {
 
   it("for each blocked kind", async () => {
     const missing = await missingPage();
-    expect(missing).toContain("nothing to see here.");
+    expect(missing).toContain("<h1>Nothing to see here</h1>");
     expect(missing).toContain("This one is private, encrypted, deleted or never existed. We don't want to say which.");
     for (const kind of BLOCKED) {
       const tags = kind >= 30000 && kind < 40000 ? [["d", `blk-${kind}`], ["p", LUNAR]] : [["p", LUNAR]];
@@ -397,19 +410,32 @@ describe("every denial is the same generic page", () => {
   });
 
   it("is the same per host and per platform, and carries nothing from the request", async () => {
-    const a = await missingPage({ host: "soot.win" });
-    const b = (await get("/dm/some-room", { host: "soot.win" })).payload;
-    const c = (await get("/invite/no-such-code/abc", { host: "soot.win" })).payload;
-    const d = (await get(`/music/track/${KAI}/no-such-slug`, { host: "soot.win" })).payload;
-    expect(b).toBe(a);
-    expect(c).toBe(a);
-    expect(d).toBe(a);
+    const urls = ["/dm/some-room", "/invite/no-such-code/abc", `/music/track/${KAI}/no-such-slug`];
+    const a = await missingPage(SOOT);
+    for (const url of urls) expect((await get(url, SOOT)).payload, url).toBe(a);
     expect(a).not.toContain("no-such");
     expect(a).toContain('<meta property="og:site_name" content="soot">');
+    expect(a).toContain("nothing to see here.");
     expect(a).toContain('href="soot://"');
-    const desktop = await missingPage({ ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)" });
+    const desktop = await missingPage({ ...SOOT, ua: MAC });
     expect(desktop).toContain("get the wired for desktop");
-    expect(await missingPage({ ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)" })).toBe(desktop);
+    expect(await missingPage({ ...SOOT, ua: MAC })).toBe(desktop);
+
+    // thewired.app: the same rule, in its own design.
+    const w = await missingPage(WIRED);
+    for (const url of urls) expect((await get(url, WIRED)).payload, url).toBe(w);
+    expect(w).not.toBe(a);
+    expect(w).not.toContain("no-such");
+    expect(w).toContain('<meta property="og:site_name" content="The Wired">');
+    expect(w).toContain("<title>Nothing to see here</title>");
+    expect(w).toContain('<a class="alt" href="soot://">Have access? Open in soot</a>');
+    const wiredDesktop = await missingPage({ ...WIRED, ua: MAC });
+    expect(wiredDesktop).toContain(">Download The Wired</a>");
+    expect(wiredDesktop).not.toContain("soot://");
+    expect(await missingPage({ ...WIRED, ua: MAC })).toBe(wiredDesktop);
+    // A host that is neither site's gets The Wired's page.
+    expect(await missingPage()).toBe(w);
+    expect(await missingPage({ host: "example.org" })).toBe(w);
   });
 });
 
@@ -419,23 +445,27 @@ describe("pulled-in content goes through the gate", () => {
     const quotesDm = await put(mk(1, [["q", dm.id]], `look nostr:${nip19.neventEncode({ id: dm.id })}`));
     const ghost = "9".repeat(64);
     const quotesNothing = await put(mk(1, [["q", ghost]], `look nostr:${nip19.neventEncode({ id: ghost })}`));
-    const card = (html: string) => html.match(/<div class="quote gone">[\s\S]*?<\/div>/)?.[0];
-    const a = (await get(`/e/${nevent(quotesDm)}`)).payload;
-    const b = (await get(`/e/${nevent(quotesNothing)}`)).payload;
-    expect(card(a)).toBeTruthy();
-    expect(card(a)).toBe(card(b));
-    expect(a).not.toContain("secret dm");
-    expect(a).not.toContain("lunar");
-    expect(a).toContain("look");
+    const card = (html: string) => html.match(/<(div|p) class="quote gone">[\s\S]*?<\/\1>/)?.[0];
+    for (const host of [WIRED, SOOT]) {
+      const a = (await get(`/e/${nevent(quotesDm)}`, host)).payload;
+      const b = (await get(`/e/${nevent(quotesNothing)}`, host)).payload;
+      expect(card(a), host.host).toBeTruthy();
+      expect(card(a)).toBe(card(b));
+      expect(a).not.toContain("secret dm");
+      expect(a).not.toContain("lunar");
+      expect(a).toContain("look");
+    }
   });
 
   it("a reply to a private parent does not name its author", async () => {
     const parent = await put(mk(1, [["visibility", "private"]], "private parent", LUNAR_SK));
     const reply = await put(mk(1, [["e", parent.id, "", "reply"]], "public reply"));
-    const html = (await get(`/e/${nevent(reply)}`)).payload;
-    expect(html).toContain("replying to a post that's unavailable");
-    expect(html).not.toContain("private parent");
-    expect(html).not.toContain(">lunar<");
+    for (const host of [WIRED, SOOT]) {
+      const html = (await get(`/e/${nevent(reply)}`, host)).payload;
+      expect(html, host.host).toMatch(/[Rr]eplying to a post that's unavailable/);
+      expect(html).not.toContain("private parent");
+      expect(html).not.toContain(">lunar<");
+    }
   });
 });
 
@@ -444,52 +474,117 @@ describe("content warnings", () => {
     const ev = await put(
       mk(1, [["content-warning", "spoilers about the ending"], ["imeta", "url https://cdn.example.com/spoiler.jpg", "m image/jpeg"]], "the butler did it https://cdn.example.com/spoiler2.jpg"),
     );
-    const html = (await get(`/e/${nevent(ev)}`)).payload;
-    expect(html).toContain("sensitive post");
-    expect(html).not.toContain("butler");
-    expect(html).not.toContain("spoiler");
-    expect(meta(html, "og:description")).toBe("sensitive post");
-    expect(meta(html, "og:image")).toBeNull();
-    expect(html).toContain('<span class="name">kai.wav</span>');
+    for (const host of [WIRED, SOOT]) {
+      const html = (await get(`/e/${nevent(ev)}`, host)).payload;
+      expect(html, host.host).toContain(host === WIRED ? '<p class="stub">Sensitive post</p>' : "<p>sensitive post</p>");
+      expect(html).not.toContain("butler");
+      expect(html).not.toContain("spoiler");
+      expect(meta(html, "og:description")).toBe("sensitive post");
+      expect(meta(html, "og:image")).toBeNull();
+      expect(html).toContain('<span class="name">kai.wav</span>');
+    }
   });
 
   it("hide a quoted sensitive note's text too", async () => {
     const cw = await put(mk(1, [["content-warning", ""]], "hidden quoted words", LUNAR_SK));
     const ev = await put(mk(1, [["q", cw.id]], "quoting"));
-    const html = (await get(`/e/${nevent(ev)}`)).payload;
-    expect(html).toContain("sensitive post");
-    expect(html).not.toContain("hidden quoted words");
+    for (const host of [WIRED, SOOT]) {
+      const html = (await get(`/e/${nevent(ev)}`, host)).payload;
+      expect(html, host.host).toMatch(/[Ss]ensitive post/);
+      expect(html).not.toContain("hidden quoted words");
+    }
   });
 });
 
-describe("HTML escaping", () => {
+// The two designs are two templates, so each is checked on its own.
+describe.each([WIRED, SOOT])("HTML escaping on $host", (host) => {
   it("escapes event text, names, titles and tag values", async () => {
     await db.update(cachedProfiles).set({ displayName: `<img src=x onerror=alert(1)>` }).where(sql`pubkey = ${LUNAR}`);
     const ev = await put(
       mk(20, [["title", `"><script>alert(1)</script>`], ["imeta", `url https://cdn.example.com/a.png?"onload="x`, "m image/png"]], `<b>bold</b> & "quotes" <script>alert(2)</script>`, LUNAR_SK),
     );
-    const html = (await get(`/e/${nevent(ev)}`)).payload;
-    expect(html).not.toContain("<script>alert");
-    expect(html).not.toContain("<img src=x");
-    expect(html).not.toContain("<b>bold</b>");
-    expect(html).toContain("&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;");
-    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
-    expect(html).not.toMatch(/"onload="/);
+    for (const url of [`/e/${nevent(ev)}`, `/embed/${nevent(ev)}`]) {
+      const html = (await get(url, host)).payload;
+      expect(html, url).not.toContain("<script");
+      expect(html).not.toContain("<img src=x");
+      expect(html).not.toContain("<b>bold</b>");
+      expect(html).toContain("&lt;b&gt;bold&lt;/b&gt; &amp; &quot;quotes&quot;");
+      expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+      expect(html).not.toMatch(/"onload="/);
+    }
+  });
+
+  it("escapes what a quote, a repost, an article, a release, a profile and a space bring in", async () => {
+    const BAD = /<(?:i|u|s|em|h2|h3|h4|script)\b/;
+    const quoted = await put(mk(1, [], "<i>quoted</i>", LUNAR_SK));
+    const quoting = await put(mk(1, [["q", quoted.id]], `<u>outer</u> nostr:${nip19.neventEncode({ id: quoted.id })}`));
+    const repost = await put(mk(6, [["e", quoted.id]], "", MALLORY_SK));
+    const article = await put(
+      mk(30023, [["d", "esc-art"], ["title", "<i>title</i>"], ["summary", "<u>summary</u>"]], "<em>first</em> paragraph\n\n<s>second</s> paragraph"),
+    );
+    const track = await put(mk(31683, [["d", "esc-track"], ["title", "<i>track</i>"], ["artist", "<u>artist</u>"], ["duration", "61"]], ""));
+    const album = await put(
+      mk(33123, [["d", "esc-album"], ["title", "<s>album</s>"], ["artist", "<em>band</em>"], ["a", `31683:${KAI}:esc-track`]], ""),
+    );
+    await db.update(cachedProfiles).set({ displayName: "<h2>name</h2>", about: "<h3>about</h3> me" }).where(sql`pubkey = ${KAI}`);
+    await db.insert(cachedProfiles).values({ pubkey: MALLORY, name: "<h4>mal</h4>", fetchedAt: Date.now() });
+    await db.insert(spaces).values({ id: "sp-esc", name: "<h2>space</h2>", about: "<h3>about</h3>", hostRelay: "wss://r.test", listed: true, memberCount: 2, createdAt: Date.now() });
+    await db.insert(spaceChannels).values({ id: "ch-esc", spaceId: "sp-esc", type: "chat", label: "<h4>chan</h4>" });
+
+    const urls = [
+      `/e/${nevent(quoting)}`,
+      `/e/${nevent(repost)}`,
+      `/e/${naddr(article)}`,
+      `/e/${naddr(track)}`,
+      `/e/${naddr(album)}`,
+      `/profile/${KAI}`,
+      `/profile/${KAI}?section=music`,
+      "/space/sp-esc/channel/ch-esc",
+      `/embed/${nevent(quoting)}`,
+      `/embed/${naddr(article)}`,
+      `/embed/${naddr(album)}`,
+      `/embed/${nip19.npubEncode(KAI)}`,
+    ];
+    for (const url of urls) {
+      const html = (await get(url, host)).payload;
+      expect(html, url).not.toMatch(BAD);
+      expect(html, url).toContain("&lt;");
+    }
+    // Each value is on its page, escaped.
+    expect((await get(`/e/${nevent(quoting)}`, host)).payload).toContain("&lt;i&gt;quoted&lt;/i&gt;");
+    expect((await get(`/e/${nevent(repost)}`, host)).payload).toContain("&lt;h4&gt;mal&lt;/h4&gt;");
+    const art = (await get(`/e/${naddr(article)}`, host)).payload;
+    expect(art).toContain("<h1>&lt;i&gt;title&lt;/i&gt;</h1>");
+    expect(art).toContain("&lt;u&gt;summary&lt;/u&gt;");
+    const alb = (await get(`/e/${naddr(album)}`, host)).payload;
+    expect(alb).toContain("&lt;s&gt;album&lt;/s&gt;");
+    expect(alb).toContain("&lt;em&gt;band&lt;/em&gt;");
+    expect(alb).toContain("&lt;i&gt;track&lt;/i&gt;");
+    const prof = (await get(`/profile/${KAI}`, host)).payload;
+    expect(prof).toContain("&lt;h2&gt;name&lt;/h2&gt;");
+    expect(prof).toContain("&lt;h3&gt;about&lt;/h3&gt; me");
+    const space = (await get("/space/sp-esc/channel/ch-esc", host)).payload;
+    expect(space).toContain("<h1>&lt;h2&gt;space&lt;/h2&gt;</h1>");
+    expect(space).toContain("&lt;h3&gt;about&lt;/h3&gt;");
+    expect(space).toContain("&lt;h4&gt;chan&lt;/h4&gt;");
   });
 
   it("drops non-https link and image URLs", async () => {
     const ev = await put(mk(1, [["imeta", "url javascript:alert(1)", "m image/png"]], "see http://plain.example.com/x.png"));
-    const html = (await get(`/e/${nevent(ev)}`)).payload;
-    expect(html).not.toContain("javascript:");
-    expect(html).not.toContain('src="http://plain');
-    expect(html).toContain("see http://plain.example.com/x.png");
+    await db.update(cachedProfiles).set({ picture: "javascript:alert(2)", banner: "http://plain.example.com/b.png" }).where(sql`pubkey = ${KAI}`);
+    for (const url of [`/e/${nevent(ev)}`, `/embed/${nevent(ev)}`, `/profile/${KAI}`]) {
+      const html = (await get(url, host)).payload;
+      expect(html, url).not.toContain("javascript:");
+      expect(html).not.toContain('src="http://plain');
+    }
+    expect((await get(`/e/${nevent(ev)}`, host)).payload).toContain("see http://plain.example.com/x.png");
   });
 });
 
 // ── Hosts ───────────────────────────────────────────────────────────────────
 
 describe("both hosts", () => {
-  it("canonical, og:url and og:site_name follow the Host; the design is the same", async () => {
+  it("canonical, og:url and og:site_name follow the Host, and so does the design", async () => {
     const note = await put(mk(1, [], "two hosts"));
     const path = `/${nevent(note)}`;
     const soot = (await get(`/e${path}`, { host: "soot.win" })).payload;
@@ -502,9 +597,94 @@ describe("both hosts", () => {
     expect(wired).toContain(`<link rel="canonical" href="https://thewired.app${path}">`);
     expect(meta(wired, "og:url")).toBe(`https://thewired.app${path}`);
     expect(meta(wired, "og:site_name")).toBe("The Wired");
+    // The tags a crawler reads are the same but for the origin and the site's name.
     const strip = (h: string) =>
       h.replace(/https:\/\/(soot\.win|thewired\.app)/g, "ORIGIN").replace(/https%3A%2F%2F(soot\.win|thewired\.app)/g, "ORIGIN").replace(/ on (soot|The Wired)/g, " on SITE").replace(/content="(soot|The Wired)"/g, 'content="SITE"');
-    expect(strip(soot)).toBe(strip(wired));
+    const tags = (h: string) =>
+      (strip(h).match(/<title>[^<]*<\/title>|<meta (?:property|name)="(?:description|og:|twitter:|article:)[^>]*>|<link rel="(?:canonical|alternate)"[^>]*>/g) ?? []).join("\n");
+    expect(tags(soot)).toContain('property="og:title"');
+    expect(tags(soot)).toContain('rel="canonical"');
+    expect(tags(soot)).toBe(tags(wired));
+
+    // soot.win is soot's page.
+    expect(soot).toContain('<a class="wordmark" href="https://soot.win">soot</a>');
+    expect(soot).toContain('url("/_share/v1/fonts/nunito-800.woff2")');
+    expect(soot).toContain('<meta name="theme-color" content="#0f0e0d" media="(prefers-color-scheme: dark)">');
+    expect(soot).not.toContain("wired-logo.png");
+    expect(soot).not.toContain("geist.woff2");
+    // thewired.app is The Wired's: its mark, its type, the app's colours.
+    expect(wired).toContain('<a class="brand" href="https://thewired.app"><img src="/_share/v1/img/wired-logo.png" alt="" width="26" height="26"><span>The Wired</span></a>');
+    expect(wired).toContain('url("/_share/v1/fonts/geist.woff2")');
+    expect(wired).toContain('<meta name="theme-color" content="#0f1012" media="(prefers-color-scheme: dark)">');
+    expect(wired).toContain('<meta name="theme-color" content="#f8f8fa" media="(prefers-color-scheme: light)">');
+    for (const sootOnly of ['class="wordmark"', 'class="eye"', "grain.png", "nunito", "jetbrains"]) {
+      expect(wired, sootOnly).not.toContain(sootOnly);
+    }
+    for (const html of [soot, wired]) expect(html).not.toContain("<script");
+  });
+
+  it("thewired.app shows one button: soot on a phone, the desktop app on a computer", async () => {
+    const note = await put(mk(1, [], "one button"));
+    const path = `/${nevent(note)}`;
+    const buttons = (h: string) => h.match(/<a class="btn"[^>]*>[^<]*<\/a>/g) ?? [];
+
+    const iphone = (await get(`/e${path}`, WIRED)).payload;
+    expect(buttons(iphone)).toEqual(['<a class="btn" href="https://soot.win">Get soot for iPhone</a>']);
+    expect(iphone).toContain(`<a class="alt" href="soot:/${path}">Already have it? Open in soot</a>`);
+    expect(iphone).toContain("The rest of the thread is in the app.");
+    expect(iphone).not.toContain("Download The Wired");
+
+    const android = (await get(`/e${path}`, { ...WIRED, ua: ANDROID })).payload;
+    expect(buttons(android)).toEqual(['<a class="btn" href="https://soot.win">Get soot for Android</a>']);
+
+    const mac = (await get(`/e${path}`, { ...WIRED, ua: MAC })).payload;
+    expect(buttons(mac)).toEqual(['<a class="btn" href="https://thewired.app/#download">Download The Wired</a>']);
+    expect(mac).toContain('On a phone, this link opens in <a href="https://soot.win">soot</a>.');
+    expect(mac).not.toContain("soot://");
+
+    for (const html of [iphone, android, mac]) {
+      expect(html).toContain('<footer class="bottom"><a href="https://thewired.app">thewired.app</a><nav><a href="https://thewired.app/privacy">Privacy</a><a href="https://thewired.app/terms">Terms</a></nav></footer>');
+      expect(html).toContain(`<details class="nostr"><summary>Open in another Nostr client</summary><code>nostr:${nevent(note)}`);
+    }
+  });
+
+  it("soot.win keeps soot's wording for every kind of page", async () => {
+    const note = await richNote();
+    const html = (await get(`/e/${nevent(note)}`, SOOT)).payload;
+    expect(html).toContain('<span class="sub">ridgest.net</span>');
+    expect(html).toContain("replying to <b>lunar</b>");
+    expect(html).toContain("reply · 1 reply");
+    expect(html).toMatch(/<time datetime="[^"]+">[a-z]{3} \d{1,2}(?: \d{4})? · \d{2}:\d{2} utc<\/time>/);
+    expect(html).toContain("get soot for iphone");
+    expect(html).toContain("already have it? open in soot");
+
+    const ghostRef = nip19.noteEncode("1".repeat(64));
+    const orphan = await put(mk(1, [["e", "2".repeat(64), "", "reply"]], `look nostr:${ghostRef}`));
+    const orphanHtml = (await get(`/note/${orphan.id}`, SOOT)).payload;
+    expect(orphanHtml).toContain("this post is unavailable");
+    expect(orphanHtml).toContain("replying to a post that's unavailable");
+
+    const original = await put(mk(1, [], "soot repost", LUNAR_SK));
+    const repost = await put(mk(6, [["e", original.id]], JSON.stringify(original)));
+    expect((await get(`/e/${nevent(repost)}`, SOOT)).payload).toContain("reposted by <b>kai.wav</b>");
+
+    const article = await put(mk(30023, [["d", "soot-art"], ["title", "Soot article"]], "One.\n\nTwo.\n\nThree " + "word ".repeat(30), LUNAR_SK));
+    const articleHtml = (await get(`/e/${naddr(article)}`, SOOT)).payload;
+    expect(articleHtml).toContain("keep reading in soot");
+    expect(articleHtml).toContain("more words in the app");
+
+    await put(mk(31683, [["d", "soot-one"], ["title", "One"], ["duration", "200"]], ""));
+    const album = await put(mk(33123, [["d", "soot-album"], ["title", "soot album"], ["a", `31683:${KAI}:soot-one`]], ""));
+    const albumHtml = (await get(`/e/${naddr(album)}`, SOOT)).payload;
+    expect(albumHtml).toContain("album · 1 track · 3 min");
+    expect(albumHtml).toContain("get soot to listen");
+
+    const profileHtml = (await get(`/profile/${KAI}`, SOOT)).payload;
+    expect(profileHtml).toContain('<span class="name">kai.wav</span>');
+
+    const desktop = (await get(`/e/${nevent(note)}`, { ...SOOT, ua: MAC })).payload;
+    expect(desktop).toContain("get the wired for desktop");
+    expect(desktop).toContain("Open this link on your phone to view it in soot.");
   });
 
   it("serve the same AASA and assetlinks", async () => {
@@ -576,6 +756,15 @@ describe("spaces, channels, chat messages and invites", () => {
     expect(html).not.toContain("secret setlist");
     expect(meta(html, "og:title")).toBe("#flyers · ridge st basement");
     expect(meta(html, "og:url")).toBe(`https://soot.win/space/sp-ridge/channel/ch-flyers?m=${msg.id}`);
+
+    const wired = (await get(`/space/sp-ridge/channel/ch-flyers?m=${msg.id}`, WIRED)).payload;
+    expect(wired).toContain("<h1>ridge st basement</h1>");
+    expect(wired).toContain('<p class="meta">Space · 214 members · 2 channels</p>');
+    expect(wired).toContain('<p class="chan"><span>#</span>flyers</p>');
+    expect(wired).toContain('<p class="stub">This message is for members. Join the space to read it.</p>');
+    expect(wired).toContain(`<a class="btn" href="soot://space/sp-ridge/channel/ch-flyers?m=${msg.id}">Open the space in soot</a>`);
+    expect(wired).not.toContain("secret setlist");
+    expect(meta(wired, "og:title")).toBe("#flyers · ridge st basement");
   });
 
   it("an admin-only or role-restricted channel is neither named nor counted", async () => {
@@ -598,7 +787,9 @@ describe("spaces, channels, chat messages and invites", () => {
     const html = (await get("/space/sp-ridge")).payload;
     expect(html).toContain("<h1>ridge st basement</h1>");
     expect(html).not.toContain("for members");
-    expect((await get("/space/sp-ridge/feed/notes/ch-general")).payload).toContain('<span class="label">general</span>');
+    expect((await get("/space/sp-ridge/feed/notes/ch-general")).payload).toContain('<p class="chan"><span>#</span>general</p>');
+    expect((await get("/space/sp-ridge/feed/notes/ch-general", SOOT)).payload).toContain('<span class="label">general</span>');
+    expect((await get("/space/sp-hidden", SOOT)).payload).toBe(await missingPage(SOOT));
     expect((await get("/space/sp-hidden")).payload).toBe(await missingPage());
   });
 
@@ -606,16 +797,22 @@ describe("spaces, channels, chat messages and invites", () => {
     for (const url of ["/invite/INV-OK", "/invite/INV-OK/sp-hidden"]) {
       const html = (await get(url)).payload;
       expect(html, url).toContain("<h1>secret club</h1>");
-      expect(html).toContain("invite · 3 members");
+      expect(html).toContain('<p class="meta">Invite · 3 members</p>');
       expect(meta(html, "og:title")).toBe("join secret club on The Wired");
-      expect(html).toContain(`href="soot:/${url}"`);
+      expect(html).toContain(`<a class="alt" href="soot:/${url}">Already have it? Join in soot</a>`);
+      const soot = (await get(url, SOOT)).payload;
+      expect(soot, url).toContain("<h1>secret club</h1>");
+      expect(soot).toContain("invite · 3 members");
+      expect(soot).toContain(`href="soot:/${url}"`);
     }
   });
 
   it("a revoked, used-up, mismatched or encrypted-space invite is generic", async () => {
-    const missing = await missingPage();
-    for (const url of ["/invite/INV-REVOKED", "/invite/INV-USED", "/invite/INV-OK/sp-ridge", "/invite/INV-E2EE", "/invite/NOPE"]) {
-      expect((await get(url)).payload, url).toBe(missing);
+    for (const host of [WIRED, SOOT]) {
+      const missing = await missingPage(host);
+      for (const url of ["/invite/INV-REVOKED", "/invite/INV-USED", "/invite/INV-OK/sp-ridge", "/invite/INV-E2EE", "/invite/NOPE"]) {
+        expect((await get(url, host)).payload, `${host.host}${url}`).toBe(missing);
+      }
     }
   });
 });
@@ -644,6 +841,34 @@ describe("GET /og/<entity>.png", () => {
     }
     expect((await server.inject({ method: "GET", url: "/og/garbage" })).rawPayload.equals(generic)).toBe(true);
   });
+
+  it("is drawn in the host's design, the generic one too", async () => {
+    const note = await put(mk(1, [], "one note, two cards"));
+    const ghost = nip19.neventEncode({ id: "0".repeat(64) });
+    const og = async (host: string | null, entity: string) => {
+      const res = await server.inject({ method: "GET", url: `/og/${entity}.png`, headers: host ? { host } : {} });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toBe("image/png");
+      expect(res.rawPayload.subarray(1, 4).toString()).toBe("PNG");
+      return res.rawPayload;
+    };
+    const soot = await og("soot.win", nevent(note));
+    const wired = await og("thewired.app", nevent(note));
+    const sootGeneric = await og("soot.win", ghost);
+    const wiredGeneric = await og("thewired.app", ghost);
+    expect(soot.equals(wired)).toBe(false);
+    expect(sootGeneric.equals(wiredGeneric)).toBe(false);
+    expect(soot.equals(sootGeneric)).toBe(false);
+    expect(wired.equals(wiredGeneric)).toBe(false);
+    // Drawn the same way each time, and a host that is neither site's gets The Wired's.
+    expect((await og("thewired.app", nevent(note))).equals(wired)).toBe(true);
+    expect((await og(null, nevent(note))).equals(wired)).toBe(true);
+    expect((await og(null, ghost)).equals(wiredGeneric)).toBe(true);
+    // Each host's denials all get that host's generic card.
+    const priv = await put(mk(1, [["visibility", "private"]], "private image words"));
+    expect((await og("soot.win", nevent(priv))).equals(sootGeneric)).toBe(true);
+    expect((await og("thewired.app", nevent(priv))).equals(wiredGeneric)).toBe(true);
+  });
 });
 
 describe("GET /embed/<entity>", () => {
@@ -658,15 +883,33 @@ describe("GET /embed/<entity>", () => {
     expect(csp).toContain("frame-ancestors *");
     expect(csp).toContain("script-src 'none'");
     expect(res.headers["x-frame-options"]).toBeUndefined();
+
+    const wired = await server.inject({ method: "GET", url: `/embed/${nevent(note)}`, headers: WIRED });
+    expect(wired.statusCode).toBe(200);
+    expect(wired.payload).toContain('<p class="text">embed me</p>');
+    expect(wired.payload).toContain('<a class="brand" href="https://thewired.app" target="_blank" rel="noopener">');
+    expect(wired.payload).toContain(`<a href="https://thewired.app/${nevent(note)}" target="_blank" rel="noopener">View on The Wired ↗</a>`);
+    expect(wired.payload).not.toContain("<script");
+    expect(wired.payload).not.toContain('class="wordmark"');
+    expect(String(wired.headers["content-security-policy"])).toBe(csp);
+    expect(res.payload).not.toContain("View on The Wired");
   });
 
   it("is the same generic card for every denial", async () => {
     const priv = await put(mk(1, [["h", "s"]], "hidden embed"));
-    const a = (await server.inject({ method: "GET", url: `/embed/${nevent(priv)}` })).payload;
-    const b = (await server.inject({ method: "GET", url: `/embed/${nip19.neventEncode({ id: "0".repeat(64) })}` })).payload;
-    expect(a).toBe(b);
-    expect(a).toContain("nothing to see here.");
+    const embed = async (entity: string, host: { host: string }) =>
+      (await server.inject({ method: "GET", url: `/embed/${entity}`, headers: host })).payload;
+    const ghost = nip19.neventEncode({ id: "0".repeat(64) });
+    const a = await embed(nevent(priv), WIRED);
+    expect(a).toBe(await embed(ghost, WIRED));
+    expect(a).toContain('<p class="stub">Nothing to see here</p>');
     expect(a).not.toContain("hidden embed");
+    expect(a).not.toContain("View on The Wired");
+    const s = await embed(nevent(priv), SOOT);
+    expect(s).toBe(await embed(ghost, SOOT));
+    expect(s).toContain("nothing to see here.");
+    expect(s).not.toContain("hidden embed");
+    expect(s).not.toBe(a);
   });
 });
 
@@ -735,11 +978,14 @@ describe("GET /public/events/:entity (JSON)", () => {
 });
 
 describe("share assets", () => {
-  it("serves the fonts and grain same-origin with a long cache", async () => {
+  it("serves both designs' fonts and images same-origin with a long cache", async () => {
     for (const [path, type] of [
       ["/_share/v1/fonts/nunito-800.woff2", "font/woff2"],
       ["/_share/v1/fonts/jetbrains-mono.woff2", "font/woff2"],
       ["/_share/v1/img/grain.png", "image/png"],
+      ["/_share/v1/fonts/geist.woff2", "font/woff2"],
+      ["/_share/v1/fonts/wired-wordmark.woff2", "font/woff2"],
+      ["/_share/v1/img/wired-logo.png", "image/png"],
     ]) {
       const res = await server.inject({ method: "GET", url: path });
       expect(res.statusCode, path).toBe(200);
@@ -747,11 +993,18 @@ describe("share assets", () => {
       expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
       expect(res.rawPayload.length).toBeGreaterThan(1000);
     }
-    expect((await server.inject({ method: "GET", url: "/_share/v1/fonts/nunito-800.ttf" })).statusCode).toBe(404);
+    // The preview image's TTF copies are not served.
+    for (const ttf of ["nunito-800.ttf", "geist-400.ttf", "geist-600.ttf", "wired-wordmark.ttf"]) {
+      expect((await server.inject({ method: "GET", url: `/_share/v1/fonts/${ttf}` })).statusCode, ttf).toBe(404);
+    }
     expect((await server.inject({ method: "GET", url: "/_share/v1/../../package.json" })).statusCode).toBe(404);
     for (const name of ["__proto__", "constructor", "toString", "hasOwnProperty"]) {
       expect((await server.inject({ method: "GET", url: `/_share/v1/${name}` })).statusCode, name).toBe(404);
     }
+  });
+
+  it("every name is one the edge passes: lowercase letters, digits, / . _ -", () => {
+    for (const name of Object.keys(SHARE_ASSET_FILES)) expect(name).toMatch(/^[a-z0-9/._-]+$/);
   });
 
   it("the pages load them from their own origin", async () => {
@@ -761,5 +1014,20 @@ describe("share assets", () => {
     expect(html).toContain("prefers-color-scheme:light");
     expect(html).toContain("--muted:#6b6862");
     expect(html).not.toContain("<script");
+
+    const wired = await missingPage(WIRED);
+    expect(wired).toContain('url("/_share/v1/fonts/geist.woff2")');
+    expect(wired).toContain('url("/_share/v1/fonts/wired-wordmark.woff2")');
+    expect(wired).toContain('src="/_share/v1/img/wired-logo.png"');
+    expect(wired).toContain("prefers-color-scheme:light");
+    expect(wired).toContain("--bg:hsl(228 10% 6.5%)");
+    expect(wired).toContain("--bg:hsl(220 16% 97.5%)");
+    expect(wired).not.toContain("<script");
+    // Every file a page names is one that is served.
+    for (const page of [html, wired]) {
+      const named = [...page.matchAll(/\/_share\/v1\/([a-z0-9/._-]+)/g)].map((m) => m[1]);
+      expect(named.length).toBeGreaterThan(1);
+      for (const name of named) expect(Object.keys(SHARE_ASSET_FILES), name).toContain(name);
+    }
   });
 });
