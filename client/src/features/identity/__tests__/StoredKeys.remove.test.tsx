@@ -6,9 +6,14 @@
  * It is the person's own choice, behind a second step that says what it
  * costs, and it counts only when the keystore says no copy is left. No
  * session is involved: nothing here logs anyone in or out.
+ *
+ * Nobody has unlocked such a key, so the keystore has the operating system
+ * check who is at the computer before it deletes anything. That happens
+ * inside the one keystore call: the page sees the call wait, and then either
+ * that the key is gone or why it is not.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { npubEncode } from "nostr-tools/nip19";
 
@@ -386,6 +391,130 @@ describe("a removal the keystore refuses", () => {
     const error = await screen.findByTestId("remove-stored-key-error");
     expect(error).toHaveTextContent("The key was not removed. It is still on this computer.");
     expect(row(B)).toBeInTheDocument();
+  });
+});
+
+// The keystore's own check, made after Remove is pressed and before anything
+// is deleted (`removal_gate` in keystore.rs; the texts below are the ones it
+// sends). The page takes no part in it and cannot skip it.
+describe("the system check the keystore makes before it removes the key", () => {
+  const CANCELLED = "the system check was cancelled";
+  const FAILED = "the system could not confirm it's you: Authentication failed";
+  const NO_WAY_TO_CHECK =
+    "this computer has no way to confirm it's you: log in to this account first, then remove its key when you log out";
+
+  /** The keystore holds its answer back, as it does while the system prompt is up. */
+  function keystoreThatWaits() {
+    const answer: { removed: () => void; refused: (reason: string) => void } = { removed: () => {}, refused: () => {} };
+    h.invoke.mockImplementation((cmd: string, args?: { pubkey?: string }) => {
+      if (cmd !== "keystore_delete_key") return Promise.resolve();
+      return new Promise<void>((resolve, reject) => {
+        answer.removed = () => {
+          h.stored = h.stored.filter((pk) => pk !== args?.pubkey);
+          resolve();
+        };
+        answer.refused = reject;
+      });
+    });
+    return answer;
+  }
+
+  async function pressRemoveFor(pubkey: string) {
+    render(<StoredKeys onPick={vi.fn()} />);
+    await userEvent.click(await removeControl(pubkey));
+    await screen.findByTestId("key-removal-warning");
+    await userEvent.click(confirmRemove());
+  }
+
+  it("comes after the warning and the tick, in the one call that removes", async () => {
+    h.backupStatus.mockResolvedValue(status(false));
+    const answer = keystoreThatWaits();
+    render(<StoredKeys onPick={vi.fn()} />);
+    await userEvent.click(await removeControl(B));
+    await screen.findByTestId("key-removal-warning");
+
+    // Nothing has reached the keystore: no prompt can be up yet.
+    expect(deleteCalls()).toHaveLength(0);
+    await userEvent.click(screen.getByRole("checkbox"));
+    expect(deleteCalls()).toHaveLength(0);
+    await userEvent.click(confirmRemove());
+
+    // One call, for that key, with nothing that could tell the keystore to skip its check.
+    expect(deleteCalls()).toEqual([["keystore_delete_key", { pubkey: B }]]);
+    await act(async () => answer.removed());
+    await vi.waitFor(() => expect(row(B)).toBeNull());
+  });
+
+  it("while the computer is asking, nothing is removed and the dialog stays as it is", async () => {
+    const answer = keystoreThatWaits();
+    await pressRemoveFor(B);
+
+    const box = within(await dialog());
+    expect(box.getByRole("button", { name: /remove key$/i })).toBeDisabled();
+    expect(box.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByTestId("remove-stored-key-dialog")).toBeInTheDocument();
+    expect(deleteCalls()).toHaveLength(1);
+    expect(row(B)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/was removed/i);
+    expect(h.forgetSignedOutAccount).not.toHaveBeenCalled();
+
+    await act(async () => answer.refused(CANCELLED));
+    expect(await screen.findByTestId("remove-stored-key-error")).toBeInTheDocument();
+  });
+
+  it("a cancelled check says so, keeps the key, and can be tried again from the same dialog", async () => {
+    const answer = keystoreThatWaits();
+    await pressRemoveFor(B);
+    await act(async () => answer.refused(CANCELLED));
+
+    const error = await screen.findByTestId("remove-stored-key-error");
+    expect(error).toHaveAttribute("role", "alert");
+    expect(error).toHaveTextContent(`The key was not removed (${CANCELLED}). It is still on this computer.`);
+    expect(row(B)).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(document.body).not.toHaveTextContent(/was removed/i);
+    expect(h.forgetSignedOutAccount).not.toHaveBeenCalled();
+    expectNoSessionTouched();
+
+    // The buttons work again. A second try asks the keystore again, and so the system.
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    await userEvent.click(confirmRemove());
+    expect(screen.queryByTestId("remove-stored-key-error")).toBeNull();
+    expect(deleteCalls()).toHaveLength(2);
+    await act(async () => answer.removed());
+
+    await vi.waitFor(() => expect(row(B)).toBeNull());
+    expect(await screen.findByRole("status")).toHaveTextContent(`The key for ${short(B)} was removed from this computer.`);
+    expect(row(A)).toBeInTheDocument();
+  });
+
+  it("a check that failed says what the system said", async () => {
+    h.invoke.mockRejectedValue(FAILED);
+    await pressRemoveFor(B);
+
+    const error = await screen.findByTestId("remove-stored-key-error");
+    expect(error).toHaveTextContent(`The key was not removed (${FAILED}). It is still on this computer.`);
+    expect(row(B)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/was removed/i);
+  });
+
+  it("a computer with no way to check refuses, and says how the key can be removed instead", async () => {
+    h.invoke.mockRejectedValue(NO_WAY_TO_CHECK);
+    await pressRemoveFor(B);
+
+    const error = await screen.findByTestId("remove-stored-key-error");
+    expect(error).toHaveTextContent(/was not removed/i);
+    expect(error).toHaveTextContent("this computer has no way to confirm it's you");
+    expect(error).toHaveTextContent("log in to this account first, then remove its key when you log out");
+    expect(error).toHaveTextContent(/still on this computer/i);
+
+    // Still offered, so that way is open: its row logs in to it.
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(row(B)).toBeInTheDocument();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(h.forgetSignedOutAccount).not.toHaveBeenCalled();
+    expectNoSessionTouched();
   });
 });
 

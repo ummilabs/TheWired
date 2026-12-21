@@ -37,6 +37,13 @@ interface RemoveStoredKeyDialogProps {
  *
  * The key is never shown here, so nothing here records a backup.
  *
+ * Pressing Remove is not the last word. Nobody has unlocked this key, so
+ * the keystore has the operating system check who is at the computer (Touch
+ * ID, the system password, Windows Hello) before it deletes anything. That
+ * prompt belongs to the keystore, not to this dialog, which only waits for
+ * the answer; where the computer has no such check the keystore refuses, and
+ * its reason says to log in and remove the key at logout.
+ *
  * The key counts as removed only if the keystore says no copy is left
  * (`removeStoredKey`). Otherwise its reason is shown, the dialog stays, and
  * the list still offers the account.

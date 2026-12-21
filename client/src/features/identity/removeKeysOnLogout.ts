@@ -22,6 +22,13 @@ import { endMediaSessionsForAccountChange } from "@/features/calling/accountChan
  * no copy is left. If it says otherwise nothing else happens and the caller
  * shows the reason: carrying on would look like the key was gone when it is
  * not.
+ *
+ * The keystore also decides who may ask. A key that has not been unlocked
+ * since the app started (every key the list offers) goes only after the
+ * operating system has checked who is at the computer: the keystore puts up
+ * that prompt itself, inside the call made here, and nothing sent from this
+ * file can skip it. A check that is cancelled, fails or cannot be made is one
+ * more reason the key was not removed, and reaches the caller like any other.
  */
 
 /** A key the keystore did not remove. Its account is as it was: still signed in, or still offered. */
@@ -85,7 +92,9 @@ export async function logOutRemovingKeys({ pubkeys, activePubkey, logOut }: Remo
  * (`logOutRemovingKeys`), which ends its call and signs it out first.
  *
  * Resolves only when the keystore said no copy is left. Otherwise throws
- * `KeyNotRemovedError` with its reason, and the key is still offered.
+ * `KeyNotRemovedError` with its reason, and the key is still offered. The
+ * call can stay open for as long as the system prompt does: the keystore asks
+ * for it before deleting a key nobody has unlocked.
  */
 export async function removeStoredKey(pubkey: string): Promise<void> {
   const { pubkey: active, accounts } = store.getState().identity;

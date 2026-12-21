@@ -1,21 +1,29 @@
-// OS authentication for revealing the identity key.
+// OS authentication of the device owner.
 //
-// `keystore_get_secret_key` is the one command that hands the raw key to the
-// webview. Before it does, the device owner proves presence the way the OS
-// asks for it everywhere else:
+// Two things in the keystore wait for it:
+//
+// - `keystore_get_secret_key`, the one command that hands the raw key to the
+//   webview.
+// - `keystore_delete_key`, for a key nobody has unlocked in this run (a row of
+//   the list of stored keys): removing it ends the account for anyone without
+//   a backup.
+//
+// The device owner proves presence the way the OS asks for it everywhere else:
 //
 // - macOS: LocalAuthentication, policy `DeviceOwnerAuthentication` (Touch ID,
 //   Apple Watch or the login password). This runs for every keychain tier, not
 //   only for the Touch ID item, so a key that landed in a weaker tier is not
-//   easier to reveal.
+//   easier to reveal or to remove.
 // - Windows: Windows Hello (`UserConsentVerifier`), parented to the app window,
 //   when the device has Hello set up.
 // - Everywhere else, or when the OS has no way to authenticate the user right
-//   now, the native confirm dialog that runs first is the floor.
+//   now, the answer is `Unavailable`, and each caller decides what that means:
+//   the reveal goes on, because the native confirm dialog it shows first is
+//   its floor (`reveal_gate`); the removal is refused, because it has no such
+//   floor (`removal_gate`).
 //
-// A cancelled or failed check refuses the reveal. It never falls back to a
-// weaker check: `reveal_gate` in keystore.rs only lets `Verified` and
-// `Unavailable` through.
+// A cancelled or failed check refuses both. Neither ever falls back to a
+// weaker check.
 
 /// What the OS said about the device owner.
 #[derive(Debug, Clone, PartialEq, Eq)]
