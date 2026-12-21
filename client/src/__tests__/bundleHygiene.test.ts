@@ -201,6 +201,15 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("the HTTP plugin stays out of the startup bundle", () => {
+  // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
+  // their first request long after startup, and load it with import() then.
+  // One static import anywhere puts it back in the `vendor` chunk.
+  it("@tauri-apps/plugin-http is never imported statically", () => {
+    expect(offenders((s) => s === "@tauri-apps/plugin-http", () => false)).toEqual([]);
+  });
+});
+
 describe("the OS notification layer stays out of the startup bundle", () => {
   // osNotify.ts and osBadge.ts are reached through the lazy OsIntegration
   // chunk (hooks) and through import() in the store middleware. The settings

@@ -1,13 +1,18 @@
 import { buildBlossomUploadAuth, sameServerOrigin, type UploadPlan } from "@ishtarservices/core";
 import { getSigner, getSignerTimeoutMs } from "@/lib/nostr/loginFlow";
 import { signingQueue } from "@/lib/nostr/signingQueue";
-import { fetch as tauriPluginFetch } from "@tauri-apps/plugin-http";
 import { getApiBaseUrl } from "./client";
 
 /** Tauri's HTTP plugin bypasses CORS in the desktop app; the browser preview
- *  has no `invoke` bridge, so use window.fetch there. */
+ *  has no `invoke` bridge, so use window.fetch there. The plugin is loaded on
+ *  the first request: this module is in the startup bundle, the plugin is not. */
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const tauriFetch: typeof fetch = isTauri ? (tauriPluginFetch as unknown as typeof fetch) : (...a) => fetch(...a);
+const tauriFetch: typeof fetch = isTauri
+  ? async (...a) => {
+      const { fetch: pluginFetch } = await import("@tauri-apps/plugin-http");
+      return (pluginFetch as unknown as typeof fetch)(...a);
+    }
+  : (...a) => fetch(...a);
 
 export interface BlossomUploadResult {
   url: string;
