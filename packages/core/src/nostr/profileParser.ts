@@ -60,6 +60,7 @@ export function parseProfile(event: NostrEvent): ParsedProfile | null {
   // These three land in href/src attributes on every client. The explicit keys
   // below override the raw copy in `preserved`, so a rejected value is absent
   // from the parsed profile (and from a later republish) rather than leaking.
+  // `website` also takes a bare host ("soot.win"), read as https.
   return {
     ...preserved,
     name: str(obj.name),
@@ -70,9 +71,84 @@ export function parseProfile(event: NostrEvent): ParsedProfile | null {
     nip05: str(obj.nip05),
     lud16: str(obj.lud16),
     lud06: str(obj.lud06),
-    website: httpUrl(obj.website),
+    website: websiteUrl(obj.website),
     created_at: event.created_at,
   };
+}
+
+/** A bare website's authority: a named host (dot-separated labels of letters,
+ *  digits and inner hyphens; a letter or "xn--" top level) and an optional
+ *  port. No IP literal, no "localhost", no `user@`. */
+const BARE_AUTHORITY_RE =
+  /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?$/i;
+
+/** Bidi controls, zero-width and invisible characters (soft hyphen, Arabic
+ *  letter mark included): they can make a website read as one address while
+ *  it opens another, and a website never needs them. */
+const INVISIBLE_RE = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+const MAX_URL_LEN = 2048;
+
+/**
+ * A profile's `website`, as an href whose text says where it goes.
+ *
+ * An absolute `http://`/`https://` URL is kept exactly as published (see
+ * `httpUrl`), unless it has a `user@` part ("https://soot.win@evil.example"
+ * reads as soot.win and opens evil.example) or anything but exactly "//"
+ * before the host ("http:soot.win" resolves against the page it is shown
+ * on; "https:///soot.win@evil.example" hides its user@ behind a slash).
+ *
+ * A website typed without a scheme — a bare host ("soot.win",
+ * "www.example.com/tapes") or a protocol-relative "//soot.win", as many
+ * profiles carry it — comes back with `https://` in front, so every client
+ * gets an absolute href and a republish keeps the website instead of
+ * deleting it. Its host part must be a named host (see BARE_AUTHORITY_RE).
+ * An http-only site typed bare is read as https: the value never said which.
+ *
+ * Backslashes, bidi controls and zero-width characters drop the value in
+ * either form, as does anything `httpUrl` drops.
+ */
+export function websiteUrl(v: unknown): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.trim();
+  if (!s) return undefined;
+  // A backslash reads as "/" to the URL parser but not to a person.
+  if (s.includes("\\") || INVISIBLE_RE.test(s)) return undefined;
+
+  if (/^https?:/i.test(s)) {
+    // Exactly two slashes, then the host: WHATWG skips extra slashes, so
+    // "https:///soot.win@evil.example" would hide its user@ part from the
+    // authority check below.
+    if (!/^https?:\/\/[^/]/i.test(s)) return undefined;
+    const absolute = httpUrl(s);
+    if (absolute === undefined) return undefined;
+    const authority = absolute.replace(/^https?:\/\//i, "").split(/[/?#]/, 1)[0];
+    if (authority.includes("@")) return undefined;
+    // And as the parser reads it, for any runtime that agrees with WHATWG.
+    try {
+      const u = parseUrl(absolute);
+      if (u.username || u.password) return undefined;
+    } catch {
+      return undefined;
+    }
+    return absolute;
+  }
+
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f\s]/.test(s)) return undefined;
+  const rest = s.startsWith("//") ? s.slice(2) : s;
+  // Checked before parsing: WHATWG quietly accepts "@soot.win" and "///soot.win".
+  const authority = rest.split(/[/?#]/, 1)[0];
+  if (!BARE_AUTHORITY_RE.test(authority)) return undefined;
+  const candidate = `https://${rest}`;
+  // The cap holds for what is stored: a republish writes the candidate, and
+  // the next read must accept it again or the website is lost.
+  if (candidate.length > MAX_URL_LEN) return undefined;
+  try {
+    if (parseUrl(candidate).protocol !== "https:") return undefined;
+  } catch {
+    return undefined;
+  }
+  return candidate;
 }
 
 /**
@@ -80,11 +156,12 @@ export function parseProfile(event: NostrEvent): ParsedProfile | null {
  * anything else — `javascript:`, `data:`, protocol-relative `//host`, a bare
  * domain, a relative path — is dropped. Returns the author's string (not the
  * WHATWG-normalized form) so a valid URL is preserved exactly as published.
+ * Used for picture and banner; `website` goes through `websiteUrl`.
  */
 export function httpUrl(v: unknown): string | undefined {
   if (typeof v !== "string") return undefined;
   const s = v.trim();
-  if (!s || s.length > 2048) return undefined;
+  if (!s || s.length > MAX_URL_LEN) return undefined;
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f\s]/.test(s)) return undefined;
   try {
