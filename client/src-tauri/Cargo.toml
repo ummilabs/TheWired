@@ -74,7 +74,9 @@ objc2 = "0.6"
 # LocalAuthentication (Touch ID or the login password) before the secret key is
 # revealed (os_auth.rs).
 objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "LAContext", "LAError", "block2"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError"] }
+# NSProcessInfo: the activity that keeps a hidden app from being napped
+# (background/awake.rs).
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSError", "NSProcessInfo"] }
 block2 = "0.6"
 
 # Windows/Linux: keyring fallback
