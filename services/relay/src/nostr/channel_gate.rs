@@ -99,51 +99,56 @@ pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
 
 /// SQL yielding `(id, space_id, default_chat)` for every channel the reader
 /// `{pk}` (a SQL text expression) may not view, in the spaces they belong to.
+/// Set-based (a few hash joins over the reader's spaces), so it stays cheap
+/// on every stored query: most spaces have no VIEW_CHANNEL overrides at all.
 pub fn pg_hidden_channels_sql(pk: &str) -> String {
-    let roles_vote = |effect: &str| {
-        format!(
-            "EXISTS (SELECT 1 FROM app.channel_overrides o \
-               JOIN app.member_roles mr ON mr.role_id = o.role_id AND mr.space_id = c.space_id AND mr.pubkey = {pk} \
-               JOIN app.space_roles r ON r.id = o.role_id AND r.space_id = c.space_id AND NOT r.is_default \
-              WHERE o.channel_id = c.id AND o.permission = 'VIEW_CHANNEL' AND o.effect = '{effect}')"
-        )
-    };
-    let everyone_vote = |effect: &str| {
-        format!(
-            "EXISTS (SELECT 1 FROM app.channel_overrides o \
-               JOIN app.space_roles d ON d.id = o.role_id AND d.space_id = c.space_id AND d.is_default \
-              WHERE o.channel_id = c.id AND o.permission = 'VIEW_CHANNEL' AND o.effect = '{effect}')"
-        )
-    };
     format!(
-        "SELECT c.id, c.space_id, \
+        "WITH ms AS (SELECT space_id FROM app.space_members WHERE pubkey = {pk}), \
+         open_spaces AS ( \
+            SELECT ms.space_id FROM ms \
+             WHERE NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = ms.space_id AND s.creator_pubkey = {pk}) \
+               AND NOT EXISTS (SELECT 1 FROM app.member_roles mr \
+                                 JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
+                                WHERE mr.space_id = ms.space_id AND mr.pubkey = {pk} AND r.is_admin)), \
+         held AS ( \
+            SELECT r.id, r.space_id, r.is_default FROM app.member_roles mr \
+              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
+              JOIN open_spaces os ON os.space_id = mr.space_id \
+             WHERE mr.pubkey = {pk}), \
+         defaults AS ( \
+            SELECT d.id, d.space_id FROM app.space_roles d \
+              JOIN open_spaces os ON os.space_id = d.space_id \
+             WHERE d.is_default), \
+         view_base AS ( \
+            SELECT os.space_id FROM open_spaces os \
+             WHERE NOT EXISTS (SELECT 1 FROM defaults d WHERE d.space_id = os.space_id) \
+                OR EXISTS (SELECT 1 FROM defaults d JOIN app.role_permissions p ON p.role_id = d.id \
+                            WHERE d.space_id = os.space_id AND p.permission = 'VIEW_CHANNEL') \
+                OR EXISTS (SELECT 1 FROM held h JOIN app.role_permissions p ON p.role_id = h.id \
+                            WHERE h.space_id = os.space_id AND p.permission = 'VIEW_CHANNEL')), \
+         everyone_votes AS ( \
+            SELECT o.channel_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
+              FROM app.channel_overrides o JOIN defaults d ON d.id = o.role_id \
+             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id), \
+         role_votes AS ( \
+            SELECT o.channel_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
+              FROM app.channel_overrides o JOIN held h ON h.id = o.role_id AND NOT h.is_default \
+             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id) \
+         SELECT c.id, c.space_id, \
                 c.id = (SELECT dc.id FROM app.space_channels dc \
                          WHERE dc.space_id = c.space_id AND dc.is_default AND dc.type = 'chat' \
                          ORDER BY dc.position LIMIT 1) AS default_chat \
            FROM app.space_channels c \
-           JOIN app.space_members sm ON sm.space_id = c.space_id AND sm.pubkey = {pk} \
-          WHERE NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = c.space_id AND s.creator_pubkey = {pk}) \
-            AND NOT EXISTS (SELECT 1 FROM app.member_roles mr \
-                              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
-                             WHERE mr.space_id = c.space_id AND mr.pubkey = {pk} AND r.is_admin) \
-            AND NOT (CASE \
-                WHEN {roles_allow} THEN TRUE \
-                WHEN {roles_deny} THEN FALSE \
-                WHEN {everyone_allow} THEN TRUE \
-                WHEN {everyone_deny} THEN FALSE \
-                ELSE (NOT EXISTS (SELECT 1 FROM app.space_roles d WHERE d.space_id = c.space_id AND d.is_default) \
-                      OR EXISTS (SELECT 1 FROM app.role_permissions p \
-                                   JOIN app.space_roles d ON d.id = p.role_id AND d.space_id = c.space_id AND d.is_default \
-                                  WHERE p.permission = 'VIEW_CHANNEL') \
-                      OR EXISTS (SELECT 1 FROM app.member_roles mr \
-                                   JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
-                                   JOIN app.role_permissions p ON p.role_id = r.id \
-                                  WHERE mr.space_id = c.space_id AND mr.pubkey = {pk} AND p.permission = 'VIEW_CHANNEL')) \
-            END)",
-        roles_allow = roles_vote("allow"),
-        roles_deny = roles_vote("deny"),
-        everyone_allow = everyone_vote("allow"),
-        everyone_deny = everyone_vote("deny"),
+           JOIN open_spaces os ON os.space_id = c.space_id \
+           LEFT JOIN everyone_votes ev ON ev.channel_id = c.id \
+           LEFT JOIN role_votes rv ON rv.channel_id = c.id \
+          WHERE NOT (CASE \
+                WHEN rv.allow THEN TRUE \
+                WHEN rv.deny THEN FALSE \
+                WHEN ev.allow THEN TRUE \
+                WHEN ev.deny THEN FALSE \
+                ELSE EXISTS (SELECT 1 FROM view_base vb WHERE vb.space_id = c.space_id) \
+            END)"
     )
 }
 
