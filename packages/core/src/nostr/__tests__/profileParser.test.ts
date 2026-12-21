@@ -3,6 +3,7 @@ import {
   parseProfile,
   profileDisplayName,
   buildProfileEvent,
+  websiteUrl,
 } from "../profileParser";
 import type { NostrEvent } from "@ishtarservices/shared-types";
 
@@ -173,13 +174,18 @@ describe("parseProfile — URL field hardening", () => {
     expect(p?.banner).toBeUndefined();
   });
 
-  it("drops protocol-relative and relative URLs (they resolve against the app origin)", () => {
+  it("drops protocol-relative and relative picture/banner URLs (they resolve against the app origin)", () => {
     const p = parseProfile(
-      k0(JSON.stringify({ website: "//evil.example/x", picture: "/local/path.png", banner: "evil.example/b.jpg" })),
+      k0(JSON.stringify({ picture: "//evil.example/p.png", banner: "evil.example/b.jpg" })),
     );
-    expect(p?.website).toBeUndefined();
     expect(p?.picture).toBeUndefined();
     expect(p?.banner).toBeUndefined();
+  });
+
+  it("drops a relative website path", () => {
+    for (const website of ["/local/path", "./x", "../x"]) {
+      expect(parseProfile(k0(JSON.stringify({ website })))?.website).toBeUndefined();
+    }
   });
 
   it("drops URLs with embedded control characters or whitespace-only values", () => {
@@ -199,5 +205,100 @@ describe("parseProfile — URL field hardening", () => {
   it("the sanitized value overrides the raw preserved field", () => {
     const p = parseProfile(k0(JSON.stringify({ website: "javascript:alert(1)", name: "Luna" })));
     expect((p as unknown as Record<string, unknown>).website).toBeUndefined();
+  });
+});
+
+describe("parseProfile — a website as people type it", () => {
+  // Many profiles carry "website": "soot.win" — no scheme. It is read as an
+  // https link (an absolute href every client can use), never dropped.
+  const website = (value: unknown) => parseProfile(k0(JSON.stringify({ website: value })))?.website;
+
+  it("reads a bare host as https", () => {
+    expect(website("soot.win")).toBe("https://soot.win");
+    expect(website("  www.Example.com/tapes  ")).toBe("https://www.Example.com/tapes");
+    expect(website("sub.example.co.uk/a?b=1#c")).toBe("https://sub.example.co.uk/a?b=1#c");
+    expect(website("soot.win:8443/x")).toBe("https://soot.win:8443/x");
+    expect(website("xn--bcher-kva.example")).toBe("https://xn--bcher-kva.example");
+  });
+
+  it("reads a protocol-relative website as https", () => {
+    expect(website("//soot.win")).toBe("https://soot.win");
+    expect(website("//evil.example/x")).toBe("https://evil.example/x");
+  });
+
+  it("still keeps an absolute http(s) website exactly as published", () => {
+    expect(website("http://soot.win")).toBe("http://soot.win");
+    expect(website("HTTPS://Soot.Win/A")).toBe("HTTPS://Soot.Win/A");
+  });
+
+  it("drops a value that does not name a host", () => {
+    for (const value of [
+      "my site",
+      "soot",
+      "localhost",
+      "localhost:3000",
+      "127.0.0.1",
+      "192.168.1.1:8080/admin",
+      "[::1]",
+      "soot.w",
+      "soot.win.",
+      "-soot.win",
+      ".soot.win",
+      "///soot.win",
+      "@soot.win",
+      "",
+      "   ",
+      42,
+      null,
+    ]) {
+      expect(website(value), JSON.stringify(value)).toBeUndefined();
+    }
+  });
+
+  it("drops other schemes, credentials, backslashes and control characters", () => {
+    for (const value of [
+      "javascript:alert(1)",
+      "JavaScript:alert(1)",
+      "javascript:1",
+      "data:text/html,hi",
+      "vbscript:msgbox",
+      "mailto:me@soot.win",
+      "ftp://soot.win",
+      "nostr:npub1xyz",
+      "intent://soot.win#Intent;end",
+      "user@soot.win",
+      "user:pass@soot.win",
+      "//user@soot.win",
+      "soot.win\\@evil.example",
+      "soot.win/\n<script>",
+      "soot.win/\u0000x",
+      "soot.win/a b",
+    ]) {
+      expect(website(value), JSON.stringify(value)).toBeUndefined();
+    }
+  });
+
+  it("drops a bare host over 2048 characters", () => {
+    expect(website(`soot.win/${"a".repeat(2040)}`)).toBeUndefined();
+  });
+
+  it("keeps picture and banner strict: a bare host there is still dropped", () => {
+    const p = parseProfile(k0(JSON.stringify({ picture: "cdn.example/p.png", banner: "//cdn.example/b.jpg" })));
+    expect(p?.picture).toBeUndefined();
+    expect(p?.banner).toBeUndefined();
+  });
+
+  it("a republish keeps a bare-host website (as https) instead of deleting it", () => {
+    const base = parseProfile(k0(JSON.stringify({ name: "soot", website: "soot.win" })))!;
+    const event = buildProfileEvent("a".repeat(64), { about: "no labels." }, base);
+    expect(JSON.parse(event.content)).toEqual({ name: "soot", about: "no labels.", website: "https://soot.win" });
+  });
+});
+
+describe("websiteUrl", () => {
+  it("is exported for clients that read a website outside parseProfile", () => {
+    expect(websiteUrl("soot.win")).toBe("https://soot.win");
+    expect(websiteUrl("https://soot.win")).toBe("https://soot.win");
+    expect(websiteUrl("javascript:alert(1)")).toBeUndefined();
   });
 });
