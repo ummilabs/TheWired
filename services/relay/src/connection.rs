@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 use tokio::sync::Mutex;
 
 use crate::nostr::access;
+use crate::nostr::channel_gate;
 use crate::nostr::event::Event;
 use crate::nostr::report_gate;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate};
@@ -16,47 +17,93 @@ use crate::protocol::handler;
 use crate::protocol::nip42;
 use crate::server::AppState;
 
-/// How long the per-connection membership cache is trusted before we re-query
-/// `app.space_members`. The publish-side gate (handler.rs) enforces membership
-/// authoritatively per-EVENT, so this cache only governs *receiving*. A 30 s
+/// How long the per-connection space view (memberships + channel limits,
+/// [`SpaceViewCache`]) is trusted before we re-query it. The publish-side gate
+/// (handler.rs) enforces membership authoritatively per-EVENT, so this cache
+/// only governs *receiving*. A 30 s
 /// staleness window means a kicked user keeps reading their old channels for
 /// at most 30 s before they're cut off, even if they hold an open WebSocket.
 /// Refresh is *lazy* — only triggered when an h-tagged event is about to be
 /// forwarded — so idle connections do not poll the DB.
 const MEMBERSHIP_TTL: Duration = Duration::from_secs(30);
 
-/// If `last_refresh` is older than [`MEMBERSHIP_TTL`], re-query the membership
-/// set from `app.space_members`. Failures are logged and leave the cache
-/// untouched (and the timestamp un-bumped, so we'll retry on the next call).
-/// Returns `true` if a refresh happened.
-async fn maybe_refresh_memberships(
-    state: &Arc<AppState>,
-    authed_pubkey: &Option<String>,
-    space_memberships: &mut HashSet<String>,
-    last_refresh: &mut Instant,
-) -> bool {
-    let pk = match authed_pubkey {
-        Some(pk) => pk,
-        None => return false,
-    };
-    if last_refresh.elapsed() < MEMBERSHIP_TTL {
-        return false;
+/// After a failed space-view refresh, how long to wait before the next try
+/// (so a database outage costs one query per socket per interval, not one per
+/// live event).
+const SPACE_VIEW_RETRY: Duration = Duration::from_secs(5);
+
+/// One socket's view of its reader's spaces, for live delivery: the groups
+/// they belong to and their channel limits there (`nostr::channel_gate`).
+/// Both come from ONE statement and are only ever replaced together, so the
+/// limits a live event is judged with always describe the same moment as the
+/// membership set it is judged with. (Kept apart, a socket could pair "member
+/// of S" with limits read before the join — or after a leave — and pass S's
+/// hidden channels.)
+#[derive(Default)]
+struct SpaceViewCache {
+    memberships: HashSet<String>,
+    limits: channel_gate::ChannelLimits,
+    /// When the view was read; `None` while unknown or ended early.
+    refreshed_at: Option<Instant>,
+    /// No new attempt before this, after a failure.
+    retry_at: Option<Instant>,
+}
+
+impl SpaceViewCache {
+    /// The view, or `None` while it has never been read (or was ended).
+    fn known(&self) -> Option<(&HashSet<String>, &channel_gate::ChannelLimits)> {
+        self.refreshed_at.map(|_| (&self.memberships, &self.limits))
     }
-    match state.pool.members_of(pk).await {
-        Ok(set) => {
-            *space_memberships = set;
-            *last_refresh = Instant::now();
-            true
+
+    /// Ends the view: the next space event reads it again.
+    fn end(&mut self) {
+        self.refreshed_at = None;
+        self.retry_at = None;
+    }
+}
+
+/// Re-read the reader's space view when it is unknown or older than
+/// [`MEMBERSHIP_TTL`]. Lazy: only when a space event is about to be
+/// forwarded, so idle sockets do not poll the database. A failed read keeps
+/// the old view (still self-consistent) and waits [`SPACE_VIEW_RETRY`]; until
+/// the first read succeeds the caller holds back space events, so a database
+/// hiccup never opens a hidden channel.
+async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<String>, cache: &mut SpaceViewCache) {
+    let Some(pk) = authed_pubkey else { return };
+    if cache.refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
+        return;
+    }
+    if cache.retry_at.is_some_and(|t| Instant::now() < t) {
+        return;
+    }
+    match state.pool.live_space_view(pk).await {
+        Ok((memberships, limits)) => {
+            cache.memberships = memberships;
+            cache.limits = limits;
+            cache.refreshed_at = Some(Instant::now());
+            cache.retry_at = None;
         }
         Err(e) => {
+            cache.retry_at = Some(Instant::now() + SPACE_VIEW_RETRY);
             tracing::warn!(
                 pubkey = &pk[..12.min(pk.len())],
                 error = %e,
-                "Membership refresh failed; keeping stale cache"
+                "Space view refresh failed; keeping the previous one"
             );
-            false
         }
     }
+}
+
+/// The backend's "space settings changed" nudge (ephemeral kind 20900,
+/// `["d", spaceId]`), signed by the ingest key. Roles, channels and members
+/// all decide what a reader may see, so it ends the reader's caches early.
+const SPACE_CONFIG_CHANGED_KIND: i32 = 20900;
+
+/// Does this event tell a reader in `memberships` to drop their caches?
+fn ends_space_caches(state: &AppState, event: &Event, memberships: &HashSet<String>) -> bool {
+    event.kind == SPACE_CONFIG_CHANGED_KIND
+        && state.config.is_ingest(&event.pubkey)
+        && event.get_tag_values("d").iter().any(|d| memberships.contains(d))
 }
 
 /// Maximum incoming WebSocket message size (128 KiB). Enforced at the upgrade
@@ -508,10 +555,11 @@ pub async fn handle_connection(
         crate::protocol::subscription::SubscriptionManager::new(),
     ));
     let mut authed_pubkey: Option<String> = None;
+    // Groups the reader belongs to, as AUTH read them. Live delivery judges
+    // space events with `space_view` instead (memberships and channel limits
+    // read together); this set only stands in until that is first read.
     let mut space_memberships: HashSet<String> = HashSet::new();
-    // Last time `space_memberships` was refreshed from the DB. AUTH populates
-    // the cache and stamps this; lazy refresh in the broadcast path bumps it.
-    let mut memberships_refreshed_at: Instant = Instant::now();
+    let mut space_view = SpaceViewCache::default();
     // Per-connection rate window — always on; nothing else limits WebSocket
     // traffic (the Caddy proxy routes the relay around the gateway).
     let rate_window = Duration::from_secs(state.config.rate_window_secs.max(1));
@@ -631,7 +679,7 @@ pub async fn handle_connection(
                             }
                         }
                         events_received += 1;
-                        let was_authed = authed_pubkey.is_some();
+                        let authed_before = authed_pubkey.clone();
                         let responses = handler::handle_message_tallied(
                             &text,
                             &state,
@@ -643,12 +691,11 @@ pub async fn handle_connection(
                             &mut gates,
                         )
                         .await;
-                        // AUTH success transitions None → Some(pubkey) AND
-                        // populates `space_memberships` from the DB. Bump the
-                        // refresh timestamp so the lazy refresh logic doesn't
-                        // immediately re-query the row we just fetched.
-                        if !was_authed && authed_pubkey.is_some() {
-                            memberships_refreshed_at = Instant::now();
+                        // Another identity: its space view is read afresh. (A
+                        // re-AUTH as the same pubkey keeps the view, which is
+                        // still one consistent snapshot.)
+                        if authed_pubkey != authed_before {
+                            space_view = SpaceViewCache::default();
                         }
 
                         for response in responses {
@@ -704,22 +751,31 @@ pub async fn handle_connection(
                         if broadcast_rx.is_empty() {
                             last_kept_up_at = wrap_gate::unix_now();
                         }
-                        // For h-tagged (space-scoped) events, lazily refresh the
-                        // membership cache if it's older than MEMBERSHIP_TTL —
-                        // otherwise a kicked user holding this socket keeps
-                        // receiving the channel until they reconnect.
-                        if !event.get_tag_values("h").is_empty() {
-                            maybe_refresh_memberships(
-                                &state,
-                                &authed_pubkey,
-                                &mut space_memberships,
-                                &mut memberships_refreshed_at,
-                            ).await;
+                        // The backend's nudge for one of the reader's spaces
+                        // ends their space view early.
+                        let memberships_now = space_view.known().map_or(&space_memberships, |(m, _)| m);
+                        if ends_space_caches(&state, &event, memberships_now) {
+                            space_view.end();
                         }
-
-                        // Visibility check: don't send protected events to unauthorized clients
                         let ctx = handler::read_ctx(&state, &authed_pubkey);
-                        if !is_event_visible_to_ctx(&event, &ctx, &space_memberships) {
+                        let space_event = !event.get_tag_values("h").is_empty();
+                        if space_event && !ctx.serve_all_spaces && ctx.authed.is_some() {
+                            // Space events are judged with one snapshot: the
+                            // groups the reader belongs to and the channels
+                            // they may not view there (nostr::channel_gate),
+                            // re-read lazily so a kicked member stops receiving
+                            // within MEMBERSHIP_TTL. Held back while unknown.
+                            maybe_refresh_space_view(&state, &authed_pubkey, &mut space_view).await;
+                            let Some((memberships, limits)) = space_view.known() else {
+                                continue;
+                            };
+                            if !is_event_visible_to_ctx(&event, &ctx, memberships)
+                                || !channel_gate::channel_visible(&event, limits)
+                            {
+                                continue;
+                            }
+                        } else if !is_event_visible_to_ctx(&event, &ctx, &space_memberships) {
+                            // Visibility check: don't send protected events to unauthorized clients
                             continue;
                         }
                         // Shadowed author (migration 008): only they see it live.
@@ -997,8 +1053,8 @@ mod tests {
         assert!(!is_event_visible_to(&evt, &None, &set_with(&["space_x", "space_y"])));
     }
 
-    /// TTL guard: the lazy refresh should only fire when the cache exceeds
-    /// `MEMBERSHIP_TTL`. We can't drive the actual `maybe_refresh_memberships`
+    /// TTL guard: the lazy refresh should only fire when the view exceeds
+    /// `MEMBERSHIP_TTL`. We can't drive the actual `maybe_refresh_space_view`
     /// here without a DB, but we can sanity-check the arithmetic that decides
     /// whether to skip vs. refresh.
     #[test]

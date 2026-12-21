@@ -5,7 +5,7 @@ import { Button } from "../../../components/ui/Button";
 import { useRoles } from "../useRoles";
 
 const PERMISSION_DESCRIPTIONS: Record<string, string> = {
-  VIEW_CHANNEL: "See this channel in the channel list",
+  VIEW_CHANNEL: "Members see every channel; hide one in that channel's permissions",
   SEND_MESSAGES: "Send messages in text channels",
   EMBED_LINKS: "Preview links and embeds in messages",
   ATTACH_FILES: "Upload images, videos, and files",
