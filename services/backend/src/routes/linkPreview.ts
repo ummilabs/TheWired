@@ -235,16 +235,29 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     return sendPage(request, reply, entityTarget(entity, `/${encodeURIComponent(entity)}`));
   });
 
-  // GET /og/<entity>.png — the preview image for text-only notes and
-  // image-less articles, in the design of the host it is asked on. The gate
-  // applies; anything else (denied, missing, not a note) gets the same generic
-  // card, with the same headers (a different header would be an oracle). Cached for an hour, not for good: a note its
-  // author deletes must drop out of caches, and a card served before a note
-  // reached this server must not stick.
-  server.get<{ Params: { "*": string } }>("/og/*", { onRequest: imageLimit }, async (request, reply) => {
+  // GET /og/<entity>.png and /og/page.png?path=<share page path> — the
+  // preview card (services/share/ogImage.ts), in the design of the host it
+  // is asked on: notes and articles by entity;
+  // music, profiles and spaces by their page path (the edge only routes
+  // `/og/<word>.png`, so the path rides in the query). The gate applies;
+  // anything else (denied, missing, no card of its own) gets the same brand
+  // card, with the same headers (a different header would be an oracle).
+  // Cached for an hour, not for good: a note its author deletes must drop out
+  // of caches, and a card served before a note reached this server must not
+  // stick.
+  server.get<{ Params: { "*": string }; Querystring: { path?: unknown } }>("/og/*", { onRequest: imageLimit }, async (request, reply) => {
     const file = oneSegment(request.params["*"]) ?? "";
-    const entity = file.endsWith(".png") ? file.slice(0, -4) : "";
-    const target = entity ? entityTarget(entity, `/${entity}`) : null;
+    const name = file.endsWith(".png") ? file.slice(0, -4) : "";
+    let target: ShareTarget | null = null;
+    if (name === "page") {
+      const raw = typeof request.query.path === "string" ? request.query.path : "";
+      const at = raw.indexOf("?");
+      const path = at < 0 ? raw : raw.slice(0, at);
+      const query = new URLSearchParams(at < 0 ? "" : raw.slice(at + 1));
+      target = path.startsWith("/") && path.length <= 2000 ? targetForPath(path, query) : null;
+    } else if (name) {
+      target = entityTarget(name, `/${name}`);
+    }
     const page = await pageFor(request, target);
     const png = await renderOgImage(page, siteFor(request).brand);
     return reply

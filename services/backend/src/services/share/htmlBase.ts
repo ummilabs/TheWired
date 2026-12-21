@@ -79,12 +79,19 @@ export function deepLink(path: string): string {
 }
 
 /** The two `theme-color` values a design declares (browser chrome). */
-export interface ThemeColors {
+/** What a page's head says about its host: the browser bar colours (dark and
+ *  light) and the site icons link unfurls show. Constant per host, so each
+ *  host's denial page stays one fixed page. */
+export interface DocumentTheme {
   dark: string;
   light: string;
+  /** 64 px PNG, `rel="icon"`. */
+  icon: string;
+  /** 180 px PNG, `rel="apple-touch-icon"`. */
+  touchIcon: string;
 }
 
-export function documentHtml(head: string, body: string, css: string, theme: ThemeColors): string {
+export function documentHtml(head: string, body: string, css: string, theme: DocumentTheme): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -94,6 +101,8 @@ export function documentHtml(head: string, body: string, css: string, theme: The
 <meta name="theme-color" content="${theme.dark}" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="${theme.light}" media="(prefers-color-scheme: light)">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<link rel="icon" type="image/png" sizes="64x64" href="${theme.icon}">
+<link rel="apple-touch-icon" href="${theme.touchIcon}">
 ${head}
 <style>
 ${css}

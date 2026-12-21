@@ -24,10 +24,14 @@ export const SHARE_ASSET_FILES: Record<string, { file: string; type: string }> =
   "fonts/nunito-sans-700.woff2": { file: "fonts/nunito-sans-700.woff2", type: "font/woff2" },
   "fonts/jetbrains-mono.woff2": { file: "fonts/jetbrains-mono.woff2", type: "font/woff2" },
   "img/grain.png": { file: "img/grain.png", type: "image/png" },
+  // soot.win's site icons.
+  "img/soot-icon-64.png": { file: "img/soot-icon-64.png", type: "image/png" },
+  "img/soot-icon-180.png": { file: "img/soot-icon-180.png", type: "image/png" },
   // The Wired's design (wiredHtml.ts).
   "fonts/geist.woff2": { file: "fonts/geist.woff2", type: "font/woff2" },
   "fonts/wired-wordmark.woff2": { file: "fonts/wired-wordmark.woff2", type: "font/woff2" },
   "img/wired-logo.png": { file: "img/wired-logo.png", type: "image/png" },
+  "img/wired-icon-180.png": { file: "img/wired-icon-180.png", type: "image/png" },
 };
 
 const loaded = new Map<string, Buffer>();
@@ -137,4 +141,27 @@ export function fontsCover(text: string): boolean {
     if (!cov.has(cp)) return false;
   }
   return true;
+}
+
+// Emoji, and the joiners and selectors that build them. The preview fonts have
+// none of these, and a card without its emoji still reads; a card that falls
+// back to a bare avatar does not.
+const EMOJI = /\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator}|[\u200d\ufe0e\ufe0f\u20e3]/gu;
+
+/**
+ * `text` as the preview cards can draw it: emoji taken out, spaces tidied.
+ * Null when nothing is left or the fonts still miss a character (another
+ * script, say); the card then leaves the text out.
+ */
+export function drawable(text: string | null | undefined): string | null {
+  if (!text) return null;
+  const out = text
+    .replace(EMOJI, "")
+    // Invisible, and missing from The Wired's card font.
+    .replace(/\u00ad/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ +([,.!?;:])/g, "$1")
+    .replace(/ *\n */g, "\n")
+    .trim();
+  return out.length > 0 && fontsCover(out) ? out : null;
 }

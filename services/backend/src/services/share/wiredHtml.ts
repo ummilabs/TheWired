@@ -19,7 +19,7 @@ import {
   image,
   segsHtml,
   type SharePlatform,
-  type ThemeColors,
+  type DocumentTheme,
 } from "./htmlBase.js";
 import type {
   ArticlePage,
@@ -37,7 +37,12 @@ const e = escapeHtml;
 const A = SHARE_ASSET_PREFIX;
 
 /** The two page backgrounds, for the browser's own chrome. */
-export const WIRED_THEME_COLORS: ThemeColors = { dark: "#0f1012", light: "#f8f8fa" };
+export const WIRED_THEME: DocumentTheme = {
+  dark: "#0f1012",
+  light: "#f8f8fa",
+  icon: `${A}/img/wired-logo.png`,
+  touchIcon: `${A}/img/wired-icon-180.png`,
+};
 
 // ── Styles ──────────────────────────────────────────────────────────────────
 // --fg headings and the post itself · --body running text · --soft labels and
