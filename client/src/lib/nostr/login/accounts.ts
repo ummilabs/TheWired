@@ -167,11 +167,12 @@ async function changeToNewAccount<K>(takeKey: () => Promise<K>, login: (key: K) 
 /**
  * Remove a specific account from this session. If it's the last one, full logout.
  *
- * A keystore account's key is NOT deleted: it stays in the OS keystore, and
- * the login screen and Add Account offer it again (`StoredKeys`). Logging out
- * used to delete it, with no warning, which ended the account for anyone
- * without a backup. Deleting a key is its own action: Settings › Security ›
- * Delete Key.
+ * A keystore account's key is NOT deleted here: it stays in the OS keystore,
+ * and the login screen and Add Account offer it again (`StoredKeys`). Logging
+ * out used to delete it, with no warning, which ended the account for anyone
+ * without a backup. Removing a key is the person's own choice, made before
+ * this runs: the question asked at logout (`useLogoutPrompt`) or Settings ›
+ * Security › Delete Key (see `features/identity/removeKeysOnLogout.ts`).
  */
 export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   const session = await getUserState<MultiAccountSession>("session");

@@ -234,6 +234,21 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   });
 });
 
+describe("the logout question stays out of the startup bundle", () => {
+  // The profile menu is in the startup bundle and holds only `useLogoutPrompt`,
+  // which loads the dialog with lazyModal the first time it has to ask.
+  it("nothing imports the dialog statically", () => {
+    expect(offenders((s) => /(^|\/)LogoutKeyDialog$/.test(s), () => false)).toEqual([]);
+  });
+
+  it("the key removal code is imported statically only by the dialog and Settings › Security", () => {
+    const lazy = new Set(["features/identity/LogoutKeyDialog.tsx", "features/settings/SecuritySettingsTab.tsx"]);
+    expect(
+      offenders((s) => /(^|\/)(removeKeysOnLogout|KeyRemovalWarning)$/.test(s), (rel) => lazy.has(rel)),
+    ).toEqual([]);
+  });
+});
+
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the

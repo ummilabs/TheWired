@@ -46,6 +46,16 @@ describe("TauriSigner: a keystore refusal reaches the caller as an Error", () =>
     expect(h.invoke).toHaveBeenLastCalledWith("keystore_clear_active");
   });
 
+  // The question at logout is about the account being logged out, which is
+  // not always the keystore's active one.
+  it("reads the backup state of a named account, or of the active one", async () => {
+    h.invoke.mockResolvedValue({ backedUp: true });
+    await TauriSigner.backupStatus("c".repeat(64));
+    expect(h.invoke).toHaveBeenLastCalledWith("keystore_backup_status", { pubkey: "c".repeat(64) });
+    await TauriSigner.backupStatus();
+    expect(h.invoke).toHaveBeenLastCalledWith("keystore_backup_status", { pubkey: undefined });
+  });
+
   it("still answers with the pubkey when the key was stored", async () => {
     h.invoke.mockResolvedValue("b".repeat(64));
     await expect(TauriSigner.generateKey()).resolves.toBe("b".repeat(64));

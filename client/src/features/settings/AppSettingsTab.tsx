@@ -7,7 +7,7 @@ import { persistOnboardingFlag } from "../onboarding/onboardingPersistence";
 import { useIdentity } from "../identity/useIdentity";
 import { useProfile } from "../profile/useProfile";
 import { AddAccountModal } from "../identity/AddAccountModal";
-import { useEndCallConfirm } from "../calling/EndCallConfirmDialog";
+import { useLogoutPrompt } from "../identity/useLogoutPrompt";
 import { Avatar } from "../../components/ui/Avatar";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import { useAppUpdater } from "../../hooks/useAppUpdater";
@@ -283,9 +283,10 @@ function ZoomSection() {
 function AccountsSection() {
   const { pubkey, accounts, switchTo, removeAccount } = useIdentity();
   const [addOpen, setAddOpen] = useState(false);
-  // Switching ends a call: ask first when one is running. (Removing a
-  // non-active account doesn't touch the call.)
-  const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
+  // Switching ends a call: ask first when one is running. Removing an account
+  // (always another one than the active, so no call is touched) asks what
+  // happens to its key when that key is on this computer.
+  const { askToLogOut, confirmIfInCall, dialog: accountDialogs } = useLogoutPrompt();
 
   return (
     <div className="rounded-lg border border-border bg-panel p-4">
@@ -302,7 +303,9 @@ function AccountsSection() {
             signerType={account.signerType}
             isActive={account.pubkey === pubkey}
             onSwitch={() => confirmIfInCall("switch", () => switchTo(account.pubkey))}
-            onRemove={() => removeAccount(account.pubkey)}
+            onRemove={() =>
+              askToLogOut(account.pubkey, () => removeAccount(account.pubkey), { endsCall: false })
+            }
           />
         ))}
       </div>
@@ -316,7 +319,7 @@ function AccountsSection() {
       </button>
 
       <AddAccountModal open={addOpen} onClose={() => setAddOpen(false)} />
-      {endCallDialog}
+      {accountDialogs}
     </div>
   );
 }
@@ -373,7 +376,7 @@ function AccountRow({
             className="rounded-md p-1 text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
             title={
               signerType === "tauri_keystore"
-                ? "Log this account out (its key stays on this computer)"
+                ? "Log this account out (asks whether its key stays on this computer)"
                 : "Remove account"
             }
           >

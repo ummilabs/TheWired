@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Provider } from "react-redux";
+import { MemoryRouter } from "react-router-dom";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { login } from "@/store/slices/identitySlice";
 
@@ -31,6 +32,8 @@ vi.mock("@/features/calling/accountChangeMedia", () => ({
   selectActiveMediaSession: () => null,
   endMediaSessionsForAccountChange: vi.fn(),
 }));
+// The logout question names the account; no profile is fetched here.
+vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: { name: "Main" } }) }));
 vi.mock("@/features/calling/EndCallConfirmDialog", () => ({
   CallDropNotice: () => null,
   // Not in a call: the action runs at once.
@@ -46,7 +49,9 @@ function renderTab(signerType: "tauri_keystore" | "nip46" = "tauri_keystore") {
   store.dispatch(login({ pubkey: PK, signerType }));
   return render(
     <Provider store={store}>
-      <SecuritySettingsTab />
+      <MemoryRouter>
+        <SecuritySettingsTab />
+      </MemoryRouter>
     </Provider>,
   );
 }
@@ -168,10 +173,42 @@ describe("Settings → Security: danger zone", () => {
     expect(screen.getByRole("button", { name: /^delete key$/i })).toBeEnabled();
   });
 
-  it("says that logging out keeps the key on this computer", async () => {
+  it("says that logging out asks what happens to the key", async () => {
     h.backupStatus.mockResolvedValue(stored(false));
     renderTab();
-    expect(await screen.findByText(/its key stays on this computer/i)).toBeInTheDocument();
+    expect(await screen.findByText(/asked whether its key stays on this computer/i)).toBeInTheDocument();
+  });
+
+  it("Log Out asks about the key first, and keeping it deletes nothing", async () => {
+    h.backupStatus.mockResolvedValue(stored(true));
+    renderTab();
+    await screen.findByTestId("key-backup-ok");
+
+    await userEvent.click(screen.getByRole("button", { name: /^log out$/i }));
+
+    expect(await screen.findByTestId("logout-key-dialog")).toBeInTheDocument();
+    expect(h.removeAccount).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: /^log out, keep key$/i }));
+    await vi.waitFor(() => expect(h.removeAccount).toHaveBeenCalledExactlyOnceWith(PK));
+    expect(h.invoke).not.toHaveBeenCalled();
+  });
+
+  it("Log Out can remove the key too: it goes first, then the logout", async () => {
+    h.backupStatus.mockResolvedValue(stored(true));
+    h.invoke.mockResolvedValue(undefined);
+    renderTab();
+    await screen.findByTestId("key-backup-ok");
+
+    await userEvent.click(screen.getByRole("button", { name: /^log out$/i }));
+    await userEvent.click(await screen.findByRole("button", { name: /also remove the key/i }));
+    const remove = screen.getByRole("button", { name: /^remove key & log out$/i });
+    await vi.waitFor(() => expect(remove).toBeEnabled());
+    await userEvent.click(remove);
+
+    await vi.waitFor(() => expect(h.removeAccount).toHaveBeenCalledExactlyOnceWith(PK));
+    expect(h.invoke).toHaveBeenCalledExactlyOnceWith("keystore_delete_key", { pubkey: PK });
+    expect(h.invoke.mock.invocationCallOrder[0]).toBeLessThan(h.removeAccount.mock.invocationCallOrder[0]);
   });
 
   it("warns that deleting a key with no confirmed backup ends the account", async () => {
@@ -221,5 +258,21 @@ describe("Settings → Security: an account on a remote signer", () => {
     expect(screen.getByTestId("secret-key-remote")).toHaveTextContent(/held by your remote signer/i);
     expect(screen.queryByRole("button", { name: /reveal/i })).toBeNull();
     expect(h.backupStatus).not.toHaveBeenCalled();
+  });
+
+  // It has no key here, so there is nothing to ask about, and whatever key
+  // the keystore does hold belongs to another account.
+  it("logs out with no question about a key", async () => {
+    h.backupStatus.mockReset();
+    h.invoke.mockReset();
+    h.removeAccount.mockReset();
+    renderTab("nip46");
+
+    await userEvent.click(screen.getByRole("button", { name: /^log out$/i }));
+
+    expect(h.removeAccount).toHaveBeenCalledExactlyOnceWith(PK);
+    expect(screen.queryByTestId("logout-key-dialog")).toBeNull();
+    expect(h.backupStatus).not.toHaveBeenCalled();
+    expect(h.invoke).not.toHaveBeenCalled();
   });
 });

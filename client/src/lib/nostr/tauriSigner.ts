@@ -84,7 +84,8 @@ export class TauriSigner implements NostrSigner {
 
   /**
    * Pubkeys of every key the keystore holds for this app, signed in or not.
-   * Logging out keeps the key, so this is how a logged-out account is found again.
+   * Logging out keeps the key unless the person removes it too, so this is
+   * how a logged-out account is found again.
    */
   static async listAccounts(): Promise<string[]> {
     return invoke<string[]>("keystore_list_accounts");
@@ -159,9 +160,9 @@ export class TauriSigner implements NostrSigner {
     await invoke("keystore_delete_secret", { key });
   }
 
-  /** Backup state of the active account. */
-  static async backupStatus(): Promise<KeyBackupStatus> {
-    return invoke<KeyBackupStatus>("keystore_backup_status");
+  /** Backup state of `pubkey`'s key, or of the active account's. */
+  static async backupStatus(pubkey?: string): Promise<KeyBackupStatus> {
+    return invoke<KeyBackupStatus>("keystore_backup_status", { pubkey });
   }
 
   /**

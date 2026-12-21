@@ -11,8 +11,11 @@ import {
 import { useKeyBackupStatus } from "./useKeyBackupStatus";
 import { KeyBackupNotice } from "./KeyBackupNotice";
 import { KeyStorageNotice } from "./KeyStorageNotice";
-import { selectActiveMediaSession, endMediaSessionsForAccountChange } from "@/features/calling/accountChangeMedia";
-import { CallDropNotice, useEndCallConfirm } from "@/features/calling/EndCallConfirmDialog";
+import { selectActiveMediaSession } from "@/features/calling/accountChangeMedia";
+import { CallDropNotice } from "@/features/calling/EndCallConfirmDialog";
+import { useLogoutPrompt } from "@/features/identity/useLogoutPrompt";
+import { KeyRemovalWarning } from "@/features/identity/KeyRemovalWarning";
+import { KeyNotRemovedError, logOutRemovingKeys } from "@/features/identity/removeKeysOnLogout";
 
 const AUTO_HIDE_MS = 30_000;
 
@@ -347,13 +350,14 @@ function DangerZoneSection() {
   // Read when the confirm step opens, so a backup confirmed a moment ago counts.
   const [backedUp, setBackedUp] = useState<boolean | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
+  const { askToLogOut, confirmIfInCall, dialog: accountDialogs } = useLogoutPrompt();
 
   const handleLogout = () => {
     if (!pubkey) return;
-    // removeAccount switches to another account if one exists,
-    // or does a full logout if this is the last account
-    confirmIfInCall("logout", () => removeAccount(pubkey));
+    // removeAccount switches to another account if one exists, or does a full
+    // logout if this is the last account. A keystore account is first asked
+    // whether its key stays on this computer.
+    askToLogOut(pubkey, () => removeAccount(pubkey));
   };
 
   const handleDeleteKey = () => {
@@ -376,24 +380,15 @@ function DangerZoneSection() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      // The key is deleted next; end the call while it can still sign the
-      // hang-up (removeAccount would be too late).
-      await endMediaSessionsForAccountChange();
-      // The one place a key is deleted: removeAccount (Log Out) keeps it.
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("keystore_delete_key", { pubkey });
+      // The key goes first (the call is ended while it can still sign the
+      // hang-up), and the logout happens only once it is gone.
+      await logOutRemovingKeys({ pubkeys: [pubkey], activePubkey: pubkey, logOut: () => removeAccount(pubkey) });
     } catch (err) {
+      if (!(err instanceof KeyNotRemovedError)) throw err;
       // Logging out now would look like the key was deleted, and it was not.
-      const reason = err instanceof Error ? err.message : typeof err === "string" ? err : "";
       setDeleteError(
-        `The key was not deleted${reason ? ` (${reason})` : ""}. It is still on this computer, and you are still logged in.`,
+        `The key was not deleted${err.reason ? ` (${err.reason})` : ""}. It is still on this computer, and you are still logged in.`,
       );
-      setDeleting(false);
-      setConfirmDelete(false);
-      return;
-    }
-    try {
-      await removeAccount(pubkey);
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
@@ -402,7 +397,7 @@ function DangerZoneSection() {
 
   return (
     <div className="space-y-3">
-      {endCallDialog}
+      {accountDialogs}
       <h3 className="text-sm font-semibold text-red-400">Danger Zone</h3>
 
       <div className="rounded-lg border border-red-500/20 p-4 space-y-3">
@@ -411,7 +406,7 @@ function DangerZoneSection() {
             <div className="text-sm font-medium text-heading">Log Out</div>
             <div className="text-xs text-muted">
               {signerType === "tauri_keystore"
-                ? "Signs this account out. Its key stays on this computer, so you can log back in from the login screen."
+                ? "Signs this account out. You're asked whether its key stays on this computer or is removed too."
                 : "Signs this account out."}
             </div>
           </div>
@@ -451,17 +446,10 @@ function DangerZoneSection() {
               </p>
             )}
             {confirmDelete && (
-              <div
-                className="mt-2 flex items-start gap-2 rounded-md bg-red-500/10 p-2"
-                data-testid="delete-key-warning"
-                data-backed-up={backedUp === true ? "yes" : "no"}
-              >
-                <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-400" />
-                <p className="text-xs text-red-400">
-                  {backedUp === true
-                    ? "This is irreversible. After it, the only way back into this account is the secret key you saved."
-                    : "You haven't confirmed a backup of this key. Deleting it now ends this account for good: no one can recover it. Reveal the key above and save it first."}
-                </p>
+              <div className="mt-2">
+                <KeyRemovalWarning backedUp={backedUp === true} testId="delete-key-warning">
+                  <p>Reveal the key above and save it first.</p>
+                </KeyRemovalWarning>
               </div>
             )}
           </div>

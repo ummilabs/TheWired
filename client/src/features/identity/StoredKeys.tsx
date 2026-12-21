@@ -22,7 +22,8 @@ interface StoredKeysProps {
  * The keys the OS keystore holds for this app that no signed-in account is
  * using, each with a button to sign in with it.
  *
- * Logging out keeps an account's key on this computer, and a lost session
+ * Logging out keeps an account's key on this computer unless the person
+ * chose to remove it too, and a lost session
  * (cleared app data, a cancelled keychain prompt at startup) leaves it there
  * too. Without this list the only ways in were pasting the nsec or generating
  * a new identity, so an account with no backup looked gone while its key sat
