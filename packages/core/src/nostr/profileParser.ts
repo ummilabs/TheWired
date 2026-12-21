@@ -82,9 +82,10 @@ export function parseProfile(event: NostrEvent): ParsedProfile | null {
 const BARE_AUTHORITY_RE =
   /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)(?::\d{1,5})?$/i;
 
-/** Bidi controls and zero-width characters: they can make a website read as
- *  one address while it opens another, and a website never needs them. */
-const INVISIBLE_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+/** Bidi controls, zero-width and invisible characters (soft hyphen, Arabic
+ *  letter mark included): they can make a website read as one address while
+ *  it opens another, and a website never needs them. */
+const INVISIBLE_RE = /[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
 const MAX_URL_LEN = 2048;
 
 /**
@@ -92,8 +93,9 @@ const MAX_URL_LEN = 2048;
  *
  * An absolute `http://`/`https://` URL is kept exactly as published (see
  * `httpUrl`), unless it has a `user@` part ("https://soot.win@evil.example"
- * reads as soot.win and opens evil.example) or no "//" ("http:soot.win"
- * resolves against the page it is shown on).
+ * reads as soot.win and opens evil.example) or anything but exactly "//"
+ * before the host ("http:soot.win" resolves against the page it is shown
+ * on; "https:///soot.win@evil.example" hides its user@ behind a slash).
  *
  * A website typed without a scheme — a bare host ("soot.win",
  * "www.example.com/tapes") or a protocol-relative "//soot.win", as many
@@ -113,11 +115,22 @@ export function websiteUrl(v: unknown): string | undefined {
   if (s.includes("\\") || INVISIBLE_RE.test(s)) return undefined;
 
   if (/^https?:/i.test(s)) {
-    if (!/^https?:\/\//i.test(s)) return undefined;
+    // Exactly two slashes, then the host: WHATWG skips extra slashes, so
+    // "https:///soot.win@evil.example" would hide its user@ part from the
+    // authority check below.
+    if (!/^https?:\/\/[^/]/i.test(s)) return undefined;
     const absolute = httpUrl(s);
     if (absolute === undefined) return undefined;
     const authority = absolute.replace(/^https?:\/\//i, "").split(/[/?#]/, 1)[0];
-    return authority.includes("@") ? undefined : absolute;
+    if (authority.includes("@")) return undefined;
+    // And as the parser reads it, for any runtime that agrees with WHATWG.
+    try {
+      const u = parseUrl(absolute);
+      if (u.username || u.password) return undefined;
+    } catch {
+      return undefined;
+    }
+    return absolute;
   }
 
   // eslint-disable-next-line no-control-regex

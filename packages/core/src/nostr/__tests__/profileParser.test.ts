@@ -316,6 +316,12 @@ describe("parseProfile — a website as people type it", () => {
       "http://evil.example\\@soot.win",
       "http:soot.win",
       "https:/soot.win",
+      // Extra slashes: WHATWG skips them and still reads soot.win as a user.
+      "https:///soot.win@evil.example",
+      "https:////soot.win@evil.example/x",
+      "http:///soot.win:pw@evil.example",
+      "HTTPS:///Soot.Win@evil.example",
+      "https:///soot.win",
     ]) {
       expect(website(value), JSON.stringify(value)).toBeUndefined();
     }
@@ -324,7 +330,7 @@ describe("parseProfile — a website as people type it", () => {
   });
 
   it("drops bidi controls and zero-width characters in either form", () => {
-    for (const ch of ["\u202e", "\u202a", "\u2066", "\u200e", "\u200b", "\u2060", "\ufeff"]) {
+    for (const ch of ["\u202e", "\u202a", "\u2066", "\u200e", "\u200b", "\u2060", "\ufeff", "\u061c", "\u00ad"]) {
       expect(website(`soot.win/${ch}niw.live`), JSON.stringify(ch)).toBeUndefined();
       expect(website(`https://soot.win/${ch}x`), JSON.stringify(ch)).toBeUndefined();
     }

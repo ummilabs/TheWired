@@ -34,6 +34,7 @@ describe("cachedProfileToKind0", () => {
       "data:text/html,hi",
       "my site",
       "https://soot.win@evil.example",
+      "https:///soot.win@evil.example",
       "http:soot.win",
     ]) {
       expect(cachedProfileToKind0(row({ website })).profile, website).not.toHaveProperty("website");
