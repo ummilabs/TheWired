@@ -7,7 +7,11 @@
 //! One round trip per (moderator, channel); the handler caches per channel
 //! within one 9005.
 
+use std::collections::HashSet;
+
 use sqlx::PgPool;
+
+use crate::db::membership_source::MEMBERS_OF_SQL;
 
 use crate::nostr::channel_gate::{self, ChannelLimits, LayerVote};
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
@@ -93,4 +97,31 @@ pub async fn channel_limits(pool: &PgPool, pubkey: &str) -> anyhow::Result<Chann
     let sql = channel_gate::pg_channel_limits_sql("$1", true);
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;
     Ok(channel_gate::limits_from_rows(rows))
+}
+
+/// The live broadcast path's view of `pubkey`'s spaces: the groups they belong
+/// to (as `membership_source::members_of`) and their channel limits, read in
+/// ONE statement so both describe the same moment. Read apart, a join or a
+/// leave landing between (or between two refreshes on separate clocks) could
+/// pair "member of S" with limits that don't know S, and S's hidden channels
+/// would pass.
+pub async fn live_space_view(pool: &PgPool, pubkey: &str) -> anyhow::Result<(HashSet<String>, ChannelLimits)> {
+    let sql = format!(
+        "SELECT 'm:' || m.space_id AS entry, NULL::text AS space_id FROM ({MEMBERS_OF_SQL}) m \
+         UNION ALL \
+         SELECT x.entry, x.space_id FROM ({}) x",
+        channel_gate::pg_channel_limits_sql("$1", true)
+    );
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;
+    let mut memberships = HashSet::new();
+    let mut limit_rows = Vec::with_capacity(rows.len());
+    for (entry, space) in rows {
+        match entry.strip_prefix("m:") {
+            Some(id) => {
+                memberships.insert(id.to_string());
+            }
+            None => limit_rows.push((entry, space)),
+        }
+    }
+    Ok((memberships, channel_gate::limits_from_rows(limit_rows)))
 }

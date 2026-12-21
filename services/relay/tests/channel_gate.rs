@@ -140,6 +140,10 @@ async fn an_everyone_deny_hides_a_channel_and_a_roles_allow_opens_it() {
     let limits = w.db.channel_limits(&w.member.pubkey).await.unwrap();
     assert_eq!(limits.hidden, [STAFF.to_string()].into_iter().collect());
     assert!(limits.hidden_default_spaces.is_empty());
+    // The live path's one-statement view agrees with both halves read apart.
+    let (memberships, live_limits) = w.db.live_space_view(&w.member.pubkey).await.unwrap();
+    assert_eq!(memberships, w.db.members_of(&w.member.pubkey).await.unwrap());
+    assert_eq!(live_limits, limits);
 
     assert_eq!(served_to(&w, &w.member).await, sorted(&[&general, &untagged]));
     assert_eq!(served_to(&w, &w.moderator).await, sorted(&[&general, &staff, &untagged]));
@@ -422,5 +426,66 @@ mod live {
         // Stored reads agree.
         let _ = m_tx.send(Message::Close(None)).await;
         assert!(!served_to(&w, &w.member).await.contains(&hidden_now.id));
+    }
+    /// Someone who joins while connected is never sent a hidden channel live.
+    /// The live path judges space events with memberships and channel limits
+    /// read in one statement; read on separate clocks, the membership set
+    /// could learn of the join while the limits (read before it) still knew
+    /// nothing of the space, and #staff passed for up to 30 s.
+    #[tokio::test]
+    async fn a_member_who_joins_while_connected_never_gets_hidden_channels_live() {
+        let _serial = SERIAL.lock().await;
+        let w = world(pool_or_skip!()).await;
+        let ingest = TestIdentity::from_seed(0x6f);
+        let url = boot(w.pool.clone(), &ingest.pubkey).await;
+        let newcomer = TestIdentity::from_seed(0x68);
+
+        // Not a member yet when they AUTH.
+        let t0 = Instant::now();
+        let (_n_tx, mut n_rx) = reader(&url, &newcomer, "n").await;
+        let (mut a_tx, mut a_rx) = reader(&url, &w.author, "a").await;
+        let (mut i_tx, mut i_rx) = reader(&url, &ingest, "i").await;
+
+        // A space event passes the socket 8 s later: its space view is read
+        // now (member of nothing).
+        sleep(Duration::from_secs(8)).await;
+        let first = chat(&w.author, GENERAL, "before the join");
+        publish(&mut a_tx, &mut a_rx, &first).await;
+        let t1 = Instant::now();
+        assert_eq!(next_live(&mut n_rx, "n").await, None, "a non-member was sent a space event");
+
+        // They join: member row, default role, the backend's nudge.
+        add_member(&w.pool, SPACE, &newcomer.pubkey).await.unwrap();
+        sqlx::query("INSERT INTO app.member_roles (space_id, pubkey, role_id) VALUES ($1, $2, 'cg-member')")
+            .bind(SPACE)
+            .bind(&newcomer.pubkey)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+        let nudge = sign_event(
+            &ingest,
+            20900,
+            vec![vec!["d".into(), SPACE.into()], vec!["what".into(), "members".into()]],
+            "",
+            now(),
+        );
+        publish(&mut i_tx, &mut i_rx, &nudge).await;
+        let (memberships, limits) = w.db.live_space_view(&newcomer.pubkey).await.unwrap();
+        assert!(memberships.contains(SPACE) && limits.hidden.contains(STAFF), "setup: #staff hidden from the newcomer");
+
+        // 30 s after AUTH, inside 30 s of the view: where the two caches used
+        // to disagree.
+        tokio::time::sleep_until(t0 + Duration::from_secs(31)).await;
+        let staff = chat(&w.author, STAFF, "staff only, after the join");
+        publish(&mut a_tx, &mut a_rx, &staff).await;
+        assert_eq!(next_live(&mut n_rx, "n").await, None, "a hidden channel was sent live to a new member");
+
+        // Once the view is re-read the join applies: #general arrives, #staff doesn't.
+        tokio::time::sleep_until(t1 + Duration::from_secs(31)).await;
+        let staff_later = chat(&w.author, STAFF, "staff only, later");
+        publish(&mut a_tx, &mut a_rx, &staff_later).await;
+        let general = chat(&w.author, GENERAL, "general, later");
+        publish(&mut a_tx, &mut a_rx, &general).await;
+        assert_eq!(next_live(&mut n_rx, "n").await.as_deref(), Some(general.id.as_str()));
     }
 }

@@ -127,7 +127,7 @@ A channel the reader may not view:
 
 A deleted channel's history stays closed: a member who is not an admin is not served an event scoped to one space whose `channel` tag names no current channel of that space. Admins and the creator keep the whole record. An event shared into several spaces (music) carries one `channel` tag, from the space it was uploaded in, so only the hidden-channel rule applies to it.
 
-The relay caches a reader's limits for at most 30 seconds, and drops the cache when the backend's kind 20900 nudge names one of the reader's spaces, which it sends after every role, channel and membership change.
+For live delivery the relay reads a reader's spaces and their limits together, in one statement, and keeps that view for at most 30 seconds. It drops the view early when the backend's kind 20900 nudge names one of the reader's spaces, which it sends after every role, channel and membership change. Because both halves always come from the same read, a member who joins while connected is never judged with limits from before the join.
 
 Relay-only (NIP-29-native) spaces and self-hosted spaces have no server-side roles, so none of this applies to them. For privacy there, use an encrypted space.
 

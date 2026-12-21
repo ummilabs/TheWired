@@ -447,6 +447,17 @@ impl Db {
         }
     }
 
+    /// The groups `pubkey` belongs to and their channel limits, read together
+    /// (`space_permissions::live_space_view`), for the live broadcast path.
+    /// The embedded relay has no platform spaces, so no limits.
+    pub async fn live_space_view(&self, pubkey: &str) -> anyhow::Result<(HashSet<String>, ChannelLimits)> {
+        match self {
+            Db::Pg(p) => space_permissions::live_space_view(p, pubkey).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => Ok((sqlite_groups::members_of(p, pubkey).await?, ChannelLimits::default())),
+        }
+    }
+
     // ---- addressable deletion (metadata replace + NIP-09) ----------------
 
     /// Unconditionally delete the relay's own addressable event (39000-2 replace).
