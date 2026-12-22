@@ -149,6 +149,17 @@ fn bind_waiting(port: u16, patience: Duration) -> Result<Vec<TcpListener>, (Bind
     }
 }
 
+/// How to end a copy of the app that has no window left to quit it from. An
+/// update that could not start its installer used to leave one behind,
+/// serving the page on the port with nothing on screen (`app_update.rs`); a
+/// copy stuck while closing looks the same, except that nothing answers.
+#[cfg(target_os = "windows")]
+const END_A_HIDDEN_COPY: &str = "end it in Task Manager (Details: the-wired.exe) or restart the computer";
+#[cfg(target_os = "macos")]
+const END_A_HIDDEN_COPY: &str = "quit it in Activity Monitor or restart the computer";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const END_A_HIDDEN_COPY: &str = "end it in your system monitor or restart the computer";
+
 /// (title, message) for the question shown when the port stays busy.
 fn explain(error: &BindError, holder: Holder) -> (&'static str, String) {
     let port = error.port;
@@ -156,7 +167,7 @@ fn explain(error: &BindError, holder: Holder) -> (&'static str, String) {
         Holder::TheWired => (
             "The Wired is still closing",
             format!(
-                "A previous copy of The Wired is still using local port {port}. Wait for it to finish closing, or quit it, then choose Try Again.\n\nDetails: {error}"
+                "A previous copy of The Wired is still using local port {port}. Wait for it to finish closing, or quit it, then choose Try Again. If no window of The Wired is open, {END_A_HIDDEN_COPY}.\n\nDetails: {error}"
             ),
         ),
         // Refused, and nothing answers on the port to say whose it is.
@@ -166,10 +177,18 @@ fn explain(error: &BindError, holder: Holder) -> (&'static str, String) {
                 "Your system is not letting The Wired use local port {port}, which it needs to show its interface safely. Another program may be holding it, or the system may have reserved it; restarting the computer usually frees it. Then choose Try Again.\n\nDetails: {error}"
             ),
         ),
-        Holder::OtherProgram | Holder::Unknown => (
+        Holder::OtherProgram => (
             "The Wired can't start",
             format!(
                 "Another program is using local port {port}, which The Wired needs to show its interface safely. Close that program, then choose Try Again.\n\nDetails: {error}"
+            ),
+        ),
+        // Nothing answered: a program on its way out, or a copy of The Wired
+        // stuck while closing.
+        Holder::Unknown => (
+            "The Wired can't start",
+            format!(
+                "Another program is using local port {port}, which The Wired needs to show its interface safely. Close that program, then choose Try Again. If it is The Wired itself with no window open, {END_A_HIDDEN_COPY}.\n\nDetails: {error}"
             ),
         ),
     }
@@ -713,6 +732,10 @@ mod tests {
         let (title, text) = explain(&busy, Holder::TheWired);
         assert_eq!(title, "The Wired is still closing");
         assert!(text.contains("previous copy of The Wired"));
+        // A copy with no window cannot be quit from the app: say where to end it.
+        assert!(text.contains(END_A_HIDDEN_COPY));
+        assert!(explain(&busy, Holder::Unknown).1.contains(END_A_HIDDEN_COPY));
+        assert!(!explain(&busy, Holder::OtherProgram).1.contains(END_A_HIDDEN_COPY));
 
         for holder in [Holder::OtherProgram, Holder::Unknown] {
             let (title, text) = explain(&busy, holder);
