@@ -23,11 +23,13 @@
  *    cover past the limits below is not opened at all.
  *  - The copy is decoded once, to the largest variant, with no colour profile
  *    and under a time limit. Every file written comes from those pixels.
- *  - The stored colour profile never reaches the colour engine, and the engine
- *    never works on the upload. A plain profile (Display P3, Adobe RGB, a grey
- *    gamma) is rebuilt from its few values and applied to the small picture,
- *    so the variants keep the cover's colours (lib/colourProfile.ts); any
- *    other kind is left out, and the cover is drawn as if it had none.
+ *  - The stored colour profile never reaches the colour engine. A plain
+ *    profile (Display P3, Adobe RGB, a grey gamma) is rebuilt from its few
+ *    values and applied to the small picture, so the variants keep the
+ *    cover's colours (lib/colourProfile.ts); any other kind is left out, and
+ *    the cover is drawn as if it had none. The one conversion left in the
+ *    decode is a four-colour JPEG's, to RGB through the library's own
+ *    profile: its cost follows the pixel count, which the limits bound.
  *
  * WebP and GIF are not resized. A header walk can't tell what they cost: a
  * lossless WebP of 1024 px square can make its decoder build 65536 sets of
@@ -67,7 +69,10 @@ export const MAX_INPUT_PIXELS = 8192 * 8192;
  *  progressive JPEG up to about 4700² with colour at full size. Measured,
  *  the costliest pictures at this limit (interlaced PNGs of noise) peak 245 MB
  *  over an idle process and take a second; a grey progressive JPEG of 8192²
- *  in 99 scans, all the scan limit allows, takes 0.9 s. */
+ *  in 99 scans, all the scan limit allows, takes 0.9 s. One cost no header
+ *  shows: empty compressed blocks between a PNG's rows. Each is a few bytes
+ *  that an inflater sets up for and gets nothing from, about 0.1 µs a byte, so
+ *  a 10 MB cover padded with them takes a second more. */
 export const MAX_DECODE_BYTES = 128 * 1024 * 1024;
 /** Longer or taller than this is refused. A decoder holds whole rows, so a
  *  strip costs far more than its header says: 33 million pixels in one row
@@ -167,9 +172,9 @@ async function coverPixels(srcPath: string): Promise<CoverPixels | null> {
   if (Math.max(width, height) > MAX_ASPECT * Math.min(width, height)) return null;
   if (decodeBytes(info, largest) > MAX_DECODE_BYTES) return null;
   if (!(await pixelStreamFits(info))) return null;
-  // The one decode of the uploaded bytes, and no colour profile takes part in
-  // it. rasterGuard has left the stored one out; `ignoreIcc` is the second
-  // lock, should one ever get past it.
+  // The one decode of the uploaded bytes, and no colour profile of the
+  // upload's takes part in it. rasterGuard has left the stored one out;
+  // `ignoreIcc` is the second lock, should one ever get past it.
   let small = sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true, ignoreIcc: true })
     .autoOrient()
     .resize({ width: largest, height: largest, fit: "inside", withoutEnlargement: true })

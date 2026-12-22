@@ -462,6 +462,13 @@ describe("a progressive JPEG's scans", () => {
         AC(0, 1, 63, 1, 0),
       ]),
     ).toBe(true);
+    // What the JPEG library writes for a picture not stored as luma and
+    // chroma (RGB, and with a fourth component CMYK): each pass for every
+    // component in turn.
+    const each = (first: number, last: number, high: number, low: number) => [0, 1, 2].map((c) => AC(c, first, last, high, low));
+    expect(
+      taken([DC([0, 1, 2], 0, 1), ...each(1, 5, 0, 2), ...each(6, 63, 0, 2), ...each(1, 63, 2, 1), DC([0, 1, 2], 1, 0), ...each(1, 63, 1, 0)]),
+    ).toBe(true);
     // From the highest bit there is, down to the last, in a grey picture.
     const down = Array.from({ length: 13 }, (_, i) => AC(0, 1, 63, 13 - i, 12 - i));
     expect(taken([DC([0], 0, 0), AC(0, 1, 63, 0, 13), ...down], grey)).toBe(true);
