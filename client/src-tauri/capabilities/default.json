@@ -23,7 +23,7 @@
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
     "opener:default",
-    "updater:default",
+    "updater:allow-check",
     "process:default",
     "fs:allow-read-file",
     {

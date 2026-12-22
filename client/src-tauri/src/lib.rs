@@ -1,3 +1,4 @@
+mod app_update;
 mod background;
 mod cloudflared;
 #[cfg(test)]
@@ -323,6 +324,7 @@ pub fn run() {
             background::background_set_live_session,
             background::background_set_unread,
             relaunch::app_relaunch,
+            app_update::app_update_install,
         ])
         .build(context)
         .expect("error while running tauri application");

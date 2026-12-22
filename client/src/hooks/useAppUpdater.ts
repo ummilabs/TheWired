@@ -12,6 +12,12 @@ type UpdateStatus =
   | "up-to-date"
   | "error";
 
+/** Download progress from `app_update_install`, as the updater plugin reports it. */
+type InstallEvent =
+  | { event: "Started"; data: { contentLength?: number | null } }
+  | { event: "Progress"; data: { chunkLength: number } }
+  | { event: "Finished" };
+
 interface UpdateState {
   status: UpdateStatus;
   version: string | null;
@@ -61,14 +67,16 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
     setState((s) => ({ ...s, status: "downloading", progress: 0 }));
 
     try {
-      const { check } = await import("@tauri-apps/plugin-updater");
-      const update = await check();
-      if (!update) return;
-
       let totalLength = 0;
       let downloaded = 0;
 
-      await update.downloadAndInstall((event) => {
+      // The app's own install (`src-tauri/src/app_update.rs`), not the
+      // plugin's: on Windows that one hides the app before it starts the
+      // installer, and leaves it running unseen, holding the app's port, when
+      // the installer cannot start.
+      const { invoke, Channel } = await import("@tauri-apps/api/core");
+      const onEvent = new Channel<InstallEvent>();
+      onEvent.onmessage = (event) => {
         if (event.event === "Started" && event.data.contentLength) {
           totalLength = event.data.contentLength;
         } else if (event.event === "Progress") {
@@ -85,15 +93,24 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
           // half way, and the app would come back as the old version.
           setState((s) => ({ ...s, progress: 100 }));
         }
-      });
+      };
+
+      // On Windows a successful install ends the app here: the installer
+      // starts the new version.
+      const installed = await invoke<string | null>("app_update_install", { onEvent });
+      if (installed === null) {
+        setState((s) => ({ ...s, status: "up-to-date", progress: null }));
+        return;
+      }
 
       // Only now is the new version in place.
-      setState((s) => ({ ...s, status: "ready", progress: 100 }));
+      setState((s) => ({ ...s, status: "ready", version: installed, progress: 100 }));
     } catch (err) {
+      // The command rejects with the reason as a string.
       setState((s) => ({
         ...s,
         status: "error",
-        error: err instanceof Error ? err.message : "Download failed",
+        error: err instanceof Error ? err.message : typeof err === "string" && err ? err : "Download failed",
       }));
     }
   }, []);

@@ -8,6 +8,11 @@
  * before it unpacks and swaps in the new version, so restarting on that event
  * killed the install half way and the app came back as the old version, to
  * download the update again (found in an end-to-end update run).
+ *
+ * The install itself goes through the app's own command too, not the updater
+ * plugin's: on Windows the plugin hides the app before it starts the
+ * installer, and leaves it running unseen, holding the app's port, when the
+ * installer cannot start.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -29,7 +34,12 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
+/** Stands in for the IPC channel the install reports its progress on. */
+class FakeChannel<T> {
+  onmessage: (message: T) => void = () => {};
+}
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke, Channel: FakeChannel }));
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: h.pluginRelaunch, exit: h.pluginExit }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: h.check }));
 
@@ -41,6 +51,7 @@ beforeEach(() => {
   h.pluginRelaunch.mockReset();
   h.pluginExit.mockReset();
   h.pluginExit.mockResolvedValue(undefined);
+  h.check.mockReset();
 });
 
 describe("useAppUpdater: restarting the app", () => {
@@ -71,28 +82,32 @@ describe("useAppUpdater: restarting the app", () => {
 });
 
 /**
- * An update the plugin downloads, reports "Finished" for, and then installs:
- * the install ends when the test calls `finishInstall` (or `failInstall`).
+ * An install that downloads, reports "Finished", and then installs: the
+ * install ends when the test calls `finishInstall` (or `failInstall`).
+ * Every other command (`app_relaunch`) just answers.
  */
-function updateThatInstallsSlowly() {
-  let finishInstall: () => void = () => {};
-  let failInstall: (error: Error) => void = () => {};
-  const update = {
-    version: "9.9.9",
-    downloadAndInstall: vi.fn(
-      (onEvent: (event: DownloadEvent) => void) =>
-        new Promise<void>((resolve, reject) => {
-          onEvent({ event: "Started", data: { contentLength: 100 } });
-          onEvent({ event: "Progress", data: { chunkLength: 100 } });
-          // Download done; the plugin now unpacks the update and swaps it in.
-          onEvent({ event: "Finished" });
-          finishInstall = resolve;
-          failInstall = reject;
-        }),
-    ),
+function installThatRunsSlowly() {
+  let finishInstall: (version: string | null) => void = () => {};
+  let failInstall: (reason: unknown) => void = () => {};
+  h.invoke.mockImplementation((command: string, args?: { onEvent: FakeChannel<DownloadEvent> }) => {
+    if (command !== "app_update_install") return Promise.resolve(undefined);
+    return new Promise((resolve, reject) => {
+      const onEvent = args!.onEvent;
+      onEvent.onmessage({ event: "Started", data: { contentLength: 100 } });
+      onEvent.onmessage({ event: "Progress", data: { chunkLength: 100 } });
+      // Download done; the update is now unpacked and swapped in.
+      onEvent.onmessage({ event: "Finished" });
+      finishInstall = resolve;
+      failInstall = reject;
+    });
+  });
+  return {
+    finishInstall: (version: string | null = "9.9.9") => finishInstall(version),
+    failInstall: (reason: unknown) => failInstall(reason),
   };
-  return { update, finishInstall: () => finishInstall(), failInstall: (e: Error) => failInstall(e) };
 }
+
+const commands = () => h.invoke.mock.calls.map(([command]) => command);
 
 describe("useAppUpdater: an automatic update", () => {
   beforeEach(() => {
@@ -103,11 +118,11 @@ describe("useAppUpdater: an automatic update", () => {
   });
 
   it("restarts only once the update is installed, not when its download ends", async () => {
-    const slow = updateThatInstallsSlowly();
-    h.check.mockResolvedValue(slow.update);
+    h.check.mockResolvedValue({ version: "9.9.9" });
+    const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
-    await waitFor(() => expect(slow.update.downloadAndInstall).toHaveBeenCalled());
+    await waitFor(() => expect(commands()).toContain("app_update_install"));
     await waitFor(() => expect(result.current.progress).toBe(100));
 
     // Downloaded, still installing: however long that takes, no restart.
@@ -115,7 +130,7 @@ describe("useAppUpdater: an automatic update", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(h.invoke).not.toHaveBeenCalled();
+    expect(commands()).not.toContain("app_relaunch");
 
     await act(async () => {
       slow.finishInstall();
@@ -124,25 +139,61 @@ describe("useAppUpdater: an automatic update", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_600);
     });
-    expect(h.invoke).toHaveBeenCalledWith("app_relaunch");
+    expect(commands()).toContain("app_relaunch");
   });
 
-  it("does not restart when the install fails", async () => {
-    const slow = updateThatInstallsSlowly();
-    h.check.mockResolvedValue(slow.update);
+  it("installs through the app's own command, never the plugin's", async () => {
+    const pluginInstall = vi.fn();
+    h.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: pluginInstall, install: pluginInstall });
+    const slow = installThatRunsSlowly();
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(result.current.progress).toBe(100));
+    await act(async () => {
+      slow.finishInstall();
+    });
+    await waitFor(() => expect(result.current.status).toBe("ready"));
+
+    expect(pluginInstall).not.toHaveBeenCalled();
+    expect(h.invoke).toHaveBeenCalledWith(
+      "app_update_install",
+      expect.objectContaining({ onEvent: expect.any(FakeChannel) }),
+    );
+  });
+
+  it("does not restart when the install fails, and shows why", async () => {
+    h.check.mockResolvedValue({ version: "9.9.9" });
+    const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
     await waitFor(() => expect(result.current.progress).toBe(100));
 
+    // The command rejects with the reason as a string.
     await act(async () => {
-      slow.failInstall(new Error("disk full"));
+      slow.failInstall("failed to run the installer: Access is denied. (os error 5)");
     });
     await waitFor(() => expect(result.current.status).toBe("error"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(h.invoke).not.toHaveBeenCalled();
-    expect(result.current.error).toBe("disk full");
+    expect(commands()).not.toContain("app_relaunch");
+    expect(result.current.error).toBe("failed to run the installer: Access is denied. (os error 5)");
+  });
+
+  it("reports up to date, without restarting, when the update is gone by the time it installs", async () => {
+    h.check.mockResolvedValue({ version: "9.9.9" });
+    const slow = installThatRunsSlowly();
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(commands()).toContain("app_update_install"));
+    await act(async () => {
+      slow.finishInstall(null);
+    });
+    await waitFor(() => expect(result.current.status).toBe("up-to-date"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(commands()).not.toContain("app_relaunch");
   });
 });
 
