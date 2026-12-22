@@ -149,6 +149,18 @@ pub fn remove<R: Runtime>(app: &AppHandle<R>) {
     let _ = app.remove_tray_by_id(TRAY_ID);
 }
 
+/// Takes the icon out of sight, or brings it back, without removing it: its
+/// picture, tooltip and menu stay as they are. For the moment an update hands
+/// over to its installer (`app_update.rs`), where the process ends without
+/// its usual shutdown and Windows would keep showing the icon of a program
+/// that is gone.
+pub fn set_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    if let Err(e) = tray.set_visible(visible) {
+        log::warn!("could not {} the tray icon: {e}", if visible { "show" } else { "hide" });
+    }
+}
+
 fn build<R: Runtime>(app: &AppHandle<R>, unread: Unread) -> tauri::Result<()> {
     let open = MenuItemBuilder::with_id(OPEN, "Open The Wired").build(app)?;
     let quit = MenuItemBuilder::with_id(QUIT, "Quit The Wired").build(app)?;

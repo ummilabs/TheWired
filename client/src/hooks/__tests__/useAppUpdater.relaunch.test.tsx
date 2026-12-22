@@ -13,6 +13,11 @@
  * plugin's: on Windows the plugin hides the app before it starts the
  * installer, and leaves it running unseen, holding the app's port, when the
  * installer cannot start.
+ *
+ * So does the check: on Windows the app reads its own entry of the release
+ * list, and the app's check says whether this version already failed to
+ * install on this computer. A version that just failed is not installed
+ * again unasked.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -43,7 +48,10 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke, Channel: FakeChannel 
 vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: h.pluginRelaunch, exit: h.pluginExit }));
 vi.mock("@tauri-apps/plugin-updater", () => ({ check: h.check }));
 
-import { useAppUpdater } from "../useAppUpdater";
+import { updateScreenIsDue, useAppUpdater } from "../useAppUpdater";
+
+/** What `app_update_check` answers for an update with nothing on record. */
+const FOUND = { version: "9.9.9", failedBefore: null, installUnasked: true };
 
 beforeEach(() => {
   h.invoke.mockReset();
@@ -82,14 +90,16 @@ describe("useAppUpdater: restarting the app", () => {
 });
 
 /**
- * An install that downloads, reports "Finished", and then installs: the
- * install ends when the test calls `finishInstall` (or `failInstall`).
- * Every other command (`app_relaunch`) just answers.
+ * A check that finds `found`, and an install that downloads, reports
+ * "Finished", and then installs: the install ends when the test calls
+ * `finishInstall` (or `failInstall`). Every other command (`app_relaunch`)
+ * just answers.
  */
-function installThatRunsSlowly() {
+function installThatRunsSlowly(found: typeof FOUND | { version: string; failedBefore: string; installUnasked: boolean } = FOUND) {
   let finishInstall: (version: string | null) => void = () => {};
   let failInstall: (reason: unknown) => void = () => {};
   h.invoke.mockImplementation((command: string, args?: { onEvent: FakeChannel<DownloadEvent> }) => {
+    if (command === "app_update_check") return Promise.resolve(found);
     if (command !== "app_update_install") return Promise.resolve(undefined);
     return new Promise((resolve, reject) => {
       const onEvent = args!.onEvent;
@@ -118,7 +128,6 @@ describe("useAppUpdater: an automatic update", () => {
   });
 
   it("restarts only once the update is installed, not when its download ends", async () => {
-    h.check.mockResolvedValue({ version: "9.9.9" });
     const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
@@ -142,9 +151,7 @@ describe("useAppUpdater: an automatic update", () => {
     expect(commands()).toContain("app_relaunch");
   });
 
-  it("installs through the app's own command, never the plugin's", async () => {
-    const pluginInstall = vi.fn();
-    h.check.mockResolvedValue({ version: "9.9.9", downloadAndInstall: pluginInstall, install: pluginInstall });
+  it("checks and installs through the app's own commands, never the plugin's", async () => {
     const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
@@ -154,7 +161,8 @@ describe("useAppUpdater: an automatic update", () => {
     });
     await waitFor(() => expect(result.current.status).toBe("ready"));
 
-    expect(pluginInstall).not.toHaveBeenCalled();
+    expect(h.check).not.toHaveBeenCalled();
+    expect(commands().slice(0, 2)).toEqual(["app_update_check", "app_update_install"]);
     expect(h.invoke).toHaveBeenCalledWith(
       "app_update_install",
       expect.objectContaining({ onEvent: expect.any(FakeChannel) }),
@@ -162,26 +170,86 @@ describe("useAppUpdater: an automatic update", () => {
   });
 
   it("does not restart when the install fails, and shows why", async () => {
-    h.check.mockResolvedValue({ version: "9.9.9" });
     const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
     await waitFor(() => expect(result.current.progress).toBe(100));
 
-    // The command rejects with the reason as a string.
+    // The command rejects with where it stopped and why.
     await act(async () => {
-      slow.failInstall("failed to run the installer: Access is denied. (os error 5)");
+      slow.failInstall({
+        stage: "install",
+        message: "Windows did not start the installer: Access is denied. (os error 5)",
+      });
     });
     await waitFor(() => expect(result.current.status).toBe("error"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
     expect(commands()).not.toContain("app_relaunch");
-    expect(result.current.error).toBe("failed to run the installer: Access is denied. (os error 5)");
+    expect(result.current.error).toBe("Windows did not start the installer: Access is denied. (os error 5)");
+    // The install itself failed: the startup screen says so.
+    expect(result.current.installFailed).toBe(true);
+    expect(updateScreenIsDue(result.current)).toBe(true);
+  });
+
+  it("a download that fails is not an install that failed: startup goes on without a word", async () => {
+    const slow = installThatRunsSlowly();
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(commands()).toContain("app_update_install"));
+    await act(async () => {
+      slow.failInstall({ stage: "fetch", message: "Download request failed with status: 503" });
+    });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+
+    expect(result.current.error).toBe("Download request failed with status: 503");
+    expect(result.current.installFailed).toBe(false);
+    expect(updateScreenIsDue(result.current)).toBe(false);
+  });
+
+  it("shows the reason of a call that was refused before it ran", async () => {
+    const slow = installThatRunsSlowly();
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(commands()).toContain("app_update_install"));
+    await act(async () => {
+      slow.failInstall("app_update_install not allowed by ACL");
+    });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+
+    expect(result.current.error).toBe("app_update_install not allowed by ACL");
+    expect(result.current.installFailed).toBe(false);
+  });
+
+  it("does not install unasked a version that just failed to install here", async () => {
+    installThatRunsSlowly({
+      version: "9.9.9",
+      failedBefore: "Windows did not start the installer: Access is denied. (os error 5)",
+      installUnasked: false,
+    });
+
+    const { result } = renderHook(() => useAppUpdater(true, true));
+    await waitFor(() => expect(result.current.status).toBe("available"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+
+    // No download, no screen in front of the app: it starts as usual.
+    expect(commands()).toEqual(["app_update_check"]);
+    expect(updateScreenIsDue(result.current)).toBe(false);
+    // Settings → App says what happened and can still install it.
+    expect(result.current.version).toBe("9.9.9");
+    expect(result.current.failedBefore).toBe(
+      "Windows did not start the installer: Access is denied. (os error 5)",
+    );
+    await act(async () => {
+      void result.current.downloadAndInstall();
+    });
+    await waitFor(() => expect(commands()).toContain("app_update_install"));
   });
 
   it("reports up to date, without restarting, when the update is gone by the time it installs", async () => {
-    h.check.mockResolvedValue({ version: "9.9.9" });
     const slow = installThatRunsSlowly();
 
     const { result } = renderHook(() => useAppUpdater(true, true));
@@ -197,7 +265,33 @@ describe("useAppUpdater: an automatic update", () => {
   });
 });
 
-describe("the process plugin's relaunch is not used", () => {
+describe("the update screen at startup", () => {
+  const state = (status: string, more: { installUnasked?: boolean; installFailed?: boolean } = {}) =>
+    ({ status, installUnasked: true, installFailed: false, ...more }) as Parameters<typeof updateScreenIsDue>[0];
+
+  it("is up while an update is found, downloaded and installed", () => {
+    expect(updateScreenIsDue(state("available"))).toBe(true);
+    expect(updateScreenIsDue(state("downloading"))).toBe(true);
+    expect(updateScreenIsDue(state("ready"))).toBe(true);
+  });
+
+  it("stays away while nothing is known, and when there is nothing to install", () => {
+    expect(updateScreenIsDue(state("idle"))).toBe(false);
+    expect(updateScreenIsDue(state("checking"))).toBe(false);
+    expect(updateScreenIsDue(state("up-to-date"))).toBe(false);
+  });
+
+  it("stays away for an update that waits to be asked for", () => {
+    expect(updateScreenIsDue(state("available", { installUnasked: false }))).toBe(false);
+  });
+
+  it("says an install failed, and nothing about a check or a download that did", () => {
+    expect(updateScreenIsDue(state("error", { installFailed: true }))).toBe(true);
+    expect(updateScreenIsDue(state("error"))).toBe(false);
+  });
+});
+
+describe("what the page does not take from a plugin", () => {
   const RAW = import.meta.glob<string>(
     ["../../**/*.{ts,tsx}", "!../../**/__tests__/**", "!../../**/*.test.{ts,tsx}", "!../../**/*.d.ts"],
     { query: "?raw", import: "default", eager: true },
@@ -207,6 +301,11 @@ describe("the process plugin's relaunch is not used", () => {
   it("sees the app's source", () => {
     expect(FILES.length).toBeGreaterThan(400);
     expect(FILES.some(([path]) => path === "../useAppUpdater.ts")).toBe(true);
+  });
+
+  it("no source file uses the updater plugin: the page holds no permission on it", () => {
+    const users = FILES.filter(([, text]) => text.includes("@tauri-apps/plugin-updater")).map(([path]) => path);
+    expect(users).toEqual([]);
   });
 
   it("no source file takes `relaunch` from the process plugin", () => {

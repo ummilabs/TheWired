@@ -8,6 +8,17 @@ on:
 permissions:
   contents: write
 
+env:
+  # "true" only when the Windows installer is code-signed with a certificate
+  # Windows trusts. It decides whether latest.json carries the `windows-x86_64`
+  # entry, which is the one versions up to 0.8.2 read. When Windows refuses to
+  # start the installer such a version has downloaded, it stays running with no
+  # window and no tray icon, and the app cannot be opened again until that copy
+  # is ended; Windows refuses installers that are not code-signed on some
+  # computers. Later versions keep running as they were and read their own
+  # entry, which is always written (client/src-tauri/src/app_update.rs).
+  WINDOWS_INSTALLER_CODE_SIGNED: "false"
+
 jobs:
   create-release:
     runs-on: ubuntu-latest
@@ -381,6 +392,24 @@ jobs:
 
           DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
+          # Windows has two entries, both for the same installer:
+          #   windows-x86_64-gen2  read by every version that installs through
+          #                        the app's own command. Always written.
+          #   windows-x86_64       read by versions up to 0.8.2. Written only
+          #                        for a code-signed installer (the switch at
+          #                        the top of this file). Without it those
+          #                        versions find no update and stay as they
+          #                        are; people on them move on by running a
+          #                        later installer themselves.
+          OLD_WINDOWS='{}'
+          if [ "$WINDOWS_INSTALLER_CODE_SIGNED" = "true" ]; then
+            OLD_WINDOWS=$(jq -n --arg sig "$WIN_SIG" --arg url "$WIN_URL" \
+              '{ "windows-x86_64": { signature: $sig, url: $url } }')
+            echo "The entry for versions up to 0.8.2 is written."
+          else
+            echo "The entry for versions up to 0.8.2 is left out: the installer is not code-signed."
+          fi
+
           jq -n \
             --arg version "$VERSION" \
             --arg notes "See the assets below to download and install this version." \
@@ -393,16 +422,17 @@ jobs:
             --arg win_url "$WIN_URL" \
             --arg linux_sig "$LINUX_SIG" \
             --arg linux_url "$LINUX_URL" \
+            --argjson old_windows "$OLD_WINDOWS" \
             '{
               version: $version,
               notes: $notes,
               pub_date: $date,
-              platforms: {
+              platforms: ({
                 "darwin-aarch64": { signature: $mac_arm_sig, url: $mac_arm_url },
                 "darwin-x86_64": { signature: $mac_x64_sig, url: $mac_x64_url },
-                "windows-x86_64": { signature: $win_sig, url: $win_url },
+                "windows-x86_64-gen2": { signature: $win_sig, url: $win_url },
                 "linux-x86_64": { signature: $linux_sig, url: $linux_url }
-              }
+              } + $old_windows)
             }' > latest.json
 
           echo "=== Generated latest.json ==="
@@ -414,7 +444,7 @@ jobs:
           MISSING=""
           [ -z "$MAC_AARCH64_SIG" ] && MISSING="$MISSING darwin-aarch64"
           [ -z "$MAC_X64_SIG" ] && MISSING="$MISSING darwin-x86_64"
-          [ -z "$WIN_SIG" ] && MISSING="$MISSING windows-x86_64"
+          [ -z "$WIN_SIG" ] && MISSING="$MISSING windows-x86_64-gen2"
           [ -z "$LINUX_SIG" ] && MISSING="$MISSING linux-x86_64"
           if [ -n "$MISSING" ]; then
             echo "::error::Missing updater signatures for:$MISSING - not uploading latest.json"

@@ -31,6 +31,9 @@ import { backgroundPlatform, backgroundSettingDescription, backgroundUnavailable
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** Where the installers are, for an update the app could not install itself. */
+const DOWNLOADS_URL = "https://github.com/ummilabs/TheWired/releases/latest";
+
 interface ToggleProps {
   label: string;
   description: string;
@@ -394,10 +397,17 @@ function UpdateSection() {
     version,
     error,
     progress,
+    failedBefore,
+    installFailed,
     checkForUpdate,
     downloadAndInstall,
     relaunch,
   } = useAppUpdater(false);
+
+  // The app's own install did not work here, now or on an earlier try: say
+  // so, and where the installer is.
+  const earlierFailure = status === "available" ? failedBefore : null;
+  const installTrouble = Boolean(earlierFailure) || (status === "error" && installFailed);
 
   return (
     <div className="rounded-lg border border-border bg-panel p-4">
@@ -495,6 +505,27 @@ function UpdateSection() {
           </div>
         )}
       </div>
+
+      {installTrouble && (
+        <div className="mt-3 space-y-1 text-xs text-muted">
+          {earlierFailure ? (
+            <>
+              <p>An earlier try to install it on this computer did not work:</p>
+              <p className="text-red-400">{earlierFailure}</p>
+            </>
+          ) : (
+            <p>You are still on the version you had.</p>
+          )}
+          <p>
+            {/* Opens in the system browser (`useExternalLinkHandler`). */}
+            You can also{" "}
+            <a href={DOWNLOADS_URL} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+              download the installer
+            </a>{" "}
+            and run it yourself.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
