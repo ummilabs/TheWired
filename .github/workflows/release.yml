@@ -294,11 +294,29 @@ jobs:
           echo "=== Bundle contents ==="
           find "$BUNDLE_DIR" -type f 2>/dev/null
 
+          # The Tauri bundler keeps the linuxdeploy tools it downloads in
+          # bundle/appimage/tools/ (since 2.13). They are AppImages too, so
+          # leave that folder out: uploaded, they end up as the Linux entry of
+          # latest.json and behind the website's Linux download button.
+          mapfile -d '' files < <(find "$BUNDLE_DIR" \
+            -path "$BUNDLE_DIR/appimage/tools" -prune -o \
+            -type f \( \
+              -name "*.AppImage" -o -name "*.deb" -o \
+              -name "*.AppImage.tar.gz" -o -name "*.sig" \
+            \) -print0)
+
+          appimages=0
+          for f in "${files[@]}"; do
+            case "$f" in *.AppImage) appimages=$((appimages + 1)) ;; esac
+          done
+          if [ "$appimages" -ne 1 ]; then
+            echo "::error::expected exactly one .AppImage to upload, found $appimages"
+            printf '  %s\n' "${files[@]}"
+            exit 1
+          fi
+
           echo "=== Uploading ==="
-          find "$BUNDLE_DIR" -type f \( \
-            -name "*.AppImage" -o -name "*.deb" -o \
-            -name "*.AppImage.tar.gz" -o -name "*.sig" \
-          \) -print0 | while IFS= read -r -d '' f; do
+          for f in "${files[@]}"; do
             echo "Uploading: $(basename "$f")"
             gh release upload "$TAG" "$f" --clobber
           done
@@ -341,7 +359,7 @@ jobs:
           MAC_AARCH64_SIG=$(read_sig "aarch64.app.tar.gz.sig")
           MAC_X64_SIG=$(read_sig "x64.app.tar.gz.sig")
           WIN_SIG=$(read_sig "x64-setup.exe.sig")
-          LINUX_SIG=$(read_sig "AppImage.sig")
+          LINUX_SIG=$(read_sig "_amd64.AppImage.sig")
 
           # Build download URLs from actual asset names on the release
           # (GitHub replaces spaces with dots in asset names)
@@ -359,7 +377,7 @@ jobs:
           MAC_ARM_URL=$(get_asset_url "_aarch64\.app\.tar\.gz$")
           MAC_X64_URL=$(get_asset_url "_x64\.app\.tar\.gz$")
           WIN_URL=$(get_asset_url "x64-setup\.exe$")
-          LINUX_URL=$(get_asset_url "\.AppImage$")
+          LINUX_URL=$(get_asset_url "_amd64\.AppImage$")
 
           DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 
@@ -400,6 +418,26 @@ jobs:
           [ -z "$LINUX_SIG" ] && MISSING="$MISSING linux-x86_64"
           if [ -n "$MISSING" ]; then
             echo "::error::Missing updater signatures for:$MISSING - not uploading latest.json"
+            exit 1
+          fi
+
+          # Each entry must name a file on this release and carry that file's
+          # own signature. A URL to the wrong file makes every update on that
+          # platform download it and then fail the signature check.
+          ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          MISMATCH=""
+          # Fields are joined with \x1f, not a tab: read merges runs of tabs,
+          # so an empty url would shift the signature into its place.
+          while IFS=$'\x1f' read -r platform url sig; do
+            name="${url##*/}"
+            if ! grep -qxF -- "$name" <<<"$ASSETS"; then
+              MISMATCH="$MISMATCH $platform (no asset named '$name')"
+            elif [ ! -f "sigs/$name.sig" ] || [ "$(cat "sigs/$name.sig")" != "$sig" ]; then
+              MISMATCH="$MISMATCH $platform (signature is not $name.sig)"
+            fi
+          done < <(jq -r '.platforms | to_entries[] | [.key, .value.url, .value.signature] | join("\u001f")' latest.json)
+          if [ -n "$MISMATCH" ]; then
+            echo "::error::latest.json does not match the release assets:$MISMATCH - not uploading latest.json"
             exit 1
           fi
 
