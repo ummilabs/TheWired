@@ -1279,7 +1279,7 @@ Dev infrastructure runs via `docker-compose.yml`:
 
 ### 10.2 Release Pipeline
 
-- **Tauri auto-updater:** `latest.json` signed manifests uploaded to GitHub Releases on tag push
+- **Tauri auto-updater:** `latest.json` signed manifests uploaded to GitHub Releases on tag push. Windows has two entries: `windows-x86_64-gen2`, read by every version that installs through the app's own command, and `windows-x86_64`, read by versions up to 0.8.2 and written only for a code-signed installer (`WINDOWS_INSTALLER_CODE_SIGNED` in `release.yml`; see `client/src-tauri/src/app_update.rs`)
 - **CI:** Per-platform Rust targets (Darwin arm64/x86, Windows x64, Linux arm64/x64)
 - **Docker image builds** gated on test workflow success (diffed against last successful build)
 - **CLIENT landing page** pulls download URLs dynamically from GitHub Releases API

@@ -158,6 +158,15 @@ pub fn background_set_keep_running(
     active
 }
 
+/// Takes the tray icon out of sight while an update hands over to its
+/// installer, and brings it back when the installer did not start
+/// (`app_update.rs`). The icon stays in place either way, so the setting and
+/// what closing the window does are unchanged; a second start of the app
+/// still brings the window back in the moment between the two.
+pub fn set_tray_visible<R: Runtime>(app: &AppHandle<R>, visible: bool) {
+    tray::set_visible(app, visible);
+}
+
 fn current_unread(state: &BackgroundState) -> tray::Unread {
     state.unread.lock().map(|u| *u).unwrap_or_default()
 }

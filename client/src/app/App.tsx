@@ -32,7 +32,7 @@ import { UpdateOverlay } from "../components/UpdateOverlay";
 import { ZoomIndicator } from "../components/ZoomIndicator";
 import { NavigationLogger } from "../lib/debug/NavigationLogger";
 import { getAutoUpdatesEnabled } from "../features/settings/appSettingsStore";
-import { useAppUpdater } from "../hooks/useAppUpdater";
+import { updateScreenIsDue, useAppUpdater } from "../hooks/useAppUpdater";
 import { useZoomShortcuts } from "../hooks/useZoomShortcuts";
 import { useEmbeddedRelayAutostart } from "../features/settings/useEmbeddedRelayAutostart";
 import { useSpaceE2ee } from "../features/spaces/e2ee/useSpaceE2ee";
@@ -200,16 +200,11 @@ const shouldAutoUpdate = isTauri && getAutoUpdatesEnabled();
 
 /** Silently checks for updates on startup; shows overlay only when an update is found */
 function AutoUpdateGate({ children }: { children: React.ReactNode }) {
-  const { status, version, progress, error } = useAppUpdater(true, true);
+  const update = useAppUpdater(true, true);
+  const { status, version, progress, error } = update;
   const [dismissed, setDismissed] = useState(false);
 
-  const showOverlay =
-    !dismissed &&
-    (status === "available" ||
-      status === "downloading" ||
-      status === "ready");
-
-  if (showOverlay) {
+  if (!dismissed && updateScreenIsDue(update)) {
     return (
       <UpdateOverlay
         status={status}
@@ -221,7 +216,6 @@ function AutoUpdateGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Error — don't block the app, just let it through
   return <>{children}</>;
 }
 

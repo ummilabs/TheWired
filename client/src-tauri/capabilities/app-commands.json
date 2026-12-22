@@ -53,6 +53,7 @@
     "allow-background-set-live-session",
     "allow-background-set-unread",
     "allow-app-relaunch",
+    "allow-app-update-check",
     "allow-app-update-install"
   ]
 }

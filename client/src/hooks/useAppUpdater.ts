@@ -12,6 +12,13 @@ type UpdateStatus =
   | "up-to-date"
   | "error";
 
+/** What `app_update_check` answers when there is an update (`src-tauri/src/app_update.rs`). */
+interface AvailableUpdate {
+  version: string;
+  failedBefore: string | null;
+  installUnasked: boolean;
+}
+
 /** Download progress from `app_update_install`, as the updater plugin reports it. */
 type InstallEvent =
   | { event: "Started"; data: { contentLength?: number | null } }
@@ -23,6 +30,30 @@ interface UpdateState {
   version: string | null;
   error: string | null;
   progress: number | null;
+  /** Why installing this version failed on this computer before, if it did. */
+  failedBefore: string | null;
+  /** False while that failure is recent: the update is then installed only when asked. */
+  installUnasked: boolean;
+  /** The error is of the install itself, not of finding or downloading the update. */
+  installFailed: boolean;
+}
+
+/**
+ * Whether the automatic update at startup puts its screen in front of the app.
+ * An install that failed is said, once. A failed check or download is not:
+ * the next start tries again. Nor is a version that failed to install here
+ * lately: it waits in Settings → App.
+ */
+export function updateScreenIsDue(
+  update: Pick<UpdateState, "status" | "installUnasked" | "installFailed">,
+): boolean {
+  const { status } = update;
+  return (
+    (status === "available" && update.installUnasked) ||
+    status === "downloading" ||
+    status === "ready" ||
+    (status === "error" && update.installFailed)
+  );
 }
 
 export function useAppUpdater(checkOnMount = true, autoDownload = false) {
@@ -31,24 +62,26 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
     version: null,
     error: null,
     progress: null,
+    failedBefore: null,
+    installUnasked: true,
+    installFailed: false,
   });
   const autoDownloadTriggered = useRef(false);
 
   const checkForUpdate = useCallback(async () => {
     if (!isTauri) return;
 
-    setState((s) => ({ ...s, status: "checking", error: null }));
+    setState((s) => ({ ...s, status: "checking", error: null, installFailed: false }));
 
     try {
-      const { check } = await import("@tauri-apps/plugin-updater");
-      const update = await check();
+      // The app's own check, not the plugin's: on Windows the app reads its
+      // own entry of the release list, and the check also says whether this
+      // version already failed to install here.
+      const { invoke } = await import("@tauri-apps/api/core");
+      const update = await invoke<AvailableUpdate | null>("app_update_check");
 
       if (update) {
-        setState((s) => ({
-          ...s,
-          status: "available",
-          version: update.version,
-        }));
+        setState((s) => ({ ...s, status: "available", ...update }));
       } else {
         setState((s) => ({ ...s, status: "up-to-date" }));
       }
@@ -64,7 +97,7 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
   const downloadAndInstall = useCallback(async () => {
     if (!isTauri) return;
 
-    setState((s) => ({ ...s, status: "downloading", progress: 0 }));
+    setState((s) => ({ ...s, status: "downloading", progress: 0, installFailed: false }));
 
     try {
       let totalLength = 0;
@@ -106,11 +139,14 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
       // Only now is the new version in place.
       setState((s) => ({ ...s, status: "ready", version: installed, progress: 100 }));
     } catch (err) {
-      // The command rejects with the reason as a string.
+      // The command rejects with where it stopped and why; a call that was
+      // refused before it ran rejects with a string.
+      const failure = err as { stage?: string; message?: string } | null;
       setState((s) => ({
         ...s,
         status: "error",
-        error: err instanceof Error ? err.message : typeof err === "string" && err ? err : "Download failed",
+        error: failure?.message || (typeof err === "string" && err) || "Download failed",
+        installFailed: failure?.stage === "install",
       }));
     }
   }, []);
@@ -135,13 +171,14 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
     }
   }, [checkOnMount, checkForUpdate]);
 
-  // Auto-download when an update is found and autoDownload is enabled
+  // Auto-download when an update is found and autoDownload is enabled. Not a
+  // version that just failed to install here: that one waits to be asked for.
   useEffect(() => {
-    if (autoDownload && state.status === "available" && !autoDownloadTriggered.current) {
+    if (autoDownload && state.status === "available" && state.installUnasked && !autoDownloadTriggered.current) {
       autoDownloadTriggered.current = true;
       downloadAndInstall();
     }
-  }, [autoDownload, state.status, downloadAndInstall]);
+  }, [autoDownload, state.status, state.installUnasked, downloadAndInstall]);
 
   // Auto-relaunch when download completes and autoDownload is enabled
   useEffect(() => {

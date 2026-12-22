@@ -61,5 +61,6 @@ pub const APP_COMMANDS: &[&str] = &[
     "background_set_live_session",
     "background_set_unread",
     "app_relaunch",
+    "app_update_check",
     "app_update_install",
 ];
