@@ -2,7 +2,7 @@ import type { FastifyPluginAsync, onRequestHookHandler } from "fastify";
 import { z } from "zod";
 import { db } from "../db/connection.js";
 import { nip05Identities } from "../db/schema/nip05.js";
-import { eq } from "drizzle-orm";
+import { eq, or } from "drizzle-orm";
 import { validate, nonEmptyString } from "../lib/validation.js";
 import { config } from "../config.js";
 import { USERNAME_REGEX, isReservedUsername, nip05Addresses } from "../lib/nip05.js";
@@ -180,35 +180,39 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
     // sturdier than matching the driver's 23505, which Drizzle wraps in a
     // `cause` — the old `err.code` test never matched and a taken name
     // answered 500.
-    const inserted = await db
-      .insert(nip05Identities)
-      .values({ username: lower, pubkey })
-      .onConflictDoNothing()
-      .returning({ username: nip05Identities.username });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const inserted = await db
+        .insert(nip05Identities)
+        .values({ username: lower, pubkey })
+        .onConflictDoNothing()
+        .returning({ username: nip05Identities.username });
+      if (inserted.length > 0) return { data: identity(lower) };
 
-    if (inserted.length === 0) {
-      const holder = await db
-        .select({ pubkey: nip05Identities.pubkey })
+      const rows = await db
+        .select({ username: nip05Identities.username, pubkey: nip05Identities.pubkey })
         .from(nip05Identities)
-        .where(eq(nip05Identities.username, lower))
-        .limit(1);
+        .where(or(eq(nip05Identities.username, lower), eq(nip05Identities.pubkey, pubkey)));
+      const holder = rows.find((r) => r.username === lower);
       // The caller's own concurrent request for this name got there first.
-      if (holder[0]?.pubkey === pubkey) return { data: identity(lower) };
-      if (holder.length === 0) {
-        // Nobody holds the name, so the conflict was on the pubkey: a
-        // concurrent request of the caller's claimed a different name.
+      if (holder?.pubkey === pubkey) return { data: identity(lower) };
+      if (holder) break;
+      // Nobody holds the name but the caller has one: a concurrent request of
+      // theirs claimed a different name.
+      if (rows.length > 0) {
         return reply.status(409).send({
           error: "You already have a username. Release it first to claim a new one.",
           code: "ALREADY_REGISTERED", statusCode: 409,
         });
       }
-      return reply.status(409).send({
-        error: "This username is already taken.",
-        code: "USERNAME_TAKEN", statusCode: 409,
-      });
+      // Neither row is there any more: the holder released the name between
+      // the insert and this read, so it is free. Try once more, and never say
+      // ALREADY_REGISTERED to a caller who holds nothing.
     }
 
-    return { data: identity(lower) };
+    return reply.status(409).send({
+      error: "This username is already taken.",
+      code: "USERNAME_TAKEN", statusCode: 409,
+    });
   });
 
   /**

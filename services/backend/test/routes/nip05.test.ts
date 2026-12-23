@@ -10,7 +10,8 @@
  *
  * Harness TRUNCATEs app.* between tests.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS } from "../helpers/testUsers.js";
@@ -346,6 +347,64 @@ describe("POST /nip05/register", () => {
     const res = await register(LUNA.pubkey, "soot");
     expect(res.statusCode).toBe(200);
     expect(res.json().data.addresses).toEqual(["soot@thewired.app", "soot@soot.win"]);
+  });
+});
+
+describe("POST /nip05/register: requests that cross", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** The next insert loses to a conflict, and `meanwhile` commits before the
+   *  route reads who won. */
+  function loseNextInsert(meanwhile: () => Promise<unknown>) {
+    const returning = async () => {
+      await meanwhile();
+      return [];
+    };
+    return vi
+      .spyOn(db, "insert")
+      .mockImplementationOnce((() => ({ values: () => ({ onConflictDoNothing: () => ({ returning }) }) })) as never);
+  }
+  const seed = (username: string, pubkey: string) => db.execute(
+    sql`insert into app.nip05_identities (username, pubkey) values (${username}, ${pubkey})`,
+  );
+  const rows = async () => (await db.select().from(nip05Identities)).map((r) => [r.username, r.pubkey]);
+
+  it("the same name twice from one account: both succeed, one row", async () => {
+    const both = await Promise.all([register(LUNA.pubkey, "luna"), register(LUNA.pubkey, "luna")]);
+    expect(both.map((r) => r.statusCode)).toEqual([200, 200]);
+    expect(await rows()).toEqual([["luna", LUNA.pubkey]]);
+
+    await db.delete(nip05Identities);
+    loseNextInsert(() => seed("luna", LUNA.pubkey));
+    expect((await register(LUNA.pubkey, "luna")).statusCode).toBe(200);
+  });
+
+  it("two names from one account: one wins, the other is ALREADY_REGISTERED", async () => {
+    const both = await Promise.all([register(LUNA.pubkey, "luna"), register(LUNA.pubkey, "moon")]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(both.find((r) => r.statusCode === 409)!.json().code).toBe("ALREADY_REGISTERED");
+    expect(await rows()).toHaveLength(1);
+
+    await db.delete(nip05Identities);
+    loseNextInsert(() => seed("moon", LUNA.pubkey));
+    expect((await register(LUNA.pubkey, "luna")).json().code).toBe("ALREADY_REGISTERED");
+  });
+
+  it("two accounts, one name: one wins, the other is USERNAME_TAKEN", async () => {
+    const both = await Promise.all([register(LUNA.pubkey, "luna"), register(MARCUS.pubkey, "luna")]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect(both.find((r) => r.statusCode === 409)!.json().code).toBe("USERNAME_TAKEN");
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it("claims a name its holder released in between, instead of saying the caller has one", async () => {
+    await register(MARCUS.pubkey, "luna");
+    const insert = loseNextInsert(() => db.delete(nip05Identities).where(eq(nip05Identities.pubkey, MARCUS.pubkey)));
+    const res = await register(LUNA.pubkey, "luna");
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.username).toBe("luna");
+    expect(insert).toHaveBeenCalledTimes(2);
+    expect(await rows()).toEqual([["luna", LUNA.pubkey]]);
   });
 });
 

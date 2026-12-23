@@ -37,45 +37,48 @@ export function nip05Addresses(username: string, domains: readonly string[]): st
 
 export const USERNAME_REGEX = /^[a-z0-9_.-]{1,30}$/;
 
-/** Exact names held back: service words a person could pass off as official. */
-const RESERVED_EXACT = new Set([
-  "admin", "root", "system", "relay", "api", "www", "mail", "support", "help",
-  "info", "noreply", "postmaster", "webmaster",
-]);
+/** Held back on their own: words a person could pass off as an official
+ *  account. `security@` or `billing@` on a served domain reads as us. */
+const SERVICE_NAMES = [
+  "admin", "administrator", "root", "system", "relay", "api", "www", "mail", "support", "help",
+  "info", "noreply", "postmaster", "webmaster", "hostmaster", "abuse", "security", "legal",
+  "privacy", "press", "news", "billing", "contact", "official", "verified", "team", "staff",
+  "mod", "mods", "moderator", "bot", "nostr", "navi", "ummilabs",
+];
 
-/** The products' own names, compared after `flatten`. */
+/** The products' own names. */
 const BRANDS = ["soot", "thewired", "wired"];
 
 /** Words that read as "the official account" when joined to a brand. */
 const BRAND_AFFIXES = [
-  "app", "win", "get", "official", "team", "staff", "hq", "support", "help",
-  "admin", "mod", "mods", "moderator", "security", "news", "bot",
+  "app", "win", "get", "the", "real", "dev", "labs", "official", "verified", "team", "staff",
+  "hq", "support", "help", "admin", "mod", "mods", "moderator", "security", "news", "bot",
 ];
 
 /** Lookalike digits → the letters they stand in for, separators removed:
- *  `s00t`, `5oot`, `so.ot`, `soot_win` and `get-soot` all flatten onto a brand form. */
+ *  `s00t`, `5oot`, `so.ot`, `soot_win` and `get-soot` all flatten onto a brand
+ *  form. `1` stands in for both `i` and `l`, so all three compare as one
+ *  (`adm1n`, `he1p`, `re1ay`). Both sides of a comparison go through this. */
 function flatten(username: string): string {
   return username
     .replace(/[._-]/g, "")
     .replace(/0/g, "o")
-    .replace(/1/g, "i")
+    .replace(/[1l]/g, "i")
     .replace(/3/g, "e")
     .replace(/4/g, "a")
     .replace(/5/g, "s")
     .replace(/7/g, "t");
 }
 
-const RESERVED_FLAT = new Set<string>();
-for (const brand of BRANDS) {
-  RESERVED_FLAT.add(brand);
-  for (const affix of BRAND_AFFIXES) {
-    RESERVED_FLAT.add(brand + affix);
-    RESERVED_FLAT.add(affix + brand);
-  }
-}
-// The second-level names of the served domains' siblings.
-RESERVED_FLAT.add("thewiredapp");
-RESERVED_FLAT.add("getsootapp");
+const RESERVED = new Set(
+  [
+    ...SERVICE_NAMES,
+    ...BRANDS,
+    ...BRANDS.flatMap((brand) => BRAND_AFFIXES.flatMap((affix) => [brand + affix, affix + brand])),
+    // A served domain's sibling, spelled out.
+    "getsootapp",
+  ].map(flatten),
+);
 
 /**
  * True for a name that cannot be claimed through the API: `_` and any other
@@ -86,6 +89,5 @@ RESERVED_FLAT.add("getsootapp");
  */
 export function isReservedUsername(username: string): boolean {
   if (!/[a-z0-9]/.test(username)) return true;
-  const flat = flatten(username);
-  return RESERVED_EXACT.has(username) || RESERVED_EXACT.has(flat) || RESERVED_FLAT.has(flat);
+  return RESERVED.has(flatten(username));
 }
