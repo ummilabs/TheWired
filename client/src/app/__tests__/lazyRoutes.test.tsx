@@ -34,6 +34,7 @@ vi.mock("@/features/spaces/SpaceLinkResolver", () => ({ SpaceLinkResolver: stub(
 vi.mock("@/features/spaces/JoinSpaceModal", () => ({ JoinSpaceModal: stub("join-space") }));
 vi.mock("@/features/onboarding/ProfileWizard", () => ({ ProfileWizard: stub("profile-wizard") }));
 vi.mock("@/features/onboarding/AppTour", () => ({ AppTour: stub("app-tour") }));
+vi.mock("@/components/layout/ProjectNoticeBar", () => ({ ProjectNoticeBar: stub("project-notices") }));
 vi.mock("@/features/music/MusicSidebar", () => ({ MusicSidebar: stub("music-sidebar") }));
 vi.mock("@/features/dm/DMSidebar", () => ({ DMSidebar: stub("dm-sidebar") }));
 
@@ -102,6 +103,13 @@ const CASES: RouteCase[] = [
   },
   { name: "ProfileWizard", element: <routes.ProfileWizard />, testId: "profile-wizard", fallback: "none" },
   { name: "AppTour", element: <routes.AppTour />, testId: "app-tour", fallback: "none" },
+  {
+    name: "ProjectNotices",
+    element: <routes.ProjectNotices floating />,
+    testId: "project-notices",
+    fallback: "none",
+    props: { floating: true },
+  },
 ];
 
 describe("lazy routes", () => {

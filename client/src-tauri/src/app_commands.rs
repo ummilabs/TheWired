@@ -63,4 +63,5 @@ pub const APP_COMMANDS: &[&str] = &[
     "app_relaunch",
     "app_update_check",
     "app_update_install",
+    "app_build_target",
 ];

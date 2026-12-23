@@ -16,9 +16,10 @@
     "dev:down": "process-compose down",
     "dev:down:infra": "docker compose stop postgres redis meilisearch",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc --noEmit -p tools",
     "lint": "pnpm --filter @thewired/client lint",
     "size:client": "pnpm --filter @thewired/client size",
+    "notices": "tsx tools/project-notices.ts",
     "seed:demo": "tsx --env-file=services/backend/.env scripts/seed-demo.ts",
     "seed:reset": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --reset",
     "seed:clean": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --clean",
@@ -51,10 +52,12 @@
   "devDependencies": {
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
+    "@types/node": "^22.20.8",
     "concurrently": "^10.1.0",
     "nostr-tools": "^2.26.1",
     "postgres": "^4.2.0",
-    "tsx": "^4.23.16"
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2"
   },
   "packageManager": "pnpm@10.29.3"
 }
