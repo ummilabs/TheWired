@@ -7,12 +7,15 @@ import {
   PopoverMenuItem,
   PopoverMenuSeparator,
 } from "../../components/ui/PopoverMenu";
-import { ProfileEditModal } from "../profile/ProfileEditModal";
 import { lazyModal } from "@/components/ui/lazyView";
 
 const AddAccountModal = lazyModal(
   () => import("./AddAccountModal").then((m) => ({ default: m.AddAccountModal })),
   "add-account",
+);
+const ProfileEditModal = lazyModal(
+  () => import("../profile/ProfileEditModal").then((m) => ({ default: m.ProfileEditModal })),
+  "profile-edit",
 );
 import { useIdentity } from "./useIdentity";
 import { useProfile } from "../profile/useProfile";
