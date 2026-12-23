@@ -741,6 +741,8 @@ Backend (relayIngester)
 - `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
 - `src-tauri/src/relaunch.rs` -- Restart after an update. On macOS: exit, then a helper opens the app once the old process is gone, so the Dock keeps one icon
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
+- `features/notices/` + `components/layout/ProjectNoticeBar.tsx` -- Project notices: banners only the project can send (one signed kind-30078 document, checked against keys pinned in `packages/shared-types/src/projectNotices.ts`). Separate from notifications and from the updater; one lazy chunk. See `docs/PROJECT_NOTICES.md`
+- `src-tauri/src/build_target.rs` -- The platform and architecture the desktop binary was built for, which a notice can be addressed to
 - `store/slices/notificationSlice.ts` -- Redux state: unread counts, mentions, mutes, preferences, in-app notifications
 
 ---
