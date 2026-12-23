@@ -20,6 +20,9 @@ importers:
       '@noble/hashes':
         specifier: ^1.8.0
         version: 1.8.0
+      '@types/node':
+        specifier: ^22.20.8
+        version: 22.20.8
       concurrently:
         specifier: ^10.1.0
         version: 10.1.0
@@ -32,6 +35,9 @@ importers:
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
 
   client:
     dependencies:
