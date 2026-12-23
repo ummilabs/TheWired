@@ -250,7 +250,10 @@ describe("GET /nip05/check/:username", () => {
   });
 
   it("refuses the reserved names, soot and its lookalikes included", async () => {
-    for (const name of ["soot", "s00t", "soot.win", "getsoot", "soot_official", "thewired", "wired", "admin", "_"]) {
+    for (const name of [
+      "soot", "s00t", "soot.win", "getsoot", "soot_official", "thewired", "wired", "admin", "_",
+      "support-team", "account.security", "pay", "soot2",
+    ]) {
       const res = await server.inject({ method: "GET", url: `/nip05/check/${encodeURIComponent(name)}` });
       expect(res.json(), name).toEqual({ data: { available: false, reason: "This username is reserved." } });
     }
@@ -319,7 +322,7 @@ describe("POST /nip05/register", () => {
   });
 
   it("refuses reserved and invalid names", async () => {
-    for (const name of ["soot", "s00t", "soot-win", "sootsupport", "wired"]) {
+    for (const name of ["soot", "s00t", "soot-win", "sootsupport", "wired", "support-team", "soot.billing", "wallet", "team1"]) {
       const res = await register(LUNA.pubkey, name);
       expect(res.statusCode, name).toBe(400);
       expect(res.json().code, name).toBe("RESERVED_USERNAME");
