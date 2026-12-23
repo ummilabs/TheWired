@@ -260,6 +260,10 @@ pub fn run() {
             // holding memory.
             llm::reap_on_startup(app.handle());
 
+            // Installers that earlier updates left in the temp folder
+            // (Windows). On a thread of its own, a little later.
+            app_update::leftovers::clear_at_startup(app.handle());
+
             // In production, serve the bundle on the port we already own and
             // navigate to it for IPC access. Never navigate without owning it:
             // whatever else listens there would get the window and its IPC.
