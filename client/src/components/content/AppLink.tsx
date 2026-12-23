@@ -1,4 +1,4 @@
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import { APP_LINK_ATTR } from "@/hooks/useExternalLinkHandler";
 
@@ -7,6 +7,8 @@ interface AppLinkProps {
   url: string;
   /** The in-app route that shows the same thing. */
   path: string;
+  /** Shown in place of the URL (a markdown link's label); the URL moves to the tooltip. */
+  children?: ReactNode;
 }
 
 const LINK_CLASS = "text-primary hover:underline break-all";
@@ -24,13 +26,19 @@ export function AppLink(props: AppLinkProps) {
   return useInRouterContext() ? (
     <RoutedAppLink {...props} />
   ) : (
-    <a href={props.url} target="_blank" rel="noopener noreferrer" className={LINK_CLASS}>
-      {props.url}
+    <a
+      href={props.url}
+      title={props.children ? props.url : undefined}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={LINK_CLASS}
+    >
+      {props.children ?? props.url}
     </a>
   );
 }
 
-function RoutedAppLink({ url, path }: AppLinkProps) {
+function RoutedAppLink({ url, path, children }: AppLinkProps) {
   const navigate = useNavigate();
   const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
     e.preventDefault();
@@ -43,8 +51,15 @@ function RoutedAppLink({ url, path }: AppLinkProps) {
   };
   const marker = { [APP_LINK_ATTR]: "" };
   return (
-    <a href={url} onClick={onClick} rel="noopener noreferrer" className={LINK_CLASS} {...marker}>
-      {url}
+    <a
+      href={url}
+      title={children ? url : undefined}
+      onClick={onClick}
+      rel="noopener noreferrer"
+      className={LINK_CLASS}
+      {...marker}
+    >
+      {children ?? url}
     </a>
   );
 }

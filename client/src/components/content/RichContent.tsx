@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { FileText } from "lucide-react";
 import { isOwnBlobUrl, stripMediaGrant, withMediaGrant } from "@ishtarservices/core";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
@@ -21,6 +21,7 @@ import { EmbedSurfaceContext } from "./embedSurface";
 import { MediaGallery, SmartImage, SmartVideo } from "../media";
 import { InlineAudio } from "../media/InlineAudio";
 import { ErrorBoundary, ItemBoundary } from "../ui/ErrorBoundary";
+import type { MessageBlocksProps } from "./MessageBlocks";
 
 interface RichContentProps {
   content: string;
@@ -83,7 +84,12 @@ function RichContentInner({
 
   const body =
     layout === "message" ? (
-      <MessageBody segments={segments} onMentionClick={onMentionClick} suppressEventIds={suppressEventIds} />
+      <MessageBody
+        content={content}
+        segments={segments}
+        onMentionClick={onMentionClick}
+        suppressEventIds={suppressEventIds}
+      />
     ) : (
       <div className="whitespace-pre-wrap wrap-break-word">
         {segments.map((seg, i) => (
@@ -119,15 +125,55 @@ function toGalleryMedia(seg: Extract<ContentSegment, { type: "image" | "video" |
 }
 
 /**
+ * What block-level markdown looks like in a message: a line that starts as a
+ * heading, quote, list row or rule, or the `](` of a link. A message with none
+ * of these never loads the block renderer.
+ */
+const BLOCK_MARKS = /^ *(?:#{1,3} |> |[-*] |\d+\. |([-*_])\1\1)|\]\(/m;
+
+let Blocks: ComponentType<MessageBlocksProps> | undefined;
+let blocksLoading: Promise<void> | undefined;
+
+/**
+ * The block renderer (`MessageBlocks`, a chunk of its own) once it is in.
+ * Until then, and if it cannot be loaded, the caller draws the message with
+ * inline marks only. A failed load is tried again by the next message.
+ */
+function useMessageBlocks(wanted: boolean): typeof Blocks {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!wanted || Blocks) return;
+    let mounted = true;
+    blocksLoading ??= import("./MessageBlocks").then(
+      (mod) => {
+        Blocks = mod.MessageBlocks;
+      },
+      () => {
+        blocksLoading = undefined;
+      },
+    );
+    void blocksLoading.then(() => {
+      if (mounted) redraw(1);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [wanted]);
+  return wanted ? Blocks : undefined;
+}
+
+/**
  * Chat / DM layout: text, then media, then cards — see `splitMessageSegments`.
  * Cards inside know they're in a message (`EmbedSurfaceContext`) and size
  * themselves for it.
  */
 function MessageBody({
+  content,
   segments,
   onMentionClick,
   suppressEventIds,
 }: {
+  content: string;
   segments: ContentSegment[];
   onMentionClick?: (pubkey: string, anchor: HTMLElement) => void;
   suppressEventIds?: string[];
@@ -135,13 +181,19 @@ function MessageBody({
   const { flow, attachments } = splitMessageSegments(segments, isMusicCardUrl);
   const media = attachments.filter(isMediaSegment).map(toGalleryMedia);
   const cards = attachments.filter((seg) => !isMediaSegment(seg));
+  const BlockText = useMessageBlocks(BLOCK_MARKS.test(content));
+  const inline = (seg: ContentSegment, i: number) => (
+    <RichSegment key={i} segment={seg} onMentionClick={onMentionClick} />
+  );
   return (
     <EmbedSurfaceContext.Provider value="message">
       {flow.length > 0 && (
         <div className="whitespace-pre-wrap wrap-break-word">
-          {flow.map((seg, i) => (
-            <RichSegment key={i} segment={seg} onMentionClick={onMentionClick} />
-          ))}
+          {BlockText ? (
+            <BlockText segments={segments} isCardUrl={isMusicCardUrl} renderSegment={inline} />
+          ) : (
+            flow.map(inline)
+          )}
         </div>
       )}
       {media.length > 0 && <MediaGallery media={media} density="chat" />}

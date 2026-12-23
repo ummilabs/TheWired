@@ -52,7 +52,14 @@ export type ContentSegment =
   /** A link to the platform's own web host that opens in the app (`path`). */
   | { type: "app-link"; url: string; path: string }
   | { type: "hashtag"; value: string }
-  | { type: "custom-emoji"; shortcode: string; url: string };
+  | { type: "custom-emoji"; shortcode: string; url: string }
+  /**
+   * A markdown `[label](url)` link, drawn as its label next to `host` (the
+   * URL's host as the browser reads it). `parseContent` never emits this: the
+   * message block parser (`messageBlocks.ts`) builds it for chat and DMs.
+   * `path` is set for a link to the platform's own web host.
+   */
+  | { type: "link"; url: string; label: string; host: string; path?: string };
 
 const INVITE_RE = /\/invite\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?/;
 /** Matches a full invite URL (localhost or any domain) embedded in text */
