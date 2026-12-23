@@ -191,9 +191,18 @@ A revocation is remembered on the device and never forgotten. From then on
 the revoked key's documents lose whatever their date, and the app no longer
 asks for them. An app that was offline during the revocation learns of it the
 next time it reads the recovery key's document, so **every later recovery
-document repeats the list** (the tool does this). Rotation without a leak is
-the same mechanism in slow motion: pin the new signing key in a release, and
-revoke the old one when enough apps have the new pin.
+document repeats the list** (the tool does this). That includes keys that have
+since left the pin: the versions that still pin a leaked key are the ones that
+need its revocation, so the reader keeps every listed key, pinned in its own
+version or not, and `revoke` accepts one that this checkout no longer pins.
+Rotation without a leak is the same mechanism in slow motion: pin the new
+signing key in a release, and revoke the old one when enough apps have the new
+pin.
+
+A revoked key's document does not count for dates either. A new document is
+dated after the ones it replaces, and the holder of a leaked key could
+otherwise date theirs as far ahead as apps accept, which would leave no date at
+which the revocation could be sent.
 
 If the recovery key itself leaks there is no remote fix: the pin changes in
 the next release, and until then the damage limits below are what holds.
@@ -228,7 +237,8 @@ harmful by hand ("download from example.com"). The text cannot be a link and
 the button cannot leave the allowlist; revocation is the answer to the rest.
 
 **Replay.** The app keeps the signed document it last accepted and passes it
-to `chooseNoticeDocument` together with whatever the relay or mirror serves.
+to `chooseNoticeDocument` (as `held`) together with whatever the relay or
+mirror serves.
 The newest that verifies wins, so an older copy, however validly signed,
 loses to the one already seen. That is also what keeps a withdrawn notice
 withdrawn. Two documents of the same second are settled the way NIP-01
@@ -236,10 +246,14 @@ settles replaceable events (the lower id stands), and the tool dates every
 new document at least one second after the one it replaces.
 
 A document dated more than 15 minutes ahead of the device's clock is refused,
-so a single far-future document cannot shadow every later one.
+so a single far-future document cannot shadow every later one. The kept copy is
+the exception: it passed this check when it was accepted, and is not held
+against the clock again. Otherwise a clock that is set back would make it "from
+the future", and any older copy would take its place. Only a newer document, or
+the revocation of its author, replaces it.
 
 Size limits bound everything read: 64,000 characters per relay message, 16
-events per answer, 16,384 characters of content, 8 tags, 8 notices, 4 revoked
+events per answer, 16,384 characters of content, 8 tags, 8 notices, 16 revoked
 keys, 200,000 characters of mirror file.
 
 ## Targeting
@@ -306,8 +320,15 @@ again on every use. A dismissal is forgotten once its notice has expired and
 is gone from the document, and a dismissed notice whose life is extended
 stays dismissed.
 
+**In a browser, every open tab shares that key**, so the record is never
+written from memory alone. Each write first takes in what is stored now: all
+revocations and dismissals of both, and the newer document. A tab also hears
+when another one writes, so a notice dismissed in one goes in the others.
+
 **Replace**: publish a notice with the same id. Whoever dismissed the old
-text does not see the new one; use a new id when they should.
+text does not see the new one; use a new id when they should (the tool says
+so). The exception is a notice published again as `critical`: a dismissal
+holds for `info` and `warning` only, so it is shown to everyone.
 
 **Withdraw**: publish the document without it. Apps drop it at their next
 check, an hour away at most for an app that is running.
@@ -374,7 +395,8 @@ and the control that closes it.
   updater installs; a notice only tells. They share no code, storage, request
   or key, so a broken updater cannot take notices with it, and a notice can
   say "the update will not install, get it here" on the update screen itself
-  (the floating strip is mounted above it). A notice cannot start, stop or
+  (the floating strip is layered above that screen, which fills the window; a
+  test compares the two). A notice cannot start, stop or
   redirect an update.
 
 ## Bundle
@@ -410,7 +432,7 @@ app accepts.
 | `publish <file>` | Adds or replaces the notice in the live document |
 | `withdraw <id>` | Publishes the document without it |
 | `list` | What is live, when each expires, who sees it |
-| `revoke <signing key>` | Recovery key only: switches a signing key off |
+| `revoke <signing key>` | Recovery key only: switches a signing key off, and publishes an empty document unless `--keep <id>` names a notice |
 | `pubkey` | The public key of the key in the environment, and whether the apps pin it |
 
 - **Who sees it.** `preview`, `publish` and `list` print a table of versions
@@ -427,16 +449,33 @@ app accepts.
   machine at all). It is read from the environment only, never taken as a
   flag, never written to a file, never printed, and a value that does not
   parse is not echoed back.
+- **A remote signer is contacted last.** Each run connects as a new client, and
+  many signers accept a `bunker://` address for one connection only. So the
+  file, the relay and the ids are checked first, and `list` and `--dry-run` do
+  not contact it at all. `pubkey` does. If the signer works that way, make a
+  new address for each run that signs.
 - **It refuses a key the apps do not pin**, so a notice nobody would show is
   never published by mistake.
 - **No default relay.** `--relay` must be given every time.
 - **It checks its own work.** The signed event is read back with the app's
-  reader before it is sent, and fetched from the relay afterwards.
+  reader before it is sent, and afterwards **each** relay is asked what it
+  serves. If one of them does not serve the new document, the run fails and
+  names it, whatever the others did. It also says so when the relay the apps
+  ask (from `client/.env.production`) is not among those named.
 - **`--mirror-file <path>`** writes the signed event as the mirror file, for
-  committing to the mirror branch.
-- **`revoke`** builds the new document from what stands *without* the revoked
-  key, so nothing that key signed is carried into a document signed by the
-  recovery key.
+  committing to the mirror branch, once every relay serves it. If the file is
+  already there and newer than the relay, the run starts from it.
+- **`--mirror-only`**, with `--mirror-file`, is for while the relay is down: the
+  apps are reading the mirror then, and the relay cannot be asked. The run
+  starts from the file (save the one the mirror serves now there first), signs,
+  and writes the new document into it. Changes that only the relay had are not
+  in it. When the relay is back, publish or withdraw with `--relay` and the same
+  `--mirror-file`, so both hold the same document again.
+- **`revoke`** starts from what stands *without* the revoked key, so nothing
+  that key signed is carried into a document signed by the recovery key. What is
+  left can be an old document, with notices that were withdrawn since by the key
+  being revoked. So it carries over none of them unless `--keep <id>` names it,
+  and prints what it leaves out.
 
 ## Development and testing
 
