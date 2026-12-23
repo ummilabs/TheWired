@@ -15,6 +15,11 @@
  *  - the notices this person dismissed.
  * All of it is read back as untrusted input: the document's signature is
  * checked again on every use.
+ *
+ * In a browser every open tab has a store of its own and they share that one
+ * key. So the record is never written from memory alone: `update` first takes
+ * in what is stored now (`mergeKept`), and nothing merged is ever less than
+ * either side had.
  */
 import { chooseNoticeDocument, noticesFor, type NoticeDocumentRefusal, type ReadNoticeDocument } from "@ishtarservices/core/notices";
 import {
@@ -46,6 +51,8 @@ export const TICK_MS = 30_000;
 export const HIDE_CRITICAL_MS = 24 * 60 * 60_000;
 /** Dismissals remembered. */
 const MAX_DISMISSED = 64;
+/** Revoked keys read back. More than a document can list, so none is lost here. */
+const MAX_REVOKED = 64;
 
 export interface NoticeSnapshot {
   /** What to show now, the most severe first. */
@@ -99,7 +106,7 @@ function readKept(storage: NoticeStoreDeps["storage"]): Kept {
     const { event, revoked, dismissed } = saved as { event?: unknown; revoked?: unknown; dismissed?: unknown };
     if (typeof event === "object" && event !== null) kept.event = event;
     if (Array.isArray(revoked)) {
-      kept.revoked = revoked.filter((key): key is string => typeof key === "string" && HEX64.test(key)).slice(0, 16);
+      kept.revoked = revoked.filter((key): key is string => typeof key === "string" && HEX64.test(key)).slice(0, MAX_REVOKED);
     }
     if (typeof dismissed === "object" && dismissed !== null && !Array.isArray(dismissed)) {
       for (const [id, expiresAt] of Object.entries(dismissed)) {
@@ -115,12 +122,68 @@ function readKept(storage: NoticeStoreDeps["storage"]): Kept {
   return kept;
 }
 
+/** The document a record stands for, or null: its signature is checked, and its author must not be revoked. */
+function readStanding(kept: Kept, keys: NoticeConfig["keys"]): ReadNoticeDocument | null {
+  return chooseNoticeDocument([], { keys, now: 0, held: kept.event, revoked: kept.revoked }).document;
+}
+
+/**
+ * Two copies of the record as one: every revocation and every dismissal of
+ * either, and the newer document. Forgetting something is `settleDismissals`'
+ * part, never a side effect of one copy not having it.
+ */
+function mergeKept(a: Kept, b: Kept, keys: NoticeConfig["keys"]): Kept {
+  const dismissed = new Map(a.dismissed);
+  for (const [id, expiresAt] of b.dismissed) dismissed.set(id, Math.max(expiresAt, dismissed.get(id) ?? 0));
+  makeRoom(dismissed, MAX_DISMISSED);
+
+  // Both were accepted before, so neither date is held against the clock again.
+  const choice = chooseNoticeDocument(
+    [a.event, b.event].filter((event) => event !== null),
+    { keys, now: Number.POSITIVE_INFINITY, revoked: [...a.revoked, ...b.revoked] },
+  );
+  return { event: choice.document?.event ?? a.event ?? b.event, revoked: choice.revoked, dismissed };
+}
+
+/** Forget the dismissals that expire first until `most` are left. */
+function makeRoom(dismissed: Map<string, number>, most: number): void {
+  if (dismissed.size <= most) return;
+  const soonest = [...dismissed].sort((x, y) => x[1] - y[1]);
+  for (const [id] of soonest.slice(0, dismissed.size - most)) dismissed.delete(id);
+}
+
+/**
+ * Bring the dismissals in line with the notices that apply now: one whose life
+ * was extended stays dismissed, one that is over and gone is forgotten.
+ * Returns whether anything changed.
+ */
+function settleDismissals(dismissed: Map<string, number>, current: readonly ProjectNotice[], nowSecs: number): boolean {
+  let changed = false;
+  const live = new Set(current.map((notice) => notice.id));
+  for (const notice of current) {
+    const until = dismissed.get(notice.id);
+    if (until !== undefined && until < notice.expires_at) {
+      dismissed.set(notice.id, notice.expires_at);
+      changed = true;
+    }
+  }
+  for (const [id, until] of dismissed) {
+    if (until <= nowSecs && !live.has(id)) {
+      dismissed.delete(id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+function asText(kept: Kept): string {
+  const dismissed = [...kept.dismissed].sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify({ v: 1, event: kept.event, revoked: kept.revoked, dismissed: Object.fromEntries(dismissed) });
+}
+
 function writeKept(storage: NoticeStoreDeps["storage"], kept: Kept): void {
   try {
-    storage?.setItem(
-      NOTICE_STORAGE_KEY,
-      JSON.stringify({ v: 1, event: kept.event, revoked: kept.revoked, dismissed: Object.fromEntries(kept.dismissed) }),
-    );
+    storage?.setItem(NOTICE_STORAGE_KEY, asText(kept));
   } catch {
     // Storage full or refused: this session still has it in memory.
   }
@@ -141,7 +204,6 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
   /** Nothing is shown before the first check has settled, so a notice withdrawn since last time never flashes. */
   let ready = false;
   let running = false;
-  let loaded = false;
   let checking: Promise<void> | null = null;
   let failures = 0;
   let lastCheckAt = 0;
@@ -154,35 +216,44 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
     for (const listener of listeners) listener();
   };
 
+  /** Take in what is stored now, and return it: another window of the app may have saved since. */
+  function absorb(): Kept {
+    const saved = readKept(deps.storage);
+    kept = mergeKept(kept, saved, config.keys);
+    standing = readStanding(kept, config.keys);
+    return saved;
+  }
+
+  /** The only way the record is changed and written: on top of what is stored now. */
+  function update(change: () => void): void {
+    const saved = absorb();
+    change();
+    standing = readStanding(kept, config.keys);
+    if (asText(kept) !== asText(saved)) writeKept(deps.storage, kept);
+  }
+
+  const applying = (nowSecs: number): ProjectNotice[] =>
+    audience ? noticesFor(standing, audience, nowSecs, { links: config.links, max: PROJECT_NOTICE_MAX_NOTICES }) : [];
+
   function recompute(): void {
     let notices: ProjectNotice[] = [];
     try {
       if (ready && audience) {
         const nowMs = deps.now();
         const nowSecs = Math.floor(nowMs / 1000);
-        const current = noticesFor(standing, audience, nowSecs, { links: config.links, max: PROJECT_NOTICE_MAX_NOTICES });
+        let current = applying(nowSecs);
 
-        let dirty = false;
-        const live = new Set(current.map((notice) => notice.id));
-        for (const notice of current) {
-          // A dismissed notice whose life was extended stays dismissed.
-          const until = kept.dismissed.get(notice.id);
-          if (until !== undefined && until < notice.expires_at) {
-            kept.dismissed.set(notice.id, notice.expires_at);
-            dirty = true;
-          }
-        }
-        for (const [id, until] of kept.dismissed) {
-          if (until <= nowSecs && !live.has(id)) {
-            kept.dismissed.delete(id);
-            dirty = true;
-          }
+        if (settleDismissals(new Map(kept.dismissed), current, nowSecs)) {
+          update(() => settleDismissals(kept.dismissed, current, nowSecs));
+          // Another window may have saved a newer document meanwhile.
+          current = applying(nowSecs);
         }
         for (const [id, until] of hidden) if (until <= nowMs) hidden.delete(id);
-        if (dirty) writeKept(deps.storage, kept);
 
         notices = current
-          .filter((notice) => !kept.dismissed.has(notice.id) && !hidden.has(notice.id))
+          // A dismissal holds for `info` and `warning` only: a notice that was
+          // dismissed and has become critical since is shown.
+          .filter((notice) => !hidden.has(notice.id) && (notice.severity === "critical" || !kept.dismissed.has(notice.id)))
           .slice(0, PROJECT_NOTICE_MAX_SHOWN);
       }
     } catch {
@@ -207,6 +278,7 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
 
   async function runCheck(): Promise<void> {
     try {
+      absorb();
       audience ??= await deps.audience();
       const authors = [
         ...config.keys.signing.filter((key) => !kept.revoked.includes(key)),
@@ -230,26 +302,19 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
         }
       }
 
-      const candidates = kept.event ? [kept.event, ...(served ?? [])] : (served ?? []);
-      const choice = chooseNoticeDocument(candidates, {
-        keys: config.keys,
-        now: Math.floor(deps.now() / 1000),
-        revoked: kept.revoked,
+      update(() => {
+        const choice = chooseNoticeDocument(served ?? [], {
+          keys: config.keys,
+          now: Math.floor(deps.now() / 1000),
+          held: kept.event,
+          revoked: kept.revoked,
+        });
+        lastRefused = choice.refused;
+        // The kept copy is only ever replaced by the document that won, never
+        // dropped: a moment in which nothing reads must not open the door to
+        // an older copy later.
+        kept = { ...kept, event: choice.document?.event ?? kept.event, revoked: choice.revoked };
       });
-      standing = choice.document;
-      lastRefused = choice.refused;
-
-      // The kept copy is only ever replaced by the document that won, never
-      // dropped: a moment in which nothing reads must not open the door to an
-      // older copy later.
-      const event = choice.document ? choice.document.event : kept.event;
-      const changed =
-        JSON.stringify(event) !== JSON.stringify(kept.event) ||
-        JSON.stringify(choice.revoked) !== JSON.stringify(kept.revoked);
-      if (changed) {
-        kept = { ...kept, event, revoked: choice.revoked };
-        writeKept(deps.storage, kept);
-      }
       failures = served ? 0 : failures + 1;
     } catch {
       failures += 1;
@@ -261,16 +326,8 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
     }
   }
 
-  /** Read what was kept, once, before anything is decided. */
-  function load(): void {
-    if (loaded) return;
-    loaded = true;
-    kept = readKept(deps.storage);
-  }
-
   function check(): Promise<void> {
     if (inert) return Promise.resolve();
-    load();
     checking ??= runCheck().finally(() => {
       checking = null;
     });
@@ -282,15 +339,23 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
     if (deps.now() - lastCheckAt > STALE_MS) void check();
   };
 
+  /** Another window saved: a notice dismissed there goes here too, and a key revoked there is not trusted here. */
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== null && event.key !== NOTICE_STORAGE_KEY) return;
+    absorb();
+    recompute();
+  };
+
   function start(): void {
     if (running || inert) return;
     running = true;
-    load();
+    absorb();
     checkTimer = setTimeout(() => void check(), FIRST_CHECK_MS);
     tickTimer = setInterval(recompute, TICK_MS);
     if (typeof window !== "undefined") {
       window.addEventListener("online", onReturn);
       window.addEventListener("focus", onReturn);
+      window.addEventListener("storage", onStorage);
       document.addEventListener("visibilitychange", onReturn);
     }
   }
@@ -303,6 +368,7 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
     if (typeof window !== "undefined") {
       window.removeEventListener("online", onReturn);
       window.removeEventListener("focus", onReturn);
+      window.removeEventListener("storage", onStorage);
       document.removeEventListener("visibilitychange", onReturn);
     }
   }
@@ -323,13 +389,11 @@ export function createNoticeStore(deps: NoticeStoreDeps): NoticeStore {
       if (notice.severity === "critical") {
         hidden.set(id, deps.now() + HIDE_CRITICAL_MS);
       } else {
-        if (kept.dismissed.size >= MAX_DISMISSED) {
-          // Make room: the one that expires first goes.
-          const first = [...kept.dismissed].sort((a, b) => a[1] - b[1])[0];
-          if (first) kept.dismissed.delete(first[0]);
-        }
-        kept.dismissed.set(id, notice.expires_at);
-        writeKept(deps.storage, kept);
+        update(() => {
+          // Room for this one: the one that expires first goes.
+          if (!kept.dismissed.has(id)) makeRoom(kept.dismissed, MAX_DISMISSED - 1);
+          kept.dismissed.set(id, notice.expires_at);
+        });
       }
       recompute();
     },

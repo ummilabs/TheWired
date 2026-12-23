@@ -266,13 +266,16 @@ export function NoticeStrip({ notices, links, floating = false, onDismiss }: Not
   );
 
   if (floating) {
+    // Above everything a screen without a shell can hold, the update screen
+    // included (`UpdateOverlay`, z-[9999], fills the window and is opaque):
+    // "the update will not install, get it here" has to be read there.
     return (
       <section
         ref={root}
         aria-label="Notices from The Wired"
         data-tauri-drag-region={isDesktopMac ? "" : undefined}
         className={cn(
-          "fixed inset-x-0 top-0 z-[60] border-b border-border bg-panel shadow-lg animate-fade-in motion-reduce:animate-none",
+          "fixed inset-x-0 top-0 z-[10000] border-b border-border bg-panel shadow-lg animate-fade-in motion-reduce:animate-none",
           isDesktopMac && "pt-[30px]",
         )}
       >

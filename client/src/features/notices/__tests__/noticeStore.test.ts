@@ -194,6 +194,147 @@ describe("replacing, withdrawing and replaying", () => {
   });
 });
 
+describe("a clock that was set back", () => {
+  it("does not let an older copy take the place of the one kept", async () => {
+    const h = harness(config);
+    const old = signedDocument(project, [notice("withdrawn")], T0 - 2 * DAY);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [])] };
+    await h.open().check();
+
+    // A day back, the kept document is ahead of the clock, and a stale copy is served.
+    h.clock.now -= DAY * 1000;
+    h.relay.answer = { answered: true, events: [old] };
+    const store = h.open();
+    await store.check();
+    expect(shown(store)).toEqual([]);
+
+    // The clock is right again, and nothing can be reached.
+    h.clock.now += DAY * 1000;
+    h.relay.answer = { answered: false };
+    const next = h.open();
+    await next.check();
+    expect(shown(next)).toEqual([]);
+  });
+
+  it("still lets a revocation through", async () => {
+    const recovery = newKey();
+    const h = harness(configFor({ signing: [project.pubkey], recovery: recovery.pubkey }));
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("leaked")])] };
+    await h.open().check();
+
+    h.clock.now -= DAY * 1000;
+    h.relay.answer = { answered: true, events: [signedDocument(recovery, [notice("official")], T0 - DAY, [project.pubkey])] };
+    const store = h.open();
+    await store.check();
+    expect(shown(store)).toEqual(["official"]);
+  });
+});
+
+/** What a browser does in every other tab when one of them writes. */
+function tellOtherTabs() {
+  window.dispatchEvent(new StorageEvent("storage", { key: NOTICE_STORAGE_KEY }));
+}
+
+describe("two tabs of the web app", () => {
+  it("a tab that has not checked since does not undo a revocation", async () => {
+    const recovery = newKey();
+    const h = harness(configFor({ signing: [project.pubkey], recovery: recovery.pubkey }));
+    const leaked = signedDocument(project, [notice("leaked"), notice("other")]);
+    h.relay.answer = { answered: true, events: [leaked] };
+    const second = h.open();
+    await second.check();
+
+    const first = h.open();
+    h.relay.answer = { answered: true, events: [leaked, signedDocument(recovery, [], T0 + 60, [project.pubkey])] };
+    await first.check();
+    expect(shown(first)).toEqual([]);
+
+    // The second tab saves something of its own.
+    second.dismiss("other");
+    expect(shown(second)).toEqual([]);
+    h.relay.answer = { answered: false };
+    const next = h.open();
+    await next.check();
+    expect(next.describe().revoked).toEqual([project.pubkey]);
+    expect(shown(next)).toEqual([]);
+  });
+
+  it("each keeps what the other dismissed", async () => {
+    const h = harness(config);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("x"), notice("y"), notice("z")])] };
+    const first = h.open();
+    const second = h.open();
+    await first.check();
+    await second.check();
+    first.dismiss("x");
+    second.dismiss("y");
+    expect(shown(second)).toEqual(["z"]);
+
+    const next = h.open();
+    await next.check();
+    expect(shown(next)).toEqual(["z"]);
+  });
+
+  it("does not put an older document back over a newer one", async () => {
+    const h = harness(config);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a"), notice("b")])] };
+    const second = h.open();
+    await second.check();
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("b")], T0 + 60)] };
+    await h.open().check();
+
+    second.dismiss("b");
+    h.relay.answer = { answered: false };
+    const next = h.open();
+    await next.check();
+    expect(shown(next)).toEqual([]);
+  });
+
+  it("a notice dismissed in one goes in the other at once, and a closed store stops listening", async () => {
+    vi.useFakeTimers();
+    const h = harness(config);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a"), notice("b")])] };
+    const first = h.open();
+    const second = h.open();
+    const stop = second.subscribe(() => {});
+    await first.check();
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+    expect(shown(second)).toEqual(["a", "b"]);
+
+    first.dismiss("a");
+    tellOtherTabs();
+    expect(shown(second)).toEqual(["b"]);
+
+    window.dispatchEvent(new StorageEvent("storage", { key: "something-else" }));
+    stop();
+    first.dismiss("b");
+    tellOtherTabs();
+    expect(shown(second)).toEqual(["b"]);
+  });
+
+  it("two tabs that forget the same dismissal settle, and do not write in turns", async () => {
+    const h = harness(config);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a", { expires_at: T0 + HOUR })])] };
+    const first = h.open();
+    const second = h.open();
+    await first.check();
+    await second.check();
+    first.dismiss("a");
+    await second.check();
+
+    h.clock.now += 2 * HOUR * 1000;
+    const writes = vi.spyOn(h.storage, "setItem");
+    for (let i = 0; i < 3; i += 1) {
+      await first.check();
+      await second.check();
+    }
+    expect(writes.mock.calls.length).toBeLessThanOrEqual(3);
+    expect(first.describe().dismissed).toEqual([]);
+    expect(second.describe().dismissed).toEqual([]);
+    expect(h.storage.items.get(NOTICE_STORAGE_KEY)).toContain('"dismissed":{}');
+  });
+});
+
 describe("when the relay does not answer", () => {
   const MIRROR = "https://mirror.test/notices.json";
 
@@ -394,6 +535,30 @@ describe("dismissing", () => {
     h.clock.now += 2 * DAY * 1000;
     await store.check();
     expect(store.describe().dismissed).toEqual([]);
+  });
+
+  it("a notice that was dismissed is back when it is published again as critical", async () => {
+    const h = harness(config);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a")])] };
+    const store = h.open();
+    await store.check();
+    store.dismiss("a");
+    expect(shown(store)).toEqual([]);
+
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a", { severity: "critical" })], T0 + 60)] };
+    await store.check();
+    expect(shown(store)).toEqual(["a"]);
+    const next = h.open();
+    await next.check();
+    expect(shown(next)).toEqual(["a"]);
+
+    // It can be put away like any critical notice, and the old dismissal holds again once it is milder.
+    next.dismiss("a");
+    expect(shown(next)).toEqual([]);
+    h.relay.answer = { answered: true, events: [signedDocument(project, [notice("a", { severity: "warning" })], T0 + 120)] };
+    const later = h.open();
+    await later.check();
+    expect(shown(later)).toEqual([]);
   });
 
   it("ignores an id that is not on screen", async () => {

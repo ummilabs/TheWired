@@ -6,6 +6,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { PROJECT_NOTICE_LINKS, type ProjectNotice, type ProjectNoticeLinks } from "@ishtarservices/shared-types/notices";
 import { expectNoAxeViolations } from "@/__tests__/helpers/axe";
 import { APP_LINK_ATTR } from "@/hooks/useExternalLinkHandler";
+import { UpdateOverlay } from "@/components/UpdateOverlay";
 import { NOTICE_STRIP_MS, NoticeStrip } from "../ProjectNoticeBar";
 
 const RELEASES = "https://github.com/ummilabs/TheWired/releases/latest";
@@ -230,6 +231,23 @@ describe("outside the shell", () => {
       </MemoryRouter>,
     );
     expect(screen.queryByRole("region")).toBeNull();
+  });
+});
+
+describe("on the update screen", () => {
+  // jsdom has no layers to look at, so the two are compared by the z-index they ask for.
+  const layer = (el: Element | null) => Number(/z-\[(\d+)\]/.exec(el?.className ?? "")?.[1]);
+
+  it("is above it: both are fixed to the window, and that screen is opaque", () => {
+    render(
+      <MemoryRouter>
+        <UpdateOverlay status="error" version="9.9.9" progress={null} error="It did not install." onSkip={() => {}} />
+        <NoticeStrip notices={[ALL[0]]} links={LINKS} floating onDismiss={() => {}} />
+      </MemoryRouter>,
+    );
+    const overlay = screen.getByText("Version 9.9.9 could not be installed").closest(".fixed");
+    expect(overlay?.className).toContain("inset-0");
+    expect(layer(screen.getByRole("region"))).toBeGreaterThan(layer(overlay));
   });
 });
 
