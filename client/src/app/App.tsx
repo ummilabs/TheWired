@@ -19,6 +19,7 @@ import {
   MusicRouter,
   ProfilePage,
   ProfileWizard,
+  ProjectNotices,
   RelayStatusPanel,
   SettingsPage,
   SpaceLinkResolver,
@@ -243,6 +244,11 @@ export default function App() {
             )}
           </ErrorBoundary>
         </BoundaryResetProvider>
+        {/* Outside the update gate and the routes: a project notice shows over
+            any screen (login, starting, updating) and replaces none of them. */}
+        <ErrorBoundary variant="inline" scope="overlay" label="project-notices" fallback={null}>
+          <ProjectNotices floating />
+        </ErrorBoundary>
         <ZoomIndicator />
       </BrowserRouter>
     </ThemeProvider>

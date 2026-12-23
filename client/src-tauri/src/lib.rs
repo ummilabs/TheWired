@@ -1,5 +1,6 @@
 mod app_update;
 mod background;
+mod build_target;
 mod cloudflared;
 #[cfg(test)]
 mod ipc_acl_tests;
@@ -326,6 +327,7 @@ pub fn run() {
             relaunch::app_relaunch,
             app_update::app_update_check,
             app_update::app_update_install,
+            build_target::app_build_target,
         ])
         .build(context)
         .expect("error while running tauri application");
