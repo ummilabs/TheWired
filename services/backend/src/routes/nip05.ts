@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, onRequestHookHandler } from "fastify";
 import { z } from "zod";
 import { db } from "../db/connection.js";
 import { nip05Identities } from "../db/schema/nip05.js";
@@ -31,7 +31,22 @@ function identity(username: string) {
   return { username, nip05: addresses[0], addresses };
 }
 
+function rateLimited(): Error {
+  const err = new Error("rate limit exceeded") as Error & { statusCode: number; code: string };
+  err.statusCode = 429;
+  err.code = "RATE_LIMITED";
+  return err;
+}
+
 export const nip05Routes: FastifyPluginAsync = async (server) => {
+  // This path comes straight from the proxy, past the gateway's limiter, so it
+  // gets the share pages' per-IP limit (routes/linkPreview.ts) in its own bucket.
+  const limit = server.rateLimit({
+    max: config.shareRateLimitPerMin,
+    timeWindow: 60_000,
+    errorResponseBuilder: () => rateLimited(),
+  }) as onRequestHookHandler;
+
   /**
    * GET /.well-known/nostr.json?name=<username>
    * NIP-05 identity verification endpoint.
@@ -39,7 +54,7 @@ export const nip05Routes: FastifyPluginAsync = async (server) => {
    * domain (config.nip05Domains). A name is the same on all of them, so the
    * answer does not depend on the Host.
    */
-  server.get("/.well-known/nostr.json", async (request, reply) => {
+  server.get("/.well-known/nostr.json", { onRequest: limit }, async (request, reply) => {
     const query = validate(nostrJsonQuery, request.query, reply);
     if (!query) return;
 
@@ -48,11 +63,13 @@ export const nip05Routes: FastifyPluginAsync = async (server) => {
     reply.header("Access-Control-Allow-Origin", "*");
     reply.header("Content-Type", "application/json");
 
-    if (!name) {
+    // Nothing outside the name rules can be held, so it needs no lookup (and a
+    // NUL byte would be a database error rather than an unknown name).
+    const lower = name?.toLowerCase() ?? "";
+    if (!USERNAME_REGEX.test(lower)) {
       return { names: {}, relays: {} };
     }
 
-    const lower = name.toLowerCase();
     const row = await db
       .select()
       .from(nip05Identities)
@@ -126,22 +143,18 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
 
     const lower = username.toLowerCase();
 
-    // Check if this pubkey already has a username. Before the name rules: a
-    // name held since before it became reserved is still its holder's.
+    // The name the caller already holds comes first: one held since before it
+    // became reserved is still its holder's. A different held name is reported
+    // only after the name rules, because clients read ALREADY_REGISTERED as "go
+    // on" and would publish a reserved or invalid name that never verifies.
     const existingForPubkey = await db
       .select({ username: nip05Identities.username })
       .from(nip05Identities)
       .where(eq(nip05Identities.pubkey, pubkey))
       .limit(1);
 
-    if (existingForPubkey.length > 0) {
-      const held = existingForPubkey[0].username;
-      if (held === lower) return { data: identity(held) };
-      return reply.status(409).send({
-        error: `You already have the username "${held}" (${nip05Addresses(held, config.nip05Domains).join(", ")}). Release it first to claim a new one.`,
-        code: "ALREADY_REGISTERED", statusCode: 409,
-      });
-    }
+    const held = existingForPubkey[0]?.username;
+    if (held === lower) return { data: identity(held) };
 
     if (!USERNAME_REGEX.test(lower)) {
       return reply.status(400).send({
@@ -153,6 +166,12 @@ export const nip05ApiRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(400).send({
         error: "This username is reserved.",
         code: "RESERVED_USERNAME", statusCode: 400,
+      });
+    }
+    if (held !== undefined) {
+      return reply.status(409).send({
+        error: `You already have the username "${held}" (${nip05Addresses(held, config.nip05Domains).join(", ")}). Release it first to claim a new one.`,
+        code: "ALREADY_REGISTERED", statusCode: 409,
       });
     }
 

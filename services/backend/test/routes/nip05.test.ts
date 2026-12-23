@@ -191,6 +191,16 @@ describe("GET /.well-known/nostr.json: what was true before still is", () => {
   });
 });
 
+describe("GET /.well-known/nostr.json: requests that skip the gateway", () => {
+  it("answers a name outside the name rules as unknown, never as an error", async () => {
+    for (const name of ["\0", "lu na", "a".repeat(5000), "%", "'; --"]) {
+      const res = await nostrJson(name);
+      expect(res.statusCode, JSON.stringify(name.slice(0, 10))).toBe(200);
+      expect(res.json()).toEqual({ names: {}, relays: {} });
+    }
+  });
+});
+
 describe("answers older clients read are unchanged", () => {
   it("/nip05/me for a name from before the change still carries name@thewired.app in nip05", async () => {
     await seedLegacyName("luna", LUNA.pubkey);
@@ -317,6 +327,18 @@ describe("POST /nip05/register", () => {
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().code).toBe("INVALID_USERNAME");
     expect(await db.select().from(nip05Identities)).toHaveLength(0);
+  });
+
+  // Clients in the field read ALREADY_REGISTERED as "go on" and publish the
+  // address, so a name that can never verify must not get that answer.
+  it("refuses a reserved or invalid name with its own code even when the caller holds a name", async () => {
+    await register(LUNA.pubkey, "luna");
+    const reserved = await register(LUNA.pubkey, "admin");
+    expect(reserved.statusCode).toBe(400);
+    expect(reserved.json().code).toBe("RESERVED_USERNAME");
+    const invalid = await register(LUNA.pubkey, "l\u00fcna");
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().code).toBe("INVALID_USERNAME");
   });
 
   it("lets the holder of a name that is now reserved keep answering for it", async () => {

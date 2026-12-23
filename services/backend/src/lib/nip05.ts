@@ -53,13 +53,16 @@ const BRAND_AFFIXES = [
 ];
 
 /** Lookalike digits → the letters they stand in for, separators removed:
- *  `s00t`, `so.ot`, `soot_win` and `get-soot` all flatten onto a brand form. */
+ *  `s00t`, `5oot`, `so.ot`, `soot_win` and `get-soot` all flatten onto a brand form. */
 function flatten(username: string): string {
   return username
     .replace(/[._-]/g, "")
     .replace(/0/g, "o")
     .replace(/1/g, "i")
-    .replace(/3/g, "e");
+    .replace(/3/g, "e")
+    .replace(/4/g, "a")
+    .replace(/5/g, "s")
+    .replace(/7/g, "t");
 }
 
 const RESERVED_FLAT = new Set<string>();

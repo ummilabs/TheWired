@@ -47,14 +47,14 @@ describe("isReservedUsername", () => {
     "_", ".", "-_-",
     "admin", "root", "support", "postmaster", "adm1n",
     "thewired", "wired", "w1red", "the.wired", "thewired.app",
-    "soot", "s00t", "so0t", "s.o.o.t", "soot_", "soot.win", "soot-win", "sootwin", "sootapp", "getsoot", "getsoot.app",
+    "soot", "s00t", "so0t", "5oot", "500t", "7hewired", "4dmin", "soot-s7aff", "s.o.o.t", "soot_", "soot.win", "soot-win", "sootwin", "sootapp", "getsoot", "getsoot.app",
     "soot_official", "sootsupport", "soot.team", "teamsoot", "soothq", "soot-mod", "sootbot", "wiredsupport",
   ])("reserves %s", (name) => {
     expect(isReservedUsername(name)).toBe(true);
   });
 
   it.each([
-    "luna", "sooty", "sootfall", "soothsayer", "ashandsoot", "rewired", "hotwired", "a", "dj.soot.fan", "x_x", "s00n",
+    "luna", "sooty", "sootfall", "soothsayer", "ashandsoot", "rewired", "hotwired", "a", "dj.soot.fan", "x_x", "s00n", "5oon", "luna74",
   ])("leaves %s claimable", (name) => {
     expect(isReservedUsername(name)).toBe(false);
   });
