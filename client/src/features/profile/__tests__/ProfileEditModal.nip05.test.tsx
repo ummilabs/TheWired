@@ -103,4 +103,21 @@ describe("profile edit modal: the Nostr address", () => {
     expect(registerNip05).not.toHaveBeenCalled();
     expect(publishedProfile(signAndPublish).nip05).toBe("alice@example.com");
   });
+
+  it("saves an edit to another field when the claim fails and the address is unchanged", async () => {
+    registerNip05.mockRejectedValue(new Error("offline"));
+    const onClose = vi.fn();
+    renderWithProviders(<ProfileEditModal onClose={onClose} />, {
+      preloadedState: signedInState({ name: "alice", nip05: "alice@thewired.app" }),
+    });
+    await screen.findByRole("radiogroup", { name: "Address domain" });
+
+    type(inputUnder("Website"), "https://alice.example");
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(publishedProfile(signAndPublish)).toMatchObject({
+      nip05: "alice@thewired.app",
+      website: "https://alice.example",
+    });
+  });
 });

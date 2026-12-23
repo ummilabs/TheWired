@@ -78,7 +78,7 @@ export function ProfileSettingsTab() {
     try {
       // Claim the name on the backend when the address is on one of its
       // domains (thewired.app or soot.win; one name covers both).
-      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains);
+      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
       if (claimError) {
         setError(claimError);
         setSaving(false);

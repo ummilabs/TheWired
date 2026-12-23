@@ -5,20 +5,46 @@
 
 import { useEffect, useState } from "react";
 import { getMyNip05, getNip05Domains, registerNip05 } from "@/lib/api/nip05";
-import { FALLBACK_NIP05_DOMAINS, ownNip05Name } from "@/lib/nip05Utils";
+import { FALLBACK_NIP05_DOMAINS, isOwnNip05Domain, splitNip05 } from "@/lib/nip05Utils";
 
 /**
- * Register the name behind `value` when it is an address on one of `domains`.
- * Resolves with a message to show (and stop the save), or null to go on.
+ * Register the name behind `value` when it is an address on one of the served
+ * `domains`. Resolves with a message to show (and stop the save), or null to
+ * go on.
  *
+ * `current` is the address the profile already shows. Saving it unchanged
+ * still registers it (that heals a claim that failed before), but a failure
+ * never stops the save: the edit was to some other field.
+ */
+export async function claimNip05ForSave(
+  value: string,
+  domains: readonly string[],
+  current?: string,
+): Promise<string | null> {
+  const address = splitNip05(value.trim());
+  if (!address) return null;
+  let served = domains;
+  if (!served.includes(address.domain)) {
+    if (!isOwnNip05Domain(address.domain)) return null;
+    // One of our own domains, typed before the list arrived or after it failed
+    // to load. Ask again: publishing it unclaimed would leave the name free
+    // for someone else to take.
+    served = await getNip05Domains();
+  }
+  const problem = served.includes(address.domain)
+    ? await registerName(address.local.toLowerCase(), served)
+    : `This server can't claim ${address.domain} names right now. Use ${address.local}@${served[0]}, or try again later.`;
+  const unchanged = value.trim().toLowerCase() === (current ?? "").trim().toLowerCase();
+  return unchanged ? null : problem;
+}
+
+/**
  * ALREADY_REGISTERED means the account holds a name. That is fine when it is
  * this one (a server from before re-claims succeeded says so for the held name
  * too). When it is another, the address being saved would be someone else's
  * name, or nobody's, and would never verify, so the save stops.
  */
-export async function claimNip05ForSave(value: string, domains: readonly string[]): Promise<string | null> {
-  const name = ownNip05Name(value, domains);
-  if (!name) return null;
+async function registerName(name: string, domains: readonly string[]): Promise<string | null> {
   try {
     await registerNip05(name);
     return null;
@@ -28,7 +54,8 @@ export async function claimNip05ForSave(value: string, domains: readonly string[
       const held = await getMyNip05()
         .then((res) => res.data?.username ?? null)
         .catch(() => null);
-      if (held === null || held === name) return null;
+      if (held === name) return null;
+      if (held === null) return "You already have a name here, but it couldn't be looked up. Try again.";
       const addresses = domains.map((d) => `${held}@${d}`).join(" or ");
       return `You already have the name "${held}". Your address here is ${addresses}.`;
     }

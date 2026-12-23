@@ -157,6 +157,9 @@ export function ProfileWizard() {
   // Sync form with profile data arriving from relays (covers the race where
   // the wizard mounts before relay data loads, preventing empty-profile publish)
   const [formSyncedAt, setFormSyncedAt] = useState(0);
+  // Whether the address is the person's own (typed, or already on their
+  // profile) rather than one filled in from the username.
+  const [nip05Touched, setNip05Touched] = useState(!!existingProfile?.nip05);
   useEffect(() => {
     if (existingProfile && profileCreatedAt > formSyncedAt) {
       setForm((prev) => ({
@@ -169,11 +172,12 @@ export function ProfileWizard() {
         lud16: existingProfile.lud16 ?? prev.lud16 ?? "",
         website: existingProfile.website ?? prev.website ?? "",
       }));
+      // An address that came with the profile is the person's own: typing a
+      // username must not replace it.
+      if (existingProfile.nip05) setNip05Touched(true);
       setFormSyncedAt(profileCreatedAt);
     }
   }, [existingProfile, profileCreatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Track whether user has manually edited NIP-05
-  const [nip05Touched, setNip05Touched] = useState(!!existingProfile?.nip05);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(shouldSkipToComplete);
   const [error, setError] = useState<string | null>(null);
@@ -282,7 +286,7 @@ export function ProfileWizard() {
     try {
       // Claim the name on the backend when the address is on one of its
       // domains (thewired.app or soot.win; one name covers both).
-      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains);
+      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
       if (claimError) {
         setError(claimError);
         setSaving(false);

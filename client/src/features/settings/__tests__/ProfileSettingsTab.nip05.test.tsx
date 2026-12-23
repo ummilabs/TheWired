@@ -119,7 +119,7 @@ describe("profile settings: the Nostr address", () => {
     expect(publishedProfile(signAndPublish).nip05).toBe("alice@example.com");
   });
 
-  it("on a server from before the change: no domain choice, thewired.app claims, soot.win is left alone", async () => {
+  it("on a server from before the change: no domain choice, thewired.app claims, soot.win is not published unclaimed", async () => {
     getNip05Domains.mockResolvedValue(["thewired.app"]);
     registerNip05.mockResolvedValue({ data: { username: "alice" } });
     renderWithProviders(<ProfileSettingsTab />, { preloadedState: signedInState({ name: "alice" }) });
@@ -128,14 +128,15 @@ describe("profile settings: the Nostr address", () => {
 
     type(inputUnder("NIP-05 Identifier"), "alice@soot.win");
     save();
-    expect(await screen.findByText("Profile saved!")).toBeInTheDocument();
+    expect(await screen.findByText(/can't claim soot\.win names right now\. Use alice@thewired\.app/)).toBeInTheDocument();
     expect(registerNip05).not.toHaveBeenCalled();
+    expect(signAndPublish).not.toHaveBeenCalled();
 
     type(inputUnder("NIP-05 Identifier"), "alice@thewired.app");
     save();
-    await waitFor(() => expect(signAndPublish).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(signAndPublish).toHaveBeenCalledOnce());
     expect(registerNip05).toHaveBeenCalledExactlyOnceWith("alice");
-    expect(publishedProfile(signAndPublish, 1).nip05).toBe("alice@thewired.app");
+    expect(publishedProfile(signAndPublish).nip05).toBe("alice@thewired.app");
   });
 
   it("keeps the rest of the stored profile when only the address changes", async () => {

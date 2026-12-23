@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, screen, fireEvent, waitFor } from "@testing-library/react";
 
 const checkNip05Username = vi.fn();
 const registerNip05 = vi.fn();
@@ -35,6 +35,7 @@ import {
   signedInState,
   type,
 } from "@/features/profile/__tests__/nip05SaveHarness";
+import { setProfile } from "@/store/slices/identitySlice";
 import { ProfileWizard } from "../ProfileWizard";
 
 beforeEach(() => {
@@ -185,5 +186,19 @@ describe("onboarding wizard: the Nostr address", () => {
     await waitFor(() => expect(signAndPublish).toHaveBeenCalledOnce());
     expect(registerNip05).toHaveBeenCalledExactlyOnceWith("alice");
     expect(publishedProfile(signAndPublish).nip05).toBe("alice@thewired.app");
+  });
+
+  it("keeps the address of a profile that arrives after the wizard opened", async () => {
+    const { store } = renderWithProviders(<ProfileWizard />, { preloadedState: signedInState() });
+    click(/Set Up Your Profile/);
+    await screen.findByText("Basic Info");
+    act(() => {
+      store.dispatch(setProfile({ profile: { name: "me", nip05: "me@example.com" }, createdAt: 1_700_000_001 }));
+    });
+    await waitFor(() => expect(usernameInput()).toHaveValue("me"));
+
+    type(usernameInput(), "newname");
+    await openOptionalDetails();
+    expect(addressInput()).toHaveValue("me@example.com");
   });
 });
