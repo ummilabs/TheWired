@@ -33,8 +33,15 @@ import {
 } from "./onboardingSlice";
 import { persistOnboardingFlag } from "./onboardingPersistence";
 import type { Kind0Profile } from "../../types/profile";
-import { checkNip05Username, registerNip05 } from "../../lib/api/nip05";
-import { sanitizeNip05Username, sanitizeNip05Input } from "../../lib/nip05Utils";
+import { checkNip05Username, getMyNip05 } from "../../lib/api/nip05";
+import {
+  ownNip05Name,
+  sanitizeNip05Username,
+  sanitizeNip05Input,
+  splitNip05,
+} from "../../lib/nip05Utils";
+import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
+import { Nip05DomainChoice } from "../profile/Nip05DomainChoice";
 
 type Step = "welcome" | "basic" | "media" | "advanced" | "complete";
 
@@ -55,7 +62,7 @@ const HELP_TEXT: Record<string, { label: string; help: string }> = {
   },
   nip05: {
     label: "Nostr Address",
-    help: "A human-readable handle (like you@thewired.app) that shows the Nostr community you're a real person behind this account. Different apps display the verification in different ways — think of it as a friendly alias for your long key.",
+    help: "A human-readable handle (like you@thewired.app or you@soot.win) that shows the Nostr community you're a real person behind this account. A name you claim here is yours on both domains — pick the one your profile shows. Different apps display the verification in different ways — think of it as a friendly alias for your long key.",
   },
   lud16: {
     label: "Lightning Address",
@@ -150,6 +157,9 @@ export function ProfileWizard() {
   // Sync form with profile data arriving from relays (covers the race where
   // the wizard mounts before relay data loads, preventing empty-profile publish)
   const [formSyncedAt, setFormSyncedAt] = useState(0);
+  // Whether the address is the person's own (typed, or already on their
+  // profile) rather than one filled in from the username.
+  const [nip05Touched, setNip05Touched] = useState(!!existingProfile?.nip05);
   useEffect(() => {
     if (existingProfile && profileCreatedAt > formSyncedAt) {
       setForm((prev) => ({
@@ -162,18 +172,40 @@ export function ProfileWizard() {
         lud16: existingProfile.lud16 ?? prev.lud16 ?? "",
         website: existingProfile.website ?? prev.website ?? "",
       }));
+      // An address that came with the profile is the person's own: typing a
+      // username must not replace it.
+      if (existingProfile.nip05) setNip05Touched(true);
       setFormSyncedAt(profileCreatedAt);
     }
   }, [existingProfile, profileCreatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Track whether user has manually edited NIP-05
-  const [nip05Touched, setNip05Touched] = useState(!!existingProfile?.nip05);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(shouldSkipToComplete);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
-  const [nip05Status, setNip05Status] = useState<"idle" | "checking" | "available" | "taken">("idle");
+  const [nip05Status, setNip05Status] = useState<Nip05Status>("idle");
   const nip05CheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The domains this server serves names on (thewired.app until it answers),
+  // and the name this account already holds, if any: checking that name says
+  // "taken", which is true and still the wrong thing to tell its holder.
+  const nip05Domains = useNip05Domains();
+  const nip05DomainsRef = useRef(nip05Domains);
+  useEffect(() => {
+    nip05DomainsRef.current = nip05Domains;
+  }, [nip05Domains]);
+  const heldNip05Name = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pubkey) return;
+    let alive = true;
+    getMyNip05()
+      .then((res) => {
+        if (alive) heldNip05Name.current = res.data?.username ?? null;
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [pubkey]);
 
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 120);
@@ -187,18 +219,23 @@ export function ProfileWizard() {
 
   const scheduleNip05Check = useCallback((nip05Value: string) => {
     if (nip05CheckTimer.current) clearTimeout(nip05CheckTimer.current);
-    const match = nip05Value.match(/^(.+)@thewired\.app$/i);
-    if (!match || !match[1]) {
+    // Only an address on a served domain names something to claim here.
+    const username = ownNip05Name(nip05Value, nip05DomainsRef.current);
+    if (!username) {
       setNip05Status("idle");
       return;
     }
-    const username = match[1].toLowerCase();
-    if (username.length === 0) { setNip05Status("idle"); return; }
+    if (username === heldNip05Name.current) {
+      setNip05Status("mine");
+      return;
+    }
     setNip05Status("checking");
     nip05CheckTimer.current = setTimeout(async () => {
       try {
         const res = await checkNip05Username(username);
-        setNip05Status(res.data.available ? "available" : "taken");
+        setNip05Status(
+          res.data.available ? "available" : username === heldNip05Name.current ? "mine" : "taken",
+        );
       } catch {
         setNip05Status("idle");
       }
@@ -211,7 +248,11 @@ export function ProfileWizard() {
       // Auto-sync NIP-05 with username if user hasn't manually edited it
       if (field === "name" && !nip05Touched) {
         const sanitized = sanitizeNip05Username(value);
-        next.nip05 = sanitized ? `${sanitized}@thewired.app` : "";
+        // Keep a domain already chosen below; otherwise the server's first.
+        const domains = nip05DomainsRef.current;
+        const chosen = splitNip05(prev.nip05 ?? "")?.domain;
+        const domain = chosen && domains.includes(chosen) ? chosen : domains[0];
+        next.nip05 = sanitized ? `${sanitized}@${domain}` : "";
         scheduleNip05Check(next.nip05 ?? "");
       }
       if (field === "nip05") {
@@ -222,6 +263,14 @@ export function ProfileWizard() {
       }
       return next;
     });
+  };
+
+  // A domain picked under the address field moves the address without
+  // counting as a manual edit, so the name in front keeps following the
+  // username until the field itself is typed in.
+  const pickNip05Domain = (next: string) => {
+    setForm((prev) => ({ ...prev, nip05: next }));
+    scheduleNip05Check(next);
   };
 
   const handleCopy = useCallback(() => {
@@ -235,23 +284,13 @@ export function ProfileWizard() {
     setSaving(true);
     setError(null);
     try {
-      // Register NIP-05 on backend if it's a @thewired.app identifier
-      const nip05Val = form.nip05?.trim() ?? "";
-      const nip05Match = nip05Val.match(/^(.+)@thewired\.app$/i);
-      if (nip05Match?.[1]) {
-        try {
-          await registerNip05(nip05Match[1]);
-        } catch (e: unknown) {
-          // If this pubkey already owns a NIP-05, that's fine — continue
-          const code = (e as { code?: string }).code ?? "";
-          if (code !== "ALREADY_REGISTERED") {
-            setError(code === "USERNAME_TAKEN"
-              ? "That username is already taken. Choose a different one."
-              : `NIP-05 registration failed: ${e instanceof Error ? e.message : String(e)}`);
-            setSaving(false);
-            return;
-          }
-        }
+      // Claim the name on the backend when the address is on one of its
+      // domains (thewired.app or soot.win; one name covers both).
+      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
+      if (claimError) {
+        setError(claimError);
+        setSaving(false);
+        return;
       }
 
       // Merge over the loaded profile so fields not shown in the wizard (lud06,
@@ -413,7 +452,9 @@ export function ProfileWizard() {
               <AdvancedStep
                 form={form}
                 nip05Status={nip05Status}
+                nip05Domains={nip05Domains}
                 onUpdate={updateField}
+                onPickNip05Domain={pickNip05Domain}
                 onNext={goNext}
                 onBack={goBack}
               />
@@ -828,16 +869,24 @@ function MediaStep({
   );
 }
 
+/** What the address field says about the name in it: nothing, a lookup in
+ *  flight, free, held by this account, or held by someone else. */
+type Nip05Status = "idle" | "checking" | "available" | "mine" | "taken";
+
 function AdvancedStep({
   form,
   nip05Status,
+  nip05Domains,
   onUpdate,
+  onPickNip05Domain,
   onNext,
   onBack,
 }: {
   form: Kind0Profile;
-  nip05Status: "idle" | "checking" | "available" | "taken";
+  nip05Status: Nip05Status;
+  nip05Domains: readonly string[];
   onUpdate: (field: keyof Kind0Profile, value: string) => void;
+  onPickNip05Domain: (next: string) => void;
   onNext: () => void;
   onBack: () => void;
 }) {
@@ -872,7 +921,7 @@ function AdvancedStep({
                 "w-full rounded-xl border bg-field px-3 py-2 text-sm text-heading placeholder-muted focus:outline-none transition-colors",
                 key === "nip05" && nip05Status === "taken"
                   ? "border-red-500/50 focus:border-red-500"
-                  : key === "nip05" && nip05Status === "available"
+                  : key === "nip05" && (nip05Status === "available" || nip05Status === "mine")
                     ? "border-green-500/50 focus:border-green-500"
                     : "border-border focus:border-primary",
               )}
@@ -883,8 +932,19 @@ function AdvancedStep({
             {key === "nip05" && nip05Status === "available" && (
               <p className="mt-1 text-[11px] text-green-400">Username available</p>
             )}
+            {key === "nip05" && nip05Status === "mine" && (
+              <p className="mt-1 text-[11px] text-green-400">This name is yours</p>
+            )}
             {key === "nip05" && nip05Status === "taken" && (
               <p className="mt-1 text-[11px] text-red-400">Username already taken</p>
+            )}
+            {key === "nip05" && (
+              <Nip05DomainChoice
+                value={form.nip05 ?? ""}
+                domains={nip05Domains}
+                fallbackName={sanitizeNip05Username(form.name ?? "")}
+                onChange={onPickNip05Domain}
+              />
             )}
           </div>
         ))}

@@ -1,8 +1,9 @@
 /**
  * The share routes skip the gateway, so they carry their own per-IP limits:
  * one bucket shared by every page, embed, oEmbed and JSON request, and a
- * tighter one for rendered preview images. Nothing else on the backend is
- * limited by it.
+ * tighter one for rendered preview images. The NIP-05 lookup skips the gateway
+ * too and has the same limit in a bucket of its own. Nothing else on the
+ * backend is limited by it.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
@@ -50,6 +51,17 @@ describe("share-route rate limit", () => {
     expect((await from(ip, "/og/x.png")).statusCode).toBe(200);
     expect((await from(ip, "/og/x.png")).statusCode).toBe(200);
     expect((await from(ip, "/og/x.png")).statusCode).toBe(429);
+    expect((await from(ip, "/dm/x")).statusCode).toBe(200);
+  });
+
+  it("limits the NIP-05 lookup per IP, separately from the pages", async () => {
+    const ip = "203.0.113.50";
+    const lookup = (client: string) => from(client, "/.well-known/nostr.json?name=luna");
+    for (let i = 0; i < 3; i++) expect((await lookup(ip)).statusCode).toBe(200);
+    const over = await lookup(ip);
+    expect(over.statusCode).toBe(429);
+    expect(over.json()).toMatchObject({ code: "RATE_LIMITED", statusCode: 429 });
+    expect((await lookup("203.0.113.51")).statusCode).toBe(200);
     expect((await from(ip, "/dm/x")).statusCode).toBe(200);
   });
 
