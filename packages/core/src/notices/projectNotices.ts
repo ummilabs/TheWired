@@ -352,7 +352,11 @@ export interface ReadNoticeDocument {
   createdAt: number;
   /** Entries of `notices`, each to be passed to `checkNotice`. */
   entries: readonly unknown[];
-  /** Signing keys this document revokes. Empty unless the recovery key signed it. */
+  /**
+   * Keys this document revokes, as listed: also ones this version does not
+   * pin, so that whoever builds the next document from this one can repeat
+   * them for the versions that do. Empty unless the recovery key signed it.
+   */
   revokes: readonly string[];
 }
 
@@ -433,9 +437,11 @@ export function readNoticeEvent(
       const list = body.revoked;
       if (!Array.isArray(list) || list.length > PROJECT_NOTICE_MAX_REVOKED) return refuse("bad-content");
       for (const key of list) if (typeof key !== "string" || !HEX64.test(key)) return refuse("bad-content");
-      // Only the recovery key revokes, only signing keys, and never itself.
+      // Only the recovery key revokes, and never itself. A key that is not
+      // pinned here stays on the list: it has no say in this version, but an
+      // older one may still pin it.
       if (keys.recovery !== null && event.pubkey === keys.recovery) {
-        revokes = (list as string[]).filter((key) => keys.signing.includes(key) && key !== keys.recovery);
+        revokes = (list as string[]).filter((key) => key !== keys.recovery);
       }
     }
     return {
@@ -450,9 +456,9 @@ export function readNoticeEvent(
 export interface NoticeChoice {
   /** The document to show, or null when none stands. */
   document: ReadNoticeDocument | null;
-  /** Every signing key known to be revoked: what came in, plus what these events add. */
+  /** Every key known to be revoked, pinned here or not: what came in, plus what these events add. */
   revoked: string[];
-  /** Why each refused candidate was refused, in the order given. */
+  /** Why each refused copy was refused: the held one first, then the candidates in the order given. */
   refused: NoticeDocumentRefusal[];
 }
 
@@ -461,18 +467,32 @@ export interface NoticeChoice {
  * what a mirror served), the document to show: the newest that reads, by an
  * author that is not revoked.
  *
- * Passing the kept copy in with the rest is what refuses a replay. An older
- * document, however validly signed, loses to the one already seen; so does a
- * withdrawn notice, since withdrawing is publishing the document without it.
+ * `held` is the copy kept from last time, and passing it in is what refuses a
+ * replay. An older document, however validly signed, loses to the one already
+ * seen; so does a withdrawn notice, since withdrawing is publishing the
+ * document without it. Its date was held against the clock when it was
+ * accepted and is not again: with the clock set back it would otherwise count
+ * as "from the future", and any older copy would take its place.
+ *
  * Two documents of the same second are told apart the way NIP-01 does it: the
  * lower id stands.
  */
 export function chooseNoticeDocument(
   candidates: readonly unknown[],
-  { keys, now, revoked = [] }: { keys: ProjectNoticeKeys; now: number; revoked?: readonly string[] },
+  {
+    keys,
+    now,
+    revoked = [],
+    held,
+  }: { keys: ProjectNoticeKeys; now: number; revoked?: readonly string[]; held?: unknown },
 ): NoticeChoice {
   const read: ReadNoticeDocument[] = [];
   const refused: NoticeDocumentRefusal[] = [];
+  if (held !== undefined && held !== null) {
+    const result = readNoticeEvent(held, { keys, now: Number.POSITIVE_INFINITY });
+    if (result.ok) read.push(result.document);
+    else refused.push(result.reason);
+  }
   for (const candidate of candidates) {
     const result = readNoticeEvent(candidate, { keys, now });
     if (result.ok) read.push(result.document);
@@ -481,7 +501,7 @@ export function chooseNoticeDocument(
 
   // Revocations first, from every recovery document at hand, so a revoked
   // key's document loses whatever its date.
-  const allRevoked = new Set(revoked.filter((key) => keys.signing.includes(key)));
+  const allRevoked = new Set(revoked.filter((key) => key !== keys.recovery));
   for (const document of read) for (const key of document.revokes) allRevoked.add(key);
 
   let best: ReadNoticeDocument | null = null;

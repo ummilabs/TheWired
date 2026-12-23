@@ -10,6 +10,9 @@ import {
   crowdedAudiences,
   describeTarget,
   draftNotice,
+  keepNotices,
+  latestDate,
+  newestPerKey,
   parseLifetime,
   putNotice,
   removeNotice,
@@ -289,5 +292,34 @@ describe("removeNotice", () => {
     const gone = removeNotice([notice("old", { expires_at: NOW - 1 }), notice("a")], "old", NOW);
     expect(gone).toMatchObject({ found: true, expired: [] });
     expect(gone.notices.map((n) => n.id)).toEqual(["a"]);
+  });
+});
+
+describe("keepNotices", () => {
+  it("carries over only what is named, and says what it leaves out and what it cannot find", () => {
+    const list = [notice("a"), notice("b"), notice("over", { expires_at: NOW })];
+    expect(keepNotices(list, [], NOW)).toMatchObject({ notices: [], left: [notice("a"), notice("b")], missing: [], expired: ["over"] });
+    expect(keepNotices(list, ["b"], NOW)).toMatchObject({ notices: [notice("b")], left: [notice("a")], missing: [] });
+    // One that has expired cannot be carried over, and is not passed over in silence.
+    expect(keepNotices(list, ["b", "over", "nope"], NOW).missing).toEqual(["over", "nope"]);
+  });
+});
+
+describe("the documents at hand", () => {
+  const doc = (author: string, createdAt: number, id = `${author}-${createdAt}`): ReadNoticeDocument => {
+    const base = held([]);
+    return { ...base, author, createdAt, event: { ...base.event, id, pubkey: author, created_at: createdAt } };
+  };
+
+  it("a revoked key's date does not count, so it cannot push a revocation out of reach", () => {
+    const docs = [doc("leaked", NOW + 900), doc("recovery", NOW - 500), doc("other", NOW - 100)];
+    expect(latestDate(docs, [])).toBe(NOW + 900);
+    expect(latestDate(docs, ["leaked"])).toBe(NOW - 100);
+    expect(latestDate([], [])).toBe(0);
+  });
+
+  it("a mirror file holds the newest document of each key, and none of a revoked one", () => {
+    const docs = [doc("a", NOW - 9), doc("b", NOW - 5), doc("a", NOW - 1), doc("leaked", NOW), doc("b", NOW - 5, "a-lower-id")];
+    expect(newestPerKey(docs, ["leaked"]).map((d) => d.event.id)).toEqual([`a-${NOW - 1}`, "a-lower-id"]);
   });
 });

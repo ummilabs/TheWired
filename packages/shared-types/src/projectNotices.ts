@@ -75,8 +75,11 @@ export const PROJECT_NOTICE_MAX_FUTURE_SECS = 15 * 60;
 export const PROJECT_NOTICE_MAX_CONTENT_LENGTH = 16_384;
 /** Tags on the event. */
 export const PROJECT_NOTICE_MAX_TAGS = 8;
-/** Keys one recovery document can revoke. */
-export const PROJECT_NOTICE_MAX_REVOKED = 4;
+/**
+ * Keys one recovery document can revoke. The list only ever grows: a key stays
+ * on it after it has left the pin, for the versions that still pin it.
+ */
+export const PROJECT_NOTICE_MAX_REVOKED = 16;
 
 // ── Vocabulary ───────────────────────────────────────────────────────────────
 

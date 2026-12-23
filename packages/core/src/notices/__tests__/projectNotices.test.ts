@@ -7,6 +7,7 @@ import {
   PROJECT_NOTICE_MAX_FUTURE_SECS,
   PROJECT_NOTICE_MAX_LIFETIME_SECS,
   PROJECT_NOTICE_MAX_NOTICES,
+  PROJECT_NOTICE_MAX_REVOKED,
   PROJECT_NOTICE_TEXT_MAX,
   type ProjectNotice,
   type ProjectNoticeAudience,
@@ -536,13 +537,33 @@ describe("readNoticeEvent", () => {
     );
   });
 
-  it("takes revocations from the recovery key only, and only of signing keys", () => {
-    const fromRecovery = read(signedDoc(recovery, { v: 1, notices: [], revoked: [signer.pubkey, stranger.pubkey, recovery.pubkey] }));
+  it("takes revocations from the recovery key only, and never of itself", () => {
+    const fromRecovery = read(signedDoc(recovery, { v: 1, notices: [], revoked: [signer.pubkey, recovery.pubkey] }));
     expect(fromRecovery.ok && fromRecovery.document.revokes).toEqual([signer.pubkey]);
     const fromSigner = read(signedDoc(signer, { v: 1, notices: [], revoked: [recovery.pubkey, signer.pubkey] }));
     expect(fromSigner.ok && fromSigner.document.revokes).toEqual([]);
     expect(read(signedDoc(recovery, { v: 1, notices: [], revoked: "all" }))).toEqual({ ok: false, reason: "bad-content" });
     expect(read(signedDoc(recovery, { v: 1, notices: [], revoked: ["abc"] }))).toEqual({ ok: false, reason: "bad-content" });
+  });
+
+  it("keeps a revoked key on the list after it has left the pin, for the versions that still pin it", () => {
+    // `stranger` was pinned once, leaked, was revoked, and is no longer in this version's pin.
+    const doc = signedDoc(recovery, { v: 1, notices: [], revoked: [stranger.pubkey, signer.pubkey] });
+    const result = read(doc);
+    expect(result.ok && result.document.revokes).toEqual([stranger.pubkey, signer.pubkey]);
+    // The list carries on into the next document, whoever's pin builds it...
+    const next = chooseNoticeDocument([doc], { keys: { signing: [], recovery: recovery.pubkey }, now: NOW });
+    expect(next.revoked).toEqual([stranger.pubkey, signer.pubkey].sort());
+    // ...and a version that still pins the key acts on it.
+    const old: ProjectNoticeKeys = { signing: [stranger.pubkey], recovery: recovery.pubkey };
+    const leaked = signedDoc(stranger, { v: 1, notices: [notice({ id: "leaked" })] }, { created_at: NOW });
+    expect(chooseNoticeDocument([leaked, doc], { keys: old, now: NOW }).document?.author).toBe(recovery.pubkey);
+  });
+
+  it("reads as many revocations as a document may list, and refuses more", () => {
+    const keysOf = (n: number) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
+    expect(read(signedDoc(recovery, { v: 1, notices: [], revoked: keysOf(PROJECT_NOTICE_MAX_REVOKED) })).ok).toBe(true);
+    expect(read(signedDoc(recovery, { v: 1, notices: [], revoked: keysOf(PROJECT_NOTICE_MAX_REVOKED + 1) })).ok).toBe(false);
   });
 });
 
@@ -565,9 +586,28 @@ describe("chooseNoticeDocument", () => {
     const first = signedDoc(signer, { v: 1, notices: [notice({ id: "first" })] }, { created_at: NOW - 900 });
     const second = signedDoc(signer, { v: 1, notices: [notice({ id: "second" })] }, { created_at: NOW - 300 });
     // The app kept `second`; a relay now serves only `first`.
-    const kept = choose([second]).document!.event;
-    expect(shownIds([kept, first])).toEqual(["second"]);
-    expect(choose([kept, first]).document!.event.id).toBe(second.id);
+    const held = choose([second]).document!.event;
+    const again = chooseNoticeDocument([first], { keys: KEYS, now: NOW, held });
+    expect(again.document!.event.id).toBe(second.id);
+    // A held copy is checked like any other: an edited one does not stand.
+    const edited = chooseNoticeDocument([first], { keys: KEYS, now: NOW, held: { ...held, content: "{}" } });
+    expect(edited.document!.event.id).toBe(first.id);
+    expect(edited.refused).toEqual(["bad-signature"]);
+  });
+
+  it("does not hold the clock against the copy it already had", () => {
+    const older = signedDoc(signer, { v: 1, notices: [notice({ id: "withdrawn" })] }, { created_at: NOW - 2 * DAY });
+    const held = signedDoc(signer, { v: 1, notices: [] }, { created_at: NOW });
+    // The clock was set back a day: the held copy is ahead of it now.
+    const back = NOW - DAY;
+    const choice = chooseNoticeDocument([older], { keys: KEYS, now: back, held });
+    expect(choice.document!.event.id).toBe(held.id);
+    expect(choice.refused).toEqual([]);
+    // The same document arriving from outside is still refused by the clock.
+    expect(chooseNoticeDocument([held], { keys: KEYS, now: back }).refused).toEqual(["from-the-future"]);
+    // And a revocation beats a held copy, whatever its date.
+    const stop = signedDoc(recovery, { v: 1, notices: [], revoked: [signer.pubkey] }, { created_at: back });
+    expect(chooseNoticeDocument([stop], { keys: KEYS, now: back, held }).document!.author).toBe(recovery.pubkey);
   });
 
   it("drops a notice once a newer document no longer holds it", () => {
@@ -614,8 +654,10 @@ describe("chooseNoticeDocument", () => {
     const result = choose([attempt, fromRecovery]);
     expect(result.revoked).toEqual([]);
     expect(result.document!.event.id).toBe(fromRecovery.id);
-    // A remembered "revocation" of a key that is not a signing key is dropped.
-    expect(choose([fromRecovery], [recovery.pubkey, stranger.pubkey]).revoked).toEqual([]);
+    // A remembered "revocation" of the recovery key is dropped.
+    const remembered = choose([fromRecovery], [recovery.pubkey]);
+    expect(remembered.revoked).toEqual([]);
+    expect(remembered.document!.event.id).toBe(fromRecovery.id);
   });
 });
 

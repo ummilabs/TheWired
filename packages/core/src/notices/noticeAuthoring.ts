@@ -14,7 +14,7 @@ import {
   type ProjectNoticeLinks,
   type ProjectNoticePlatform,
 } from "@ishtarservices/shared-types/notices";
-import { checkNotice, compareVersions, noticeApplies, parseVersion } from "./projectNotices";
+import { checkNotice, compareVersions, noticeApplies, parseVersion, type ReadNoticeDocument } from "./projectNotices";
 
 const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 };
 
@@ -213,6 +213,26 @@ export function putNotice(
   return { ...live, expired: live.expired.filter((id) => id !== notice.id), replaced };
 }
 
+/**
+ * Of a list, only the notices named (and not expired): what a revocation
+ * carries over. Nothing is carried unless it is named, because the list a
+ * revocation starts from can be an old one, with notices that were withdrawn
+ * since by the very key being revoked.
+ */
+export function keepNotices(
+  current: readonly ProjectNotice[],
+  ids: readonly string[],
+  now: number,
+): NoticeListChange & { left: ProjectNotice[]; missing: string[] } {
+  const live = withoutExpired(current, now);
+  return {
+    notices: live.notices.filter((entry) => ids.includes(entry.id)),
+    expired: live.expired,
+    left: live.notices.filter((entry) => !ids.includes(entry.id)),
+    missing: ids.filter((id) => !live.notices.some((entry) => entry.id === id)),
+  };
+}
+
 /** The current list without `id` (and without what has expired). */
 export function removeNotice(
   current: readonly ProjectNotice[],
@@ -225,4 +245,37 @@ export function removeNotice(
     now,
   );
   return { ...live, found };
+}
+
+// ── Documents at hand ────────────────────────────────────────────────────────
+
+/**
+ * The date the next document has to be later than: the newest among the
+ * documents that count. A revoked key's document loses whatever its date, so
+ * its date does not count either. If it did, whoever holds a leaked key could
+ * date a document as far ahead as apps accept, and the revocation, dated one
+ * second later, would be too far ahead to send.
+ */
+export function latestDate(documents: readonly ReadNoticeDocument[], revoked: readonly string[]): number {
+  return documents.reduce((latest, doc) => (revoked.includes(doc.author) ? latest : Math.max(latest, doc.createdAt)), 0);
+}
+
+/**
+ * What a mirror file holds: the newest document of each key, without the
+ * revoked ones.
+ */
+export function newestPerKey(documents: readonly ReadNoticeDocument[], revoked: readonly string[]): ReadNoticeDocument[] {
+  const newest = new Map<string, ReadNoticeDocument>();
+  for (const doc of documents) {
+    if (revoked.includes(doc.author)) continue;
+    const known = newest.get(doc.author);
+    if (
+      !known ||
+      doc.createdAt > known.createdAt ||
+      (doc.createdAt === known.createdAt && doc.event.id < known.event.id)
+    ) {
+      newest.set(doc.author, doc);
+    }
+  }
+  return [...newest.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
