@@ -38,21 +38,49 @@ export function nip05Addresses(username: string, domains: readonly string[]): st
 export const USERNAME_REGEX = /^[a-z0-9_.-]{1,30}$/;
 
 /** Held back on their own: words a person could pass off as an official
- *  account. `security@` or `billing@` on a served domain reads as us. */
+ *  account. `security@` or `billing@` on a served domain reads as us, and a
+ *  name is shaped like a lightning address, hence the money words. To give
+ *  one to an account, add its row to app.nip05_identities by hand. */
 const SERVICE_NAMES = [
   "admin", "administrator", "root", "system", "relay", "api", "www", "mail", "support", "help",
   "info", "noreply", "postmaster", "webmaster", "hostmaster", "abuse", "security", "legal",
   "privacy", "press", "news", "billing", "contact", "official", "verified", "team", "staff",
   "mod", "mods", "moderator", "bot", "nostr", "navi", "ummilabs",
+  // Who runs it.
+  "owner", "founder", "cofounder", "ceo", "cto", "sysadmin", "admins", "administrators",
+  "moderators", "moderation", "ishtarservices",
+  // Support and safety.
+  "service", "services", "safety", "trustandsafety", "compliance", "report", "reports", "dmca",
+  "copyright",
+  // Accounts and keys: what a phishing message claims to come from.
+  "account", "accounts", "login", "signin", "signup", "register", "password", "auth", "verify",
+  "verification", "recovery", "backup", "signer", "nsec", "privatekey", "secretkey", "seedphrase",
+  // Money.
+  "pay", "payments", "payment", "wallet", "donate", "donations", "tips", "zaps", "refund",
+  "refunds", "giveaway", "airdrop", "rewards",
+  // Official senders, and where a fake build would come from.
+  "announcements", "updates", "update", "notifications", "alerts", "status", "donotreply",
+  "download", "downloads", "hq", "app",
 ];
 
 /** The products' own names. */
 const BRANDS = ["soot", "thewired", "wired"];
 
-/** Words that read as "the official account" when joined to a brand. */
+/** Free on their own, official beside a service word or a product name:
+ *  `the-real-admin`, `help.center`, `dev-team`, `android-support`,
+ *  `apk.download`, `getsoot`. */
+const JOINERS = [
+  "the", "real", "get", "dev", "desk", "center", "centre", "dept", "department", "office",
+  "customer", "user", "member",
+  // Where the app runs.
+  "web", "ios", "android", "mobile", "desktop", "beta", "apk", "testflight",
+];
+
+/** Official only beside a product name: `soot.win`, `sootlabs`, `soot.io`,
+ *  `sootmusic`. */
 const BRAND_AFFIXES = [
-  "app", "win", "get", "the", "real", "dev", "labs", "official", "verified", "team", "staff",
-  "hq", "support", "help", "admin", "mod", "mods", "moderator", "security", "news", "bot",
+  "win", "labs", "music", "fm", "radio", "io", "com", "net", "org", "inc", "corp", "id", "og",
+  "original", "legit",
 ];
 
 /** Lookalike digits → the letters they stand in for, separators removed:
@@ -70,24 +98,60 @@ function flatten(username: string): string {
     .replace(/7/g, "t");
 }
 
-const RESERVED = new Set(
-  [
-    ...SERVICE_NAMES,
-    ...BRANDS,
-    ...BRANDS.flatMap((brand) => BRAND_AFFIXES.flatMap((affix) => [brand + affix, affix + brand])),
-    // A served domain's sibling, spelled out.
-    "getsootapp",
-  ].map(flatten),
-);
+type WordKind = "brand" | "service" | "joiner" | "affix";
+
+/** Every word above in its flattened spelling, with the strongest reading it has. */
+const WORDS = new Map<string, WordKind>();
+for (const word of BRAND_AFFIXES) WORDS.set(flatten(word), "affix");
+for (const word of JOINERS) WORDS.set(flatten(word), "joiner");
+for (const word of SERVICE_NAMES) WORDS.set(flatten(word), "service");
+for (const word of BRANDS) WORDS.set(flatten(word), "brand");
+const LONGEST_WORD = Math.max(...[...WORDS.keys()].map((word) => word.length));
+
+/**
+ * True when a flattened name is nothing but the words above strung together
+ * and reads as official: a product name is among them (`sootlabs`,
+ * `the-real-soot`, `soot.support.team`), or a service word is and no
+ * product-only word (`support`, `account-security`, `help.center`).
+ * `thelabs`, `dev` and `music-news` have neither, so they stay free.
+ */
+function readsAsOfficial(flat: string): boolean {
+  // Positions already tried with the same kinds of word behind them.
+  const dead = new Set<string>();
+  const walk = (at: number, brand: boolean, service: boolean, affix: boolean): boolean => {
+    if (at === flat.length) return brand || (service && !affix);
+    const state = `${at}|${brand}|${service}|${affix}`;
+    if (dead.has(state)) return false;
+    const last = Math.min(flat.length, at + LONGEST_WORD);
+    for (let end = at + 1; end <= last; end++) {
+      const kind = WORDS.get(flat.slice(at, end));
+      if (kind && walk(end, brand || kind === "brand", service || kind === "service", affix || kind === "affix")) {
+        return true;
+      }
+    }
+    dead.add(state);
+    return false;
+  };
+  return flat.length > 0 && walk(0, false, false, false);
+}
 
 /**
  * True for a name that cannot be claimed through the API: `_` and any other
- * name with no letter or digit (`_@domain` is NIP-05's root identifier), the
- * service words, and a product name, alone, with lookalike digits or
- * separators, or joined to an "official" word. Expects a lowercase name.
+ * name with no letter or digit (`_@domain` is NIP-05's root identifier), and
+ * a name that reads as official (see `readsAsOfficial`), with lookalike digits
+ * or separators, or with a number on the end (`soot2`, `team_1`,
+ * `support24`). Expects a lowercase name.
  * Checked on /check and /register only, so names already held stay held.
  */
 export function isReservedUsername(username: string): boolean {
   if (!/[a-z0-9]/.test(username)) return true;
-  return RESERVED.has(flatten(username));
+  if (readsAsOfficial(flatten(username))) return true;
+  // The digits come off one at a time: the last letter may itself be written
+  // as one (`5oo72` is `soot2`).
+  let stem = username;
+  while (/[0-9][._-]*$/.test(stem)) {
+    stem = stem.replace(/[0-9][._-]*$/, "");
+    if (readsAsOfficial(flatten(stem))) return true;
+  }
+  return false;
 }
