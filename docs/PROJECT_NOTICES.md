@@ -107,7 +107,7 @@ and its content:
   "v": 1,
   "notices": [
     {
-      "id": "win-update-0-8-1",            // a-z 0-9 '-', 1 to 40; a dismissal is remembered against it
+      "id": "win-update-0-9-0",            // a-z 0-9 '-', 1 to 40; a dismissal is remembered against it
       "severity": "critical",              // info | warning | critical
       "text": "This version cannot update itself. Install the fixed version from the downloads page.",
       "expires_at": 1798600000,            // required
@@ -118,7 +118,7 @@ and its content:
       "target": {                          // optional; a missing field matches everyone
         "platforms": ["windows"],
         "arch": ["x64"],
-        "versions": { "from": "0.8.1", "below": "0.8.3" }
+        "versions": { "from": "0.9.0", "below": "0.9.2" }
       }
     }
   ],
@@ -278,7 +278,10 @@ does not parse never matches a notice with `versions`.
 - `from` must be below `below`, or the notice is invalid.
 
 `from` is inclusive and `below` is exclusive so that "everything before the
-fix" is written with the fixed version itself: `{"below": "0.8.3"}`.
+fix" is written with the fixed version itself: `{"below": "0.9.2"}`.
+
+A target can name versions released before notices existed, but those apps
+have no code to show one. The tool says so under its audience table.
 
 ## Lifecycle
 
