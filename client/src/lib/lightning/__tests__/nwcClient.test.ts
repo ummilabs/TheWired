@@ -12,6 +12,9 @@ vi.mock("nostr-tools/relay", () => ({
 import { parseNwcUri, NwcClient } from "../nwcClient";
 
 describe("parseNwcUri", () => {
+  const PUBKEY = "b889ff5b1513b641e2a139f661a661364979c5beee91842f8f0ef42ab558e9d4";
+  const SECRET = "71a8c14c1407c113601079c4302dab36460f0ccd0ad506f1f2dc73b5100e4f3c";
+
   it("parses pubkey, relay, secret and lud16 from the URI", () => {
     const uri =
       "nostr+walletconnect://b889ff5b1513b641e2a139f661a661364979c5beee91842f8f0ef42ab558e9d4?relay=wss%3A%2F%2Frelay.damus.io&secret=71a8c14c1407c113601079c4302dab36460f0ccd0ad506f1f2dc73b5100e4f3c&lud16=alice%40example.com";
@@ -24,6 +27,33 @@ describe("parseNwcUri", () => {
       "71a8c14c1407c113601079c4302dab36460f0ccd0ad506f1f2dc73b5100e4f3c",
     );
     expect(p.lud16).toBe("alice@example.com");
+  });
+
+  it.each([
+    ["without slashes", (u: string) => u.replace("://", ":")],
+    ["with a slash before the query", (u: string) => u.replace("?", "/?")],
+    ["with line breaks from an e-mail", (u: string) => ` ${u.replace("&", "\n&")}\n`],
+    ["with a key in capitals", (u: string) => u.replace("b889ff", "B889FF")],
+    ["with the parts in another order", () => `nostr+walletconnect://${PUBKEY}?secret=${SECRET}&relay=wss%3A%2F%2Fr.example`],
+  ])("reads one %s", (_name, change) => {
+    const uri = change(`nostr+walletconnect://${PUBKEY}?relay=wss%3A%2F%2Fr.example&secret=${SECRET}`);
+    expect(parseNwcUri(uri)).toEqual({
+      walletPubkey: PUBKEY,
+      relayUrl: "wss://r.example",
+      secretHex: SECRET,
+      lud16: undefined,
+    });
+  });
+
+  // The form shows the message. The engine's own quotes what was typed, in WebKit all of it.
+  it.each([
+    ["something else", "hello"],
+    ["a mistyped scheme", `nostr+walletconnect//${PUBKEY}?relay=wss%3A%2F%2Fr.example&secret=${SECRET}`],
+    ["no relay", `nostr+walletconnect://${PUBKEY}?secret=${SECRET}`],
+    ["a secret that was cut off", `nostr+walletconnect://${PUBKEY}?relay=wss%3A%2F%2Fr.example&secret=${SECRET.slice(0, 40)}`],
+    ["a wallet key that is none", `nostr+walletconnect://wallet?relay=wss%3A%2F%2Fr.example&secret=${SECRET}`],
+  ])("refuses %s in its own words", (_name, uri) => {
+    expect(() => parseNwcUri(uri)).toThrow(/^This is not a complete wallet connection string\.$/);
   });
 });
 

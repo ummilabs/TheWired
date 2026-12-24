@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  commentLimit,
   encodeLnurl,
   decodeLnurl,
   lud16ToUrl,
@@ -46,8 +47,7 @@ describe("lud16ToUrl", () => {
 
 describe("resolveZapEndpoint + invoice requests", () => {
   const mockFetch = vi.fn();
-  const okJson = (body: unknown) =>
-    Promise.resolve({ ok: true, json: () => Promise.resolve(body) } as Response);
+  const okJson = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
 
   beforeEach(() => {
     mockFetch.mockReset();
@@ -125,5 +125,90 @@ describe("resolveZapEndpoint + invoice requests", () => {
   it("requestPlainInvoice throws on an LNURL error status", async () => {
     mockFetch.mockReturnValueOnce(okJson({ status: "ERROR", reason: "nope" }));
     await expect(requestPlainInvoice("https://x/cb", 1000)).rejects.toThrow("nope");
+  });
+
+  it("requestPlainInvoice sends the comment along, encoded", async () => {
+    mockFetch.mockReturnValueOnce(okJson({ pr: "lnbc10u1xxx" }));
+    await requestPlainInvoice("https://x/cb?k=v", 1000, "thanks & see you");
+    expect(mockFetch.mock.calls[0][0]).toBe(
+      "https://x/cb?k=v&amount=1000&comment=thanks%20%26%20see%20you",
+    );
+  });
+
+  it.each([
+    [255, 255],
+    [undefined, 0],
+    [-5, 0],
+    ["many", 0],
+  ])("reads commentAllowed %s as %i", async (commentAllowed, expected) => {
+    mockFetch.mockReturnValueOnce(
+      okJson({ tag: "payRequest", callback: "https://x/cb", commentAllowed }),
+    );
+    await expect(resolveZapEndpoint({ lud16: "a@b.com" })).resolves.toMatchObject({
+      commentAllowed: expected,
+    });
+  });
+
+  it.each(["", "<html>", "null", "42"])("throws on an answer that is no object: %j", async (body) => {
+    mockFetch.mockResolvedValueOnce(new Response(body));
+    await expect(resolveZapEndpoint({ lud16: "a@b.com" })).rejects.toThrow(/Invalid LNURL/);
+  });
+
+  it("stops reading an answer that does not end", async () => {
+    const cancelled = vi.fn();
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 64 * 1024;
+        controller.enqueue(new Uint8Array(64 * 1024).fill(32));
+      },
+      cancel: cancelled,
+    });
+    mockFetch.mockResolvedValueOnce(new Response(endless));
+    await expect(resolveZapEndpoint({ lud16: "a@b.com" })).rejects.toThrow(/Invalid LNURL/);
+    expect(cancelled).toHaveBeenCalled();
+    expect(sent).toBeLessThan(2 * 1024 * 1024);
+  });
+
+  it("gives up on a provider that does not answer, and says so", async () => {
+    const timeout = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timeout.signal);
+    mockFetch.mockImplementationOnce(
+      (_url: string, init: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init.signal.addEventListener("abort", () => reject(init.signal.reason));
+        }),
+    );
+    const resolving = resolveZapEndpoint({ lud16: "a@b.com" });
+    timeout.abort();
+    await expect(resolving).rejects.toThrow(/did not answer in time/);
+    expect(spy.mock.calls[0][0]).toBeLessThanOrEqual(30_000);
+    spy.mockRestore();
+  });
+
+  it("logs the provider's host, never the request it was sent", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    mockFetch.mockResolvedValueOnce(new Response("", { status: 500 }));
+    await expect(requestPlainInvoice("https://x.example/cb", 1000, "a private word")).rejects.toThrow();
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain("x.example");
+    expect(logged).not.toContain("private");
+    expect(logged).not.toContain("amount=");
+    warn.mockRestore();
+  });
+});
+
+describe("commentLimit", () => {
+  it("is what the provider names", () => {
+    expect(commentLimit({ allowsNostr: true, commentAllowed: 144 })).toBe(144);
+    expect(commentLimit({ allowsNostr: false, commentAllowed: 2000 })).toBe(2000);
+  });
+
+  it("leaves room for a zap's comment where the provider names none", () => {
+    expect(commentLimit({ allowsNostr: true, commentAllowed: 0 })).toBeGreaterThan(100);
+  });
+
+  it("is nothing for a plain address that takes no comments", () => {
+    expect(commentLimit({ allowsNostr: false, commentAllowed: 0 })).toBe(0);
   });
 });

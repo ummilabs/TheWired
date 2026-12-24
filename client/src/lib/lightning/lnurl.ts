@@ -15,6 +15,18 @@ const lnurlLog = createLogger("lnurl");
 /** How many redirect hops to follow (re-validating each) before giving up. */
 const MAX_REDIRECTS = 4;
 
+/** For a whole request, redirects and body included. */
+const TIMEOUT_MS = 15_000;
+
+/** Answers are a few hundred bytes; metadata with a picture in it can reach 150 kB. */
+const MAX_BYTES = 512 * 1024;
+
+/** Longest comment where the provider takes zaps and names no limit. The comment is part
+ *  of the signed request, and that has to fit in a URL. */
+const ZAP_COMMENT_MAX = 500;
+
+const INVALID = "Invalid LNURL-pay response.";
+
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -25,24 +37,66 @@ const isTauri =
  * so a malicious address can't point the client at loopback / LAN / cloud-metadata
  * hosts. See lib/security/ssrfGuard.ts.
  */
-async function lnurlFetch(rawUrl: string): Promise<Response> {
+async function lnurlFetch(rawUrl: string, signal: AbortSignal): Promise<Response> {
   let url = assertSafeFetchUrl(rawUrl);
   if (!isTauri) {
     // Web build (not yet shipped): the browser's CORS + mixed-content policy is
     // the backstop for redirect hops — fetch() won't let us re-validate them.
-    return fetch(url);
+    return fetch(url, { signal });
   }
   // Desktop: the reqwest-backed plugin bypasses CORS + mixed-content, so we must
   // follow redirects ourselves and re-validate each Location before chasing it.
   const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http");
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await tauriFetch(url, { maxRedirections: 0 });
+    const res = await tauriFetch(url, { maxRedirections: 0, signal });
     if (res.status < 300 || res.status >= 400) return res;
     const location = res.headers.get("location");
     if (!location) return res;
     url = assertSafeFetchUrl(new URL(location, url).toString());
   }
   throw new Error("Too many redirects from the Lightning provider.");
+}
+
+/**
+ * GET a JSON answer. Anybody can run a provider, and zap receipts make the app ask one
+ * without a click, so an answer may take neither forever nor all the memory.
+ */
+async function lnurlGet(rawUrl: string, refused: string): Promise<Record<string, unknown>> {
+  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  try {
+    const res = await lnurlFetch(rawUrl, signal);
+    if (!res.ok) {
+      // The host and no more: the URL of an invoice request carries the signed zap.
+      lnurlLog.warn("request refused", { host: new URL(rawUrl).host, status: res.status });
+      throw new Error(refused);
+    }
+    const reader = res.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    for (let size = 0; reader; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_BYTES) {
+        reader.cancel().catch(() => {});
+        throw new Error(INVALID);
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return parseObject(text);
+  } catch (e) {
+    throw signal.aborted ? new Error("The Lightning provider did not answer in time.") : e;
+  }
+}
+
+function parseObject(text: string): Record<string, unknown> {
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === "object") return data;
+  } catch {
+    /* said below */
+  }
+  throw new Error(INVALID);
 }
 
 export interface ZapEndpoint {
@@ -53,9 +107,25 @@ export interface ZapEndpoint {
   nostrPubkey?: string;
   /** True only when the endpoint advertises Nostr zaps with a valid nostrPubkey. */
   allowsNostr: boolean;
+  /** Longest comment the provider says it takes (LUD-12); 0 when it says nothing. */
   commentAllowed: number;
   /** bech32-encoded LNURL for the zap request `lnurl` tag + callback param. */
   lnurlBech32: string;
+}
+
+/** How long a comment sent to this endpoint may be, in characters; 0: none at all. */
+export function commentLimit(
+  endpoint: Pick<ZapEndpoint, "allowsNostr" | "commentAllowed">,
+): number {
+  // A zap's comment is in the signed request. A provider that takes zaps takes it,
+  // whether or not it also has LUD-12 comments.
+  return endpoint.commentAllowed || (endpoint.allowsNostr ? ZAP_COMMENT_MAX : 0);
+}
+
+export function commentTooLong(limit: number): string {
+  return limit
+    ? `Their wallet takes comments of up to ${limit} characters.`
+    : "Their wallet doesn't take comments.";
 }
 
 /** bech32-encode an LNURL-pay URL (uppercase, per the LNURL convention). */
@@ -111,25 +181,9 @@ export async function resolveZapEndpoint(opts: {
 
   if (!url) throw new Error("This user has no Lightning address.");
 
-  lnurlLog.info("resolve", { url });
-  const res = await lnurlFetch(url);
-  if (!res.ok) {
-    lnurlLog.warn("resolve failed", { url, status: res.status });
-    throw new Error("Couldn't reach the recipient's Lightning provider.");
-  }
-  const data = (await res.json()) as Record<string, unknown>;
-  lnurlLog.info("resolved", {
-    url,
-    tag: data.tag,
-    callback: data.callback,
-    allowsNostr: data.allowsNostr,
-    nostrPubkey: data.nostrPubkey,
-    minSendable: data.minSendable,
-    maxSendable: data.maxSendable,
-  });
-
+  const data = await lnurlGet(url, "Couldn't reach the recipient's Lightning provider.");
   if (data.tag !== "payRequest" || typeof data.callback !== "string") {
-    throw new Error("Invalid LNURL-pay response.");
+    throw new Error(INVALID);
   }
 
   const nostrPubkey =
@@ -144,7 +198,7 @@ export async function resolveZapEndpoint(opts: {
     maxSendable: Number(data.maxSendable) || 0,
     nostrPubkey,
     allowsNostr: data.allowsNostr === true && !!nostrPubkey,
-    commentAllowed: Number(data.commentAllowed) || 0,
+    commentAllowed: Math.max(0, Number(data.commentAllowed) || 0),
     lnurlBech32,
   };
 }
@@ -155,26 +209,12 @@ function appendParam(url: string, key: string, value: string): string {
 }
 
 async function fetchInvoice(url: string): Promise<string> {
-  lnurlLog.info("invoice request", { url });
-  const res = await lnurlFetch(url);
-  if (!res.ok) {
-    lnurlLog.warn("invoice request failed", { url, status: res.status });
-    throw new Error("Lightning provider rejected the request.");
+  const data = await lnurlGet(url, "Lightning provider rejected the request.");
+  if (data.status === "ERROR" || typeof data.pr !== "string" || !data.pr) {
+    // Their words, for the person who zaps. Not too many of them.
+    const reason = typeof data.reason === "string" ? data.reason.slice(0, 200) : "";
+    throw new Error(reason || "No invoice returned by the Lightning provider.");
   }
-  const data = (await res.json()) as {
-    pr?: string;
-    status?: string;
-    reason?: string;
-  };
-  if (data.status === "ERROR" || !data.pr) {
-    lnurlLog.warn("invoice error response", {
-      url,
-      status: data.status,
-      reason: data.reason,
-    });
-    throw new Error(data.reason || "No invoice returned by the Lightning provider.");
-  }
-  lnurlLog.info("invoice ok", { url, prLen: data.pr.length });
   return data.pr;
 }
 
@@ -195,6 +235,10 @@ export async function requestZapInvoice(opts: {
 export async function requestPlainInvoice(
   callback: string,
   amountMsat: number,
+  comment?: string,
 ): Promise<string> {
-  return fetchInvoice(appendParam(callback, "amount", String(amountMsat)));
+  const url = appendParam(callback, "amount", String(amountMsat));
+  return fetchInvoice(
+    comment ? appendParam(url, "comment", encodeURIComponent(comment)) : url,
+  );
 }
