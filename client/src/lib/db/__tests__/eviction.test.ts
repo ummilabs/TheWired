@@ -146,16 +146,57 @@ describe("which cached events go", () => {
     const mine = row(5, 300, { pubkey: ME, created_at: 1, tags: [["e", "x"]] });
     const theirs = Array.from({ length: KEPT_DELETIONS + 5 }, (_, i) => row(5, 1, { created_at: 1000 + i, tags: [["e", `t${i}`]] }));
     expect(removed([mine, ...theirs])).toEqual(ids(...theirs.slice(0, 5)));
+    // One that names nothing takes up room as well.
+    expect(removed(theirs.map((d) => ({ ...d, tags: [] })))).toEqual(ids(...theirs.slice(0, 5)));
     // One event that names more than the whole share is not kept for it.
     const flood = row(5, 1, { created_at: 9000, tags: Array.from({ length: KEPT_DELETIONS + 1 }, (_, i) => ["e", `f${i}`]) });
     expect(removed([flood])).toEqual(ids(flood));
   });
 
+  describe("with a deletion that names very many events", () => {
+    const naming = (count: number, over: Partial<Row>, tag = "e") =>
+      row(5, 1, { created_at: 9000, ...over, tags: Array.from({ length: count }, (_, i) => [tag, `f${++n}-${i}`]) });
+    /** 300 deletions of one event each, all older than `naming`. */
+    const ordinary = (author: (i: number) => string) => Array.from({ length: 300 }, (_, i) => naming(1, { pubkey: author(i), created_at: i }));
+
+    it.each([
+      ["a stranger's, next to other people's", OTHER, (i: number) => `${i % 7}`.repeat(64)],
+      ["a stranger's, next to their own others", OTHER, () => OTHER],
+      ["the person's own, next to their others", ME, () => ME],
+      ["the person's own, next to those of another account here", ME, () => ALT],
+    ])("lets that one go and none of the rest: %s", (_, who, others) => {
+      const must = stay({ accounts: new Set([ME, ALT]) });
+      for (const count of [KEPT_DELETIONS - 299, KEPT_DELETIONS, KEPT_DELETIONS + 1]) {
+        for (const tag of ["e", "a"]) {
+          const flood = naming(count, { pubkey: who }, tag);
+          expect(removed([flood, ...ordinary(others)], must)).toEqual(ids(flood));
+        }
+      }
+    });
+
+    it("does not count it once it is let go", () => {
+      const others = Array.from({ length: KEPT_DELETIONS - 300 }, (_, i) => naming(1, { pubkey: ALT, created_at: i }));
+      const flood = naming(KEPT_DELETIONS - 500, {});
+      expect(removed([flood, ...others])).toEqual(ids(flood));
+    });
+
+    it("keeps it as long as there is room", () => {
+      expect(removed([naming(KEPT_DELETIONS - 300, {}), ...ordinary(() => OTHER)])).toEqual([]);
+    });
+
+    it("lets authors take turns, so that nobody's many deletions push out other people's", () => {
+      const others = ordinary((i) => `${i % 3}`.repeat(64));
+      const many = Array.from({ length: 40 }, (_, i) => naming(100, { created_at: 5000 + i }));
+      const gone = removed([...many, ...others]);
+      expect(gone).toEqual(ids(...many.slice(0, 23)));
+    });
+  });
+
   it("removes what a deletion names before it lets go of the deletion", () => {
     const note = row(1, 1);
     const old = row(5, 1, { created_at: 1, tags: [["e", note.id]] });
-    const flood = row(5, 1, { created_at: 2, tags: Array.from({ length: KEPT_DELETIONS }, (_, i) => ["e", `f${i}`]) });
-    expect(eventsToRemove([old, flood, note].map(describeEvent), stay(), NOW)).toEqual([note.id, old.id]);
+    const newer = Array.from({ length: KEPT_DELETIONS }, (_, i) => row(5, 1, { created_at: 2, tags: [["e", `f${i}`]] }));
+    expect(eventsToRemove([old, ...newer, note].map(describeEvent), stay(), NOW)).toEqual([note.id, old.id]);
   });
 
   it("drops what was cached longest ago once there is too much, by number and by size", () => {

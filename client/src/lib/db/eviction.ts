@@ -2,7 +2,7 @@ import { EVENT_KINDS } from "@/types/nostr";
 import { isNewerEvent } from "@/lib/nostr/replaceable";
 import { getAllCachedIds } from "./audioCache";
 import { getDB, type TheWiredDB } from "./database";
-import { KEPT_DELETIONS } from "./eventStore";
+import { deletionsToKeep } from "./eventStore";
 import { PROFILE_TTL } from "./profileStore";
 import { isLocalOnlyList } from "./userStateStore";
 
@@ -19,8 +19,9 @@ import { isLocalOnlyList } from "./userStateStore";
  *  - the newest version of whatever an account of this computer published at
  *    an address, of what is saved in a library, filed in a folder or
  *    downloaded, and of the tracks on such an album or playlist;
- *  - the newest kind:5 deletions. They are what keeps a deleted event from
- *    coming back, so what they name is removed first, and they go last.
+ *  - kind:5 deletions, up to a limit (`deletionsToKeep`). They are what keeps
+ *    a deleted event from coming back, so what they name is removed first, and
+ *    they go last.
  *
  * If any of the lists that say what must stay cannot be read, nothing is
  * removed.
@@ -100,7 +101,7 @@ export function eventsToRemove(
   now: number,
   everything = false,
 ): string[] {
-  const deletions = events.filter((e) => e.kind === EVENT_KINDS.DELETION).sort((a, b) => b.created_at - a.created_at);
+  const deletions = events.filter((e) => e.kind === EVENT_KINDS.DELETION);
   const deletedIds = new Set<string>();
   const deletedAt = new Map<string, number>();
   for (const { pubkey, created_at, refs } of deletions) {
@@ -147,12 +148,14 @@ export function eventsToRemove(
 
   // The accounts here have a share of their own: nobody else's deletions can
   // push theirs out.
-  const named = { here: 0, elsewhere: 0 };
-  for (const { id, pubkey, refs } of deletions) {
-    const whose = mustStay.accounts.has(pubkey) ? "here" : "elsewhere";
-    named[whose] += Math.max(1, (refs?.ids.length ?? 0) + (refs?.addresses.length ?? 0));
-    if (named[whose] > KEPT_DELETIONS) remove.push(id);
-  }
+  const kept = new Set(
+    deletionsToKeep(
+      deletions,
+      (pubkey) => mustStay.accounts.has(pubkey),
+      ({ refs }) => (refs?.ids.length ?? 0) + (refs?.addresses.length ?? 0),
+    ),
+  );
+  for (const e of deletions) if (!kept.has(e)) remove.push(e.id);
   return remove;
 }
 

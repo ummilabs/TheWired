@@ -5,8 +5,8 @@ import { getLocalEvents, loadMusicLibraryWithTime, loadMusicFolders, type MusicF
 import { parseFolderDocs, parseLibraryRecord } from "@ishtarservices/core";
 import { fetchMissingLibraryItems } from "../../../features/music/libraryFill";
 import { syncSavedVersions, watchSavedItemsForUpdates } from "../../../features/music/savedVersionSync";
-import { getEventsByKind, KEPT_DELETIONS } from "../../db/eventStore";
-import { restorePendingDeletions, restoreDeletedAddrIds } from "../../../store/slices/eventsSlice";
+import { deletionsToKeep, getEventsByKind, KEPT_DELETIONS } from "../../db/eventStore";
+import { restorePendingDeletions, trackDeletedAddrs } from "../../../store/slices/eventsSlice";
 import {
   addTracks,
   addAlbums,
@@ -66,10 +66,7 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // point), so these are seeded as PENDING and resolved with an author check when
   // the target arrives over the wire (#21) — never as a blanket suppression.
   const eDeletions = new Map<string, Set<string>>();
-  // Oldest first, and this account's own after everybody else's: only so many
-  // stay pending, and the first ones are dropped.
-  const rising = deletionEvents.reverse().sort((a, b) => Number(a.pubkey === pubkey) - Number(b.pubkey === pubkey));
-  for (const delEvt of rising) {
+  for (const delEvt of deletionEvents) {
     for (const tag of delEvt.tags) {
       if (tag[0] === "a" && tag[1]) {
         // Only honor deletions from the content author
@@ -80,9 +77,7 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
         }
       }
       if (tag[0] === "e" && tag[1]) {
-        const deleters = eDeletions.get(tag[1]) ?? new Set();
-        eDeletions.delete(tag[1]);
-        eDeletions.set(tag[1], deleters.add(delEvt.pubkey));
+        eDeletions.set(tag[1], (eDeletions.get(tag[1]) ?? new Set()).add(delEvt.pubkey));
       }
     }
   }
@@ -103,12 +98,20 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
 
   // Seed pending deletions: applied (with an author check) only when each target
   // event arrives. A forged kind:5 for an id its publisher doesn't own therefore
-  // never suppresses the real note.
-  if (eDeletions.size > 0) {
-    store.dispatch(restorePendingDeletions(Object.fromEntries([...eDeletions].map(([id, by]) => [id, [...by]]))));
+  // never suppresses the real note. Only so many stay pending: the same ones the
+  // upkeep keeps, with this account's own as the last to be dropped.
+  const pending = new Map<string, string[]>();
+  const namesIn = (e: NostrEvent) => e.tags.filter(([name]) => name === "e" || name === "a").length;
+  for (const delEvt of deletionsToKeep(deletionEvents, (author) => author === pubkey, namesIn)) {
+    for (const [name, id] of delEvt.tags) {
+      if (name === "e" && id) pending.set(id, [...eDeletions.get(id)!]);
+    }
+  }
+  if (pending.size > 0) {
+    store.dispatch(restorePendingDeletions(Object.fromEntries([...pending].reverse())));
   }
   if (deletedAddrTimestamps.size > 0) {
-    store.dispatch(restoreDeletedAddrIds(Object.fromEntries(deletedAddrTimestamps)));
+    store.dispatch(trackDeletedAddrs(Object.fromEntries(deletedAddrTimestamps)));
   }
 
   // Shared-project rotation stubs are never shown: record each redirect and

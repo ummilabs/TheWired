@@ -834,18 +834,14 @@ describe("indexEvent routing, kind by kind", () => {
       [
         "dispatch events/addEvents ["event:#6"]",
         "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/trackDeletedAddr {"addr":"31683:#b0b:t","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(31683, "#b0b", "t")",
         "dispatch music/removeTrack "31683:#b0b:t"",
-        "dispatch events/trackDeletedAddr {"addr":"33123:#b0b:a","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(33123, "#b0b", "a")",
         "dispatch music/removeAlbum "33123:#b0b:a"",
-        "dispatch events/trackDeletedAddr {"addr":"30119:#b0b:p","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(30119, "#b0b", "p")",
         "dispatch music/removePlaylist "30119:#b0b:p"",
-        "dispatch events/trackDeletedAddr {"addr":"31686:#b0b:n","deletedAt":1767225500}",
         "dispatch music/removeAnnotation {"targetRef":"31683:#b0b:t","addressableId":"31686:#b0b:n"}",
-        "dispatch events/trackDeletedAddr {"addr":"31683:#b0b:new","deletedAt":1767225500}",
+        "dispatch events/trackDeletedAddrs {"31683:#b0b:t":1767225500,"33123:#b0b:a":1767225500,"30119:#b0b:p":1767225500,"31686:#b0b:n":1767225500,"31683:#b0b:new":1767225500}",
         "persist.putEvent("event:#6")",
       ]
     `);
@@ -868,7 +864,7 @@ describe("indexEvent routing, kind by kind", () => {
       ev(5, {
         tags: [
           ["e", chat.id], ["e", chatPoll.id], ["e", notePoll.id], ["e", note.id], ["e", repost.id],
-          ["e", addressable.id], ["e", theirs.id], ["e", hex64(0xdead)],
+          ["e", addressable.id], ["e", theirs.id], ["e", hex64(0xdead)], ["e", "not an event"], ["e", hex64(0xbeef)],
         ],
       }),
       "local",
@@ -916,7 +912,9 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch polls/removeVoteByEventId {"eventId":"#7","byPubkey":"#b0b"}",
         "dispatch reactions/removeReactionByEventId {"eventId":"#dead","byPubkey":"#b0b"}",
         "dispatch polls/removeVoteByEventId {"eventId":"#dead","byPubkey":"#b0b"}",
-        "dispatch events/trackPendingDeletion {"eventId":"#dead","deleter":"#b0b"}",
+        "dispatch reactions/removeReactionByEventId {"eventId":"#beef","byPubkey":"#b0b"}",
+        "dispatch polls/removeVoteByEventId {"eventId":"#beef","byPubkey":"#b0b"}",
+        "dispatch events/trackPendingDeletions {"eventIds":["#dead","#beef"],"deleter":"#b0b"}",
         "persist.putEvent("event:#8")",
       ]
     `);

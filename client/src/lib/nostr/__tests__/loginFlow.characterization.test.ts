@@ -950,7 +950,7 @@ describe("performLogin — the bootstrap order", () => {
         "getEventsByKind(5, 8000)",
         "getUserState("music_local_ids")",
         "dispatch events/restorePendingDeletions {"#7a6":["#a11"]}",
-        "dispatch events/restoreDeletedAddrIds {"31683:#a11:gone":1767225200}",
+        "dispatch events/trackDeletedAddrs {"31683:#a11:gone":1767225200}",
         "dispatch music/recordMovedRelease {"from":"31683:#a11:moved","to":"31683:#9e7:moved","at":1767225550}",
         "retireMovedProjectKeys()",
         "dispatch music/addTracks [{"addressableId":"31683:#a11:pub"}]",

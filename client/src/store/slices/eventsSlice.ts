@@ -69,8 +69,9 @@ const initialState = eventsAdapter.getInitialState<EventsExtraState>({
   pendingDeletions: {},
 });
 
-/** Max distinct pending (unconfirmed) deletions kept — attacker-growable, so FIFO-capped. */
-const PENDING_DELETION_CAP = 2000;
+/** Max distinct pending (unconfirmed) deletions kept — attacker-growable, so FIFO-capped.
+ *  Room for both shares of what is kept on disk (`KEPT_DELETIONS`). */
+const PENDING_DELETION_CAP = 4000;
 
 /** Max events per feed index to prevent unbounded memory growth */
 const FEED_INDEX_CAP = 500;
@@ -414,31 +415,25 @@ export const eventsSlice = createSlice({
     trackDeletedNote(state, action: PayloadAction<string>) {
       state.deletedNoteIds[action.payload] = true;
     },
-    /** Track a deleted addressable ID with its deletion timestamp.
-     *  Events with created_at <= deletedAt are rejected on re-delivery. */
-    trackDeletedAddr(state, action: PayloadAction<{ addr: string; deletedAt: number }>) {
-      const prev = state.deletedAddrIds[action.payload.addr] ?? 0;
-      state.deletedAddrIds[action.payload.addr] = Math.max(prev, action.payload.deletedAt);
-    },
-    /** Bulk restore deleted addressable IDs from persisted deletion events on startup */
-    restoreDeletedAddrIds(state, action: PayloadAction<Record<string, number>>) {
+    /** Track deleted addressable IDs with their deletion timestamps.
+     *  Events with created_at <= the timestamp are rejected on re-delivery.
+     *  All of one event at once: each change copies the whole record. */
+    trackDeletedAddrs(state, action: PayloadAction<Record<string, number>>) {
       for (const [addr, ts] of Object.entries(action.payload)) {
         const prev = state.deletedAddrIds[addr] ?? 0;
         state.deletedAddrIds[addr] = Math.max(prev, ts);
       }
     },
-    /** Record a kind:5 whose target is not yet known. Applied (with an author
-     *  check) only when the target event arrives. (#21) */
-    trackPendingDeletion(state, action: PayloadAction<{ eventId: string; deleter: string }>) {
-      const { eventId, deleter } = action.payload;
-      const existing = state.pendingDeletions[eventId];
-      if (existing) {
-        if (!existing.includes(deleter)) existing.push(deleter);
-        return;
+    /** Record a kind:5 whose targets are not yet known. Applied (with an author
+     *  check) only when a target event arrives. (#21) */
+    trackPendingDeletions(state, action: PayloadAction<{ eventIds: string[]; deleter: string }>) {
+      const { pendingDeletions } = state;
+      const { eventIds, deleter } = action.payload;
+      for (const id of eventIds) {
+        if (!pendingDeletions[id]) pendingDeletions[id] = [deleter];
+        else if (!pendingDeletions[id].includes(deleter)) pendingDeletions[id].push(deleter);
       }
-      const keys = Object.keys(state.pendingDeletions);
-      if (keys.length >= PENDING_DELETION_CAP) delete state.pendingDeletions[keys[0]];
-      state.pendingDeletions[eventId] = [deleter];
+      for (const id of Object.keys(pendingDeletions).slice(0, -PENDING_DELETION_CAP)) delete pendingDeletions[id];
     },
     /** Bulk version for the deletions saved by earlier sessions, at startup.
      *  In order of rising worth: over the cap, the first ones go. */
@@ -503,9 +498,8 @@ export const {
   removeRepost,
   indexEditedMessage,
   trackDeletedNote,
-  trackDeletedAddr,
-  restoreDeletedAddrIds,
-  trackPendingDeletion,
+  trackDeletedAddrs,
+  trackPendingDeletions,
   restorePendingDeletions,
   clearPendingDeletion,
 } = eventsSlice.actions;

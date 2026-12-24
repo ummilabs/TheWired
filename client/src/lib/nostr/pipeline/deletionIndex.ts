@@ -1,19 +1,23 @@
 import type { NostrEvent } from "../../../types/nostr";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { trackPendingDeletion } from "../../../store/slices/eventsSlice";
-import { removeChatMessage, hideMessage, removeEvent, removeNote, removeRepost, trackDeletedNote, trackDeletedAddr } from "../../../store/slices/eventsSlice";
+import { trackPendingDeletions } from "../../../store/slices/eventsSlice";
+import { removeChatMessage, hideMessage, removeEvent, removeNote, removeRepost, trackDeletedNote, trackDeletedAddrs } from "../../../store/slices/eventsSlice";
 import { removeReactionByEventId } from "../../../store/slices/reactionsSlice";
 import { removeVoteByEventId, removePoll } from "../../../store/slices/pollsSlice";
 import { removeAnnotation, removeTrack, removeAlbum, removePlaylist } from "../../../store/slices/musicSlice";
+import { BULK_DELETION, KEPT_DELETIONS } from "../../db/eventStore";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
+
+const EVENT_ID = /^[0-9a-f]{64}$/;
 
 /**
  * kind:5 (NIP-09) deletions: the `case EVENT_KINDS.DELETION` of `indexEvent`.
  * Synchronous on purpose: `indexEvent` calls it without awaiting, exactly as
  * the inline case ran.
  *
- * The body is the case as it stood in the switch.
+ * The body is the case as it stood in the switch, except that what one event
+ * names is recorded in one dispatch: it can be thousands of ids.
  */
 export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) {
   const { deps, dispatch, getState } = ctx;
@@ -28,6 +32,8 @@ export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) 
     // Apply any buffered adds first so same-burst deletion targets resolve.
     flushEventPipeline();
     const state = getState();
+    const addresses: Record<string, number> = {};
+    const unknown: string[] = [];
     for (const tag of event.tags) {
       if (tag[0] === "a" && tag[1]) {
         const addr = tag[1];
@@ -37,7 +43,7 @@ export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) 
         const addrDTag = addr.split(":").slice(2).join(":");
 
         // Track this deletion so future re-deliveries from external relays are blocked
-        dispatch(trackDeletedAddr({ addr, deletedAt: event.created_at }));
+        addresses[addr] = event.created_at;
 
         if (kind === EVENT_KINDS.MUSIC_TRACK) {
           const track = state.music.tracks[addr];
@@ -69,7 +75,7 @@ export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) 
       }
       // Handle "e" tag deletions (by event ID) — only if the referenced
       // event is authored by the deletion event's author.
-      if (tag[0] === "e" && tag[1]) {
+      if (tag[0] === "e" && EVENT_ID.test(tag[1])) {
         // Reactions and poll votes aren't stored as entities — clear them
         // from their aggregates via the reverse index (no-op for other ids).
         dispatch(removeReactionByEventId({ eventId: tag[1], byPubkey: event.pubkey }));
@@ -125,9 +131,16 @@ export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) 
           // suppressing on faith — it is applied only if the target, when it
           // arrives, was actually authored by this deleter (#21). Do NOT delete
           // from IndexedDB here.
-          dispatch(trackPendingDeletion({ eventId: tag[1], deleter: event.pubkey }));
+          unknown.push(tag[1]);
         }
       }
+    }
+    if (Object.keys(addresses).length) dispatch(trackDeletedAddrs(addresses));
+    if (unknown.length) {
+      // There is only so much room for these: of somebody else's bulk deletion
+      // a part counts, so that it does not push out everybody else's.
+      const room = event.pubkey === state.identity.pubkey ? KEPT_DELETIONS : BULK_DELETION;
+      dispatch(trackPendingDeletions({ eventIds: unknown.slice(0, room), deleter: event.pubkey }));
     }
     // Persist the deletion event itself so we can check on next startup
     deps.persistence.putEvent(event).catch(() => {});

@@ -4,9 +4,48 @@ import { getDB, type TheWiredDB } from "./database";
 type StoredEvent = TheWiredDB["events"]["value"];
 
 /** The saved kind:5 events are how this app remembers a deletion after a
- *  restart. The upkeep (`eviction.ts`) keeps the newest that name this many
- *  events, once for the accounts of this computer and once for everybody else. */
+ *  restart. It keeps as many as name this many events between them, once for
+ *  the accounts of this computer and once for everybody else. */
 export const KEPT_DELETIONS = 2000;
+
+/** A deletion that names more events than this has to wait for the others. */
+export const BULK_DELETION = 100;
+
+/**
+ * Which of these deletions to keep, the most important one first, beginning
+ * with those of the accounts that are `here`. Authors take turns, each with
+ * their newest first and their bulk deletions last, and only what is kept
+ * takes up room. So neither one enormous deletion nor somebody's very many
+ * make the app forget the others.
+ */
+export function deletionsToKeep<T extends { pubkey: string; created_at: number }>(
+  deletions: T[],
+  here: (pubkey: string) => boolean,
+  namesIn: (deletion: T) => number,
+): T[] {
+  const share = (ofHere: boolean) => {
+    const used = new Map<string, number>();
+    let named = 0;
+    return deletions
+      .filter(({ pubkey }) => here(pubkey) === ofHere)
+      .map((deletion) => ({ deletion, names: Math.max(1, namesIn(deletion)) }))
+      .sort((a, b) =>
+        Number(a.names > BULK_DELETION) - Number(b.names > BULK_DELETION) || b.deletion.created_at - a.deletion.created_at)
+      .map((turn) => {
+        const upTo = (used.get(turn.deletion.pubkey) ?? 0) + turn.names;
+        used.set(turn.deletion.pubkey, upTo);
+        return { ...turn, upTo };
+      })
+      .sort((a, b) => a.upTo - b.upTo)
+      .filter(({ names }) => {
+        const fits = named + names <= KEPT_DELETIONS;
+        if (fits) named += names;
+        return fits;
+      })
+      .map(({ deletion }) => deletion);
+  };
+  return [...share(true), ...share(false)];
+}
 
 function toStored(event: NostrEvent): StoredEvent {
   const groupId = event.tags.find((t) => t[0] === "h")?.[1];

@@ -58,7 +58,7 @@ describe("music at login, from the cache", () => {
     await putEvents([
       event({ id: id(1), kind: 5, created_at: 1, tags: [["e", id(900_000)]] }),
       ...Array.from({ length: 2100 }, (_, i) =>
-        event({ id: id(10 + i), kind: 5, pubkey: OTHER, created_at: 100 + i, tags: [["e", id(100_000 + i)]] }),
+        event({ id: id(10 + i), kind: 5, pubkey: OTHER, created_at: 100 + i, tags: [["e", id(100_000 + i)], ["k", "1"]] }),
       ),
     ]);
     await hydrateMusicFromCache(ME);
@@ -66,8 +66,29 @@ describe("music at login, from the cache", () => {
     expect(pending[id(900_000)]).toEqual([ME]);
     // Of the others, the newest.
     expect(pending[id(102_099)]).toEqual([OTHER]);
-    expect(pending[id(100_000)]).toBeUndefined();
+    expect(pending[id(100_100)]).toEqual([OTHER]);
+    expect(pending[id(100_099)]).toBeUndefined();
+    // The first ones are dropped when more come in.
+    expect(Object.keys(pending).slice(-2)).toEqual([id(102_099), id(900_000)]);
   });
+
+  // The upkeep has the same rule, but the app may be started again before it runs.
+  it.each([["a stranger's", OTHER], ["the person's own", ME]])(
+    "still knows everybody's deletions after one that names very many events: %s",
+    async (_, who) => {
+      const mine = Array.from({ length: 200 }, (_, i) => id(700_000 + i));
+      const theirs = Array.from({ length: 200 }, (_, i) => id(800_000 + i));
+      await putEvents([
+        ...mine.map((e, i) => event({ id: id(10 + i), kind: 5, created_at: 10 + i, tags: [["e", e]] })),
+        ...theirs.map((e, i) => event({ id: id(1000 + i), kind: 5, pubkey: OTHER, created_at: 10 + i, tags: [["e", e]] })),
+        event({ id: id(5), kind: 5, pubkey: who, created_at: 9000, tags: Array.from({ length: 5000 }, (_, i) => ["e", id(100_000 + i)]) }),
+      ]);
+      await hydrateMusicFromCache(ME);
+      const pending = store.getState().events.pendingDeletions;
+      expect(mine.filter((e) => !pending[e])).toEqual([]);
+      expect(theirs.filter((e) => !pending[e])).toEqual([]);
+    },
+  );
 
   // The login waits for this step, and anybody can write such a deletion.
   it("is not stopped by a deletion that names a word every object knows", async () => {
