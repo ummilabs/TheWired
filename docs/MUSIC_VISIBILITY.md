@@ -286,11 +286,12 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   public, or in another space. `releaseDeletion.ts` asks the author's write
   relays and the relays of their spaces for such versions, by author, so the
   question names no release. It does so before a deletion is signed, and after
-  an edit of a release that isn't public (`deleteWiderCopies`). A relay that
-  can't answer is taken to have what it was sent, as far as this computer knows,
-  and gets the kind 5 if it comes back while the app runs. A shared project that
-  stops being public also empties its key's kind 0, which says its title, its
-  cover and who started it.
+  an edit of a release that isn't public (`deleteWiderCopies`). Only versions
+  with the author's valid signature count, since the deletion names them. A
+  relay that can't answer is taken to have what it was sent, as far as this
+  computer knows, and gets the kind 5 if it comes back while the app runs. A
+  shared project that stops being public also empties its key's kind 0, which
+  says its title, its cover and who started it.
 - **A kind 5 names a release only where it is known already.** Its address is
   made from its title. The relays that have the release are told the address. A
   relay that only has an old version is told the event id, and the address too if

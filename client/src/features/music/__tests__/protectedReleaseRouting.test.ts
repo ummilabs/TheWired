@@ -27,6 +27,10 @@ vi.mock("@/lib/nostr/loginFlow", () => ({
 }));
 vi.mock("@/lib/nostr/publishOutbox", () => ({ publishOutbox: { record: vi.fn() } }));
 vi.mock("@/lib/nostr/eventPipeline", () => ({ processIncomingEvent: vi.fn(async () => {}) }));
+// What the relays hold has readable ids here, and no signatures. The check of
+// those is in releaseDeletion.test.ts.
+vi.mock("@/lib/nostr/validation", () => ({ isValidEventStructure: () => true }));
+vi.mock("@/lib/nostr/verifyEvent", () => ({ verifyEventSync: () => true }));
 vi.mock("@/lib/nostr/relayManager", async (original) => ({
   ...(await original<typeof import("@/lib/nostr/relayManager")>()),
   relayManager: {

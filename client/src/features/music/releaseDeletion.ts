@@ -7,6 +7,8 @@ import { publishSigned, signWith, type SignOptions } from "@/lib/nostr/publish";
 import { fetchPage } from "@/lib/nostr/relayFetch";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
+import { isValidEventStructure } from "@/lib/nostr/validation";
+import { verifyEventSync } from "@/lib/nostr/verifyEvent";
 import { storedVersions, type Release } from "./releaseFiles";
 import type { Audience } from "./releaseListing";
 import { addressOf } from "./sharedKey/members";
@@ -64,13 +66,17 @@ async function findCopies(
     authors: [releases[0].pubkey],
     limit: 500,
   };
+  const isVersion = (event: NostrEvent) => addresses.has(addressOf(event));
+  // A deletion that I sign will name it. A relay could send the id of anything
+  // else I ever signed.
+  const isReal = (event: NostrEvent) => isValidEventStructure(event) && isVersion(event) && verifyEventSync(event);
   const found = await Promise.all(
     urls.map(async (url) => {
       const { events, complete } = isDown(url)
         ? { events: [], complete: false }
         : await fetchPage(filter, [url], COPIES_WAIT_MS, () => {});
-      const sent = complete ? [] : stored.filter((event) => relaysFor(event.tags).includes(url));
-      return [...events, ...sent].filter((event) => addresses.has(addressOf(event)));
+      const sent = complete ? [] : stored.filter((event) => isVersion(event) && relaysFor(event.tags).includes(url));
+      return [...events.filter(isReal), ...sent];
     }),
   );
   return { relays: urls.filter((_, i) => found[i].length > 0), versions: found.flat() };

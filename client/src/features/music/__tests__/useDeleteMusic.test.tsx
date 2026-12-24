@@ -42,6 +42,10 @@ vi.mock("@/lib/nostr/relayFetch", () => ({
     return { events: h.held[url] ?? [], complete: !h.silent.has(url) };
   },
 }));
+// What the relays hold has readable ids here, and no signatures. The check of
+// those is in releaseDeletion.test.ts.
+vi.mock("@/lib/nostr/validation", () => ({ isValidEventStructure: () => true }));
+vi.mock("@/lib/nostr/verifyEvent", () => ({ verifyEventSync: () => true }));
 vi.mock("@/lib/api/deleteMusic", () => ({ deleteMusic: h.deleteMusic }));
 vi.mock("../ArtistZapButton", () => ({ useArtistZap: () => ({}) }));
 vi.mock("@/features/profile/useProfileShowcase", () => ({
@@ -318,6 +322,7 @@ describe("where a deletion goes", () => {
       version("unreleased-title", "was-public"),
       version("unreleased-title", "now", [["visibility", "private"]], { created_at: 2 }),
       version("other", "always-private", [["visibility", "private"]]),
+      version("something-else", "not-this"),
     ]);
     put(secret, other);
     await hook().run((d) => d.deleteTrack(secret));
