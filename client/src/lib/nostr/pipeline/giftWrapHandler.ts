@@ -9,6 +9,7 @@ import { GIFT_WRAP_ACCEPT_KINDS, KIND_DM_PROJECT_KEY, parseProjectKeyDM } from "
 import { receiveProjectKey } from "../../../features/music/sharedKey/projectKeys";
 import { isSecretPersistEnabled } from "../secretStore";
 import { evaluateDMNotification } from "../notificationEvaluator";
+import { selectMuteRules } from "../../content/muted";
 import { deliverMediaKey } from "../../webrtc/e2ee/mediaKeyInbox";
 import type { PipelineContext } from "./types";
 import type { createFriendWrapHandlers } from "./friendWraps";
@@ -97,10 +98,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       }
 
       // Blocked senders (kind-10000 mute list) are dropped before anything renders.
-      if (dm.sender !== myPubkey) {
-        const muteList = getState().identity.muteList;
-        if (muteList.some((m) => m.type === "pubkey" && m.value === dm.sender)) return;
-      }
+      if (dm.sender !== myPubkey && selectMuteRules(getState()).accounts.has(dm.sender)) return;
 
       // Shared-project key DM: intercepted before parseDMWire (which would drop
       // kind 20017 as unsupported) so the nsec never reaches dmSlice or the DM store.

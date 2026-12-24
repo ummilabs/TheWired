@@ -8,7 +8,7 @@
 import { describe, it, expect } from "vitest";
 import type { MusicAlbum, SavedAlbumVersion } from "@/types/music";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
-import { login } from "@/store/slices/identitySlice";
+import { login, setMuteList } from "@/store/slices/identitySlice";
 import { addNotification, setPreferences, removeNotification } from "@/store/slices/notificationSlice";
 import { hasPendingUpdate, newestKnownVersion, needsFetch, buildVersionFilters } from "../savedVersions";
 import { planMusicUpdateNotification, musicUpdateNotificationId } from "../musicUpdateNotifier";
@@ -129,6 +129,17 @@ describe("planMusicUpdateNotification", () => {
   it("never fires for the user's own releases or when logged out", () => {
     expect(planMusicUpdateNotification(stateWith().getState(), { ...candidate, authorPubkey: ME })).toBeNull();
     expect(planMusicUpdateNotification(stateWith({}, null).getState(), candidate)).toBeNull();
+  });
+
+  it("says nothing about a muted artist, or a title with a muted word", () => {
+    const store = stateWith();
+    const mute = (type: "pubkey" | "word", value: string) =>
+      store.dispatch(setMuteList({ mutes: [{ type, value }], createdAt: Date.now() }));
+    mute("word", "remix");
+    expect(planMusicUpdateNotification(store.getState(), candidate)).not.toBeNull();
+    expect(planMusicUpdateNotification(store.getState(), { ...candidate, title: "EP (Remix)" })).toBeNull();
+    mute("pubkey", ARTIST);
+    expect(planMusicUpdateNotification(store.getState(), candidate)).toBeNull();
   });
 
   it("is deduped per version by addNotification and stays dismissed", () => {

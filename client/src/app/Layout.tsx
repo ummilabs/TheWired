@@ -4,6 +4,7 @@ import { CenterPanel } from "../components/layout/CenterPanel";
 import { RightPanel } from "../components/layout/RightPanel";
 import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
+import { ReportProvider } from "../features/reports/ReportProvider";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
 import { WalletProvider } from "../features/wallet/WalletProvider";
 import { AIRoot } from "../features/ai/AIRoot";
@@ -77,6 +78,7 @@ export function Layout() {
 
   return (
     <WalletProvider>
+      <ReportProvider>
       <UserPopoverProvider>
       <AIRoot />
       <ThemeBackground />
@@ -142,6 +144,7 @@ export function Layout() {
         </ErrorBoundary>
       </div>
       </UserPopoverProvider>
+      </ReportProvider>
     </WalletProvider>
   );
 }

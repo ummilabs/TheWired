@@ -7,18 +7,17 @@ import { knownNip05Handle } from "@/lib/nip05State";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { NostrEvent } from "@/types/nostr";
 import type { AIContext } from "@/types/ai";
-import { clamp, displayName, makeContext, mutedPubkeys, previewSnippet, renderEventLine } from "./aiContext";
+import { clamp, displayName, makeContext, notMuted, previewSnippet, renderEventLine } from "./aiContext";
 
 /** A profile: metadata plus a sample of the author's recent notes. */
 export function buildProfileContext(pubkey: string): AIContext {
   const state = store.getState();
   const profile = profileCache.getCached(pubkey);
   const address = knownNip05Handle(pubkey, profile?.nip05);
-  const muted = mutedPubkeys();
   const noteIds = (state.events.notesByAuthor[pubkey] ?? []).slice(0, 12);
   const notes = noteIds
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
+    .filter((e): e is NostrEvent => !!e && notMuted(e))
     .sort((a, b) => b.created_at - a.created_at)
     .slice(0, 12);
 

@@ -1186,8 +1186,8 @@ A pseudo-space rendered at the top of the sidebar (UI label "Feed") that aggrega
 - Cross-indexes notes with media URLs into the media feed
 - Uses the same pagination + keep-alive panel infrastructure as real spaces
 - `useSpace` has `FRIENDS_FEED_ID` branches in `selectSpace`, `selectChannel`, `resolveActiveChannel`
-- **Visibility filtering** happens at the selector layer (`features/friends/friendsFeedSelectors.ts` composing downstream of the space selectors, reactive to unmute): NIP-51 muted pubkeys + muted words (kind:10000) and a local-only "hidden accounts" list are filtered out of all three channels
-- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words/accounts (read-modify-write kind:10000 with a not-yet-loaded wipe guard)
+- **Visibility filtering** happens at the selector layer, so an unmute shows events again at once: the space selectors leave out what the mute list (kind:10000) hides, through the one check the whole app uses (`lib/content/muted.ts`), and `features/friends/friendsFeedSelectors.ts` downstream of them leaves out the local-only "hidden accounts", in all three channels
+- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words, hashtags, accounts and threads (`setMuted` in `features/mutes/`: the newest list on the relays is changed, never rebuilt)
 - The notes channel embeds the reusable `NoteComposer` (root-note publishing), and reply/repost/quote actions work in the Feed and read-only spaces (`useNoteActions` — interactions broadcast to write relays; only read-write space posts target the host relay)
 
 ## 7.12 Onboarding & Multi-Account

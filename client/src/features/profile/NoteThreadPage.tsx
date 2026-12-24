@@ -29,6 +29,10 @@ import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
 import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { Muted } from "@/components/content/Muted";
+import { useReplyFold } from "@/components/content/ReplyFold";
+import { replyFilters } from "@/lib/content/replies";
+import { formatAgo } from "@/hooks/useRelativeTime";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -39,15 +43,6 @@ function formatTime(unixSeconds: number): string {
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-function formatRelativeTime(unixSeconds: number): string {
-  const diff = Math.floor(Date.now() / 1000) - unixSeconds;
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 2592000) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(unixSeconds * 1000).toLocaleDateString();
 }
 
 interface NoteThreadPageProps {
@@ -84,20 +79,22 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
   // Fetch replies
   const replyIds = useAppSelector((s) => s.events.replies[noteId]);
   const replyEvents = useEventsByIds(replyIds);
+  const rootId = event ? parseThreadRef(event).rootId : null;
 
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
-      filters: [{ kinds: [1], "#e": [noteId], limit: 100 }],
+      filters: replyFilters(noteId, rootId, 100),
       relayUrls: PROFILE_RELAYS,
       priority: "view",
     });
     return () => { subscriptionManager.close(subId); };
-  }, [noteId]);
+  }, [noteId, rootId]);
 
   const replies = useMemo(
     () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
     [replyEvents],
   );
+  const { list, button } = useReplyFold(noteId, event?.pubkey, replies);
 
   // Engagement is fetched per-card (root + each reply) as it scrolls into view
   // via the EngagementCollectorProvider below — no longer truncated at 20.
@@ -125,14 +122,16 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
         </button>
         <h2 className="text-lg font-semibold text-heading">Note</h2>
         <div className="ml-auto">
-          <FollowThreadButton rootId={parseThreadRef(event).rootId ?? event.id} />
+          <FollowThreadButton rootId={rootId ?? event.id} />
         </div>
       </div>
 
       {/* Main note — expanded view */}
       <div className="px-6 py-5 border-b border-border">
         <ItemBoundary id={event.id} label="thread-root" noun="note">
-          <RootNoteExpanded event={event} />
+          <Muted event={event}>
+            <RootNoteExpanded event={event} />
+          </Muted>
         </ItemBoundary>
       </div>
 
@@ -144,16 +143,19 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
           </p>
         )}
         <div className="flex flex-col gap-3">
-          {replies.map((reply, i) => (
+          {list.map((reply, i) => (
             <ItemBoundary key={reply.id} id={reply.id} label="thread-reply" noun="reply">
-              <ReplyCard
-                event={reply}
-                index={i + 1}
-                animationDelay={i < 15 ? i * 40 : undefined}
-              />
+              <Muted event={reply} variant="reply">
+                <ReplyCard
+                  event={reply}
+                  index={i + 1}
+                  animationDelay={i < 15 ? i * 40 : undefined}
+                />
+              </Muted>
             </ItemBoundary>
           ))}
         </div>
+        {button}
         {replies.length === 0 && (
           <p className="py-8 text-center text-sm text-muted">No replies yet</p>
         )}
@@ -300,7 +302,7 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         >
           {displayName}
         </button>
-        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
+        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatAgo} /></span>
       </div>
 
       <ContentWarning event={event}>

@@ -7,7 +7,8 @@ interface NoteActionBarProps {
   canInteract: boolean;
   canWrite: boolean;
   onReply: () => void;
-  onRepost: () => void;
+  /** Left out where the note is not public: no button then. */
+  onRepost?: () => void;
   onLike: () => void;
   onQuote: () => void;
   /** Opens the share menu, anchored to the Share button. */
@@ -56,18 +57,20 @@ export const NoteActionBar = memo(function NoteActionBar({
       </button>
 
       {/* Repost */}
-      <button
-        onClick={onRepost}
-        disabled={!canWrite}
-        className={`group flex items-center gap-1.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
-          engagement.reposted
-            ? "text-green-400"
-            : "text-muted hover:text-green-400"
-        }`}
-      >
-        <Repeat2 size={16} />
-        <span>{formatCount(engagement.repostCount)}</span>
-      </button>
+      {onRepost && (
+        <button
+          onClick={onRepost}
+          disabled={!canWrite}
+          className={`group flex items-center gap-1.5 text-xs transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+            engagement.reposted
+              ? "text-green-400"
+              : "text-muted hover:text-green-400"
+          }`}
+        >
+          <Repeat2 size={16} />
+          <span>{formatCount(engagement.repostCount)}</span>
+        </button>
+      )}
 
       {/* Like */}
       <button

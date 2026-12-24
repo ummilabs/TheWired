@@ -7,11 +7,12 @@ import { Avatar } from "@/components/ui/Avatar";
 import { useUserSearch } from "@/features/search/useUserSearch";
 import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useProfile } from "@/features/profile/useProfile";
-import { useDMContacts } from "./useDMContacts";
+import { useDMContacts, useLastMessagePreview } from "./useDMContacts";
 import { useFriends } from "./useFriends";
 import { useAppSelector } from "@/store/hooks";
 import { getDisplayName } from "./dmUtils";
 import type { Kind0Profile } from "@/types/profile";
+import type { DMContact } from "@/store/slices/dmSlice";
 
 interface NewDMModalProps {
   open: boolean;
@@ -225,10 +226,9 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
                     .filter((c) => c.pubkey !== myPubkey && !c.isRoom)
                     .slice(0, 10)
                     .map((c) => (
-                      <PersonItem
+                      <RecentItem
                         key={c.pubkey}
-                        pubkey={c.pubkey}
-                        subtitle={c.lastMessagePreview}
+                        contact={c}
                         selected={roomMode && picked.includes(c.pubkey)}
                         onClick={() => handleSelect(c.pubkey)}
                       />
@@ -326,6 +326,11 @@ const SearchResultItem = memo(function SearchResultItem({
     </button>
   );
 });
+
+/* ── Recent conversation ── */
+function RecentItem({ contact, ...rest }: { contact: DMContact; selected?: boolean; onClick: () => void }) {
+  return <PersonItem {...rest} pubkey={contact.pubkey} subtitle={useLastMessagePreview(contact)} />;
+}
 
 /* ── Person item (fetches profile by pubkey) ── */
 const PersonItem = memo(function PersonItem({

@@ -228,6 +228,7 @@ describe("a link while something typed could be lost", () => {
     expect(Object.keys(sources).filter((path) => sources[path].includes("<form")).sort()).toEqual([
       "../../chat/ChatInput.tsx",
       "../../dm/DMInput.tsx",
+      "../../reports/ReportDialog.tsx", // in a dialog, where a link asks first
       "../../search/SearchPanel.tsx",
     ]);
   });

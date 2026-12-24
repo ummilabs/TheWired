@@ -42,6 +42,14 @@ describe("classifyActivity", () => {
     expect(classifyActivity(e, ME, authorOf)?.kind).toBe("mention");
   });
 
+  it("a note that tags a crowd mentions nobody, but may still answer me", () => {
+    const crowd = Array.from({ length: 20 }, (_, i) => ["p", String(i).padStart(64, "0")]);
+    expect(classifyActivity(ev(1, [["p", ME], ...crowd]), ME, authorOf)).toBeNull();
+    expect(classifyActivity(ev(1, [["e", BOS_NOTE, "", "root"], ["p", ME], ...crowd]), ME, authorOf)).toBeNull();
+    expect(classifyActivity(ev(1, [["e", MY_NOTE, "", "root"], ["p", ME], ...crowd]), ME, authorOf)?.kind).toBe("reply");
+    expect(classifyActivity(ev(1, [["p", ME], ...crowd.slice(1)]), ME, authorOf)?.kind).toBe("mention");
+  });
+
   it("follows the reply marker over the root", () => {
     const e = ev(1, [["e", BOS_NOTE, "", "root"], ["e", MY_NOTE, "", "reply"], ["p", ME]], "re");
     expect(classifyActivity(e, ME, authorOf)).toMatchObject({ kind: "reply", targetId: MY_NOTE });

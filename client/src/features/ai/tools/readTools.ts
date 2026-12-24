@@ -1,7 +1,7 @@
 /**
  * READ tools — auto-run (no gate), but every result is wrapped as UNTRUSTED data
  * since it can contain attacker-controlled note/DM/profile text. They reuse the
- * same context builders as "Ask AI" and drop muted authors. (master plan §8.)
+ * same context builders as "Ask AI" and drop what the user muted. (master plan §8.)
  */
 import { store } from "@/store";
 import type { NostrEvent } from "@/types/nostr";
@@ -12,18 +12,10 @@ import {
   frameUntrustedContext,
   displayName,
   isEncryptedSpaceContent,
+  notMuted,
 } from "../context/aiContext";
 import type { ToolDef } from "./types";
 import { toHexPubkey, asString } from "./validate";
-
-function mutedSet(): Set<string> {
-  return new Set(
-    store
-      .getState()
-      .identity.muteList.filter((m) => m.type === "pubkey")
-      .map((m) => m.value),
-  );
-}
 
 const get_profile: ToolDef = {
   name: "get_profile",
@@ -102,7 +94,7 @@ const list_my_spaces: ToolDef = {
 const search_notes: ToolDef = {
   name: "search_notes",
   description:
-    "Search notes currently loaded in the app by substring. Returns matching notes (muted authors excluded) as data.",
+    "Search notes currently loaded in the app by substring. Returns matching notes (what the user muted is excluded) as data.",
   parameters: {
     type: "object",
     properties: {
@@ -116,13 +108,12 @@ const search_notes: ToolDef = {
     const query = asString(args.query).trim().toLowerCase();
     if (query.length < 2) return { output: "Error: query too short." };
     const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 20);
-    const muted = mutedSet();
     const state = store.getState();
     const matches: NostrEvent[] = [];
     for (const id of Object.keys(state.events.entities)) {
       const e = state.events.entities[id];
       if (!e || (e.kind !== 1 && e.kind !== 9)) continue;
-      if (muted.has(e.pubkey)) continue;
+      if (!notMuted(e)) continue;
       if (isEncryptedSpaceContent(e)) continue;
       if (e.content.toLowerCase().includes(query)) matches.push(e);
       if (matches.length >= limit * 3) break;
