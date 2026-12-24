@@ -68,7 +68,7 @@ import { useClickOutside } from "../../hooks/useClickOutside";
 import { RichContent } from "../../components/content/RichContent";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
-import { buildProfileContext } from "../ai/context/aiContext";
+import { buildProfileContext } from "../ai/context/profileContext";
 import { useProfileSettings } from "./useProfileSettings";
 import { readProfileView, writeProfileView } from "./profileFeedViewState";
 import type { ProfileTab } from "./profileSettings";

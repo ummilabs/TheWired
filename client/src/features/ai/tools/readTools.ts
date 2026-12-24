@@ -6,7 +6,6 @@
 import { store } from "@/store";
 import type { NostrEvent } from "@/types/nostr";
 import {
-  buildProfileContext,
   buildThreadContext,
   buildSpaceContext,
   frameUntrustedBlock,
@@ -14,6 +13,7 @@ import {
   displayName,
   isEncryptedSpaceContent,
 } from "../context/aiContext";
+import { buildProfileContext } from "../context/profileContext";
 import type { ToolDef } from "./types";
 import { toHexPubkey, asString } from "./validate";
 

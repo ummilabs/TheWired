@@ -37,7 +37,6 @@ import { signAndPublish } from "@/lib/nostr/publish";
 import { useZap } from "../wallet/WalletProvider";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
-import { buildProfileContext } from "../ai/context/aiContext";
 
 const CARD_WIDTH = 320;
 const GAP = 8;
@@ -463,7 +462,7 @@ export function UserPopoverCard({
             {aiEnabled && (
               <button
                 onClick={() => {
-                  askAI(buildProfileContext(pubkey));
+                  void import("../ai/context/profileContext").then((m) => askAI(m.buildProfileContext(pubkey)));
                   onClose();
                 }}
                 className="flex items-center justify-center rounded-lg bg-surface-hover px-2.5 py-1.5 text-heading hover:bg-surface-hover/80 transition-colors"

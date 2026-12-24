@@ -277,11 +277,15 @@ describe("the print of a NIP-05 address stays out of the startup bundle", () => 
 
   it("what is known about addresses is imported only by lazy code", () => {
     const lazy = new Set([
+      "features/ai/context/profileContext.ts",
       "features/profile/Nip05HandleView.tsx",
       "features/discover/components/PersonRow.tsx",
       "lib/api/people.ts",
     ]);
     expect(offenders((s) => /(^|\/)nip05State$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
+    // "Ask AI" about a person reads it. The profile card is startup code.
+    const asks = new Set(["features/ai/tools/readTools.ts", "features/profile/ProfilePage.tsx"]);
+    expect(offenders((s) => /(^|\/)profileContext$/.test(s), (rel) => asks.has(rel))).toEqual([]);
   });
 });
 
