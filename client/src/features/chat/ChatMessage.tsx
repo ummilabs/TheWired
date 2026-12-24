@@ -2,6 +2,7 @@ import { useRef, useState, useCallback, useMemo } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { SmilePlus, Zap } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
 import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { ReactionPicker } from "../../components/chat/ReactionPicker";
@@ -17,6 +18,8 @@ import { toggleReaction } from "../reactions/reactionToggle";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { useZap } from "../wallet/WalletProvider";
 import { PollCard } from "../polls/PollCard";
+
+const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
 interface ChatMessageProps {
   event: NostrEvent;
@@ -60,9 +63,7 @@ export function ChatMessage({
   const { openZap } = useZap();
   const displayName =
     profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
-  const timeAgo = formatDistanceToNow(event.created_at * 1000, {
-    addSuffix: true,
-  });
+  const timeAgo = <TimeAgo at={event.created_at} format={formatAge} />;
 
   // Context menu state. The menu (a portal with all its items) is mounted on
   // first use rather than with every message: in a virtualized list rows mount

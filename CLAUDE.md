@@ -294,6 +294,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - Redux is the single source of truth for all UI state
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
 - **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
+- **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
