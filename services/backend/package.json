@@ -39,7 +39,6 @@
     "livekit-server-sdk": "^2.20.2",
     "meilisearch": "^0.63.0",
     "nostr-tools": "^2.26.1",
-    "pino": "^10.4.0",
     "postgres": "^4.2.0",
     "satori": "^0.64.3",
     "sharp": "^0.35.6",
