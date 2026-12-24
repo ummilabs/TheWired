@@ -24,16 +24,26 @@ vi.mock("@/lib/nostr/relayManager", async () => (await import("./fakeRelays")).r
 vi.mock("@/lib/nostr/publish", async () => (await import("./fakeRelays")).publishModule);
 vi.mock("@/lib/nostr/nip44", async () => (await import("./fakeRelays")).nip44Module);
 vi.mock("@/lib/db/userStateStore", async () => (await import("./fakeRelays")).userStateModule);
-vi.mock("@/lib/nostr/subscriptionManager", () => ({
-  subscriptionManager: {
-    subscribe: (lookup: Omit<Lookup, "id">) => {
-      const id = `lookup-${net.lookups.length}`;
-      net.lookups.push({ ...lookup, id });
-      return id;
-    },
-    close: (id: string) => void (id && net.closed.push(id)),
-  },
-}));
+vi.mock("@/lib/nostr/subscriptionManager", () => {
+  const subscribe = (lookup: Omit<Lookup, "id">) => {
+    const id = `lookup-${net.lookups.length}`;
+    net.lookups.push({ ...lookup, id });
+    return id;
+  };
+  const close = (id: string) => void (id && net.closed.push(id));
+  // Closes itself when the relays have answered.
+  const subscribeOnce = (lookup: Omit<Lookup, "id" | "onEOSE">) =>
+    new Promise<void>((resolve) => {
+      const id: string = subscribe({
+        ...lookup,
+        onEOSE: () => {
+          close(id);
+          resolve();
+        },
+      });
+    });
+  return { subscriptionManager: { subscribe, subscribeOnce, close } };
+});
 vi.mock("@/features/profile/engagementCollector", () => ({
   useEngagementRange: () => (ids: string[]) => void net.engagement.push(ids),
 }));
@@ -306,14 +316,37 @@ describe("looking an item up", () => {
     expect(lookupFor(1)[0].relayUrls).toEqual([APP, OWN]);
   });
 
-  it("looks for an article under its author, and shows the newest version", async () => {
+  it("looks for an article under its author, and waits for relays with a newer version", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    store.dispatch(addSpace(space("one", HOST)));
     saved([["a", address("post")]]);
     open();
     await waitFor(() => expect(net.lookups).toHaveLength(1));
     expect(net.lookups[0].filters).toEqual([{ kinds: [30023], authors: [AUTHOR], "#d": ["post"] }]);
-    const newer = { ...article("post", 200), tags: [["d", "post"], ["title", "edited"]] };
-    act(() => load(article("post", 100), newer));
+    // The fastest relay has an old one. It is shown, and the others may still answer.
+    act(() => load(article("post", 100)));
+    expect(shown()).toEqual(["article postBy @abab"]);
+    expect(net.closed).toEqual([]);
+    act(() => load({ ...article("post", 200), tags: [["d", "post"], ["title", "edited"]] }));
     expect(shown()).toEqual(["editedBy @abab"]);
+
+    await act(async () => net.lookups[0].onEOSE());
+    expect(net.closed).toEqual([net.lookups[0].id]);
+    // Found: the hosts of the spaces are not asked, and nobody is asked again.
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(net.lookups).toHaveLength(1);
+  });
+
+  it("asks the hosts of the spaces for an article the usual relays do not have", async () => {
+    store.dispatch(addSpace(space("one", HOST)));
+    saved([["a", address("post")]]);
+    open();
+    await waitFor(() => expect(net.lookups).toHaveLength(1));
+    await act(async () => net.lookups[0].onEOSE());
+    await waitFor(() => expect(net.lookups).toHaveLength(2));
+    expect(net.lookups[1].relayUrls).toEqual([HOST]);
+    await act(async () => net.lookups[1].onEOSE());
+    expect(await screen.findByText(/This article could not be found/)).toBeTruthy();
   });
 
   it("looks again for one that was dropped from memory", async () => {

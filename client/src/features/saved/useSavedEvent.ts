@@ -35,8 +35,7 @@ export function useSavedRelays(): string[] {
   );
 }
 
-/** The event a saved item points at, looked up when it is not loaded. An
- *  article comes in its newest version. */
+/** The event a saved item points at, looked up when it is not loaded. */
 export function useSavedEvent(
   key: SavedKey,
   relays: string[],
@@ -57,17 +56,17 @@ export function useSavedEvent(
     let subId = "";
     const timer = setTimeout(() => {
       const ref = refOfKey(key);
-      subId = subscriptionManager.subscribe({
-        filters: [
-          ref.type === "event"
-            ? { ids: [ref.id] }
-            : // The author is pinned: anybody can publish under the same d tag.
-              { kinds: [ref.kind], authors: [ref.pubkey], "#d": [ref.identifier] },
-        ],
-        relayUrls: group.split(" "),
-        priority: "lookup",
-        onEOSE: () => setAsked((before) => [...before, group]),
-      });
+      const lookup = { relayUrls: group.split(" "), priority: "lookup" as const };
+      const answered = () => setAsked((before) => [...before, group]);
+      if (ref.type === "event") {
+        subId = subscriptionManager.subscribe({ ...lookup, filters: [{ ids: [ref.id] }], onEOSE: answered });
+        return;
+      }
+      // The author is pinned: anybody can publish under the same d tag.
+      const filter = { kinds: [ref.kind], authors: [ref.pubkey], "#d": [ref.identifier] };
+      // It goes on when a version has arrived. Relays keep old ones, and the
+      // fastest answer is not always the newest. It closes itself.
+      void subscriptionManager.subscribeOnce({ ...lookup, filters: [filter] }).then(answered);
     }, SETTLE_MS);
     return () => {
       clearTimeout(timer);
