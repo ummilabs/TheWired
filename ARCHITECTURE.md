@@ -1376,11 +1376,13 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
    9735 pubkey = recipient's nostrPubkey, 9734 signature valid, amounts match
 ```
 
-A payment can end three ways: paid, failed, or not known (the wallet did not answer, or the connection broke). A payment request expires after 90 seconds, so a wallet that comes back later ignores it. One that ended unknown is looked up with `lookup_invoice`, and it is never offered again before the wallet or the person says that it was not paid (`features/wallet/zapPayments.ts`).
+A payment can end three ways: paid, failed, or not known. Not known is what remains when the wallet does not answer, when the connection breaks, and when the wallet's answer proves nothing: `PAYMENT_FAILED` can mean a timeout, and some wallets answer without a preimage while they are still sending. Such a payment is looked up with `lookup_invoice`, and the wallet's records decide. A payment request expires after 90 seconds, so a wallet that comes back later ignores it.
+
+A Lightning invoice is settled only once. So while the invoice of a zap that failed, or may have failed, is still valid, trying again pays that same invoice. A new one is fetched when the old one has run out and the wallet, or the person after looking there, says that it was not paid (`features/wallet/zapPayments.ts`).
 
 ### 12.2 Real-Time Aggregation
 
-Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`).
+Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`). A note can have at most 300 receipts waiting for their provider's key. The ones beyond that are asked for once more after the first were decided, so a note buried in made-up receipts still gets its real ones, and other notes are not affected.
 
 SAT balance: NIP-47 `get_balance` on connecting, after a payment and on the wallet's own notifications, and every 30 seconds while the wallet settings are open.
 

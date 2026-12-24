@@ -22,7 +22,7 @@ vi.mock("@/features/profile/useProfile", () => ({
 
 import { ZapModal } from "../ZapModal";
 import { loadWalletsForAccount, resetWalletManager } from "../walletManager";
-import { startZap, zapKey, zapWasNotPaid } from "../zapPayments";
+import { retryZap, startZap, zapKey, zapWasNotPaid } from "../zapPayments";
 
 const ALICE = "a".repeat(64);
 const CAROL = "c".repeat(64);
@@ -67,6 +67,16 @@ async function openAndZap() {
   await pass(1_000);
   return view;
 }
+
+/** What the Zap button does, for whoever finds a way to it. */
+const start = () =>
+  act(() =>
+    startZap(
+      zapKey(ALICE, target),
+      { account: ALICE, walletId: "Hub", recipient: "Bo", amountSats: 1000 },
+      { recipientPubkey: BO, lud16: "bo@provider.example" },
+    ),
+  );
 
 const connect = async (pubkey: string, ...wallets: [string, FakeWallet][]) => {
   const saved = wallets.map(([id, w]) => ({ id, label: id, uri: w.uri }));
@@ -168,6 +178,15 @@ describe("a zap that failed", () => {
     expect(told()).toEqual([0, 0]);
     expect(invoices).toHaveLength(1);
     expect(screen.getByRole("status")).toHaveTextContent("Sent!");
+  });
+
+  it("is not paid with a new invoice, whoever asks for it", async () => {
+    onPay = TOO_POOR;
+    await openAndZap();
+    onPay = PAID;
+    await start();
+    expect(invoices).toHaveLength(1);
+    expect(told()).toEqual([0]);
   });
 
   it("stays what it was for as long as its invoice can be paid", async () => {
@@ -300,17 +319,11 @@ describe("a zap nobody can say was paid", () => {
   it("is not paid with a new invoice, whoever asks for it", async () => {
     await openAndZap();
     await pass(3 * 60_000);
-    const start = () =>
-      startZap(
-        zapKey(ALICE, target),
-        { account: ALICE, walletId: "Hub", recipient: "Bo", amountSats: 1000 },
-        { recipientPubkey: BO, lud16: "bo@provider.example" },
-      );
     onPay = PAID;
-    await act(start);
+    await start();
     expect(invoices).toHaveLength(1);
     await pass(600_000); // the invoice has run out, and nobody said that it was not paid
-    await act(start);
+    await start();
     expect(invoices).toHaveLength(1);
     expect(told()).toEqual([0]);
   });
@@ -345,6 +358,19 @@ describe("a zap nobody can say was paid", () => {
     await pass(1_000);
     expect(told()).toEqual([0, 0]);
     expect(screen.getByRole("status")).toHaveTextContent("Sent!");
+  });
+
+  it("is tried again from the wallet that was told to pay it, and from no other", async () => {
+    const second = new FakeWallet("second.test");
+    second.answer = answers;
+    await connect(ALICE, ["Hub", wallet], ["Second", second]);
+    await openAndZap();
+    await pass(3 * 60_000);
+    onPay = PAID;
+    void retryZap(zapKey(ALICE, target), "Second");
+    await pass(1_000);
+    expect(told()).toEqual([0, 0]);
+    expect(told(second)).toEqual([]);
   });
 
   it("stays open when the wallet refuses the second try", async () => {

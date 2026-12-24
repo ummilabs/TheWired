@@ -298,6 +298,20 @@ describe("a note that is buried in made-up receipts", () => {
     expect(askAgain).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps no more of those that come all at once, and gets the rest in the same way", async () => {
+    silence("ada@wallet.example");
+    const last = receipt(ada);
+    await deliver(ada.note, ...bury(ada, 300), last);
+    await pass(10_000);
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await pass(60_000);
+    expect(count(ada)).toBe(0);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+    await deliver(last);
+    await pass(1_000);
+    expect(count(ada)).toBe(1);
+  });
+
   it("is downloaded once when they can be decided, however many there are", async () => {
     verify.takesMs = 1_000;
     await deliver(ada.note, ...bury(ada, 700), receipt(ada));
