@@ -34,8 +34,9 @@ const VIEW = 1;
 const ALERT = 2;
 const BACKGROUND = 3;
 const LOOKUP = 4;
-/** Rank of a lookup this relay has already answered: behind every class. */
-const ANSWERED_LOOKUP = 5;
+/** Rank of a one-shot (a lookup or a page) this relay has already answered:
+ *  behind every class. */
+const ANSWERED = 5;
 /** Our relay answers a client CLOSE with `CLOSED <id> ""`. For this long after
  *  parking a sub, that acknowledgement is ignored instead of being read as the
  *  relay dropping the sub. */
@@ -621,11 +622,13 @@ export class RelayConnection {
     return this.subscriptions.size - this.waiting.length;
   }
 
-  /** Order on a full relay: the sub's class, with a lookup this relay has
-   *  already answered behind everything else. */
+  /** Order on a full relay: the sub's class, with a one-shot this relay has
+   *  already answered behind everything else. It may stay open for as long as
+   *  another relay takes, and a sub that lent it the slot misses live events
+   *  until then. */
   private rank(subId: string): number {
     const cls = this.classes.get(subId) ?? BACKGROUND;
-    return cls === LOOKUP && this.eoseReceived.has(subId) ? ANSWERED_LOOKUP : cls;
+    return (cls === LOOKUP || cls === PAGE) && this.eoseReceived.has(subId) ? ANSWERED : cls;
   }
 
   /** Queue a sub without a slot behind (or, `first`, ahead of) its own rank. */
@@ -643,7 +646,7 @@ export class RelayConnection {
    * undefined when that one has to wait. `active` lists the subs holding a slot
    * by rank, oldest first.
    *
-   * A lookup the relay has answered goes first: its caller has its result.
+   * A lookup or page the relay has answered goes first: its caller has its result.
    * After that, a sub on screen and a "load more" take what they need from
    * below; the others leave the last RESERVED_SLOTS of a class below them
    * alone. Lookups borrow up to that many slots back, so names and counts keep
@@ -652,8 +655,8 @@ export class RelayConnection {
    */
   private victimFor(r: number, active: string[][]): string | undefined {
     const newest = (rank: number): string | undefined => active[rank][active[rank].length - 1];
-    const answered = active[ANSWERED_LOOKUP][0];
-    const lookups = active[LOOKUP].length + active[ANSWERED_LOOKUP].length;
+    const answered = active[ANSWERED][0];
+    const lookups = active[LOOKUP].length + active[ANSWERED].length;
     const spareLookup = active[LOOKUP].length > RESERVED_SLOTS ? newest(LOOKUP) : undefined;
     const canBorrow = this.lent.size < MAX_LENT_SLOTS;
     // What a lookup may borrow: not from a sub still waiting for its own answer.
@@ -714,7 +717,7 @@ export class RelayConnection {
         // A lookup that closed passes its reserved slot to the next one. Giving it
         // back to a background sub that the next lookup then borrows from again
         // would replay that sub's history once per lookup.
-        if (this.rank(next) === BACKGROUND && active[LOOKUP].length + active[ANSWERED_LOOKUP].length < RESERVED_SLOTS) {
+        if (this.rank(next) === BACKGROUND && active[LOOKUP].length + active[ANSWERED].length < RESERVED_SLOTS) {
           next = this.waiting.find((id) => this.rank(id) === LOOKUP) ?? next;
         }
       } else {
