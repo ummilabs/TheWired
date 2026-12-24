@@ -191,7 +191,7 @@ Relay message -> `relayConnection` -> `relayManager` routes to callbacks -> `sub
 
 All signers serialize through the **signing queue** (so concurrent publishes don't interleave). A NIP-46 request the bunker asks the user about waits in a second lane (`approvalSigningQueue`), so it doesn't hold up background signing; `publish.ts` picks the lane. Use `getSigner()` from `loginFlow.ts`; use `signAndPublish()` from `publish.ts` for the common sign-and-send pattern. When adding a feature that signs, load the `nostr-publishing` skill.
 
-**A relay's sign-in (NIP-42) is asked for once.** `relayManager` remembers a declined one for the session and answers no further challenge from that relay, whatever it refuses. Only something the person does lifts that, through `relayManager.signIn(url)` (Settings → Relays, joining a group there); no answer in time counts until the next connection. Never sign a kind 22242 around it.
+**A relay's sign-in (NIP-42) is asked for once.** `relayManager` remembers a declined one for the session and answers no further challenge from that relay, whatever it refuses. A relay has one question open at a time, however many challenges it sends, and gets three signatures at most on one connection. Only something the person does lifts that, through `relayManager.signIn(url)` (Settings → Relays, joining a group there); no answer in time counts until the next connection. Never sign a kind 22242 around it.
 
 ### Identity Key Storage (Desktop — do not weaken)
 An identity key exists nowhere but on the user's computer, so losing its stored copies ends the account. The rules in `client/src-tauri/src/keystore.rs`:

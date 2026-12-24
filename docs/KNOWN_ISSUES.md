@@ -266,9 +266,10 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
 - **A relay that asked for AUTH is remembered** for the session. Its next
   connection holds the REQs until the AUTH is answered, so the first one is not
   spent on a relay that hides what we may read. A space's REQ (`#h`) that did
-  go out before the AUTH is sent again after it. The signer is asked once per
-  challenge at a time, however many reads the relay refuses meanwhile, and
-  again only if no signature came.
+  go out before the AUTH is sent again after it. The signer gets one question
+  per relay at a time, however many reads the relay refuses and however many
+  challenges it sends meanwhile, and three at most on one connection. After a
+  no nothing is asked any more, and nothing is held.
 - A group-import preview dials its relay as transient and hangs up when the
   dialog closes without a join (`relayManager.release`).
 

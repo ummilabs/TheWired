@@ -37,11 +37,15 @@ class MockWebSocket {
   }
   /** Set: the relay refuses gift wraps, like ours, until an AUTH was accepted. */
   gated = false;
+  /** Set: an AUTH never does. The relay "refuses" the read again, or "rejects"
+   *  the AUTH, and sends a new challenge along each time. */
+  stubborn?: "refuses" | "rejects";
   signedIn = false;
   send(data: string) {
     const frame = JSON.parse(data) as unknown[];
     this.sent.push(frame);
     if (!this.gated) return;
+    if (this.stubborn) return this.nag(frame);
     if (frame[0] === "AUTH") {
       this.signedIn = true;
       this.answer(["OK", (frame[1] as NostrEvent).id, true, ""]);
@@ -49,6 +53,12 @@ class MockWebSocket {
       const wantsWraps = (frame[2] as { kinds?: number[] }).kinds?.includes(1059);
       this.answer(wantsWraps && !this.signedIn ? ["CLOSED", frame[1], "auth-required: not yours"] : ["EOSE", frame[1]]);
     }
+  }
+  private nag([type, arg]: unknown[]) {
+    const again = ["AUTH", `again-${this.sent.length}`];
+    if (type === "AUTH" && this.stubborn === "refuses") this.answer(["OK", (arg as NostrEvent).id, true, ""]);
+    else if (type === "AUTH") setTimeout(() => [["OK", (arg as NostrEvent).id, false, "auth-required: no"], again].forEach((f) => this.receive(f)), 100);
+    else if (type === "REQ") setTimeout(() => [again, ["CLOSED", arg, "auth-required: no"]].forEach((f) => this.receive(f)), 100);
   }
   /** Never while send() is still running, like a real socket. */
   private answer(frame: unknown[]) { queueMicrotask(() => this.receive(frame)); }
@@ -77,16 +87,17 @@ async function pass(ms: number) {
   await vi.advanceTimersByTimeAsync(ms);
   await settle();
 }
-/** The relay's socket opens and it asks who we are. */
-async function open(challenge: string) {
+/** The relay's socket opens and it asks who we are (or, without a challenge,
+ *  only once it refuses a read). */
+async function open(challenge?: string) {
   const ws = last(RELAY);
   ws.gated = true;
   ws.open();
-  ws.receive(["AUTH", challenge]);
+  if (challenge) ws.receive(["AUTH", challenge]);
   await settle();
   return ws;
 }
-async function reconnect(challenge: string) {
+async function reconnect(challenge?: string) {
   const before = last(RELAY);
   before.drop();
   while (last(RELAY) === before) await pass(1_000);
@@ -163,6 +174,36 @@ describe("a sign-in the person declined", () => {
     expect(relayManager.isSignInRefused(RELAY)).toBe(true);
   });
 
+  it("is one question on screen, however many challenges come with the refusals", async () => {
+    let decline!: (err: Error) => void;
+    signEvent.mockImplementation(() => new Promise((_, reject) => (decline = reject)));
+    const ws = last(RELAY);
+    ws.open();
+    for (let i = 0; i < 8; i++) {
+      const sub = read();
+      ws.receive(["CLOSED", sub, "auth-required: not yours"]);
+      ws.receive(["AUTH", `c${i}`]);
+    }
+    await settle();
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    decline(new Error("User rejected"));
+    await pass(60_000);
+    expect(signEvent).toHaveBeenCalledTimes(1);
+    expect(relayManager.isSignInRefused(RELAY)).toBe(true);
+  });
+
+  it("counts after a yes on the same connection too", async () => {
+    signEvent.mockImplementationOnce(sign).mockRejectedValue(new Error("User rejected"));
+    const ws = await open("c1");
+    expect(ws.count("AUTH")).toBe(1);
+    for (let i = 0; i < 60; i++) {
+      ws.receive(["AUTH", `again-${i}`]); // it wants to be told once more, every second
+      await pass(1_000);
+    }
+    expect(signEvent).toHaveBeenCalledTimes(2);
+    expect(relayManager.isSignInRefused(RELAY)).toBe(true);
+  });
+
   it("does not keep public reads waiting, now or on the next connection", async () => {
     signEvent.mockRejectedValue(new Error("User rejected"));
     read();
@@ -172,6 +213,7 @@ describe("a sign-in the person declined", () => {
 
     const ws = await reconnect("c2");
     expect(ws.reqs(notes)).toBe(1); // not after the 3 s an AUTH is waited for
+    expect((await reconnect()).reqs(notes)).toBe(1); // nor when the relay asks only with a refusal
     expect(signEvent).toHaveBeenCalledTimes(1);
   });
 
@@ -238,12 +280,34 @@ describe("a sign-in the person declined", () => {
     let decline!: (err: Error) => void;
     signEvent.mockImplementationOnce(() => new Promise((_, reject) => (decline = reject)));
     await open("c1");
-    const ws = await reconnect("c2"); // both prompts are on screen
+    const ws = await reconnect("c2");
+    expect(signEvent).toHaveBeenCalledTimes(1); // the first prompt may still be answered
+    await pass(5 * 60_000); // longer than any signer waits: that one is lost
+    expect(signEvent).toHaveBeenCalledTimes(2);
     expect(ws.count("AUTH")).toBe(1);
     decline(new Error("User rejected"));
     await settle();
     expect(relayManager.isSignInRefused(RELAY)).toBe(false);
     expect((await reconnect("c3")).count("AUTH")).toBe(1);
+  });
+
+  it("answers for the next connection too, if that one opened while the person was asked", async () => {
+    const answers: { yes: () => void; no: () => void }[] = [];
+    signEvent.mockImplementation((u) => new Promise((resolve, reject) => {
+      answers.push({ yes: () => resolve(sign(u)), no: () => reject(new Error("User rejected")) });
+    }));
+    await open("c1");
+    const ws = await reconnect("c2");
+    expect(answers).toHaveLength(1);
+    answers[0].yes(); // for a connection that is gone: ask for the one there is
+    await settle();
+    expect(answers).toHaveLength(2);
+    expect(ws.count("AUTH")).toBe(0);
+    await reconnect("c3");
+    answers[1].no();
+    await pass(10 * 60_000);
+    expect(answers).toHaveLength(2);
+    expect(relayManager.isSignInRefused(RELAY)).toBe(true);
   });
 
   it("is forgotten with the session", async () => {
@@ -293,6 +357,52 @@ describe("a sign-in nobody answered", () => {
     signEvent.mockClear();
     await pass(5 * 60_000);
     expect(signEvent.mock.calls.length).toBeLessThanOrEqual(10); // once per 30 s
+  });
+});
+
+describe("a sign-in the relay is not content with", () => {
+  it.each([
+    ["refuses the read all the same", "refuses"],
+    ["rejects the AUTH", "rejects"],
+  ] as const)("is asked for three times on a connection, not without end (the relay %s)", async (_what, stubborn) => {
+    const start = async (ws: Promise<MockWebSocket>) => {
+      (await ws).stubborn = stubborn;
+      (await ws).receive(["AUTH", "c1"]);
+      read();
+      await pass(60_000);
+    };
+    await start(open());
+    expect(signEvent).toHaveBeenCalledTimes(3);
+    await pass(60 * 60_000);
+    expect(signEvent).toHaveBeenCalledTimes(3);
+    expect(relayManager.isSignInRefused(RELAY)).toBe(false); // the person never said no
+
+    await start(reconnect());
+    expect(signEvent).toHaveBeenCalledTimes(6);
+    relayManager.signIn(RELAY); // the person tries again
+    await pass(60_000);
+    expect(signEvent).toHaveBeenCalledTimes(9);
+  });
+});
+
+describe("a relay we do not sign in to", () => {
+  it("gets the public reads of its next connection at once, if it asks only with a refusal", async () => {
+    relayManager.suppressAuth(RELAY); // a preview
+    const notes = read(NOTES);
+    await open("c1");
+    expect((await reconnect()).reqs(notes)).toBe(1);
+
+    const peer = "wss://peer-inbox.example";
+    relayManager.connectPeer(peer);
+    const sub = relayManager.subscribe({ filters: NOTES, relayUrls: [peer], onEvent: noop });
+    const first = last(peer);
+    first.open();
+    first.receive(["AUTH", "c1"]);
+    first.drop();
+    while (last(peer) === first) await pass(1_000);
+    last(peer).open();
+    expect(last(peer).reqs(sub)).toBe(1);
+    expect(signEvent).not.toHaveBeenCalled();
   });
 });
 

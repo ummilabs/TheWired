@@ -161,6 +161,11 @@ class RelayManagerImpl {
    *  said no (quiet until they change their mind, see signIn) or did not answer
    *  (quiet until the next connection). */
   private signInRefused = new Map<string, boolean>();
+  /** Sign-in questions put to the signer so far, and per relay the last one that
+   *  was approved. A prompt can outlive the connection it was made for, and a
+   *  no to one from before the last yes says nothing. */
+  private questions = 0;
+  private approved = new Map<string, number>();
 
   /** Recent gift wraps we published: event id → recipient (oldest first). */
   private wrapRecipients = new Map<string, string>();
@@ -268,13 +273,11 @@ class RelayManagerImpl {
       },
       getTier: () => this.tierOf(k),
       onStrikeOut: () => this.handleStrikeOut(k),
+      // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
+      // opted into (e.g. one we dialed just to preview a group for import), or
+      // have refused to sign in to.
+      mayAuth: () => !this.authSuppressed.has(k) && !this.peerOnly.has(k) && !this.signInRefused.has(k),
       onAuth: async (challenge: string, relayUrl: string): Promise<NostrEvent | null> => {
-        // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
-        // opted into (e.g. one we dialed just to preview a group for import),
-        // or have refused to sign in to.
-        if (this.authSuppressed.has(relayUrl) || this.peerOnly.has(relayUrl) || this.signInRefused.has(relayUrl)) {
-          return null;
-        }
         this.authRelays.add(relayUrl);
         // Lazy imports to avoid circular dependency
         const { getSigner } = await import("./loginFlow");
@@ -294,9 +297,11 @@ class RelayManagerImpl {
           ],
           content: "",
         };
+        const question = ++this.questions;
         try {
           const signed = await signer.signEvent(unsigned);
           this.signInRefused.delete(relayUrl);
+          this.approved.set(relayUrl, question);
           return signed;
         } catch (err) {
           // Set by nip46Signer for a bunker that has not said no.
@@ -305,7 +310,7 @@ class RelayManagerImpl {
           if (why === "SignerUnreachable") throw err;
           console.warn(`[auth] signEvent failed for ${relayUrl}`, err);
           // About another account, or a leftover prompt: a newer one was approved.
-          if (getSigner() !== signer || this.connections.get(relayUrl)?.signedIn) return null;
+          if (getSigner() !== signer || question < (this.approved.get(relayUrl) ?? 0)) return null;
           const declined = why !== "SignerSilent";
           this.signInRefused.set(relayUrl, declined);
           // A new connection costs no signature any more: may close when idle.
@@ -314,7 +319,7 @@ class RelayManagerImpl {
         }
       },
     });
-    if (this.authRelays.has(k) && !this.authSuppressed.has(k) && !this.peerOnly.has(k)) conn.expectAuth();
+    if (this.authRelays.has(k)) conn.expectAuth();
     this.connections.set(k, conn);
     this.enqueueDial(conn);
     if (!this.idleTimer && this.tierOf(k) === "transient") {
@@ -639,6 +644,7 @@ class RelayManagerImpl {
     this.stopIdleTimer();
     this.authRelays.clear();
     this.signInRefused.clear();
+    this.approved.clear();
     this.wrapRecipients.clear();
     this.wrapRefusals.clear();
     this.stormDetector.reset();
@@ -862,7 +868,7 @@ class RelayManagerImpl {
   signIn(url: string): void {
     this.allowAuth(url);
     this.signInRefused.delete(this.key(url));
-    this.connections.get(this.key(url))?.tryAuth();
+    this.connections.get(this.key(url))?.tryAuth(true);
   }
 
   /** True while the person has declined, or not answered, this relay's sign-in. */
