@@ -138,7 +138,13 @@ impl Filter {
         self.matches_with(event, Lookup::Scan)
     }
 
+    /// A NIP-50 search takes no live event. Its answer is a ranking of what
+    /// the full-text index holds, which has nothing to say about one event on
+    /// its way.
     fn matches_with(&self, event: &super::event::Event, lookup: Lookup) -> bool {
+        if self.search.is_some() {
+            return false;
+        }
         if !self.ids.is_empty() && !lookup.has(&self.ids, &event.id) {
             return false;
         }
@@ -253,11 +259,29 @@ impl LiveFilter {
     pub fn matches(&self, event: &super::event::Event) -> bool {
         self.0.matches_with(event, Lookup::Sorted)
     }
+
+    /// Roughly the memory the filter takes while its subscription is open.
+    pub fn held_bytes(&self) -> usize {
+        let f = &self.0;
+        let named = [&f.ids, &f.authors, &f.h_tags, &f.p_tags, &f.e_tags, &f.d_tags];
+        let generic = f.generic_tags.iter().flat_map(|(name, values)| std::iter::once(name).chain(values));
+        let strings = named.into_iter().flatten().chain(generic).chain(&f.search);
+        std::mem::size_of::<Filter>()
+            + std::mem::size_of_val(f.kinds.as_slice())
+            + strings.map(|s| s.len() + STRING_OVERHEAD).sum::<usize>()
+    }
 }
 
+/// What a `String` in a list takes besides its bytes: its header, and what the
+/// allocator adds and rounds up to.
+const STRING_OVERHEAD: usize = 40;
+
+/// The spare room goes too: a list of one repeated value would otherwise keep
+/// the memory of every copy.
 fn sort_dedup<T: Ord>(values: &mut Vec<T>) {
     values.sort_unstable();
     values.dedup();
+    values.shrink_to_fit();
 }
 
 #[cfg(test)]
@@ -597,6 +621,54 @@ mod tests {
         // an `#a` filter requiring a value the event lacks excludes it
         let miss2: Filter = serde_json::from_value(serde_json::json!({"#a": ["nope"]})).unwrap();
         assert!(!miss2.matches(&event));
+    }
+
+    /// A search is answered from the store alone, whatever else its filter
+    /// asks for.
+    #[test]
+    fn a_search_takes_no_live_event() {
+        let event = make_event(None);
+        let kinds = Filter { kinds: vec![1], ..Default::default() };
+        assert!(kinds.matches(&event));
+        let search = Filter { search: Some(event.content.clone()), ..kinds };
+        assert!(!search.matches(&event));
+        assert!(!LiveFilter::new(search).matches(&event));
+    }
+
+    /// What a held filter counts for: each value once, however often the
+    /// client repeated it, and next to nothing for a filter without lists.
+    #[test]
+    fn held_bytes_are_those_of_the_distinct_values() {
+        let held = |authors: Vec<String>| {
+            LiveFilter::new(Filter { authors, kinds: vec![1], ..Default::default() }).held_bytes()
+        };
+        let none = held(vec![]);
+        assert!(none < 1_024, "{none}");
+        let one = held(vec!["a".repeat(64)]);
+        assert!((64..160).contains(&(one - none)), "{}", one - none);
+        assert_eq!(held(vec!["a".repeat(64); 2_000]), one);
+        assert_eq!(held((0..1_000).map(|i| format!("{i:064x}")).collect()) - none, 1_000 * (one - none));
+
+        // The list itself is as short as it counts for.
+        let repeated = LiveFilter::new(Filter { authors: vec!["a".repeat(64); 2_000], ..Default::default() });
+        assert_eq!(repeated.filter().authors.capacity(), 1);
+
+        // Every other list, the search text and the generic tags count too.
+        let long = "x".repeat(10_000);
+        for json in [
+            serde_json::json!({ "ids": [long] }),
+            serde_json::json!({ "#h": [long] }),
+            serde_json::json!({ "#p": [long] }),
+            serde_json::json!({ "#e": [long] }),
+            serde_json::json!({ "#d": [long] }),
+            serde_json::json!({ "#t": [long] }),
+            serde_json::json!({ "search": long }),
+        ] {
+            let filter: Filter = serde_json::from_value(json.clone()).unwrap();
+            assert!(LiveFilter::new(filter).held_bytes() > 10_000, "{}", json.to_string().split(':').next().unwrap());
+        }
+        let kinds = Filter { kinds: (0..2_000).collect(), ..Default::default() };
+        assert!(LiveFilter::new(kinds).held_bytes() >= 8_000);
     }
 
     /// Each value list is capped on its own: at the cap is fine, one more is

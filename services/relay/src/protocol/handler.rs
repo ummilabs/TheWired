@@ -18,7 +18,7 @@ use crate::protocol::nip42;
 use crate::protocol::outbox::{Outbox, PeerGone};
 use crate::protocol::rate_limit::{lane_of, Lane, PubkeyLimiter, PUBKEY_RATE_LIMITED};
 use crate::protocol::stored::{read_stored, AnswerBuffer, ReadBounds, StoredError};
-use crate::protocol::subscription::SubscriptionManager;
+use crate::protocol::subscription::{Allowance, SubscriptionManager};
 use crate::server::AppState;
 
 /// NIP-77 frame size limit (bytes) for the relay side of a reconciliation.
@@ -115,6 +115,8 @@ pub struct GateTally {
     pub blocked_kind_refused: GateCount,
     /// Published events refused because their key was over its budget.
     pub pubkey_rate_limited: GateCount,
+    /// REQs refused because the connection holds all it may (`Allowance`).
+    pub subscription_refused: GateCount,
 }
 
 /// Route one client frame for a caller with no connection to account to
@@ -1062,9 +1064,20 @@ async fn handle_req<O: Outbox>(
     // event can be sent ahead of the stored ones: the connection reads the
     // live channel only between client frames.
     let filter_count = filters.len();
-    let added = subscriptions.lock().await.add(sub_id.clone(), filters.clone());
+    let signed_in = authed_pubkey.is_some();
+    let added = subscriptions.lock().await.add_within(Allowance::of(signed_in), sub_id.clone(), filters.clone());
     if let Err(reason) = added {
-        return out.send(closed_frame(&sub_id, &format!("error: {reason}"))).await;
+        state.metrics.subscription_refused.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if gates.subscription_refused.record() {
+            tracing::info!(sub_id, filters = filter_count, signed_in, reason, "REQ refused: the connection holds all it may");
+        }
+        // Signing in raises what it may hold, so that is what the client is told.
+        let reason = if signed_in {
+            format!("error: {reason}")
+        } else {
+            format!("auth-required: {reason} for a connection that is not signed in")
+        };
+        return close_req(subscriptions, out, &sub_id, &reason).await;
     }
 
     let ctx = read_ctx(state, authed_pubkey);
@@ -1139,7 +1152,8 @@ pub enum Resync {
 /// already had theirs). Clients dedupe by id. Ephemeral kinds are not stored,
 /// so a lag can still lose those: they are refetch hints, not history. A
 /// subscription whose query fails is skipped (logged); it is not closed, since
-/// live matching for it still works.
+/// live matching for it still works. A search is not run again: it takes no
+/// live events ([`Filter::matches`]).
 pub async fn resync_into<O: Outbox>(
     state: &Arc<AppState>,
     subscriptions: &Arc<Mutex<SubscriptionManager>>,
@@ -1153,7 +1167,8 @@ pub async fn resync_into<O: Outbox>(
     let mut buffer = AnswerBuffer::new(state.config.req_buffer_bytes);
     let mut total = 0usize;
     for (sub_id, filters) in snapshot {
-        let filters: Vec<Filter> = filters.iter().map(|f| resync_filter(f, missed_since)).collect();
+        let filters: Vec<Filter> =
+            filters.iter().filter(|f| f.search.is_none()).map(|f| resync_filter(f, missed_since)).collect();
         let filter_count = filters.len();
         let bounds = ReadBounds { page_rows: state.config.req_page_rows, max_events: max_events - total };
         match read_stored(&state.pool, &sub_id, filters, &ctx, bounds, &mut buffer, out).await {
@@ -1262,7 +1277,7 @@ async fn handle_neg_open(
 
     {
         let mut subs = subscriptions.lock().await;
-        if let Err(msg) = subs.neg_open(sub_id.clone(), storage) {
+        if let Err(msg) = subs.neg_open(sub_id.clone(), storage, Allowance::of(authed_pubkey.is_some())) {
             return vec![format!(r#"["NEG-ERR","{}","blocked: {}"]"#, sub_id, msg)];
         }
     }

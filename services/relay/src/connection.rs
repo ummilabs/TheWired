@@ -951,6 +951,7 @@ pub async fn handle_connection(
         wrap_intake_refused = gates.wrap_intake_refused.nonzero(),
         blocked_kind_refused = gates.blocked_kind_refused.nonzero(),
         pubkey_rate_limited = gates.pubkey_rate_limited.nonzero(),
+        subscription_refused = gates.subscription_refused.nonzero(),
         "Client disconnected"
     );
 }

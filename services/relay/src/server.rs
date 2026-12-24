@@ -181,6 +181,9 @@ pub struct Metrics {
     pub blocked_kind_refused: AtomicU64,
     /// Events refused because their key was over `RELAY_PUBKEY_RATE_MAX_EVENTS`.
     pub pubkey_rate_limited: AtomicU64,
+    /// REQs refused because their connection holds all it may
+    /// (`protocol::subscription::Allowance`).
+    pub subscription_refused: AtomicU64,
     /// Upgrades refused because the relay holds `RELAY_MAX_CONNECTIONS` sockets.
     pub connections_refused: AtomicU64,
     /// Sockets refused because their address holds `RELAY_MAX_CONNS_PER_IP`.
@@ -867,7 +870,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     // Community size: 0 while no set is loaded (policy `all`, or not yet primed).
     let community = state.community.read().map(|c| c.as_ref().map_or(0, |s| s.len())).unwrap_or(0);
     format!(
-        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\nrelay_pubkey_rate_limited_total {}\nrelay_connections_refused_total {}\nrelay_ip_connections_refused_total {}\nrelay_send_timeouts_total {}\n",
+        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\nrelay_pubkey_rate_limited_total {}\nrelay_connections_refused_total {}\nrelay_ip_connections_refused_total {}\nrelay_send_timeouts_total {}\nrelay_subscription_refused_total {}\n",
         state.active_connections.load(Ordering::Relaxed),
         m.broadcast_lagged_connections.load(Ordering::Relaxed),
         m.broadcast_skipped_events.load(Ordering::Relaxed),
@@ -882,5 +885,6 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         m.connections_refused.load(Ordering::Relaxed),
         m.ip_connections_refused.load(Ordering::Relaxed),
         m.send_timeouts.load(Ordering::Relaxed),
+        m.subscription_refused.load(Ordering::Relaxed),
     )
 }
