@@ -1,7 +1,8 @@
-import { eq, and, desc, sql } from "drizzle-orm";
+import { eq, and, desc, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { musicProposals } from "../db/schema/proposals.js";
 import { nanoid } from "../lib/id.js";
+import { getRedis } from "../lib/redis.js";
 import { fetchLatestByAddressableId, isEventVisibleTo } from "./musicVisibility.js";
 
 interface NostrEvent {
@@ -27,10 +28,21 @@ export const ACCESS_REQUEST_COOLDOWN_SEC = 7 * 24 * 60 * 60;
 export const MAX_OPEN_ACCESS_REQUESTS = 25;
 /** Rows the owner's inbox route returns (newest first). */
 export const INCOMING_LIMIT = 200;
+/** Rows a proposer's own list returns (newest first). */
+export const OUTGOING_LIMIT = 200;
 
 const ACCESS_TARGET = /^(31683|33123):[0-9a-f]{64}:.+$/;
 const GRANT_ACCESS_JSON = JSON.stringify([{ type: "grant_access" }]);
 const isGrantAccessRow = sql`${musicProposals.changes} @> ${GRANT_ACCESS_JSON}::jsonb`;
+
+/** Seconds left before a declined requester may ask again; 0 when they may. */
+function cooldownLeft(row: { status: string; resolvedAt: number | null }, now: number): number {
+  if (row.status !== "rejected") return 0;
+  return Math.max(0, (row.resolvedAt ?? 0) + ACCESS_REQUEST_COOLDOWN_SEC - now);
+}
+
+/** Holds the cooldown of a declined request whose row its sender has deleted. */
+const cooldownKey = (proposer: string, targetRef: string) => `listen_request_wait:${proposer}:${targetRef}`;
 
 export function isAccessRequestChanges(changes: unknown): boolean {
   return (
@@ -64,10 +76,8 @@ async function accessRequestBlocked(proposer: string, targetRef: string, now: nu
         isGrantAccessRow,
       ),
     );
-  if (sameTarget.some((r) => r.status === "open")) return true;
-  if (sameTarget.some((r) => r.status === "rejected" && (r.resolvedAt ?? 0) > now - ACCESS_REQUEST_COOLDOWN_SEC)) {
-    return true;
-  }
+  if (sameTarget.some((r) => r.status === "open" || cooldownLeft(r, now) > 0)) return true;
+  if (await getRedis().exists(cooldownKey(proposer, targetRef))) return true;
   const [{ open }] = await db
     .select({ open: sql<number>`count(*)::int` })
     .from(musicProposals)
@@ -137,7 +147,7 @@ export const proposalService = {
       if (access && existing.status !== "open") {
         // Asking again after a decline waits out the cooldown, and a reopen
         // counts against the requester's open cap like a new request.
-        if (existing.status === "rejected" && (existing.resolvedAt ?? 0) > now - ACCESS_REQUEST_COOLDOWN_SEC) return;
+        if (cooldownLeft(existing, now) > 0) return;
         if (await accessRequestBlocked(event.pubkey, targetAlbum, now)) return;
       }
       await db
@@ -187,6 +197,50 @@ export const proposalService = {
       )
       .orderBy(desc(musicProposals.createdAt))
       .limit(INCOMING_LIMIT);
+  },
+
+  /** What this account proposed or asked for, answered or not. This is the
+   *  only place a requester can learn that a request was declined. */
+  async getOutgoingProposals(proposerPubkey: string) {
+    return db
+      .select()
+      .from(musicProposals)
+      .where(eq(musicProposals.proposerPubkey, proposerPubkey))
+      .orderBy(desc(musicProposals.createdAt))
+      .limit(OUTGOING_LIMIT);
+  },
+
+  /**
+   * The proposer deleted these with a kind 5: their rows go. An address covers
+   * the versions up to the deletion, an event id exactly that version. What
+   * is left of a declined listen request's wait is kept, or deleting the
+   * request would be a way to ask again at once.
+   */
+  async withdraw(
+    proposerPubkey: string,
+    targets: { addresses: string[]; eventIds: string[] },
+    deletedAt: number,
+  ): Promise<void> {
+    if (targets.addresses.length === 0 && targets.eventIds.length === 0) return;
+    const gone = await db
+      .delete(musicProposals)
+      .where(
+        and(
+          eq(musicProposals.proposerPubkey, proposerPubkey),
+          or(
+            targets.addresses.length > 0
+              ? and(inArray(musicProposals.addressableId, targets.addresses), lte(musicProposals.createdAt, deletedAt))
+              : undefined,
+            targets.eventIds.length > 0 ? inArray(musicProposals.eventId, targets.eventIds) : undefined,
+          ),
+        ),
+      )
+      .returning();
+    const now = Math.floor(Date.now() / 1000);
+    for (const row of gone) {
+      const wait = isAccessRequestChanges(row.changes) ? cooldownLeft(row, now) : 0;
+      if (wait > 0) await getRedis().set(cooldownKey(proposerPubkey, row.targetAlbum), "1", "EX", wait);
+    }
   },
 
   async resolveProposal(id: string, status: "accepted" | "rejected", requesterPubkey: string) {

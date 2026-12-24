@@ -51,19 +51,7 @@ async function laterPlay(trackId: string, listener = MARCUS): Promise<boolean> {
 
 const counted = async (trackId: string) => Number((await getRedis().get(`play_count:${trackId}`)) ?? 0);
 
-/** ioredis-mock has no HyperLogLog commands: a set stands in for one. */
-function standInForHyperLogLog(): void {
-  const redis = getRedis();
-  const pipeline = redis.pipeline.bind(redis);
-  redis.pipeline = ((...args: Parameters<typeof pipeline>) => {
-    const batch = pipeline(...args);
-    batch.pfadd = ((key: string, member: string) => batch.sadd(key, member)) as typeof batch.pfadd;
-    return batch;
-  }) as typeof redis.pipeline;
-}
-
 beforeAll(async () => {
-  standInForHyperLogLog();
   server = await buildTestServer();
   await ensureRelayEventsTable();
   await deleteRelayEventsBySlugPrefix(PREFIX);
@@ -88,7 +76,6 @@ describe("which plays count", () => {
     expect(await play(id)).toBe(false);
     expect(await play(id, SAGE)).toBe(true);
     expect(await counted(id)).toBe(2);
-    expect(await getRedis().scard(`unique_listeners:${id}`)).toBe(2);
   });
 
   it("counts a track published with an empty d tag", async () => {

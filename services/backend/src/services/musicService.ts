@@ -16,6 +16,8 @@ import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/
 import { suspensionService } from "./suspensionService.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { revisionService } from "./revisionService.js";
+import { savedVersionService } from "./savedVersionService.js";
 import { isDenylisted, recordBlobOwner } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
@@ -789,10 +791,6 @@ export const musicService = {
     // Redis writes (fast path for trending)
     const redisPipeline = redis.pipeline();
     redisPipeline.incr(`play_count:${addressableId}`);
-    redisPipeline.pfadd(`unique_listeners:${addressableId}`, pubkey);
-    const dailyKey = `daily_plays:${addressableId}:${today}`;
-    redisPipeline.incr(dailyKey);
-    redisPipeline.expire(dailyKey, 90 * 24 * 3600);
     redisPipeline.zadd(`listening_history:${pubkey}`, Math.floor(Date.now() / 1000), addressableId);
     redisPipeline.zremrangebyrank(`listening_history:${pubkey}`, 0, -501);
     await redisPipeline.exec();
@@ -924,6 +922,31 @@ export const musicService = {
     }
   },
 
+  /**
+   * Drop what is stored under a release's address once the release is gone:
+   * its plays and listeners, its old versions, and the versions fans saved. An
+   * address can be used again, and a new release must inherit none of it.
+   */
+  async forgetRelease(addressableId: string): Promise<void> {
+    const { getRedis } = await import("../lib/redis.js");
+    const results = await Promise.allSettled([
+      // `unique_listeners` is no longer written; older tracks still have one.
+      getRedis().del(`play_count:${addressableId}`, `unique_listeners:${addressableId}`),
+      db.execute(sql`DELETE FROM app.music_play_daily WHERE addressable_id = ${addressableId}`),
+      db.execute(sql`DELETE FROM app.music_play_listeners WHERE addressable_id = ${addressableId}`),
+      revisionService.deleteRevisions(addressableId),
+      savedVersionService.releaseDeleted(addressableId),
+    ]);
+    for (const result of results) {
+      if (result.status === "fulfilled") continue;
+      console.error("[music] Failed to clear a deleted release's data:", (result.reason as Error).message);
+    }
+  },
+
+  /**
+   * Delete a release and everything the backend keeps for it. False when there
+   * is no such release; whatever is left under its address goes all the same.
+   */
   async deleteMusic(
     kind: number,
     pubkey: string,
@@ -931,6 +954,8 @@ export const musicService = {
   ) {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
     const { getRedis } = await import("../lib/redis.js");
+
+    const addressableId = `${kind}:${pubkey}:${slug}`;
 
     // Delete from relay.events and get the deleted rows
     const result = await db.execute(
@@ -941,6 +966,7 @@ export const musicService = {
           RETURNING id, tags`,
     );
     const deleted = result as unknown as { id: string; tags: string[][] }[];
+    await musicService.forgetRelease(addressableId);
     if (deleted.length === 0) return false;
 
     // Clean up Meilisearch and Redis for each deleted event
@@ -953,37 +979,23 @@ export const musicService = {
       await ms.index(indexName).deleteDocuments(docIds);
     } catch { /* doc may not exist */ }
 
-    // Construct the stable addressableId for play data cleanup
-    const addressableId = `${kind}:${pubkey}:${slug}`;
-
-    // Decrement genre/tag counts and clean up play/listener keys
-    for (const row of deleted) {
-      const tags = row.tags;
-      const genre = chipGenre(tags);
-      const hashtags = chipHashtags(tags);
-      // Only undo counts this event added (an unlisted or private one never did).
-      if (!(await redis.srem("music:counted_events", row.id))) continue;
-      if (genre) await redis.zincrby("music:genre_counts", -1, genre);
-      for (const t of hashtags) await redis.zincrby("music:tag_counts", -1, t);
+    // Decrement genre/tag counts. A failure must not stop the clean-up below:
+    // the rows just deleted were the only record of which files belong here.
+    try {
+      for (const row of deleted) {
+        const tags = row.tags;
+        const genre = chipGenre(tags);
+        const hashtags = chipHashtags(tags);
+        // Only undo counts this event added (an unlisted or private one never did).
+        if (!(await redis.srem("music:counted_events", row.id))) continue;
+        if (genre) await redis.zincrby("music:genre_counts", -1, genre);
+        for (const t of hashtags) await redis.zincrby("music:tag_counts", -1, t);
+      }
+      await redis.zremrangebyscore("music:genre_counts", "-inf", "0");
+      await redis.zremrangebyscore("music:tag_counts", "-inf", "0");
+    } catch (err) {
+      console.error("[music] Failed to undo genre and tag counts:", (err as Error).message);
     }
-    await redis.zremrangebyscore("music:genre_counts", "-inf", "0");
-    await redis.zremrangebyscore("music:tag_counts", "-inf", "0");
-
-    // Clean up play data from Redis (keyed by addressableId)
-    await redis.del(`play_count:${addressableId}`, `unique_listeners:${addressableId}`);
-    // Scan and delete daily play keys
-    let cursor = "0";
-    do {
-      const [next, keys] = await redis.scan(cursor, "MATCH", `daily_plays:${addressableId}:*`, "COUNT", 100);
-      cursor = next;
-      if (keys.length > 0) await redis.del(...keys);
-    } while (cursor !== "0");
-
-    // Clean up play data from PostgreSQL
-    db.execute(sql`DELETE FROM app.music_play_daily WHERE addressable_id = ${addressableId}`)
-      .catch((err) => console.error("[music] Failed to delete daily plays:", (err as Error).message));
-    db.execute(sql`DELETE FROM app.music_play_listeners WHERE addressable_id = ${addressableId}`)
-      .catch((err) => console.error("[music] Failed to delete listeners:", (err as Error).message));
 
     // Clean up uploaded files from disk + music_uploads table.
     // Extract sha256 hashes and cover URLs from the deleted event tags.

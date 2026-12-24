@@ -130,6 +130,44 @@ describe("GET /music/proposals/:pubkey/:slug on a private project", () => {
   });
 });
 
+describe("GET /music/proposals/outgoing", () => {
+  const outgoing = (viewer: string | null) =>
+    server.inject({
+      method: "GET",
+      url: "/music/proposals/outgoing",
+      headers: viewer ? { "x-auth-pubkey": viewer } : {},
+    });
+
+  it("lists the caller's own proposals with their answers, newest first", async () => {
+    await db.insert(musicProposals).values({
+      id: "declined-one",
+      proposalId: "req-declined",
+      addressableId: `31685:${MARCUS.pubkey}:req-declined`,
+      targetAlbum: target(PRIV),
+      proposerPubkey: MARCUS.pubkey,
+      ownerPubkey: LUNA.pubkey,
+      title: "listen request",
+      changes: [{ type: "grant_access", role: "viewer" }],
+      status: "rejected",
+      eventId: nanoid(16),
+      createdAt: Math.floor(Date.now() / 1000) + 5,
+      resolvedAt: 1_800_000_000,
+    });
+
+    const res = await outgoing(MARCUS.pubkey);
+    expect(res.statusCode).toBe(200);
+    const rows = res.json().data as { title: string; status: string; resolvedAt: number | null; proposerPubkey: string }[];
+    expect(rows[0]).toMatchObject({ title: "listen request", status: "rejected", resolvedAt: 1_800_000_000 });
+    expect(rows.map((r) => r.title).sort()).toEqual(["listen request", "public-one", "space-one"]);
+    expect(new Set(rows.map((r) => r.proposerPubkey))).toEqual(new Set([MARCUS.pubkey]));
+  });
+
+  it("is empty for the owner, who only received them, and 401 without a login", async () => {
+    expect((await outgoing(LUNA.pubkey)).json()).toEqual({ data: [] });
+    expect((await outgoing(null)).statusCode).toBe(401);
+  });
+});
+
 describe("GET /music/proposals/:pubkey/:slug on a space-scoped project", () => {
   it("lists for a member, 404s for a non-member and anon", async () => {
     expect((await list(SPACED, MARCUS.pubkey)).statusCode).toBe(200);

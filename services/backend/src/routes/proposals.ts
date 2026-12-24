@@ -55,6 +55,16 @@ export const proposalRoutes: FastifyPluginAsync = async (server) => {
     return { data: proposals };
   });
 
+  // GET /music/proposals/outgoing -- what the current user proposed or asked
+  // for, with the answer. The caller's own rows only.
+  server.get("/proposals/outgoing", async (request, reply) => {
+    const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
+    if (!pubkey) {
+      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    }
+    return { data: await proposalService.getOutgoingProposals(pubkey) };
+  });
+
   // POST /music/proposals/:id/resolve -- accept or reject
   server.post<{ Params: { id: string } }>(
     "/proposals/:id/resolve",
