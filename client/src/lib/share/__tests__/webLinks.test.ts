@@ -152,6 +152,12 @@ describe("eventWebLink", () => {
     expect(decoded.data).toEqual({ kind: 30023, pubkey: PK, identifier: "my-post", relays: [PUBLIC_RELAY_HINT] });
   });
 
+  it("names an addressable event by its id when its d-tag is longer than an naddr holds", () => {
+    const article = note({ kind: 30023, tags: [["d", "x".repeat(256)]] });
+    const decoded = nip19.decode(eventWebLink(article, []).slice(PUBLIC_WEB_ORIGIN.length + 1));
+    expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, author: PK, kind: 30023 });
+  });
+
   it("keeps the nostr: form for the note id", () => {
     const ref = eventNostrRef(note(), ["wss://nos.lol"]);
     expect(ref.startsWith("nostr:nevent1")).toBe(true);

@@ -70,4 +70,13 @@ describe("buildMusicLink", () => {
     }
     expect(buildMusicLink(`33123:${pk}:${"x".repeat(100)}`)).toContain("/music/album/");
   });
+
+  it("links a release by its event when its d-tag is too long for an naddr", () => {
+    const id = "e".repeat(64);
+    // 255 bytes is the most an naddr holds; "é" takes two of them.
+    expect(buildMusicLink(`31683:${pk}:${"é".repeat(127)}`, id)).toContain("/naddr1");
+    for (const slug of ["x".repeat(256), "é".repeat(128)]) {
+      expect(parsePlatformLink(buildMusicLink(`31683:${pk}:${slug}`, id)), slug).toMatchObject({ type: "event", id });
+    }
+  });
 });

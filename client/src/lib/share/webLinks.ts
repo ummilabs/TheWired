@@ -97,7 +97,12 @@ export interface AddressCoordinate {
 function eventEntity(event: ShareableEvent, relays: string[]): string {
   if (isAddressable(event.kind)) {
     const identifier = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    return nip19.naddrEncode({ kind: event.kind, pubkey: event.pubkey, identifier, relays });
+    try {
+      return nip19.naddrEncode({ kind: event.kind, pubkey: event.pubkey, identifier, relays });
+    } catch {
+      // An naddr holds 255 bytes of identifier. With a longer one the event
+      // goes by its id.
+    }
   }
   return nip19.neventEncode({ id: event.id, author: event.pubkey, kind: event.kind, relays });
 }
