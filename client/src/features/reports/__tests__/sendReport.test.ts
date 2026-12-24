@@ -11,6 +11,10 @@ const h = vi.hoisted(() => ({
   accepted: true,
   connected: true,
   signs: true,
+  signsAs: null as null | string,
+  /** Runs while the signer is asked, and while the relay is. */
+  whileSigning: null as null | (() => void),
+  whileSending: null as null | (() => void),
   api: vi.fn(async (_path: string, _opts?: unknown) => ({ data: {} })),
 }));
 
@@ -19,13 +23,16 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (event: UnsignedEvent) => {
     if (!h.signs) throw new Error("declined");
-    return { ...event, id: "1".repeat(64), sig: "2".repeat(128) };
+    h.whileSigning?.();
+    return { ...event, pubkey: h.signsAs ?? event.pubkey, id: "1".repeat(64), sig: "2".repeat(128) };
   },
 }));
 vi.mock("@/lib/nostr/relayManager", () => ({
   relayManager: {
+    onReconnect: () => () => {}, // the store asks for it while it loads
     publishWithConfirmation: async (event: { kind: number }, targets?: string[]) => {
       h.published.push({ event, targets });
+      h.whileSending?.();
       return h.connected ? (targets ?? []).map((relayUrl) => ({ relayUrl, success: h.accepted, message: "" })) : [];
     },
   },
@@ -33,6 +40,8 @@ vi.mock("@/lib/nostr/relayManager", () => ({
 vi.mock("@/lib/api/client", () => ({ api: h.api }));
 
 import { APP_RELAY } from "@/lib/nostr/constants";
+import { store } from "@/store";
+import { login } from "@/store/slices/identitySlice";
 import { buildReportEvent, sendReport } from "../sendReport";
 
 const ME = "a".repeat(64);
@@ -54,6 +63,8 @@ const event = (over: Partial<NostrEvent> = {}): NostrEvent => ({
 beforeEach(() => {
   h.published = [];
   h.accepted = h.connected = h.signs = true;
+  h.signsAs = h.whileSigning = h.whileSending = null;
+  store.dispatch(login({ pubkey: ME, signerType: "nip46" }));
   h.api.mockReset();
   h.api.mockResolvedValue({ data: {} });
 });
@@ -154,6 +165,33 @@ describe("where a report goes", () => {
     h.connected = false;
     h.api.mockRejectedValue(new Error("fetch failed"));
     await expect(sendReport(ME, { pubkey: THEM }, "spam", "")).rejects.toThrow("The Wired could not be reached");
+  });
+
+  describe("once another account is signed in", () => {
+    const OTHER = "e".repeat(64);
+    const switchAccount = () => void store.dispatch(login({ pubkey: OTHER, signerType: "nip46" }));
+    const report = () => sendReport(ME, { pubkey: THEM }, "spam", "");
+
+    it("goes nowhere if the signer took that long", async () => {
+      h.whileSigning = switchAccount;
+      await expect(report()).rejects.toThrow("You switched accounts in the meantime.");
+      expect(h.published).toEqual([]);
+      expect(h.api).not.toHaveBeenCalled();
+    });
+
+    // The API takes it from whoever signs the request.
+    it("does not go to the API as a report of that one", async () => {
+      h.accepted = false;
+      h.whileSending = switchAccount;
+      await expect(report()).rejects.toThrow("You switched accounts in the meantime.");
+      expect(h.api).not.toHaveBeenCalled();
+    });
+
+    it("is not sent with that one's signature", async () => {
+      h.signsAs = OTHER;
+      await expect(report()).rejects.toThrow("You switched accounts in the meantime.");
+      expect(h.published).toEqual([]);
+    });
   });
 
   it("sends nothing when the signer declines", async () => {

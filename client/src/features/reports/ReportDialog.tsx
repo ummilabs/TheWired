@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useStore } from "react-redux";
 import { Button } from "@/components/ui/Button";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
@@ -7,6 +8,7 @@ import { setMuted } from "@/features/mutes/setMuted";
 import { useProfile } from "@/features/profile/useProfile";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import { selectMuteRules } from "@/lib/content/muted";
+import type { RootState } from "@/store";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { addNotification } from "@/store/slices/notificationSlice";
 import type { ReportTarget } from "./ReportProvider";
@@ -32,13 +34,15 @@ function ReportDialogInner({ target, onClose }: { target: ReportTarget; onClose:
   const me = useAppSelector((s) => s.identity.pubkey);
   const muted = useAppSelector((s) => selectMuteRules(s).accounts.has(target.pubkey));
   const dispatch = useAppDispatch();
+  const store = useStore<RootState>();
   const [category, setCategory] = useState<ReportCategory | null>(null);
   const [note, setNote] = useState("");
   const [state, setState] = useState<"asking" | "sending" | "sent">("asking");
   const [problem, setProblem] = useState<string | null>(null);
 
   // A remote signer can take minutes to answer, so the dialog may be closed
-  // while a report is under way. A report that then fails is still announced.
+  // while a report is under way. A report that then fails is still announced,
+  // unless another account is signed in by then: it is not that one's news.
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
@@ -63,7 +67,7 @@ function ReportDialogInner({ target, onClose }: { target: ReportTarget; onClose:
       const reason = err instanceof Error ? err.message : "";
       setProblem(reason);
       setState("asking");
-      if (!open.current) {
+      if (!open.current && store.getState().identity.pubkey === me) {
         dispatch(
           addNotification({
             id: `report-${Date.now()}`,

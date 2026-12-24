@@ -3,6 +3,7 @@ import { api } from "@/lib/api/client";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { signWithAccount } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { store } from "@/store";
 import { EVENT_KINDS, type UnsignedEvent } from "@/types/nostr";
 import type { ReportTarget } from "./ReportProvider";
 
@@ -78,6 +79,14 @@ export function buildReportEvent(me: string, target: ReportTarget, category: Rep
   };
 }
 
+/** A signer can take minutes to answer. Whoever is signed in by then has
+ *  reported nobody. */
+function assertReporter(me: string, signedBy = me): void {
+  if (signedBy !== me || store.getState().identity.pubkey !== me) {
+    throw new Error("You switched accounts in the meantime.");
+  }
+}
+
 /** Sends a report. Resolves once the app's relay, or failing that its API, has
  *  taken it. Rejects with a sentence for the person otherwise. */
 export async function sendReport(me: string, target: ReportTarget, category: ReportCategory, note: string): Promise<void> {
@@ -85,8 +94,10 @@ export async function sendReport(me: string, target: ReportTarget, category: Rep
   const signed = await signWithAccount(report).catch(() => {
     throw new Error("Your signer did not sign the report.");
   });
+  assertReporter(me, signed.pubkey);
   const answers = await relayManager.publishWithConfirmation(signed, [APP_RELAY]);
   if (answers.some((a) => a.success)) return;
+  assertReporter(me); // the API files it as whoever signs the request
   await api("/reports", {
     method: "POST",
     body: { ...describe(target), category, note: report.content || undefined },

@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import type { RootState } from "@/store";
+import { login } from "@/store/slices/identitySlice";
 import type { NostrEvent } from "@/types/nostr";
 
 const h = vi.hoisted(() => ({
@@ -123,7 +124,8 @@ describe("ReportDialog", () => {
     expect(h.sendReport).toHaveBeenCalledTimes(2);
   });
 
-  it("tells the person about a report that fails after the dialog was closed", async () => {
+  /** Sends a report, closes the dialog and gives back what makes it fail. */
+  async function closeWhileSending() {
     let fail!: (err: Error) => void;
     h.sendReport.mockReturnValueOnce(new Promise<void>((_, reject) => (fail = reject)));
     const { store } = await openDialog();
@@ -131,12 +133,24 @@ describe("ReportDialog", () => {
     fireEvent.click(sendButton());
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
-    await act(async () => fail(new Error("Your signer did not sign the report.")));
+    return { store, fail: () => act(async () => fail(new Error("Your signer did not sign the report."))) };
+  }
+
+  it("tells the person about a report that fails after the dialog was closed", async () => {
+    const { store, fail } = await closeWhileSending();
+    await fail();
     await waitFor(() =>
       expect(store.getState().notifications.notifications[0]).toMatchObject({
         title: "Your report was not sent",
         body: "Your signer did not sign the report.",
       }),
     );
+  });
+
+  it("does not tell the account that signed in meanwhile", async () => {
+    const { store, fail } = await closeWhileSending();
+    act(() => void store.dispatch(login({ pubkey: "e".repeat(64), signerType: "nip46" })));
+    await fail();
+    expect(store.getState().notifications.notifications).toEqual([]);
   });
 });
