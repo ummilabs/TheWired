@@ -361,14 +361,16 @@ describe("zaps", () => {
     expect(bell()).toHaveLength(0);
   });
 
-  it("a muted person's zap raises nothing, nor does one whose comment has a muted word", async () => {
+  it("a muted person's zap raises nothing", async () => {
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
     evaluateActivityEvent(zapReceipt());
     await settled();
     expect(bell()).toHaveLength(0);
+  });
 
-    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "the note" }], createdAt: 2 }));
-    evaluateActivityEvent(zapReceipt({ amountMsat: 1_000_000 }));
+  it("a zap whose comment has a muted word raises nothing", async () => {
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "the note" }], createdAt: 1 }));
+    evaluateActivityEvent(zapReceipt());
     await settled();
     expect(bell()).toHaveLength(0);
   });

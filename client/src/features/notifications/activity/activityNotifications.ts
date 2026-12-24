@@ -24,8 +24,8 @@ import { feedWindowFor, type FeedWindow } from "./feedWindow";
 import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { loadSettings } from "@/features/settings/appSettingsStore";
-import { coveredText } from "@/lib/content/contentWarning";
 import { mutedBy, selectMuteRules } from "@/lib/content/muted";
+import { coveredText } from "@/lib/content/contentWarning";
 import { verifyZapToMe, type VerifiedZap } from "./zapGate";
 import {
   firstPublishedAt,
