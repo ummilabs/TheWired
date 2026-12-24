@@ -198,15 +198,4 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
     const removed = await pushService.unregisterDevice(pubkey, body.token);
     return { data: { removed } };
   });
-
-  /** POST /push/suppress — DEPRECATED no-op (docs/DM_WIRE_CONTRACT.md §7.3).
-   *  Self-wraps are now flagged by the relay from the publisher's NIP-42
-   *  identity, so the client no longer has to tell the server which wraps it
-   *  authored. Kept for one release so older mobile builds get a 200 instead
-   *  of a 404; remove afterwards. Still requires auth so it can't be probed. */
-  server.post("/suppress", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
-    return { data: { success: true, deprecated: true } };
-  });
 };
