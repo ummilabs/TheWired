@@ -74,8 +74,22 @@ pub struct Config {
     /// more than 100 REQs plus NEG chunk REQ/CLOSE pairs).
     /// `RELAY_RATE_COLD_START_MAX_MSGS` (900); never below `rate_max_msgs`.
     pub rate_cold_start_max_msgs: u32,
-    /// Concurrent connections per client IP. `RELAY_MAX_CONNS_PER_IP` (32); 0 = off.
+    /// Concurrent connections per client IP; an IPv6 client is counted by its
+    /// /64 (`protocol::conn_slots`). `RELAY_MAX_CONNS_PER_IP` (32); 0 = off.
     pub max_conns_per_ip: usize,
+    /// Concurrent connections in total. One over the cap is refused with HTTP
+    /// 503 before the WebSocket upgrade. `RELAY_MAX_CONNECTIONS` (5000); 0 = off.
+    pub max_connections: usize,
+    /// Events the relay accepts from one pubkey per window, over all its
+    /// connections (`protocol::rate_limit`: what is counted, and why).
+    /// `RELAY_PUBKEY_RATE_MAX_EVENTS` (1200); 0 = off.
+    pub pubkey_rate_max_events: u32,
+    /// `RELAY_PUBKEY_RATE_WINDOW_SECS` (60).
+    pub pubkey_rate_window_secs: u64,
+    /// Most `p` tags on an event of a kind whose `p` tags notify people
+    /// (`nostr::event::p_tags_capped`). Follow lists, other lists, gift wraps
+    /// and NIP-29 events are never capped. `RELAY_MAX_P_TAGS` (100); 0 = off.
+    pub max_p_tags: usize,
     /// Trust `X-Forwarded-For` for the client IP (set behind Caddy).
     /// `RELAY_TRUST_PROXY` = 1|true.
     pub trust_proxy: bool,
@@ -96,6 +110,24 @@ pub struct Config {
     /// linger — and keep counting toward `max_conns_per_ip` — until the TCP
     /// stack gives up. `RELAY_WS_IDLE_TIMEOUT_SECS` (90); 0 = never drop.
     pub ws_idle_timeout_secs: u64,
+
+    // ── What one connection may hold in memory ──
+    /// Drop a connection that takes longer than this to accept one frame: it
+    /// stopped reading, and everything queued behind the frame stays in
+    /// memory. `RELAY_WS_SEND_TIMEOUT_SECS` (15); 0 = wait forever.
+    pub ws_send_timeout_secs: u64,
+    /// Rows a REQ reads from the store at a time (1-500).
+    /// `RELAY_REQ_PAGE_ROWS` (100).
+    pub req_page_rows: i64,
+    /// Bytes of a REQ's answer held before they are sent (`protocol::stored`).
+    /// `RELAY_REQ_BUFFER_BYTES` (4 MiB).
+    pub req_buffer_bytes: usize,
+
+    // ── Shutdown ──
+    /// On SIGTERM: how long to wait for connections to finish what they are
+    /// doing and close. Keep it below the supervisor's own kill timeout
+    /// (Docker: 10 s). `RELAY_SHUTDOWN_TIMEOUT_SECS` (8).
+    pub shutdown_timeout_secs: u64,
 
     // ── Live fan-out ──
     /// Capacity of the global broadcast channel every connection reads live
@@ -138,10 +170,18 @@ impl Default for Config {
             rate_window_secs: 10,
             rate_cold_start_max_msgs: 900,
             max_conns_per_ip: 32,
+            max_connections: 5000,
+            pubkey_rate_max_events: 1200,
+            pubkey_rate_window_secs: 60,
+            max_p_tags: 100,
             trust_proxy: false,
             auth_relay_urls: Vec::new(),
             ws_ping_interval_secs: 30,
             ws_idle_timeout_secs: 90,
+            ws_send_timeout_secs: 15,
+            req_page_rows: 100,
+            req_buffer_bytes: 4 * 1024 * 1024,
+            shutdown_timeout_secs: 8,
             broadcast_capacity: 4096,
             resync_cooldown_secs: 10,
             db_max_connections: 20,
@@ -234,6 +274,10 @@ impl Config {
             rate_window_secs: env_or("RELAY_RATE_WINDOW_SECS", d.rate_window_secs),
             rate_cold_start_max_msgs: env_or("RELAY_RATE_COLD_START_MAX_MSGS", d.rate_cold_start_max_msgs),
             max_conns_per_ip: env_or("RELAY_MAX_CONNS_PER_IP", d.max_conns_per_ip),
+            max_connections: env_or("RELAY_MAX_CONNECTIONS", d.max_connections),
+            pubkey_rate_max_events: env_or("RELAY_PUBKEY_RATE_MAX_EVENTS", d.pubkey_rate_max_events),
+            pubkey_rate_window_secs: env_or("RELAY_PUBKEY_RATE_WINDOW_SECS", d.pubkey_rate_window_secs).max(1),
+            max_p_tags: env_or("RELAY_MAX_P_TAGS", d.max_p_tags),
             trust_proxy: env_bool("RELAY_TRUST_PROXY"),
             auth_relay_urls: std::env::var("RELAY_AUTH_RELAY_URLS")
                 .unwrap_or_default()
@@ -244,6 +288,10 @@ impl Config {
                 .collect(),
             ws_ping_interval_secs: env_or("RELAY_WS_PING_SECS", d.ws_ping_interval_secs),
             ws_idle_timeout_secs: env_or("RELAY_WS_IDLE_TIMEOUT_SECS", d.ws_idle_timeout_secs),
+            ws_send_timeout_secs: env_or("RELAY_WS_SEND_TIMEOUT_SECS", d.ws_send_timeout_secs),
+            req_page_rows: env_or("RELAY_REQ_PAGE_ROWS", d.req_page_rows),
+            req_buffer_bytes: env_or("RELAY_REQ_BUFFER_BYTES", d.req_buffer_bytes),
+            shutdown_timeout_secs: env_or("RELAY_SHUTDOWN_TIMEOUT_SECS", d.shutdown_timeout_secs),
             broadcast_capacity: env_or("RELAY_BROADCAST_CAPACITY", d.broadcast_capacity).max(1),
             resync_cooldown_secs: env_or("RELAY_RESYNC_COOLDOWN_SECS", d.resync_cooldown_secs),
             db_max_connections: env_or("RELAY_DB_MAX_CONNECTIONS", d.db_max_connections),

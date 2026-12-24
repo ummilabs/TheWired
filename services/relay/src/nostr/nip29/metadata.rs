@@ -1,7 +1,5 @@
-use tokio::sync::broadcast;
-
 use crate::db::Db;
-use crate::nostr::event::Event;
+use crate::protocol::live::{LiveEvent, LiveSender};
 use crate::relay_identity::RelayIdentity;
 
 /// Build the tags + content for a kind:39000 group metadata event.
@@ -82,7 +80,7 @@ async fn build_group_members(db: &Db, group_id: &str, is_private: bool) -> anyho
 async fn sign_store_broadcast(
     db: &Db,
     identity: &RelayIdentity,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     kind: i32,
     tags: Vec<Vec<String>>,
     content: &str,
@@ -98,7 +96,7 @@ async fn sign_store_broadcast(
     }
 
     if db.store_event(&event).await? {
-        let _ = broadcast_tx.send(event);
+        let _ = broadcast_tx.send(LiveEvent::shared(event));
     }
     Ok(())
 }
@@ -115,7 +113,7 @@ async fn sign_store_broadcast(
 pub async fn publish_group_metadata(
     db: &Db,
     identity: &RelayIdentity,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     group_id: &str,
 ) {
     let is_private = match build_group_metadata(db, group_id).await {

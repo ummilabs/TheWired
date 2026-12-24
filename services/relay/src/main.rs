@@ -23,5 +23,5 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::pool::create_pool_with(&config.database_url, &config.pool_settings()).await?;
     db::pool::run_migrations(&pool).await?;
 
-    server::run(config, db::Db::Pg(pool)).await
+    server::run_until(config, db::Db::Pg(pool), server::shutdown_signal()).await
 }

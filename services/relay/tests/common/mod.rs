@@ -26,6 +26,8 @@
 //! the default URL isn't reachable, so `cargo test` on a clean machine
 //! doesn't hard-fail.
 
+pub mod ws;
+
 use secp256k1::{Keypair, SecretKey};
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
@@ -34,6 +36,7 @@ use tokio::sync::OnceCell;
 use thewired_relay::{
     config::Config,
     nostr::event::Event,
+    protocol::live::LiveSender,
     relay_identity::RelayIdentity,
     server::AppState,
 };
@@ -71,6 +74,21 @@ pub async fn unreachable_pool() -> PgPool {
         .expect("lazy pool");
     pool.close().await;
     pool
+}
+
+/// The pool of [`setup_test_pool`], or leave the test when Postgres is not
+/// reachable.
+#[macro_export]
+macro_rules! pg_or_skip {
+    () => {
+        match $crate::common::setup_test_pool().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
+        }
+    };
 }
 
 /// Apply migrations once per test process, then TRUNCATE per-test state.
@@ -503,7 +521,7 @@ pub fn sign_music_track(identity: &TestIdentity, space_ids: &[&str], slug: &str)
 
 /// Build an AppState wired to the given pool. `relay_url` matches what
 /// the production server would compute for `ws://localhost:7777`.
-pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>) {
+pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, LiveSender) {
     make_app_state_with(pool, |_| {})
 }
 
@@ -512,8 +530,8 @@ pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>)
 pub fn make_app_state_with(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
-) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let mut config = Config {
         port: 7777,
         database_url: test_db_url(),
@@ -543,6 +561,7 @@ pub fn make_app_state_with(
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
@@ -552,7 +571,7 @@ pub fn make_app_state_with(
 /// or the first response can't be parsed (means we'd need to fix the test).
 pub async fn send_event(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     event: &Event,
 ) -> serde_json::Value {
     let event_json = serde_json::to_string(event).expect("serialize event");
