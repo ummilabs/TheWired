@@ -1231,11 +1231,17 @@ describe("running dispatcher: backlog", () => {
     expect(sent[1][0]).toMatchObject({ to: TOKEN, data: { eventId: wrap(1) } });
   });
 
-  /** Passes started, by the lock each one takes. */
+  /** Passes started, by the lock each one got. A kick that comes while the
+   *  last pass is still letting go of the lock is refused and asks again: that
+   *  is an attempt, not a pass, and a slow machine makes more of them. */
   function passCounter() {
     const set = vi.spyOn(getRedis(), "set");
     return {
-      count: () => set.mock.calls.filter(([key]) => key === "worker:lock:notificationDispatcher").length,
+      count: () =>
+        set.mock.calls.filter(
+          ([key], i) =>
+            key === "worker:lock:notificationDispatcher" && set.mock.settledResults[i]?.value === "OK",
+        ).length,
       restore: () => set.mockRestore(),
     };
   }
