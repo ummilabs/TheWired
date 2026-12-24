@@ -1,10 +1,11 @@
-import { describe, it, expect, beforeAll, afterEach, beforeEach, vi } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceRelays } from "../../src/db/schema/relays.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { config } from "../../src/config.js";
+import type { IngestSocket, RelayIngesterOptions } from "../../src/workers/relayConnectionManager.js";
 
 /**
  * Deterministic tests for the multi-relay manager using a controllable mock
@@ -66,11 +67,16 @@ function reqFrames(ws: MockWebSocket): unknown[][] {
 
 let stopFn: (() => Promise<void>) | null = null;
 
-async function startManager() {
+async function startManager(opts: RelayIngesterOptions = {}) {
   const { startRelayIngester } = await import("../../src/workers/relayConnectionManager.js");
   // The mock relays (`wss://ext.example`) resolve to nothing; the connect-time
   // dial guard is covered by relayDialGuard.test.ts and bypassed here.
-  const handle = startRelayIngester({ dialGuard: async (url) => ({ ok: true, url }) });
+  const handle = startRelayIngester({
+    dialGuard: async (url) => ({ ok: true, url }),
+    openSocket: (url) => new MockWebSocket(url) as unknown as IngestSocket,
+    fetchPubkey: async () => "relaykey",
+    ...opts,
+  });
   stopFn = handle.stop;
   return handle;
 }
@@ -89,17 +95,8 @@ async function insertSpaceWithRelay(spaceId: string, relayUrl: string, status = 
   await db.insert(spaceRelays).values({ relayUrl, spaceId, status, registeredBy: "creator" });
 }
 
-beforeAll(() => {
-  // Real fetch is stubbed to a NIP-11 doc with a relay pubkey.
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => ({ ok: true, json: async () => ({ pubkey: "relaykey" }) })),
-  );
-});
-
 beforeEach(() => {
   MockWebSocket.instances = [];
-  vi.stubGlobal("WebSocket", MockWebSocket);
   // Shrink timers/caps so the test runs in real time without long waits.
   process.env.INGEST_REFRESH_MS = "40";
   process.env.INGEST_RECONNECT_MS = "30";
@@ -115,6 +112,10 @@ afterEach(async () => {
   delete process.env.INGEST_REFRESH_MS;
   delete process.env.INGEST_RECONNECT_MS;
   delete process.env.INGEST_RATE_MAX;
+  delete process.env.INGEST_RATE_WINDOW_MS;
+  delete process.env.INGEST_STABLE_MS;
+  delete process.env.INGEST_BREAKER_FAILURES;
+  delete process.env.INGEST_BREAKER_MS;
 });
 
 function ownWs(): MockWebSocket {
@@ -508,5 +509,213 @@ describe("relay manager — per-relay cursor", () => {
     expect(await getRedis().get(key)).toBe("1234567");
     // The own-relay cursor key is untouched (separate from externals).
     expect(await getRedis().get("ingester:last_seen")).not.toBe("1234567");
+  });
+
+  it("never asks from a time that is still to come, nor keeps one", async () => {
+    const url = "wss://ext.ahead";
+    const key = `ingester:last_seen:${Buffer.from(url).toString("base64url")}`;
+    const now = () => Math.floor(Date.now() / 1000);
+    await getRedis().set(key, String(now() + 86_400));
+    await insertSpaceWithRelay("spaceA", url);
+    await startManager();
+    const ext = await waitForWs(url);
+    ext.simulateOpen();
+    await tick();
+    const [chat] = reqFrames(ext).filter((r) => r[1] === "ext-chat");
+    expect((chat[2] as { since: number }).since).toBeLessThanOrEqual(now());
+
+    ext.simulateMessage(["EVENT", "ext-chat", { id: "e2", pubkey: "relaykey", kind: 9, created_at: now() + 86_400, tags: [["h", "spaceA"]], content: "", sig: "s" }]);
+    await tick();
+    expect(Number(await getRedis().get(key))).toBeLessThanOrEqual(now());
+  });
+});
+
+describe("relay manager — backoff, pause and limits", () => {
+  const EXT = "wss://ext.failing";
+  const sockets = (url = EXT) => MockWebSocket.instances.filter((w) => w.url === url);
+  const nth = async (n: number, url = EXT) => {
+    await vi.waitFor(() => expect(sockets(url).length).toBeGreaterThanOrEqual(n), { timeout: 3000, interval: 2 });
+    return sockets(url)[n - 1];
+  };
+  const errorOf = async (url = EXT) =>
+    (await db.select().from(spaceRelays).where(eq(spaceRelays.relayUrl, url)))[0];
+  /** The waits the manager armed for reconnects, in order (jitter pinned). */
+  function reconnectWaits(): number[] {
+    vi.spyOn(Math, "random").mockReturnValue(1);
+    const waits: number[] = [];
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) => {
+      if (String(fn).includes("reconnectTimer")) {
+        waits.push(ms ?? 0);
+        return real(fn, 1); // no need to sit through it
+      }
+      return real(fn, ms, ...(rest as []));
+    }) as typeof setTimeout);
+    return waits;
+  }
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("keeps backing off for a relay that accepts the socket and then drops it", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "100";
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    for (let i = 1; i <= 4; i++) {
+      const ws = await nth(i);
+      ws.simulateOpen(); // opening used to reset the backoff
+      ws.close();
+    }
+    await nth(5);
+    expect(waits.slice(0, 4)).toEqual([30, 60, 120, 240]);
+  });
+
+  it("starts over after a connection that lasted, unless the relay was cut off for misbehaving", async () => {
+    process.env.INGEST_STABLE_MS = "20";
+    process.env.INGEST_BREAKER_FAILURES = "100";
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    (await nth(1)).simulateRefused();
+    (await nth(2)).simulateRefused();
+    const good = await nth(3);
+    good.simulateOpen();
+    await new Promise((r) => setTimeout(r, 40));
+    good.close();
+    const flooder = await nth(4);
+    flooder.simulateOpen();
+    await new Promise((r) => setTimeout(r, 40));
+    for (let i = 0; i < 6; i++) flooder.simulateMessage(["NOTICE", "spam"]);
+    expect(flooder.closed).toBe(true);
+    await nth(5);
+    //                refused  refused  lasted  lasted, but flooded
+    expect(waits).toEqual([30, 60, 30, 60]);
+  });
+
+  it("adds jitter: never longer than the backoff, never shorter than half", async () => {
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    vi.mocked(Math.random).mockReturnValue(0);
+    await startManager();
+    (await nth(1)).simulateRefused();
+    await nth(2);
+    expect(waits[0]).toBe(15);
+  });
+
+  it("pauses an external relay that keeps failing, gives it one try per pause, and records why", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "3";
+    process.env.INGEST_BREAKER_MS = "5000";
+    process.env.INGEST_STABLE_MS = "20";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    for (let i = 1; i <= 4; i++) (await nth(i)).simulateRefused();
+    const recovered = await nth(5);
+    expect(waits).toEqual([30, 60, 5000, 5000]);
+    expect(warn.mock.calls.filter(([m]) => String(m).includes("pausing relay"))).toHaveLength(1);
+    await vi.waitFor(async () => expect((await errorOf()).lastError).toMatch(/paused after 3/));
+
+    // The try after a pause works and lasts: back to normal.
+    recovered.simulateOpen();
+    await new Promise((r) => setTimeout(r, 40));
+    recovered.close();
+    await nth(6);
+    expect(waits[4]).toBe(30);
+  });
+
+  it("never pauses the own relay", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "2";
+    process.env.INGEST_BREAKER_MS = "5000";
+    const waits = reconnectWaits();
+    await startManager();
+    for (let i = 1; i <= 5; i++) (await nth(i, config.relayUrl)).simulateRefused();
+    await nth(6, config.relayUrl);
+    expect(waits).toEqual([30, 60, 120, 240, 480]);
+  });
+
+  it("subscribing again for a changed space list is not a failure", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "2";
+    process.env.INGEST_BREAKER_MS = "60000";
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    for (let i = 1; i <= 4; i++) {
+      const ws = await nth(i);
+      ws.simulateOpen();
+      await tick();
+      await insertSpaceWithRelay(`more${i}`, EXT); // the 40 ms reconcile bounces the socket
+      await vi.waitFor(() => expect(ws.closed).toBe(true));
+    }
+    await nth(5);
+    expect(waits).toEqual([30, 30, 30, 30]);
+  });
+
+  it("does not forgive a flood because the socket was being closed to subscribe again", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "100";
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    (await nth(1)).simulateRefused();
+    const ws = await nth(2);
+    ws.simulateOpen();
+    await tick();
+    // The far side takes its time to close, and floods meanwhile.
+    const finish = ws.close.bind(ws);
+    const asked = vi.spyOn(ws, "close").mockImplementationOnce(() => {});
+    await insertSpaceWithRelay("spaceB", EXT);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    ws.close = finish;
+    for (let i = 0; i < 6; i++) ws.simulateMessage(["NOTICE", "spam"]);
+    await nth(3);
+    expect(waits).toEqual([30, 60]);
+  });
+
+  it("counts every frame, not only events, and ignores what a cut-off relay still sends", async () => {
+    await insertSpaceWithRelay("spaceA", EXT);
+    await startManager();
+    const ws = await nth(1);
+    ws.simulateOpen();
+    await tick();
+    for (let i = 0; i < 5; i++) ws.simulateMessage(["EOSE", "ext-chat"]);
+    expect(ws.closed).toBe(false);
+    ws.simulateMessage(["NOTICE", "one too many"]);
+    expect(ws.closed).toBe(true);
+
+    const late = 1_234_999;
+    ws.simulateMessage(["EVENT", "ext-chat", { id: "e", pubkey: "p", kind: 9, created_at: late, tags: [["h", "spaceA"]], content: "", sig: "s" }]);
+    await tick();
+    expect(await getRedis().get(`ingester:last_seen:${Buffer.from(EXT).toString("base64url")}`)).not.toBe(String(late));
+  });
+
+  it("starts over instead of idling when the cursor cannot be read", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await startManager();
+    const own = await nth(1, config.relayUrl);
+    vi.spyOn(getRedis(), "get").mockRejectedValueOnce(new Error("redis away"));
+    own.simulateOpen();
+    await vi.waitFor(() => expect(own.closed).toBe(true));
+    expect(String(error.mock.calls[0][0])).toContain("could not subscribe");
+    const second = await nth(2, config.relayUrl);
+    second.simulateOpen();
+    await vi.waitFor(() => expect(reqFrames(second).length).toBeGreaterThan(0));
+  });
+
+  it("stop() waits for writes already started, and nothing arriving later is handled", async () => {
+    await insertSpaceWithRelay("spaceA", EXT);
+    let refuse!: (v: { ok: boolean; reason: string }) => void;
+    const handle = await startManager({ dialGuard: () => new Promise((r) => (refuse = r)) });
+    await vi.waitFor(() => expect(refuse).toBeTypeOf("function"));
+    refuse({ ok: false, reason: "private" });
+    await Promise.resolve();
+    await handle.stop();
+    // Not "eventually": the row is written by the time stop() resolves.
+    expect((await errorOf()).lastError).toMatch(/dial refused/);
+
+    const own = (await nth(1, config.relayUrl))!;
+    const set = vi.spyOn(getRedis(), "set");
+    own.simulateMessage(["EVENT", "ingester", { id: "e", pubkey: "p", kind: 1, created_at: 5, tags: [], content: "", sig: "s" }]);
+    expect(set).not.toHaveBeenCalled();
   });
 });

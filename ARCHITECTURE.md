@@ -891,6 +891,9 @@ Built with **axum + tokio + sqlx**. Ships as one `thewired-relay` crate with two
 - `src/nostr/nip29/` -- NIP-29 group logic
 - `src/protocol/handler.rs` -- WebSocket message routing, broadcast after store
 - `src/protocol/subscription.rs` -- Subscription lifecycle with `matching_subs()` for broadcast
+- `src/protocol/live.rs` -- The live event shared by all connections, serialized once
+- `src/protocol/stored.rs`, `outbox.rs` -- A REQ's stored events: read in pages, written to the socket as they are read
+- `src/protocol/conn_slots.rs`, `rate_limit.rs`, `runtime.rs` -- Connection caps, per-pubkey event budget, stop signal
 - `src/protocol/nip42.rs` -- AUTH challenge/response
 - `src/protocol/nip50.rs` -- Full-text search queries
 - `src/db/event_store.rs` -- Event persistence with dynamic parameterized query building

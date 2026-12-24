@@ -21,6 +21,7 @@ import { pushService, MAX_DEVICES_PER_PUBKEY } from "../../src/services/pushServ
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { TEST_PUSH } from "../../src/routes/push.js";
 import { getRedis } from "../../src/lib/redis.js";
+import { config } from "../../src/config.js";
 
 let server: FastifyInstance;
 const TOKEN = "ExponentPushToken[abc123_-XYZ]";
@@ -54,6 +55,15 @@ describe("POST /push/devices", () => {
     expect(bad.statusCode).toBe(400);
     const badPlatform = await register(LUNA.pubkey, { platform: "web" });
     expect(badPlatform.statusCode).toBe(400);
+  });
+
+  it("refuses raw APNs and FCM tokens: nothing here can send to one", async () => {
+    for (const provider of ["apns", "fcm"]) {
+      const res = await register(LUNA.pubkey, { provider, token: "a".repeat(64) });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.stringify(res.json())).toContain("provider");
+    }
+    expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(0);
   });
 
   it("registers once, heartbeats on re-register, and rebinds to a new pubkey", async () => {
@@ -260,13 +270,31 @@ describe("GET /push/devices (diagnostics)", () => {
     expect(data.lastDm).toEqual({ at: expect.any(Number), outcome: "queued" });
     expect(data.lastDm.at).toBeGreaterThanOrEqual(before);
     expect(typeof data.ingestLastWrapAt).toBe("number");
-    expect(data.ingestLastWrapAt).toBeGreaterThanOrEqual(before);
 
     // lastDm is per account; ingestLastWrapAt is the ingester's, global.
     const other = await server.inject({ method: "GET", url: "/push/devices", headers: { "x-auth-pubkey": MARCUS.pubkey } });
     expect(other.json().data.lastDm).toBeNull();
     expect(other.json().data.ingestLastWrapAt).toBe(data.ingestLastWrapAt);
     await getRedis().del(`notif:lastdm:${LUNA.pubkey}`, "ingest:lastwrap");
+  });
+
+  it("gives the exact time of the last wrap to platform admins, and its half day to everyone else", async () => {
+    const at = Date.UTC(2026, 11, 24, 17, 42, 31, 250);
+    await getRedis().set("ingest:lastwrap", String(at));
+    const seenBy = async (pubkey: string) =>
+      (await server.inject({ method: "GET", url: "/push/devices", headers: { "x-auth-pubkey": pubkey } })).json()
+        .data.ingestLastWrapAt;
+
+    const mutableConfig = config as unknown as { adminPubkeys: string[] };
+    const savedAdmins = mutableConfig.adminPubkeys;
+    mutableConfig.adminPubkeys = [MARCUS.pubkey];
+    try {
+      expect(await seenBy(MARCUS.pubkey)).toBe(at);
+      expect(await seenBy(LUNA.pubkey)).toBe(Date.UTC(2026, 11, 24, 12));
+    } finally {
+      mutableConfig.adminPubkeys = savedAdmins;
+      await getRedis().del("ingest:lastwrap");
+    }
   });
 });
 
@@ -291,5 +319,13 @@ describe("POST /push/test", () => {
     const again = await server.inject({ method: "POST", url: "/push/test", headers: { "x-auth-pubkey": LUNA.pubkey }, payload: {} });
     expect(again.statusCode).toBe(429);
     await getRedis().del(`notif:test:${LUNA.pubkey}`);
+  });
+});
+
+describe("web push subscriptions without an identity", () => {
+  it.each(["POST", "DELETE"] as const)("%s /push/subscribe answers 401, not a 200 with an error in it", async (method) => {
+    const res = await server.inject({ method, url: "/push/subscribe", payload: { endpoint: "https://push.example/x" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "Authentication required", code: "UNAUTHORIZED" });
   });
 });

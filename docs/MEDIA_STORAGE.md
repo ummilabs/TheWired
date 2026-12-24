@@ -98,7 +98,9 @@ served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 `authorizeBlobRead(sha, {tk, viewer})` guards `GET`/`HEAD /<sha>[.<ext>]`,
 `?w=` variants and every `/hls/<sha>/…` route.
 
-- **Music check**: unchanged (`blobAccess.getProtectedRefsForBlob`).
+- **Music check**: `blobAccess.getMusicBlobStatus`, by the rules of
+  [MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md) §Blob protection. A file whose
+  protected release is gone stays closed to everyone but its owners.
 - **Scope check**: public if any owner is `public`, or every owner is
   `neutral` / there are no owners, or an owner has published the bytes in a
   public music event (someone re-uploading a public release into their space

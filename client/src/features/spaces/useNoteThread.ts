@@ -1,8 +1,8 @@
 import { useEffect, useMemo } from "react";
 import { useAppSelector } from "../../store/hooks";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
-import type { NostrEvent } from "../../types/nostr";
 
 /** Load and select replies for a note, subscribing when expanded */
 export function useNoteThread(eventId: string, expanded: boolean) {
@@ -12,7 +12,7 @@ export function useNoteThread(eventId: string, expanded: boolean) {
   });
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const replyIds = useAppSelector((s) => s.events.replies[eventId]);
-  const entities = useAppSelector((s) => s.events.entities);
+  const replyEvents = useEventsByIds(replyIds);
 
   // For Friends Feed and read-only spaces, replies live on repliers' relays,
   // not a single host relay — use all read relays (undefined).
@@ -34,6 +34,7 @@ export function useNoteThread(eventId: string, expanded: boolean) {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [1], "#e": [eventId], limit: 50 }],
       relayUrls,
+      priority: "view",
     });
 
     return () => {
@@ -41,13 +42,10 @@ export function useNoteThread(eventId: string, expanded: boolean) {
     };
   }, [expanded, eventId, relayUrls, isFriendsFeed, isReadOnly, activeSpace?.hostRelay]);
 
-  const replies = useMemo(() => {
-    if (!replyIds || replyIds.length === 0) return [];
-    return replyIds
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
-      .sort((a, b) => a.created_at - b.created_at);
-  }, [replyIds, entities]);
+  const replies = useMemo(
+    () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
+    [replyEvents],
+  );
 
   return { replies, replyCount: replyIds?.length ?? 0 };
 }

@@ -1,3 +1,21 @@
+use crate::db::Db;
+
+/// Is any of `ids` a platform space (a row of the backend's `app.spaces`)?
+/// Everything in one is members-only, so an anonymous reader gets nothing.
+/// The embedded relay has no platform spaces.
+pub async fn any_platform_space(db: &Db, ids: &[String]) -> anyhow::Result<bool> {
+    match db {
+        Db::Pg(pool) => {
+            Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM app.spaces WHERE id = ANY($1))")
+                .bind(ids)
+                .fetch_one(pool)
+                .await?)
+        }
+        #[cfg(feature = "embedded")]
+        Db::Sqlite(_) => Ok(false),
+    }
+}
+
 /// Generate a NIP-42 AUTH challenge
 pub fn generate_challenge() -> String {
     let bytes: [u8; 32] = rand::random();

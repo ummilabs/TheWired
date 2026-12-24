@@ -79,8 +79,15 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
 
 - On join each participant generates a random 32-byte key (index 0), installs it,
   and sends it to every co-participant as a **kind-20016 `media_key` envelope**
-  (docs/DM_WIRE_CONTRACT.md §2): NIP-17 gift wrap to the recipient's pubkey via
-  their kind-10050 inbox relays (APP_RELAY fallback), no self-wrap, the wrap
+  (docs/DM_WIRE_CONTRACT.md §2): NIP-17 gift wrap to the recipient's pubkey,
+  published to APP_RELAY, where every client reads its wraps, and to the space's
+  host relay. The recipient's kind-10050 inbox relays are asked only when
+  APP_RELAY is down or has not taken the wrap within 1.5 s (well before the
+  switch below): a room sends a wrap per member and repeats it, which public
+  relays rate-limit. For a recipient without a kind-10050 list those are our
+  own write relays. The repeat takes the same route: a listener whose APP_RELAY
+  socket is down gets the stored wrap when it is back within 45 s (why not the
+  inbox relays: DM_WIRE_CONTRACT, 1.10.0). No self-wrap, the wrap
   expiring 45 s after it is built (DM_WIRE_CONTRACT §5; under the backend's
   60-s push line, so a key never rings a phone). Content:
   `{ v:1, room:"<spaceId>:<channelId>", keys:[{ idx, key:<64 hex> }], ts:<sender ms> }`.
@@ -140,7 +147,8 @@ sizes/timing. Does not defend against a compromised **client** (keys live in the
 worker; the app sees plaintext) or a dishonest roster: the backend mints tokens,
 so it controls who is *listed*; E2EE ensures an unauthorized participant gets
 ciphertext, and `/voice/dm-token` additionally binds a `dm:<roomId>` to its first
-two parties (403 for anyone else). Server-side recording, egress, HLS,
+two parties (403 for anyone else, and no token at all, 503, while that binding
+cannot be recorded). Server-side recording, egress, HLS,
 transcription or agents are **impossible** on encrypted rooms — by design.
 
 ## 6. Rollout: mandatory, with a gate and an update path

@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::broadcast;
 
 macro_rules! pool_or_skip {
     () => {
@@ -48,7 +48,7 @@ fn auth_event(who: &TestIdentity, relay_url: &str, challenge: &str) -> Event {
 }
 
 /// Send an AUTH frame on a fresh connection; returns (accepted, authed pubkey after).
-async fn try_auth(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, ev: &Event) -> (bool, Option<String>) {
+async fn try_auth(state: &Arc<AppState>, tx: &LiveSender, ev: &Event) -> (bool, Option<String>) {
     let subs = Arc::new(tokio::sync::Mutex::new(SubscriptionManager::new()));
     let mut authed: Option<String> = None;
     let mut memberships: HashSet<String> = HashSet::new();

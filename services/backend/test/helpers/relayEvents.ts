@@ -32,6 +32,8 @@ export async function ensureRelayEventsTable(): Promise<void> {
   // wraps by p_tags).
   await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS p_tags TEXT[]`);
   await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS e_tags TEXT[]`);
+  // When the relay stored the row (server time).
+  await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
 }
 
 /** Empty the relay moderation tables (not truncated by the global setup). */

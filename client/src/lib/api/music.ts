@@ -179,15 +179,16 @@ export async function getMusicAccess(addressableId: string): Promise<MusicAccess
  */
 export async function reportPlay(addressableId: string): Promise<void> {
   const url = `${getApiBaseUrl()}/music/play`;
+  const body = JSON.stringify({ trackId: addressableId });
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
+  Object.assign(headers, await buildAuthHeaders(url, "POST", { body }));
 
   fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ trackId: addressableId }),
+    body,
   }).catch(() => {
     // fire-and-forget, don't block playback
   });

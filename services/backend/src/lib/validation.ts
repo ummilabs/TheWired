@@ -41,3 +41,10 @@ export const limitParam = (def: number, max: number) =>
 
 /** Optional non-negative offset */
 export const offsetParam = z.coerce.number().int().min(0).default(0);
+
+/** The most roles, onboarding questions, answers to one question and to-dos a
+ *  space keeps. A new order names every one of them, so it takes as many. */
+export const MAX_ORDERED_ITEMS = 200;
+
+/** The new order of such a list, as ids. */
+export const orderedIds = z.array(z.string().max(128)).min(1).max(MAX_ORDERED_ITEMS);

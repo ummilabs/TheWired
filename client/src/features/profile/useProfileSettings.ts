@@ -65,6 +65,7 @@ export function useProfileSettings(pubkey: string | null) {
         },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
       onEvent: (event: NostrEvent) => {
         if (cancelled) return;
         // Addressable events: keep the newest created_at
