@@ -75,6 +75,7 @@ describe("preferencesAllow (pure)", () => {
     mutedSpaces: [] as string[],
     replies: true,
     reactions: true,
+    reposts: false,
     zaps: true,
     releases: true,
     friendRequests: true,
@@ -123,6 +124,19 @@ describe("preferencesAllow (pure)", () => {
     expect(preferencesAllow({ ...base, musicUpdates: false }, "music_update", undefined)).toBe(false);
     expect(preferencesAllow({ ...base, releases: false }, "music_update", undefined)).toBe(true);
     expect(preferencesAllow(base, "chat", { spaceId: "s1" })).toBe(true);
+  });
+
+  it("reposts have their own switch, off until a client turns it on", () => {
+    const repost = { repost: true };
+    // Nothing on record, or a client that never sent the field.
+    expect(preferencesAllow(undefined, "reaction", repost)).toBe(false);
+    expect(preferencesAllow(base, "reaction", repost)).toBe(false);
+    expect(preferencesAllow({ ...base, reposts: true }, "reaction", repost)).toBe(true);
+    // Neither switch speaks for the other.
+    expect(preferencesAllow({ ...base, reposts: true, reactions: false }, "reaction", repost)).toBe(true);
+    expect(preferencesAllow({ ...base, reposts: true, reactions: false }, "reaction", undefined)).toBe(false);
+    expect(preferencesAllow(undefined, "reaction", undefined)).toBe(true);
+    expect(preferencesAllow({ ...base, reposts: true, enabled: false }, "reaction", repost)).toBe(false);
   });
 
   it("a space-chat push answers to the mentions switch, not to the unread-badge one", () => {
@@ -204,6 +218,7 @@ describe("enqueueNotification", () => {
 
   it("a repost is not held back by the same person's like", async () => {
     await givePhone(LUNA.pubkey);
+    await putPrefs({ reposts: true });
     const who = { actor: "b".repeat(64), targetEventId: "e".repeat(64) };
     expect(await enqueueNotification(intent("reaction", { eventId: "l1", ...who }))).toBe(true);
     expect(await enqueueNotification(intent("reaction", { eventId: "p1", repost: true, ...who }))).toBe(true);

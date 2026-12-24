@@ -38,21 +38,23 @@ export const EVENT_SEEN_SEC = 3 * 86_400;
 
 /** A person can react to one note with several emoji (clients allow it, as
  *  chat does): the first reaction pushes, more from the same person on the
- *  same note inside this window stay in the activity feed. A repost answers
- *  to the same switch but says something else, so it is not held back. */
+ *  same note inside this window stay in the activity feed. A repost says
+ *  something else (and has its own switch), so it is not held back. */
 export const REACTION_DEDUPE_SEC = 600;
 
 type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
- *  Missing row = everything on. Exported for tests. */
+ *  Missing row = everything on, except reposts: those are off until a client
+ *  that knows the switch turns them on. Exported for tests. */
 export function preferencesAllow(
   p: Prefs | undefined,
   type: string,
   data: Record<string, unknown> | undefined,
   nowMs = Date.now(),
 ): boolean {
-  if (!p) return true;
+  const repost = type === "reaction" && data?.repost === true;
+  if (!p) return !repost;
   if (!p.enabled) return false;
   if (p.dndUntil != null && p.dndUntil > nowMs) return false;
 
@@ -64,7 +66,7 @@ export function preferencesAllow(
       if (!p.replies) return false;
       break;
     case "reaction":
-      if (!p.reactions) return false;
+      if (!(repost ? p.reposts : p.reactions)) return false;
       break;
     case "zap":
       if (!p.zaps) return false;
