@@ -11,6 +11,19 @@ import type { Batching } from "./batching";
 
 const EVENT_ID = /^[0-9a-f]{64}$/;
 
+/** The posts a deletion takes away by their id. Not here: chat messages, which
+ *  are hidden, reactions and votes, which are counted and not stored, and what
+ *  sits at an address, which only a deletion of that address takes away. */
+export const DELETED_BY_ID: ReadonlySet<number> = new Set([
+  EVENT_KINDS.SHORT_TEXT,
+  EVENT_KINDS.REPOST,
+  EVENT_KINDS.POLL,
+  EVENT_KINDS.PICTURE,
+  EVENT_KINDS.VIDEO_HORIZONTAL,
+  EVENT_KINDS.VIDEO_VERTICAL,
+  EVENT_KINDS.LIVE_CHAT,
+]);
+
 /**
  * kind:5 (NIP-09) deletions: the `case EVENT_KINDS.DELETION` of `indexEvent`.
  * Synchronous on purpose: `indexEvent` calls it without awaiting, exactly as
@@ -115,12 +128,10 @@ export function createDeletionIndexer(ctx: PipelineContext, batching: Batching) 
               dispatch(removeEvent(tag[1]));
               dispatch(trackDeletedNote(tag[1]));
               dispatch(removePoll(tag[1]));
-            } else if (refEvent.kind === EVENT_KINDS.SHORT_TEXT) {
-              dispatch(removeNote({ pubkey: event.pubkey, eventId: tag[1] }));
-              dispatch(removeEvent(tag[1]));
-              dispatch(trackDeletedNote(tag[1]));
-            } else if (refEvent.kind === EVENT_KINDS.REPOST) {
-              dispatch(removeRepost({ pubkey: event.pubkey, eventId: tag[1] }));
+            } else if (DELETED_BY_ID.has(refEvent.kind)) {
+              const entry = { pubkey: event.pubkey, eventId: tag[1] };
+              if (refEvent.kind === EVENT_KINDS.SHORT_TEXT) dispatch(removeNote(entry));
+              if (refEvent.kind === EVENT_KINDS.REPOST) dispatch(removeRepost(entry));
               dispatch(removeEvent(tag[1]));
               dispatch(trackDeletedNote(tag[1]));
             }
