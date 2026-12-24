@@ -162,6 +162,10 @@ export class RelayConnection {
   private heldReqs = new Map<string, NostrFilter[]>();
   private everChallenged = false;
   private authWedgeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The challenge the signer is working on, and whether it was asked for
+   *  again meanwhile (see tryAuth). */
+  private signingChallenge: string | null = null;
+  private authAskedAgain = false;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
 
@@ -487,13 +491,23 @@ export class RelayConnection {
 
   /** Attempt to answer the cached AUTH challenge. Safe to call multiple times.
    *  Used both at challenge-receipt time and after login, to handle the case
-   *  where the relay connected before the user's signer was ready. */
+   *  where the relay connected before the user's signer was ready.
+   *
+   *  One signature per challenge at a time: a bunker or an extension can take
+   *  a minute, and every read the relay refuses until then ends up here. A
+   *  call made meanwhile counts only if that signature never comes. */
   tryAuth(): void {
     const challenge = this.pendingAuthChallenge;
     const wsOpen = this.ws?.readyState === WebSocket.OPEN;
     // No challenge cached, callback not wired, or WS not open: caller will
     // retry on the next replay. Silent — `replayAuth` already logs a summary.
     if (!challenge || !this.onAuth || !wsOpen) return;
+    if (this.signingChallenge === challenge) {
+      this.authAskedAgain = true;
+      return;
+    }
+    this.signingChallenge = challenge;
+    this.authAskedAgain = false;
 
     this.onAuth(challenge, this.url).then((signedEvent) => {
       if (!signedEvent) {
@@ -516,6 +530,11 @@ export class RelayConnection {
       this.lastAuthEventId = signedEvent.id;
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
+    }).finally(() => {
+      if (this.signingChallenge !== challenge) return; // a newer one took over
+      this.signingChallenge = null;
+      // Does nothing once the challenge was answered.
+      if (this.authAskedAgain) this.tryAuth();
     });
   }
 
