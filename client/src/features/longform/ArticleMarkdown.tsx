@@ -45,7 +45,9 @@ const components: Components = {
     ),
 };
 
-const remarkPlugins = [remarkGfm, remarkRealHost];
+/** What counts as Markdown in an article, here and in the rich text editor. */
+const syntax = [remarkGfm];
+const remarkPlugins = [...syntax, remarkRealHost];
 const rehypePlugins = [rehypeHighlight];
 
 export function ArticleMarkdown({ content }: { content: string }) {
@@ -61,4 +63,36 @@ export function ArticleMarkdown({ content }: { content: string }) {
       </Markdown>
     </div>
   );
+}
+
+/** A node of the tree an article is drawn from. */
+export interface MdNode {
+  type: string;
+  children?: MdNode[];
+  value?: string;
+  identifier?: string;
+  url?: string;
+  title?: string | null;
+  alt?: string | null;
+  depth?: number;
+  ordered?: boolean | null;
+  start?: number | null;
+  spread?: boolean | null;
+  checked?: boolean | null;
+  lang?: string | null;
+  meta?: string | null;
+}
+
+/**
+ * The tree an article is drawn from. The rich text editor opens articles with
+ * it, so both read them the same way. `Markdown` is called for its parser alone.
+ */
+export function parseArticle(content: string): MdNode {
+  let tree: MdNode = { type: "root" };
+  const keep = () => (root: MdNode) => {
+    tree = root;
+    return { type: "root", children: [] };
+  };
+  Markdown({ children: content, remarkPlugins: [...syntax, keep] });
+  return tree;
 }

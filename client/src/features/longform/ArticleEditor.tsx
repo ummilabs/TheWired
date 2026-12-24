@@ -148,8 +148,14 @@ export function ArticleEditor({
   const [spaceId, setSpaceId] = useState(start.spaceId);
   const [channelId, setChannelId] = useState(start.channelId);
 
-  // WYSIWYG by default — the friendly, no-markdown surface.
+  // WYSIWYG by default — the friendly, no-markdown surface. It turns away an
+  // article it would lose a part of; that one is edited as Markdown.
   const [view, setView] = useState<ViewMode>("rich");
+  const [notKept, setNotKept] = useState<string | null>(null);
+  const openAsMarkdown = useCallback((what: string) => {
+    setNotKept(what);
+    setView("markdown");
+  }, []);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A resumed draft loads from IndexedDB after mount; until then autosave is held
@@ -232,18 +238,19 @@ export function ArticleEditor({
         const ctx = uploadContext;
         const res = await uploadWithContext(img, ctx);
         recordUpload(res.url, ctx);
-        const ta = textareaRef.current;
-        const cur = ta?.value ?? content;
-        const pos = ta ? ta.selectionStart : cur.length;
-        const before = cur.slice(0, pos);
-        const after = cur.slice(pos);
-        const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
-        setContent(`${before}${lead}![](${res.url})\n${after}`);
+        const cursor = textareaRef.current?.selectionStart;
+        // Into the text as it is now: the rich editor may be open by the time
+        // the upload is done, with more typed there.
+        setContent((now) => {
+          const before = now.slice(0, cursor);
+          const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+          return `${before}${lead}![](${res.url})\n${now.slice(before.length)}`;
+        });
       } catch {
         setError("Couldn't upload pasted image");
       }
     },
-    [content, uploadContext, recordUpload],
+    [uploadContext, recordUpload],
   );
 
   const handlePublish = useCallback(async () => {
@@ -362,7 +369,10 @@ export function ArticleEditor({
               return (
                 <button
                   key={b.id}
-                  onClick={() => setView(b.id)}
+                  onClick={() => {
+                    setNotKept(null);
+                    setView(b.id);
+                  }}
                   title={b.title}
                   className={`rounded-md px-2 py-1 transition-colors ${
                     view === b.id ? "bg-primary/20 text-primary" : "text-soft hover:text-heading"
@@ -432,6 +442,12 @@ export function ArticleEditor({
 
             <hr className="my-5 border-border" />
 
+            {notKept && (
+              <p role="status" className="mb-3 text-xs text-soft">
+                The rich text view can't keep {notKept}, so this article is open in Markdown.
+              </p>
+            )}
+
             {/* Body editor — WYSIWYG (default) or raw Markdown source */}
             {view === "rich" ? (
               <Suspense
@@ -442,8 +458,11 @@ export function ArticleEditor({
                 }
               >
                 <RichArticleEditor
+                  // A new one for a loaded draft: undo must not lead back to an empty article.
+                  key={String(hydrated)}
                   value={content}
                   onChange={setContent}
+                  onNotKept={openAsMarkdown}
                   uploadContext={uploadContext}
                   onUploaded={recordUpload}
                   placeholder="Write your article — use the toolbar to format, or paste images directly."

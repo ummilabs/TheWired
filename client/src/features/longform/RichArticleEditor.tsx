@@ -1,10 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useEditor, EditorContent, type Editor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Link from "@tiptap/extension-link";
-import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
-import { Markdown } from "tiptap-markdown";
 import {
   Bold,
   Italic,
@@ -21,6 +17,8 @@ import {
 } from "lucide-react";
 import type { UploadContext } from "@ishtarservices/core";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
+import { articleExtensions, openArticle } from "./articleDocument";
+import { writeArticle } from "./articleWriter";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import "./richEditor.css";
 
@@ -28,6 +26,8 @@ interface RichArticleEditorProps {
   /** Article body as Markdown — the single source of truth. */
   value: string;
   onChange: (markdown: string) => void;
+  /** Called in place of opening an article the editor would lose a part of, with a name for that part. */
+  onNotKept: (what: string) => void;
   placeholder?: string;
   /** Where inserted images are stored — follows the article's audience. */
   uploadContext: UploadContext;
@@ -58,11 +58,19 @@ function imageFileFrom(list: DataTransferItemList | null | undefined): File | nu
  * preview, or draft pipeline. Lazy-loaded by {@link ArticleEditor} to keep
  * ProseMirror out of the main bundle.
  *
- * SECURITY: `Markdown.configure({ html: false })` means typed/pasted raw HTML is
- * never round-tripped into the article's markdown — consistent with the
- * no-`rehype-raw` rendering contract (see ArticleMarkdown / nostr-security).
+ * It opens an article only when nothing of it would get lost, and otherwise
+ * calls `onNotKept` and shows nothing (see `articleDocument.ts`).
  */
-export function RichArticleEditor({ value, onChange, placeholder, uploadContext, onUploaded }: RichArticleEditorProps) {
+export function RichArticleEditor({
+  value, onChange, onNotKept, placeholder, uploadContext, onUploaded,
+}: RichArticleEditorProps) {
+  const [opened] = useState(() => openArticle(value));
+  const [extensions] = useState(() => [
+    ...articleExtensions(),
+    Placeholder.configure({ placeholder: placeholder ?? "Write your article…" }),
+  ]);
+  // The text this editor opened or wrote last. Any other text came from outside.
+  const known = useRef(value);
   const editorRef = useRef<Editor | null>(null);
   // The editor's paste/drop handlers are bound once; read the latest audience.
   const uploadRef = useRef({ uploadContext, onUploaded });
@@ -86,8 +94,9 @@ export function RichArticleEditor({ value, onChange, placeholder, uploadContext,
       const ctx = uploadRef.current.uploadContext;
       const res = await uploadWithContext(file, ctx);
       uploadRef.current.onUploaded?.(res.url, ctx);
-      const alt = file.name.replace(/\.[^.]+$/, "");
-      ed.chain().focus().setImage({ src: res.url, alt }).run();
+      const image = { type: "image", attrs: { src: res.url, alt: file.name.replace(/\.[^.]+$/, "") } };
+      // On a line of its own, and writing goes on below it.
+      ed.chain().focus().insertContent([{ type: "paragraph", content: [image] }, { type: "paragraph" }]).run();
     } catch {
       /* upload failed — surfaced by the editor's empty insert (no-op) */
     } finally {
@@ -97,18 +106,8 @@ export function RichArticleEditor({ value, onChange, placeholder, uploadContext,
 
   const editor = useEditor({
     immediatelyRender: false,
-    extensions: [
-      StarterKit.configure({ heading: { levels: [1, 2, 3] } }),
-      Link.configure({
-        openOnClick: false,
-        autolink: true,
-        HTMLAttributes: { rel: "noopener noreferrer nofollow", target: "_blank" },
-      }),
-      Image,
-      Placeholder.configure({ placeholder: placeholder ?? "Write your article…" }),
-      Markdown.configure({ html: false, linkify: true, transformPastedText: true, breaks: false }),
-    ],
-    content: value,
+    extensions,
+    content: "doc" in opened ? opened.doc : null,
     editorProps: {
       attributes: { class: EDITOR_CLASS },
       handlePaste: (_view, event) => {
@@ -129,22 +128,29 @@ export function RichArticleEditor({ value, onChange, placeholder, uploadContext,
         return false;
       },
     },
-    onUpdate: ({ editor }) => onChange(editor.storage.markdown.getMarkdown()),
+    onUpdate: ({ editor }) => {
+      known.current = writeArticle(editor);
+      onChange(known.current);
+    },
   });
 
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
 
-  // Sync external markdown changes (e.g. switching back from Markdown mode)
-  // without re-dispatching our own updates into a loop.
-  useEffect(() => {
-    const ed = editorRef.current;
-    if (!ed) return;
-    if (value !== ed.storage.markdown.getMarkdown()) {
-      ed.commands.setContent(value, false);
+  // A layout effect: no key press can come between a render and the comparison,
+  // or the text it made would count as one from outside.
+  useLayoutEffect(() => {
+    if ("notKept" in opened) {
+      onNotKept(opened.notKept);
+      return;
     }
-  }, [value]);
+    if (!editor || value === known.current) return;
+    known.current = value;
+    const next = openArticle(value);
+    if ("notKept" in next) onNotKept(next.notKept);
+    else editor.commands.setContent(next.doc, false);
+  }, [opened, editor, value, onNotKept]);
 
   const applyLink = () => {
     const url = linkUrl.trim();
@@ -161,6 +167,8 @@ export function RichArticleEditor({ value, onChange, placeholder, uploadContext,
     `flex items-center justify-center rounded-md p-1.5 transition-colors ${
       active ? "bg-primary/20 text-primary" : "text-soft hover:bg-surface-hover hover:text-heading"
     }`;
+
+  if ("notKept" in opened) return null;
 
   return (
     <div className="overflow-hidden rounded-xl border border-border/60">

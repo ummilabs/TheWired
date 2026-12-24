@@ -178,11 +178,11 @@ describe("heavy libraries stay behind dynamic imports", () => {
     ).toEqual([]);
   });
 
-  it("the article renderer is imported statically only by its lazy wrapper", () => {
+  it("the article renderer is imported statically only by the rich text editor, which reads articles with its parser", () => {
     expect(
       offenders(
         (s) => /(^|\/)ArticleMarkdown$/.test(s),
-        () => false,
+        (rel) => rel === "features/longform/articleDocument.ts",
       ),
     ).toEqual([]);
   });
@@ -191,11 +191,15 @@ describe("heavy libraries stay behind dynamic imports", () => {
     expect(offenders((s) => s.startsWith("@dnd-kit/"), (rel) => rel === "features/spaces/ChannelTreeDnd.tsx")).toEqual([]);
   });
 
-  it("the rich text editor (tiptap) stays inside its own module", () => {
+  it("the rich text editor (tiptap) stays inside its own modules", () => {
+    const own = ["RichArticleEditor.tsx", "articleDocument.ts", "articleWriter.ts"].map((name) => `features/longform/${name}`);
     expect(
       offenders(
-        (s) => s.startsWith("@tiptap/") || s === "tiptap-markdown",
-        (rel) => rel === "features/longform/RichArticleEditor.tsx",
+        (s) =>
+          s.startsWith("@tiptap/") ||
+          s === "tiptap-markdown" ||
+          /(^|\/)(RichArticleEditor|articleDocument|articleWriter)$/.test(s),
+        (rel) => own.includes(rel),
       ),
     ).toEqual([]);
   });
