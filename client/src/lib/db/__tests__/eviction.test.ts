@@ -5,6 +5,8 @@ import { addLocalEventId } from "../musicStore";
 import { putProfile } from "../profileStore";
 import { clearAllUserState, saveUserState, setActivePubkey } from "../userStateStore";
 import * as audioCache from "../audioCache";
+import { store } from "@/store";
+import { setHeldProjectKeys } from "@/store/slices/musicSlice";
 import {
   clearCache,
   describeEvent,
@@ -280,6 +282,21 @@ describe("a run of the upkeep", { timeout: 30_000 }, () => {
     expect(await eventIds()).toEqual(ids(...kept));
     await clearCache();
     expect(await eventIds()).toEqual(ids(...kept));
+  });
+
+  it("counts a shared project as an account here while its key is held", async () => {
+    store.dispatch(setHeldProjectKeys({ [ALT]: address(ALBUM, ALT, "lp") }));
+    await put(
+      at("ours", TRACK, 90, { id: "ours", pubkey: ALT }),
+      row(5, 90, { id: "our-deletion", pubkey: ALT, tags: Array.from({ length: KEPT_DELETIONS }, (_, i) => ["e", `x${i}`]) }),
+      row(5, 90, { id: "their-deletion", tags: [["e", "y"]] }),
+      at("theirs", TRACK, 90),
+    );
+    await runUpkeep();
+    expect(await eventIds()).toEqual(["our-deletion", "ours", "their-deletion"]);
+    store.dispatch(setHeldProjectKeys({}));
+    await runUpkeep();
+    expect(await eventIds()).not.toContain("ours");
   });
 
   it("keeps a local-only release after its account has logged out", async () => {

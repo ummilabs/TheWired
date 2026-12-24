@@ -72,12 +72,18 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // Step 7c: Load music events from IndexedDB, filtering out any that have
   // been deleted (kind:5 events referencing them via "a" tags). Of each kind the
   // newest, and however old it is what exists only on this computer, what the
-  // account released itself, and what its library, its folders and the
-  // downloads name. The upkeep keeps the same (`eviction.ts`).
-  // Downloads that cannot be looked up are no reason not to sign in.
-  const [localIds, downloads] = await Promise.all([getLocalEventIds(), getAllCachedIds().catch(() => [])]);
+  // account released itself or with a shared project's key, and what its
+  // library, its folders and the downloads name. The upkeep keeps the same
+  // (`eviction.ts`). Downloads or keys that cannot be looked up are no reason
+  // not to sign in.
+  const [localIds, downloads, projects] = await Promise.all([
+    getLocalEventIds(),
+    getAllCachedIds().catch(() => []),
+    hydrateHeldProjectKeys(pubkey).catch(() => []),
+  ]);
+  const own = new Set([pubkey, ...projects]);
   const wanted = addressesIn([musicLib, musicFoldersRow, downloads]);
-  const keep = (e: NostrEvent) => e.pubkey === pubkey || localIds.has(e.id) || wanted.has(addressOf(e));
+  const keep = (e: NostrEvent) => own.has(e.pubkey) || localIds.has(e.id) || wanted.has(addressOf(e));
   const [albumEvents, playlistEvents, annotationEvents, deletionEvents] = await Promise.all([
     getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200, keep),
     getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200, keep),
@@ -134,7 +140,7 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // upkeep keeps, with this account's own as the last to be dropped.
   const pending = new Map<string, string[]>();
   const namesIn = (e: NostrEvent) => e.tags.filter(([name]) => name === "e" || name === "a").length;
-  for (const delEvt of deletionsToKeep(deletionEvents, (author) => author === pubkey, namesIn)) {
+  for (const delEvt of deletionsToKeep(deletionEvents, (author) => own.has(author), namesIn)) {
     for (const [name, id] of delEvt.tags) {
       if (name === "e" && id) pending.set(id, [...eDeletions.get(id)!]);
     }
@@ -317,7 +323,7 @@ export function subscribeMusic(pubkey: string): void {
     });
   };
   startListener("projectKeys", () => onProjectKeyAdded((projectPubkey) => subscribeProjectAuthors([projectPubkey])));
-  hydrateHeldProjectKeys(pubkey).then(subscribeProjectAuthors).catch(() => {});
+  subscribeProjectAuthors(Object.keys(store.getState().music.heldProjectKeys));
 
   // Step 7e-b: Re-fetch any saved items (and folder members) missing from
   // Redux — evicted by TTL, or saved on another device. Events arrive via

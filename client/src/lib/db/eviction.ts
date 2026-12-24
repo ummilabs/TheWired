@@ -1,5 +1,6 @@
 import { EVENT_KINDS } from "@/types/nostr";
 import { isNewerEvent } from "@/lib/nostr/replaceable";
+import { store } from "@/store";
 import { getAllCachedIds } from "./audioCache";
 import { getDB, type TheWiredDB } from "./database";
 import { deletionsToKeep } from "./eventStore";
@@ -17,9 +18,10 @@ import { isLocalOnlyList } from "./userStateStore";
  * other stores and are none of its business. Of the events, these stay however
  * old they are:
  *  - releases that exist only on this computer (`music_local_ids`), always;
- *  - the newest version of whatever an account of this computer published at
- *    an address, of what is saved in a library, filed in a folder or
- *    downloaded, and of the tracks on such an album or playlist;
+ *  - the newest version of whatever an account of this computer (or a shared
+ *    project whose key it holds) published at an address, of what is saved in
+ *    a library, filed in a folder or downloaded, and of the tracks on such an
+ *    album or playlist;
  *  - kind:5 deletions, up to a limit (`deletionsToKeep`). They are what keeps
  *    a deleted event from coming back, so what they name is removed first, and
  *    they go last.
@@ -172,6 +174,8 @@ async function readWhatMustStay(): Promise<MustStay> {
     if (!localOnly) addressesIn(data, mustStay.addresses);
     else for (const id of data as string[]) mustStay.ids.add(id);
   }
+  // A shared project signs its releases with a key of its own.
+  for (const project in store.getState().music.heldProjectKeys) mustStay.accounts.add(project);
   return mustStay;
 }
 

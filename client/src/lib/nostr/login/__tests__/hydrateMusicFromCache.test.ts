@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import { resetAll, store } from "@/store";
+import { login } from "@/store/slices/identitySlice";
 import { indexTrackByArtist } from "@/store/slices/musicSlice";
 import { getDB } from "@/lib/db/database";
 import { putEvents } from "@/lib/db/eventStore";
@@ -8,7 +10,10 @@ import { saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
 import * as audioCache from "@/lib/db/audioCache";
 import { missingLibraryAddresses } from "@/features/music/libraryFill";
 import type { NostrEvent } from "@/types/nostr";
-import { hydrateMusicFromCache } from "../music";
+import { saveProjectKey } from "@/features/music/sharedKey/projectKeyStore";
+import * as secretStore from "../../secretStore";
+import { subscriptionManager } from "../../subscriptionManager";
+import { hydrateMusicFromCache, subscribeMusic } from "../music";
 
 const ME = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -23,8 +28,17 @@ function event(over: Partial<NostrEvent> & { id: string; kind: number }): NostrE
 const track = (n: number, over: Partial<NostrEvent> = {}) =>
   event({ id: id(n), kind: 31683, created_at: n, tags: [["d", `t${n}`], ["title", `T${n}`], ["url", "https://x.example/a.mp3"]], ...over });
 
+/** A shared project whose key is on this computer. */
+async function holdProjectKey(): Promise<string> {
+  const secretKey = generateSecretKey();
+  const projectPubkey = getPublicKey(secretKey);
+  await saveProjectKey(ME, { projectPubkey, coord: `33123:${projectPubkey}:lp`, secretKey, sentAt: 1 });
+  return projectPubkey;
+}
+
 beforeEach(async () => {
   store.dispatch(resetAll());
+  store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
   const db = await getDB();
   await db.clear("events");
   await db.clear("user_state");
@@ -47,6 +61,7 @@ describe("what is loaded however old it is", { timeout: 30_000 }, () => {
   };
 
   beforeEach(async () => {
+    old = 0;
     await putEvents([
       ...Array.from({ length: 500 }, (_, i) => release(31683, OTHER, `new${i}`, { created_at: 5000 + i })),
       ...Array.from({ length: 200 }, (_, i) => release(33123, OTHER, `new${i}`, { created_at: 5000 + i })),
@@ -95,6 +110,27 @@ describe("what is loaded however old it is", { timeout: 30_000 }, () => {
     const { playlists, annotations } = store.getState().music;
     expect(playlists[at(30119, ME, "mix")]).toBeDefined();
     expect(annotations[at(33123, ME, "debut")].map((a) => a.content)).toEqual(["How it was made"]);
+  });
+
+  it("what a shared project released, when its key is on this computer", async () => {
+    const project = await holdProjectKey();
+    await putEvents([
+      release(33123, project, "lp", { tags: [["a", at(31683, project, "song")]] }),
+      release(31683, project, "song"),
+      release(31683, THIRD, "theirs"),
+    ]);
+    await hydrateMusicFromCache(ME);
+    expect(shown()).toEqual([at(31683, project, "song"), at(33123, project, "lp")].sort());
+    const subscribe = vi.spyOn(subscriptionManager, "subscribe").mockReturnValue("sub");
+    subscribeMusic(ME);
+    expect(subscribe.mock.calls.flatMap(([{ filters }]) => filters.map((f) => f.authors?.join()))).toEqual([ME, undefined, project]);
+  });
+
+  it("without the shared projects when their keys cannot be read: signing in goes on", async () => {
+    vi.spyOn(secretStore, "getSecret").mockRejectedValue(new Error("no keychain"));
+    await putEvents([release(31683, ME, "single")]);
+    await hydrateMusicFromCache(ME);
+    expect(shown()).toEqual([at(31683, ME, "single")]);
   });
 
   it("in its newest version, and not once it is deleted", async () => {
@@ -171,8 +207,10 @@ describe("music at login, from the cache", { timeout: 30_000 }, () => {
   });
 
   it("remembers this account's own deletions first when there are too many", async () => {
+    const project = await holdProjectKey();
     await putEvents([
       event({ id: id(1), kind: 5, created_at: 1, tags: [["e", id(900_000)]] }),
+      event({ id: id(2), kind: 5, pubkey: project, created_at: 2, tags: [["e", id(900_001)]] }),
       ...Array.from({ length: 2100 }, (_, i) =>
         event({ id: id(10 + i), kind: 5, pubkey: OTHER, created_at: 100 + i, tags: [["e", id(100_000 + i)], ["k", "1"]] }),
       ),
@@ -180,12 +218,13 @@ describe("music at login, from the cache", { timeout: 30_000 }, () => {
     await hydrateMusicFromCache(ME);
     const pending = store.getState().events.pendingDeletions;
     expect(pending[id(900_000)]).toEqual([ME]);
+    expect(pending[id(900_001)]).toEqual([project]);
     // Of the others, the newest.
     expect(pending[id(102_099)]).toEqual([OTHER]);
     expect(pending[id(100_100)]).toEqual([OTHER]);
     expect(pending[id(100_099)]).toBeUndefined();
     // The first ones are dropped when more come in.
-    expect(Object.keys(pending).slice(-2)).toEqual([id(102_099), id(900_000)]);
+    expect(Object.keys(pending).slice(-3)).toEqual([id(102_099), id(900_000), id(900_001)]);
   });
 
   // The upkeep has the same rule, but the app may be started again before it runs.

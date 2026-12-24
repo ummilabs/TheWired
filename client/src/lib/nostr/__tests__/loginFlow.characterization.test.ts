@@ -521,6 +521,10 @@ vi.mock("@/features/music/sharedKey/projectKeys", async (orig) => ({
   hydrateHeldProjectKeys: async (pubkey: string) => {
     h.call("hydrateHeldProjectKeys", pubkey);
     await h.io();
+    if (h.cfg.heldProjectKeys.length > 0) {
+      const { setHeldProjectKeys } = await import("@/store/slices/musicSlice");
+      store.dispatch(setHeldProjectKeys(Object.fromEntries(h.cfg.heldProjectKeys.map((pk) => [pk, `33123:${pk}:lp`]))));
+    }
     return h.cfg.heldProjectKeys;
   },
   onProjectKeyAdded: (listener: (pk: string) => void) => {
@@ -761,6 +765,7 @@ describe("performLogin — the bootstrap order", () => {
         "getUserStateWithTime("music_library")",
         "getUserState("music_folders")",
         "getUserState("music_local_ids")",
+        "hydrateHeldProjectKeys("#a11")",
         "getEventsByKind(33123, 200)",
         "getEventsByKind(30119, 200)",
         "getEventsByKind(31686, 500)",
@@ -772,7 +777,6 @@ describe("performLogin — the bootstrap order", () => {
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,30119,31686,5],"authors":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "onProjectKeyAdded()",
-        "hydrateHeldProjectKeys("#a11")",
         "fetchMissingLibraryItems()",
         "watchSavedItemsForUpdates([])",
         "syncSavedVersions({"force":true})",
@@ -947,6 +951,8 @@ describe("performLogin — the bootstrap order", () => {
         "getUserStateWithTime("music_library")",
         "getUserState("music_folders")",
         "getUserState("music_local_ids")",
+        "hydrateHeldProjectKeys("#a11")",
+        "dispatch music/setHeldProjectKeys {"#9e7":"33123:#9e7:lp"}",
         "getEventsByKind(33123, 200)",
         "getEventsByKind(30119, 200)",
         "getEventsByKind(31686, 500)",
@@ -974,12 +980,11 @@ describe("performLogin — the bootstrap order", () => {
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,30119,31686,5],"authors":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "onProjectKeyAdded()",
-        "hydrateHeldProjectKeys("#a11")",
+        "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,5],"authors":["#9e7"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "fetchMissingLibraryItems()",
         "watchSavedItemsForUpdates([])",
         "syncSavedVersions({"force":true})",
         "getUserState("deletedMessageIds")",
-        "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,5],"authors":["#9e7"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "dispatch events/restoreDeletedMessageIds {"#d1":true}",
         "loadDMState()",
         "startDMPersistence()",
