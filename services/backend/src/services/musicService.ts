@@ -16,6 +16,7 @@ import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/
 import { suspensionService } from "./suspensionService.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { proposalService } from "./proposalService.js";
 import { revisionService } from "./revisionService.js";
 import { savedVersionService } from "./savedVersionService.js";
 import { isDenylisted, recordBlobOwner, releaseBlob } from "./blobStore.js";
@@ -1009,8 +1010,9 @@ export const musicService = {
 
   /**
    * Drop what is stored under a release's address once the release is gone:
-   * its plays and listeners, its old versions, and the versions fans saved. An
-   * address can be used again, and a new release must inherit none of it.
+   * its plays and listeners, its old versions, the versions fans saved, and
+   * the open requests to hear it. An address can be used again, and a new
+   * release must inherit none of it.
    */
   async forgetRelease(addressableId: string): Promise<void> {
     const { getRedis } = await import("../lib/redis.js");
@@ -1021,6 +1023,7 @@ export const musicService = {
       db.execute(sql`DELETE FROM app.music_play_listeners WHERE addressable_id = ${addressableId}`),
       revisionService.deleteRevisions(addressableId),
       savedVersionService.releaseDeleted(addressableId),
+      proposalService.releaseDeleted(addressableId),
     ]);
     for (const result of results) {
       if (result.status === "fulfilled") continue;

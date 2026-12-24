@@ -118,6 +118,31 @@ describe("a deleted release", () => {
     expect(kept).toMatchObject({ pubkey: FAN, latestEventId: second.id });
   });
 
+  it("takes the open requests to hear it, and nothing else that was sent for it", async () => {
+    const artist = newAuthor();
+    const [waiting, declined, helper] = [newAuthor(), newAuthor(), newAuthor()];
+    const address = `33123:${artist.pubkey}:asked-for`;
+    await insertRelayEvent(artist.sign(33123, [["d", "asked-for"], ["visibility", "private"]], now() - 60));
+    const send = (from: typeof artist, change: object) =>
+      processEvent(
+        from.sign(31685, [["d", "p"], ["a", address], ["p", artist.pubkey]], now(), JSON.stringify({ changes: [change] })),
+        own,
+      );
+    const inbox = async () => proposalService.getIncomingProposals(artist.pubkey);
+
+    await send(declined, { type: "grant_access" });
+    const [request] = await inbox();
+    await proposalService.resolveProposal(request.id, "rejected", artist.pubkey);
+    await send(waiting, { type: "grant_access" });
+    await send(helper, { type: "add_track", trackRef: "31683:x:y" });
+    expect(await inbox()).toHaveLength(2);
+
+    await processEvent(artist.sign(5, [["a", address]]), own);
+    expect((await inbox()).map((p) => p.proposerPubkey)).toEqual([helper.pubkey]);
+    // The decline is what makes its sender wait, also when the address is used again.
+    expect(await proposalService.getOutgoingProposals(declined.pubkey)).toMatchObject([{ status: "rejected" }]);
+  });
+
   it("is not touched by somebody else's deletion", async () => {
     const { pubkey, sign } = newAuthor();
     const address = `31683:${pubkey}:mine`;

@@ -44,8 +44,9 @@ function cooldownLeft(row: { status: string; resolvedAt: number | null }, now: n
   return Math.max(0, (row.resolvedAt ?? 0) + ACCESS_REQUEST_COOLDOWN_SEC - now);
 }
 
-/** Holds the cooldown of a declined request whose row its sender has deleted. */
-const cooldownKey = (proposer: string, targetRef: string) => `listen_request_wait:${proposer}:${targetRef}`;
+/** Holds the cooldowns of the declined requests whose rows their sender has
+ *  deleted: a hash of target → when it ends. */
+const cooldownKey = (proposer: string) => `listen_request_waits:${proposer}`;
 
 export function isAccessRequestChanges(changes: unknown): boolean {
   return (
@@ -85,7 +86,7 @@ async function accessRequestBlocked(
       ),
     );
   if (sameTarget.some((r) => r.status === "open" || cooldownLeft(r, now) > 0)) return true;
-  if (await getRedis().exists(cooldownKey(proposer, targetRef))) return true;
+  if (Number(await getRedis().hget(cooldownKey(proposer), targetRef)) > now) return true;
   const [{ open }] = await db
     .select({ open: sql<number>`count(*)::int` })
     .from(musicProposals)
@@ -259,10 +260,23 @@ export const proposalService = {
       )
       .returning();
     const now = Math.floor(Date.now() / 1000);
+    const key = cooldownKey(proposerPubkey);
     for (const row of gone) {
       const wait = isAccessRequestChanges(row.changes) ? cooldownLeft(row, now) : 0;
-      if (wait > 0) await getRedis().set(cooldownKey(proposerPubkey, row.targetAlbum), "1", "EX", wait);
+      if (wait === 0) continue;
+      await getRedis().hset(key, row.targetAlbum, now + wait);
+      // No wait is longer, so the hash outlives every one it holds.
+      await getRedis().expire(key, ACCESS_REQUEST_COOLDOWN_SEC);
     }
+  },
+
+  /** The release is gone, and with it what its artist could answer. Declined
+   *  requests stay: they hold back the next one, should the address be used
+   *  again. */
+  async releaseDeleted(targetRef: string): Promise<void> {
+    await db
+      .delete(musicProposals)
+      .where(and(eq(musicProposals.targetAlbum, targetRef), eq(musicProposals.status, "open"), isGrantAccessRow));
   },
 
   async resolveProposal(id: string, status: "accepted" | "rejected", requesterPubkey: string) {

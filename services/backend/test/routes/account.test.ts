@@ -153,6 +153,7 @@ describe("DELETE /account — the purge", () => {
     await getRedis().set(`notif:release:${pk}:31683:x:y`, "1");
     await getRedis().set(`listening_history:${pk}`, "1");
     await getRedis().hset(`plays_today:${pk}`, "total", "1");
+    await getRedis().hset(`listen_request_waits:${pk}`, `31683:${other}:x`, "1");
     await getRedis().set(`notif:dm:${other}`, "1");
 
     // Identity
@@ -231,6 +232,7 @@ describe("DELETE /account — the purge", () => {
     expect(prefs[0].watchedPubkeys).toEqual([LUNA.pubkey]);
     expect(await db.select().from(watchedBy)).toEqual([{ authorPubkey: LUNA.pubkey, watcherPubkey: other }]);
     expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`, `listening_history:${pk}`, `plays_today:${pk}`)).toBe(0);
+    expect(await getRedis().exists(`listen_request_waits:${pk}`)).toBe(0);
     expect(await getRedis().exists(`notif:dm:${other}`)).toBe(1);
 
     // Identity

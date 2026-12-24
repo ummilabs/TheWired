@@ -238,15 +238,22 @@ describe("a request its sender has deleted", () => {
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: t + 1 }));
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK) }));
     expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(0);
-    const [key] = await getRedis().keys("listen_request_wait:*");
-    expect(await getRedis().ttl(key)).toBeGreaterThan(ACCESS_REQUEST_COOLDOWN_SEC - 60);
-    expect(await getRedis().ttl(key)).toBeLessThanOrEqual(ACCESS_REQUEST_COOLDOWN_SEC - 30);
+    const waits = `listen_request_waits:${MARCUS.pubkey}`;
+    expect(await getRedis().hgetall(waits)).toEqual({
+      [trackRef(PRIVATE_TRACK)]: String(t - 30 + ACCESS_REQUEST_COOLDOWN_SEC),
+    });
+    expect(await getRedis().ttl(waits)).toBeGreaterThan(ACCESS_REQUEST_COOLDOWN_SEC - 60);
 
     // Another track, and another person, are not held back.
     await proposalService.indexProposal(requestEvent({ target: `33123:${LUNA.pubkey}:${PRIVATE_PROJECT}` }));
     expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(1);
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), proposer: ZARA.pubkey }));
     expect(await rowsFrom(ZARA.pubkey)).toHaveLength(1);
+
+    // Once the time is over they may ask again.
+    await getRedis().hset(waits, trackRef(PRIVATE_TRACK), now());
+    await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK) }));
+    expect(await rowsFrom(MARCUS.pubkey)).toHaveLength(2);
   });
 
   it("leaves no wait behind once the cooldown is over", async () => {
@@ -255,7 +262,7 @@ describe("a request its sender has deleted", () => {
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), d, createdAt: longAgo }));
     await setStatus(addressableId, "rejected", longAgo);
     await withdraw();
-    expect(await getRedis().keys("listen_request_wait:*")).toEqual([]);
+    expect(await getRedis().keys("listen_request_waits:*")).toEqual([]);
   });
 });
 
