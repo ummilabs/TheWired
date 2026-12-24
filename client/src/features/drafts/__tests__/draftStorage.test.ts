@@ -120,6 +120,33 @@ describe("unsent messages across restarts", () => {
     expect(await texts()).toEqual({ "me:draft:chat:space": "early" });
   });
 
+  it("are read past rows that are damaged or not from this version", async () => {
+    const app = await start(ME);
+    const useless: unknown[] = [undefined, null, 7, "text", {}, { text: { a: 1 } }, { text: "", gif: "a.gif" }];
+    const db = await database.getDB();
+    for (const [i, data] of useless.entries()) await db.put("user_state", { key: app.at(`chat:${i}`), data, _cachedAt: 1 });
+    await db.put("user_state", { key: app.at("chat:8"), data: { text: "hi @Ana", mentions: { Ana: OTHER }, gif: 3 }, _cachedAt: 1 });
+    await db.put("user_state", { key: app.at("chat:9"), data: { text: "whole", mentions: new Map(), emojis: new Map(), gif: null }, _cachedAt: 1 });
+
+    app.startDraftStorage();
+    await rows();
+    expect(app.draftKeys()).toEqual([app.at("chat:8"), app.at("chat:9")]);
+    expect(app.read("chat:9")).toBe("whole");
+    expect(app.draftAt(app.at("chat:8"))).toMatchObject({ text: "hi @Ana", mentions: new Map(), emojis: new Map(), gif: null });
+    // A newer version may still know what to do with the others.
+    await aMoment();
+    expect((await rows()).map((r) => r.data)).toMatchObject(useless.concat({ text: "hi @Ana" }, { text: "whole" }));
+
+    // Until something is written in their place.
+    app.write("chat:0", "new");
+    app.write("chat:1", "never mind");
+    app.write("chat:1", "");
+    await aMoment();
+    expect(await rows()).toHaveLength(8);
+    expect((await rows())[0]).toMatchObject({ key: app.at("chat:0"), data: { text: "new" } });
+    expect(said).toMatchObject([{ key: app.at("chat:1"), text: "" }]);
+  });
+
   it("are read when an account signs in later, and only that account's", async () => {
     const first = await start(ME);
     first.startDraftStorage();

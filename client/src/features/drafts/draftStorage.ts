@@ -22,8 +22,6 @@ import {
  */
 const SAVE_AFTER_MS = 500;
 
-type Row = { key: string; data: MessageDraft };
-
 const waiting = new Set<string>();
 const loaded = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -59,18 +57,29 @@ export function flushDrafts(): void {
   });
 }
 
+/** What can be used of a row. It may be damaged, or from another version. */
+function draftIn(data: unknown): MessageDraft {
+  const { text, mentions, emojis, gif } = (data ?? {}) as Partial<MessageDraft>;
+  return {
+    text: typeof text === "string" ? text : "",
+    mentions: mentions instanceof Map ? mentions : new Map(),
+    emojis: emojis instanceof Map ? emojis : new Map(),
+    gif: typeof gif?.url === "string" ? gif : null,
+  };
+}
+
 async function write(rows: { key: string; draft: MessageDraft }[]): Promise<void> {
   const tx = (await getDB()).transaction("user_state", "readwrite");
-  const gone: Row[] = [];
+  const gone: typeof rows = [];
   for (const { key, draft } of rows) {
     const { text, mentions, emojis, gif } = draft;
     if (isEmptyDraft(draft)) {
-      void tx.store.get(key).then((row) => row && gone.push(row as Row));
+      void tx.store.get(key).then((row) => row && gone.push({ key, draft: draftIn(row.data) }));
       void tx.store.delete(key);
     } else void tx.store.put({ key, data: { text, mentions, emojis, gif }, _cachedAt: Date.now() });
   }
   await tx.done;
-  for (const { key, data } of gone) tabs?.postMessage({ key, text: data.text, gif: data.gif?.url });
+  for (const { key, draft } of gone) tabs?.postMessage({ key, text: draft.text, gif: draft.gif?.url });
 }
 
 /** A draft that was sent or deleted in another tab, which had read it from the
@@ -91,7 +100,10 @@ async function loadDrafts(account: string): Promise<void> {
       loaded.delete(account);
       return;
     }
-    for (const { key, data } of rows) putDraftInFront(key, data as MessageDraft);
+    for (const { key, data } of rows) {
+      const draft = draftIn(data);
+      if (!isEmptyDraft(draft)) putDraftInFront(key, draft);
+    }
   } catch {
     // Unreadable: drafts of this run still work, from memory.
   }
