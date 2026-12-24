@@ -206,9 +206,10 @@ then served), `enforce`. Scope rows are recorded in every mode.
   The app can name further files of the release with `?files=<sha256>,<sha256>`,
   for a release the server cannot read or never had. They go under the same
   conditions. None of these conditions counts when a moderator removes a
-  release, or when its author's account is deleted: then its files go whatever
-  else names them.
-- **Account deletion** gives up every file the user owns, in the same way.
+  release: then its files go whatever else names them.
+- **Account deletion** gives up every file the user owns in one step of its own,
+  in the same way. The step before it, which deletes the releases, leaves their
+  files alone.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists
   their shas (another user's media can't be taken down by quoting its URL in a

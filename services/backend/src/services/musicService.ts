@@ -1033,9 +1033,8 @@ export const musicService = {
    * (a draft on their computer, an encrypted private release), and `own.files`
    * more files of this release, for one the server cannot read or never had.
    *
-   * Without `own` the files go whatever else names them. A moderator takes a
-   * release down because of what is in them, and an account's deletion leaves
-   * none of its files.
+   * Without `own` the files go whatever else names them: a moderator takes a
+   * release down because of what is in them.
    *
    * Null when there was nothing to delete.
    */

@@ -206,7 +206,8 @@ const STEPS: Array<[string, StepFn]> = [
             WHERE pubkey = ${pk} AND kind IN (31683, 33123) AND d_tag IS NOT NULL`,
       )) as unknown as Array<{ kind: number; d_tag: string }>;
       for (const m of owned) {
-        if (await musicService.deleteMusic(m.kind, pk, m.d_tag)) n += 1;
+        // Their files are left to step 7, the one place that decides about files.
+        if (await musicService.deleteMusic(m.kind, pk, m.d_tag, { keep: "all" })) n += 1;
       }
       n += await affected(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND kind IN (30119, 31685)`);
       n += await affected(sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk}`);

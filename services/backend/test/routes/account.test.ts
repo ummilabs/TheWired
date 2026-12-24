@@ -394,6 +394,28 @@ describe("DELETE /account — the purge", () => {
     expect(await accountDeletionService.resumePending()).toBe(0);
   });
 
+  it("a release's files go in the step for files, not with the release", async () => {
+    const audio = "c".repeat(64);
+    await insertRelayEvent(
+      finalizeEvent(
+        {
+          kind: 31683,
+          created_at: now() - 60,
+          content: "",
+          tags: [["d", "song"], ["title", "Song"], ["imeta", `url ${config.publicUrl}/${audio}`, `x ${audio}`]],
+        },
+        MARCUS.secretKey,
+      ),
+    );
+    await db.insert(blobs).values({ sha256: audio, size: 1, uploaded: now() - 90 });
+    await db.insert(blobOwners).values({ sha256: audio, pubkey: MARCUS.pubkey, uploadState: "neutral" });
+
+    await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    const [row] = await db.select().from(accountDeletions).where(eq(accountDeletions.pubkey, MARCUS.pubkey));
+    expect(row.steps).toMatchObject({ music: 1, blobs: 1 });
+    expect(await db.select().from(blobs)).toHaveLength(0);
+  });
+
   it("ownedSpaces=orphan keeps the space for its remaining members, creator cleared", async () => {
     await db.insert(spaces).values({
       id: "acct-orphan",
