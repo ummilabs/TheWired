@@ -137,15 +137,6 @@ export interface VoiceLocalState {
   videoEnabled: boolean;
 }
 
-/** Room presence event (kind:10312) */
-export interface RoomPresence {
-  pubkey: string;
-  roomRef: string;
-  handRaised: boolean;
-  muted: boolean;
-  createdAt: number;
-}
-
 /** Live chat message in voice room (kind:1311) */
 export interface LiveChatMessage {
   id: string;
