@@ -34,7 +34,7 @@ export const proposalRoutes: FastifyPluginAsync = async (server) => {
       const targetAlbum = `33123:${params.pubkey}:${params.slug}`;
       const project = await fetchLatestByAddressableId(targetAlbum);
       if (!project) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
       const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
       const allowed = await checkEventVisibility(project, params.pubkey, authPubkey, reply);

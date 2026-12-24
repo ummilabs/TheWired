@@ -218,7 +218,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       // Enforce visibility access control
@@ -262,7 +262,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Playlist not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
@@ -300,7 +300,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       // Enforce visibility access control
@@ -660,7 +660,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
       const event = rows[0];
 
@@ -744,7 +744,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
             LIMIT 1`,
       )) as unknown as RelayEvent[];
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
       const event = rows[0];
       const isProtected =

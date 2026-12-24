@@ -1,8 +1,7 @@
 /**
  * GET /music/proposals/:pubkey/:slug is gated by the TARGET PROJECT's
- * visibility, with the same 404 shapes as GET /music/resolve/album: a missing
- * project is "Album not found", and a project the viewer may not see is the
- * generic "Not found" from checkEventVisibility. Without this, a private
+ * visibility, with the same 404 as GET /music/resolve/album for a project that
+ * is missing and for one the viewer may not see. Without this, a private
  * project's proposal titles and track refs leaked to anyone holding the slug.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
@@ -210,7 +209,7 @@ describe("GET /music/proposals/:pubkey/:slug on an unknown project", () => {
     for (const viewer of [LUNA.pubkey, MARCUS.pubkey, null]) {
       const res = await list(`${SLUG}-missing`, viewer);
       expect(res.statusCode).toBe(404);
-      expect(res.json()).toEqual({ error: "Album not found", code: "NOT_FOUND" });
+      expect(res.json()).toEqual({ error: "Not found", code: "NOT_FOUND" });
     }
   });
 });
