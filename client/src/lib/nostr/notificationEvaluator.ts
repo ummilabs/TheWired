@@ -10,6 +10,7 @@ import {
   type NotificationType,
 } from "../../store/slices/notificationSlice";
 import { addKnownFollower } from "../../store/slices/identitySlice";
+import { isConversationFlagged } from "../../store/slices/dmSlice";
 import { profileCache } from "./profileCache";
 import { isEncryptedSpaceId } from "../../features/spaces/e2ee/spaceIdFormat";
 import type { SpaceChannel } from "../../types/space";
@@ -106,8 +107,15 @@ export function evaluateNotification(event: NostrEvent): void {
 
 /**
  * Evaluate a DM for notification (called separately from handleGiftWrap).
+ * `conversationId` is the peer of a 1:1 chat or the id of a room: the entry
+ * opens that conversation, and reading it there clears the entry.
  */
-export function evaluateDMNotification(senderPubkey: string, content: string): void {
+export function evaluateDMNotification(
+  senderPubkey: string,
+  content: string,
+  conversationId: string = senderPubkey,
+  createdAt?: number,
+): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
   if (!myPubkey || senderPubkey === myPubkey) return;
@@ -119,6 +127,8 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
     return;
   }
+  // A muted conversation still counts its unread messages, and says nothing.
+  if (isConversationFlagged(state.dm.flags, "muted", conversationId)) return;
 
   const preview = content.length > 80 ? content.slice(0, 80) + "..." : content;
 
@@ -129,8 +139,9 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
       title: "New direct message",
       body: preview,
       actorPubkey: senderPubkey,
-      contextId: senderPubkey,
+      contextId: conversationId,
       timestamp: Date.now(),
+      createdAt,
     }),
   );
 }

@@ -83,6 +83,8 @@ export interface DMMessage {
 export const MAX_DM_REACTION_EMOJI = 16;
 /** Reactions that arrived before their target message, keyed by rumorId. */
 const MAX_PENDING_DM_REACTION_TARGETS = 500;
+/** How far ahead of ours the clock of an honest sender may be, in seconds. */
+const CLOCK_SKEW_SEC = 60;
 /** Anchors with a parked edit/delete at once (oldest evicted). Exported for tests. */
 export const MAX_PENDING_DM_CONTROL_TARGETS = 500;
 
@@ -428,9 +430,10 @@ export const dmSlice = createSlice({
           contact.lastMessageAt = message.createdAt;
           contact.lastMessagePreview = preview;
         }
-        // Only bump unread for incoming messages when not viewing the conversation
-        // and the message is newer than the last-read timestamp (from relay-synced read state)
-        if (!isOwnMessage && state.activeConversation !== partnerPubkey) {
+        // Unread is what is newer than the read cursor, in the open conversation
+        // too: only the view knows whether the message can be seen, and it says
+        // so (markConversationRead).
+        if (!isOwnMessage) {
           const lastRead = state.lastReadTimestamps[partnerPubkey];
           if (!lastRead || message.createdAt > lastRead) {
             contact.unreadCount += 1;
@@ -446,9 +449,7 @@ export const dmSlice = createSlice({
         insertContactSorted(state.contacts, contact);
       } else {
         const lastRead = state.lastReadTimestamps[partnerPubkey];
-        const isUnread = !isOwnMessage
-          && state.activeConversation !== partnerPubkey
-          && (!lastRead || message.createdAt > lastRead);
+        const isUnread = !isOwnMessage && (!lastRead || message.createdAt > lastRead);
         const newContact: DMContact = {
           pubkey: partnerPubkey,
           lastMessageAt: message.createdAt,
@@ -490,10 +491,23 @@ export const dmSlice = createSlice({
       }
     },
 
+    /** The newest message of an open conversation can be seen (DMConversation
+     *  decides that): nothing is unread, and the cursor covers it. */
     markConversationRead(state, action: PayloadAction<string>) {
-      const contact = state.contacts.find((c) => c.pubkey === action.payload);
-      if (contact) {
-        contact.unreadCount = 0;
+      const id = action.payload;
+      const contact = state.contacts.find((c) => c.pubkey === id);
+      if (contact) contact.unreadCount = 0;
+      // The message's own time, not the clock: what a device with a slow clock
+      // sends a moment later is still newer than the cursor. A date further
+      // ahead than clocks drift is made up, and must not mark what follows it
+      // as read.
+      const msgs = state.messages[id];
+      const newest = msgs?.[msgs.length - 1]?.createdAt ?? 0;
+      const now = Math.floor(Date.now() / 1000);
+      const at = newest <= now + CLOCK_SKEW_SEC ? newest : now;
+      if (at > (state.lastReadTimestamps[id] ?? 0)) {
+        state.lastReadTimestamps[id] = at;
+        state.mutationCounter += 1;
       }
     },
 

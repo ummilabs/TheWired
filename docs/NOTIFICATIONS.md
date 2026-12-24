@@ -93,7 +93,13 @@ and sounds. The bell and the icon still count what arrives.
   keep `published_at` across edits (never believed later than the version). A subscribed author's track is announced as their
   release instead. The host relay is asked for h-tagged articles on the same
   background subscription that carries the space's chat and music.
-- DMs, friend requests, music updates of saved items: unchanged.
+- **DMs**: one entry per message, filed under its conversation (a room's
+  messages under the room). None for a muted conversation, nor for the one
+  open in front of the person. A conversation left open while the window is
+  hidden or another app is in front is not being looked at, so its messages
+  are announced and count as unread; both clear when the person is back and
+  the list is at its end.
+- Music updates of saved items: unchanged.
 
 `notificationEvaluator.ts` (startup bundle) only decides whether an event may
 concern the person and forwards it; the judging code is a lazy chunk.

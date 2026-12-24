@@ -167,6 +167,43 @@ describe("dmSlice", () => {
     expect(contact?.unreadCount).toBe(0);
   });
 
+  it("a message that arrives in the open conversation is unread until it is marked read", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    const arrives = (id: string, createdAt: number) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ id, wrapId: id, createdAt }) as any, myPubkey: MY_PK }),
+      );
+    const unread = () => store.getState().dm.contacts[0].unreadCount;
+    const cursor = () => store.getState().dm.lastReadTimestamps[PARTNER_PK];
+    arrives("w1", now - 100);
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    const saved = store.getState().dm.mutationCounter;
+
+    arrives("w2", now + 10);
+    expect(unread()).toBe(1);
+    store.dispatch(markConversationRead(PARTNER_PK));
+    expect(unread()).toBe(0);
+    // The cursor is the message's own time, so it is saved and synced.
+    expect(cursor()).toBe(now + 10);
+    expect(store.getState().dm.mutationCounter).toBeGreaterThan(saved + 1);
+  });
+
+  it("the read cursor never follows a date from the far future", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    for (const createdAt of [now + 86_400, Infinity]) {
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ wrapId: `w-${createdAt}`, createdAt }) as any, myPubkey: MY_PK }),
+      );
+      store.dispatch(markConversationRead(PARTNER_PK));
+      const { contacts, lastReadTimestamps } = store.getState().dm;
+      expect(contacts[0].unreadCount).toBe(0);
+      expect(lastReadTimestamps[PARTNER_PK]).toBeGreaterThanOrEqual(now);
+      expect(lastReadTimestamps[PARTNER_PK]).toBeLessThan(now + 60);
+    }
+  });
+
   // ─── deleteDMMessage ───────────────────────────
 
   it("removes a message and updates contact preview", () => {

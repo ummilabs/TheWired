@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState, useMemo } from "react";
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
@@ -14,6 +14,9 @@ import { useFriends } from "./useFriends";
 import { expireTyping } from "@/store/slices/dmSlice";
 import { Users } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
+import { useWindowInFront } from "@/hooks/useWindowInFront";
+import { isNearBottom } from "@/lib/virtual/bottomPin";
+import { windowInFront } from "@/lib/nostr/notificationEvaluator";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
@@ -100,13 +103,35 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   }, [typingMap, dispatch]);
   const typingPubkeys = useMemo(() => (typingMap ? Object.keys(typingMap) : []), [typingMap]);
 
-  // Read receipts (kind-20015): once per incoming rumor while this
-  // conversation is open and the window is focused.
+  // Opening a conversation marks it read (setActiveConversation). A message
+  // that arrives later is read once it can be seen: the window is in front and
+  // the list is at its end. The unread count, the synced read cursor, the bell
+  // and the read receipts all wait for that.
+  const inFront = useWindowInFront();
+  const currentUnread = useAppSelector((s) => {
+    const c = s.dm.contacts.find((c) => c.pubkey === partnerPubkey);
+    return c?.unreadCount ?? 0;
+  });
+  const markReadIfSeen = useCallback(() => {
+    const list = listRef.current;
+    const scroller = list?.scroller();
+    // A list too short to scroll never reports reaching its end.
+    const atEnd = !list || !scroller || list.isAtBottom() || isNearBottom(scroller, SCROLL_BOTTOM_THRESHOLD);
+    if (!atEnd || !windowInFront()) return;
+    dispatch(markConversationRead(partnerPubkey));
+    dispatch(markDMNotificationsRead(partnerPubkey));
+  }, [partnerPubkey, dispatch]);
+  // Before the paint, so a message read on arrival never flashes a count. The
+  // count is a trigger of its own: restoreDMState can load a stale one after
+  // this component mounted.
+  useLayoutEffect(markReadIfSeen, [markReadIfSeen, messages, currentUnread, inFront]);
+
+  // Read receipts (kind-20015): once per incoming rumor, when it was read.
   const receiptedRef = useRef<Set<string>>(new Set());
   const receiptInFlightRef = useRef<Set<string>>(new Set());
   const receiptPartnerRef = useRef(partnerPubkey);
   useEffect(() => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (!inFront || currentUnread > 0) return;
     // Reset only when the conversation actually changes (not on every effect
     // run — StrictMode replays effects, which must not clear the in-flight set).
     if (receiptPartnerRef.current !== partnerPubkey) {
@@ -133,7 +158,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       for (const id of fresh) receiptInFlightRef.current.delete(id);
       if (sent) for (const id of fresh) receiptedRef.current.add(id);
     });
-  }, [messages, partnerPubkey, myPubkey, friends]);
+  }, [messages, partnerPubkey, myPubkey, friends, inFront, currentUnread]);
   // The composer lifts itself above the floating player (DMInput), so the
   // message list needs no extra bottom room of its own.
   const { inputMarginClass } = usePlaybackBarSpacing();
@@ -194,29 +219,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   // the bottom, and attachments decrypting or media loading keep the newest
   // message in view while they are there. Older messages arriving above leave
   // the reader's place untouched.
-  const handleAtBottomChange = useCallback((atBottom: boolean) => {
-    setShowScrollButton(!atBottom);
-  }, []);
+  const handleAtBottomChange = useCallback(
+    (atBottom: boolean) => {
+      setShowScrollButton(!atBottom);
+      if (atBottom) markReadIfSeen();
+    },
+    [markReadIfSeen],
+  );
 
   // Reset scroll tracking when partner changes
   useEffect(() => {
     setShowScrollButton(false);
   }, [partnerPubkey]);
-
-  // Mark as read — sync both DM unread count and notification bell.
-  // Re-runs when messages.length changes so that if restoreDMState loads
-  // contacts with stale unread counts AFTER this component mounts, the
-  // unread badge is cleared immediately.
-  const currentUnread = useAppSelector((s) => {
-    const c = s.dm.contacts.find((c) => c.pubkey === partnerPubkey);
-    return c?.unreadCount ?? 0;
-  });
-
-  useEffect(() => {
-    if (currentUnread > 0) {
-      dispatch(markConversationRead(partnerPubkey));
-    }
-  }, [partnerPubkey, currentUnread, dispatch]);
 
   // Clear notification bell on mount and partner change
   useEffect(() => {

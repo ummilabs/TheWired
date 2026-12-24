@@ -102,6 +102,7 @@ import type { AppDispatch } from "@/store";
 import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { setSpaces, setChannels, setActiveSpace } from "@/store/slices/spacesSlice";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
+import { setActiveConversation } from "@/store/slices/dmSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -1308,9 +1309,27 @@ describe("gift wraps", () => {
         "unwrapGiftWrap("event:#9001", {"now":1767225540})",
         "dispatch dm/addDMMessage {"partnerPubkey":"#beef","myPubkey":"#a11","message":{"id":"#9001","senderPubkey":"#beef","content":"hello","createdAt":1767225540,"wrapId":"#9001","rumorId":"#18001","kind":14,"wrapCreatedAt":1767222000}}",
         "queueDeliveredReceipt("#beef", "#18001")",
-        "dispatch notifications/addNotification {"id":"dm-#beef-1767225600000","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000}",
+        "dispatch notifications/addNotification {"id":"dm-#beef-1767225600000","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000,"createdAt":1767225540}",
       ]
     `);
+  });
+
+  it("a DM to the open conversation raises a notification only while the window is not in front", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const hs = harness();
+    store.dispatch(setActiveConversation(PARTNER));
+    const raised = async (over: Parameters<typeof open>[1]) =>
+      (await open(hs, over)).filter((l) => l.startsWith("dispatch notifications/addNotification")).length;
+    expect(await raised({ kind: 14, content: "seen" })).toBe(0);
+    expect(await raised({ kind: 14, content: "someone else", sender: OTHER })).toBe(1);
+    focus.mockReturnValue(false);
+    expect(await raised({ kind: 14, content: "not seen" })).toBe(1);
+    focus.mockRestore();
+  });
+
+  it("a room message is announced for its room, not for the sender's own chat", async () => {
+    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", "room-1"]] });
+    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
   });
 
   it("our own echo and a garbage sender raise nothing; a muted sender is dropped", async () => {
