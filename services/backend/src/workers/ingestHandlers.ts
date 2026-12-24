@@ -11,6 +11,7 @@ import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
 import { permissionService } from "../services/permissionService.js";
 import { pushService } from "../services/pushService.js";
+import { whoMuted } from "../services/muteListService.js";
 import {
   EVERYONE_RE,
   isSilentWrap,
@@ -560,6 +561,33 @@ async function viewableSpaceIntents<I extends { recipient: string; data?: Record
   return out;
 }
 
+/** Kinds whose own text a muted word or hashtag is looked for in. */
+const MUTABLE_TEXT_KINDS = new Set([1, 9]);
+
+/** Drops what a recipient's mute list covers (muteListService). A dm names no
+ *  actor (nobody here knows who sent it), so it is never asked about: the
+ *  phone drops a muted sender's message after decrypting it. */
+async function unmutedIntents<I extends { recipient: string; data?: Record<string, unknown> }>(
+  event: NostrEvent,
+  intents: I[],
+): Promise<I[]> {
+  // One event, one actor: a zap's is the payer its verified request names.
+  const actor = intents[0]?.data?.actor;
+  if (typeof actor !== "string") return intents;
+  const values = (name: string) => event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
+  const written = MUTABLE_TEXT_KINDS.has(event.kind);
+  const muted = await whoMuted(
+    intents.map((i) => i.recipient),
+    {
+      actor,
+      threadIds: values("e"),
+      hashtags: written ? values("t") : [],
+      text: written ? event.content : "",
+    },
+  );
+  return muted.size === 0 ? intents : intents.filter((i) => !muted.has(i.recipient));
+}
+
 /** Plan + enqueue pushes for one ingested event. Never throws into ingest. */
 export async function emitNotifications(event: NostrEvent, ctx: IngestContext): Promise<void> {
   if (!ctx.isOwnRelay || !NOTIFYING_KINDS.has(event.kind)) return;
@@ -576,7 +604,8 @@ export async function emitNotifications(event: NostrEvent, ctx: IngestContext): 
       }
     }
     const deps = await collectPlanDeps(event);
-    const intents = await viewableSpaceIntents(event, planNotifications(event, ctx, deps));
+    const planned = await unmutedIntents(event, planNotifications(event, ctx, deps));
+    const intents = await viewableSpaceIntents(event, planned);
     for (const intent of intents) {
       await enqueueNotification({
         pubkey: intent.recipient,
@@ -957,7 +986,9 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
   const owners = new Set(
     event.tags.filter((t) => t[0] === "p" && t[1] && t[3] === "owner").map((t) => t[1]),
   );
-  const recipients = fans.filter((p) => p !== event.pubkey && !owners.has(p));
+  const saved = fans.filter((p) => p !== event.pubkey && !owners.has(p));
+  const muted = await whoMuted(saved, { actor: event.pubkey });
+  const recipients = saved.filter((p) => !muted.has(p));
   if (recipients.length === 0) return;
   const address = savedVersionAddress(event);
   if (!address) return;

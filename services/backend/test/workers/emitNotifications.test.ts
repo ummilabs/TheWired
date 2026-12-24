@@ -10,7 +10,7 @@
  * relay.events is NOT truncated — rows seeded here use file-unique ids and
  * are deleted in afterAll. Redis is ioredis-mock.
  */
-import { describe, it, expect, beforeEach, afterAll } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, afterAll } from "vitest";
 import { createHash, randomUUID } from "node:crypto";
 import { finalizeEvent } from "nostr-tools";
 import { eq } from "drizzle-orm";
@@ -26,7 +26,7 @@ import { processEvent, type IngestContext, type NostrEvent } from "../../src/wor
 import { profileCacheService } from "../../src/services/profileCacheService.js";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
-import { ensureRelayEventsTable } from "../helpers/relayEvents.js";
+import { ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
 import { LUNA, MARCUS, SAGE, JAYDEE } from "../helpers/testUsers.js";
 import { givePhone } from "../helpers/pushTargets.js";
 import { config } from "../../src/config.js";
@@ -198,6 +198,52 @@ describe("kind 7 preview gate (own relay)", () => {
     // The h-tagged row's author still gets the push — but content-free.
     expect(byUrl[`soot://note/${spaceScopedId}`].body).toBe("");
     expect(JSON.stringify(rows)).not.toContain("private space words");
+  });
+});
+
+describe("the recipient's mute list", () => {
+  /** What the relay holds after LUNA published a mute list. */
+  async function lunaMutes(tags: string[][]) {
+    await ensureRelayEventsTable();
+    const list = signed(LUNA.secretKey, { kind: 10000, tags });
+    await insertRelayEvent(list);
+  }
+  // relay.events outlives a test: a list left behind would mute the next one.
+  afterEach(() => db.execute(sql`DELETE FROM relay.events WHERE kind = 10000 AND pubkey = ${LUNA.pubkey}`));
+
+  it("a muted person's reply, mention, like and repost push nothing; everyone else hears as before", async () => {
+    await givePhone(LUNA.pubkey, SAGE.pubkey);
+    const note = await seedRelayRow({ pubkey: LUNA.pubkey, content: "listening party friday" });
+    await lunaMutes([["p", MARCUS.pubkey]]);
+    const both = [["p", LUNA.pubkey], ["p", SAGE.pubkey]];
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: both, content: "hey you two" }), own);
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["e", note, "", "root"], ["p", LUNA.pubkey]], content: "hm" }), own);
+    await processEvent(signed(MARCUS.secretKey, { kind: 7, tags: [["e", note], ["p", LUNA.pubkey]], content: "+" }), own);
+    await processEvent(signed(MARCUS.secretKey, { kind: 6, tags: [["e", note], ["p", LUNA.pubkey]] }), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    expect(await rowsFor(SAGE.pubkey)).toHaveLength(1);
+    // Someone she did not mute.
+    await processEvent(signed(SAGE.secretKey, { kind: 7, tags: [["e", note], ["p", LUNA.pubkey]], content: "+" }), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+  });
+
+  it("a muted thread and a muted word hold back anyone's note about them", async () => {
+    await givePhone(LUNA.pubkey);
+    const loud = await seedRelayRow({ pubkey: SAGE.pubkey, content: "the long thread" });
+    await lunaMutes([["e", loud], ["word", "airdrop"]]);
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["e", loud, "", "root"], ["p", LUNA.pubkey]], content: "still going" }), own);
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "Airdrop for you" }), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "lunch?" }), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+  });
+
+  it("a dm is never held back by it: the server does not know who wrote one", async () => {
+    await givePhone(LUNA.pubkey);
+    const wrap = signed(MARCUS.secretKey, { kind: 1059, tags: [["p", LUNA.pubkey]], content: "opaque" });
+    await lunaMutes([["p", MARCUS.pubkey]]);
+    await processEvent(wrap, own);
+    expect((await rowsFor(LUNA.pubkey)).map((r) => r.type)).toEqual(["dm"]);
   });
 });
 
