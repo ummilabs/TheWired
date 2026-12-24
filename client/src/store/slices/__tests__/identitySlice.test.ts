@@ -12,6 +12,8 @@ const {
   setDMRelayList,
   setFollowList,
   setMuteList,
+  startMuteOp,
+  endMuteOp,
   setPinnedNotes,
   setKnownFollowers,
   addKnownFollower,
@@ -185,6 +187,34 @@ describe("identitySlice", () => {
     // Stale relay event arrives
     store.dispatch(setFollowList({ follows: ["pk1"], createdAt: 1700000000 }));
     expect(store.getState().identity.followList).toEqual(["pk1", "pk2"]);
+  });
+
+  // ─── mutes that are being saved ────────────────
+
+  describe("mutes that are being saved", () => {
+    const mute = (value: string, on = true) => ({ entry: { type: "word" as const, value }, on });
+    const words = (store: ReturnType<typeof createTestStore>) => store.getState().identity.muteList.map((m) => m.value);
+
+    it("stay on screen when a list without them arrives, each until it is saved itself", () => {
+      const store = createTestStore();
+      store.dispatch(startMuteOp(mute("one")));
+      store.dispatch(startMuteOp(mute("two")));
+      store.dispatch(endMuteOp({ ...mute("one"), saved: true }));
+      store.dispatch(setMuteList({ mutes: [mute("one").entry], createdAt: 5 }));
+      expect(words(store)).toEqual(["one", "two"]);
+      store.dispatch(endMuteOp({ ...mute("two"), saved: true }));
+      store.dispatch(setMuteList({ mutes: [], createdAt: 6 }));
+      expect(words(store)).toEqual([]);
+    });
+
+    it("on, off and on again: the first one failing does not undo the last", () => {
+      const store = createTestStore();
+      store.dispatch(startMuteOp(mute("gm")));
+      store.dispatch(startMuteOp(mute("gm", false)));
+      store.dispatch(startMuteOp(mute("gm")));
+      store.dispatch(endMuteOp({ ...mute("gm"), saved: false }));
+      expect(words(store)).toEqual(["gm"]);
+    });
   });
 
   // ─── setMuteList ───────────────────────────────

@@ -22,7 +22,8 @@ see §6 for how outdated clients are handled.
 - `RoomOptions.encryption: { keyProvider, worker }` (the older `e2ee` field is
   deprecated; `encryption` is what also enables data-channel encryption).
 - `BaseKeyProvider` in **per-participant** mode: keys are looked up by LiveKit
-  identity, which the backend mints as the participant's **Nostr pubkey**.
+  identity, which the backend mints from the participant's **Nostr pubkey**
+  (docs/VOICE_CONTRACT.md §3).
   Key index is one byte (0–255). Subclass: `client/src/lib/webrtc/e2ee/NostrKeyProvider.ts`
   with `{ sharedKey:false, keyringSize:256, ratchetWindowSize:0, failureTolerance:-1 }` —
   we never ratchet locally; fresh keys are distributed explicitly.
@@ -46,10 +47,11 @@ see §6 for how outdated clients are handled.
   reference app does the same); video stays H.264 (AV1/VP9 unsupported by the cryptor).
 - Nothing is needed on the LiveKit server. The backend only gates token minting.
 
-## 3. Structural advantage: identity = pubkey
+## 3. Structural advantage: the identity names the pubkey
 
-Because the LiveKit identity **is** the Nostr pubkey, NIP-44 + the signer give
-an authenticated, encrypted pairwise channel to every participant. A key envelope
+A LiveKit identity is the Nostr pubkey, or the pubkey and a kind of device
+(docs/VOICE_CONTRACT.md §3). So NIP-44 + the signer give an authenticated,
+encrypted pairwise channel to every person in the room. A key envelope
 is sealed (signed) by its sender and encrypted to the recipient's pubkey. A
 malicious backend/SFU can mint a token with a spoofed identity and join a room,
 but without the nsec it cannot decrypt anyone's key envelope, and its own
@@ -91,8 +93,13 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   expiring 45 s after it is built (DM_WIRE_CONTRACT §5; under the backend's
   60-s push line, so a key never rings a phone). Content:
   `{ v:1, room:"<spaceId>:<channelId>", keys:[{ idx, key:<64 hex> }], ts:<sender ms> }`.
+- **Several devices of one person** → each device encrypts with a key of its own,
+  but an envelope is sealed to the person and all their devices read it. So one
+  goes to each person, our own other devices included. Sent from a device identity
+  it is `v:2` and names the `device`; the key is installed under
+  `<sender>:<device>` (docs/VOICE_CONTRACT.md §5). No app has a device identity yet.
 - **Join** → send the current key (and the next one if a rotation is in flight) to the joiner.
-- **Leave** → rotate: new random key at `(idx+1) mod 256`, sent to everyone still
+- **Leave** (a person's last device) → rotate: new random key at `(idx+1) mod 256`, sent to everyone still
   present, then the local encoder switches after `USE_KEY_DELAY_MS` (5 s) so
   receivers hold it first. A receiver without the new key drops every frame
   under it, so the delay is sized for a slow hand-over (a remote signer, a
@@ -108,7 +115,7 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   out before the encoder switch and carries both the current and the pending
   key. Mobile does the same.
 - **Receive** → bound to the session's own room name, dropped when `|now − ts| > 120 s`
-  or older than the newest seen from that sender; wrap ids are deduped so a relay
+  or older than the newest seen from that sender's device; wrap ids are deduped so a relay
   replay never re-installs a key.
 
 Why Nostr and not the LiveKit data channel: with `encryption` on, data packets
@@ -147,7 +154,8 @@ sizes/timing. Does not defend against a compromised **client** (keys live in the
 worker; the app sees plaintext) or a dishonest roster: the backend mints tokens,
 so it controls who is *listed*; E2EE ensures an unauthorized participant gets
 ciphertext, and `/voice/dm-token` additionally binds a `dm:<roomId>` to its first
-two parties (403 for anyone else). Server-side recording, egress, HLS,
+two parties (403 for anyone else, and no token at all, 503, while that binding
+cannot be recorded). Server-side recording, egress, HLS,
 transcription or agents are **impossible** on encrypted rooms — by design.
 
 ## 6. Rollout: mandatory, with a gate and an update path
@@ -165,15 +173,13 @@ transcription or agents are **impossible** on encrypted rooms — by design.
 - Unsupported WebViews (no insertable streams / encoded transforms — possibly
   Linux webkit2gtk) are blocked with a clear message rather than joining plaintext.
 
-## 7. Mobile (soot)
+## 7. Another app in the same rooms
 
-Contract-only today (soot has no media stack yet). To interoperate it must:
-derive call keys with `deriveCallSenderKey` from `@ishtarservices/core`; send
-`caps: { e2ee: true }` on invites and decline invites without it; speak kind-20016
-envelopes with the same rotation policy; use `@livekit/react-native`'s
-`RNE2EEManager` + `RNKeyProvider` in per-participant mode, passing the raw 32-byte
-key material so the native HKDF path matches `createKeyMaterialFromBuffer`.
-First interop checkpoint: a desktop ↔ RN encrypted 1:1 call.
+To talk to this one it must derive call keys with `deriveCallSenderKey` from
+`@ishtarservices/core`, send `caps: { e2ee: true }` on invites and decline
+invites without it, speak kind-20016 envelopes with the same rotation policy, and
+run its LiveKit SDK in per-participant mode with the raw 32 key bytes as PBKDF2
+material (§2). Everything about the rooms themselves is in docs/VOICE_CONTRACT.md.
 
 ## 8. Verification
 

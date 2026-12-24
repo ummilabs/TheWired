@@ -580,11 +580,8 @@ export function dismissManagedError(id: string): void {
 // --- Start / stop ---------------------------------------------------------------
 
 function rememberModel(modelId: string): void {
-  const prefs = store.getState().ai.prefs;
-  if (prefs.managedModelId === modelId) return;
-  const next = { ...prefs, managedModelId: modelId };
-  store.dispatch(setPrefs(next));
-  saveAIPrefs(next);
+  if (store.getState().ai.prefs.managedModelId === modelId) return;
+  store.dispatch(setPrefs(saveAIPrefs({ managedModelId: modelId })));
 }
 
 /** Start (or switch to) a model. Rejects with a `ManagedEngineError`. */

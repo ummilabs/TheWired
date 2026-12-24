@@ -36,7 +36,7 @@ function AttachmentItem({
   onRetry?: () => void;
   isCover?: boolean;
 }) {
-  const category = getFileCategory(attachment.file);
+  const category = attachment.unreadable ? null : getFileCategory(attachment.file);
   const isError = attachment.status === "error";
   const isUploading = attachment.status === "uploading";
 
@@ -66,6 +66,7 @@ function AttachmentItem({
 
       {/* Error overlay — the upload never went anywhere outside its plan */}
       {isError &&
+        category &&
         (onRetry ? (
           <button
             type="button"
@@ -84,6 +85,17 @@ function AttachmentItem({
             <AlertCircle size={16} className="text-red-400" />
           </div>
         ))}
+
+      {!category && (
+        <div
+          role="alert"
+          title={attachment.error}
+          className="flex h-20 w-36 flex-col items-center justify-center gap-1 px-2 text-center text-[10px]"
+        >
+          <span className="w-full truncate text-soft">{attachment.file.name}</span>
+          <span className="line-clamp-3 text-red-400">Not attached: {attachment.error}</span>
+        </div>
+      )}
 
       {category === "image" && (
         <img

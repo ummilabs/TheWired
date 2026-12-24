@@ -1,15 +1,18 @@
 import { useRef } from "react";
-import { Copy, Trash2, EyeOff, Pencil, Shield, BrainCircuit } from "lucide-react";
+import { Copy, Trash2, EyeOff, Flag, Pencil, Shield, BrainCircuit } from "lucide-react";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "../../components/ui/PopoverMenu";
 import { useAppSelector } from "../../store/hooks";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
 import { buildSelectionContext } from "../ai/context/aiContext";
+import { useReport } from "../reports/ReportProvider";
+import type { NostrEvent } from "../../types/nostr";
 
 interface ChatMessageContextMenuProps {
   open: boolean;
   onClose: () => void;
   position: { x: number; y: number };
+  event: NostrEvent;
   content: string;
   isOwnMessage: boolean;
   canModDelete: boolean;
@@ -24,6 +27,7 @@ export function ChatMessageContextMenu({
   open,
   onClose,
   position,
+  event,
   content,
   isOwnMessage,
   canModDelete,
@@ -35,6 +39,7 @@ export function ChatMessageContextMenu({
 }: ChatMessageContextMenuProps) {
   const anchorRef = useRef<HTMLDivElement>(null);
   const askAI = useAskAI();
+  const report = useReport();
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
 
   function handleCopy() {
@@ -89,6 +94,14 @@ export function ChatMessageContextMenu({
             icon={<Trash2 size={14} />}
             label="Delete for everyone"
             onClick={() => { onDeleteForEveryone(); onClose(); }}
+            variant="danger"
+          />
+        )}
+        {!isOwnMessage && (
+          <PopoverMenuItem
+            icon={<Flag size={14} />}
+            label="Report message"
+            onClick={() => { report(event); onClose(); }}
             variant="danger"
           />
         )}

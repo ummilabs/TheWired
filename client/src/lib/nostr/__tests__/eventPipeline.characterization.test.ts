@@ -103,6 +103,7 @@ import type { AppDispatch } from "@/store";
 import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { setSpaces, setChannels, setActiveSpace } from "@/store/slices/spacesSlice";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
+import { setActiveConversation } from "@/store/slices/dmSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -593,6 +594,12 @@ describe("indexEvent routing, kind by kind", () => {
     `);
   });
 
+  it("kind 6 repost of a reply, with the reply's own e tags in front: counts for the reply", async () => {
+    const repost = ev(6, { tags: [["e", hex64(0x100)], ["e", hex64(0x200)]] });
+    const lines = await route(repost);
+    expect(lines).toContain('dispatch events/indexReposts [{"targetEventId":"#200","eventId":"#1"}]');
+  });
+
   it("kind 9 chat: channel tag, default chat channel, space fallback, and edits", async () => {
     const original = ev(9, { tags: [["h", SPACE], ["channel", "ch1"]] });
     const noChannels = await route(
@@ -1051,17 +1058,10 @@ describe("indexEvent routing, kind by kind", () => {
     take();
     await pipeline.processIncomingEvent(modDelete, WS);
     pipeline.flushEventPipeline();
-    // KNOWN DEFECT ("deferred"): a kind 9005 that is deferred (or not
-    // authorized) is unmarked for a retry, but only after `events/addEvents`
-    // has already put it in the entity store and the relay count has gone up.
-    // The handler's comment says it is dropped. A fix leaves "deferred" with
-    // the verify line only.
     expect({ deferred, redelivered: take() }).toMatchInlineSnapshot(`
       {
         "deferred": [
           "verify("event:#3")",
-          "dispatch events/addEvents ["event:#3"]",
-          "dispatch relays/incrementCounts {"wss://relay.example":1}",
         ],
         "redelivered": [
           "verify("event:#3")",
@@ -1316,7 +1316,37 @@ describe("gift wraps", () => {
         "unwrapGiftWrap("event:#9001", {"now":1767225540})",
         "dispatch dm/addDMMessage {"partnerPubkey":"#beef","myPubkey":"#a11","message":{"id":"#9001","senderPubkey":"#beef","content":"hello","createdAt":1767225540,"wrapId":"#9001","rumorId":"#18001","kind":14,"wrapCreatedAt":1767222000}}",
         "queueDeliveredReceipt("#beef", "#18001")",
-        "dispatch notifications/addNotification {"id":"dm-#beef-1767225600000","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000}",
+        "dispatch notifications/addNotification {"id":"dm-#18001","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000,"createdAt":1767225540}",
+      ]
+    `);
+  });
+
+  it("a DM to the open conversation raises a notification only while the window is not in front", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const hs = harness();
+    store.dispatch(setActiveConversation(PARTNER));
+    const raised = async (over: Parameters<typeof open>[1]) =>
+      (await open(hs, over)).filter((l) => l.startsWith("dispatch notifications/addNotification")).length;
+    expect(await raised({ kind: 14, content: "seen" })).toBe(0);
+    expect(await raised({ kind: 14, content: "someone else", sender: OTHER })).toBe(1);
+    focus.mockReturnValue(false);
+    expect(await raised({ kind: 14, content: "not seen" })).toBe(1);
+    focus.mockRestore();
+  });
+
+  it("a room message is announced for its room, not for the sender's own chat", async () => {
+    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", "room-1"]] });
+    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
+  });
+
+  it("an edit is passed on with the time it was written, not the time it arrived", async () => {
+    const log = await open(harness(), {
+      kind: 14, content: "fixed", tags: [["p", ME], ["type", "dm_edit"], ["e", hex64(0xf00d)]], ageSec: 7200,
+    });
+    expect(log).toMatchInlineSnapshot(`
+      [
+        "unwrapGiftWrap("event:#9001", {"now":1767225540})",
+        "dispatch dm/editDMMessage {"partnerPubkey":"#beef","rumorId":"#f00d","newContent":"fixed","editedAt":1767218400,"senderPubkey":"#beef","wrapId":"#9001"}",
       ]
     `);
   });
@@ -1356,7 +1386,7 @@ describe("gift wraps", () => {
           "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","direction":"outgoing","wrapId":"#9002","createdAt":1767225540}",
           "dispatch identity/addKnownFollower "#beef"",
           "followUser("#beef")",
-          "dispatch notifications/addNotification {"id":"friend-accept-#beef-1767225600000","type":"friend_request","title":"Friend request accepted","body":"00000000... accepted your friend request","actorPubkey":"#beef","timestamp":1767225600000}",
+          "dispatch notifications/addNotification {"id":"friend-accept-#18002","type":"friend_request","title":"Friend request accepted","body":"","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-accept:#beef","read":true,"silent":true,"toastShown":true}",
         ],
         "remove": [
           "unwrapGiftWrap("event:#9003", {"now":1767225540})",
@@ -1366,7 +1396,7 @@ describe("gift wraps", () => {
         "request": [
           "unwrapGiftWrap("event:#9001", {"now":1767225540})",
           "dispatch friendRequests/addFriendRequest {"id":"#9001","pubkey":"#beef","message":"be my friend","createdAt":1767225540,"status":"pending","direction":"incoming"}",
-          "dispatch notifications/addNotification {"id":"friend-req-#beef","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"actionType":"accept_friend","actionTarget":"#beef"}",
+          "dispatch notifications/addNotification {"id":"friend-req-#18001","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-req:#beef","actionType":"accept_friend","actionTarget":"#beef"}",
         ],
       }
     `);

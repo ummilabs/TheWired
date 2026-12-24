@@ -45,11 +45,14 @@ function logChatLatency(event: NostrEvent, relayUrl: string, receivedAt: number)
 export function createIngest(
   ctx: PipelineContext,
   batching: Batching,
-  stages: { indexEvent(event: NostrEvent, relayUrl: string): Promise<void> },
+  stages: {
+    indexEvent(event: NostrEvent): Promise<void>;
+    admitModDelete(event: NostrEvent, relayUrl: string): boolean;
+  },
 ) {
   const { deps, dispatch, getState, dedup } = ctx;
   const { emit, isBurstSource, scheduleFlush, flushEventPipeline } = batching;
-  const { indexEvent } = stages;
+  const { indexEvent, admitModDelete } = stages;
 
   /**
    * Main event processing pipeline:
@@ -216,6 +219,10 @@ export function createIngest(
       // through and index the event normally.
     }
 
+    // Step 3e: A moderator delete from someone who may not send it, or cannot be
+    // told apart yet, goes no further: nothing of it reaches the store.
+    if (event.kind === EVENT_KINDS.MOD_DELETE_EVENT && !admitModDelete(event, relayUrl)) return;
+
     // Step 4: Dispatch to store (buffered on the burst path — see flushEventPipeline).
     // Reactions (kind:7) and zap receipts (kind:9735) are NOT stored as full
     // events — they fold into their aggregate slices in indexEvent, saving memory
@@ -248,7 +255,7 @@ export function createIngest(
     }
 
     // Step 5: Index by kind (may await NIP-44 decryption for private music events)
-    await indexEvent(event, relayUrl);
+    await indexEvent(event);
 
     // Step 6: Evaluate for notifications (unread badges, toasts)
     evaluateNotification(event);

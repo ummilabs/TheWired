@@ -1,5 +1,3 @@
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { WebSocket } from "ws";
 import { config } from "../config.js";
 import { db } from "../db/connection.js";
@@ -11,6 +9,7 @@ import { finalizeEvent, getPublicKey, nip19 } from "nostr-tools";
 import { hexToBytes } from "@noble/hashes/utils";
 import { processEvent, type NostrEvent } from "./ingestHandlers.js";
 import { checkDialTarget, pinnedLookup, type RelayUrlCheck, type VettedAddress } from "../lib/relayUrlGuard.js";
+import { pinnedGet } from "../lib/pinnedGet.js";
 import {
   ingestOwnRelayAuthenticated,
   ingestRelayConnects,
@@ -106,51 +105,16 @@ export async function fetchRelayPubkey(
   addresses: readonly VettedAddress[],
 ): Promise<string | undefined> {
   try {
-    const body = await readNip11(new URL(url.replace(/^ws/, "http")), addresses);
-    const info = body === undefined ? undefined : (JSON.parse(body) as { pubkey?: unknown } | null);
+    const { body } = await pinnedGet(new URL(url.replace(/^ws/, "http")), addresses, {
+      accept: "application/nostr+json",
+      signal: AbortSignal.timeout(NIP11_TIMEOUT_MS),
+      maxBytes: MAX_NIP11_BYTES,
+    });
+    const info = body === null ? undefined : (JSON.parse(body) as { pubkey?: unknown } | null);
     return typeof info?.pubkey === "string" ? info.pubkey : undefined;
   } catch {
     return undefined;
   }
-}
-
-/** GET with a byte cap on the stream; undefined when over it or not a 2xx. */
-function readNip11(url: URL, addresses: readonly VettedAddress[]): Promise<string | undefined> {
-  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
-  return new Promise((resolve, reject) => {
-    const req = request(
-      url,
-      {
-        headers: { Accept: "application/nostr+json" },
-        lookup: pinnedLookup(addresses),
-        // A socket of its own: a pooled one was opened for another check.
-        agent: false,
-        signal: AbortSignal.timeout(NIP11_TIMEOUT_MS),
-      },
-      (res) => {
-        const giveUp = () => {
-          resolve(undefined);
-          res.destroy();
-        };
-        res.on("error", reject);
-        const status = res.statusCode ?? 0;
-        if (status < 200 || status > 299) return giveUp();
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on("data", (chunk: Buffer) => {
-          total += chunk.byteLength;
-          if (total > MAX_NIP11_BYTES) return giveUp();
-          chunks.push(chunk);
-        });
-        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      },
-    );
-    req.on("error", reject);
-    // Some endings are neither a response nor an error (a 101 answer to this
-    // plain GET). After one of those two, this does nothing.
-    req.on("close", () => resolve(undefined));
-    req.end();
-  });
 }
 
 /** NIP-59 gift wraps randomize created_at up to 2 days into the past, so the
@@ -254,6 +218,9 @@ function tunables() {
     /** External sockets are pinged this often, so a proxy in front of a quiet
      *  relay does not close them as idle (which would count as failures). */
     pingMs: Number(process.env.INGEST_PING_MS) || 25_000,
+    // How long an external relay may take for the member list of one group,
+    // while the lists are asked for one by one (Conn.lists).
+    listMs: Number(process.env.INGEST_LIST_MS) || 10_000,
   };
 }
 
@@ -281,10 +248,12 @@ interface Conn {
   openedAt: number;
   /** Connections in a row that were refused, short-lived or misbehaving. */
   failures: number;
-  /** A frame was over the size cap. Usually that is the member list of a very
-   *  large group, which the relay sends on every subscribe: from then on member
-   *  lists are not asked for, so the chat of every space there still arrives. */
-  withoutMemberLists: boolean;
+  /** Set once a frame was over the size cap. Usually that is the member list
+   *  of a very large group, and it is refused before anybody can read whose.
+   *  From then on a connection starts with the lists, one group at a time, so
+   *  the next such frame is the list just asked for. That one is left out
+   *  until a restart. */
+  lists?: { waiting: string[]; leftOut: Set<string> };
   /** The current socket is being closed for something the relay did. */
   misbehaved: boolean;
   /** The current socket is being closed by us, to subscribe again. */
@@ -385,7 +354,6 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       backoffMs: cfg.reconnectBaseMs,
       openedAt: 0,
       failures: 0,
-      withoutMemberLists: false,
       misbehaved: false,
       resubscribing: false,
       dialSeq: 0,
@@ -508,14 +476,44 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     const current = () => !stopped && connections.get(url) === conn && conn.ws === ws;
     let pinger: ReturnType<typeof setInterval> | undefined;
     let dropped = false;
-    /** Cut off a relay that broke a limit. Not close(): that waits for the
-     *  other side while it goes on sending. */
-    const drop = (reason: string) => {
+    /** End this socket at once. Not close(): that waits for the other side
+     *  while it goes on sending. */
+    const cut = (reason: string) => {
       dropped = true;
-      conn.misbehaved = true;
       track(recordRelayError(url, reason));
       if (ws.terminate) ws.terminate();
       else ws.close();
+    };
+    /** Cut off a relay that broke a limit. */
+    const drop = (reason: string) => {
+      conn.misbehaved = true;
+      cut(reason);
+    };
+    /** The group whose member list is asked for right now, on its own. */
+    let asking: { group: string; end: () => void } | undefined;
+    let listTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Ask for one group's member list, and wait until it is through. */
+    const listOf = (group: string) =>
+      new Promise<void>((resolve) => {
+        const end = () => {
+          clearTimeout(listTimer);
+          asking = undefined;
+          resolve();
+        };
+        asking = { group, end };
+        listTimer = setTimeout(() => {
+          if (current() && ws.readyState === WS_OPEN) leaveOut(group, "did not come in time");
+        }, cfg.listMs);
+        ws.send(JSON.stringify(["REQ", "ext-lists", { kinds: [39002], "#d": [group] }]));
+      });
+    /** Go on without a list, on a new connection: this one may still bring it.
+     *  We asked for it and a large group is not the relay's fault, so it is
+     *  not held against the relay. Each group is let off once, so a relay that
+     *  only sends frames over the cap still ends up paused. */
+    const leaveOut = (group: string, why: string) => {
+      conn.lists?.leftOut.add(group);
+      conn.resubscribing = true;
+      cut(`member list of ${group} ${why}`);
     };
 
     const onOpen = async () => {
@@ -577,9 +575,21 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       if (!current()) return;
       const ids = [...conn.spaceIds];
       if (ids.length === 0) return;
+      // Nothing else is asked for until the lists are through: a frame over
+      // the cap is then one of them. The chat's cursor brings what came
+      // meanwhile.
+      for (let id = conn.lists?.waiting.shift(); id !== undefined; id = conn.lists?.waiting.shift()) {
+        await listOf(id);
+        if (!current()) return;
+      }
       ws.send(JSON.stringify(["REQ", "ext-chat", { kinds: [9, 7], "#h": ids, since }]));
-      const metaKinds = conn.withoutMemberLists ? [39000] : [39000, 39002];
+      const metaKinds = conn.lists ? [39000] : [39000, 39002];
       ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: metaKinds, "#d": ids }]));
+      // The lists that fit, together, to hear of changes.
+      const fitting = ids.filter((id) => !conn.lists?.leftOut.has(id));
+      if (conn.lists && fitting.length > 0) {
+        ws.send(JSON.stringify(["REQ", "ext-lists", { kinds: [39002], "#d": fitting }]));
+      }
     };
 
     ws.addEventListener("open", () => {
@@ -601,6 +611,8 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       try {
         const msg = JSON.parse(String(ev.data));
         if (isOwn(url) && handleOwnRelayControl(conn, ws, msg)) return;
+        // CLOSED: the relay does not serve this one.
+        if ((msg[0] === "EOSE" || msg[0] === "CLOSED") && msg[1] === "ext-lists") asking?.end();
         if (msg[0] !== "EVENT" || !msg[2]) return;
         const event = msg[2] as NostrEvent;
         const ctx = {
@@ -615,6 +627,9 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
             console.error("[ingester] Error processing event:", (err as Error).message);
           }),
         );
+        // On an external relay only the chat starts at the cursor. A group's
+        // list or name is often newer than chat that has not come yet.
+        if (external && msg[1] !== "ext-chat") return;
         // Never past now: relays accept times a little in the future, and a
         // cursor pushed ahead would skip what arrives meanwhile on reconnect.
         const seen = Math.min(event.created_at, Math.floor(Date.now() / 1000));
@@ -635,14 +650,20 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     // makes the pair idempotent when a socket errors and then closes.
     const reconnect = () => {
       clearInterval(pinger);
+      clearTimeout(listTimer);
       publishConnectionGauges();
       scheduleReconnect(conn, url, ws);
     };
     ws.addEventListener("close", reconnect);
     ws.addEventListener("error", (ev) => {
       if ((ev?.error as { code?: string } | undefined)?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" && current()) {
-        conn.withoutMemberLists = true;
-        drop("frame over size cap");
+        if (asking) {
+          leaveOut(asking.group, "is over the size cap");
+        } else {
+          const leftOut = conn.lists?.leftOut ?? new Set<string>();
+          conn.lists = { leftOut, waiting: [...conn.spaceIds].filter((id) => !leftOut.has(id)) };
+          drop("frame over size cap");
+        }
       }
       reconnect();
     });

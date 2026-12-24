@@ -12,8 +12,8 @@ let selfWrapId = "w2".padEnd(64, "0");
 vi.mock("@/lib/nostr/giftWrap", () => ({
   buildRumor: async (...a: unknown[]) => {
     buildRumorSpy(...a);
-    const [pubkey, recipient, content, extraTags, opts] = a as [string, string, string, string[][] | undefined, { kind?: number } | undefined];
-    return { id: "r".repeat(64), pubkey, created_at: 1_700_000_000, kind: opts?.kind ?? 14, tags: [["p", recipient], ...(extraTags ?? [])], content };
+    const [pubkey, recipient, content, extraTags, opts] = a as [string, string, string, string[][] | undefined, { kind?: number; createdAt?: number } | undefined];
+    return { id: "r".repeat(64), pubkey, created_at: opts?.createdAt ?? 1_700_000_000, kind: opts?.kind ?? 14, tags: [["p", recipient], ...(extraTags ?? [])], content };
   },
   createGiftWrappedDM: async (...a: unknown[]) => {
     wrapSpy(...a);
@@ -73,8 +73,8 @@ import { APP_RELAY } from "@/lib/nostr/constants";
 import { store, resetAll } from "@/store";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { addFriendRequest } from "@/store/slices/friendRequestSlice";
-import { setConversationExpireAfter } from "@/store/slices/dmSlice";
-import { sendDM, sendDMFile, resendDM, reactToDM, removeDMReaction, sendTyping, sendReceipt, editDM } from "../dmService";
+import { addDMMessage, setConversationExpireAfter, type DMMessage } from "@/store/slices/dmSlice";
+import { sendDM, sendDMFile, resendDM, reactToDM, removeDMReaction, sendTyping, sendReceipt, editDM, deleteDMForEveryone, retryDMChange } from "../dmService";
 import { setDMPrefs, __resetDMPrefsForTest } from "../dmPrefs";
 
 const ME = "a".repeat(64);
@@ -85,6 +85,27 @@ const lastCall = (spy: ReturnType<typeof vi.fn>) => spy.mock.calls[spy.mock.call
 const tagsOf = (spy: ReturnType<typeof vi.fn>) => (lastCall(spy)[3] as string[][] | undefined) ?? [];
 const optsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { kind?: number } | undefined;
 const wrapOptsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { expiration?: number } | undefined;
+
+const FILE = {
+  url: "https://blossom/x.bin",
+  fileType: "image/png",
+  key: "1".repeat(64),
+  nonce: "2".repeat(24),
+  x: "3".repeat(64),
+  ox: "4".repeat(64),
+  size: 10,
+};
+
+/** An own message that is already there, for the changes made to one. */
+const addTarget = (over: Partial<DMMessage> = {}) =>
+  store.dispatch(
+    addDMMessage({
+      partnerPubkey: PEER,
+      myPubkey: ME,
+      message: { id: "w-target", senderPubkey: ME, content: "original", createdAt: 1_700_000_000, wrapId: "w-target", rumorId: TARGET, ...over },
+    }),
+  );
+const target = () => store.getState().dm.messages[PEER].find((m) => m.rumorId === TARGET)!;
 
 beforeEach(() => {
   store.dispatch(resetAll());
@@ -157,13 +178,47 @@ describe("dmService — wire v1 write shapes", () => {
     const exp = wrapOptsOf(wrapSpy)?.expiration ?? 0;
     expect(Math.abs(exp - (now + 3600))).toBeLessThanOrEqual(5);
     expect(wrapOptsOf(selfWrapSpy)?.expiration).toBe(exp);
-    expect(store.getState().dm.messages[PEER][0].expiresAt).toBe(1_700_000_000 + 3600);
+    expect(store.getState().dm.messages[PEER][0].expiresAt).toBe(exp);
+  });
+
+  it.each([
+    ["a text", () => sendDM(PEER, "vanish")],
+    ["a file", () => sendDMFile(PEER, FILE)],
+  ])("%s disappears here when its wraps expire, whatever happens to the timer while it is signed", async (_what, send) => {
+    store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 3600, now: 1 }));
+    wrapSpy.mockImplementationOnce(() => {
+      store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 0, now: 2 }));
+    });
+    await send();
+    const expiration = wrapOptsOf(wrapSpy)?.expiration;
+    expect(expiration).toBeGreaterThan(Math.floor(Date.now() / 1000) + 3000);
+    const { createdAt, expiresAt } = store.getState().dm.messages[PEER][0];
+    expect(expiresAt).toBe(expiration);
+    // The timer runs from the time the message carries.
+    expect(expiresAt).toBe(createdAt + 3600);
   });
 
   it("edits stay typed and honour the 24h window", async () => {
     await editDM(PEER, TARGET, "fixed", Math.floor(Date.now() / 1000) - 3600);
     expect(tagsOf(buildRumorSpy)).toEqual([["type", "dm_edit"], ["e", TARGET]]);
     await expect(editDM(PEER, TARGET, "late", Math.floor(Date.now() / 1000) - 25 * 3600)).rejects.toThrow(/window/);
+  });
+
+  it("an edit is kept under the time it carries on the wire", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    addTarget({ createdAt: now - 60 });
+    await editDM(PEER, TARGET, "fixed", now - 60);
+    const { createdAt } = lastCall(buildRumorSpy)[4] as { createdAt: number };
+    expect(createdAt).toBeGreaterThanOrEqual(now);
+    expect(target()).toMatchObject({ editedContent: "fixed", editedAt: createdAt });
+  });
+
+  it("an edit is dated after the edit it replaces, also when that one came from a device whose clock runs ahead", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    addTarget({ createdAt: now - 60, editedContent: "from the fast clock", editedAt: now + 300 });
+    await editDM(PEER, TARGET, "newest", now - 60);
+    expect((lastCall(buildRumorSpy)[4] as { createdAt?: number }).createdAt).toBe(now + 301);
+    expect(target()).toMatchObject({ editedContent: "newest", editedAt: now + 301 });
   });
 
   it("typing / receipts go only to friends, without a self-wrap, with an expiring wrap", async () => {
@@ -251,6 +306,168 @@ describe("dmService — own-message send state (relay OK, as on mobile)", () => 
     buildRumorSpy.mockClear();
     await resendDM(PEER, row().wrapId);
     expect(buildRumorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// A change to a message that is already there (edit, delete, reaction, its
+// removal) is followed like a message: what no counting relay took is marked on
+// the message and can be sent again.
+describe("dmService — changes to a message are tracked", () => {
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const unsent = () => target().unsent;
+  const recent = () => Math.floor(Date.now() / 1000) - 60;
+  const pillOf = (emoji: string) => target().reactions?.[emoji] ?? [];
+
+  /** Each change, and what it leaves on this device. */
+  const changes = {
+    edit: { run: () => editDM(PEER, TARGET, "fixed", recent()), here: () => target().editedContent === "fixed" },
+    delete: { run: () => deleteDMForEveryone(PEER, TARGET), here: () => target().isDeleted === true },
+    react: { run: () => reactToDM(PEER, TARGET, "🔥"), here: () => pillOf("🔥").includes(ME) },
+    unreact: { run: () => removeDMReaction(PEER, TARGET, "👍"), here: () => pillOf("👍").length === 0 },
+  } as const;
+  const each = Object.entries(changes) as [keyof typeof changes, (typeof changes)[keyof typeof changes]][];
+
+  beforeEach(() => addTarget({ createdAt: recent(), reactions: { "👍": [ME] } }));
+
+  it.each(each)("%s: both wraps are tracked, and nothing is marked once a relay that counts took it", async (type, change) => {
+    let accept!: (relay: string | null) => void;
+    relayAnswer = () => new Promise<string | null>((r) => { accept = r; });
+    await change.run();
+    expect(change.here()).toBe(true);
+    expect(trackedSpy.mock.calls.map((c) => (c[2] as { countAs: string[] }).countAs)).toEqual([["wss://peer", APP], [APP]]);
+    expect(unsent()).toMatchObject([{ type }]);
+    expect(unsent()![0].failed).toBeUndefined();
+    accept(APP);
+    await settle();
+    expect(unsent()).toBeUndefined();
+    expect(outboxSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(each)("%s: one that no relay took stays on this device, is marked, and goes out again on retry", async (type, change) => {
+    relayAnswer = async () => null;
+    await change.run();
+    await settle();
+    expect(change.here()).toBe(true);
+    expect(unsent()).toMatchObject([{ type, failed: true }]);
+
+    const first = lastCall(buildRumorSpy);
+    relayAnswer = async () => "wss://peer";
+    selfWrapId = "w3".padEnd(64, "0");
+    await retryDMChange(PEER, "w-target", unsent()![0]);
+    await settle();
+    const second = lastCall(buildRumorSpy);
+    expect(second.slice(1, 4)).toEqual(first.slice(1, 4)); // recipient, content, tags
+    expect(change.here()).toBe(true);
+    expect(unsent()).toBeUndefined();
+  });
+
+  it.each(each)("%s: one that could not even be signed is kept and marked the same way", async (type, change) => {
+    wrapSpy.mockImplementationOnce(() => { throw new Error("signer went away"); });
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    await change.run();
+    expect(change.here()).toBe(true);
+    expect(unsent()).toMatchObject([{ type, failed: true }]);
+  });
+
+  it.each(each)("%s: nothing goes out when the signer gives up on our own copy", async (type, change) => {
+    selfWrapSpy.mockImplementationOnce(() => { throw new Error("signer went away"); });
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    await change.run();
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(unsent()).toMatchObject([{ type, failed: true }]);
+  });
+
+  it("one that was handed to no relay is marked at once, and our other devices are not told", async () => {
+    publishSpy.mockReturnValue(0);
+    selfAnswer = async () => null;
+    // The marks do not wait for a verdict: with no relay there is none to come.
+    relayAnswer = () => new Promise(() => {});
+    await editDM(PEER, TARGET, "fixed", recent());
+    await reactToDM(PEER, TARGET, "🔥");
+    await settle();
+    publishSpy.mockReturnValue(1);
+    expect(publishSpy.mock.calls.map(([event]) => (event as { id: string }).id)).not.toContain(selfWrapId);
+    expect(unsent()).toMatchObject([{ type: "edit", failed: true }, { type: "react", failed: true }]);
+    expect(outboxSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the signer answers", () => {}],
+    ["the signer is gone", () => { throw new Error("signer went away"); }],
+  ])("an account switched meanwhile gets nothing of it, when %s", async (_name, answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    wrapSpy.mockImplementationOnce(() => {
+      store.dispatch(resetAll());
+      store.dispatch(login({ pubkey: "d".repeat(64), signerType: "tauri_keystore" }));
+      answer();
+    });
+    await editDM(PEER, TARGET, "fixed", recent());
+    await settle();
+    vi.restoreAllMocks();
+    expect(store.getState().dm.pendingControl).toEqual({});
+    expect(store.getState().dm.processedWrapIds).toEqual([]);
+  });
+
+  it.each(each)("%s: expires with the message it changes, whatever the conversation's timer says now", async (_type, change) => {
+    const expirations = () => [wrapOptsOf(wrapSpy)?.expiration, wrapOptsOf(selfWrapSpy)?.expiration];
+    store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 3600, now: 1 }));
+    await change.run();
+    expect(expirations()).toEqual([undefined, undefined]);
+
+    store.dispatch(resetAll());
+    store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+    const expiresAt = recent() + 86_400;
+    addTarget({ createdAt: recent(), reactions: { "👍": [ME] }, expiresAt });
+    selfWrapId = "w3".padEnd(64, "0");
+    await change.run();
+    expect(expirations()).toEqual([expiresAt, expiresAt]);
+  });
+
+  it("our own copy that the platform relay did not take goes to the outbox, and marks nothing", async () => {
+    selfAnswer = async () => null;
+    await reactToDM(PEER, TARGET, "🔥");
+    await settle();
+    expect(outboxSpy).toHaveBeenCalledTimes(1);
+    const [event, targets] = outboxSpy.mock.calls[0] as [{ id: string }, string[]];
+    expect(event.id).toBe(selfWrapId);
+    expect(targets).toEqual([APP]);
+    expect(unsent()).toBeUndefined();
+  });
+
+  it("the late answer to an earlier edit says nothing about the one that replaced it", async () => {
+    let refuseFirst!: (relay: string | null) => void;
+    relayAnswer = () => new Promise<string | null>((r) => { refuseFirst = r; });
+    await editDM(PEER, TARGET, "second", recent());
+    relayAnswer = async () => "wss://peer";
+    selfWrapId = "w3".padEnd(64, "0");
+    await editDM(PEER, TARGET, "third", recent());
+    refuseFirst(null);
+    await settle();
+    expect(target().editedContent).toBe("third");
+    expect(unsent()).toBeUndefined();
+  });
+
+  it("an edit can be sent again after the window for new edits has closed", async () => {
+    relayAnswer = async () => null;
+    await editDM(PEER, TARGET, "fixed", recent());
+    await settle();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 48 * 3600_000);
+    relayAnswer = async () => "wss://peer";
+    selfWrapId = "w3".padEnd(64, "0");
+    await retryDMChange(PEER, "w-target", unsent()![0]);
+    vi.restoreAllMocks();
+    await settle();
+    expect(lastCall(buildRumorSpy)[2]).toBe("fixed");
+    expect(unsent()).toBeUndefined();
+  });
+
+  it("a failed message that was edited is sent again with the text it shows", async () => {
+    store.dispatch(resetAll());
+    store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+    addTarget({ createdAt: recent(), status: "failed", editedContent: "corrected", editedAt: recent() });
+    selfWrapId = "w3".padEnd(64, "0");
+    await resendDM(PEER, "w-target");
+    expect(lastCall(buildRumorSpy)[2]).toBe("corrected");
   });
 });
 

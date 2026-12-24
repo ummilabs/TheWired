@@ -73,6 +73,7 @@ describe("NIP-46 connect permissions", () => {
     expect(nip46ApprovalLabel(0)).toBe("a profile update");
     expect(nip46ApprovalLabel(3)).toBe("a change to who you follow");
     expect(nip46ApprovalLabel(10002)).toBe("a change to your relay list");
-    expect(nip46ApprovalLabel(1984)).toBe("a kind 1984 event");
+    expect(nip46ApprovalLabel(1984)).toBe("a report");
+    expect(nip46ApprovalLabel(31234)).toBe("a kind 31234 event");
   });
 });

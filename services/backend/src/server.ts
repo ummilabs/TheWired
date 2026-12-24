@@ -42,6 +42,7 @@ import { mediaGrantRoutes } from "./routes/mediaGrant.js";
 import { authContext } from "./middleware/authContext.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { registerHttpMetrics } from "./middleware/httpMetrics.js";
+import { registerSignedInNoStore } from "./middleware/noStore.js";
 
 export async function createServer() {
   const server = Fastify({
@@ -103,6 +104,7 @@ export async function createServer() {
   // Request counters and timings. The metrics themselves are served by the
   // internal listener (metricsServer.ts), never by this server.
   registerHttpMetrics(server);
+  registerSignedInNoStore(server);
   server.setErrorHandler(errorHandler);
 
   // Register routes

@@ -55,7 +55,8 @@ byte-for-byte unchanged:
   offers **three public-access tiers**:
   - **Default** — `<id>.relay.thewired.app`, backend-provisioned via `POST /relays/tunnel/provision`
     (NIP-98-authed; calls the Cloudflare API to create the tunnel + CNAME; connector secret is
-    generated and held on-device, never stored server-side).
+    generated and held on-device, never stored server-side). At most `MAX_RELAY_TUNNELS` people
+    have one; past that a new owner gets 503 `TUNNEL_LIMIT`, and everybody who has one keeps it.
   - **Quick** — `*.trycloudflare.com`, zero-config but ephemeral; the only option that needs no
     platform setup (dev / forks / before the CF token is wired).
   - **Custom** — bring-your-own public `wss://` URL (the user runs their own tunnel/reverse

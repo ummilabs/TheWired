@@ -8,9 +8,7 @@ import { setMembers } from "@/store/slices/spaceConfigSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceMember } from "@/types/space";
 
-vi.mock("@/lib/api/roles", () => ({
-  fetchAllMemberRoles: vi.fn(),
-}));
+vi.mock("@/lib/api/spaces", () => ({ fetchMySpaces: vi.fn() }));
 vi.mock("@/lib/nostr/groupSubscriptions", () => ({
   enterClientSpace: vi.fn(),
   leaveClientSpace: vi.fn(),
@@ -40,13 +38,14 @@ vi.mock("@/lib/db/lastChannelCache", () => ({
   setLastChannel: vi.fn(),
 }));
 
-import * as rolesApi from "@/lib/api/roles";
-import { _resetInFlight } from "@/store/thunks/spaceMembers";
+import * as spacesApi from "@/lib/api/spaces";
 import { handlePotentialKick } from "../kickHandler";
 
-const mockFetchRoles = rolesApi.fetchAllMemberRoles as ReturnType<typeof vi.fn>;
+const fetchMySpaces = vi.mocked(spacesApi.fetchMySpaces);
 
 const ME = "a".repeat(64);
+const HOST = "wss://relay.test";
+const REFUSED = "auth-required: not a member of this group";
 const SPACE_ID = "space-kick-1";
 const EVENT_ID = "deadbeef" + "0".repeat(56);
 
@@ -67,7 +66,7 @@ function makeSpace(overrides: Partial<Space> = {}): Space {
   return {
     id: SPACE_ID,
     name: "My Space",
-    hostRelay: "wss://relay.test",
+    hostRelay: HOST,
     mode: "read-write",
     isPrivate: false,
     adminPubkeys: [],
@@ -83,10 +82,18 @@ function makeMember(pubkey: string): SpaceMember {
   return { pubkey, roles: [], joinedAt: 1_000_000 };
 }
 
+/** The server's list of the spaces this account is in. */
+function serverSays(...ids: string[]) {
+  fetchMySpaces.mockResolvedValue({ data: ids.map((id) => ({ space: { id } })) } as never);
+}
+
+const listed = () => store.getState().spaces.list.map((s) => s.id);
+const notices = () => store.getState().notifications.notifications.filter((n) => n.title === "Removed from space");
+
 beforeEach(() => {
   store.dispatch(resetAll());
-  _resetInFlight();
-  mockFetchRoles.mockReset();
+  fetchMySpaces.mockReset();
+  serverSays();
 });
 
 describe("handlePotentialKick", () => {
@@ -95,9 +102,9 @@ describe("handlePotentialKick", () => {
     store.dispatch(addEvent(makeEvent()));
     store.dispatch(addSpace(makeSpace()));
 
-    await handlePotentialKick(EVENT_ID, true, "");
+    await handlePotentialKick(EVENT_ID, true, "", HOST);
 
-    expect(mockFetchRoles).not.toHaveBeenCalled();
+    expect(fetchMySpaces).not.toHaveBeenCalled();
     expect(store.getState().spaces.list).toHaveLength(1);
   });
 
@@ -108,11 +115,11 @@ describe("handlePotentialKick", () => {
 
     // Generic relay errors must NOT trigger cleanup. NIP-42 pre-AUTH challenges
     // come back as "auth-required: " too; ensure those aren't misread as kicks.
-    await handlePotentialKick(EVENT_ID, false, "auth-required: please authenticate first");
-    await handlePotentialKick(EVENT_ID, false, "rate-limited: too many events");
-    await handlePotentialKick(EVENT_ID, false, "blocked: spam content");
+    await handlePotentialKick(EVENT_ID, false, "auth-required: please authenticate first", HOST);
+    await handlePotentialKick(EVENT_ID, false, "rate-limited: too many events", HOST);
+    await handlePotentialKick(EVENT_ID, false, "blocked: spam content", HOST);
 
-    expect(mockFetchRoles).not.toHaveBeenCalled();
+    expect(fetchMySpaces).not.toHaveBeenCalled();
     expect(store.getState().spaces.list).toHaveLength(1);
   });
 
@@ -121,9 +128,9 @@ describe("handlePotentialKick", () => {
     store.dispatch(addSpace(makeSpace()));
     // No addEvent — we can't resolve the event → no-op.
 
-    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group");
+    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group", HOST);
 
-    expect(mockFetchRoles).not.toHaveBeenCalled();
+    expect(fetchMySpaces).not.toHaveBeenCalled();
     expect(store.getState().spaces.list).toHaveLength(1);
   });
 
@@ -132,9 +139,9 @@ describe("handlePotentialKick", () => {
     store.dispatch(addEvent(makeEvent({ tags: [["p", "someone"]] })));
     store.dispatch(addSpace(makeSpace()));
 
-    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group");
+    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group", HOST);
 
-    expect(mockFetchRoles).not.toHaveBeenCalled();
+    expect(fetchMySpaces).not.toHaveBeenCalled();
     expect(store.getState().spaces.list).toHaveLength(1);
   });
 
@@ -143,71 +150,116 @@ describe("handlePotentialKick", () => {
     store.dispatch(addSpace(makeSpace()));
     // identity.pubkey is null
 
-    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group");
+    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group", HOST);
 
-    expect(mockFetchRoles).not.toHaveBeenCalled();
+    expect(fetchMySpaces).not.toHaveBeenCalled();
     expect(store.getState().spaces.list).toHaveLength(1);
   });
 
-  it("REGRESSION: backend confirms we're kicked → space removed and notification posted", async () => {
+  it("removes the space and says so when the server no longer lists it", async () => {
     store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
     store.dispatch(addEvent(makeEvent()));
     store.dispatch(addSpace(makeSpace()));
     store.dispatch(setMembers({ spaceId: SPACE_ID, members: [makeMember(ME)] }));
+    serverSays("some-other-space");
 
-    // Server confirms: we're no longer a member.
-    mockFetchRoles.mockResolvedValue([makeMember("someone-else")]);
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
 
-    await handlePotentialKick(
-      EVENT_ID,
-      false,
-      "auth-required: not a member of this group",
-    );
-
-    // Space removed from Redux + notification dispatched.
-    const state = store.getState();
-    expect(state.spaces.list.find((s) => s.id === SPACE_ID)).toBeUndefined();
-
-    const kickNotif = state.notifications.notifications.find(
-      (n) => n.title === "Removed from space",
-    );
-    expect(kickNotif).toBeDefined();
-    expect(kickNotif?.body).toContain("My Space");
+    expect(listed()).toEqual([]);
+    expect(notices()).toHaveLength(1);
+    expect(notices()[0].body).toContain("My Space");
   });
 
-  it("does NOT remove the space if the server still says we're a member (rare race)", async () => {
+  it("keeps the space while the server lists it, whichever relay refused the message", async () => {
     store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
     store.dispatch(addEvent(makeEvent()));
     store.dispatch(addSpace(makeSpace()));
-    store.dispatch(setMembers({ spaceId: SPACE_ID, members: [makeMember(ME)] }));
+    serverSays(SPACE_ID);
 
-    // Server says we're still a member — must not act on a stale rejection.
-    mockFetchRoles.mockResolvedValue([makeMember(ME), makeMember("someone-else")]);
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
+    await handlePotentialKick(EVENT_ID, false, REFUSED, "wss://elsewhere.test");
 
-    await handlePotentialKick(
-      EVENT_ID,
-      false,
-      "auth-required: not a member of this group",
-    );
-
-    expect(store.getState().spaces.list.find((s) => s.id === SPACE_ID)).toBeDefined();
+    expect(listed()).toEqual([SPACE_ID]);
+    expect(notices()).toEqual([]);
   });
 
-  it("acts on rejection even when membership API errors (defaults to removal)", async () => {
+  it("keeps the space when the server cannot be asked", async () => {
     store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
     store.dispatch(addEvent(makeEvent()));
     store.dispatch(addSpace(makeSpace()));
-    // No setMembers → spaceConfig.members[SPACE_ID] is undefined.
-    mockFetchRoles.mockRejectedValue(new Error("network"));
+    fetchMySpaces.mockRejectedValue(new Error("network"));
 
-    await handlePotentialKick(
-      EVENT_ID,
-      false,
-      "auth-required: not a member of this group",
-    );
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
 
-    // Without a membership list to verify, treat the rejection as authoritative
-    // (nothing in spaceConfig.members[SPACE_ID] confirms we're still in).
-    expect(store.getState().spaces.list.find((s) => s.id === SPACE_ID)).toBeUndefined();
+    expect(listed()).toEqual([SPACE_ID]);
+    expect(notices()).toEqual([]);
+  });
+
+  it("an event for several spaces: only the one the server no longer lists goes", async () => {
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(addEvent(makeEvent({ kind: 31683, tags: [["h", SPACE_ID], ["h", "space-2"]] })));
+    store.dispatch(addSpace(makeSpace()));
+    store.dispatch(addSpace(makeSpace({ id: "space-2", name: "Second" })));
+    serverSays(SPACE_ID);
+
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
+
+    expect(listed()).toEqual([SPACE_ID]);
+    expect(notices().map((n) => n.body)).toEqual(["You are no longer a member of Second."]);
+  });
+
+  it("several refused messages at once: one notification", async () => {
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(addEvent(makeEvent()));
+    store.dispatch(addSpace(makeSpace()));
+
+    await Promise.all([1, 2, 3].map(() => handlePotentialKick(EVENT_ID, false, REFUSED, HOST)));
+
+    expect(listed()).toEqual([]);
+    expect(notices()).toHaveLength(1);
+  });
+
+  it("does nothing when another account signed in while the server was asked", async () => {
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(addEvent(makeEvent()));
+    store.dispatch(addSpace(makeSpace()));
+    fetchMySpaces.mockImplementation(async () => {
+      store.dispatch(login({ pubkey: "c".repeat(64), signerType: "nip07" }));
+      return { data: [] } as never;
+    });
+
+    await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
+
+    expect(listed()).toEqual([SPACE_ID]);
+  });
+
+  describe("a relay-native group, which no server knows", () => {
+    beforeEach(() => {
+      store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+      store.dispatch(addEvent(makeEvent()));
+      store.dispatch(addSpace(makeSpace({ spaceType: "nip29-native" })));
+    });
+
+    it("goes when its own host relay refused the message", async () => {
+      await handlePotentialKick(EVENT_ID, false, REFUSED, `${HOST}/`);
+
+      expect(fetchMySpaces).not.toHaveBeenCalled();
+      expect(listed()).toEqual([]);
+      expect(notices()).toHaveLength(1);
+    });
+
+    it("stays when another relay did", async () => {
+      await handlePotentialKick(EVENT_ID, false, REFUSED, "wss://elsewhere.test");
+
+      expect(listed()).toEqual([SPACE_ID]);
+    });
+
+    it("stays while the host relay's own member list has us", async () => {
+      store.dispatch(setMembers({ spaceId: SPACE_ID, members: [makeMember(ME)] }));
+
+      await handlePotentialKick(EVENT_ID, false, REFUSED, HOST);
+
+      expect(listed()).toEqual([SPACE_ID]);
+    });
   });
 });

@@ -2,19 +2,23 @@ import { useRef, useMemo, useState, useCallback, memo } from "react";
 import { SmilePlus, Check, CheckCheck, AlertTriangle, AlertCircle, Clock, Timer } from "lucide-react";
 import { DM_EDIT_WINDOW_SECONDS } from "@ishtarservices/shared-types";
 import { DMFileAttachment } from "./DMFileAttachment";
+import { DMUnsentChanges, type RetryChange } from "./DMUnsentChanges";
 import { RichContent } from "@/components/content/RichContent";
+import { Muted } from "@/components/content/Muted";
 import { Avatar } from "@/components/ui/Avatar";
 import { ReactionPicker } from "@/components/chat/ReactionPicker";
 import { ReactionPills } from "@/components/chat/ReactionPills";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { useRelativeTime } from "@/hooks/useRelativeTime";
+import { useMutedBy } from "@/hooks/useMutedBy";
 import { useAppSelector } from "@/store/hooks";
 import { matchEmbed } from "@/lib/content/embedPatterns";
 import { parseContent } from "@/lib/content/parseContent";
 import { isMediaOnly, splitMessageSegments } from "@/lib/content/messageLayout";
+import { MUTED_LABEL } from "@/lib/content/muted";
 import { DMMessageContextMenu } from "./DMMessageContextMenu";
-import { getDisplayName, resolveDMReplyTarget, dmReactionPills } from "./dmUtils";
+import { asWritten, getDisplayName, resolveDMReplyTarget, dmReactionPills } from "./dmUtils";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 
 const URL_RE = /https?:\/\/\S+/;
@@ -33,6 +37,8 @@ interface DMMessageProps {
   onReact?: (message: DMMessageType, emoji: string, remove: boolean) => void;
   /** Send a failed own message again. */
   onResend?: (message: DMMessageType) => void;
+  /** Send a change to this message again (edit, delete, reaction, its removal). */
+  onRetryChange?: RetryChange;
   /** All messages in the conversation, for looking up reply targets */
   allMessages?: DMMessageType[];
   onJumpToMessage?: (wrapId: string) => void;
@@ -42,7 +48,17 @@ interface DMMessageProps {
   senderIsFriend?: boolean;
 }
 
-export const DMMessage = memo(function DMMessage({
+/** One message of a conversation, or the line in the place of a muted one. */
+export const DMMessage = memo(function DMMessage(props: DMMessageProps) {
+  const written = useMemo(() => asWritten(props.message), [props.message]);
+  return (
+    <Muted event={written} variant="chat">
+      <MessageRow {...props} />
+    </Muted>
+  );
+});
+
+function MessageRow({
   message,
   partnerPubkey,
   isGrouped,
@@ -51,6 +67,7 @@ export const DMMessage = memo(function DMMessage({
   onReply,
   onReact,
   onResend,
+  onRetryChange,
   allMessages,
   onJumpToMessage,
   isRoom,
@@ -142,6 +159,7 @@ export const DMMessage = memo(function DMMessage({
   // Receipt / sync glyphs render even inside a grouped run (the time does not),
   // otherwise a read mark on the last message of a run is invisible.
   const hasStatusGlyph = isMe;
+  const unsentChanges = <DMUnsentChanges message={message} onRetry={onRetryChange} className={isMe ? "justify-end" : ""} />;
 
   // Deleted message placeholder
   if (message.isDeleted) {
@@ -162,6 +180,7 @@ export const DMMessage = memo(function DMMessage({
           <div className="rounded-2xl rounded-bl-md bg-surface px-3.5 py-2 text-sm italic text-faint">
             Message deleted
           </div>
+          {unsentChanges}
         </div>
       </div>
     );
@@ -306,6 +325,8 @@ export const DMMessage = memo(function DMMessage({
             )}
           </div>
         )}
+        {/* A message that failed itself is sent again whole, as it reads now. */}
+        {sendStatus !== "failed" && unsentChanges}
       </div>
       {menuMounted && (
         <DMMessageContextMenu
@@ -325,7 +346,7 @@ export const DMMessage = memo(function DMMessage({
       )}
     </div>
   );
-});
+}
 
 /** Inline preview of the DM being replied to. `replyToWrapId` is the rumor's
  *  `q` value — a rumorId from current clients, a wrapId from older ones — so it
@@ -342,12 +363,22 @@ function DMInlineReplyPreview({
 }) {
   const replyMsg = resolveDMReplyTarget(allMessages, replyToWrapId);
   const { profile } = useProfile(replyMsg?.senderPubkey ?? "");
+  const mutedBy = useMutedBy(replyMsg && asWritten(replyMsg));
 
   if (!replyMsg) {
     return (
       <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
         <div className="h-3 w-0.5 rounded-full bg-border-light" />
         <span className="italic">Message not loaded</span>
+      </div>
+    );
+  }
+
+  if (mutedBy) {
+    return (
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+        <div className="h-3 w-0.5 rounded-full bg-border-light" />
+        <span className="italic">{MUTED_LABEL[mutedBy]}</span>
       </div>
     );
   }

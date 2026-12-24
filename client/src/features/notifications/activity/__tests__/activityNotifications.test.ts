@@ -7,15 +7,20 @@ const lnurl = vi.hoisted(() => ({ resolveZapEndpoint: vi.fn() }));
 vi.mock("@/lib/lightning/lnurl", () => lnurl);
 const profiles = vi.hoisted(() => ({ getCached: vi.fn() }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: profiles }));
+// Signatures matter here; the shared setup says yes to all of them.
+vi.mock("@/lib/nostr/verifyWorkerBridge", async () => {
+  const { verifyEventSync } = await import("@/lib/nostr/verifyEvent");
+  return { verifyBridge: { verify: async (event: NostrEvent) => verifyEventSync(event), drainPending: vi.fn() } };
+});
 
 import { store, resetAll } from "@/store";
-import { login, markProfileChecked, setMuteList, setProfile } from "@/store/slices/identitySlice";
+import { login, markProfileChecked, setMuteList, setProfile, type MuteEntry } from "@/store/slices/identitySlice";
 import { addEvent } from "@/store/slices/eventsSlice";
 import { markReleasesSeen, setPreferences, setThreadFollow, watchPubkey } from "@/store/slices/notificationSlice";
 import { evaluateNotification } from "@/lib/nostr/notificationEvaluator";
 import { openFeedWindow, closeFeedWindow, markFeedCaughtUp } from "../feedWindow";
 import { evaluateActivityEvent, replayEarly, resetActivity } from "../activityNotifications";
-import { resetZapGate } from "../zapGate";
+import { forgetProviderKeys } from "@/lib/lightning/verifiedZap";
 import { describeNotification } from "../../notificationText";
 
 const ME_SK = generateSecretKey();
@@ -40,7 +45,7 @@ const bell = () => store.getState().notifications.notifications;
 /** Lets the dynamic import in the evaluator and any awaits settle. */
 const settled = async () => {
   await vi.dynamicImportSettled();
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
 beforeEach(() => {
@@ -53,7 +58,7 @@ beforeEach(() => {
     pk === ME ? { lud16: "me@wallet.example" } : pk === ADA ? { name: "ada" } : null,
   );
   lnurl.resolveZapEndpoint.mockReset().mockResolvedValue({ allowsNostr: true, nostrPubkey: PROVIDER });
-  resetZapGate();
+  forgetProviderKeys();
   resetActivity();
   openFeedWindow({ pubkey: ME, floor: NOW - 3600, liveFrom: LIVE_FROM, firstRun: false });
 });
@@ -192,11 +197,24 @@ describe("activity through the notification evaluator", () => {
     expect(bell()).toHaveLength(0);
   });
 
-  it("a muted author raises nothing", async () => {
-    store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
-    evaluateNotification(signed(ADA_SK, 1, [["p", ME]], "hi"));
+  it("a muted author raises nothing, nor does a muted word, hashtag or thread", async () => {
+    const thread = "7".repeat(64);
+    const mutes: MuteEntry[] = [
+      { type: "pubkey", value: ADA },
+      { type: "word", value: "giveaway" },
+      { type: "tag", value: "ads" },
+      { type: "event", value: thread },
+    ];
+    for (const [i, mute] of mutes.entries()) {
+      store.dispatch(setMuteList({ mutes: [mute], createdAt: i + 1 }));
+      evaluateNotification(signed(ADA_SK, 1, [["e", thread, "", "root"], ["p", ME]], `a Giveaway! #ads ${i}`));
+      await settled();
+      expect(bell(), mute.type).toHaveLength(0);
+    }
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "something else" }], createdAt: 9 }));
+    evaluateNotification(signed(ADA_SK, 1, [["e", thread, "", "root"], ["p", ME]], "a Giveaway! #ads"));
     await settled();
-    expect(bell()).toHaveLength(0);
+    expect(bell()).toHaveLength(1);
   });
 
   it("an event that does not tag me never loads the activity chunk's decision", async () => {
@@ -348,8 +366,21 @@ describe("zaps", () => {
     expect(bell()).toHaveLength(0);
   });
 
+  it("a zap to myself raises nothing", async () => {
+    evaluateActivityEvent(zapReceipt({ requestSigner: ME_SK }));
+    await settled();
+    expect(bell()).toHaveLength(0);
+  });
+
   it("a muted person's zap raises nothing", async () => {
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
+    evaluateActivityEvent(zapReceipt());
+    await settled();
+    expect(bell()).toHaveLength(0);
+  });
+
+  it("a zap whose comment has a muted word raises nothing", async () => {
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "the note" }], createdAt: 1 }));
     evaluateActivityEvent(zapReceipt());
     await settled();
     expect(bell()).toHaveLength(0);

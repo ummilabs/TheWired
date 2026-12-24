@@ -18,7 +18,7 @@ export function LongFormView() {
   const navigate = useNavigate();
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering; spaces keep the plain selector.
+  // The Feed also leaves out accounts hidden on this device.
   const articleEvents = useAppSelector(
     isFriendsFeed ? selectFriendsFeedArticles : selectSpaceArticles,
   );

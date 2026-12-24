@@ -31,7 +31,7 @@ import { clearMediaGrant } from "../../media/mediaGrant";
 import { musicTokenCache } from "../../cache/tokenCache";
 import { abandonMediaSessions } from "../../webrtc/mediaSession";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
-import { loginState } from "./state";
+import { loginState, stopListeners } from "./state";
 import { closeSignerIfRemote } from "./signerSession";
 
 // Teardown: performCleanup (account switch) and performLogout. The order of
@@ -54,29 +54,9 @@ export function performCleanup(): void {
   flushNotificationSave();
   flushMusicLibrarySync();
 
-  // 2. Unsubscribe persistence listeners
-  loginState.cleanupDMPersistence?.();
-  loginState.cleanupDMPersistence = null;
-  loginState.cleanupDMReadState?.();
-  loginState.cleanupDMReadState = null;
-  loginState.cleanupFollowerPersistence?.();
-  loginState.cleanupFollowerPersistence = null;
-  loginState.cleanupFriendRequestPersistence?.();
-  loginState.cleanupFriendRequestPersistence = null;
-  loginState.cleanupNotificationPersistence?.();
-  loginState.cleanupNotificationPersistence = null;
-  loginState.cleanupMusicLibrarySync?.();
-  loginState.cleanupMusicLibrarySync = null;
+  // 2. Stop the listeners
+  stopListeners();
   resetLibraryFill();
-
-  loginState.cleanupActiveSpacePersistence?.();
-  loginState.cleanupActiveSpacePersistence = null;
-  loginState.cleanupGiftWrapReconciliation?.();
-  loginState.cleanupGiftWrapReconciliation = null;
-  loginState.cleanupProjectKeyListener?.();
-  loginState.cleanupProjectKeyListener = null;
-  loginState.cleanupNotificationFeed?.();
-  loginState.cleanupNotificationFeed = null;
   clearProjectKeySession();
 
   // 3. Close subscriptions and background chat subs
@@ -120,28 +100,9 @@ export async function performLogout(): Promise<void> {
   cancelNotificationSave();
   cancelMusicLibrarySync();
 
-  // 2. Stop persistence listeners
-  loginState.cleanupDMPersistence?.();
-  loginState.cleanupDMPersistence = null;
-  loginState.cleanupDMReadState?.();
-  loginState.cleanupDMReadState = null;
-  loginState.cleanupFollowerPersistence?.();
-  loginState.cleanupFollowerPersistence = null;
-  loginState.cleanupFriendRequestPersistence?.();
-  loginState.cleanupFriendRequestPersistence = null;
-  loginState.cleanupNotificationPersistence?.();
-  loginState.cleanupNotificationPersistence = null;
-  loginState.cleanupMusicLibrarySync?.();
-  loginState.cleanupMusicLibrarySync = null;
+  // 2. Stop the listeners
+  stopListeners();
   resetLibraryFill();
-  loginState.cleanupActiveSpacePersistence?.();
-  loginState.cleanupActiveSpacePersistence = null;
-  loginState.cleanupGiftWrapReconciliation?.();
-  loginState.cleanupGiftWrapReconciliation = null;
-  loginState.cleanupProjectKeyListener?.();
-  loginState.cleanupProjectKeyListener = null;
-  loginState.cleanupNotificationFeed?.();
-  loginState.cleanupNotificationFeed = null;
   clearProjectKeySession();
 
   // 3. Close all relay subscriptions and background chat subs

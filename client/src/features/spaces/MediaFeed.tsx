@@ -814,7 +814,7 @@ export function rowIndexOfTile(rows: readonly { items: { key: string }[] }[], ti
 export function MediaFeed() {
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering; spaces keep the plain selector.
+  // The Feed also leaves out accounts hidden on this device.
   const mediaEvents = useAppSelector(
     isFriendsFeed ? selectFriendsFeedMediaEvents : selectSpaceMediaEvents,
   );
