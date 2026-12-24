@@ -149,6 +149,7 @@ function AuditLogSection({ spaceId }: { spaceId: string }) {
     message_delete: "Deleted messages from",
     voice_kick: "Removed from voice",
     voice_mute: "Muted in voice",
+    report_settle: "Settled a report about",
     role_create: "Created a role",
     role_update: "Changed a role",
     role_delete: "Deleted a role",
