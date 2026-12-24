@@ -182,8 +182,11 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
         },
       };
     }
-    const tags = await db.select().from(spaceTags).where(eq(spaceTags.spaceId, params.id));
-    return { data: { ...space, tags: tags.map((t) => t.tag) } };
+    const [tags, roles] = await Promise.all([
+      db.select().from(spaceTags).where(eq(spaceTags.spaceId, params.id)),
+      roleService.listRoles(params.id),
+    ]);
+    return { data: { ...space, tags: tags.map((t) => t.tag), roles } };
   });
 
   /**
