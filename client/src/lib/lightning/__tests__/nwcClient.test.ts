@@ -5,8 +5,8 @@ import { bytesToHex } from "@noble/hashes/utils";
 
 // Hoisted mock handle so the (hoisted) vi.mock factory can reference it.
 const mocks = vi.hoisted(() => ({ connect: vi.fn() }));
-vi.mock("nostr-tools/relay", () => ({
-  Relay: { connect: mocks.connect },
+vi.mock("nostr-tools/abstract-relay", () => ({
+  AbstractRelay: { connect: mocks.connect },
 }));
 
 import { makeInvoice } from "@/__tests__/helpers/invoice";

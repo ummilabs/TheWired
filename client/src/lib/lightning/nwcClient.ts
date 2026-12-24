@@ -13,10 +13,12 @@
  * Logs name the method and how it ended, nothing else. Invoices, preimages and
  * balances stay out of the console and out of the trace people export.
  */
-import { Relay } from "nostr-tools/relay";
+// Not `nostr-tools/relay`: that file brings its own copy of `nostr-tools/pure`.
+import { AbstractRelay as Relay } from "nostr-tools/abstract-relay";
 import {
   finalizeEvent,
   getPublicKey,
+  verifyEvent,
   type Event as NostrToolsEvent,
 } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
@@ -204,6 +206,7 @@ export class NwcClient {
     if (!this.closed) {
       try {
         relay = await Relay.connect(this.parsed.relayUrl, {
+          verifyEvent,
           timeout: RECONNECT.CONNECT_TIMEOUT,
         });
       } catch {

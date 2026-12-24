@@ -90,6 +90,15 @@ describe("one connection per wallet", () => {
   });
 });
 
+describe("the wallet's relay", () => {
+  it("is not believed when it says something that the wallet did not sign", async () => {
+    // Without an `encryption` tag the client would go back to the old, weaker one.
+    wallet.forgedInfo = [];
+    await expect(connect().getBalance()).resolves.toEqual({ balance: 1_000_000 });
+    expect(wallet.requests[0].tags).toContainEqual(["encryption", "nip44_v2"]);
+  });
+});
+
 describe("notifications", () => {
   it("come back after the relay dropped the connection", async () => {
     const onClose = vi.fn();
