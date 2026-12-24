@@ -9,9 +9,11 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
+import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { config } from "../../src/config.js";
+import { db } from "../../src/db/connection.js";
 import { __clearRelayFetchCache, relaysFor } from "../../src/services/share/relayFetch.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
 import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
@@ -20,8 +22,8 @@ const SK = generateSecretKey();
 const PK = getPublicKey(SK);
 const now = () => Math.floor(Date.now() / 1000);
 let n = 0;
-const mk = (kind: number, tags: string[][], content: string): PublicEvent =>
-  finalizeEvent({ kind, tags, content, created_at: now() - 100 + ++n }, SK) as unknown as PublicEvent;
+const mk = (kind: number, tags: string[][], content: string, sk = SK, createdAt = now() - 100 + ++n): PublicEvent =>
+  finalizeEvent({ kind, tags, content, created_at: createdAt }, sk) as unknown as PublicEvent;
 
 interface FakeRelay {
   url: string;
@@ -250,6 +252,73 @@ describe("fetch-on-miss", () => {
     expect(html).not.toContain("demo");
     // Looked up, like an address this server never saw, so the two take as long.
     expect(relay.filters.some((f) => Array.isArray(f["#d"]) && (f["#d"] as string[]).includes("held-privately"))).toBe(true);
+  });
+
+  describe("a link by id to one version of an addressable event", () => {
+    const version = (slug: string, title: string, ago: number, extra: string[][] = []) =>
+      mk(31683, [["d", slug], ["title", title], ...extra], "", SK, now() - ago);
+    const byId = (ev: PublicEvent) => `/e/${nip19.neventEncode({ id: ev.id, author: PK, kind: ev.kind })}`;
+    /** A repost, stored here, that carries `ev` in its content. */
+    const repostOf = async (ev: PublicEvent) => {
+      const repost = mk(16, [["e", ev.id], ["k", String(ev.kind)], ["p", PK]], JSON.stringify(ev));
+      await insertRelayEvent(repost);
+      return byId(repost);
+    };
+
+    it("shows nothing when the current version is private here", async () => {
+      const older = version("since-private", "Older public title", 500);
+      relay.events.push(older);
+      await insertRelayEvent(version("since-private", "Private title", 400, [["visibility", "private"]]));
+      for (const url of [byId(older), await repostOf(older)]) {
+        const html = (await page(url)).payload;
+        expect(html).toBe(await missing());
+        expect(html).not.toContain("title</");
+      }
+    });
+
+    it("shows the current version, whether it is here or on a relay", async () => {
+      const olderHere = version("since-renamed", "Working title", 500);
+      relay.events.push(olderHere);
+      await insertRelayEvent(version("since-renamed", "Final title", 400));
+      const olderThere = version("renamed-elsewhere", "Working title", 500);
+      relay.events.push(olderThere, version("renamed-elsewhere", "Final title", 400));
+      for (const older of [olderHere, olderThere]) {
+        for (const url of [byId(older), await repostOf(older)]) {
+          const html = (await page(url)).payload;
+          expect(html).toContain("Final title");
+          expect(html).not.toContain("Working title");
+        }
+      }
+    });
+
+    it("shows nothing once its author has deleted the address", async () => {
+      const deleted = version("since-deleted", "Deleted by address", 500);
+      relay.events.push(deleted, mk(5, [["a", `31683:${PK}:since-deleted`]], ""));
+      for (const url of [byId(deleted), await repostOf(deleted)]) {
+        expect((await page(url)).payload).toBe(await missing());
+      }
+    });
+  });
+
+  it("shows nothing an account signed before it asked this server to forget it", async () => {
+    const sk = generateSecretKey();
+    const upto = now() - 300;
+    await db.execute(
+      sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES (${getPublicKey(sk)}, ${upto}, ${"a".repeat(64)})`,
+    );
+    const before = mk(1, [], "said before", sk, upto - 10);
+    const track = mk(31683, [["d", "made-before"], ["title", "Made before"]], "", sk, upto - 10);
+    const after = mk(1, [], "said after", sk, upto + 10);
+    relay.events.push(before, track, after);
+    try {
+      const link = (ev: PublicEvent) => `/e/${nip19.neventEncode({ id: ev.id, author: ev.pubkey })}`;
+      for (const url of [link(before), link(track), `/music/track/${track.pubkey}/made-before`]) {
+        expect((await page(url)).payload, url).toBe(await missing());
+      }
+      expect((await page(link(after))).payload).toContain("said after");
+    } finally {
+      await db.execute(sql`DELETE FROM relay.vanished WHERE pubkey = ${getPublicKey(sk)}`);
+    }
   });
 
   it("never looks up kinds the pages can't render", async () => {

@@ -318,29 +318,39 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
 /**
  * For a copy found elsewhere (a repost's embedded original, a relay fetch):
  * whether anything here says it must not be shown. By id, as `hasLocalTrace`
- * with its author. By address, when it is addressable: a recorded address
- * deletion or a stored kind 5 from the author naming the address, made at or
- * after this version; or an operator removal of any version (the removal
- * keeps the event, so its `d` is known). Errors count as a trace (deny).
+ * with its author. By author: a request to vanish the relay honoured, or an
+ * account deleted through this server, at or after this version (neither
+ * leaves a record of each event it deleted). By address, when it is
+ * addressable: a recorded address deletion or a stored kind 5 from the author
+ * naming the address, made at or after this version; or an operator removal of
+ * any version (the removal keeps the event, so its `d` is known). Errors count
+ * as a trace (deny).
  */
 export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
   if (await hasLocalTrace(ev.id, ev.pubkey)) return true;
-  if (ev.kind < 30000 || ev.kind >= 40000 || !HEX64.test(ev.pubkey)) return false;
-  const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
-  const coord = `${ev.kind}:${ev.pubkey}:${d}`;
   const createdAt = Number(ev.created_at);
+  let byAddress = sql``;
+  if (ev.kind >= 30000 && ev.kind < 40000) {
+    const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
+    const coord = `${ev.kind}:${ev.pubkey}:${d}`;
+    byAddress = sql`
+      OR EXISTS (SELECT 1 FROM relay.deleted_addresses
+                  WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
+                    AND deleted_upto >= ${createdAt})
+      OR EXISTS (SELECT 1 FROM relay.events k
+                  WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
+                    AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
+      OR EXISTS (SELECT 1 FROM relay.tombstones tb
+                  WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
+                    AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))`;
+  }
   try {
     const [row] = (await db.execute(
       sql`SELECT (
-            EXISTS (SELECT 1 FROM relay.deleted_addresses
-                     WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
-                       AND deleted_upto >= ${createdAt})
-            OR EXISTS (SELECT 1 FROM relay.events k
-                        WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
-                          AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
-            OR EXISTS (SELECT 1 FROM relay.tombstones tb
-                        WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
-                          AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))
+            EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = ${ev.pubkey} AND vanished_upto >= ${createdAt})
+            OR EXISTS (SELECT 1 FROM app.account_deletions
+                        WHERE pubkey = ${ev.pubkey} AND vanish_created_at >= ${createdAt})
+            ${byAddress}
           ) AS present`,
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;

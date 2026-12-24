@@ -361,6 +361,11 @@ type AddressTarget = { kind: number; pubkey: string; d: string; relays?: string[
  * author deleted it here is refused once the author is known. Ids are hashes,
  * so the quick answer for a privately held id tells nothing to someone who
  * doesn't already have the id.
+ *
+ * An addressable event has one page, its current version's. The relay stores
+ * no other version, so a row found here is that one; a copy from elsewhere may
+ * be an older one, public then and private or deleted since, so it only says
+ * which address to resolve.
  */
 async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null): Promise<PublicEvent | null> {
   const ev = await getPublicEvent(t.id);
@@ -376,8 +381,11 @@ async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null)
   } else if (config.shareFetchOnMiss) {
     found = await fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays, author: t.author });
   }
-  if (!found || (await hasLocalTraceOf(found))) return null;
-  return found;
+  if (!found) return null;
+  if (ADDRESSABLE_KINDS.has(found.kind)) {
+    return resolveAddress({ kind: found.kind, pubkey: found.pubkey, d: tagValue(found.tags, "d") ?? "", relays: t.relays });
+  }
+  return (await hasLocalTraceOf(found)) ? null : found;
 }
 
 /**

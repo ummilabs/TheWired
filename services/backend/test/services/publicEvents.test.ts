@@ -8,6 +8,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip04, nip44 } from "nostr-tools";
 import { db } from "../../src/db/connection.js";
+import { accountDeletions } from "../../src/db/schema/reports.js";
 import {
   RENDERABLE_KINDS,
   getPublicAddress,
@@ -52,6 +53,7 @@ afterAll(async () => {
   await deleteRelayEventsByPubkey([ALICE, BOB]);
   await db.execute(sql`DELETE FROM relay.deleted_events WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.deleted_addresses WHERE pubkey IN (${ALICE}, ${BOB})`);
+  await db.execute(sql`DELETE FROM relay.vanished WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.tombstones WHERE pubkey IN (${ALICE}, ${BOB})`);
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${ALICE}, ${BOB})`);
   suspensionService.invalidate();
@@ -298,5 +300,23 @@ describe("hasLocalTraceOf (a copy found elsewhere)", () => {
     const version = mk(30023, [["d", "trace-by-id"]], "Body.");
     await put(mk(5, [["e", version.id]], "", ALICE_SK, now()));
     expect(await hasLocalTraceOf(version)).toBe(true);
+  });
+
+  it("counts its author's request to vanish, for what was signed up to it", async () => {
+    const upto = now() - 500;
+    await db.execute(sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES (${BOB}, ${upto}, ${"b".repeat(64)})`);
+    for (const [kind, tags] of [[1, []], [30023, [["d", "trace-vanished"]]]] as Array<[number, string[][]]>) {
+      expect(await hasLocalTraceOf(mk(kind, tags, "before", BOB_SK, upto))).toBe(true);
+      expect(await hasLocalTraceOf(mk(kind, tags, "after", BOB_SK, upto + 1))).toBe(false);
+      expect(await hasLocalTraceOf(mk(kind, tags, "someone else's", ALICE_SK, upto))).toBe(false);
+    }
+  });
+
+  it("counts an account deleted through this server, for what was signed up to it", async () => {
+    const at = now() - 500;
+    await db.insert(accountDeletions).values({ pubkey: ALICE, vanishEventId: "a".repeat(64), vanishCreatedAt: at, vanishEvent: {} });
+    expect(await hasLocalTraceOf(mk(1, [], "before", ALICE_SK, at))).toBe(true);
+    expect(await hasLocalTraceOf(mk(30023, [["d", "trace-account"]], "before", ALICE_SK, at))).toBe(true);
+    expect(await hasLocalTraceOf(mk(1, [], "after", ALICE_SK, at + 1))).toBe(false);
   });
 });
