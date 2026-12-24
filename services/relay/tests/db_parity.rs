@@ -7,11 +7,11 @@
 //! skipped or fails without it like the other relay integration tests, see
 //! `common`). Both must produce identical observable results.
 //!
-//! We deliberately exercise only **relay-native** semantics (events with no
-//! `h`-tag; groups created via 9007 into `relay.groups`). That is exactly the
-//! subset the embedded relay uses, and it makes the Postgres
-//! `app.space_members ∪ relay.group_members` UNION reduce to its relay-native
-//! leg (no `app.*` rows are inserted), so the two backends are comparable.
+//! We deliberately exercise only **relay-native** semantics (groups created via
+//! 9007 into `relay.groups`). That is exactly the subset the embedded relay
+//! uses, and it makes the Postgres `app.space_members ∪ relay.group_members`
+//! UNION reduce to its relay-native leg (no `app.*` rows are inserted), so the
+//! two backends are comparable.
 //!
 //! Gated to `--features embedded` (it names `Db::Sqlite`).
 #![cfg(feature = "embedded")]
@@ -19,10 +19,30 @@
 mod common;
 
 use common::{sign_event, TestIdentity};
-use thewired_relay::db::{sqlite, Db};
+use thewired_relay::db::group_store::MAX_GROUP_MEMBERS;
+use thewired_relay::db::{sqlite, Db, GroupRole, MemberOp, MemberUpdate};
+use thewired_relay::nostr::access::is_visible_to;
+use thewired_relay::nostr::event::Event;
+use thewired_relay::nostr::nip29::metadata::{close_stored_lists, publish_group_metadata};
+use thewired_relay::nostr::wrap_gate::ReadCtx;
 
 /// Both tests truncate the shared Postgres test DB; run them one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Both stores, empty, each with its name. Only SQLite where there is no test
+/// database and none is required (see `common`).
+async fn stores(test: &str) -> Vec<(&'static str, Db)> {
+    let mut stores = vec![("SQLite", Db::Sqlite(sqlite::connect_memory().await.unwrap()))];
+    match common::setup_test_pool().await {
+        Ok(pool) => stores.push(("Postgres", Db::Pg(pool))),
+        Err(e) => eprintln!("⚠ skipping Postgres arm of the {test} parity test: {e}"),
+    }
+    stores
+}
+
+fn tag(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|part| part.to_string()).collect()
+}
 
 /// Everything observable from running the standard op sequence. `PartialEq` so
 /// we can assert the two backends agree field-for-field.
@@ -172,7 +192,7 @@ async fn exercise(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> Obs {
     let member_alice_native = db.group_has_member("g1", &alice.pubkey).await.unwrap();
     let members_after_create = sorted(db.get_members("g1").await.unwrap());
 
-    db.add_member("g1", &bob.pubkey).await.unwrap();
+    db.change_members("g1", &[(bob.pubkey.clone(), MemberOp::Put(None))], 0).await.unwrap();
     let members_after_add = sorted(db.get_members("g1").await.unwrap());
     let group_has_bob = db.group_has_member("g1", &bob.pubkey).await.unwrap();
 
@@ -205,7 +225,7 @@ async fn exercise(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> Obs {
     );
     let public_lists_anon = kinds(db.query_events(&lists("g1"), None).await.unwrap());
 
-    db.remove_member("g1", &bob.pubkey).await.unwrap();
+    db.change_members("g1", &[(bob.pubkey.clone(), MemberOp::Remove)], 0).await.unwrap();
     let members_after_remove = sorted(db.get_members("g1").await.unwrap());
     let group_has_bob_after_remove = db.group_has_member("g1", &bob.pubkey).await.unwrap();
 
@@ -504,6 +524,483 @@ async fn mod_delete_scope_matches_across_backends() {
     }
 }
 
+/// One group's management events through the EVENT handler, in order. After
+/// each: a label, the OK, and the group's members, admins with a `*`.
+type GroupLog = Vec<(&'static str, bool, String, String)>;
+
+async fn group_management(db: Db) -> GroupLog {
+    const G: &str = "g-managed";
+    let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+    let [alice, bob, carol] = [1, 2, 3].map(TestIdentity::from_seed);
+    let people = [("alice", &alice), ("bob", &bob), ("carol", &carol)];
+    let at = |t: i64| 1_700_000_000 + t;
+    let h = |g: &str| vec!["h".to_string(), g.to_string()];
+    let p = |who: &TestIdentity, rest: &[&str]| {
+        [&["p", who.pubkey.as_str()], rest].concat().into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let event = |who: &TestIdentity, kind: i32, t: i64, more: Vec<Vec<String>>| {
+        sign_event(who, kind, [vec![h(G)], more].concat(), "", at(t))
+    };
+    let mut log: GroupLog = Vec::new();
+    // `$authed`: the key the connection is signed in with; the author's own
+    // unless given.
+    macro_rules! send {
+        ($label:expr, $event:expr) => {{
+            let event: Event = $event;
+            let author = event.pubkey.clone();
+            send!($label, event, Some(author.as_str()));
+        }};
+        ($label:expr, $event:expr, $authed:expr) => {{
+            let ok = common::send_event_as(&state, &tx, &$event, $authed).await;
+            let admins = db.get_group_admins(G).await.unwrap();
+            let members = db.get_members(G).await.unwrap();
+            let named = |pk: &String| people.iter().find(|(_, who)| who.pubkey == *pk).unwrap().0;
+            let group = members.iter().map(|pk| format!("{}{}", named(pk), if admins.contains(pk) { "*" } else { "" }));
+            let group = sorted(group.collect()).join(" ");
+            log.push(($label, ok[2].as_bool().unwrap(), ok[3].as_str().unwrap().to_string(), group));
+        }};
+    }
+
+    let create = event(&alice, 9007, 0, vec![]);
+    let join = event(&bob, 9021, 10, vec![]);
+    let kick = event(&alice, 9001, 20, vec![p(&bob, &[])]);
+    send!("create, signed out", create, None);
+    send!("create, signed in as another", create, Some(carol.pubkey.as_str()));
+    send!("create", create.clone());
+    send!("create again, signed out", create, None);
+    send!("join", join.clone());
+    send!("kick", kick.clone());
+    send!("the same join", join.clone());
+    send!("bob takes the join event back", event(&bob, 5, 21, vec![vec!["e".into(), join.id.clone()]]));
+    send!("the deleted join", join.clone());
+    send!("add made before the kick", event(&alice, 9000, 15, vec![p(&bob, &[])]));
+    send!("join made before the kick", event(&bob, 9021, 19, vec![]));
+    send!("add", event(&alice, 9000, 30, vec![p(&bob, &[])]));
+    send!("the same kick", kick);
+    send!("promote", event(&alice, 9000, 40, vec![p(&bob, &["", "admin"])]));
+    send!("add with a relay hint", event(&alice, 9000, 41, vec![p(&bob, &["wss://relay.example"])]));
+    send!("demote alice", event(&alice, 9000, 50, vec![p(&alice, &["member"])]));
+    send!("alice is no admin", event(&alice, 9000, 51, vec![p(&carol, &[])]));
+    send!("demote the last admin", event(&bob, 9000, 60, vec![p(&bob, &["member"])]));
+    send!("the last admin leaves", event(&bob, 9022, 61, vec![]));
+    send!("hand over", event(&bob, 9000, 70, vec![p(&bob, &["member"]), p(&alice, &["admin"])]));
+    send!("leave", event(&bob, 9022, 80, vec![]));
+    send!("two groups", event(&alice, 9000, 81, vec![h("g-other"), p(&carol, &[])]));
+    send!("one group named twice", event(&alice, 9000, 82, vec![h(G), p(&carol, &[])]));
+
+    let rename = |t: i64, name: &str| event(&alice, 9002, t, vec![vec!["name".into(), name.into()]]);
+    send!("rename", rename(90, "New"));
+    send!("rename made before", rename(85, "Old"));
+    assert_eq!(db.get_group_metadata(G).await.unwrap().unwrap().0, "New");
+
+    send!("delete", event(&alice, 9008, 100, vec![]));
+    send!("take the deleted id", event(&carol, 9007, 101, vec![]));
+    send!("the first create", create);
+    assert!(!db.create_group(G, "", &carol.pubkey).await.unwrap(), "the store refuses the id too");
+
+    // An id that stored events name without a group behind it.
+    let stray = sign_event(&bob, 9, vec![h("g-stray")], "hi", at(0));
+    assert!(db.store_event(&stray).await.unwrap());
+    send!("take a used id", sign_event(&carol, 9007, vec![h("g-stray")], "", at(1)));
+    assert!(!db.group_exists("g-stray").await.unwrap());
+    log
+}
+
+#[tokio::test]
+async fn group_management_matches_across_backends() {
+    let _serial = SERIAL.lock().await;
+    let changed = "invalid: this member was changed after this event was signed";
+    let want: Vec<(&str, bool, &str, &str)> = vec![
+        ("create, signed out", false, "auth-required: sign in to manage a group", ""),
+        ("create, signed in as another", false, "restricted: sign in with the key that signed this event", ""),
+        ("create", true, "", "alice*"),
+        ("create again, signed out", true, "duplicate:", "alice*"),
+        ("join", true, "", "alice* bob"),
+        ("kick", true, "", "alice*"),
+        ("the same join", true, "duplicate:", "alice*"),
+        ("bob takes the join event back", true, "", "alice*"),
+        ("the deleted join", false, "deleted: this event was deleted", "alice*"),
+        ("add made before the kick", false, changed, "alice*"),
+        ("join made before the kick", false, changed, "alice*"),
+        ("add", true, "", "alice* bob"),
+        ("the same kick", true, "duplicate:", "alice* bob"),
+        ("promote", true, "", "alice* bob*"),
+        ("add with a relay hint", true, "", "alice* bob*"),
+        ("demote alice", true, "", "alice bob*"),
+        ("alice is no admin", false, "not authorized", "alice bob*"),
+        ("demote the last admin", false, "restricted: a group must keep at least one admin", "alice bob*"),
+        (
+            "the last admin leaves",
+            false,
+            "restricted: the last admin cannot leave; delete the group or make someone else an admin",
+            "alice bob*",
+        ),
+        ("hand over", true, "", "alice* bob"),
+        ("leave", true, "", "alice*"),
+        ("two groups", false, "invalid: a group management event names one group", "alice*"),
+        ("one group named twice", true, "", "alice* carol"),
+        ("rename", true, "", "alice* carol"),
+        ("rename made before", false, "invalid: the group was edited after this event was signed", "alice* carol"),
+        ("delete", true, "", ""),
+        ("take the deleted id", false, "error: group id was used before", ""),
+        ("the first create", true, "duplicate:", ""),
+        ("take a used id", false, "error: group id was used before", ""),
+    ];
+    for (on, db) in stores("group management").await {
+        let got = group_management(db).await;
+        let got: Vec<_> = got.iter().map(|(l, ok, msg, group)| (*l, *ok, msg.as_str(), group.as_str())).collect();
+        assert_eq!(got, want, "on {on}");
+    }
+}
+
+/// Deletions (kind 5) that name groups, through the EVENT handler. After each:
+/// a label, the OK, and what is left of the events posted at first.
+async fn deletions_in_groups(db: Db) -> GroupLog {
+    let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+    let [alice, bob, carol] = [1, 2, 3].map(TestIdentity::from_seed);
+    for group in ["g-one", "g-two"] {
+        assert!(db.create_group(group, "", &alice.pubkey).await.unwrap());
+    }
+    let bob_is = |op: MemberOp| [(bob.pubkey.clone(), op)];
+    db.change_members("g-one", &bob_is(MemberOp::Put(None)), 0).await.unwrap();
+
+    let h = |group: &str| tag(&["h", group]);
+    let posted = [
+        sign_event(&alice, 9, vec![h("g-one")], "alice1", 100),
+        sign_event(&bob, 9, vec![h("g-one")], "bob1", 101),
+        sign_event(&bob, 9, vec![h("g-one")], "bob2", 102),
+        sign_event(&bob, 9, vec![h("g-one"), h("g-two")], "bob3", 103),
+        sign_event(&bob, 30023, vec![tag(&["d", "x:y"]), h("g-one")], "article", 104),
+        sign_event(&carol, 1, vec![], "note", 105),
+    ];
+    for event in &posted {
+        assert!(db.store_event(event).await.unwrap());
+    }
+    let [alice1, bob1, bob2, bob3, _, note] = &posted;
+    let unseen = sign_event(&carol, 1, vec![], "unseen", 106);
+    let e = |event: &Event| tag(&["e", &event.id]);
+    let article = tag(&["a", &format!("30023:{}:x:y", bob.pubkey)]);
+
+    let mut log: GroupLog = Vec::new();
+    macro_rules! delete {
+        ($label:expr, $who:expr, $tags:expr) => {{
+            let deletion = sign_event($who, 5, $tags, "", 200 + log.len() as i64);
+            let ok = common::send_event(&state, &tx, &deletion).await;
+            let accepted = ok[2].as_bool().unwrap();
+            assert_eq!(db.get_event_by_id(&deletion.id).await.unwrap().is_some(), accepted, "{}: stored", $label);
+            let mut left = Vec::new();
+            for event in &posted {
+                if db.get_event_by_id(&event.id).await.unwrap().is_some() {
+                    left.push(event.content.as_str());
+                }
+            }
+            log.push(($label, accepted, ok[3].as_str().unwrap().to_string(), left.join(" ")));
+        }};
+    }
+    delete!("a stranger, nothing stored", &carol, vec![h("g-one"), e(&unseen)]);
+    delete!("a stranger, their own note", &carol, vec![h("g-one"), e(note)]);
+    delete!("no such group", &bob, vec![h("g-none"), e(bob1)]);
+    delete!("a member of one of two", &bob, vec![h("g-one"), h("g-two"), e(bob1)]);
+    delete!("the message was in both", &bob, vec![h("g-one"), h("g-two"), e(bob3)]);
+    delete!("a member", &bob, vec![h("g-one"), e(bob1)]);
+    db.change_members("g-one", &bob_is(MemberOp::Remove), 0).await.unwrap();
+    delete!("left, a message that is gone", &bob, vec![h("g-one"), e(bob1)]);
+    delete!("left, somebody else's message", &bob, vec![h("g-one"), e(alice1)]);
+    delete!("left, their message", &bob, vec![h("g-one"), e(bob2)]);
+    delete!("left, their article", &bob, vec![h("g-one"), article.clone()]);
+    delete!("left, an article that is gone", &bob, vec![h("g-one"), article]);
+    delete!("no group", &carol, vec![e(note)]);
+
+    // What was refused left nothing behind that would refuse the event later.
+    assert_eq!(common::send_event(&state, &tx, &unseen).await[2], true);
+    log
+}
+
+#[tokio::test]
+async fn deletions_in_groups_match_across_backends() {
+    let _serial = SERIAL.lock().await;
+    let outside = "restricted: this deletion names a group you are not in";
+    let want: Vec<(&str, bool, &str, &str)> = vec![
+        ("a stranger, nothing stored", false, outside, "alice1 bob1 bob2 bob3 article note"),
+        ("a stranger, their own note", false, outside, "alice1 bob1 bob2 bob3 article note"),
+        ("no such group", false, outside, "alice1 bob1 bob2 bob3 article note"),
+        ("a member of one of two", false, outside, "alice1 bob1 bob2 bob3 article note"),
+        ("the message was in both", true, "", "alice1 bob1 bob2 article note"),
+        ("a member", true, "", "alice1 bob2 article note"),
+        ("left, a message that is gone", false, outside, "alice1 bob2 article note"),
+        ("left, somebody else's message", false, outside, "alice1 bob2 article note"),
+        ("left, their message", true, "", "alice1 article note"),
+        ("left, their article", true, "", "alice1 note"),
+        ("left, an article that is gone", false, outside, "alice1 note"),
+        ("no group", true, "", "alice1"),
+    ];
+    for (on, db) in stores("deletions in groups").await {
+        let got = deletions_in_groups(db).await;
+        let got: Vec<_> = got.iter().map(|(l, ok, msg, left)| (*l, *ok, msg.as_str(), left.as_str())).collect();
+        assert_eq!(got, want, "on {on}");
+    }
+}
+
+/// The admin and member lists of a private group that were stored without an
+/// `h` tag are signed again with one when the relay starts. A public group's
+/// stay as they are.
+#[tokio::test]
+async fn stored_lists_of_private_groups_are_closed_at_start_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let earlier_key = TestIdentity::from_seed(40);
+    for (on, db) in stores("private lists").await {
+        let (state, _tx) = common::make_app_state_on(db.clone(), |_| {});
+        for (group, private) in [("g-private", true), ("g-again", true), ("g-open", false)] {
+            db.create_group(group, group, &alice.pubkey).await.unwrap();
+            db.set_group_flags(group, private, false).await.unwrap();
+        }
+        // This group's lists are as this version writes them.
+        publish_group_metadata(&db, &state.relay_identity, &state.broadcast_tx, "g-again").await;
+        for group in ["g-private", "g-open"] {
+            for kind in [39001, 39002] {
+                let tags = || vec![tag(&["d", group]), tag(&["p", &alice.pubkey])];
+                assert!(db.store_event(&state.relay_identity.sign_event(kind, tags(), "")).await.unwrap());
+                assert!(db.store_event(&sign_event(&earlier_key, kind, tags(), "", 100)).await.unwrap());
+            }
+        }
+        // `kind, signed by, h` of the lists of a group, and their ids.
+        let lists = |group: &'static str| {
+            let (db, relay) = (db.clone(), state.relay_identity.pubkey.clone());
+            async move {
+                let ctx = ReadCtx { serve_all_spaces: true, ..ReadCtx::plain(Some("ingest")) };
+                let filter = filt(serde_json::json!({ "kinds": [39001, 39002], "#d": [group] }));
+                let mut events = db.query_events_ctx(&filter, &ctx).await.unwrap();
+                events.sort_by_key(|e| (e.kind, e.pubkey != relay));
+                let seen: Vec<_> = events
+                    .iter()
+                    .map(|e| (e.kind, if e.pubkey == relay { "relay" } else { "earlier key" }, e.get_tag_value("h")))
+                    .collect();
+                (seen, events.into_iter().map(|e| e.id).collect::<Vec<_>>())
+            }
+        };
+        let (again, open) = (lists("g-again").await, lists("g-open").await);
+        assert_eq!(open.0.len(), 4, "on {on}");
+        assert_eq!(db.private_groups_with_untagged_lists().await.unwrap(), ["g-private"], "on {on}");
+
+        close_stored_lists(&state).await;
+        let h = Some("g-private".to_string());
+        let closed = lists("g-private").await;
+        assert_eq!(closed.0, [(39001, "relay", h.clone()), (39002, "relay", h)], "on {on}");
+        assert_eq!((lists("g-again").await, lists("g-open").await), (again, open), "on {on}");
+
+        // Done once: there is nothing left to do at the next start.
+        assert!(db.private_groups_with_untagged_lists().await.unwrap().is_empty(), "on {on}");
+        close_stored_lists(&state).await;
+        assert_eq!(lists("g-private").await, closed, "on {on}");
+    }
+}
+
+/// A group takes `MAX_GROUP_MEMBERS`. One that has more keeps them and can
+/// still be managed.
+#[tokio::test]
+async fn a_group_takes_a_bounded_number_of_members_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let full = "restricted: this group is full";
+    let [alice, bob, carol] = [1, 2, 3].map(TestIdentity::from_seed);
+    // Members nobody signs for, as many as it takes for `total`.
+    async fn fill(db: &Db, group: &str, total: i64) {
+        let others = total - db.get_members(group).await.unwrap().len() as i64;
+        match db {
+            Db::Pg(pool) => {
+                let sql = "INSERT INTO relay.group_members (group_id, pubkey) \
+                           SELECT $1, lpad(to_hex(n), 64, '0') FROM generate_series(1, $2) AS n";
+                sqlx::query(sql).bind(group).bind(others).execute(pool).await.unwrap();
+            }
+            Db::Sqlite(pool) => {
+                let sql = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) \
+                           INSERT INTO group_members (group_id, pubkey) SELECT ?1, printf('%064x', i) FROM n";
+                sqlx::query(sql).bind(group).bind(others).execute(pool).await.unwrap();
+            }
+        }
+        assert_eq!(db.get_members(group).await.unwrap().len() as i64, total);
+    }
+    for (on, db) in stores("group size").await {
+        let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+        let at = |t: i64| 1_700_000_000 + t;
+        let answer = |event: Event| {
+            let (state, tx) = (state.clone(), tx.clone());
+            async move {
+                let ok = common::send_event(&state, &tx, &event).await;
+                (ok[2].as_bool().unwrap(), ok[3].as_str().unwrap().to_string())
+            }
+        };
+        let accepted = (true, String::new());
+        let refused = (false, full.to_string());
+        for (group, total) in [("g-room", MAX_GROUP_MEMBERS - 1), ("g-over", MAX_GROUP_MEMBERS + 10)] {
+            db.create_group(group, "", &alice.pubkey).await.unwrap();
+            fill(&db, group, total).await;
+        }
+        let h = |group: &str| tag(&["h", group]);
+        let p = |who: &TestIdentity, role: &str| tag(&["p", &who.pubkey, role]);
+
+        // Room for one, not for two.
+        let two = sign_event(&alice, 9000, vec![h("g-room"), p(&bob, ""), p(&carol, "")], "", at(1));
+        assert_eq!(answer(two.clone()).await, refused, "on {on}");
+        assert!(!db.group_has_member("g-room", &bob.pubkey).await.unwrap(), "on {on}: all or nothing");
+        assert!(db.get_event_by_id(&two.id).await.unwrap().is_none(), "on {on}");
+        assert_eq!(answer(sign_event(&bob, 9021, vec![h("g-room")], "", at(2))).await, accepted, "on {on}");
+        assert_eq!(answer(sign_event(&carol, 9021, vec![h("g-room")], "", at(3))).await, refused, "on {on}");
+        // A repeated join, a new role and a leave add nobody.
+        assert_eq!(answer(sign_event(&bob, 9021, vec![h("g-room")], "", at(4))).await, accepted, "on {on}");
+        let promote = sign_event(&alice, 9000, vec![h("g-room"), p(&bob, "admin")], "", at(5));
+        assert_eq!(answer(promote).await, accepted, "on {on}");
+        assert!(db.is_admin("g-room", &bob.pubkey).await.unwrap(), "on {on}");
+        assert_eq!(answer(sign_event(&bob, 9022, vec![h("g-room")], "", at(6))).await, accepted, "on {on}");
+        assert_eq!(answer(sign_event(&carol, 9021, vec![h("g-room")], "", at(7))).await, accepted, "on {on}");
+
+        // Larger already: nobody is put out, and nobody new comes in.
+        let somebody = format!("{:064x}", 1);
+        let role = |role| [(somebody.clone(), MemberOp::Put(Some(role)))];
+        let change = db.change_members("g-over", &role(GroupRole::Admin), at(1)).await.unwrap();
+        assert_eq!(change, MemberUpdate::Applied { changed: true }, "on {on}");
+        assert_eq!(answer(sign_event(&bob, 9021, vec![h("g-over")], "", at(2))).await, refused, "on {on}");
+        let kick = sign_event(&alice, 9001, vec![h("g-over"), tag(&["p", &somebody])], "", at(3));
+        assert_eq!(answer(kick).await, accepted, "on {on}");
+        assert_eq!(db.get_members("g-over").await.unwrap().len() as i64, MAX_GROUP_MEMBERS + 9, "on {on}");
+    }
+}
+
+/// The publish gate for an event that names several groups: its author is a
+/// member of each one this relay knows, and of one at least.
+#[tokio::test]
+async fn publishing_to_several_groups_matches_across_backends() {
+    let _serial = SERIAL.lock().await;
+    let [alice, bob] = [1, 2].map(TestIdentity::from_seed);
+    let elsewhere: Vec<String> = (0..16).map(|i| format!("elsewhere-{i}")).collect();
+    let with_elsewhere = |n: usize| [vec!["a"], elsewhere[..n].iter().map(String::as_str).collect()].concat();
+    let cases = [
+        (vec!["a"], true),
+        (vec!["b"], false),
+        (vec!["a", "b"], false),
+        (vec!["b", "a"], false),
+        (vec!["a", "a"], true),
+        (with_elsewhere(1), true),
+        (with_elsewhere(15), true),
+        (with_elsewhere(16), false),
+        (vec!["elsewhere-0"], false),
+    ];
+    for (on, db) in stores("publish gate").await {
+        let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+        for group in ["a", "b"] {
+            db.create_group(group, "", &alice.pubkey).await.unwrap();
+        }
+        db.change_members("a", &[(bob.pubkey.clone(), MemberOp::Put(None))], 0).await.unwrap();
+        for (i, (groups, accepted)) in cases.iter().enumerate() {
+            for (who, accepted) in [(&bob, *accepted), (&alice, groups.contains(&"a") && groups.len() <= 16 || groups[0] == "b")] {
+                let track = common::sign_music_track(who, groups, &format!("track-{i}"));
+                let ok = common::send_event(&state, &tx, &track).await;
+                assert_eq!(ok[2], accepted, "{groups:?} on {on}: {ok}");
+                assert_eq!(db.get_event_by_id(&track.id).await.unwrap().is_some(), accepted, "{groups:?} on {on}");
+            }
+        }
+    }
+}
+
+/// Who gets what from a REQ, a search and a NEG listing (docs/MUSIC_VISIBILITY.md,
+/// "Who may view"), against the rule live events go through (`is_visible_to`).
+#[tokio::test]
+async fn the_read_policy_is_the_same_live_and_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let [alice, bob, carol, dave, erin] = [1, 2, 3, 4, 5].map(TestIdentity::from_seed);
+    let h = |group: &str| tag(&["h", group]);
+    let p = |who: &TestIdentity, role: &str| tag(&["p", &who.pubkey, "", role]);
+    let private = || tag(&["visibility", "private"]);
+    // Alice's releases. She is in both groups, bob in `a`, carol in `b`.
+    let releases: [(&str, Vec<Vec<String>>); 12] = [
+        ("open", vec![]),
+        ("in-a", vec![h("a")]),
+        ("in-b", vec![h("b")]),
+        ("in-a-and-b", vec![h("a"), h("b")]),
+        ("in-b-and-elsewhere", vec![h("elsewhere"), h("b")]),
+        ("elsewhere", vec![h("elsewhere")]),
+        ("empty-tags-first", vec![tag(&["h"]), h("b"), tag(&["visibility"])]),
+        ("private", vec![private()]),
+        ("private-in-a", vec![h("a"), private()]),
+        ("private-with-dave", vec![private(), p(&dave, "collaborator"), p(&erin, "featured")]),
+        ("in-a-with-dave", vec![h("a"), p(&dave, "editor"), p(&erin, "producer")]),
+        ("unlisted-dave-no-role", vec![tag(&["visibility", "unlisted"]), tag(&["p", &dave.pubkey])]),
+    ];
+    let all: Vec<&str> = releases.iter().map(|(name, _)| *name).collect();
+    let readers: [(&str, Option<&TestIdentity>, bool, Vec<&str>); 7] = [
+        ("the author", Some(&alice), false, all.clone()),
+        ("a member of a", Some(&bob), false, vec!["open", "in-a", "in-a-and-b", "in-a-with-dave"]),
+        (
+            "a member of b",
+            Some(&carol),
+            false,
+            vec!["open", "in-b", "in-a-and-b", "in-b-and-elsewhere", "empty-tags-first"],
+        ),
+        (
+            "named with a role that opens it, or none",
+            Some(&dave),
+            false,
+            vec!["open", "private-with-dave", "in-a-with-dave", "unlisted-dave-no-role"],
+        ),
+        ("credited", Some(&erin), false, vec!["open"]),
+        ("signed out", None, false, vec!["open"]),
+        (
+            "the backend",
+            Some(&erin),
+            true,
+            all.iter().filter(|name| !name.starts_with("private") && !name.starts_with("unlisted")).copied().collect(),
+        ),
+    ];
+    for (on, db) in stores("read policy").await {
+        for group in ["a", "b"] {
+            db.create_group(group, "", &alice.pubkey).await.unwrap();
+        }
+        for (group, who) in [("a", &bob), ("b", &carol)] {
+            db.change_members(group, &[(who.pubkey.clone(), MemberOp::Put(None))], 0).await.unwrap();
+        }
+        let events: Vec<Event> = releases
+            .iter()
+            .enumerate()
+            .map(|(i, (name, tags))| {
+                let tags = [vec![tag(&["d", name]), tag(&["title", name])], tags.clone()].concat();
+                sign_event(&alice, 31683, tags, "melody", 1_000 + i as i64)
+            })
+            .collect();
+        for event in &events {
+            assert!(db.store_event(event).await.unwrap());
+        }
+        for (reader, who, backend, want) in &readers {
+            let authed = who.map(|who| who.pubkey.as_str());
+            let ctx = ReadCtx { serve_all_spaces: *backend, ..ReadCtx::plain(authed) };
+            let member_of = match authed {
+                Some(pubkey) => db.members_of(pubkey).await.unwrap(),
+                None => Default::default(),
+            };
+            let name_of = |id: &str| events.iter().find(|e| e.id == id).unwrap().get_tag_value("d").unwrap();
+            let in_order = |ids: Vec<String>| {
+                let mut names: Vec<String> = ids.iter().map(|id| name_of(id)).collect();
+                names.sort_by_key(|name| all.iter().position(|n| n == name));
+                names
+            };
+
+            let live = events
+                .iter()
+                .filter(|e| is_visible_to(e, authed, |hs| *backend || hs.iter().any(|h| member_of.contains(h))))
+                .map(|e| e.id.clone())
+                .collect();
+            assert_eq!(in_order(live), *want, "{reader}, live");
+            let kinds = filt(serde_json::json!({ "kinds": [31683] }));
+            let search = filt(serde_json::json!({ "kinds": [31683], "search": "melody" }));
+            for (path, filter) in [("REQ", &kinds), ("search", &search)] {
+                let got = db.query_events_ctx(filter, &ctx).await.unwrap();
+                assert_eq!(in_order(got.into_iter().map(|e| e.id).collect()), *want, "{reader}, {path} on {on}");
+            }
+            let got = db.query_event_ids(&kinds, &ctx, 100).await.unwrap();
+            assert_eq!(in_order(got.into_iter().map(|(_, id)| id).collect()), *want, "{reader}, NEG on {on}");
+        }
+    }
+}
+
 /// What the deletion ledger recorded (see `deletion_ledger`).
 #[derive(Debug, PartialEq)]
 struct LedgerObs {
@@ -573,7 +1070,7 @@ async fn deletion_ledger(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> L
     db.create_group("g-ledger", "Ledger", &alice.pubkey)
         .await
         .unwrap();
-    db.add_member("g-ledger", &bob.pubkey).await.unwrap();
+    db.change_members("g-ledger", &[(bob.pubkey.clone(), MemberOp::Put(None))], 0).await.unwrap();
     let chat = sign_event(
         bob,
         9,

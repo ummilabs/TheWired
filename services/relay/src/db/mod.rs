@@ -10,6 +10,7 @@ pub mod pool;
 pub mod space_permissions;
 
 pub use backend::Db;
+pub use group_store::{GroupRole, MemberOp, MemberUpdate};
 
 /// SQLite-backed store for the embedded in-process relay (M6).
 #[cfg(feature = "embedded")]

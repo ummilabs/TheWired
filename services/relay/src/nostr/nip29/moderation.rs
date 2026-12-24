@@ -1,19 +1,39 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use crate::db::Db;
+use crate::db::{Db, GroupRole, MemberOp, MemberUpdate};
 use crate::nostr::event::Event;
+use crate::nostr::filter::Filter;
+use crate::nostr::membership_gate::distinct_h_tags;
 use crate::nostr::mod_delete::{
     may_manage_messages, target_channel, target_in_group, ChannelRef, MANAGE_MESSAGES, MAX_TARGETS,
 };
+use crate::nostr::nip29::intake::change_time;
 use crate::nostr::wrap_gate::unix_now;
 
-/// Handle kind:9000 -- Put user (add to group)
+/// Answer to a change someone made before the last one to the same member.
+pub const OUTDATED: &str = "invalid: this member was changed after this event was signed";
+
+/// Answer to adding or joining when the group has `MAX_GROUP_MEMBERS`.
+pub const FULL: &str = "restricted: this group is full";
+
+/// Answer to adding or joining where the backend, not the relay, keeps the
+/// members (`Db::backend_keeps_members`).
+pub const KEPT_ELSEWHERE: &str = "restricted: this space takes its members through the app, not over the relay";
+
+/// Handle kind:9000 -- Put user (add to group, or change their role)
+///
+/// The elements after the pubkey in a `p` tag are roles (NIP-29). `admin` makes
+/// an admin and `member` takes that back; a relay hint or a role this relay
+/// does not have leaves the person's role as it is.
 pub async fn handle_put_user(db: &Db, event: &Event) -> anyhow::Result<Vec<String>> {
     let group_id = match event.get_tag_value("h") {
         Some(id) => id,
         None => return Ok(vec![format!(r#"["OK","{}",false,"missing h tag"]"#, event.id)]),
     };
 
+    if db.backend_keeps_members(&group_id).await? {
+        return Ok(vec![format!(r#"["OK","{}",false,"{KEPT_ELSEWHERE}"]"#, event.id)]);
+    }
     if !db.is_admin(&group_id, &event.pubkey).await? {
         return Ok(vec![format!(
             r#"["OK","{}",false,"not authorized"]"#,
@@ -21,20 +41,22 @@ pub async fn handle_put_user(db: &Db, event: &Event) -> anyhow::Result<Vec<Strin
         )]);
     }
 
-    // Get target pubkeys from p tags
-    let targets: Vec<String> = event
+    let named_role = |tag: &[String]| {
+        let names = |role: &str| tag.iter().skip(2).any(|r| r == role);
+        match (names("admin"), names("member")) {
+            (true, _) => Some(GroupRole::Admin),
+            (false, true) => Some(GroupRole::Member),
+            (false, false) => None,
+        }
+    };
+    let targets: Vec<(String, MemberOp)> = event
         .tags
         .iter()
         .filter(|t| t.first().map(|s| s.as_str()) == Some("p"))
-        .filter_map(|t| t.get(1).cloned())
+        .filter_map(|t| Some((t.get(1)?.clone(), MemberOp::Put(named_role(t)))))
         .collect();
 
-    for pubkey in &targets {
-        db.add_member(&group_id, pubkey).await?;
-    }
-
-    tracing::info!("Added {} members to group {}", targets.len(), group_id);
-    Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])
+    change_members(db, event, &group_id, &targets).await
 }
 
 /// Handle kind:9001 -- Remove user (kick from group)
@@ -51,38 +73,38 @@ pub async fn handle_remove_user(db: &Db, event: &Event) -> anyhow::Result<Vec<St
         )]);
     }
 
-    let targets: Vec<String> = event
+    let targets: Vec<(String, MemberOp)> = event
         .tags
         .iter()
         .filter(|t| t.first().map(|s| s.as_str()) == Some("p"))
-        .filter_map(|t| t.get(1).cloned())
+        .filter_map(|t| Some((t.get(1)?.clone(), MemberOp::Remove)))
         .collect();
 
-    // A group must keep at least one admin (audit 2026-10): removing the last
-    // one — including an admin removing themself — would leave it with nobody
-    // able to moderate or delete it. Delete the group (9008) instead.
-    if would_remove_last_admin(db, &group_id, &targets).await? {
-        return Ok(vec![format!(
-            r#"["OK","{}",false,"restricted: a group must keep at least one admin"]"#,
-            event.id
-        )]);
-    }
-
-    for pubkey in &targets {
-        db.remove_member(&group_id, pubkey).await?;
-    }
-
-    tracing::info!("Removed {} members from group {}", targets.len(), group_id);
-    Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])
+    change_members(db, event, &group_id, &targets).await
 }
 
-/// Would removing `leaving` from the group leave it without any admin?
-pub async fn would_remove_last_admin(db: &Db, group_id: &str, leaving: &[String]) -> anyhow::Result<bool> {
-    let admins = db.get_group_admins(group_id).await?;
-    if admins.is_empty() {
-        return Ok(false);
-    }
-    Ok(admins.iter().all(|a| leaving.contains(a)))
+/// Carry out a 9000 / 9001 and answer it.
+///
+/// A group must keep at least one admin: an event that would take the last one
+/// out, or their role, leaves the group with nobody able to moderate or delete
+/// it, so all of it is refused.
+async fn change_members(
+    db: &Db,
+    event: &Event,
+    group_id: &str,
+    targets: &[(String, MemberOp)],
+) -> anyhow::Result<Vec<String>> {
+    let refusal = match db.change_members(group_id, targets, change_time(event)).await? {
+        MemberUpdate::Applied { .. } => {
+            tracing::info!(group_id, kind = event.kind, members = targets.len(), "Group members changed");
+            return Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)]);
+        }
+        MemberUpdate::Outdated => OUTDATED,
+        MemberUpdate::LastAdmin => "restricted: a group must keep at least one admin",
+        MemberUpdate::Full => FULL,
+        MemberUpdate::NoGroup => "group not found",
+    };
+    Ok(vec![format!(r#"["OK","{}",false,"{refusal}"]"#, event.id)])
 }
 
 /// What a kind-5 did: the OK frame(s), how many distinct `e`/`a` targets it
@@ -107,6 +129,10 @@ pub const MAX_DELETION_TARGETS: usize = 100;
 /// block ids the stranger signed. An `e` target this relay holds and someone
 /// else authored is neither deleted nor recorded. `a` targets are honoured
 /// only for the sender's own address and bound to the deletion's `created_at`.
+///
+/// The deletion is stored and sent to the groups its `h` tags name, so its
+/// author has to have a place in each ([`outside_group`]). Nothing is deleted
+/// or recorded before that is settled.
 pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionOutcome> {
     let reject = |msg: &str| DeletionOutcome {
         frames: vec![format!(r#"["OK","{}",false,"{msg}"]"#, event.id)],
@@ -133,39 +159,43 @@ pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionO
         return Ok(reject("invalid: too many deletion targets"));
     }
 
-    let mut removed = 0u32;
+    // The `e` targets to delete, each with whether it is stored here, and the
+    // groups the stored ones are in.
+    let mut doomed: Vec<(&String, bool)> = Vec::new();
+    let mut filed_in: HashSet<String> = HashSet::new();
     for target_id in &e_targets {
         let stored = db.get_event_by_id(target_id).await?;
         // Someone else's event: nothing of the sender's to delete or remember.
         if matches!(&stored, Some(target) if target.pubkey != event.pubkey) {
             continue;
         }
+        doomed.push((target_id, stored.is_some()));
+        filed_in.extend(stored.iter().flat_map(|target| target.get_tag_values("h")));
+    }
+    let addresses: Vec<(i32, &str)> = a_targets.iter().filter_map(|addr| own_address(addr, &event.pubkey)).collect();
+
+    if outside_group(db, event, &filed_in, &addresses).await? {
+        return Ok(reject("restricted: this deletion names a group you are not in"));
+    }
+
+    let mut removed = 0u32;
+    for (target_id, stored) in doomed {
         // Record first, then remove the sender's stored copy, so a re-publish
         // racing the deletion finds the record (same order as kind 9005).
         db.record_deleted_event(target_id, &event.pubkey, &event.pubkey).await?;
-        if stored.is_some() && db.delete_event(target_id).await.unwrap_or(false) {
+        if stored && db.delete_event(target_id).await.unwrap_or(false) {
             removed += 1;
         }
     }
 
     // NIP-09: "a" tags delete addressable events by kind:pubkey:d-tag. Only
     // versions created at/before the deletion go (newer ones supersede it).
-    for addr in &a_targets {
-        let parts: Vec<&str> = addr.splitn(3, ':').collect();
-        if parts.len() < 3 {
-            continue;
-        }
-        let (kind_str, addr_pubkey, d_tag) = (parts[0], parts[1], parts[2]);
-        // Only honor deletions from the content author.
-        if addr_pubkey != event.pubkey {
-            continue;
-        }
-        let Ok(kind) = kind_str.parse::<i32>() else { continue };
-        match db.delete_addressable_upto(kind, addr_pubkey, d_tag, event.created_at).await {
+    for (kind, d_tag) in addresses {
+        match db.delete_addressable_upto(kind, &event.pubkey, d_tag, event.created_at).await {
             Ok(n) => removed += n as u32,
-            Err(e) => tracing::error!(addr, error = %e, "Failed to delete addressable event"),
+            Err(e) => tracing::error!(kind, d_tag, error = %e, "Failed to delete addressable event"),
         }
-        db.record_deleted_address(kind, addr_pubkey, d_tag, event.created_at, &event.pubkey).await?;
+        db.record_deleted_address(kind, &event.pubkey, d_tag, event.created_at, &event.pubkey).await?;
     }
 
     tracing::info!(pubkey = &event.pubkey[..12], targets, removed, "NIP-09 deletion");
@@ -174,6 +204,51 @@ pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionO
         targets,
         removed,
     })
+}
+
+/// Kind and `d` of an `a` value that names one of `pubkey`'s own addresses.
+fn own_address<'a>(addr: &'a str, pubkey: &str) -> Option<(i32, &'a str)> {
+    let mut parts = addr.splitn(3, ':');
+    let kind = parts.next()?.parse().ok()?;
+    if parts.next()? != pubkey {
+        return None;
+    }
+    Some((kind, parts.next()?))
+}
+
+/// Does a deletion name a group its author has no place in? They have one in a
+/// group they are a member of, and in one that an event they delete is in: who
+/// left a group still deletes what they posted there. `filed_in` holds the
+/// groups of the `e` targets; the addresses are looked up only when it and the
+/// membership leave a group open.
+async fn outside_group(
+    db: &Db,
+    event: &Event,
+    filed_in: &HashSet<String>,
+    addresses: &[(i32, &str)],
+) -> anyhow::Result<bool> {
+    let mut open: Vec<String> = Vec::new();
+    for group in distinct_h_tags(event) {
+        if !filed_in.contains(&group) && !db.is_member(&group, &event.pubkey).await? {
+            open.push(group);
+        }
+    }
+    for (kind, d_tag) in addresses {
+        if open.is_empty() {
+            break;
+        }
+        let address = Filter {
+            authors: vec![event.pubkey.clone()],
+            kinds: vec![*kind],
+            d_tags: vec![d_tag.to_string()],
+            limit: Some(1),
+            ..Filter::default()
+        };
+        for stored in db.query_events(&address, Some(&event.pubkey)).await? {
+            open.retain(|group| !stored.get_tag_values("h").contains(group));
+        }
+    }
+    Ok(!open.is_empty())
 }
 
 /// Handle kind:9005 -- NIP-29 moderator deletion (see `nostr::mod_delete`).

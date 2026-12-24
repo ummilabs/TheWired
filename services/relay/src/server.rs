@@ -224,12 +224,14 @@ pub fn spawn_shadow_refresh(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
     })
 }
 
-/// Background task: delete expired events every [`SWEEP_INTERVAL`] and apply
-/// the gift-wrap retention policy (`RELAY_WRAP_RETENTION_DAYS`). The first
-/// sweep runs at boot.
+/// Background task: bring what is stored up to the rules of this version once,
+/// then delete expired events every [`SWEEP_INTERVAL`] and apply the gift-wrap
+/// retention policy (`RELAY_WRAP_RETENTION_DAYS`). The first sweep runs at
+/// boot.
 pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         crate::nostr::vanish::honour_stored(&state).await;
+        crate::nostr::nip29::metadata::close_stored_lists(&state).await;
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             interval.tick().await;

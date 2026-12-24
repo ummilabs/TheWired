@@ -10,6 +10,7 @@ use crate::nostr::membership_gate::{
     distinct_h_tags, evaluate_publish_gate, PublishVerdict, SpaceMembership,
 };
 use crate::nostr::moderation_gate;
+use crate::nostr::nip29::intake;
 use crate::nostr::report_gate;
 use crate::nostr::verify::verify_event;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate, WrapIntake, WrapIntakeGate};
@@ -318,6 +319,35 @@ async fn store_and_broadcast_if_ok(
     }
 }
 
+/// The answer to a group management event or a deletion that must not reach its
+/// handler (`nostr::nip29::intake`), or `None` when it may.
+async fn settled_before_handling(state: &AppState, event: &Event, authed: Option<&str>) -> Option<String> {
+    let manages_group = intake::is_management_kind(event.kind);
+    if !manages_group && event.kind != 5 {
+        return None;
+    }
+    // Stored means carried out. Asked first, so that a client sending the
+    // event again gets the success it missed, signed in or not. Fails closed:
+    // the event may have been carried out already.
+    match state.pool.get_event_by_id(&event.id).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Some(ok_frame(&event.id, true, "duplicate:")),
+        Err(e) => {
+            tracing::error!(error = %e, event_id = log_prefix(&event.id), "Duplicate lookup failed; rejecting publish");
+            return Some(ok_frame(&event.id, false, "error: could not check for an earlier copy"));
+        }
+    }
+    let reason = manages_group.then(|| intake::refusal(event, authed)).flatten()?;
+    tracing::debug!(
+        event_id = log_prefix(&event.id),
+        kind = event.kind,
+        pubkey = log_prefix(&event.pubkey),
+        reason,
+        "Rejected publish: group management"
+    );
+    Some(ok_frame(&event.id, false, reason))
+}
+
 /// The `OK false` a restricted (hosted_only) relay answers to a write that is
 /// not for a group it hosts.
 fn hosted_only_rejection(event: &Event) -> String {
@@ -575,6 +605,10 @@ async fn handle_event(
             r#"["OK","{}",false,"invalid: music events require title and d tags"]"#,
             event.id
         )];
+    }
+
+    if let Some(frame) = settled_before_handling(state, &event, authed_pubkey.as_deref()).await {
+        return vec![frame];
     }
 
     // Handle NIP-29 moderation events

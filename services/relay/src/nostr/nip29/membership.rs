@@ -1,5 +1,7 @@
-use crate::db::Db;
+use crate::db::{Db, MemberOp, MemberUpdate};
 use crate::nostr::event::Event;
+use crate::nostr::nip29::intake::change_time;
+use crate::nostr::nip29::moderation::{FULL, KEPT_ELSEWHERE, OUTDATED};
 
 /// What a 9021 / 9022 did: the OK frame(s), and whether a member row changed.
 /// Group state (39000-39002) is re-signed and broadcast only when it did.
@@ -31,16 +33,30 @@ pub async fn handle_join_request(db: &Db, event: &Event) -> anyhow::Result<Membe
         None => return Ok(MembershipOutcome::refused(event, "missing h tag")),
     };
 
+    if db.backend_keeps_members(&group_id).await? {
+        return Ok(MembershipOutcome::refused(event, KEPT_ELSEWHERE));
+    }
+
     // For open groups, auto-approve; closed groups defer to an admin.
     match db.group_is_closed(&group_id).await? {
         Some(false) => {
             // Open group: auto-add member. A repeat join by a member changes
-            // nothing.
-            let added = db.add_member(&group_id, &event.pubkey).await?;
-            if added {
-                tracing::info!("{} joined group {}", event.pubkey, group_id);
+            // nothing, so it does not count as their last change either.
+            if db.group_has_member(&group_id, &event.pubkey).await? {
+                return Ok(MembershipOutcome::accepted(event, "", false));
             }
-            Ok(MembershipOutcome::accepted(event, "", added))
+            let joining = [(event.pubkey.clone(), MemberOp::Put(None))];
+            match db.change_members(&group_id, &joining, change_time(event)).await? {
+                MemberUpdate::Applied { changed } => {
+                    tracing::info!("{} joined group {}", event.pubkey, group_id);
+                    Ok(MembershipOutcome::accepted(event, "", changed))
+                }
+                MemberUpdate::Outdated => Ok(MembershipOutcome::refused(event, OUTDATED)),
+                MemberUpdate::Full => Ok(MembershipOutcome::refused(event, FULL)),
+                MemberUpdate::LastAdmin | MemberUpdate::NoGroup => {
+                    Ok(MembershipOutcome::refused(event, "group not found"))
+                }
+            }
         }
         Some(true) => {
             // Closed group: store request, admin must approve
@@ -73,17 +89,22 @@ pub async fn handle_leave(db: &Db, event: &Event) -> anyhow::Result<MembershipOu
         ));
     }
 
-    // The last admin cannot walk away from a group (audit 2026-10): it would
-    // be left unmanageable and undeletable. Delete it (9008) instead.
-    let leaving = std::slice::from_ref(&event.pubkey);
-    if crate::nostr::nip29::moderation::would_remove_last_admin(db, &group_id, leaving).await? {
-        return Ok(MembershipOutcome::refused(
-            event,
-            "restricted: the last admin cannot leave; delete the group instead",
-        ));
-    }
-
-    let removed = db.remove_member(&group_id, &event.pubkey).await?;
+    let leaving = [(event.pubkey.clone(), MemberOp::Remove)];
+    let removed = match db.change_members(&group_id, &leaving, change_time(event)).await? {
+        MemberUpdate::Applied { changed } => changed,
+        // A platform space has no group row: the backend takes the member out.
+        // (`Full` only answers an event that adds people.)
+        MemberUpdate::NoGroup | MemberUpdate::Full => false,
+        MemberUpdate::Outdated => return Ok(MembershipOutcome::refused(event, OUTDATED)),
+        // The last admin cannot walk away from a group: it would be left
+        // unmanageable and undeletable.
+        MemberUpdate::LastAdmin => {
+            return Ok(MembershipOutcome::refused(
+                event,
+                "restricted: the last admin cannot leave; delete the group or make someone else an admin",
+            ))
+        }
+    };
     tracing::info!("{} left group {}", event.pubkey, group_id);
     Ok(MembershipOutcome::accepted(event, "", removed))
 }

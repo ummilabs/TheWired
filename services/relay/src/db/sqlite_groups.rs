@@ -14,15 +14,16 @@
 //! The `groups`/`group_members`/`group_roles` tables are created by the schema
 //! in [`super::sqlite::connect`].
 
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use std::collections::HashSet;
 
+use super::group_store::{GroupRole, MemberOp, MemberUpdate, MAX_GROUP_MEMBERS};
 use crate::nostr::membership_gate::SpaceMembership;
 
 /// Create a new NIP-29 group; the creator becomes a member + admin. Returns
-/// `true` when the group row was inserted, `false` when the id already existed
-/// — then nothing is written (same contract as the Postgres store; security
-/// audit 2026-10: the member/admin seed must never run for an existing group).
+/// `true` when the group row was inserted, `false` when the id exists or was
+/// deleted — then nothing is written (same contract as the Postgres store: the
+/// member/admin seed must never run for an existing group).
 pub async fn create_group(
     pool: &SqlitePool,
     group_id: &str,
@@ -38,7 +39,12 @@ pub async fn create_group(
         .await?
         .rows_affected()
         > 0;
-    if !inserted {
+    let free = inserted
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM retired_groups WHERE group_id = ?)")
+            .bind(group_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    if !free {
         tx.rollback().await?;
         return Ok(false);
     }
@@ -70,29 +76,47 @@ pub async fn group_exists(pool: &SqlitePool, group_id: &str) -> anyhow::Result<b
     Ok(row.is_some())
 }
 
-/// Update group metadata, only overwriting fields that are `Some` (COALESCE
-/// parity with the Postgres 9002 edit-metadata path).
+/// Was this id in use before: by a deleted group, or by events that are still
+/// stored? Such an id is not given to a new group.
+pub async fn group_id_used(pool: &SqlitePool, group_id: &str) -> anyhow::Result<bool> {
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM retired_groups WHERE group_id = ?1) \
+             OR EXISTS (SELECT 1 FROM event_tags WHERE tag_name = 'h' AND tag_value = ?1)",
+    )
+    .bind(group_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(used)
+}
+
+/// Update group metadata as of `at`, only overwriting fields that are `Some`
+/// (COALESCE parity with the Postgres 9002 edit-metadata path). False when a
+/// later edit is on record: nothing was written.
 pub async fn set_metadata(
     pool: &SqlitePool,
     group_id: &str,
     name: Option<&str>,
     picture: Option<&str>,
     about: Option<&str>,
-) -> anyhow::Result<()> {
-    sqlx::query(
+    at: i64,
+) -> anyhow::Result<bool> {
+    let edited = sqlx::query(
         "UPDATE groups SET \
-            name    = COALESCE(?, name), \
-            picture = COALESCE(?, picture), \
-            about   = COALESCE(?, about) \
-         WHERE group_id = ?",
+            name    = COALESCE(?2, name), \
+            picture = COALESCE(?3, picture), \
+            about   = COALESCE(?4, about), \
+            edited_at = ?5 \
+         WHERE group_id = ?1 AND edited_at <= ?5",
     )
+    .bind(group_id)
     .bind(name)
     .bind(picture)
     .bind(about)
-    .bind(group_id)
+    .bind(at)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected();
+    Ok(edited > 0)
 }
 
 /// Set the private/closed access flags (M5 gated reads).
@@ -121,23 +145,6 @@ pub async fn is_admin(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow
     .fetch_optional(pool)
     .await?;
     Ok(row.is_some())
-}
-
-/// Promote a pubkey to admin (and ensure they're a member).
-pub async fn add_admin(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)")
-        .bind(group_id)
-        .bind(pubkey)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT OR IGNORE INTO group_roles (group_id, pubkey, role) VALUES (?, ?, 'admin')")
-        .bind(group_id)
-        .bind(pubkey)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(())
 }
 
 /// Is the pubkey a member of the group? (relay-native only — no
@@ -170,39 +177,96 @@ pub async fn space_membership(
     })
 }
 
-/// Add a member to a group. True if they were not a member before.
-pub async fn add_member(pool: &SqlitePool, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
-    let added = sqlx::query("INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)")
-        .bind(group_id)
-        .bind(pubkey)
-        .execute(pool)
-        .await?
-        .rows_affected();
-    Ok(added > 0)
-}
-
-/// Remove a member (and any roles they held). True if a membership or role
-/// row went.
-pub async fn remove_member(
+/// Apply one management event, made at `at`, to the members it names (same
+/// contract as the Postgres store).
+pub async fn change_members(
     pool: &SqlitePool,
     group_id: &str,
-    pubkey: &str,
-) -> anyhow::Result<bool> {
+    changes: &[(String, MemberOp)],
+    at: i64,
+) -> anyhow::Result<MemberUpdate> {
     let mut tx = pool.begin().await?;
-    let members = sqlx::query("DELETE FROM group_members WHERE group_id = ? AND pubkey = ?")
+    // A write comes first: a transaction that starts with a read cannot take
+    // the write lock once another one has written.
+    let group = sqlx::query("UPDATE groups SET edited_at = edited_at WHERE group_id = ?")
         .bind(group_id)
-        .bind(pubkey)
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    let roles = sqlx::query("DELETE FROM group_roles WHERE group_id = ? AND pubkey = ?")
+    if group == 0 {
+        tx.rollback().await?;
+        return Ok(MemberUpdate::NoGroup);
+    }
+    let had_admin = has_admin(&mut tx, group_id).await?;
+    let had_members = member_count(&mut tx, group_id).await?;
+
+    let mut outdated = 0;
+    let mut rows = 0;
+    for (pubkey, op) in changes {
+        let recorded = sqlx::query(
+            "INSERT INTO group_member_changes (group_id, pubkey, changed_at) VALUES (?, ?, ?) \
+             ON CONFLICT (group_id, pubkey) DO UPDATE SET changed_at = excluded.changed_at \
+             WHERE group_member_changes.changed_at <= excluded.changed_at",
+        )
         .bind(group_id)
         .bind(pubkey)
+        .bind(at)
         .execute(&mut *tx)
         .await?
         .rows_affected();
+        if recorded == 0 {
+            outdated += 1;
+            continue;
+        }
+        for sql in member_statements(*op) {
+            rows += sqlx::query(sql).bind(group_id).bind(pubkey).execute(&mut *tx).await?.rows_affected();
+        }
+    }
+
+    let members = member_count(&mut tx, group_id).await?;
+    let refused = if !changes.is_empty() && outdated == changes.len() {
+        Some(MemberUpdate::Outdated)
+    } else if had_admin && !has_admin(&mut tx, group_id).await? {
+        Some(MemberUpdate::LastAdmin)
+    } else if members > MAX_GROUP_MEMBERS.max(had_members) {
+        Some(MemberUpdate::Full)
+    } else {
+        None
+    };
+    if let Some(refused) = refused {
+        tx.rollback().await?;
+        return Ok(refused);
+    }
     tx.commit().await?;
-    Ok(members + roles > 0)
+    Ok(MemberUpdate::Applied { changed: rows > 0 })
+}
+
+/// The statements that carry out `op`, each for a group and a pubkey.
+fn member_statements(op: MemberOp) -> &'static [&'static str] {
+    const JOIN: &str = "INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)";
+    const PROMOTE: &str = "INSERT OR IGNORE INTO group_roles (group_id, pubkey, role) VALUES (?, ?, 'admin')";
+    const LEAVE: &str = "DELETE FROM group_members WHERE group_id = ? AND pubkey = ?";
+    const DEMOTE: &str = "DELETE FROM group_roles WHERE group_id = ? AND pubkey = ?";
+    match op {
+        MemberOp::Put(None) => &[JOIN],
+        MemberOp::Put(Some(GroupRole::Admin)) => &[JOIN, PROMOTE],
+        MemberOp::Put(Some(GroupRole::Member)) => &[JOIN, DEMOTE],
+        MemberOp::Remove => &[LEAVE, DEMOTE],
+    }
+}
+
+async fn member_count(tx: &mut SqliteConnection, group_id: &str) -> sqlx::Result<i64> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM group_members WHERE group_id = ?")
+        .bind(group_id)
+        .fetch_one(tx)
+        .await
+}
+
+async fn has_admin(tx: &mut SqliteConnection, group_id: &str) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM group_roles WHERE group_id = ? AND role = 'admin')")
+        .bind(group_id)
+        .fetch_one(tx)
+        .await
 }
 
 /// Does any of the given group ids belong to a private (members-only-read)
@@ -267,12 +331,37 @@ pub async fn is_closed(pool: &SqlitePool, group_id: &str) -> anyhow::Result<Opti
     Ok(row.map(|r| r.0))
 }
 
-/// Delete a group (member/role rows cascade via FK).
-pub async fn delete_group(pool: &SqlitePool, group_id: &str) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM groups WHERE group_id = ?")
+/// The private groups with a stored admin or member list that has no `h` tag
+/// (same contract as the Postgres store).
+pub async fn private_with_untagged_lists(pool: &SqlitePool) -> anyhow::Result<Vec<String>> {
+    let groups = sqlx::query_scalar(
+        "SELECT DISTINCT g.group_id FROM groups g JOIN events e ON e.d_tag = g.group_id \
+         WHERE g.is_private AND e.kind IN (39001, 39002) AND e.h_tag IS NULL ORDER BY g.group_id",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(groups)
+}
+
+/// Delete the stored lists of a group that have no `h` tag.
+pub async fn delete_untagged_lists(pool: &SqlitePool, group_id: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM events WHERE d_tag = ? AND kind IN (39001, 39002) AND h_tag IS NULL")
         .bind(group_id)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// Delete a group (member/role rows cascade via FK) and retire its id.
+pub async fn delete_group(pool: &SqlitePool, group_id: &str) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    for sql in [
+        "INSERT OR IGNORE INTO retired_groups (group_id) VALUES (?)",
+        "DELETE FROM groups WHERE group_id = ?",
+    ] {
+        sqlx::query(sql).bind(group_id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -300,6 +389,13 @@ mod tests {
             .unwrap();
         sqlx::raw_sql(super::super::sqlite::SCHEMA).execute(&p).await.unwrap();
         p
+    }
+
+    const CHANGED: MemberUpdate = MemberUpdate::Applied { changed: true };
+    const UNCHANGED: MemberUpdate = MemberUpdate::Applied { changed: false };
+
+    async fn change(p: &SqlitePool, group_id: &str, pubkey: &str, op: MemberOp, at: i64) -> MemberUpdate {
+        change_members(p, group_id, &[(pubkey.to_string(), op)], at).await.unwrap()
     }
 
     #[tokio::test]
@@ -337,12 +433,9 @@ mod tests {
     async fn add_and_remove_member_cascades_roles() {
         let p = pool().await;
         create_group(&p, "g1", "G", "alice").await.unwrap();
-        assert!(add_member(&p, "g1", "bob").await.unwrap(), "a new member");
-        assert!(
-            !add_member(&p, "g1", "bob").await.unwrap(),
-            "already a member"
-        );
-        add_admin(&p, "g1", "bob").await.unwrap();
+        assert_eq!(change(&p, "g1", "bob", MemberOp::Put(None), 1).await, CHANGED, "a new member");
+        assert_eq!(change(&p, "g1", "bob", MemberOp::Put(None), 2).await, UNCHANGED, "already a member");
+        assert_eq!(change(&p, "g1", "bob", MemberOp::Put(Some(GroupRole::Admin)), 3).await, CHANGED);
 
         assert!(is_member(&p, "g1", "bob").await.unwrap());
         assert!(is_admin(&p, "g1", "bob").await.unwrap());
@@ -351,17 +444,11 @@ mod tests {
         members.sort();
         assert_eq!(members, vec!["alice".to_string(), "bob".to_string()]);
 
-        assert!(
-            remove_member(&p, "g1", "bob").await.unwrap(),
-            "a member left"
-        );
+        assert_eq!(change(&p, "g1", "bob", MemberOp::Remove, 4).await, CHANGED, "a member left");
         assert!(!is_member(&p, "g1", "bob").await.unwrap());
         assert!(!is_admin(&p, "g1", "bob").await.unwrap()); // role cascaded
         assert_eq!(get_members(&p, "g1").await.unwrap(), vec!["alice".to_string()]);
-        assert!(
-            !remove_member(&p, "g1", "bob").await.unwrap(),
-            "nothing left to remove"
-        );
+        assert_eq!(change(&p, "g1", "bob", MemberOp::Remove, 5).await, UNCHANGED, "nothing left to remove");
     }
 
     #[tokio::test]
@@ -369,7 +456,7 @@ mod tests {
         let p = pool().await;
         create_group(&p, "g1", "G1", "alice").await.unwrap();
         create_group(&p, "g2", "G2", "bob").await.unwrap();
-        add_member(&p, "g2", "alice").await.unwrap();
+        change(&p, "g2", "alice", MemberOp::Put(None), 1).await;
 
         let alice = members_of(&p, "alice").await.unwrap();
         assert_eq!(alice, HashSet::from(["g1".to_string(), "g2".to_string()]));
@@ -403,7 +490,7 @@ mod tests {
     async fn set_metadata_is_coalescing() {
         let p = pool().await;
         create_group(&p, "g1", "Original", "alice").await.unwrap();
-        set_metadata(&p, "g1", None, Some("https://img/x.png"), Some("about text")).await.unwrap();
+        assert!(set_metadata(&p, "g1", None, Some("https://img/x.png"), Some("about text"), 1).await.unwrap());
 
         let row: (String, Option<String>, Option<String>) = sqlx::query_as(
             "SELECT name, picture, about FROM groups WHERE group_id = ?",

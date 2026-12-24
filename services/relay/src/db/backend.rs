@@ -37,6 +37,7 @@ use sqlx::SqlitePool;
 use super::{community, dm_relay_list, event_store, group_store, membership_source, moderation, space_permissions};
 use crate::protocol::nip50;
 
+use super::group_store::{MemberOp, MemberUpdate};
 #[cfg(feature = "embedded")]
 use super::{sqlite, sqlite_groups};
 
@@ -289,8 +290,9 @@ impl Db {
     // ---- NIP-29 group store ---------------------------------------------
 
     /// Create a NIP-29 group; the creator becomes admin + member. Returns
-    /// `true` when the group was created, `false` when the id already existed
-    /// (then nothing was written — the caller must treat that as a rejection).
+    /// `true` when the group was created, `false` when the id exists or was
+    /// deleted (then nothing was written — the caller must treat that as a
+    /// rejection).
     pub async fn create_group(
         &self,
         group_id: &str,
@@ -310,6 +312,16 @@ impl Db {
             Db::Pg(p) => group_store::group_exists(p, group_id).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(p) => sqlite_groups::group_exists(p, group_id).await,
+        }
+    }
+
+    /// Was this id in use before (a deleted group or space, or one that stored
+    /// events still name)? It is not given to a new group.
+    pub async fn group_id_used(&self, group_id: &str) -> anyhow::Result<bool> {
+        match self {
+            Db::Pg(p) => group_store::group_id_used(p, group_id).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite_groups::group_id_used(p, group_id).await,
         }
     }
 
@@ -333,22 +345,18 @@ impl Db {
         }
     }
 
-    /// Add a member to a group. True if they were not a member before.
-    pub async fn add_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+    /// Apply one management event to the members it names. `at` is the time it
+    /// counts from (`nip29::intake::change_time`): a later change stays.
+    pub async fn change_members(
+        &self,
+        group_id: &str,
+        changes: &[(String, MemberOp)],
+        at: i64,
+    ) -> anyhow::Result<MemberUpdate> {
         match self {
-            Db::Pg(p) => group_store::add_member(p, group_id, pubkey).await,
+            Db::Pg(p) => group_store::change_members(p, group_id, changes, at).await,
             #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite_groups::add_member(p, group_id, pubkey).await,
-        }
-    }
-
-    /// Remove a member (and any roles they held). True if a membership or
-    /// role row went.
-    pub async fn remove_member(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
-        match self {
-            Db::Pg(p) => group_store::remove_member(p, group_id, pubkey).await,
-            #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite_groups::remove_member(p, group_id, pubkey).await,
+            Db::Sqlite(p) => sqlite_groups::change_members(p, group_id, changes, at).await,
         }
     }
 
@@ -416,22 +424,43 @@ impl Db {
         }
     }
 
-    /// COALESCE-update group metadata (9002 edit; only `Some` fields change).
+    /// COALESCE-update group metadata as of `at` (9002 edit; only `Some`
+    /// fields change). False when a later edit is on record.
     pub async fn edit_group_metadata(
         &self,
         group_id: &str,
         name: Option<&str>,
         picture: Option<&str>,
         about: Option<&str>,
-    ) -> anyhow::Result<()> {
+        at: i64,
+    ) -> anyhow::Result<bool> {
         match self {
-            Db::Pg(p) => group_store::edit_metadata(p, group_id, name, picture, about).await,
+            Db::Pg(p) => group_store::edit_metadata(p, group_id, name, picture, about, at).await,
             #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite_groups::set_metadata(p, group_id, name, picture, about).await,
+            Db::Sqlite(p) => sqlite_groups::set_metadata(p, group_id, name, picture, about, at).await,
         }
     }
 
-    /// Delete a group (9008).
+    /// Private groups with a stored admin or member list that has no `h` tag,
+    /// the tag that keeps it to the members.
+    pub async fn private_groups_with_untagged_lists(&self) -> anyhow::Result<Vec<String>> {
+        match self {
+            Db::Pg(p) => group_store::private_with_untagged_lists(p).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite_groups::private_with_untagged_lists(p).await,
+        }
+    }
+
+    /// Delete those lists of one group.
+    pub async fn delete_untagged_lists(&self, group_id: &str) -> anyhow::Result<()> {
+        match self {
+            Db::Pg(p) => group_store::delete_untagged_lists(p, group_id).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite_groups::delete_untagged_lists(p, group_id).await,
+        }
+    }
+
+    /// Delete a group (9008). Its id is not given out again.
     pub async fn delete_group(&self, group_id: &str) -> anyhow::Result<()> {
         match self {
             Db::Pg(p) => group_store::delete_group(p, group_id).await,
@@ -445,6 +474,16 @@ impl Db {
     pub async fn platform_space_exists(&self, group_id: &str) -> anyhow::Result<bool> {
         match self {
             Db::Pg(p) => group_store::platform_space_exists(p, group_id).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(false),
+        }
+    }
+
+    /// Does the backend keep this space's members, so that nobody is added or
+    /// joins over the relay? The embedded relay has no backend.
+    pub async fn backend_keeps_members(&self, group_id: &str) -> anyhow::Result<bool> {
+        match self {
+            Db::Pg(p) => group_store::backend_keeps_members(p, group_id).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(_) => Ok(false),
         }

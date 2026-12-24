@@ -1,6 +1,7 @@
 use crate::db::Db;
 use crate::protocol::live::{LiveEvent, LiveSender};
 use crate::relay_identity::RelayIdentity;
+use crate::server::AppState;
 
 /// Build the tags + content for a kind:39000 group metadata event.
 async fn build_group_metadata(
@@ -65,7 +66,8 @@ async fn build_group_admins(db: &Db, group_id: &str, is_private: bool) -> anyhow
     Ok((tags, String::new()))
 }
 
-/// Build the tags for a kind:39002 group members event.
+/// Build the tags for a kind:39002 group members event. The list is whole:
+/// clients read "not on it" as "not a member" (`MAX_GROUP_MEMBERS`).
 async fn build_group_members(db: &Db, group_id: &str, is_private: bool) -> anyhow::Result<(Vec<Vec<String>>, String)> {
     let members = db.get_members(group_id).await?;
     let mut tags = list_tags(group_id, is_private);
@@ -73,6 +75,26 @@ async fn build_group_members(db: &Db, group_id: &str, is_private: bool) -> anyho
         tags.push(vec!["p".to_string(), pubkey.clone()]);
     }
     Ok((tags, String::new()))
+}
+
+/// Sign the lists of private groups again where a stored one lacks the `h` tag
+/// that [`list_tags`] gives them. Runs once at start; what it has done it does
+/// not find again.
+pub async fn close_stored_lists(state: &AppState) {
+    let groups = match state.pool.private_groups_with_untagged_lists().await {
+        Ok(groups) => groups,
+        Err(e) => return tracing::error!(error = %e, "Could not look for private groups with untagged lists"),
+    };
+    for group_id in &groups {
+        publish_group_metadata(&state.pool, &state.relay_identity, &state.broadcast_tx, group_id).await;
+        // What is left was signed with an earlier key of this relay.
+        if let Err(e) = state.pool.delete_untagged_lists(group_id).await {
+            tracing::error!(group_id, error = %e, "Could not delete the untagged lists of a private group");
+        }
+    }
+    if !groups.is_empty() {
+        tracing::info!(groups = groups.len(), "Signed the lists of private groups again");
+    }
 }
 
 /// Sign one metadata event with the relay identity, store it (replacing the

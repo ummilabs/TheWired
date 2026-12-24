@@ -272,7 +272,7 @@ async fn relay_signed_events_of_a_listed_kind_are_still_written_and_served() {
     let relay = state.relay_identity.pubkey.clone();
     let owner = TestIdentity::from_seed(11);
     let group = "listed-kinds-group";
-    let mut conn = Conn::new();
+    let mut conn = Conn { authed: Some(owner.pubkey.clone()), ..Conn::new() };
     let mut live = tx.subscribe();
 
     // Creating a group makes the relay sign and write that group's state.

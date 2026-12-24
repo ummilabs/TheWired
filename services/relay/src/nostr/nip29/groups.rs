@@ -1,5 +1,6 @@
 use crate::db::Db;
 use crate::nostr::event::Event;
+use crate::nostr::nip29::intake::change_time;
 
 /// Handle kind:9007 -- Create group
 pub async fn handle_create_group(db: &Db, event: &Event) -> anyhow::Result<Vec<String>> {
@@ -24,13 +25,19 @@ pub async fn handle_create_group(db: &Db, event: &Event) -> anyhow::Result<Vec<S
     // NOT a create. Without this check (and the conditional seed inside
     // `create_group`) any key could re-send 9007 for an existing group and be
     // made its admin, then flip its private/closed flags below. An exact
-    // re-send of the original create (same event id) is a NIP-01 duplicate.
+    // re-send of the original create was answered before this handler.
     if db.group_exists(&group_id).await? {
-        if db.get_event_by_id(&event.id).await?.is_some() {
-            return Ok(vec![format!(r#"["OK","{}",true,"duplicate:"]"#, event.id)]);
-        }
         return Ok(vec![format!(
             r#"["OK","{}",false,"error: group already exists"]"#,
+            event.id
+        )]);
+    }
+
+    // The id of a deleted group or space is not given out again: an id stands
+    // for one of them and its history.
+    if db.group_id_used(&group_id).await? {
+        return Ok(vec![format!(
+            r#"["OK","{}",false,"error: group id was used before"]"#,
             event.id
         )]);
     }
@@ -38,7 +45,8 @@ pub async fn handle_create_group(db: &Db, event: &Event) -> anyhow::Result<Vec<S
     let name = event.content.clone();
 
     // Atomic: the member/admin seed only happens when the group row was
-    // inserted by THIS call, so a concurrent create of the same id loses.
+    // inserted by THIS call, so a concurrent create or delete of the same id
+    // wins.
     if !db.create_group(&group_id, &name, &event.pubkey).await? {
         return Ok(vec![format!(
             r#"["OK","{}",false,"error: group already exists"]"#,
@@ -82,8 +90,15 @@ pub async fn handle_edit_metadata(db: &Db, event: &Event) -> anyhow::Result<Vec<
     let picture = event.get_tag_value("picture");
     let about = event.get_tag_value("about");
 
-    db.edit_group_metadata(&group_id, name.as_deref(), picture.as_deref(), about.as_deref())
+    let edited = db
+        .edit_group_metadata(&group_id, name.as_deref(), picture.as_deref(), about.as_deref(), change_time(event))
         .await?;
+    if !edited {
+        return Ok(vec![format!(
+            r#"["OK","{}",false,"invalid: the group was edited after this event was signed"]"#,
+            event.id
+        )]);
+    }
 
     tracing::info!("Group metadata edited: {} by {}", group_id, event.pubkey);
     Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])

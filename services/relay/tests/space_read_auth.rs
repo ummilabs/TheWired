@@ -60,6 +60,7 @@ async fn an_open_native_group_and_an_unknown_id_are_answered_with_eose() {
     let alice = TestIdentity::from_seed(1);
     let relay = TestRelay::start(pool, |_| {}).await;
     let mut owner = Client::connect(&relay.url()).await;
+    owner.auth(&alice).await;
     let create = |id: &str, extra: Vec<Vec<String>>| {
         let mut tags = vec![vec!["h".to_string(), id.to_string()]];
         tags.extend(extra);
