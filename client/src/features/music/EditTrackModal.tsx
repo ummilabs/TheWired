@@ -23,6 +23,8 @@ import { HashtagInput } from "./HashtagInput";
 import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { ExportToggle } from "./ExportToggle";
+import { deleteWiderCopies } from "./releaseDeletion";
+import { PROJECT_NOT_NAMED, projectRefFor } from "./releaseListing";
 import { useProfile } from "@/features/profile/useProfile";
 import type { MusicTrack } from "@/types/music";
 import type { MusicVisibility } from "@/types/music";
@@ -74,6 +76,9 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const [error, setError] = useState<string | null>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
+  const spaceIds = editedSpaces(track, visibility, spaceId);
+  const namedProject = projectRefFor({ visibility, spaceIds }, albumRef, allAlbums);
+
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
     setError(null);
@@ -93,7 +98,6 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
       const imageUrl = coverFile ? (await uploadCoverArt(coverFile, auth)).url : track.imageUrl;
 
       const artists = editedArtists(track.artistPubkeys, pubkey, iAmArtist, artistPubkeys);
-      const spaceIds = editedSpaces(track, visibility, spaceId);
 
       // Everything the form doesn't show (the address, the audio and its hash,
       // the license, members with other roles) is republished as it was.
@@ -104,7 +108,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
         genre: genre || undefined,
         hashtags: hashtags.length > 0 ? hashtags : undefined,
         imageUrl,
-        albumRef: albumRef || undefined,
+        albumRef: namedProject,
         artistPubkeys: artists.length > 0 ? artists : undefined,
         featuredArtists: featuredArtists.length > 0 ? featuredArtists : undefined,
         visibility,
@@ -123,6 +127,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
         const targetRelays =
           visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
         await signAndPublish(unsigned, targetRelays, auth);
+        if (author.pubkey === track.pubkey) void deleteWiderCopies([track], { visibility, spaceIds }, auth).catch(() => {});
       }
       onClose();
     } catch (err) {
@@ -204,6 +209,9 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
                 </option>
               ))}
             </select>
+            {albumRef && !namedProject && (
+              <p role="status" className="mt-1 text-[10px] leading-snug text-muted">{PROJECT_NOT_NAMED}</p>
+            )}
           </div>
 
           {/* Featured Artists */}

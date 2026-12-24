@@ -6,7 +6,7 @@ import { useAppSelector } from "@/store/hooks";
 import { uploadAudio, uploadCoverArt } from "@/lib/api/music";
 import { buildAlbumEvent, buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
-import { spacePublishRelays } from "./spacePublish";
+import { spacePublishRelaysForAll } from "./spacePublish";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
 import { HashtagInput } from "./HashtagInput";
 import { GenrePicker } from "./GenrePicker";
@@ -22,6 +22,7 @@ import type { MusicVisibility } from "@/types/music";
 import { signerForRelease, useIsMine } from "./sharedKey/ownership";
 import { albumParamsFrom, membersWithCollaborators } from "./sharedKey/releaseEdit";
 import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
+import { PROJECT_NOT_NAMED, projectRefFor } from "./releaseListing";
 
 const ALLOWED_AUDIO_TYPES = new Set([
   "audio/mpeg",
@@ -89,6 +90,9 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
   const audioInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
   const draftSlugs = useRef<DraftSlugs>(new Map());
+
+  // A track for a shared project takes over that project's visibility.
+  const namedProject = projectRefFor(sharedTarget ?? { visibility, spaceIds: [spaceId] }, albumRef, allAlbums);
 
   const resetForm = () => {
     draftSlugs.current.clear();
@@ -177,6 +181,7 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
       const author = intoShared ? projectAuthor! : { pubkey };
       const auth = { signer: author.signer };
       const scope: MusicVisibility = intoShared ? project!.visibility : visibility;
+      const spaceIds = intoShared ? project!.spaceIds : [spaceId];
 
       const [audioResult, coverResult] = await Promise.all([
         uploadAudio(audioFile, { title, artist, duration: fileDuration ?? undefined }, auth),
@@ -202,12 +207,12 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
         audioMime: audioResult.mimeType,
         imageUrl,
         hashtags: hashtags.length > 0 ? hashtags : undefined,
-        albumRef: albumRef || undefined,
+        albumRef: namedProject,
         artistPubkeys: resolvedArtistPubkeys.length > 0 ? resolvedArtistPubkeys : undefined,
         featuredArtists: featuredArtists.length > 0 ? featuredArtists : undefined,
         visibility: scope,
-        spaceId: scope === "space" ? spaceId : undefined,
-        channelId: scope === "space" && channelId ? channelId : undefined,
+        spaceIds: scope === "space" ? spaceIds : undefined,
+        channelId: scope === "space" ? (intoShared ? project!.channelId : channelId) || undefined : undefined,
         sharingDisabled: !allowExport,
         members: intoShared
           ? project!.members
@@ -226,7 +231,7 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
         // Space uploads must reach the space's host relay, not just the user's
         // write relays — members subscribe there.
         const targetRelays =
-          scope === "space" ? await spacePublishRelays(spaceId) : undefined;
+          scope === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
         await signAndPublish(unsigned, targetRelays, auth);
       }
 
@@ -387,6 +392,9 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
                 </optgroup>
               )}
             </select>
+            {albumRef && !namedProject && (
+              <p role="status" className="mt-1 text-[10px] leading-snug text-muted">{PROJECT_NOT_NAMED}</p>
+            )}
           </div>
 
           {/* Featured Artists */}

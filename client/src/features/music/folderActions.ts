@@ -29,8 +29,10 @@ import {
 import { store } from "@/store";
 import { folderCreated, folderDeleted, folderEdited } from "@/store/slices/musicSlice";
 import { signAndPublish } from "@/lib/nostr/publish";
+import type { MusicPlaylist } from "@/types/music";
 import { buildPlaylistEvent } from "./musicEventBuilder";
 import { publishFolderDocNow } from "./librarySync";
+import { unnameable, type Audience } from "./releaseListing";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
@@ -103,6 +105,22 @@ export function flattenToTracks(itemIds: string[]): string[] {
   return out;
 }
 
+/** Who a published folder is for. A new one is public; a copy that another
+ *  app scoped keeps its scope, its retraction included. */
+function scopeOf(playlist: MusicPlaylist | undefined): Audience & { spaceIds: string[]; channelId?: string } {
+  return { visibility: playlist?.visibility ?? "public", spaceIds: playlist?.spaceIds ?? [], channelId: playlist?.channelId };
+}
+
+/** The tracks a published copy of `folder` lists. The ones its readers may not
+ *  know of stay out: the copy would send their address to them. */
+export function publishableTracks(folder: MusicFolder): { refs: string[]; leftOut: number } {
+  const { music } = store.getState();
+  const refs = flattenToTracks(folder.itemIds);
+  const scope = scopeOf(folder.publishedAs ? music.playlists[folder.publishedAs] : undefined);
+  const hidden = new Set(unnameable(scope, refs, music.tracks));
+  return { refs: refs.filter((ref) => !hidden.has(ref)), leftOut: hidden.size };
+}
+
 function dTagOf(address: string): string {
   return parseMusicAddress(address)?.d ?? "";
 }
@@ -127,7 +145,7 @@ export async function publishFolderById(id: string): Promise<boolean> {
   const pubkey = state.identity.pubkey;
   const folder = folderById(id);
   if (!pubkey || !folder) return false;
-  const trackRefs = flattenToTracks(folder.itemIds);
+  const { refs: trackRefs } = publishableTracks(folder);
   if (trackRefs.length === 0) return false;
 
   const address = folder.publishedAs ?? `30119:${pubkey}:${folder.id}`;
@@ -146,9 +164,7 @@ export async function publishFolderById(id: string): Promise<boolean> {
     trackRefs,
     imageUrl: existing?.imageUrl,
     description: existing?.description,
-    visibility: existing?.visibility === "private" || existing?.visibility === "space" ? existing.visibility : undefined,
-    spaceIds: existing?.spaceIds,
-    channelId: existing?.channelId,
+    ...scopeOf(existing),
   });
   unsigned.created_at = at;
   unsigned.tags.push(MUSIC_FOLDER_LABEL_TAG);
@@ -173,7 +189,7 @@ export async function unpublishFolderById(id: string): Promise<boolean> {
 
 async function retractPlaylist(pubkey: string, address: string, after: number): Promise<void> {
   const existing = store.getState().music.playlists[address];
-  const unsigned = buildPlaylistEvent(pubkey, { title: "", slug: dTagOf(address), trackRefs: [] });
+  const unsigned = buildPlaylistEvent(pubkey, { title: "", slug: dTagOf(address), trackRefs: [], ...scopeOf(existing) });
   unsigned.created_at = Math.max(nowSec(), after + 1, (existing?.createdAt ?? 0) + 1);
   unsigned.tags.push(["deleted", "true"], MUSIC_FOLDER_LABEL_TAG);
   await signAndPublish(unsigned);

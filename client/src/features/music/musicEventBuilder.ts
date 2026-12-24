@@ -109,7 +109,8 @@ function addVisibilityTags(
     tags.push(["visibility", "private"]);
   } else if (visibility === "space") {
     const ids = [...new Set((spaceIds ?? (spaceId ? [spaceId] : [])).filter(Boolean))];
-    if (ids.length === 0) return;
+    // Without an `h` tag the event would be public.
+    if (ids.length === 0) throw new Error("Choose the space this is for.");
     for (const id of ids) tags.push(["h", id]);
     if (channelId) {
       tags.push(["channel", channelId]);

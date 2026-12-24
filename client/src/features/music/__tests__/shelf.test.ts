@@ -17,8 +17,8 @@ import {
   pendingRefs,
   shelfTrackIds,
   sortShelfNewest,
-  isReleaseAllowedInSpace,
 } from "../shelf";
+import { isReleaseAllowedInSpace } from "../releaseListing";
 import { buildMusicChannelPost, buildMusicChannelPostEvent, releaseShareBlockReason } from "../musicChannelPost";
 import { matchMusicEmbed, externalMediaKey } from "@/lib/content/musicEmbeds";
 

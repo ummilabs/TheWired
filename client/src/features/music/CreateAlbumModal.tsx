@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
+import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { uploadAudio, uploadCoverArt } from "@/lib/api/music";
 import { buildAlbumEvent, buildTrackEvent, buildPrivateAlbumEvent, buildPrivateTrackEvent, buildProjectProfileEvent } from "./musicEventBuilder";
@@ -20,13 +21,18 @@ import { signerForRelease, useIsMine, type ReleaseSigner } from "./sharedKey/own
 import {
   NO_PROJECT_KEY_MESSAGE,
   albumParamsFrom,
+  buildTrackVersion,
   collaboratorsOf,
   editedArtists,
   editedSpaces,
+  joinedMembers,
   membersWithCollaborators,
+  trackParamsFrom,
 } from "./sharedKey/releaseEdit";
 import { createProjectKey } from "./sharedKey/projectKeys";
 import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
+import { deleteWiderCopies } from "./releaseDeletion";
+import { projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
 import { ExportToggle } from "./ExportToggle";
 import { useProfile } from "@/features/profile/useProfile";
 import {
@@ -90,6 +96,8 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
   const [existingDragIndex, setExistingDragIndex] = useState<number | null>(null);
   const [existingDragOverIndex, setExistingDragOverIndex] = useState<number | null>(null);
   const [showAddLibrary, setShowAddLibrary] = useState(false);
+  /** Give my tracks in the list the visibility chosen here as well. */
+  const [alignTracks, setAlignTracks] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [uploadProgress, setUploadProgress] = useState({ current: 0, total: 0 });
@@ -153,6 +161,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     setParsedTracks([]);
     setUploadPhase("idle");
     setShowTrackDetails(false);
+    setAlignTracks(false);
     setError(null);
     setUploadProgress({ current: 0, total: 0 });
   }, [album, open]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -297,6 +306,18 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     setExistingDragOverIndex(null);
   };
 
+  const spaceIds = editedSpaces(album, visibility, spaceId);
+  const audience: Audience = { visibility, spaceIds };
+  // The project's own tracks can change with it. One by somebody else, or by
+  // another key of mine, is changed on its own.
+  const trackAuthor = album?.pubkey ?? (sharedProject ? null : pubkey);
+  const otherAudience = visibility === "local" ? [] : selectedTrackRefs
+    .flatMap((ref) => allTracks[ref] ?? [])
+    .filter((t) => t.pubkey === trackAuthor && !sameAudience(t, audience));
+  const toAlign = alignTracks ? otherAudience : [];
+  const leftOut = unnameable(audience, selectedTrackRefs, allTracks)
+    .filter((ref) => !toAlign.some((t) => t.addressableId === ref));
+
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
     // Guard: non-owners editing would fork the album because the addressableId
@@ -355,9 +376,25 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
       const resolvedArtist = artist || myProfile?.display_name || myProfile?.name || pubkey;
 
       // Space projects must reach the space's host relay — members subscribe there.
-      const spaceIds = editedSpaces(album, visibility, spaceId);
       const targetRelays =
         visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
+
+      // First the tracks that change with the project, so that a run that stops
+      // here can be repeated.
+      const albums = { ...store.getState().music.albums, [albumAddrId]: audience };
+      for (const track of toAlign) {
+        const current = trackParamsFrom(track);
+        if (!current) throw new Error(`Couldn't read the audio of “${track.title}”, so its visibility can't change.`);
+        const next = await buildTrackVersion(author, track, {
+          ...current,
+          visibility,
+          spaceIds,
+          channelId: visibility === "space" && channelId ? channelId : undefined,
+          albumRef: projectRefFor(audience, current.albumRef, albums),
+          members: visibility === "public" ? current.members : joinedMembers(current.members, members),
+        });
+        await signAndPublish(next, targetRelays, auth);
+      }
 
       // Upload new tracks with bounded concurrency. Order is preserved via
       // a pre-allocated indexed buffer so album `a` tags match the user's
@@ -446,7 +483,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
       }
 
       // Combine existing selected tracks with newly created ones
-      const allTrackRefs = [...selectedTrackRefs, ...newTrackAddrIds];
+      const allTrackRefs = [...selectedTrackRefs.filter((ref) => !leftOut.includes(ref)), ...newTrackAddrIds];
 
       const albumParams = {
         title,
@@ -474,6 +511,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         await signAndSaveLocally(unsigned, auth);
       } else {
         await signAndPublish(unsigned, targetRelays, auth);
+        void deleteWiderCopies([...(album ? [album] : []), ...toAlign], audience, auth).catch(() => {});
       }
 
       // A public shared project's key gets a kind 0 (at creation, and when the
@@ -995,6 +1033,23 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             onChannelIdChange={setChannelId}
             options={isShared ? SHARED_VISIBILITIES : undefined}
           />
+          {otherAudience.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-soft">
+              <input
+                type="checkbox"
+                checked={alignTracks}
+                onChange={(e) => setAlignTracks(e.target.checked)}
+                className="h-4 w-4 rounded border-2 border-border bg-field checked:bg-primary checked:border-primary accent-purple-400"
+              />
+              Change {otherAudience.length} of its tracks to the same visibility
+            </label>
+          )}
+          {leftOut.length > 0 && (
+            <p role="status" className="text-[11px] leading-snug text-amber-400">
+              {leftOut.length} {leftOut.length === 1 ? "track is" : "tracks are"} for fewer people than this project, so it
+              won't list {leftOut.length === 1 ? "it" : "them"}.
+            </p>
+          )}
 
           {/* Collaborators (for private visibility) */}
           {visibility === "private" && (

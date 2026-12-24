@@ -78,7 +78,8 @@ const RELEASE_KINDS = new Set<number>([
   EVENT_KINDS.MUSIC_PLAYLIST,
 ]);
 
-type Releases = Record<string, { visibility: MusicVisibility; spaceIds?: string[] }>;
+type Release = { visibility: MusicVisibility; spaceIds?: readonly string[] };
+type Releases = Record<string, Release>;
 
 /** The releases this device holds (the music slice), by address. */
 export interface KnownReleases {
@@ -87,13 +88,16 @@ export interface KnownReleases {
   playlists: Releases;
 }
 
-/** The scope tags of the release at `address`; none when it is public, or not
- *  held here. */
-export function releaseScopeTags(address: string, known: KnownReleases): string[][] {
-  const release = known.tracks[address] ?? known.albums[address] ?? known.playlists[address];
+/** The scope tags of a release; none when it is public, or not known. */
+export function scopeTagsOf(release: Release | undefined): string[][] {
   if (release?.visibility === "private") return [["visibility", "private"]];
   if (release?.visibility === "space") return (release.spaceIds ?? []).map((id) => ["h", id]);
   return [];
+}
+
+/** The same for the release at `address`. */
+export function releaseScopeTags(address: string, known: KnownReleases): string[][] {
+  return scopeTagsOf(known.tracks[address] ?? known.albums[address] ?? known.playlists[address]);
 }
 
 /**

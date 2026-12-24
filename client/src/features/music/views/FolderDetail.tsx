@@ -32,6 +32,7 @@ import {
   moveInFolder,
   moveInFolderToTop,
   publishFolderById,
+  publishableTracks,
   removeFromFolder,
   renameFolderById,
   setFolderPinnedById,
@@ -72,6 +73,7 @@ export function FolderDetail() {
     );
   }
 
+  const { leftOut } = publishableTracks(folder);
   const cover = folderCoverSeeds(folder, members).find((c) => c.uri)?.uri ?? null;
   const hasProjects = folder.itemIds.some((id) => id.startsWith("33123:"));
 
@@ -80,7 +82,9 @@ export function FolderDetail() {
     setError(null);
     try {
       const ok = kind === "publish" ? await publishFolderById(folder.id) : await unpublishFolderById(folder.id);
-      if (!ok && kind === "publish") setError("Nothing to publish yet — add a track or a project.");
+      if (!ok && kind === "publish") {
+        setError(leftOut > 0 ? "Nothing in this folder is public." : "Nothing to publish yet — add a track or a project.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't reach the relays.");
     } finally {
@@ -194,6 +198,12 @@ export function FolderDetail() {
           {confirmDelete && (
             <p className="mt-2 text-xs text-soft">
               The music stays in your library{folder.publishedAs ? "; the published copy comes down" : ""}.
+            </p>
+          )}
+          {leftOut > 0 && (
+            <p className="mt-2 text-xs text-soft">
+              {leftOut} {leftOut === 1 ? "track isn't" : "tracks aren't"} public, so a published copy leaves{" "}
+              {leftOut === 1 ? "it" : "them"} out.
             </p>
           )}
           {error && <p className="mt-2 text-xs text-red-400">{error}</p>}

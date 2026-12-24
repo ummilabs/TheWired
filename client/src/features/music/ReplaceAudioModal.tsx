@@ -2,11 +2,13 @@ import { useState, useRef } from "react";
 import { X, Upload, Music, FileAudio, ChevronLeft } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
+import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { uploadAudio } from "@/lib/api/music";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { buildTrackVersion, editAuthorFor, trackFieldsFrom } from "./sharedKey/releaseEdit";
+import { projectRefFor } from "./releaseListing";
 import { selectAudioSource } from "./trackParser";
 import { readAudioMetadata } from "./trackFileParser";
 import { isTagReaderLoadError } from "./tagReaderError";
@@ -135,6 +137,7 @@ function ReplaceAudioModalInner({ track, onClose, onBack }: ReplaceAudioModalPro
       // everything else are republished as they were.
       const unsigned = await buildTrackVersion(author, track, {
         ...trackFieldsFrom(track),
+        albumRef: projectRefFor(track, track.albumRef, store.getState().music.albums),
         duration: newDuration ?? audioResult.duration ?? track.duration,
         audioUrl: audioResult.url,
         audioHash: audioResult.sha256,

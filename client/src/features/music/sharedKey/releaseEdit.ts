@@ -40,6 +40,18 @@ export function membersWithCollaborators(
   return [...rest, ...added];
 }
 
+/** Two member lists as one, each person once per role. */
+export function joinedMembers(
+  members: readonly MusicMember[] | undefined,
+  more: readonly MusicMember[] | undefined,
+): MusicMember[] {
+  const out = [...(members ?? [])];
+  for (const m of more ?? []) {
+    if (!out.some((known) => known.pubkey === m.pubkey && known.role === m.role)) out.push(m);
+  }
+  return out;
+}
+
 /**
  * The members a new version of `item` keeps. A p-tag from before roles existed
  * lets its person open a release that isn't public, and is read back as a

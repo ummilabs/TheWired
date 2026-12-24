@@ -489,7 +489,7 @@ export function TrackActionPanel({
                   onExport={handleExport}
                   onDeleteStart={() => setConfirmDelete(true)}
                   onDeleteConfirm={handleDelete}
-                  onShowcaseToggle={pubkey ? handleShowcaseToggle : undefined}
+                  onShowcaseToggle={pubkey && (isPublic || trackInShowcase) ? handleShowcaseToggle : undefined}
                   inShowcase={trackInShowcase}
                   showcaseFlash={showcaseFlash}
                   onRepost={!isLocal && originalEvent ? handleRepost : undefined}

@@ -467,7 +467,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
                   )}
 
                   {/* ── Profile ── */}
-                  {pubkey && !isLocal && (
+                  {pubkey && (isPublic || albumInShowcase) && (
                     <>
                       <SectionDivider />
                       <SectionLabel>Profile</SectionLabel>

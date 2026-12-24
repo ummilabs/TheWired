@@ -66,7 +66,7 @@ import { getLocalEventIds } from "@/lib/db/musicStore";
 import { deleteNote, postNote, setNotePinned } from "../annotationActions";
 import { parseAnnotationEvent } from "../annotationParser";
 import { buildListenRequestEvent } from "../listenRequestWire";
-import { publishDeletion } from "../releaseDeletion";
+import { deleteWiderCopies, publishDeletion } from "../releaseDeletion";
 import { watchSavedItemsForUpdates } from "../savedVersionSync";
 
 const ME = "a".repeat(64);
@@ -233,5 +233,32 @@ describe("the deletion of a release", () => {
     const toPublic = h.sent.filter((s) => s.to?.includes(PUBLIC));
     expect(toPublic.map((s) => tags(s.event, "a"))).toEqual([[secret.addressableId]]);
     expect(h.sent.some((s) => s.to?.includes("wss://other.example"))).toBe(false);
+  });
+});
+
+describe("a release that is now for fewer people", () => {
+  const copy = (id: string, d: string) => ({ id, kind: 31683, pubkey: ME, tags: [["d", d]] }) as unknown as NostrEvent;
+
+  it("is deleted by event id where the old version stays behind, and nowhere else", async () => {
+    h.stored[PUBLIC] = [copy("old-open", "open"), copy("unrelated", "something-else")];
+    await deleteWiderCopies([open], { visibility: "private", spaceIds: [] }, {});
+
+    expect(h.asked.flatMap((q) => q.relayUrls)).toEqual([PUBLIC, "wss://other.example"]);
+    for (const { filters } of h.asked) expect(filters).toEqual([{ kinds: [31683], authors: [ME], limit: 500 }]);
+    // Its address is still in use, and private: the request doesn't repeat it.
+    expect(h.sent.map(({ event, to }) => [event.kind, event.tags, to])).toEqual([[5, [["e", "old-open"]], [PUBLIC]]]);
+  });
+
+  it("leaves a space's relay when it leaves the space", async () => {
+    h.stored[HOST] = [copy("old-members", "members")];
+    await deleteWiderCopies([members], { visibility: "private", spaceIds: [] }, {});
+    expect(h.sent.map(({ to }) => to)).toEqual([[HOST]]);
+  });
+
+  it("asks nothing when the new version goes everywhere the old one was", async () => {
+    await deleteWiderCopies([secret], { visibility: "public", spaceIds: [] }, {});
+    await deleteWiderCopies([open], { visibility: "public", spaceIds: [] }, {});
+    expect(h.asked).toEqual([]);
+    expect(h.sent).toEqual([]);
   });
 });
