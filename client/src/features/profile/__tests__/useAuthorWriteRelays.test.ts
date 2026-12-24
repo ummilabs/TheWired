@@ -11,6 +11,7 @@ vi.mock("@/lib/nostr/nip65", () => ({
 
 import { useAuthorWriteRelays } from "../useProfileNotes";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { PROFILE_RELAYS } from "@/lib/nostr/constants";
 
 let closeSpy: ReturnType<typeof vi.spyOn>;
 
@@ -47,6 +48,22 @@ describe("useAuthorWriteRelays (outbox routing)", () => {
       ]);
     });
     expect(result.current).toEqual(["wss://write1", "wss://rw"]);
+  });
+
+  it("dials six at most of a list that names many, connected ones first, no dead or default ones", () => {
+    let cb: ((e: RelayListEntry[]) => void) | undefined;
+    fetchRelayListMock.mockImplementation((_pk, onResult) => {
+      cb = onResult;
+      return "sub-rl";
+    });
+    const connected = vi.spyOn(relayManager, "isConnected").mockImplementation((url) => url === "wss://r40");
+    const dropped = vi.spyOn(relayManager, "isSessionDropped").mockImplementation((url) => url === "wss://r1");
+    const named = Array.from({ length: 200 }, (_, i) => `wss://r${i}`);
+    const { result } = renderHook(() => useAuthorWriteRelays("author-many"));
+    act(() => cb!([...PROFILE_RELAYS, ...named, "wss://r0"].map((url) => ({ url, mode: "write" }))));
+    expect(result.current).toEqual(["wss://r40", "wss://r0", "wss://r2", "wss://r3", "wss://r4", "wss://r5"]);
+    connected.mockRestore();
+    dropped.mockRestore();
   });
 
   it("serves a cached relay list on a later visit without refetching", () => {

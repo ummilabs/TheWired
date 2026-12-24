@@ -34,6 +34,10 @@ interface Resolved {
   address?: string;
 }
 
+/** Hints dialed at most. An embed loads by itself for everybody who sees the
+ *  post, so its author must not get to pick a hundred hosts for them. */
+const MAX_HINTS = 3;
+
 /** Merge sanitized untrusted relay hints with the default profile relays. */
 function withHints(relays?: string[]): string[] {
   if (!relays || relays.length === 0) return PROFILE_RELAYS;
@@ -45,7 +49,7 @@ function withHints(relays?: string[]): string[] {
     } catch {
       return false;
     }
-  });
+  }).slice(0, MAX_HINTS);
   return safe.length ? [...PROFILE_RELAYS, ...safe] : PROFILE_RELAYS;
 }
 
