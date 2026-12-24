@@ -1397,6 +1397,13 @@ describe("relay list bootstrap (kind 10002)", () => {
 
 describe("DM relay bootstrap (kind 10050)", () => {
   const dmListEvent = (created_at: number, urls: string[]) => ev(10050, { created_at, tags: urls.map((u) => ["relay", u]) });
+  /** Let time go by, and what the timer loads arrive. That can take longer than
+   *  `settle` waits, so this waits for the same module. */
+  async function later(ms: number): Promise<void> {
+    vi.advanceTimersByTime(ms);
+    await import("@/lib/nostr/dmRelayListEnsure");
+    await settle();
+  }
 
   it("a served list is applied, saved and dialled unless a newer one is known", async () => {
     await performLogin("nip07");
@@ -1426,11 +1433,9 @@ describe("DM relay bootstrap (kind 10050)", () => {
     await performLogin("nip07");
     await settle();
     take();
-    vi.advanceTimersByTime(4_000);
-    await settle();
+    await later(4_000);
     expect(take()).toEqual([]);
-    vi.advanceTimersByTime(60_000);
-    await settle();
+    await later(60_000);
     expect(take().filter((l) => l.startsWith("keepOwnDMRelayList"))).toEqual(['keepOwnDMRelayList("#a11")']);
   });
 
@@ -1440,8 +1445,7 @@ describe("DM relay bootstrap (kind 10050)", () => {
     await performLogout();
     await settle();
     take();
-    vi.advanceTimersByTime(60_000);
-    await settle();
+    await later(60_000);
     expect(take()).toEqual([]);
   });
 });
