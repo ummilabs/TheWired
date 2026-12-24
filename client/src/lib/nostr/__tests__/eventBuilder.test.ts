@@ -13,7 +13,6 @@ import {
   buildChatEditEvent,
   buildFollowListEvent,
   buildMuteListEvent,
-  buildRelayListEvent,
   buildPollEvent,
   buildPollVote,
   gifAttachment,
@@ -476,24 +475,6 @@ describe("buildMuteListEvent", () => {
       ["t", "nsfw"],
       ["word", "spam"],
       ["e", "evt1"],
-    ]);
-  });
-});
-
-// ─── buildRelayListEvent ─────────────────────────────────
-
-describe("buildRelayListEvent", () => {
-  it("builds a kind:10002 event with r-tags", () => {
-    const ev = buildRelayListEvent(PK, [
-      { url: "wss://relay1.com", mode: "read+write" },
-      { url: "wss://relay2.com", mode: "read" },
-      { url: "wss://relay3.com", mode: "write" },
-    ]);
-    expect(ev.kind).toBe(10002);
-    expect(ev.tags).toEqual([
-      ["r", "wss://relay1.com"],
-      ["r", "wss://relay2.com", "read"],
-      ["r", "wss://relay3.com", "write"],
     ]);
   });
 });

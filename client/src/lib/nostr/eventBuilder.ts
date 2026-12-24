@@ -1,5 +1,4 @@
 import type { UnsignedEvent } from "../../types/nostr";
-import type { RelayListEntry } from "../../types/relay";
 import { cleanReason } from "@/lib/content/contentWarning";
 
 // buildProfileEvent lives in @ishtarservices/core (shared with mobile). Re-exported
@@ -530,26 +529,6 @@ export function buildMuteListEvent(
     created_at: Math.floor(Date.now() / 1000),
     kind: 10000,
     tags: mutes.map((m) => [TAG_MAP[m.type], m.value]),
-    content: "",
-  };
-}
-
-/** Build an unsigned kind:10002 relay list event (NIP-65) */
-export function buildRelayListEvent(
-  pubkey: string,
-  relays: RelayListEntry[],
-): UnsignedEvent {
-  const tags: string[][] = relays.map((r) => {
-    if (r.mode === "read") return ["r", r.url, "read"];
-    if (r.mode === "write") return ["r", r.url, "write"];
-    return ["r", r.url];
-  });
-
-  return {
-    pubkey,
-    created_at: Math.floor(Date.now() / 1000),
-    kind: 10002,
-    tags,
     content: "",
   };
 }

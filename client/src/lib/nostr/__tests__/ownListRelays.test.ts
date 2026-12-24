@@ -162,6 +162,17 @@ describe("reading a list", () => {
     expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
   });
 
+  it("dials a relay again that hangs up before it has answered", async () => {
+    world.relay(OWN).hold(list(200, "ann"));
+    const away = world.relay(ALSO_OWN).hold(list(100, "ann", "bob"));
+    away.thinksFor = 1_000;
+    const saving = over(add("cy"));
+    await pass(500);
+    away.cut();
+    await saving;
+    expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
+  });
+
   it("goes on without a relay that is down, and never sends it the change", async () => {
     world.relay(OWN).hold(list(200, "ann"));
     const away = world.relay(ALSO_OWN);

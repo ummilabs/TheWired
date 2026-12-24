@@ -105,6 +105,19 @@ describe("parseRelayList", () => {
     expect(entries).toHaveLength(1);
   });
 
+  it("takes a relay with a tag for reading and one for writing as one entry", () => {
+    const event = makeRelayListEvent([
+      ["r", "wss://relay1.com", "read"],
+      ["r", "wss://relay2.com", "write"],
+      ["r", "wss://relay1.com/", "write"],
+      ["r", "wss://relay2.com", "write"],
+    ]);
+    expect(parseRelayList(event)).toEqual([
+      { url: "wss://relay1.com", mode: "read+write" },
+      { url: "wss://relay2.com", mode: "write" },
+    ]);
+  });
+
   it("skips r-tags without a URL", () => {
     const event = makeRelayListEvent([["r"]]);
     const entries = parseRelayList(event);

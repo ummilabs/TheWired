@@ -24,7 +24,10 @@ export function parseRelayList(event: NostrEvent): RelayListEntry[] {
     if (tag[2] === "read") mode = "read";
     else if (tag[2] === "write") mode = "write";
 
-    entries.push({ url, mode });
+    const listed = entries.find((entry) => entry.url === url);
+    if (!listed) entries.push({ url, mode });
+    // One tag for reading and one for writing.
+    else if (listed.mode !== mode) listed.mode = "read+write";
   }
 
   return entries;

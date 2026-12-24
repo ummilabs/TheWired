@@ -457,7 +457,11 @@ class ListReading {
       return "None of your own relays answered. Try again in a moment, or check Settings → Relays.";
     }
     const elsewhere = extraAnswered || alsoOn.some((url) => this.request!.hasAnswered(norm(url)));
-    const isNone = missing.length === 0 || (elsewhere && missing.every((relay) => relay.unreachable));
+    const isNone =
+      // `ownRelaysKnown` has made sure of that one.
+      kind === EVENT_KINDS.RELAY_LIST ||
+      missing.length === 0 ||
+      (elsewhere && missing.every((relay) => relay.unreachable));
     return newestOwnList(pubkey, kind) || isNone ? null : noAnswerFrom(missing.map((relay) => relay.url));
   }
 
