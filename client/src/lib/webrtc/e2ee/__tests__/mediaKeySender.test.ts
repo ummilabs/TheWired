@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   connect: vi.fn(),
   /** The relay that took the tracked publish, or null for none. */
   accepted: "wss://app.test" as string | null,
+  /** The app relay has not said yes or no (silent, or rate-limited). */
+  undecided: false,
   publishTracked: vi.fn(),
   appRelayUp: true,
   inbox: vi.fn(async (): Promise<string[] | undefined> => ["wss://inbox.test", "wss://app.test"]),
@@ -28,7 +30,7 @@ vi.mock("@/lib/nostr/relayManager", () => ({
     isConnected: () => h.appRelayUp,
     publishTracked: (...a: unknown[]) => {
       h.publishTracked(...a);
-      return { accepted: Promise.resolve(h.accepted) };
+      return { accepted: h.undecided ? new Promise(() => {}) : Promise.resolve(h.accepted) };
     },
     onReconnect: vi.fn(() => () => {}),
     subscribe: vi.fn(() => "sub"),
@@ -63,6 +65,7 @@ beforeEach(() => {
   h.inbox.mockClear();
   h.accepted = "wss://app.test";
   h.appRelayUp = true;
+  h.undecided = false;
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
@@ -107,12 +110,30 @@ describe("sendMediaKey", () => {
   });
 
   it("asks the inbox relays in time for the new key to be used, and at once while the app relay is down", async () => {
+    vi.useFakeTimers();
+    try {
+      h.undecided = true;
+      store.dispatch(login({ pubkey: A, signerType: "nip07" }));
+      await sendMediaKey(PEER, ENV, A);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.publish).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(USE_KEY_DELAY_MS / 2 - 1_000);
+      expect(h.publish).toHaveBeenCalledTimes(1);
+      h.appRelayUp = false;
+      await sendMediaKey(PEER, ENV, A);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.publish).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the fallback does not end the app relay's own re-sends after a rate limit", async () => {
     store.dispatch(login({ pubkey: A, signerType: "nip07" }));
     await sendMediaKey(PEER, ENV, A);
-    expect(h.publishTracked.mock.calls[0][2].timeout).toBeLessThan(USE_KEY_DELAY_MS / 2);
-    h.appRelayUp = false;
-    await sendMediaKey(PEER, ENV, A);
-    expect(h.publishTracked.mock.calls[1][2].timeout).toBe(0);
+    // publishTracked re-sends 1.5 s and 4.5 s after the first refusal, and
+    // drops what is due after its timeout.
+    expect(h.publishTracked.mock.calls[0][2].timeout).toBeGreaterThan(4_500);
   });
 
   it("does not fall back over the next account's sockets after a switch", async () => {

@@ -24,6 +24,10 @@ const log = createLogger("e2ee");
  *  are asked. The sender starts using a new key 5 s after handing it out
  *  (USE_KEY_DELAY_MS), and finding and dialing an inbox takes part of that. */
 const APP_RELAY_WAIT_MS = 1_500;
+/** How long the publish itself stays open. Longer than that wait: after a
+ *  `rate-limited:` APP_RELAY is asked again 1.5 s and 4.5 s later, and for a
+ *  recipient without a relay list it is the only way in. */
+const PUBLISH_WINDOW_MS = 6_000;
 
 /**
  * Publish `envelope` to `to`. Resolves once handed to the relay layer.
@@ -58,13 +62,15 @@ export async function sendMediaKey(
   // Both are the user's own choice. Also redials one that waits out a backoff.
   for (const url of targets) relayManager.connect(url);
   const { accepted } = relayManager.publishTracked(wrap, targets, {
-    timeout: relayManager.isConnected(APP_RELAY_URL) ? APP_RELAY_WAIT_MS : 0,
+    timeout: PUBLISH_WINDOW_MS,
     countAs: [APP_RELAY_URL], // nobody is known to read their wraps on the host
   });
+  const wait = relayManager.isConnected(APP_RELAY_URL) ? APP_RELAY_WAIT_MS : 0;
+  const waited = new Promise<null>((resolve) => setTimeout(() => resolve(null), wait));
   // After an account switch the sockets are the next account's: its relays must
   // not see this account's wraps.
   const sameAccount = () => store.getState().identity.pubkey === myPubkey;
-  void accepted
+  void Promise.race([accepted, waited])
     .then(async (relay) => {
       if (relay || !sameAccount()) return;
       const inbox = (await getDMRelaysForPublish(to))?.filter((url) => url !== APP_RELAY_URL) ?? [];
