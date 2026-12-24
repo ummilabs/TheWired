@@ -36,7 +36,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
-import { mayViewEvent, openToAllMembers } from "../services/channelAccess.js";
+import { channelTagOf, defaultChatChannelId, mayViewEvent, openToAllMembers } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -77,7 +77,7 @@ function getTagValue(event: NostrEvent, name: string): string | undefined {
  * value hides rather than exposes and a value-less leading ["h"] cannot mask a
  * later real one.
  */
-function isNonPublicEvent(event: NostrEvent): boolean {
+function isNonPublicEvent(event: Pick<NostrEvent, "tags">): boolean {
   return event.tags.some((t) => (t[0] === "visibility" || t[0] === "h") && !!t[1]);
 }
 
@@ -332,8 +332,8 @@ async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
     // The author is still returned so reply detection works for space notes.
     // tags: `imeta` says what a media URL without a file extension is.
     const rows = (await db.execute(
-      sql`SELECT pubkey, content, tags, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
-    )) as unknown as Array<{ pubkey: string; content: string; tags: unknown; is_public: boolean }>;
+      sql`SELECT pubkey, kind, content, tags, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
+    )) as unknown as Array<{ pubkey: string; kind: number; content: string; tags: unknown; is_public: boolean }>;
     const row = rows[0];
     if (!row) return undefined;
     let tags: unknown = row.tags;
@@ -344,16 +344,22 @@ async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
         tags = [];
       }
     }
+    const tagList = Array.isArray(tags) ? (tags.filter((t) => Array.isArray(t)) as string[][]) : [];
     return {
       pubkey: row.pubkey,
       content: row.content,
-      is_public: row.is_public,
-      tags: Array.isArray(tags) ? (tags.filter((t) => Array.isArray(t)) as string[][]) : [],
+      is_public: row.is_public && PREVIEW_KINDS.has(Number(row.kind)) && !isNonPublicEvent({ tags: tagList }),
+      tags: tagList,
     };
   } catch {
     return undefined; // relay schema unavailable → degrade (mention, no preview)
   }
 }
+
+/** Kinds whose content is text (or a caption) somebody wrote to be read:
+ *  notes, comments, polls, picture and video posts, articles. The words of
+ *  anything else (a DM's ciphertext, a private track) stay out of a push. */
+const PREVIEW_KINDS = new Set([1, 20, 21, 22, 1068, 1111, 30023, 34235, 34236]);
 
 /** Names a push may show for one event, at most. */
 const PLAN_NAMES_MAX = 12;
@@ -431,7 +437,9 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   let everyone: string[] = [];
   if (event.kind === 9 && spaceId && EVERYONE_RE.test(event.content)) {
     try {
-      const channelId = getTagValue(event, "channel");
+      // An untagged message sits in the default chat channel, and so do that
+      // channel's overrides: leaving the tag out must not lift a denial.
+      const channelId = channelTagOf(event.tags) ?? (await defaultChatChannelId(spaceId));
       const may = await permissionService.check(spaceId, event.pubkey, "MENTION_EVERYONE", channelId);
       if (may.allowed) {
         const rows = (await db.execute(sql`
@@ -493,14 +501,14 @@ export async function isSelfPublishedWrap(eventId: string): Promise<boolean> {
   }
 }
 
-/** The event whose channel a push is about: a reaction's target (looked up in
- *  the relay's store), anything else itself. A reaction whose target isn't
+/** The event whose channel a push is about: the target of a reaction or a
+ *  repost (looked up in the relay's store), anything else itself. One whose target isn't
  *  stored is judged on its own tags. */
 async function channelSourceOf(
   event: NostrEvent,
   targetEventId: unknown,
 ): Promise<{ kind: number; tags: string[][] }> {
-  if (event.kind !== 7 || typeof targetEventId !== "string") return event;
+  if ((event.kind !== 7 && !REPOST_KINDS.has(event.kind)) || typeof targetEventId !== "string") return event;
   const rows = (await db.execute(
     sql`SELECT kind, tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
   )) as unknown as Array<{ kind: number; tags: string[][] }>;

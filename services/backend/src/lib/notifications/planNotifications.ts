@@ -318,7 +318,9 @@ export function planNotifications(
       // the "reaction" type — it answers to the same switch and channel as a
       // like, and the app lists both under activity. The content (a copy of
       // the reposted event) is never read: the preview comes from our own
-      // copy of the note, for its author only.
+      // copy of the note, for its author only. A repost into a space is for
+      // the space: its author may not be a member, so nobody is told.
+      if (tagValue(event, "h")) return out;
       const target = [...event.tags].reverse().find((t) => t[0] === "e")?.[1];
       if (!target) return out;
       const targetAuthor = deps.parentAuthorOf(target);

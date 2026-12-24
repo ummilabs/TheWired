@@ -96,9 +96,8 @@ const lastDmKey = (pubkey: string) => `notif:lastdm:${pubkey}`;
 export const INGEST_LAST_WRAP_KEY = "ingest:lastwrap";
 
 /** How long "this account has (no) push target" is remembered. Most events
- *  the planner sees tag people who never registered a phone or a browser —
- *  on the public relay that was 9,273 of 9,278 queued rows in one week — and
- *  each of those must not cost a queue row and a dispatcher pass. Short,
+ *  the planner sees tag people who never registered a phone or a browser,
+ *  and each of those must not cost a queue row and a dispatcher pass. Short,
  *  and cleared when a device or subscription is added, so a first
  *  registration is seen at once. */
 export const TARGETS_CACHE_SEC = 60;

@@ -280,6 +280,22 @@ describe("note previews (notePreview)", () => {
     expect(p).toMatchObject({ type: "post", title: "alice", body: "posted 2 photos" });
   });
 
+  it("a repost filed into a space tells nobody: the note's author may not be a member", () => {
+    const repost = ev({ kind: 6, tags: [["e", NOTE], ["p", ME], ["h", "club"]] });
+    expect(planNotifications(repost, own, deps())).toEqual([]);
+  });
+
+  it("words that only look like the start of a note id stay words", () => {
+    const say = (content: string) =>
+      planNotifications(ev({ kind: 1, tags: [["p", ME]], content }), own, deps())[0].body;
+    expect(say("Galaxy Note10 vs iPhone, see footnote12")).toBe("Galaxy Note10 vs iPhone, see footnote12");
+    expect(say("Note10")).toBe("Note10");
+    // A real one is still a quote, with or without the prefix.
+    const id = `note1${"q".repeat(58)}`;
+    expect(say(`look ${id}`)).toBe("look");
+    expect(say(`look nostr:${id}`)).toBe("look");
+  });
+
   it("a repost tells only the note's author, and a zap without a comment says what it was for", () => {
     // BOB is p-tagged on a repost of MY note (a mention inside it): not his repost.
     const repost = ev({ kind: 6, tags: [["e", NOTE], ["p", ME], ["p", BOB]], content: "{}" });
