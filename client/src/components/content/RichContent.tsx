@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FileText } from "lucide-react";
 import { isOwnBlobUrl, stripMediaGrant, withMediaGrant } from "@ishtarservices/core";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
-import { parseContent, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
+import { contentParser, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
 import { isMediaSegment, splitMessageSegments } from "@/lib/content/messageLayout";
 import type { ExtractedMedia } from "@/lib/media/mediaUrlParser";
 import { kindFromMime, type MediaEventContext } from "@/lib/media/eventMedia";
@@ -79,14 +79,19 @@ function RichContentInner({
 }: RichContentProps) {
   // Re-parse when the media grant arrives so space media picks up its token.
   useMediaGrant();
-  const segments = parseContent(content, emojiTags, event);
+  const parse = contentParser(emojiTags, event);
 
   const body =
     layout === "message" ? (
-      <MessageBody segments={segments} onMentionClick={onMentionClick} suppressEventIds={suppressEventIds} />
+      <MessageBody
+        content={content}
+        parse={parse}
+        onMentionClick={onMentionClick}
+        suppressEventIds={suppressEventIds}
+      />
     ) : (
       <div className="whitespace-pre-wrap wrap-break-word">
-        {segments.map((seg, i) => (
+        {parse(content).map((seg, i) => (
           <RichSegment
             key={i}
             segment={seg}
@@ -119,31 +124,87 @@ function toGalleryMedia(seg: Extract<ContentSegment, { type: "image" | "video" |
 }
 
 /**
+ * What block-level markdown looks like in a message: a line that starts as a
+ * heading, quote, list row or rule, or the `](` of a link. A message with none
+ * of these never loads the block renderer.
+ */
+const BLOCK_MARKS = /^ *(?:#{1,3} |> |[-*] |\d+\. |([-*_])\1\1)|\]\(/m;
+
+type BlockRenderer = typeof import("./MessageBlocks");
+
+let blockRenderer: BlockRenderer | undefined;
+let blocksLoading = false;
+const waitingForBlocks = new Set<() => void>();
+
+/** Ask for the block renderer, and to be told when it is in. */
+function requestBlocks(onLoad: () => void): () => void {
+  waitingForBlocks.add(onLoad);
+  if (!blockRenderer && !blocksLoading) {
+    blocksLoading = true;
+    import("./MessageBlocks").then(
+      (mod) => {
+        blockRenderer = mod;
+        for (const notify of [...waitingForBlocks]) notify();
+      },
+      () => {
+        blocksLoading = false;
+      },
+    );
+  }
+  return () => {
+    waitingForBlocks.delete(onLoad);
+  };
+}
+
+const requestNothing = () => () => {};
+
+/**
+ * The block renderer (`MessageBlocks`, a chunk of its own) once it is in.
+ * Until then, and if it cannot be loaded, the caller draws the message with
+ * inline marks only. A failed load is tried again by the next message, and
+ * every message on screen is redrawn when it succeeds.
+ */
+function useBlockRenderer(wanted: boolean): BlockRenderer | undefined {
+  const loaded = useSyncExternalStore(wanted ? requestBlocks : requestNothing, () => blockRenderer);
+  return wanted ? loaded : undefined;
+}
+
+/**
  * Chat / DM layout: text, then media, then cards — see `splitMessageSegments`.
  * Cards inside know they're in a message (`EmbedSurfaceContext`) and size
  * themselves for it.
  */
 function MessageBody({
-  segments,
+  content,
+  parse,
   onMentionClick,
   suppressEventIds,
 }: {
-  segments: ContentSegment[];
+  content: string;
+  parse: (content: string) => ContentSegment[];
   onMentionClick?: (pubkey: string, anchor: HTMLElement) => void;
   suppressEventIds?: string[];
 }) {
-  const { flow, attachments } = splitMessageSegments(segments, isMusicCardUrl);
+  const renderer = useBlockRenderer(BLOCK_MARKS.test(content));
+  const inline = (seg: ContentSegment, i: number) => (
+    <RichSegment key={i} segment={seg} onMentionClick={onMentionClick} />
+  );
+  let text: ReactNode;
+  let attachments: ContentSegment[];
+  if (renderer) {
+    const message = renderer.parseMessageBlocks(content, parse, isMusicCardUrl);
+    attachments = message.attachments;
+    if (message.blocks.length > 0) text = <renderer.MessageBlocks blocks={message.blocks} renderSegment={inline} />;
+  } else {
+    const message = splitMessageSegments(parse(content), isMusicCardUrl);
+    attachments = message.attachments;
+    if (message.flow.length > 0) text = message.flow.map(inline);
+  }
   const media = attachments.filter(isMediaSegment).map(toGalleryMedia);
   const cards = attachments.filter((seg) => !isMediaSegment(seg));
   return (
     <EmbedSurfaceContext.Provider value="message">
-      {flow.length > 0 && (
-        <div className="whitespace-pre-wrap wrap-break-word">
-          {flow.map((seg, i) => (
-            <RichSegment key={i} segment={seg} onMentionClick={onMentionClick} />
-          ))}
-        </div>
-      )}
+      {text && <div className="whitespace-pre-wrap wrap-break-word">{text}</div>}
       {media.length > 0 && <MediaGallery media={media} density="chat" />}
       {cards.map((seg, i) => (
         <div key={i} className="max-w-full">
@@ -339,6 +400,9 @@ function RichSegment({
       return (
         <a
           href={segment.url}
+          // Set apart from the text around it: a direction override in front of
+          // an address would print it back to front, as the name of another site.
+          dir="ltr"
           target="_blank"
           rel="noopener noreferrer"
           className="text-primary hover:underline break-all"

@@ -5,6 +5,7 @@ import remarkBreaks from "remark-breaks";
 import rehypeHighlight from "rehype-highlight";
 import { Lexer } from "marked";
 import "highlight.js/styles/github-dark.css";
+import { remarkRealHost } from "@/lib/content/remarkRealHost";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./CodeBlock";
 import { repairMarkdown } from "./repairMarkdown";
@@ -57,6 +58,7 @@ const components: Components = {
     return safe ? (
       <a
         href={safe}
+        dir="auto"
         target="_blank"
         rel="noopener noreferrer nofollow"
         className="text-primary-soft underline-offset-2 hover:underline"
@@ -114,7 +116,7 @@ const components: Components = {
   ),
 };
 
-const remarkPlugins = [remarkGfm, remarkBreaks, remarkInlineTags];
+const remarkPlugins = [remarkGfm, remarkBreaks, remarkInlineTags, remarkRealHost];
 const rehypePlugins = [rehypeHighlight];
 
 const MarkdownBlock = memo(function MarkdownBlock({ content }: { content: string }) {

@@ -243,6 +243,28 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   });
 });
 
+describe("block markdown for messages stays out of the startup bundle", () => {
+  // Chat is the landing view and most messages have no heading, list, quote
+  // or masked link. RichContent tests a message for those marks and loads the
+  // parser and its renderer with import() the first time one has them.
+  it("nothing imports the block parser or its renderer statically, but each other", () => {
+    expect(
+      offenders(
+        (s) => /(^|\/)(MessageBlocks|messageBlocks)$/.test(s),
+        (rel) => rel === "components/content/MessageBlocks.tsx",
+      ),
+    ).toEqual([]);
+  });
+
+  it("the renderer is loaded in one place: RichContent", () => {
+    expect(
+      dynamicOffenders((s) => /(^|\/)MessageBlocks$/.test(s), (rel) => rel === "components/content/RichContent.tsx"),
+    ).toEqual([]);
+    const rich = FILES.find((f) => f.rel === "components/content/RichContent.tsx");
+    expect(rich && dynamicImports(rich.text)).toContain("./MessageBlocks");
+  });
+});
+
 describe("the logout question stays out of the startup bundle", () => {
   // The profile menu is in the startup bundle and holds only `useLogoutPrompt`,
   // which loads the dialog with lazyModal the first time it has to ask.
