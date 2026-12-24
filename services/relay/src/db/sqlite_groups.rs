@@ -17,52 +17,75 @@
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 use std::collections::HashSet;
 
-use super::group_store::{GroupRole, MemberOp, MemberUpdate, MAX_GROUP_MEMBERS};
+use super::group_store::{GroupChange, GroupRole, GroupUpdate, MemberOp, MAX_GROUP_MEMBERS};
+use super::sqlite;
+use crate::nostr::event::Event;
 use crate::nostr::membership_gate::SpaceMembership;
 
-/// Create a new NIP-29 group; the creator becomes a member + admin. Returns
-/// `true` when the group row was inserted, `false` when the id exists or was
-/// deleted — then nothing is written (same contract as the Postgres store: the
-/// member/admin seed must never run for an existing group).
-pub async fn create_group(
+/// Carry out a change to a group and store the event that asks for it: both or
+/// neither (same contract as the Postgres store).
+///
+/// Each change begins with a write: a transaction that starts with a read
+/// cannot take the write lock once another one has written.
+pub async fn change_group(
     pool: &SqlitePool,
     group_id: &str,
-    name: &str,
-    creator_pubkey: &str,
-) -> anyhow::Result<bool> {
+    change: GroupChange<'_>,
+    at: i64,
+    event: Option<&Event>,
+) -> anyhow::Result<GroupUpdate> {
     let mut tx = pool.begin().await?;
+    let update = match change {
+        GroupChange::Create { creator, name, is_private, is_closed } => {
+            create(&mut tx, group_id, creator, name, is_private, is_closed).await?
+        }
+        GroupChange::Members(changes) => change_members(&mut tx, group_id, changes, at).await?,
+        GroupChange::Edit { name, picture, about } => edit(&mut tx, group_id, name, picture, about, at).await?,
+        GroupChange::Delete => delete(&mut tx, group_id).await?,
+    };
+    if !matches!(update, GroupUpdate::Applied { .. }) {
+        tx.rollback().await?;
+        return Ok(update);
+    }
+    if let Some(event) = event {
+        sqlite::store_within(&mut tx, event).await?;
+    }
+    tx.commit().await?;
+    Ok(update)
+}
 
-    let inserted = sqlx::query("INSERT OR IGNORE INTO groups (group_id, name) VALUES (?, ?)")
-        .bind(group_id)
-        .bind(name)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-        > 0;
+/// Create a group, unless one with this id exists or was deleted: the
+/// member/admin seed must never run for an existing group.
+async fn create(
+    tx: &mut SqliteConnection,
+    group_id: &str,
+    creator: &str,
+    name: &str,
+    is_private: bool,
+    is_closed: bool,
+) -> sqlx::Result<GroupUpdate> {
+    let inserted =
+        sqlx::query("INSERT OR IGNORE INTO groups (group_id, name, is_private, is_closed) VALUES (?, ?, ?, ?)")
+            .bind(group_id)
+            .bind(name)
+            .bind(is_private)
+            .bind(is_closed)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            > 0;
     let free = inserted
         && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM retired_groups WHERE group_id = ?)")
             .bind(group_id)
             .fetch_one(&mut *tx)
             .await?;
     if !free {
-        tx.rollback().await?;
-        return Ok(false);
+        return Ok(GroupUpdate::Taken);
     }
-
-    sqlx::query("INSERT OR IGNORE INTO group_members (group_id, pubkey) VALUES (?, ?)")
-        .bind(group_id)
-        .bind(creator_pubkey)
-        .execute(&mut *tx)
-        .await?;
-
-    sqlx::query("INSERT OR IGNORE INTO group_roles (group_id, pubkey, role) VALUES (?, ?, 'admin')")
-        .bind(group_id)
-        .bind(creator_pubkey)
-        .execute(&mut *tx)
-        .await?;
-
-    tx.commit().await?;
-    Ok(true)
+    for sql in member_statements(MemberOp::Put(Some(GroupRole::Admin))) {
+        sqlx::query(sql).bind(group_id).bind(creator).execute(&mut *tx).await?;
+    }
+    Ok(GroupUpdate::Applied { changed: true })
 }
 
 /// Does a group row already exist? (mirrors the platform-collision guard:
@@ -89,17 +112,15 @@ pub async fn group_id_used(pool: &SqlitePool, group_id: &str) -> anyhow::Result<
     Ok(used)
 }
 
-/// Update group metadata as of `at`, only overwriting fields that are `Some`
-/// (COALESCE parity with the Postgres 9002 edit-metadata path). False when a
-/// later edit is on record: nothing was written.
-pub async fn set_metadata(
-    pool: &SqlitePool,
+/// Set the fields that are `Some`, unless a later edit is on record.
+async fn edit(
+    tx: &mut SqliteConnection,
     group_id: &str,
     name: Option<&str>,
     picture: Option<&str>,
     about: Option<&str>,
     at: i64,
-) -> anyhow::Result<bool> {
+) -> sqlx::Result<GroupUpdate> {
     let edited = sqlx::query(
         "UPDATE groups SET \
             name    = COALESCE(?2, name), \
@@ -113,10 +134,10 @@ pub async fn set_metadata(
     .bind(picture)
     .bind(about)
     .bind(at)
-    .execute(pool)
+    .execute(tx)
     .await?
     .rows_affected();
-    Ok(edited > 0)
+    Ok(if edited > 0 { GroupUpdate::Applied { changed: true } } else { GroupUpdate::Outdated })
 }
 
 /// Set the private/closed access flags (M5 gated reads).
@@ -177,28 +198,24 @@ pub async fn space_membership(
     })
 }
 
-/// Apply one management event, made at `at`, to the members it names (same
-/// contract as the Postgres store).
-pub async fn change_members(
-    pool: &SqlitePool,
+/// Put people in, give them a role or take them out (same contract as the
+/// Postgres store).
+async fn change_members(
+    tx: &mut SqliteConnection,
     group_id: &str,
     changes: &[(String, MemberOp)],
     at: i64,
-) -> anyhow::Result<MemberUpdate> {
-    let mut tx = pool.begin().await?;
-    // A write comes first: a transaction that starts with a read cannot take
-    // the write lock once another one has written.
+) -> sqlx::Result<GroupUpdate> {
     let group = sqlx::query("UPDATE groups SET edited_at = edited_at WHERE group_id = ?")
         .bind(group_id)
         .execute(&mut *tx)
         .await?
         .rows_affected();
     if group == 0 {
-        tx.rollback().await?;
-        return Ok(MemberUpdate::NoGroup);
+        return Ok(GroupUpdate::NoGroup);
     }
-    let had_admin = has_admin(&mut tx, group_id).await?;
-    let had_members = member_count(&mut tx, group_id).await?;
+    let had_admin = has_admin(&mut *tx, group_id).await?;
+    let had_members = member_count(&mut *tx, group_id).await?;
 
     let mut outdated = 0;
     let mut rows = 0;
@@ -223,22 +240,16 @@ pub async fn change_members(
         }
     }
 
-    let members = member_count(&mut tx, group_id).await?;
-    let refused = if !changes.is_empty() && outdated == changes.len() {
-        Some(MemberUpdate::Outdated)
-    } else if had_admin && !has_admin(&mut tx, group_id).await? {
-        Some(MemberUpdate::LastAdmin)
+    let members = member_count(&mut *tx, group_id).await?;
+    Ok(if !changes.is_empty() && outdated == changes.len() {
+        GroupUpdate::Outdated
+    } else if had_admin && !has_admin(&mut *tx, group_id).await? {
+        GroupUpdate::LastAdmin
     } else if members > MAX_GROUP_MEMBERS.max(had_members) {
-        Some(MemberUpdate::Full)
+        GroupUpdate::Full
     } else {
-        None
-    };
-    if let Some(refused) = refused {
-        tx.rollback().await?;
-        return Ok(refused);
-    }
-    tx.commit().await?;
-    Ok(MemberUpdate::Applied { changed: rows > 0 })
+        GroupUpdate::Applied { changed: rows > 0 }
+    })
 }
 
 /// The statements that carry out `op`, each for a group and a pubkey.
@@ -331,19 +342,12 @@ pub async fn is_closed(pool: &SqlitePool, group_id: &str) -> anyhow::Result<Opti
     Ok(row.map(|r| r.0))
 }
 
-/// The private groups with a stored admin or member list that has no `h` tag
-/// (same contract as the Postgres store).
-pub async fn private_with_untagged_lists(pool: &SqlitePool) -> anyhow::Result<Vec<String>> {
-    let groups = sqlx::query_scalar(
-        "SELECT DISTINCT g.group_id FROM groups g JOIN events e ON e.d_tag = g.group_id \
-         WHERE g.is_private AND e.kind IN (39001, 39002) AND e.h_tag IS NULL ORDER BY g.group_id",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(groups)
+/// Every group of this relay.
+pub async fn group_ids(pool: &SqlitePool) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT group_id FROM groups ORDER BY group_id").fetch_all(pool).await?)
 }
 
-/// Delete the stored lists of a group that have no `h` tag.
+/// Delete the stored admin and member lists of a group that have no `h` tag.
 pub async fn delete_untagged_lists(pool: &SqlitePool, group_id: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM events WHERE d_tag = ? AND kind IN (39001, 39002) AND h_tag IS NULL")
         .bind(group_id)
@@ -352,17 +356,28 @@ pub async fn delete_untagged_lists(pool: &SqlitePool, group_id: &str) -> anyhow:
     Ok(())
 }
 
-/// Delete a group (member/role rows cascade via FK) and retire its id.
-pub async fn delete_group(pool: &SqlitePool, group_id: &str) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
+/// Delete such lists of groups the relay no longer has; how many went.
+pub async fn delete_lists_without_group(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let deleted = sqlx::query(
+        "DELETE FROM events WHERE kind IN (39001, 39002) AND h_tag IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.group_id = events.d_tag)",
+    )
+    .execute(pool)
+    .await?;
+    Ok(deleted.rows_affected())
+}
+
+/// Delete a group (its member and role rows go by foreign key) with the lists
+/// of who was in it, and retire its id.
+async fn delete(tx: &mut SqliteConnection, group_id: &str) -> sqlx::Result<GroupUpdate> {
     for sql in [
         "INSERT OR IGNORE INTO retired_groups (group_id) VALUES (?)",
         "DELETE FROM groups WHERE group_id = ?",
+        "DELETE FROM events WHERE d_tag = ? AND kind IN (39001, 39002)",
     ] {
         sqlx::query(sql).bind(group_id).execute(&mut *tx).await?;
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(GroupUpdate::Applied { changed: true })
 }
 
 /// The set of group ids the pubkey belongs to (relay-native arm of
@@ -391,17 +406,23 @@ mod tests {
         p
     }
 
-    const CHANGED: MemberUpdate = MemberUpdate::Applied { changed: true };
-    const UNCHANGED: MemberUpdate = MemberUpdate::Applied { changed: false };
+    const CHANGED: GroupUpdate = GroupUpdate::Applied { changed: true };
+    const UNCHANGED: GroupUpdate = GroupUpdate::Applied { changed: false };
 
-    async fn change(p: &SqlitePool, group_id: &str, pubkey: &str, op: MemberOp, at: i64) -> MemberUpdate {
-        change_members(p, group_id, &[(pubkey.to_string(), op)], at).await.unwrap()
+    async fn create_group(p: &SqlitePool, group_id: &str, name: &str, creator: &str) -> bool {
+        let group = GroupChange::Create { creator, name, is_private: false, is_closed: false };
+        change_group(p, group_id, group, 0, None).await.unwrap() == CHANGED
+    }
+
+    async fn change(p: &SqlitePool, group_id: &str, pubkey: &str, op: MemberOp, at: i64) -> GroupUpdate {
+        let changes = [(pubkey.to_string(), op)];
+        change_group(p, group_id, GroupChange::Members(&changes), at, None).await.unwrap()
     }
 
     #[tokio::test]
     async fn create_seeds_creator_as_admin_member() {
         let p = pool().await;
-        assert!(create_group(&p, "g1", "Group One", "alice").await.unwrap());
+        assert!(create_group(&p, "g1", "Group One", "alice").await);
 
         assert!(is_member(&p, "g1", "alice").await.unwrap());
         assert!(is_admin(&p, "g1", "alice").await.unwrap());
@@ -416,8 +437,8 @@ mod tests {
     #[tokio::test]
     async fn create_of_existing_group_seeds_nothing() {
         let p = pool().await;
-        assert!(create_group(&p, "g1", "Group One", "alice").await.unwrap());
-        assert!(!create_group(&p, "g1", "Hijack", "bob").await.unwrap());
+        assert!(create_group(&p, "g1", "Group One", "alice").await);
+        assert!(!create_group(&p, "g1", "Hijack", "bob").await);
 
         assert!(!is_member(&p, "g1", "bob").await.unwrap());
         assert!(!is_admin(&p, "g1", "bob").await.unwrap());
@@ -432,7 +453,7 @@ mod tests {
     #[tokio::test]
     async fn add_and_remove_member_cascades_roles() {
         let p = pool().await;
-        create_group(&p, "g1", "G", "alice").await.unwrap();
+        create_group(&p, "g1", "G", "alice").await;
         assert_eq!(change(&p, "g1", "bob", MemberOp::Put(None), 1).await, CHANGED, "a new member");
         assert_eq!(change(&p, "g1", "bob", MemberOp::Put(None), 2).await, UNCHANGED, "already a member");
         assert_eq!(change(&p, "g1", "bob", MemberOp::Put(Some(GroupRole::Admin)), 3).await, CHANGED);
@@ -454,8 +475,8 @@ mod tests {
     #[tokio::test]
     async fn members_of_unions_across_groups() {
         let p = pool().await;
-        create_group(&p, "g1", "G1", "alice").await.unwrap();
-        create_group(&p, "g2", "G2", "bob").await.unwrap();
+        create_group(&p, "g1", "G1", "alice").await;
+        create_group(&p, "g2", "G2", "bob").await;
         change(&p, "g2", "alice", MemberOp::Put(None), 1).await;
 
         let alice = members_of(&p, "alice").await.unwrap();
@@ -467,7 +488,7 @@ mod tests {
     #[tokio::test]
     async fn space_membership_three_way() {
         let p = pool().await;
-        create_group(&p, "g1", "G1", "alice").await.unwrap();
+        create_group(&p, "g1", "G1", "alice").await;
         assert_eq!(space_membership(&p, "g1", "alice").await.unwrap(), SpaceMembership::Member);
         assert_eq!(space_membership(&p, "g1", "bob").await.unwrap(), SpaceMembership::NonMember);
         assert_eq!(space_membership(&p, "nope", "alice").await.unwrap(), SpaceMembership::Unknown);
@@ -476,8 +497,8 @@ mod tests {
     #[tokio::test]
     async fn private_flag_drives_any_private() {
         let p = pool().await;
-        create_group(&p, "pub", "Public", "alice").await.unwrap();
-        create_group(&p, "priv", "Private", "alice").await.unwrap();
+        create_group(&p, "pub", "Public", "alice").await;
+        create_group(&p, "priv", "Private", "alice").await;
         set_flags(&p, "priv", true, true).await.unwrap();
 
         assert!(!any_private(&p, &["pub".into()]).await.unwrap());
@@ -489,8 +510,9 @@ mod tests {
     #[tokio::test]
     async fn set_metadata_is_coalescing() {
         let p = pool().await;
-        create_group(&p, "g1", "Original", "alice").await.unwrap();
-        assert!(set_metadata(&p, "g1", None, Some("https://img/x.png"), Some("about text"), 1).await.unwrap());
+        create_group(&p, "g1", "Original", "alice").await;
+        let edit = GroupChange::Edit { name: None, picture: Some("https://img/x.png"), about: Some("about text") };
+        assert_eq!(change_group(&p, "g1", edit, 1, None).await.unwrap(), CHANGED);
 
         let row: (String, Option<String>, Option<String>) = sqlx::query_as(
             "SELECT name, picture, about FROM groups WHERE group_id = ?",

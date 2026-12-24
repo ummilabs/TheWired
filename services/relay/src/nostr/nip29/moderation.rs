@@ -1,13 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::db::{Db, GroupRole, MemberOp, MemberUpdate};
+use crate::db::{Db, GroupChange, GroupRole, GroupUpdate, MemberOp};
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::membership_gate::distinct_h_tags;
 use crate::nostr::mod_delete::{
     may_manage_messages, target_channel, target_in_group, ChannelRef, MANAGE_MESSAGES, MAX_TARGETS,
 };
-use crate::nostr::nip29::intake::change_time;
 use crate::nostr::wrap_gate::unix_now;
 
 /// Answer to a change someone made before the last one to the same member.
@@ -94,15 +93,15 @@ async fn change_members(
     group_id: &str,
     targets: &[(String, MemberOp)],
 ) -> anyhow::Result<Vec<String>> {
-    let refusal = match db.change_members(group_id, targets, change_time(event)).await? {
-        MemberUpdate::Applied { .. } => {
+    let refusal = match db.manage_group(event, group_id, GroupChange::Members(targets)).await? {
+        GroupUpdate::Applied { .. } => {
             tracing::info!(group_id, kind = event.kind, members = targets.len(), "Group members changed");
             return Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)]);
         }
-        MemberUpdate::Outdated => OUTDATED,
-        MemberUpdate::LastAdmin => "restricted: a group must keep at least one admin",
-        MemberUpdate::Full => FULL,
-        MemberUpdate::NoGroup => "group not found",
+        GroupUpdate::Outdated => OUTDATED,
+        GroupUpdate::LastAdmin => "restricted: a group must keep at least one admin",
+        GroupUpdate::Full => FULL,
+        GroupUpdate::NoGroup | GroupUpdate::Taken => "group not found",
     };
     Ok(vec![format!(r#"["OK","{}",false,"{refusal}"]"#, event.id)])
 }
@@ -112,7 +111,7 @@ async fn change_members(
 pub struct DeletionOutcome {
     pub frames: Vec<String>,
     pub targets: usize,
-    pub removed: u32,
+    pub removed: u64,
 }
 
 /// Upper bound on distinct `e` + `a` targets in one kind 5: each costs a
@@ -178,25 +177,17 @@ pub async fn handle_deletion(db: &Db, event: &Event) -> anyhow::Result<DeletionO
         return Ok(reject("restricted: this deletion names a group you are not in"));
     }
 
-    let mut removed = 0u32;
-    for (target_id, stored) in doomed {
-        // Record first, then remove the sender's stored copy, so a re-publish
-        // racing the deletion finds the record (same order as kind 9005).
+    // Recorded before anything is removed, so a re-publish racing the deletion
+    // finds the record (same order as kind 9005). Of an address, the versions
+    // created at/before the deletion go (newer ones supersede it).
+    for (target_id, _) in &doomed {
         db.record_deleted_event(target_id, &event.pubkey, &event.pubkey).await?;
-        if stored && db.delete_event(target_id).await.unwrap_or(false) {
-            removed += 1;
-        }
     }
-
-    // NIP-09: "a" tags delete addressable events by kind:pubkey:d-tag. Only
-    // versions created at/before the deletion go (newer ones supersede it).
-    for (kind, d_tag) in addresses {
-        match db.delete_addressable_upto(kind, &event.pubkey, d_tag, event.created_at).await {
-            Ok(n) => removed += n as u32,
-            Err(e) => tracing::error!(kind, d_tag, error = %e, "Failed to delete addressable event"),
-        }
-        db.record_deleted_address(kind, &event.pubkey, d_tag, event.created_at, &event.pubkey).await?;
+    for (kind, d_tag) in &addresses {
+        db.record_deleted_address(*kind, &event.pubkey, d_tag, event.created_at, &event.pubkey).await?;
     }
+    let stored: Vec<&str> = doomed.iter().filter(|(_, stored)| *stored).map(|(id, _)| id.as_str()).collect();
+    let removed = db.delete_and_store(event, &stored, &addresses).await?;
 
     tracing::info!(pubkey = &event.pubkey[..12], targets, removed, "NIP-09 deletion");
     Ok(DeletionOutcome {
@@ -317,16 +308,14 @@ pub async fn handle_delete_event(db: &Db, event: &Event) -> anyhow::Result<Vec<S
         return reject(NOT_AUTHORIZED);
     }
 
-    let mut deleted = 0u32;
-    for (id, author) in doomed {
-        // Tombstone first (keyed with the real author), then remove: a
-        // moderated message must not come back when someone re-sends it
-        // (security audit 2026-10).
-        db.record_deleted_event(id, &author, &event.pubkey).await?;
-        if db.delete_event(id).await.unwrap_or(false) {
-            deleted += 1;
-        }
+    // Tombstone first (keyed with the real author), then remove: a moderated
+    // message must not come back when someone re-sends it (security audit
+    // 2026-10).
+    for (id, author) in &doomed {
+        db.record_deleted_event(id, author, &event.pubkey).await?;
     }
+    let ids: Vec<&str> = doomed.iter().map(|(id, _)| id.as_str()).collect();
+    let deleted = db.delete_and_store(event, &ids, &[]).await?;
 
     tracing::info!(
         group_id,

@@ -10,7 +10,7 @@ use crate::nostr::membership_gate::{
     distinct_h_tags, evaluate_publish_gate, PublishVerdict, SpaceMembership,
 };
 use crate::nostr::moderation_gate;
-use crate::nostr::nip29::intake;
+use crate::nostr::nip29::intake::{self, GroupTurn};
 use crate::nostr::report_gate;
 use crate::nostr::verify::verify_event;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate, WrapIntake, WrapIntakeGate};
@@ -287,6 +287,13 @@ async fn republish_metadata_if_ok(
     }
 }
 
+/// The answer to a management event or a deletion that failed. It is not
+/// stored, so the client may send it again.
+fn not_carried_out(event: &Event, e: anyhow::Error) -> Vec<String> {
+    tracing::error!(event_id = log_prefix(&event.id), kind = event.kind, error = %e, "Could not carry out an event");
+    vec![ok_frame(&event.id, false, "error: could not carry out this event")]
+}
+
 /// The OK frame(s) of a 9021 / 9022 and whether it changed a member row (an
 /// error changed nothing the relay knows of).
 fn membership_answer(
@@ -295,49 +302,49 @@ fn membership_answer(
 ) -> (Vec<String>, bool) {
     match outcome {
         Ok(outcome) => (outcome.frames, outcome.changed),
-        Err(e) => (
-            vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)],
-            false,
-        ),
+        Err(e) => (not_carried_out(event, e), false),
     }
 }
 
-/// Store + broadcast a NIP-29 management event ONLY if its handler reported
-/// success (#68). Previously these were stored/broadcast unconditionally, so a
-/// non-admin's rejected 9000/9001/9005/... still propagated to every subscriber.
-async fn store_and_broadcast_if_ok(
-    state: &Arc<AppState>,
-    broadcast_tx: &LiveSender,
-    result: &[String],
-    event: Event,
-) {
-    if !op_succeeded(result) {
-        return;
-    }
-    if let Ok(true) = state.pool.store_event(&event).await {
+/// Broadcast a NIP-29 management event or a deletion ONLY if its handler, which
+/// also stores it, reported success (#68). Previously these went out
+/// unconditionally, so a non-admin's rejected 9000/9001/9005/... still
+/// propagated to every subscriber.
+fn broadcast_if_ok(state: &AppState, broadcast_tx: &LiveSender, result: &[String], event: Event) {
+    if op_succeeded(result) {
         accept_live(state, broadcast_tx, event);
     }
 }
 
-/// The answer to a group management event or a deletion that must not reach its
-/// handler (`nostr::nip29::intake`), or `None` when it may.
-async fn settled_before_handling(state: &AppState, event: &Event, authed: Option<&str>) -> Option<String> {
+/// The turn a group management event or a deletion is handled in (`None` for
+/// any other event), or the answer to one that must not reach its handler
+/// (`nostr::nip29::intake`).
+async fn turn_to_manage<'a>(
+    state: &'a AppState,
+    event: &Event,
+    authed: Option<&str>,
+) -> Result<Option<GroupTurn<'a>>, String> {
     let manages_group = intake::is_management_kind(event.kind);
     if !manages_group && event.kind != 5 {
-        return None;
+        return Ok(None);
     }
+    let refusal = manages_group.then(|| intake::refusal(event, authed)).flatten();
+    let turn = match refusal {
+        None => Some(state.runtime.group_turns.take_for(event).await),
+        Some(_) => None,
+    };
     // Stored means carried out. Asked first, so that a client sending the
     // event again gets the success it missed, signed in or not. Fails closed:
     // the event may have been carried out already.
     match state.pool.get_event_by_id(&event.id).await {
         Ok(None) => {}
-        Ok(Some(_)) => return Some(ok_frame(&event.id, true, "duplicate:")),
+        Ok(Some(_)) => return Err(ok_frame(&event.id, true, "duplicate:")),
         Err(e) => {
             tracing::error!(error = %e, event_id = log_prefix(&event.id), "Duplicate lookup failed; rejecting publish");
-            return Some(ok_frame(&event.id, false, "error: could not check for an earlier copy"));
+            return Err(ok_frame(&event.id, false, "error: could not check for an earlier copy"));
         }
     }
-    let reason = manages_group.then(|| intake::refusal(event, authed)).flatten()?;
+    let Some(reason) = refusal else { return Ok(turn) };
     tracing::debug!(
         event_id = log_prefix(&event.id),
         kind = event.kind,
@@ -345,7 +352,7 @@ async fn settled_before_handling(state: &AppState, event: &Event, authed: Option
         reason,
         "Rejected publish: group management"
     );
-    Some(ok_frame(&event.id, false, reason))
+    Err(ok_frame(&event.id, false, reason))
 }
 
 /// The `OK false` a restricted (hosted_only) relay answers to a write that is
@@ -612,19 +619,21 @@ async fn handle_event(
         )];
     }
 
-    if let Some(frame) = settled_before_handling(state, &event, authed_pubkey.as_deref()).await {
-        return vec![frame];
-    }
+    // Held until the event is answered.
+    let _turn = match turn_to_manage(state, &event, authed_pubkey.as_deref()).await {
+        Ok(turn) => turn,
+        Err(frame) => return vec![frame],
+    };
 
-    // Handle NIP-29 moderation events
+    // Handle NIP-29 moderation events. Each handler stores the event together
+    // with what it changes.
     match event.kind {
         9000 => {
             let group_id = event.get_tag_value("h");
             let result = crate::nostr::nip29::moderation::handle_put_user(&state.pool, &event)
                 .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
-            // Also store and broadcast NIP-29 events
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
             return result;
         }
@@ -633,10 +642,8 @@ async fn handle_event(
             let result =
                 crate::nostr::nip29::moderation::handle_remove_user(&state.pool, &event)
                     .await
-                    .unwrap_or_else(|e| {
-                        vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]
-                    });
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                    .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
             return result;
         }
@@ -644,8 +651,8 @@ async fn handle_event(
             let group_id = event.get_tag_value("h");
             let result = crate::nostr::nip29::groups::handle_edit_metadata(&state.pool, &event)
                 .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
             return result;
         }
@@ -664,16 +671,16 @@ async fn handle_event(
             let group_id = event.get_tag_value("h");
             let result = crate::nostr::nip29::groups::handle_create_group(&state.pool, &event)
                 .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             republish_metadata_if_ok(state, broadcast_tx, &result, group_id).await;
             return result;
         }
         9008 => {
             let result = crate::nostr::nip29::groups::handle_delete_group(&state.pool, &event)
                 .await
-                .unwrap_or_else(|e| vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]);
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             return result;
         }
         5 => {
@@ -687,20 +694,17 @@ async fn handle_event(
             }
             let result = match crate::nostr::nip29::moderation::handle_deletion(&state.pool, &event).await {
                 Ok(outcome) => outcome.frames,
-                Err(e) => vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)],
+                Err(e) => not_carried_out(&event, e),
             };
-            // Store the deletion event itself for history
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             return result;
         }
         9005 => {
             let result =
                 crate::nostr::nip29::moderation::handle_delete_event(&state.pool, &event)
                     .await
-                    .unwrap_or_else(|e| {
-                        vec![format!(r#"["OK","{}",false,"error: {e}"]"#, event.id)]
-                    });
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+                    .unwrap_or_else(|e| not_carried_out(&event, e));
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             return result;
         }
         9021 => {
@@ -708,7 +712,7 @@ async fn handle_event(
             let outcome =
                 crate::nostr::nip29::membership::handle_join_request(&state.pool, &event).await;
             let (result, changed) = membership_answer(outcome, &event);
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             // Re-sign the group state only when the member list changed: a
             // repeat join, or a pending request to a closed group, leaves it
             // as it was.
@@ -751,7 +755,7 @@ async fn handle_event(
             }
             let outcome = crate::nostr::nip29::membership::handle_leave(&state.pool, &event).await;
             let (result, changed) = membership_answer(outcome, &event);
-            store_and_broadcast_if_ok(state, broadcast_tx, &result, event).await;
+            broadcast_if_ok(state, broadcast_tx, &result, event);
             // A platform-space member has no relay member row: the 9022 is
             // stored for the backend, the relay's group state is unchanged.
             if changed {

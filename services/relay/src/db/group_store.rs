@@ -1,6 +1,22 @@
 use sqlx::postgres::PgConnection;
 use sqlx::PgPool;
 
+use super::event_store;
+use crate::nostr::event::Event;
+
+/// What a management event asks of a group.
+#[derive(Debug, Clone, Copy)]
+pub enum GroupChange<'a> {
+    /// A new group. Its creator becomes a member and the admin.
+    Create { creator: &'a str, name: &'a str, is_private: bool, is_closed: bool },
+    /// People to put in, give a role or take out.
+    Members(&'a [(String, MemberOp)]),
+    /// New values for the fields that are `Some`.
+    Edit { name: Option<&'a str>, picture: Option<&'a str>, about: Option<&'a str> },
+    /// The end of the group. Its id is not given out again.
+    Delete,
+}
+
 /// The role a kind 9000 names for someone. A group here has members and
 /// admins; an admin is a member too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,13 +42,15 @@ pub enum MemberOp {
 /// already keeps its members.
 pub const MAX_GROUP_MEMBERS: i64 = 5_000;
 
-/// How a change to a group's members went. Everything but `Applied` wrote
-/// nothing.
+/// How a change to a group went. Everything but `Applied` wrote nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MemberUpdate {
-    /// `changed` when a member or role row was written or removed.
+pub enum GroupUpdate {
+    /// `changed` when a row about the group was written or removed.
     Applied { changed: bool },
-    /// Everyone it names has a later change on record.
+    /// A group with the new one's id exists or was deleted.
+    Taken,
+    /// Everyone it names, or the group's settings, have a later change on
+    /// record.
     Outdated,
     /// It would have left the group without an admin.
     LastAdmin,
@@ -42,27 +60,58 @@ pub enum MemberUpdate {
     NoGroup,
 }
 
-/// Create a new NIP-29 group. Returns `true` when the group row was inserted
-/// (and the creator seeded as member + admin), `false` when a group with this
-/// id exists or was deleted — in which case NOTHING is written.
+/// Carry out a change to a group, made at `at`, and store the event that asks
+/// for it: both or neither. A stored event counts as carried out, and one that
+/// is not stored can be sent again. (Fixtures have no event.)
+pub async fn change_group(
+    pool: &PgPool,
+    group_id: &str,
+    change: GroupChange<'_>,
+    at: i64,
+    event: Option<&Event>,
+) -> anyhow::Result<GroupUpdate> {
+    let mut tx = pool.begin().await?;
+    let update = match change {
+        GroupChange::Create { creator, name, is_private, is_closed } => {
+            create(&mut tx, group_id, creator, name, is_private, is_closed).await?
+        }
+        GroupChange::Members(changes) => change_members(&mut tx, group_id, changes, at).await?,
+        GroupChange::Edit { name, picture, about } => edit(&mut tx, group_id, name, picture, about, at).await?,
+        GroupChange::Delete => delete(&mut tx, group_id).await?,
+    };
+    if !matches!(update, GroupUpdate::Applied { .. }) {
+        tx.rollback().await?;
+        return Ok(update);
+    }
+    if let Some(event) = event {
+        event_store::store_within(&mut tx, event).await?;
+    }
+    tx.commit().await?;
+    Ok(update)
+}
+
+/// Create a group, unless one with this id exists or was deleted.
 ///
 /// SECURITY (audit 2026-10): the member/admin seed is conditional on the row
 /// insert, inside one transaction. Previously `ON CONFLICT DO NOTHING` on the
 /// group row was followed by unconditional member/admin inserts, so any key
 /// re-sending 9007 for an existing id became that group's admin.
-pub async fn create_group(
-    pool: &PgPool,
+async fn create(
+    tx: &mut PgConnection,
     group_id: &str,
+    creator: &str,
     name: &str,
-    creator_pubkey: &str,
-) -> anyhow::Result<bool> {
-    let mut tx = pool.begin().await?;
-
+    is_private: bool,
+    is_closed: bool,
+) -> sqlx::Result<GroupUpdate> {
     let inserted: Option<(String,)> = sqlx::query_as(
-        "INSERT INTO relay.groups (group_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING group_id",
+        "INSERT INTO relay.groups (group_id, name, is_private, is_closed) VALUES ($1, $2, $3, $4) \
+         ON CONFLICT DO NOTHING RETURNING group_id",
     )
     .bind(group_id)
     .bind(name)
+    .bind(is_private)
+    .bind(is_closed)
     .fetch_optional(&mut *tx)
     .await?;
     // Asked in a statement of its own, after the insert: a delete of the same
@@ -73,29 +122,12 @@ pub async fn create_group(
             .fetch_one(&mut *tx)
             .await?;
     if !free {
-        tx.rollback().await?;
-        return Ok(false);
+        return Ok(GroupUpdate::Taken);
     }
-
-    // Creator becomes admin
-    sqlx::query(
-        "INSERT INTO relay.group_members (group_id, pubkey) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(group_id)
-    .bind(creator_pubkey)
-    .execute(&mut *tx)
-    .await?;
-
-    sqlx::query(
-        "INSERT INTO relay.group_roles (group_id, pubkey, role) VALUES ($1, $2, 'admin') ON CONFLICT DO NOTHING",
-    )
-    .bind(group_id)
-    .bind(creator_pubkey)
-    .execute(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-    Ok(true)
+    for sql in member_statements(MemberOp::Put(Some(GroupRole::Admin))) {
+        sqlx::query(sql).bind(group_id).bind(creator).execute(&mut *tx).await?;
+    }
+    Ok(GroupUpdate::Applied { changed: true })
 }
 
 /// Does a group with this id exist on the relay?
@@ -129,14 +161,15 @@ pub async fn group_id_used(pool: &PgPool, group_id: &str) -> anyhow::Result<bool
             .await;
     match deleted_space {
         Ok(used) => Ok(used),
-        // The backend has not created its table yet.
-        Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some(UNDEFINED_TABLE) => Ok(false),
+        Err(e) if names_missing_table(&e) => Ok(false),
         Err(e) => Err(e.into()),
     }
 }
 
-/// SQLSTATE of a query that names a table the database does not have.
-const UNDEFINED_TABLE: &str = "42P01";
+/// Did a query fail because the backend has not created its tables yet?
+fn names_missing_table(e: &sqlx::Error) -> bool {
+    e.as_database_error().and_then(|d| d.code()).as_deref() == Some("42P01")
+}
 
 /// Check if a pubkey is an admin of a group
 pub async fn is_admin(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
@@ -164,16 +197,14 @@ pub async fn is_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::R
     Ok(row.map(|r| r.0).unwrap_or(false))
 }
 
-/// Apply one management event, made at `at`, to the members it names. Someone
-/// with a later change on record is passed over; of two changes in the same
-/// second, the one that arrives last counts.
-pub async fn change_members(
-    pool: &PgPool,
+/// Someone with a change later than `at` on record is passed over; of two
+/// changes in the same second, the one that arrives last counts.
+async fn change_members(
+    tx: &mut PgConnection,
     group_id: &str,
     changes: &[(String, MemberOp)],
     at: i64,
-) -> anyhow::Result<MemberUpdate> {
-    let mut tx = pool.begin().await?;
+) -> sqlx::Result<GroupUpdate> {
     // The row lock takes the changes of a group one at a time: two admins
     // removing each other at once would otherwise both still count the other.
     let group: Option<i32> = sqlx::query_scalar("SELECT 1 FROM relay.groups WHERE group_id = $1 FOR UPDATE")
@@ -181,11 +212,10 @@ pub async fn change_members(
         .fetch_optional(&mut *tx)
         .await?;
     if group.is_none() {
-        tx.rollback().await?;
-        return Ok(MemberUpdate::NoGroup);
+        return Ok(GroupUpdate::NoGroup);
     }
-    let had_admin = has_admin(&mut tx, group_id).await?;
-    let had_members = member_count(&mut tx, group_id).await?;
+    let had_admin = has_admin(&mut *tx, group_id).await?;
+    let had_members = member_count(&mut *tx, group_id).await?;
 
     let mut outdated = 0;
     let mut rows = 0;
@@ -210,22 +240,16 @@ pub async fn change_members(
         }
     }
 
-    let members = member_count(&mut tx, group_id).await?;
-    let refused = if !changes.is_empty() && outdated == changes.len() {
-        Some(MemberUpdate::Outdated)
-    } else if had_admin && !has_admin(&mut tx, group_id).await? {
-        Some(MemberUpdate::LastAdmin)
+    let members = member_count(&mut *tx, group_id).await?;
+    Ok(if !changes.is_empty() && outdated == changes.len() {
+        GroupUpdate::Outdated
+    } else if had_admin && !has_admin(&mut *tx, group_id).await? {
+        GroupUpdate::LastAdmin
     } else if members > MAX_GROUP_MEMBERS.max(had_members) {
-        Some(MemberUpdate::Full)
+        GroupUpdate::Full
     } else {
-        None
-    };
-    if let Some(refused) = refused {
-        tx.rollback().await?;
-        return Ok(refused);
-    }
-    tx.commit().await?;
-    Ok(MemberUpdate::Applied { changed: rows > 0 })
+        GroupUpdate::Applied { changed: rows > 0 }
+    })
 }
 
 /// The statements that carry out `op`, each for a group (`$1`) and a pubkey
@@ -336,16 +360,15 @@ pub async fn set_flags(
     Ok(())
 }
 
-/// Update group metadata as of `at`, only overwriting fields that are `Some`
-/// (COALESCE). False when a later edit is on record: nothing was written.
-pub async fn edit_metadata(
-    pool: &PgPool,
+/// Set the fields that are `Some`, unless a later edit is on record.
+async fn edit(
+    tx: &mut PgConnection,
     group_id: &str,
     name: Option<&str>,
     picture: Option<&str>,
     about: Option<&str>,
     at: i64,
-) -> anyhow::Result<bool> {
+) -> sqlx::Result<GroupUpdate> {
     let edited = sqlx::query(
         "UPDATE relay.groups \
          SET name = COALESCE($2, name), picture = COALESCE($3, picture), \
@@ -357,26 +380,20 @@ pub async fn edit_metadata(
     .bind(picture)
     .bind(about)
     .bind(at)
-    .execute(pool)
+    .execute(tx)
     .await?
     .rows_affected();
-    Ok(edited > 0)
+    Ok(if edited > 0 { GroupUpdate::Applied { changed: true } } else { GroupUpdate::Outdated })
 }
 
-/// The private groups with a stored admin or member list (kinds 39001 and
-/// 39002, which only the relay writes) that has no `h` tag. The tag is what
-/// keeps a list to the members.
-pub async fn private_with_untagged_lists(pool: &PgPool) -> anyhow::Result<Vec<String>> {
-    let groups = sqlx::query_scalar(
-        "SELECT DISTINCT g.group_id FROM relay.groups g JOIN relay.events e ON e.d_tag = g.group_id \
-         WHERE g.is_private AND e.kind IN (39001, 39002) AND e.h_tag IS NULL ORDER BY g.group_id",
-    )
-    .fetch_all(pool)
-    .await?;
-    Ok(groups)
+/// Every group of this relay.
+pub async fn group_ids(pool: &PgPool) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar("SELECT group_id FROM relay.groups ORDER BY group_id").fetch_all(pool).await?)
 }
 
-/// Delete the stored lists of a group that have no `h` tag.
+/// Delete the stored admin and member lists (kinds 39001 and 39002, which only
+/// the relay writes) of a group that have no `h` tag, the tag that keeps a
+/// list to the members.
 pub async fn delete_untagged_lists(pool: &PgPool, group_id: &str) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM relay.events WHERE d_tag = $1 AND kind IN (39001, 39002) AND h_tag IS NULL")
         .bind(group_id)
@@ -385,17 +402,34 @@ pub async fn delete_untagged_lists(pool: &PgPool, group_id: &str) -> anyhow::Res
     Ok(())
 }
 
-/// Delete a group row (member/role rows cascade via FK) and retire its id.
-pub async fn delete_group(pool: &PgPool, group_id: &str) -> anyhow::Result<()> {
-    let mut tx = pool.begin().await?;
+/// Delete such lists of groups the relay no longer has; how many went. A space
+/// of the backend has no row in `relay.groups` and is not meant.
+pub async fn delete_lists_without_group(pool: &PgPool) -> anyhow::Result<u64> {
+    let deleted = sqlx::query(
+        "DELETE FROM relay.events e WHERE e.kind IN (39001, 39002) AND e.h_tag IS NULL \
+         AND NOT EXISTS (SELECT 1 FROM relay.groups g WHERE g.group_id = e.d_tag) \
+         AND NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = e.d_tag)",
+    )
+    .execute(pool)
+    .await;
+    match deleted {
+        Ok(deleted) => Ok(deleted.rows_affected()),
+        Err(e) if names_missing_table(&e) => Ok(0),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Delete a group (its member and role rows go by foreign key) with the lists
+/// of who was in it, and retire its id.
+async fn delete(tx: &mut PgConnection, group_id: &str) -> sqlx::Result<GroupUpdate> {
     for sql in [
         "INSERT INTO relay.retired_groups (group_id) VALUES ($1) ON CONFLICT DO NOTHING",
         "DELETE FROM relay.groups WHERE group_id = $1",
+        "DELETE FROM relay.events WHERE d_tag = $1 AND kind IN (39001, 39002)",
     ] {
         sqlx::query(sql).bind(group_id).execute(&mut *tx).await?;
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(GroupUpdate::Applied { changed: true })
 }
 
 /// SECURITY: does a backend-authoritative (platform / A-lite) space already own

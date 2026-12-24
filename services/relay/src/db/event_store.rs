@@ -206,6 +206,14 @@ async fn insert_event(
     Ok(result.rows_affected() > 0)
 }
 
+/// Store an event as part of a larger change, which is not made when the event
+/// cannot be stored.
+pub(super) async fn store_within(tx: &mut PgConnection, event: &Event) -> anyhow::Result<()> {
+    let stored = insert_event(tx, event, stored_d_tag(event).as_deref(), false).await?;
+    anyhow::ensure!(stored, "event {} was not stored", event.id);
+    Ok(())
+}
+
 /// Dynamic bind values for the hand-built WHERE clause. sqlx doesn't support
 /// heterogeneous dynamic binding, so we build `$N` placeholders and bind in
 /// order.
@@ -755,42 +763,64 @@ pub async fn is_deleted(pool: &PgPool, event: &Event) -> anyhow::Result<bool> {
 /// one has no effect. (One in a space, stored before those were refused, is a
 /// post like any other: its moderators can remove it.)
 pub async fn delete_event(pool: &PgPool, event_id: &str) -> anyhow::Result<bool> {
-    let result = sqlx::query("DELETE FROM relay.events WHERE id = $1 AND (kind <> $2 OR h_tag IS NOT NULL)")
-        .bind(event_id)
-        .bind(KIND_VANISH)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+    Ok(delete_events(&mut *pool.acquire().await?, &[event_id]).await? > 0)
 }
 
-/// Unconditionally delete the addressable event for `(kind, pubkey, d_tag)`.
-/// Used when the relay re-publishes its OWN group metadata (39000-2): the
-/// generic `created_at <` replace would silently drop a same-second update.
-pub async fn replace_addressable(
-    pool: &PgPool,
-    kind: i32,
-    pubkey: &str,
-    d_tag: &str,
-) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3")
-        .bind(kind)
-        .bind(pubkey)
-        .bind(d_tag)
-        .execute(pool)
+async fn delete_events(conn: &mut PgConnection, ids: &[&str]) -> sqlx::Result<u64> {
+    let result = sqlx::query("DELETE FROM relay.events WHERE id = ANY($1) AND (kind <> $2 OR h_tag IS NOT NULL)")
+        .bind(ids)
+        .bind(KIND_VANISH)
+        .execute(conn)
         .await?;
+    Ok(result.rows_affected())
+}
+
+/// Carry out a deletion (kind 5 or 9005) and store it: remove the events with
+/// these ids, and the author's own at these addresses up to the deletion's
+/// date. All of it or nothing, so that one that failed can be sent again. How
+/// many events went.
+pub async fn delete_and_store(
+    pool: &PgPool,
+    deletion: &Event,
+    ids: &[&str],
+    addresses: &[(i32, &str)],
+) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let mut removed = delete_events(&mut tx, ids).await?;
+    for (kind, d_tag) in addresses {
+        removed += delete_addressable_upto(&mut tx, *kind, &deletion.pubkey, d_tag, deletion.created_at).await?;
+    }
+    store_within(&mut tx, deletion).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// Store an addressable event in place of any other at its address, whatever
+/// their dates. For what the relay signs itself (group state, 39000-39002): the
+/// `created_at <` of [`store_event`] would drop a second one of the same second.
+pub async fn replace_addressable(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3")
+        .bind(event.kind)
+        .bind(&event.pubkey)
+        .bind(stored_d_tag(event))
+        .execute(&mut *tx)
+        .await?;
+    store_within(&mut tx, event).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// NIP-09 `a`-tag deletion: delete the addressable event for `(kind, pubkey,
 /// d_tag)` only if it was created at or before `created_at` (newer versions
 /// supersede the deletion). Returns the number of rows removed.
-pub async fn delete_addressable_upto(
-    pool: &PgPool,
+async fn delete_addressable_upto(
+    conn: &mut PgConnection,
     kind: i32,
     pubkey: &str,
     d_tag: &str,
     created_at: i64,
-) -> anyhow::Result<u64> {
+) -> sqlx::Result<u64> {
     let result = sqlx::query(
         "DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3 AND created_at <= $4",
     )
@@ -798,7 +828,7 @@ pub async fn delete_addressable_upto(
     .bind(pubkey)
     .bind(d_tag)
     .bind(created_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(result.rows_affected())
 }

@@ -1,6 +1,6 @@
-use crate::db::{Db, MemberOp, MemberUpdate};
+use crate::db::{Db, GroupChange, GroupUpdate, MemberOp};
 use crate::nostr::event::Event;
-use crate::nostr::nip29::intake::change_time;
+use crate::nostr::nip29::intake;
 use crate::nostr::nip29::moderation::{FULL, KEPT_ELSEWHERE, OUTDATED};
 
 /// What a 9021 / 9022 did: the OK frame(s), and whether a member row changed.
@@ -43,23 +43,25 @@ pub async fn handle_join_request(db: &Db, event: &Event) -> anyhow::Result<Membe
             // Open group: auto-add member. A repeat join by a member changes
             // nothing, so it does not count as their last change either.
             if db.group_has_member(&group_id, &event.pubkey).await? {
+                intake::keep(db, event).await?;
                 return Ok(MembershipOutcome::accepted(event, "", false));
             }
             let joining = [(event.pubkey.clone(), MemberOp::Put(None))];
-            match db.change_members(&group_id, &joining, change_time(event)).await? {
-                MemberUpdate::Applied { changed } => {
+            match db.manage_group(event, &group_id, GroupChange::Members(&joining)).await? {
+                GroupUpdate::Applied { changed } => {
                     tracing::info!("{} joined group {}", event.pubkey, group_id);
                     Ok(MembershipOutcome::accepted(event, "", changed))
                 }
-                MemberUpdate::Outdated => Ok(MembershipOutcome::refused(event, OUTDATED)),
-                MemberUpdate::Full => Ok(MembershipOutcome::refused(event, FULL)),
-                MemberUpdate::LastAdmin | MemberUpdate::NoGroup => {
+                GroupUpdate::Outdated => Ok(MembershipOutcome::refused(event, OUTDATED)),
+                GroupUpdate::Full => Ok(MembershipOutcome::refused(event, FULL)),
+                GroupUpdate::LastAdmin | GroupUpdate::NoGroup | GroupUpdate::Taken => {
                     Ok(MembershipOutcome::refused(event, "group not found"))
                 }
             }
         }
         Some(true) => {
             // Closed group: store request, admin must approve
+            intake::keep(db, event).await?;
             Ok(MembershipOutcome::accepted(
                 event,
                 "join request pending",
@@ -90,15 +92,19 @@ pub async fn handle_leave(db: &Db, event: &Event) -> anyhow::Result<MembershipOu
     }
 
     let leaving = [(event.pubkey.clone(), MemberOp::Remove)];
-    let removed = match db.change_members(&group_id, &leaving, change_time(event)).await? {
-        MemberUpdate::Applied { changed } => changed,
-        // A platform space has no group row: the backend takes the member out.
-        // (`Full` only answers an event that adds people.)
-        MemberUpdate::NoGroup | MemberUpdate::Full => false,
-        MemberUpdate::Outdated => return Ok(MembershipOutcome::refused(event, OUTDATED)),
+    let removed = match db.manage_group(event, &group_id, GroupChange::Members(&leaving)).await? {
+        GroupUpdate::Applied { changed } => changed,
+        // A platform space has no group row: the backend takes the member out
+        // when it reads the stored event. (The other two answer a create and
+        // an event that adds people.)
+        GroupUpdate::NoGroup | GroupUpdate::Taken | GroupUpdate::Full => {
+            intake::keep(db, event).await?;
+            false
+        }
+        GroupUpdate::Outdated => return Ok(MembershipOutcome::refused(event, OUTDATED)),
         // The last admin cannot walk away from a group: it would be left
         // unmanageable and undeletable.
-        MemberUpdate::LastAdmin => {
+        GroupUpdate::LastAdmin => {
             return Ok(MembershipOutcome::refused(
                 event,
                 "restricted: the last admin cannot leave; delete the group or make someone else an admin",

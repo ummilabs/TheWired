@@ -231,7 +231,7 @@ pub fn spawn_shadow_refresh(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
 pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         crate::nostr::vanish::honour_stored(&state).await;
-        crate::nostr::nip29::metadata::close_stored_lists(&state).await;
+        crate::nostr::nip29::metadata::repair_stored_lists(&state).await;
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             interval.tick().await;

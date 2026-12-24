@@ -20,10 +20,10 @@ mod common;
 
 use common::{sign_event, TestIdentity};
 use thewired_relay::db::group_store::MAX_GROUP_MEMBERS;
-use thewired_relay::db::{sqlite, Db, GroupRole, MemberOp, MemberUpdate};
+use thewired_relay::db::{sqlite, Db, GroupRole, GroupUpdate, MemberOp};
 use thewired_relay::nostr::access::is_visible_to;
 use thewired_relay::nostr::event::Event;
-use thewired_relay::nostr::nip29::metadata::{close_stored_lists, publish_group_metadata};
+use thewired_relay::nostr::nip29::metadata::{publish_group_metadata, repair_stored_lists};
 use thewired_relay::nostr::wrap_gate::ReadCtx;
 
 /// Both tests truncate the shared Postgres test DB; run them one at a time.
@@ -38,6 +38,73 @@ async fn stores(test: &str) -> Vec<(&'static str, Db)> {
         Err(e) => eprintln!("⚠ skipping Postgres arm of the {test} parity test: {e}"),
     }
     stores
+}
+
+/// A SQLite store in a file, for tests of what happens at the same moment: in
+/// memory it has one connection, so its transactions never meet.
+struct FileStore(std::path::PathBuf);
+
+impl FileStore {
+    fn new(test: &str) -> Self {
+        FileStore(std::env::temp_dir().join(format!("thewired-relay-{}-{test}.sqlite", std::process::id())))
+    }
+
+    async fn open(&self) -> Db {
+        Db::Sqlite(sqlite::connect(self.0.to_str().unwrap()).await.unwrap())
+    }
+}
+
+impl Drop for FileStore {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+/// From now on a write to the stored events fails: an `INSERT` or `DELETE` of a
+/// row (`NEW` / `OLD`) that `when` is true of. Until [`mend_writes`].
+async fn break_writes(db: &Db, write: &str, when: &str) {
+    match db {
+        Db::Pg(pool) => {
+            let sql = format!(
+                r#"CREATE OR REPLACE FUNCTION relay.broken() RETURNS trigger LANGUAGE plpgsql AS
+                   $$ BEGIN RAISE EXCEPTION 'the "disk" is full'; END $$;
+                   CREATE TRIGGER broken BEFORE {write} ON relay.events
+                   FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION relay.broken();"#
+            );
+            sqlx::raw_sql(&sql).execute(pool).await.unwrap();
+        }
+        Db::Sqlite(pool) => {
+            let sql = format!(
+                r#"CREATE TRIGGER broken BEFORE {write} ON events WHEN {when}
+                   BEGIN SELECT RAISE(ABORT, 'the "disk" is full'); END;"#
+            );
+            sqlx::raw_sql(&sql).execute(pool).await.unwrap();
+        }
+    }
+}
+
+async fn mend_writes(db: &Db) {
+    match db {
+        Db::Pg(pool) => {
+            sqlx::raw_sql("DROP TRIGGER broken ON relay.events").execute(pool).await.unwrap();
+        }
+        Db::Sqlite(pool) => {
+            sqlx::raw_sql("DROP TRIGGER broken").execute(pool).await.unwrap();
+        }
+    }
+}
+
+/// The admin and member lists stored for a group, whoever may read them.
+async fn stored_lists(db: &Db, group: &str) -> Vec<Event> {
+    let ctx = ReadCtx { serve_all_spaces: true, ..ReadCtx::plain(Some("ingest")) };
+    let mut lists = db
+        .query_events_ctx(&filt(serde_json::json!({ "kinds": [39001, 39002], "#d": [group] })), &ctx)
+        .await
+        .unwrap();
+    lists.sort_by_key(|list| list.kind);
+    lists
 }
 
 fn tag(parts: &[&str]) -> Vec<String> {
@@ -593,7 +660,9 @@ async fn group_management(db: Db) -> GroupLog {
     send!("rename made before", rename(85, "Old"));
     assert_eq!(db.get_group_metadata(G).await.unwrap().unwrap().0, "New");
 
+    assert_eq!(stored_lists(&db, G).await.len(), 2);
     send!("delete", event(&alice, 9008, 100, vec![]));
+    assert!(stored_lists(&db, G).await.is_empty(), "the lists of who was in it go too");
     send!("take the deleted id", event(&carol, 9007, 101, vec![]));
     send!("the first create", create);
     assert!(!db.create_group(G, "", &carol.pubkey).await.unwrap(), "the store refuses the id too");
@@ -741,58 +810,236 @@ async fn deletions_in_groups_match_across_backends() {
     }
 }
 
-/// The admin and member lists of a private group that were stored without an
-/// `h` tag are signed again with one when the relay starts. A public group's
-/// stay as they are.
+/// What an earlier version left in the stored admin and member lists is put
+/// right when the relay starts: a private group's have the `h` tag that keeps
+/// them to its members, a group that is gone has none, and a list names the
+/// people the group has. Whatever is as it should be stays as it is.
 #[tokio::test]
-async fn stored_lists_of_private_groups_are_closed_at_start_on_both_backends() {
+async fn stored_lists_are_put_right_at_start_on_both_backends() {
     let _serial = SERIAL.lock().await;
-    let alice = TestIdentity::from_seed(1);
+    let [alice, bob] = [1, 2].map(TestIdentity::from_seed);
     let earlier_key = TestIdentity::from_seed(40);
-    for (on, db) in stores("private lists").await {
-        let (state, _tx) = common::make_app_state_on(db.clone(), |_| {});
-        for (group, private) in [("g-private", true), ("g-again", true), ("g-open", false)] {
+    for (on, db) in stores("stored lists").await {
+        let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+        let relay = &state.relay_identity;
+        for (group, private) in
+            [("g-private", true), ("g-again", true), ("g-open", false), ("g-behind", false), ("g-failed", false)]
+        {
             db.create_group(group, group, &alice.pubkey).await.unwrap();
             db.set_group_flags(group, private, false).await.unwrap();
         }
-        // This group's lists are as this version writes them.
-        publish_group_metadata(&db, &state.relay_identity, &state.broadcast_tx, "g-again").await;
-        for group in ["g-private", "g-open"] {
+        for group in ["g-again", "g-failed"] {
+            publish_group_metadata(&db, relay, &state.broadcast_tx, group).await;
+        }
+        // As a relay without the `h` tag stored them, with an earlier key too.
+        for group in ["g-private", "g-open", "g-gone", "space"] {
             for kind in [39001, 39002] {
                 let tags = || vec![tag(&["d", group]), tag(&["p", &alice.pubkey])];
-                assert!(db.store_event(&state.relay_identity.sign_event(kind, tags(), "")).await.unwrap());
+                assert!(db.store_event(&relay.sign_event(kind, tags(), "")).await.unwrap());
                 assert!(db.store_event(&sign_event(&earlier_key, kind, tags(), "", 100)).await.unwrap());
             }
         }
-        // `kind, signed by, h` of the lists of a group, and their ids.
+        // The backend keeps the members of this one; the relay has no group row.
+        if let Db::Pg(pool) = &db {
+            common::insert_platform_space(pool, "space", &alice.pubkey).await.unwrap();
+        }
+        // Bob is out, and the list stored last still names him.
+        let named = [&alice, &bob].map(|who| tag(&["p", &who.pubkey]));
+        let behind = relay.sign_event(39002, [vec![tag(&["d", "g-behind"])], named.to_vec()].concat(), "");
+        assert!(db.store_event(&behind).await.unwrap());
+        // Bob is in, and the new list could not be stored: the one before stays.
+        break_writes(&db, "INSERT", "NEW.kind = 39002 AND NEW.d_tag = 'g-failed'").await;
+        let join = sign_event(&bob, 9021, vec![tag(&["h", "g-failed"])], "", 200);
+        assert_eq!(common::send_event(&state, &tx, &join).await[2], true, "on {on}");
+        mend_writes(&db).await;
+
+        // `kind, signed by, h, how many people` of a group's lists; their ids.
         let lists = |group: &'static str| {
-            let (db, relay) = (db.clone(), state.relay_identity.pubkey.clone());
+            let (db, relay) = (db.clone(), relay.pubkey.clone());
             async move {
-                let ctx = ReadCtx { serve_all_spaces: true, ..ReadCtx::plain(Some("ingest")) };
-                let filter = filt(serde_json::json!({ "kinds": [39001, 39002], "#d": [group] }));
-                let mut events = db.query_events_ctx(&filter, &ctx).await.unwrap();
-                events.sort_by_key(|e| (e.kind, e.pubkey != relay));
-                let seen: Vec<_> = events
-                    .iter()
-                    .map(|e| (e.kind, if e.pubkey == relay { "relay" } else { "earlier key" }, e.get_tag_value("h")))
-                    .collect();
-                (seen, events.into_iter().map(|e| e.id).collect::<Vec<_>>())
+                let mut lists = stored_lists(&db, group).await;
+                lists.sort_by_key(|list| (list.kind, list.pubkey != relay));
+                let signer = |list: &Event| if list.pubkey == relay { "relay" } else { "earlier key" };
+                let seen = lists.iter().map(|l| (l.kind, signer(l), l.get_tag_value("h"), l.get_tag_values("p").len()));
+                (seen.collect::<Vec<_>>(), lists.iter().map(|list| list.id.clone()).collect::<Vec<_>>())
             }
         };
-        let (again, open) = (lists("g-again").await, lists("g-open").await);
-        assert_eq!(open.0.len(), 4, "on {on}");
-        assert_eq!(db.private_groups_with_untagged_lists().await.unwrap(), ["g-private"], "on {on}");
+        let untouched = ["g-again", "g-open", "space"];
+        let mut before = Vec::new();
+        for group in untouched {
+            before.push(lists(group).await);
+        }
+        let both_keys = [(39001, "relay"), (39001, "earlier key"), (39002, "relay"), (39002, "earlier key")];
+        assert_eq!(before[1].0, both_keys.map(|(kind, key)| (kind, key, None, 1)), "on {on}");
+        let relay_only = |h: Option<&str>, members: usize| {
+            [(39001, "relay", h.map(String::from), 1), (39002, "relay", h.map(String::from), members)]
+        };
+        assert_eq!(lists("g-failed").await.0, relay_only(None, 1), "on {on}");
 
-        close_stored_lists(&state).await;
-        let h = Some("g-private".to_string());
-        let closed = lists("g-private").await;
-        assert_eq!(closed.0, [(39001, "relay", h.clone()), (39002, "relay", h)], "on {on}");
-        assert_eq!((lists("g-again").await, lists("g-open").await), (again, open), "on {on}");
+        repair_stored_lists(&state).await;
+        assert_eq!(lists("g-private").await.0, relay_only(Some("g-private"), 1), "on {on}");
+        assert_eq!(lists("g-behind").await.0, relay_only(None, 1), "on {on}");
+        assert_eq!(lists("g-failed").await.0, relay_only(None, 2), "on {on}");
+        assert!(lists("g-gone").await.0.is_empty(), "on {on}");
+        for (group, before) in untouched.iter().zip(before) {
+            let kept = if *group == "space" && matches!(db, Db::Sqlite(_)) { Default::default() } else { before };
+            assert_eq!(lists(group).await, kept, "{group} on {on}");
+        }
 
         // Done once: there is nothing left to do at the next start.
-        assert!(db.private_groups_with_untagged_lists().await.unwrap().is_empty(), "on {on}");
-        close_stored_lists(&state).await;
-        assert_eq!(lists("g-private").await, closed, "on {on}");
+        let mut after = Vec::new();
+        for group in ["g-private", "g-behind", "g-failed"] {
+            after.push((group, lists(group).await));
+        }
+        repair_stored_lists(&state).await;
+        for (group, after) in after {
+            assert_eq!(lists(group).await, after, "{group} on {on}");
+        }
+    }
+}
+
+/// A group management event or a deletion is carried out and stored, or neither.
+/// Its sender is told `error:`, and the same event works when the trouble is
+/// over.
+#[tokio::test]
+async fn an_event_that_failed_can_be_sent_again_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let [alice, bob] = [1, 2].map(TestIdentity::from_seed);
+    let at = |t: i64| 1_700_000_000 + t;
+    let h = || tag(&["h", "g"]);
+    let post = |who: &TestIdentity, text: &str| sign_event(who, 9, vec![h()], text, at(5));
+    let (own, other) = (post(&bob, "own"), post(&bob, "other"));
+    let article = sign_event(&bob, 30023, vec![tag(&["d", "a"]), h()], "article", at(5));
+    let posted = [&own, &article, &other];
+    let address = format!("30023:{}:a", bob.pubkey);
+    let p_bob = tag(&["p", &bob.pubkey]);
+
+    // Who, the event, the stored event it removes, and what is left after it.
+    let steps: Vec<(&TestIdentity, i32, Vec<Vec<String>>, Option<&Event>, &str)> = vec![
+        (&alice, 9007, vec![tag(&["private"]), tag(&["closed"])], None, "'' private closed, 1 member, 1 admin: "),
+        (&bob, 9021, vec![], None, "'' private closed, 1 member, 1 admin: "),
+        (&alice, 9000, vec![p_bob.clone()], None, "'' private closed, 2 members, 1 admin: "),
+        (&alice, 9002, vec![tag(&["name", "N"])], None, "'N' private closed, 2 members, 1 admin: own article other"),
+        (&bob, 5, vec![tag(&["e", &own.id])], Some(&own), "'N' private closed, 2 members, 1 admin: article other"),
+        (&bob, 5, vec![tag(&["a", &address])], Some(&article), "'N' private closed, 2 members, 1 admin: other"),
+        (&alice, 9005, vec![tag(&["e", &other.id])], Some(&other), "'N' private closed, 2 members, 1 admin: "),
+        (&bob, 9022, vec![], None, "'N' private closed, 1 member, 1 admin: "),
+        (&alice, 9000, vec![p_bob.clone()], None, "'N' private closed, 2 members, 1 admin: "),
+        (&alice, 9001, vec![p_bob], None, "'N' private closed, 1 member, 1 admin: "),
+        (&alice, 9008, vec![], None, "no group: "),
+    ];
+    for (on, db) in stores("failing writes").await {
+        let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+        let left = || async {
+            let mut left = Vec::new();
+            for event in posted {
+                if db.get_event_by_id(&event.id).await.unwrap().is_some() {
+                    left.push(event.content.as_str());
+                }
+            }
+            let Some((name, _, _, private, closed)) = db.get_group_metadata("g").await.unwrap() else {
+                return format!("no group: {}", left.join(" "));
+            };
+            let members = db.get_members("g").await.unwrap().len();
+            format!(
+                "'{name}'{}{}, {members} member{}, {} admin: {}",
+                if private { " private" } else { "" },
+                if closed { " closed" } else { "" },
+                if members == 1 { "" } else { "s" },
+                db.get_group_admins("g").await.unwrap().len(),
+                left.join(" "),
+            )
+        };
+        for (step, (who, kind, tags, removes, want)) in steps.iter().enumerate() {
+            let event = sign_event(who, *kind, [vec![h()], tags.clone()].concat(), "", at(10 + step as i64));
+            let label = format!("kind {kind} (step {step}) on {on}");
+            if *kind == 9002 {
+                for event in posted {
+                    assert!(db.store_event(event).await.unwrap());
+                }
+            }
+            let before = left().await;
+            let stored = format!("NEW.id = '{}'", event.id);
+            let removed = removes.map(|target| ("DELETE", format!("OLD.id = '{}'", target.id)));
+            for (write, when) in removed.into_iter().chain([("INSERT", stored)]) {
+                break_writes(&db, write, &when).await;
+                let answer = common::send_event(&state, &tx, &event).await;
+                mend_writes(&db).await;
+                assert_eq!(answer[2], false, "{label}, {write} fails");
+                assert!(answer[3].as_str().unwrap().starts_with("error:"), "{label}, {write} fails: {answer}");
+                assert_eq!(left().await, before, "{label}, {write} fails");
+                assert!(db.get_event_by_id(&event.id).await.unwrap().is_none(), "{label}, {write} fails");
+            }
+            let answers = [common::send_event(&state, &tx, &event).await, common::send_event(&state, &tx, &event).await];
+            assert_eq!((&answers[0][2], &answers[1][2]), (&true.into(), &true.into()), "{label}: {answers:?}");
+            assert_eq!((answers[0][3] == "duplicate:", &answers[1][3]), (false, &"duplicate:".into()), "{label}");
+            assert_eq!(left().await, *want, "{label}");
+        }
+    }
+}
+
+/// Two orders for one group at the same moment are carried out one after the
+/// other, so the second sees what the first left: two admins who remove each
+/// other do not leave the group without one.
+#[tokio::test]
+async fn two_orders_at_the_same_moment_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let [alice, bob] = [1, 2].map(TestIdentity::from_seed);
+    let file = FileStore::new("two-orders");
+    let mut stores = stores("two orders").await;
+    stores[0].1 = file.open().await;
+    for (on, db) in stores {
+        for round in 0..20 {
+            let group = format!("g-{round}");
+            db.create_group(&group, "", &alice.pubkey).await.unwrap();
+            let promoted = [(bob.pubkey.clone(), MemberOp::Put(Some(GroupRole::Admin)))];
+            db.change_members(&group, &promoted, 1).await.unwrap();
+
+            let without = |who: &TestIdentity| [(who.pubkey.clone(), MemberOp::Remove)];
+            let (no_alice, no_bob) = (without(&alice), without(&bob));
+            let (one, other) =
+                tokio::join!(db.change_members(&group, &no_alice, 2), db.change_members(&group, &no_bob, 2));
+            let (one, other) = (one.unwrap(), other.unwrap());
+            let applied = GroupUpdate::Applied { changed: true };
+            assert!(
+                [(applied, GroupUpdate::LastAdmin), (GroupUpdate::LastAdmin, applied)].contains(&(one, other)),
+                "round {round} on {on}: {one:?}, {other:?}"
+            );
+            assert_eq!(db.get_group_admins(&group).await.unwrap().len(), 1, "round {round} on {on}");
+        }
+    }
+}
+
+/// Events for one group that arrive at the same moment are handled one after
+/// the other, up to the lists signed after each. Of two copies one counts, and
+/// the member list stored last names everybody.
+#[tokio::test]
+async fn events_at_the_same_moment_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let others: Vec<TestIdentity> = (10..26).map(TestIdentity::from_seed).collect();
+    let everybody = sorted(others.iter().chain([&alice]).map(|who| who.pubkey.clone()).collect());
+    let file = FileStore::new("same-moment");
+    let mut stores = stores("same moment").await;
+    stores[0].1 = file.open().await;
+    for (on, db) in stores {
+        let (state, tx) = common::make_app_state_on(db.clone(), |_| {});
+        for round in 0..12 {
+            let h = vec![tag(&["h", &format!("g-{round}")])];
+            let create = sign_event(&alice, 9007, h.clone(), "", 100);
+            let (one, other) =
+                tokio::join!(common::send_event(&state, &tx, &create), common::send_event(&state, &tx, &create));
+            assert_eq!((&one[2], &other[2]), (&true.into(), &true.into()), "round {round} on {on}: {one}, {other}");
+            let messages = [&one[3], &other[3]].map(|message| message.as_str().unwrap().to_string());
+            assert_eq!(sorted(messages.to_vec()), ["", "duplicate:"], "round {round} on {on}");
+
+            let joins: Vec<Event> = others.iter().map(|who| sign_event(who, 9021, h.clone(), "", 101)).collect();
+            let answers = futures::future::join_all(joins.iter().map(|join| common::send_event(&state, &tx, join))).await;
+            assert!(answers.iter().all(|ok| ok[2] == true), "round {round} on {on}: {answers:?}");
+            let lists = stored_lists(&db, &format!("g-{round}")).await;
+            assert_eq!(lists.len(), 2, "round {round} on {on}");
+            assert_eq!(sorted(lists[1].get_tag_values("p")), everybody, "round {round} on {on}");
+        }
     }
 }
 
@@ -858,7 +1105,7 @@ async fn a_group_takes_a_bounded_number_of_members_on_both_backends() {
         let somebody = format!("{:064x}", 1);
         let role = |role| [(somebody.clone(), MemberOp::Put(Some(role)))];
         let change = db.change_members("g-over", &role(GroupRole::Admin), at(1)).await.unwrap();
-        assert_eq!(change, MemberUpdate::Applied { changed: true }, "on {on}");
+        assert_eq!(change, GroupUpdate::Applied { changed: true }, "on {on}");
         assert_eq!(answer(sign_event(&bob, 9021, vec![h("g-over")], "", at(2))).await, refused, "on {on}");
         let kick = sign_event(&alice, 9001, vec![h("g-over"), tag(&["p", &somebody])], "", at(3));
         assert_eq!(answer(kick).await, accepted, "on {on}");

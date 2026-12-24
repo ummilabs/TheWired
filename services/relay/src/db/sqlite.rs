@@ -400,13 +400,7 @@ pub async fn store_event_flagged(
     event: &Event,
     self_published: bool,
 ) -> anyhow::Result<bool> {
-    // NIP-01: an addressable event without `d` has the empty-string address
-    // (NULL would escape the unique index; audit 2026-10).
-    let d_tag = match event.get_tag_value("d") {
-        Some(d) => Some(d),
-        None if is_addressable(event.kind) => Some(String::new()),
-        None => None,
-    };
+    let d_tag = stored_d_tag(event);
     let mut tx = pool.begin().await?;
 
     // Supersede an older version, or — NIP-01 tie-break — one with the same
@@ -441,6 +435,24 @@ pub async fn store_event_flagged(
     let inserted = insert_event(&mut tx, event, d_tag.as_deref(), self_published).await?;
     tx.commit().await?;
     Ok(inserted)
+}
+
+/// NIP-01: an addressable event without `d` has the empty-string address (NULL
+/// would escape the unique index; audit 2026-10).
+fn stored_d_tag(event: &Event) -> Option<String> {
+    match event.get_tag_value("d") {
+        Some(d) => Some(d),
+        None if is_addressable(event.kind) => Some(String::new()),
+        None => None,
+    }
+}
+
+/// Store an event as part of a larger change, which is not made when the event
+/// cannot be stored.
+pub(super) async fn store_within(tx: &mut SqliteConnection, event: &Event) -> anyhow::Result<()> {
+    let stored = insert_event(tx, event, stored_d_tag(event).as_deref(), false).await?;
+    anyhow::ensure!(stored, "event {} was not stored", event.id);
+    Ok(())
 }
 
 /// Insert one row and its tag index, unless its id is stored or a recorded
@@ -960,40 +972,64 @@ pub async fn is_deleted(pool: &SqlitePool, event: &Event) -> anyhow::Result<bool
 /// Delete an event by id. A NIP-62 request to vanish stays: a kind 5 against
 /// one has no effect (see the Postgres twin).
 pub async fn delete_event(pool: &SqlitePool, event_id: &str) -> anyhow::Result<bool> {
-    let r = sqlx::query("DELETE FROM events WHERE id = ? AND (kind <> ? OR h_tag IS NOT NULL)")
-        .bind(event_id)
-        .bind(KIND_VANISH)
-        .execute(pool)
-        .await?;
-    Ok(r.rows_affected() > 0)
+    Ok(delete_events(&mut *pool.acquire().await?, &[event_id]).await? > 0)
 }
 
-/// Unconditionally delete the addressable event for `(kind, pubkey, d_tag)`
-/// (relay re-publishing its own group metadata; same-second replace).
-pub async fn replace_addressable(
+async fn delete_events(conn: &mut SqliteConnection, ids: &[&str]) -> sqlx::Result<u64> {
+    let mut deleted = 0;
+    for id in ids {
+        deleted += sqlx::query("DELETE FROM events WHERE id = ? AND (kind <> ? OR h_tag IS NOT NULL)")
+            .bind(id)
+            .bind(KIND_VANISH)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    Ok(deleted)
+}
+
+/// Carry out a deletion (kind 5 or 9005) and store it, all of it or nothing
+/// (same contract as the Postgres store).
+pub async fn delete_and_store(
     pool: &SqlitePool,
-    kind: i32,
-    pubkey: &str,
-    d_tag: &str,
-) -> anyhow::Result<()> {
+    deletion: &Event,
+    ids: &[&str],
+    addresses: &[(i32, &str)],
+) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let mut removed = delete_events(&mut tx, ids).await?;
+    for (kind, d_tag) in addresses {
+        removed += delete_addressable_upto(&mut tx, *kind, &deletion.pubkey, d_tag, deletion.created_at).await?;
+    }
+    store_within(&mut tx, deletion).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// Store an addressable event in place of any other at its address, whatever
+/// their dates (what the relay signs itself; see the Postgres twin).
+pub async fn replace_addressable(pool: &SqlitePool, event: &Event) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM events WHERE kind = ? AND pubkey = ? AND d_tag = ?")
-        .bind(kind)
-        .bind(pubkey)
-        .bind(d_tag)
-        .execute(pool)
+        .bind(event.kind)
+        .bind(&event.pubkey)
+        .bind(stored_d_tag(event))
+        .execute(&mut *tx)
         .await?;
+    store_within(&mut tx, event).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// NIP-09 `a`-tag deletion: delete the addressable event for `(kind, pubkey,
 /// d_tag)` only if created at or before `created_at`. Returns rows removed.
-pub async fn delete_addressable_upto(
-    pool: &SqlitePool,
+async fn delete_addressable_upto(
+    conn: &mut SqliteConnection,
     kind: i32,
     pubkey: &str,
     d_tag: &str,
     created_at: i64,
-) -> anyhow::Result<u64> {
+) -> sqlx::Result<u64> {
     let r = sqlx::query(
         "DELETE FROM events WHERE kind = ? AND pubkey = ? AND d_tag = ? AND created_at <= ?",
     )
@@ -1001,7 +1037,7 @@ pub async fn delete_addressable_upto(
     .bind(pubkey)
     .bind(d_tag)
     .bind(created_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(r.rows_affected())
 }
