@@ -75,6 +75,7 @@ export function ChatView() {
   // Deleting other members' messages: admins and the creator, plus (platform
   // spaces) any role granted MANAGE_MESSAGES here — the relay checks the same roles.
   const canModDelete = mayModDelete(activeSpace, myPubkey, can("MANAGE_MESSAGES", channelIdPart));
+  const mayAttach = canSend && canAttachFiles && !encrypted;
   const { openUserPopover } = useUserPopover();
   const { scrollPaddingPx } = usePlaybackBarSpacing();
 
@@ -120,6 +121,11 @@ export function ChatView() {
     context: { kind: "space", spaceId: activeSpaceId ?? "", gateable: mediaGateable },
     onContextChange: "drop",
     scope: conversation,
+    // A file is uploaded unencrypted the moment it is pasted or dropped.
+    divert: () => {
+      if (!mayAttach) setActionError("Files cannot be sent here.");
+      return !mayAttach;
+    },
   });
 
   // A message still sending renders its own just-uploaded space media.
@@ -302,7 +308,7 @@ export function ChatView() {
   return (
     <div ref={upload.dropZoneRef} className="relative flex flex-1 flex-col overflow-hidden">
       {/* Drag overlay — covers the entire chat view */}
-      {upload.dragOver && (
+      {upload.dragOver && mayAttach && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-primary/40 bg-primary/[0.06] backdrop-blur-[1px]">
           <div className="rounded-xl bg-surface/80 px-6 py-4 text-center shadow-lg border border-primary/20">
             <p className="text-sm font-medium text-primary">Drop files to attach</p>
