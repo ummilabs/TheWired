@@ -39,7 +39,7 @@ interface Resolved {
 const MAX_HINTS = 3;
 
 /** Merge sanitized untrusted relay hints with the default profile relays. */
-function withHints(relays?: string[]): string[] {
+export function withHints(relays?: string[]): string[] {
   if (!relays || relays.length === 0) return PROFILE_RELAYS;
   // Relay hints ride along inside attacker-authored events; drop anything that
   // points at a private/loopback address (SSRF) before we dial it.
