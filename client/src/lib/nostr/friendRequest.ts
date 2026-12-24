@@ -1,3 +1,4 @@
+import type { UnknownAction } from "@reduxjs/toolkit";
 import { buildRumor, createGiftWrappedDM, createSelfWrap } from "./giftWrap";
 import { relayManager } from "./relayManager";
 import { recipientTargets, selfWrapTargets, APP_RELAY_URL } from "./dmRelayList";
@@ -5,14 +6,17 @@ import { publishOutbox } from "./publishOutbox";
 import { store } from "@/store";
 import {
   addFriendRequest,
-  acceptFriendRequest,
-  markOutgoingAccepted,
+  applyAcceptWrap,
   declineFriendRequest,
   cancelFriendRequest,
   removeFriend,
   clearRemovedPubkey,
+  clearFriendDue,
+  requestOf,
 } from "@/store/slices/friendRequestSlice";
 import { addKnownFollower } from "@/store/slices/identitySlice";
+import { decryptQueue } from "./decryptQueue";
+import { evaluateFriendRequestNotification, evaluateFriendAcceptNotification } from "./notificationEvaluator";
 import { followUser, unfollowUser } from "./follow";
 import { BOOTSTRAP_RELAYS } from "./constants";
 
@@ -30,7 +34,7 @@ async function publishFriendWrap(
   partnerPubkey: string,
   type: FriendWrapType,
   content = "",
-): Promise<{ selfWrapId: string; createdAt: number }> {
+): Promise<{ wrapId: string; rumorId: string; createdAt: number }> {
   const rumor = await buildRumor(myPubkey, partnerPubkey, content, [["type", type]]);
   const { wrap: recipientWrap } = await createGiftWrappedDM(content, partnerPubkey, undefined, rumor);
   const { wrap: selfWrap } = await createSelfWrap(content, partnerPubkey, undefined, rumor);
@@ -54,7 +58,61 @@ async function publishFriendWrap(
     relayManager.publish(recipientWrap, BOOTSTRAP_RELAYS);
   }
 
-  return { selfWrapId: selfWrap.id, createdAt: rumor.created_at };
+  // What follows is about the rows of this account.
+  if (store.getState().identity.pubkey !== myPubkey) throw new Error("The account was switched");
+  return { wrapId: selfWrap.id, rumorId: rumor.id, createdAt: rumor.created_at };
+}
+
+/** What I asked them, and what they asked me. */
+function requestsWith(pubkey: string) {
+  const { friendRequests } = store.getState();
+  return { mine: requestOf(friendRequests, pubkey, "outgoing"), theirs: requestOf(friendRequests, pubkey, "incoming") };
+}
+
+/**
+ * Take in what was said between somebody and me: say what is new about it, and
+ * have the app do its part. Everything is read from the rows, before and
+ * after, so it does not matter which wrap came first.
+ */
+export function applyFriendChange(pubkey: string, change: UnknownAction): void {
+  const before = requestsWith(pubkey);
+  store.dispatch(change);
+  const { mine, theirs } = requestsWith(pubkey);
+  if (mine?.due || theirs?.due) {
+    store.dispatch(addKnownFollower(pubkey));
+    void sendWhatIsDue();
+  }
+  // Asking again while the last one waits for an answer is no news.
+  if (theirs?.status === "pending" && before.theirs?.status !== "pending") {
+    evaluateFriendRequestNotification(pubkey, theirs.message, theirs.createdAt, theirs.rumorId ?? theirs.id);
+  }
+  const yes = store.getState().friendRequests.claims.find((c) => c.pubkey === pubkey);
+  if (yes && mine?.acceptedAt && !before.mine?.acceptedAt) {
+    evaluateFriendAcceptNotification(pubkey, yes.createdAt, yes.rumorId);
+  }
+}
+
+/**
+ * What the app sends on its own: the answer to a friend who asked as well, or
+ * again, and the follow that goes with a friendship. It waits until the stored
+ * wraps have been read, because a removal can be among them, and is decided
+ * from the rows as they stand then. Each is tried once.
+ */
+export async function sendWhatIsDue(): Promise<void> {
+  await decryptQueue.drained();
+  for (;;) {
+    const pubkey = store.getState().friendRequests.requests.find((r) => r.due)?.pubkey;
+    if (!pubkey || !decryptQueue.caughtUp || !relayManager.isConnected(APP_RELAY_URL)) return;
+    store.dispatch(clearFriendDue(pubkey));
+    const { mine, theirs } = requestsWith(pubkey);
+    try {
+      // No yes since they asked, neither mine nor theirs: they wait for mine.
+      if (theirs && theirs.createdAt > Math.max(theirs.acceptedAt ?? 0, mine?.acceptedAt ?? 0)) await acceptFriendRequestAction(pubkey);
+      else await followUser(pubkey);
+    } catch (err) {
+      console.error("[FriendReq] The app's own part for a friend failed:", err);
+    }
+  }
 }
 
 /**
@@ -73,51 +131,22 @@ export async function sendFriendRequest(
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
 
-  const { requests, removedPubkeys } = store.getState().friendRequests;
-
   // Clear from removed list so this pubkey can be re-friended
-  if (removedPubkeys.includes(recipientPubkey)) {
-    store.dispatch(clearRemovedPubkey(recipientPubkey));
-  }
+  store.dispatch(clearRemovedPubkey(recipientPubkey));
 
+  const { mine, theirs } = requestsWith(recipientPubkey);
   // Auto-accept: if they already sent us a request, accept it instead
-  const pendingIncoming = requests.find(
-    (r) =>
-      r.pubkey === recipientPubkey &&
-      r.direction === "incoming" &&
-      r.status === "pending",
-  );
-  if (pendingIncoming) {
-    await acceptFriendRequestAction(recipientPubkey);
-    return;
-  }
-
+  if (theirs?.status === "pending") return acceptFriendRequestAction(recipientPubkey);
   // Dedup: already friends, or a request is already out to them — nothing to send
-  const alreadyResolved = requests.some(
-    (r) =>
-      r.pubkey === recipientPubkey &&
-      (r.status === "accepted" || (r.direction === "outgoing" && r.status === "pending")),
-  );
-  if (alreadyResolved) return;
+  if (mine || theirs?.status === "accepted") return;
 
   const content = message ?? "";
-  const { selfWrapId, createdAt } = await publishFriendWrap(
-    myPubkey,
-    recipientPubkey,
-    "friend_request",
-    content,
-  );
+  const { wrapId, ...said } = await publishFriendWrap(myPubkey, recipientPubkey, "friend_request", content);
 
-  // Optimistic local dispatch
-  store.dispatch(
-    addFriendRequest({
-      id: selfWrapId,
-      pubkey: recipientPubkey,
-      message: content,
-      createdAt,
-      status: "pending",
-      direction: "outgoing",
-    }),
+  // Optimistic local dispatch. They may have said yes before.
+  applyFriendChange(
+    recipientPubkey,
+    addFriendRequest({ ...said, id: wrapId, pubkey: recipientPubkey, message: content, status: "pending", direction: "outgoing" }),
   );
 }
 
@@ -133,26 +162,22 @@ export async function acceptFriendRequestAction(
   if (!myPubkey) throw new Error("Not logged in");
 
   // Clear from removed list if previously unfriended
-  const { removedPubkeys } = store.getState().friendRequests;
-  if (removedPubkeys.includes(requesterPubkey)) {
-    store.dispatch(clearRemovedPubkey(requesterPubkey));
-  }
+  store.dispatch(clearRemovedPubkey(requesterPubkey));
 
-  await publishFriendWrap(myPubkey, requesterPubkey, "friend_request_accept");
+  const said = await publishFriendWrap(myPubkey, requesterPubkey, "friend_request_accept");
 
-  // Update local state
-  store.dispatch(acceptFriendRequest(requesterPubkey));
-  store.dispatch(markOutgoingAccepted(requesterPubkey));
+  // Update local state. This answers the request that is here, also when their
+  // clock is ahead of ours.
+  const createdAt = Math.max(said.createdAt, requestsWith(requesterPubkey).theirs?.createdAt ?? 0);
+  store.dispatch(applyAcceptWrap({ ...said, createdAt, pubkey: requesterPubkey, direction: "incoming" }));
+  store.dispatch(clearFriendDue(requesterPubkey));
   store.dispatch(addKnownFollower(requesterPubkey));
 
   // Auto-follow: friending implies following
-  const currentFollows = store.getState().identity.followList;
-  if (!currentFollows.includes(requesterPubkey)) {
-    try {
-      await followUser(requesterPubkey);
-    } catch (err) {
-      console.error("[FriendReq] Auto-follow failed after accept:", err);
-    }
+  try {
+    await followUser(requesterPubkey);
+  } catch (err) {
+    console.error("[FriendReq] Auto-follow failed after accept:", err);
   }
 }
 
@@ -187,16 +212,15 @@ export async function removeFriendAction(pubkey: string): Promise<void> {
     console.error("[FriendRequest] Failed to send remove wrap:", err);
     // Still proceed with local removal
   }
+  if (store.getState().identity.pubkey !== myPubkey) return;
 
   // Unfollow
-  const currentFollows = store.getState().identity.followList;
-  if (currentFollows.includes(pubkey)) {
-    try {
-      await unfollowUser(pubkey);
-    } catch (err) {
-      console.error("[FriendRequest] Unfollow failed during unfriend:", err);
-    }
+  try {
+    await unfollowUser(pubkey);
+  } catch (err) {
+    console.error("[FriendRequest] Unfollow failed during unfriend:", err);
   }
+  if (store.getState().identity.pubkey !== myPubkey) return;
 
   // Remove friend request state (also adds to removedPubkeys to prevent relay resurrection)
   store.dispatch(removeFriend(pubkey));

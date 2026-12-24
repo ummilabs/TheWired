@@ -2,6 +2,8 @@ import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
 export interface FriendRequest {
   id: string;
+  /** The request's own id, the same on every device. */
+  rumorId?: string;
   pubkey: string;
   message: string;
   /** Rumor `created_at` of the wrap that produced this row (seconds). Used to
@@ -9,16 +11,31 @@ export interface FriendRequest {
   createdAt: number;
   status: "pending" | "accepted" | "declined";
   direction: "incoming" | "outgoing";
+  /** When this request got its yes (rumor seconds): mine if it is theirs,
+   *  theirs if it is mine. 0: it has none. */
+  acceptedAt?: number;
+  /** Friends, and the app has not done its own part yet (`sendWhatIsDue`). */
+  due?: boolean;
 }
 
-interface FriendRequestState {
+/** Somebody said yes to me. It counts once there is a request of mine. */
+interface AcceptClaim {
+  pubkey: string;
+  rumorId: string;
+  createdAt: number;
+}
+
+export interface FriendRequestState {
   requests: FriendRequest[];
+  /** The newest yes of each person. One that answers no request of mine is
+   *  shown nowhere. */
+  claims: AcceptClaim[];
   processedWrapIds: string[];
   /** Pubkeys whose friendship was explicitly removed or cancelled.
    *  Prevents relay re-delivery from resurrecting removed friendships. */
   removedPubkeys: string[];
-  /** When (rumor seconds) each pubkey in `removedPubkeys` was removed. A wrap
-   *  older than this is a stale replay; a newer one is a genuine new cycle.
+  /** When (rumor seconds) each pubkey was last removed. A wrap older than this
+   *  is a stale replay; a newer one is a genuine new cycle.
    *  Pubkeys persisted before this field existed have no entry and keep the
    *  legacy "always stale" behaviour. */
   removedAt: Record<string, number>;
@@ -26,6 +43,7 @@ interface FriendRequestState {
 
 const initialState: FriendRequestState = {
   requests: [],
+  claims: [],
   processedWrapIds: [],
   removedPubkeys: [],
   removedAt: {},
@@ -33,6 +51,9 @@ const initialState: FriendRequestState = {
 
 const MAX_WRAP_IDS = 3000;
 const TRIM_WRAP_IDS_TO = 2000;
+const MAX_CLAIMS = 200;
+
+const nowSec = () => Math.round(Date.now() / 1000);
 
 function trackWrapId(state: FriendRequestState, id: string): boolean {
   if (state.processedWrapIds.includes(id)) return false;
@@ -43,18 +64,45 @@ function trackWrapId(state: FriendRequestState, id: string): boolean {
   return true;
 }
 
-/** Once any row for a pubkey is accepted the pair is friends: resolve the
- *  sibling pending row too so the requests UI can't show a stale card. */
-function acceptSiblingPending(state: FriendRequestState, pubkey: string): void {
-  for (const r of state.requests) {
-    if (r.pubkey === pubkey && r.status === "pending") r.status = "accepted";
+/** What I asked them (`outgoing`), or they asked me (`incoming`). */
+export function requestOf(
+  state: Pick<FriendRequestState, "requests">,
+  pubkey: string,
+  direction: FriendRequest["direction"],
+): FriendRequest | undefined {
+  return state.requests.find((r) => r.pubkey === pubkey && r.direction === direction);
+}
+
+/** An accepted row that does not say when (from an earlier version): when it
+ *  was made, as far as anybody can tell. */
+const dated = (r: FriendRequest): FriendRequest => ({
+  ...r,
+  acceptedAt: r.acceptedAt ?? (r.status === "accepted" ? r.createdAt : 0),
+});
+
+/**
+ * Are we friends? If I said yes to them, or if I asked and they said yes or
+ * asked as well. This follows from what was said and when, never from the order
+ * the wraps came in: what a removal ended is not in the state any more.
+ */
+function settle(state: FriendRequestState, pubkey: string): void {
+  const mine = requestOf(state, pubkey, "outgoing");
+  const theirs = requestOf(state, pubkey, "incoming");
+  const claim = state.claims.find((c) => c.pubkey === pubkey);
+  if (mine && claim) mine.acceptedAt = Math.max(mine.acceptedAt ?? 0, claim.createdAt);
+  const friends = !!(theirs?.acceptedAt || (mine && (mine.acceptedAt || (theirs && theirs.status !== "declined"))));
+  for (const r of [mine, theirs]) {
+    if (!r || friends === (r.status === "accepted")) continue;
+    r.status = friends ? "accepted" : "pending";
+    r.due = friends;
   }
 }
 
+/** A removal ends what was said before it, also what comes in later. */
 function markRemoved(state: FriendRequestState, pubkey: string, at: number): void {
   if (!state.removedPubkeys.includes(pubkey)) state.removedPubkeys.push(pubkey);
-  const prev = state.removedAt[pubkey];
-  if (prev === undefined || at > prev) state.removedAt[pubkey] = at;
+  state.removedAt[pubkey] = Math.max(at, state.removedAt[pubkey] ?? 0);
+  state.claims = state.claims.filter((c) => c.pubkey !== pubkey || c.createdAt > at);
 }
 
 /**
@@ -67,113 +115,73 @@ export function isStaleAfterRemoval(
   pubkey: string,
   createdAt: number,
 ): boolean {
-  if (!state.removedPubkeys.includes(pubkey)) return false;
   const at = state.removedAt[pubkey];
-  if (at === undefined) return true; // legacy entry without a timestamp
-  return createdAt <= at;
+  // A legacy entry has no timestamp.
+  return at === undefined ? state.removedPubkeys.includes(pubkey) : createdAt <= at;
 }
 
 export const friendRequestSlice = createSlice({
   name: "friendRequests",
   initialState,
   reducers: {
+    /** One row per pubkey+direction. A newer request replaces an older one
+     *  (sent again, or asked again after a no) and keeps the yes it got. An
+     *  OLDER one is a relay replay and changes nothing. */
     addFriendRequest(state, action: PayloadAction<FriendRequest>) {
       const req = action.payload;
-
-      // Dedup by wrap ID
-      if (!trackWrapId(state, req.id)) return;
-
-      // One row per pubkey+direction. A newer wrap replaces an older row
-      // (covers re-sent requests and decline → re-request cycles). An OLDER
-      // wrap never replaces a resolved row — that's a relay replay of the
-      // original request arriving after the accept that already resolved it.
-      const existingIdx = state.requests.findIndex(
-        (r) => r.pubkey === req.pubkey && r.direction === req.direction,
-      );
-      if (existingIdx >= 0) {
-        const existing = state.requests[existingIdx];
-        if (req.createdAt > existing.createdAt) {
-          state.requests[existingIdx] = req;
-        }
-        return;
-      }
-
-      state.requests.push(req);
-    },
-
-    acceptFriendRequest(state, action: PayloadAction<string>) {
-      const pubkey = action.payload;
-      const req = state.requests.find(
-        (r) => r.pubkey === pubkey && r.direction === "incoming" && r.status === "pending",
-      );
-      if (!req) return;
-      req.status = "accepted";
-      acceptSiblingPending(state, pubkey);
+      if (!trackWrapId(state, req.id) || isStaleAfterRemoval(state, req.pubkey, req.createdAt)) return;
+      const row = requestOf(state, req.pubkey, req.direction);
+      if (!row) state.requests.push(dated(req));
+      else if (req.createdAt > row.createdAt) Object.assign(row, req);
+      settle(state, req.pubkey);
     },
 
     declineFriendRequest(state, action: PayloadAction<string>) {
-      const pubkey = action.payload;
-      const req = state.requests.find(
-        (r) => r.pubkey === pubkey && r.direction === "incoming" && r.status === "pending",
-      );
-      if (req) req.status = "declined";
-    },
-
-    markOutgoingAccepted(state, action: PayloadAction<string>) {
-      const pubkey = action.payload;
-      const req = state.requests.find(
-        (r) => r.pubkey === pubkey && r.direction === "outgoing" && r.status === "pending",
-      );
-      if (!req) return;
-      req.status = "accepted";
-      acceptSiblingPending(state, pubkey);
+      const req = requestOf(state, action.payload, "incoming");
+      if (req?.status === "pending") req.status = "declined";
     },
 
     /**
-     * Apply a `friend_request_accept` wrap. `direction` names the row it
-     * resolves: "incoming" for our own self-wrap echo (we accepted their
-     * request on another device), "outgoing" for the peer accepting ours.
-     * If that row doesn't exist yet (fresh device, newest-first replay) it is
-     * created already accepted so the later-arriving request can't reopen it.
+     * Apply a `friend_request_accept`. `direction` names the row it answers:
+     * "incoming" for mine (given here, or on another device), which makes the
+     * row already accepted when the request is not here (yet). "outgoing" for
+     * theirs, which is only a claim while there is no request of mine.
      */
     applyAcceptWrap(
       state,
-      action: PayloadAction<{
-        pubkey: string;
-        direction: FriendRequest["direction"];
-        wrapId: string;
-        createdAt: number;
-      }>,
+      action: PayloadAction<AcceptClaim & { direction: FriendRequest["direction"]; wrapId: string }>,
     ) {
-      const { pubkey, direction, wrapId, createdAt } = action.payload;
-      const row = state.requests.find((r) => r.pubkey === pubkey && r.direction === direction);
-      if (row) {
-        row.status = "accepted";
-      } else {
-        state.requests.push({
-          id: wrapId,
-          pubkey,
-          message: "",
-          createdAt,
-          status: "accepted",
-          direction,
-        });
+      const { pubkey, rumorId, createdAt, direction, wrapId } = action.payload;
+      if (!trackWrapId(state, wrapId) || isStaleAfterRemoval(state, pubkey, createdAt)) return;
+      if (direction === "incoming") {
+        let row = requestOf(state, pubkey, direction);
+        if (!row) {
+          state.requests.push({ id: wrapId, pubkey, message: "", createdAt, status: "pending", direction });
+          row = requestOf(state, pubkey, direction)!;
+        }
+        row.acceptedAt = Math.max(row.acceptedAt ?? 0, createdAt);
+      } else if (!state.claims.some((c) => c.pubkey === pubkey && c.createdAt >= createdAt)) {
+        state.claims = [...state.claims.filter((c) => c.pubkey !== pubkey), { pubkey, rumorId, createdAt }].slice(-MAX_CLAIMS);
       }
-      acceptSiblingPending(state, pubkey);
+      settle(state, pubkey);
     },
 
     /**
      * Apply a `friend_request_remove` wrap (ours from another device, or the
-     * peer's). Rows newer than the removal belong to a later re-friend cycle
-     * and survive; everything older is cleared. The removal time is recorded
+     * peer's). What is newer than the removal belongs to a later re-friend cycle
+     * and survives; everything older is cleared. The removal time is recorded
      * so older replays of requests/accepts are recognised as stale.
      */
-    applyRemoveWrap(state, action: PayloadAction<{ pubkey: string; createdAt: number }>) {
-      const { pubkey, createdAt } = action.payload;
-      state.requests = state.requests.filter(
-        (r) => r.pubkey !== pubkey || r.createdAt > createdAt,
-      );
+    applyRemoveWrap(state, action: PayloadAction<{ pubkey: string; createdAt: number; wrapId: string }>) {
+      const { pubkey, createdAt, wrapId } = action.payload;
+      if (!trackWrapId(state, wrapId)) return;
       markRemoved(state, pubkey, createdAt);
+      state.requests = state.requests.filter((r) => {
+        if (r.pubkey !== pubkey) return true;
+        if ((r.acceptedAt ?? 0) <= createdAt) r.acceptedAt = 0;
+        return r.createdAt > createdAt || (r.direction === "incoming" && !!r.acceptedAt);
+      });
+      settle(state, pubkey);
     },
 
     cancelFriendRequest(state, action: PayloadAction<string>) {
@@ -182,7 +190,7 @@ export const friendRequestSlice = createSlice({
         (r) => !(r.pubkey === pubkey && r.direction === "outgoing" && r.status === "pending"),
       );
       // Track so relay re-delivery doesn't resurrect the cancelled request
-      markRemoved(state, pubkey, Math.round(Date.now() / 1000));
+      markRemoved(state, pubkey, nowSec());
     },
 
     /** Remove friend — clears ALL requests for this pubkey (both directions, any status)
@@ -190,49 +198,40 @@ export const friendRequestSlice = createSlice({
     removeFriend(state, action: PayloadAction<string>) {
       const pubkey = action.payload;
       state.requests = state.requests.filter((r) => r.pubkey !== pubkey);
-      markRemoved(state, pubkey, Math.round(Date.now() / 1000));
+      markRemoved(state, pubkey, nowSec());
     },
 
-    /** Clear a pubkey from the removed list (when user explicitly re-sends a request) */
+    /** Clear a pubkey from the removed list (when user explicitly re-sends a
+     *  request). What was said before the removal stays stale. The removal is in
+     *  the past, whatever the clock of the other side says (and not in this
+     *  second, or the request of this second would count as stale). */
     clearRemovedPubkey(state, action: PayloadAction<string>) {
-      state.removedPubkeys = state.removedPubkeys.filter((pk) => pk !== action.payload);
-      delete state.removedAt[action.payload];
+      const pubkey = action.payload;
+      state.removedPubkeys = state.removedPubkeys.filter((pk) => pk !== pubkey);
+      const at = state.removedAt[pubkey];
+      if (at) state.removedAt[pubkey] = Math.min(at, nowSec() - 2);
     },
 
-    /** Track a wrap ID as processed (used by accept wraps that don't go through addFriendRequest) */
-    addProcessedWrapId(state, action: PayloadAction<string>) {
-      trackWrapId(state, action.payload);
+    /** The app did its own part for this friend. */
+    clearFriendDue(state, action: PayloadAction<string>) {
+      for (const r of state.requests) if (r.pubkey === action.payload) r.due = false;
     },
 
-    restoreFriendRequestState(
-      state,
-      action: PayloadAction<{
-        requests?: FriendRequest[];
-        processedWrapIds?: string[];
-        removedPubkeys?: string[];
-        removedAt?: Record<string, number>;
-      }>,
-    ) {
-      if (action.payload.requests) state.requests = action.payload.requests;
-      if (action.payload.processedWrapIds)
-        state.processedWrapIds = action.payload.processedWrapIds;
-      if (action.payload.removedPubkeys)
-        state.removedPubkeys = action.payload.removedPubkeys;
-      if (action.payload.removedAt) state.removedAt = action.payload.removedAt;
+    restoreFriendRequestState(state, action: PayloadAction<Partial<FriendRequestState>>) {
+      Object.assign(state, action.payload);
+      state.requests = state.requests.map(dated);
     },
   },
 });
 
 export const {
   addFriendRequest,
-  acceptFriendRequest,
   declineFriendRequest,
-  markOutgoingAccepted,
   applyAcceptWrap,
   applyRemoveWrap,
   cancelFriendRequest,
   removeFriend,
   clearRemovedPubkey,
-  addProcessedWrapId,
+  clearFriendDue,
   restoreFriendRequestState,
 } = friendRequestSlice.actions;

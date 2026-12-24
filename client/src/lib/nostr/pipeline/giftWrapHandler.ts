@@ -11,11 +11,11 @@ import { isSecretPersistEnabled } from "../secretStore";
 import { evaluateDMNotification } from "../notificationEvaluator";
 import { deliverMediaKey } from "../../webrtc/e2ee/mediaKeyInbox";
 import type { PipelineContext } from "./types";
-import type { createFriendWrapHandlers } from "./friendWraps";
+import { handleFriendWrap } from "./friendWraps";
 import type { createCallWrapHandlers } from "./callWraps";
 
 /** The per-feature rumor handlers the gift-wrap router hands off to. */
-export type WrapHandlers = ReturnType<typeof createFriendWrapHandlers> & ReturnType<typeof createCallWrapHandlers>;
+export type WrapHandlers = ReturnType<typeof createCallWrapHandlers>;
 
 /**
  * Gift wraps (kind 1059): decrypt, validate, and route the rumor to DMs,
@@ -28,9 +28,6 @@ export type WrapHandlers = ReturnType<typeof createFriendWrapHandlers> & ReturnT
 export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandlers) {
   const { dispatch, getState, dedup } = ctx;
     const {
-      handleFriendRequestWrap,
-      handleFriendAcceptWrap,
-      handleFriendRemoveWrap,
       handleCallInviteWrap,
       handleCallDeclineWrap,
       handleCallMissedWrap,
@@ -48,13 +45,14 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
   /** Handle incoming gift wrap (kind:1059) — decrypt and route to DM or friend request.
    *  `receivedAt` (unix seconds) is when the wrap reached the decrypt queue:
    *  expiry is judged against it, so a wrap that waited behind a slow signer
-   *  (a NIP-46 bunker decrypts one at a time) is not rejected for the wait. */
-  async function handleGiftWrap(event: NostrEvent, receivedAt: number = Math.floor(Date.now() / 1000)): Promise<void> {
+   *  (a NIP-46 bunker decrypts one at a time) is not rejected for the wait.
+   *  Answers `false` when the wrap could not be opened now. */
+  async function handleGiftWrap(event: NostrEvent, receivedAt: number = Math.floor(Date.now() / 1000)): Promise<false | void> {
     const myPubkey = getState().identity.pubkey;
     if (!myPubkey) {
       // Not logged in (yet): nothing about the wrap was judged — let a later copy in.
       dedup.unmarkSeen(event.id);
-      return;
+      return false;
     }
 
     // Only process wraps addressed to us. Recipient wraps from our own sends
@@ -79,13 +77,17 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         now: receivedAt - WRAP_EXPIRY_SKEW_SEC,
       });
     } catch (err) {
-      if (err instanceof GiftWrapRejectedError || (err as { name?: string })?.name === "GiftWrapRejectedError") {
+      const refused = err instanceof GiftWrapRejectedError || (err as { name?: string })?.name === "GiftWrapRejectedError";
+      if (refused && getState().identity.pubkey === myPubkey) {
         dispatch(markDMWrapProcessed(event.id));
-      } else {
-        dedup.unmarkSeen(event.id);
+        return;
       }
-      return;
+      dedup.unmarkSeen(event.id);
+      return false;
     }
+    // The account was switched while the wrap was opened: what is in it is not
+    // for the one that is signed in now.
+    if (getState().identity.pubkey !== myPubkey) return;
 
     try {
 
@@ -119,13 +121,9 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
           // it as a chat bubble.
           return;
         case "friend_request":
-          handleFriendRequestWrap(dm, myPubkey);
-          return;
         case "friend_request_accept":
-          handleFriendAcceptWrap(dm, myPubkey);
-          return;
         case "friend_request_remove":
-          handleFriendRemoveWrap(dm, myPubkey);
+          handleFriendWrap(w, myPubkey, nowSec);
           return;
         case "call_invite":
           handleCallInviteWrap(dm, myPubkey);

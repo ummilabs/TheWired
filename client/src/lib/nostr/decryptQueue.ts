@@ -20,6 +20,9 @@ function concurrencyForSigner(): number {
   }
 }
 
+/** How often `drained` looks again. */
+const CHECK_MS = 300;
+
 /**
  * Concurrency-limited queue for gift-wrap (kind:1059) decryption (audit #4/#25).
  * The pipeline submits wraps fire-and-forget; the queue defers them and runs at
@@ -29,13 +32,20 @@ function concurrencyForSigner(): number {
  */
 /** Handler for one queued wrap. `receivedAt` (unix seconds) is when the wrap
  *  reached the queue: expiry is judged against it, not against the moment a
- *  slow signer finally gets to the wrap (DM_WIRE_CONTRACT §5). */
-type WrapHandler = (event: NostrEvent, receivedAt: number) => Promise<void> | void;
+ *  slow signer finally gets to the wrap (DM_WIRE_CONTRACT §5). It answers
+ *  `false` for a wrap it could not open now and wants to see again. */
+type WrapHandler = (event: NostrEvent, receivedAt: number) => Promise<boolean | void> | boolean | void;
 
 class DecryptQueue {
   private queue: { event: NostrEvent; receivedAt: number }[] = [];
   private active = 0;
   private handler: WrapHandler | null = null;
+
+  /** Ids of the wraps this session has opened. */
+  readonly opened = new Set<string>();
+  /** Has this session read everything the app relay had stored for us? The
+   *  inbox reconcile sets it (features/dm/dmSync.ts). */
+  caughtUp = false;
 
   /** Wired once by eventPipeline at module init. */
   setHandler(handler: WrapHandler): void {
@@ -54,10 +64,19 @@ class DecryptQueue {
    *  but self-guard on identity. */
   clear(): void {
     this.queue = [];
+    this.opened.clear();
+    this.caughtUp = false;
   }
 
   get pendingCount(): number {
     return this.queue.length;
+  }
+
+  /** Resolves when no wrap waits or is being opened any more, or after `maxMs`. */
+  async drained(maxMs = Infinity): Promise<void> {
+    const end = Date.now() + maxMs;
+    do await new Promise((r) => setTimeout(r, CHECK_MS));
+    while (this.active + this.queue.length > 0 && Date.now() < end);
   }
 
   private pump(): void {
@@ -66,6 +85,9 @@ class DecryptQueue {
       const { event, receivedAt } = this.queue.shift()!;
       this.active++;
       Promise.resolve(this.handler?.(event, receivedAt))
+        .then((ok) => {
+          if (ok !== false) this.opened.add(event.id);
+        })
         .catch(() => {
           /* handler self-handles errors; never let one wrap wedge the queue */
         })

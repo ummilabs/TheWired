@@ -80,9 +80,6 @@ vi.mock("@/features/music/savedVersionSync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/savedVersionSync")>()),
   notifyMusicUpdate: (addr: string) => h.call("notifyMusicUpdate", addr),
 }));
-vi.mock("@/lib/nostr/friendRequest", () => ({
-  acceptFriendRequestAction: async (pk: string) => h.call("acceptFriendRequestAction", pk),
-}));
 vi.mock("@/lib/nostr/follow", () => ({
   followUser: async (pk: string) => h.call("followUser", pk),
   unfollowUser: async () => {},
@@ -1375,20 +1372,15 @@ describe("gift wraps", () => {
       {
         "accept": [
           "unwrapGiftWrap("event:#9002", {"now":1767225540})",
-          "dispatch friendRequests/addProcessedWrapId "#9002"",
-          "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","direction":"outgoing","wrapId":"#9002","createdAt":1767225540}",
-          "dispatch identity/addKnownFollower "#beef"",
-          "followUser("#beef")",
-          "dispatch notifications/addNotification {"id":"friend-accept-#18002","type":"friend_request","title":"Friend request accepted","body":"","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-accept:#beef","read":true,"silent":true,"toastShown":true}",
+          "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","rumorId":"#18002","createdAt":1767225540,"wrapId":"#9002","direction":"outgoing"}",
         ],
         "remove": [
           "unwrapGiftWrap("event:#9003", {"now":1767225540})",
-          "dispatch friendRequests/addProcessedWrapId "#9003"",
-          "dispatch friendRequests/applyRemoveWrap {"pubkey":"#beef","createdAt":1767225540}",
+          "dispatch friendRequests/applyRemoveWrap {"pubkey":"#beef","rumorId":"#18003","createdAt":1767225540,"wrapId":"#9003"}",
         ],
         "request": [
           "unwrapGiftWrap("event:#9001", {"now":1767225540})",
-          "dispatch friendRequests/addFriendRequest {"id":"#9001","pubkey":"#beef","message":"be my friend","createdAt":1767225540,"status":"pending","direction":"incoming"}",
+          "dispatch friendRequests/addFriendRequest {"pubkey":"#beef","rumorId":"#18001","createdAt":1767225540,"id":"#9001","message":"be my friend","status":"pending","direction":"incoming"}",
           "dispatch notifications/addNotification {"id":"friend-req-#18001","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-req:#beef","actionType":"accept_friend","actionTarget":"#beef"}",
         ],
       }
