@@ -1,7 +1,16 @@
 import { getDB } from "@/lib/db/database";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import { store } from "@/store";
-import { draftKeys, isEmptyDraft, onDraftChange, putDraftInFront, unsentAt, type MessageDraft } from "./messageDrafts";
+import {
+  draftAt,
+  draftKeys,
+  isEmptyDraft,
+  onDraftChange,
+  putDraft,
+  putDraftInFront,
+  unsentAt,
+  type MessageDraft,
+} from "./messageDrafts";
 
 /**
  * Unsent messages across restarts: each draft is one row of `user_state`, under
@@ -13,10 +22,14 @@ import { draftKeys, isEmptyDraft, onDraftChange, putDraftInFront, unsentAt, type
  */
 const SAVE_AFTER_MS = 500;
 
+type Row = { key: string; data: MessageDraft };
+
 const waiting = new Set<string>();
 const loaded = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
+/** To the other tabs of the browser. */
+let tabs: BroadcastChannel | undefined;
 
 /** Any part of `<account>:draft:chat:<space>:<channel>` that names an encrypted
  *  space will do. Without an account, no logout would ever clear the row. */
@@ -48,12 +61,23 @@ export function flushDrafts(): void {
 
 async function write(rows: { key: string; draft: MessageDraft }[]): Promise<void> {
   const tx = (await getDB()).transaction("user_state", "readwrite");
+  const gone: Row[] = [];
   for (const { key, draft } of rows) {
     const { text, mentions, emojis, gif } = draft;
-    if (isEmptyDraft(draft)) void tx.store.delete(key);
-    else void tx.store.put({ key, data: { text, mentions, emojis, gif }, _cachedAt: Date.now() });
+    if (isEmptyDraft(draft)) {
+      void tx.store.get(key).then((row) => row && gone.push(row as Row));
+      void tx.store.delete(key);
+    } else void tx.store.put({ key, data: { text, mentions, emojis, gif }, _cachedAt: Date.now() });
   }
   await tx.done;
+  for (const { key, data } of gone) tabs?.postMessage({ key, text: data.text, gif: data.gif?.url });
+}
+
+/** A draft that was sent or deleted in another tab, which had read it from the
+ *  same disk: left here, the next Enter would send it once more. */
+function dropSame({ key, text, gif }: { key: string; text: string; gif?: string }): void {
+  const here = draftAt(key);
+  if (here.text === text && here.gif?.url === gif) putDraft(key, draftAt(""));
 }
 
 /** Once per account while the app runs: after that, memory is ahead of the disk. */
@@ -77,6 +101,10 @@ async function loadDrafts(account: string): Promise<void> {
 export function startDraftStorage(): void {
   if (started) return;
   started = true;
+  if (window.BroadcastChannel) {
+    tabs = new BroadcastChannel("wired:drafts");
+    tabs.onmessage = (event) => dropSame(event.data);
+  }
   draftKeys().forEach(changed);
   onDraftChange(changed);
   window.addEventListener("beforeunload", flushDrafts);

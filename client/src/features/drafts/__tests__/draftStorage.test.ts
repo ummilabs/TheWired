@@ -42,13 +42,31 @@ const aMoment = async () => {
   await rows();
 };
 
+/** Tabs of one browser: what one of them says, the others hear. */
+const said: { key: string; text: string }[] = [];
+class Tabs {
+  static open = new Set<Tabs>();
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  constructor() {
+    Tabs.open.add(this);
+  }
+  postMessage(data: (typeof said)[number]) {
+    said.push(data);
+    for (const tab of Tabs.open) if (tab !== this) tab.onmessage?.({ data });
+  }
+}
+
 beforeEach(async () => {
+  said.length = 0;
+  Tabs.open.clear();
+  vi.stubGlobal("BroadcastChannel", Tabs);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   localStorage.clear();
   await start(null);
   await (await database.getDB()).clear("user_state");
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -181,22 +199,22 @@ describe("unsent messages across restarts", () => {
   });
 });
 
-describe("a message on its way out", () => {
-  /** Press send in `conversation`; the test decides how it ends. */
-  async function send(app: Awaited<ReturnType<typeof start>>, conversation: string) {
-    const { createElement } = await import("react");
-    const { Provider } = await import("react-redux");
-    let end!: { arrive: () => void; fail: () => void };
-    const sent = new Promise<void>((resolve, reject) => { end = { arrive: resolve, fail: () => reject(new Error("no")) }; });
-    const { result, unmount } = renderHook(() => app.useComposer(conversation, null, undefined, { current: null }), {
-      wrapper: ({ children }) => createElement(Provider, { store: app.store, children }),
-    });
-    act(() => result.current.handOver(sent));
-    expect(result.current.value).toBe("");
-    unmount();
-    return end;
-  }
+/** Press send in `conversation`; the test decides how it ends. */
+async function send(app: Awaited<ReturnType<typeof start>>, conversation: string) {
+  const { createElement } = await import("react");
+  const { Provider } = await import("react-redux");
+  let end!: { arrive: () => void; fail: () => void };
+  const sent = new Promise<void>((resolve, reject) => { end = { arrive: resolve, fail: () => reject(new Error("no")) }; });
+  const { result, unmount } = renderHook(() => app.useComposer(conversation, null, undefined, { current: null }), {
+    wrapper: ({ children }) => createElement(Provider, { store: app.store, children }),
+  });
+  act(() => result.current.handOver(sent));
+  expect(result.current.value).toBe("");
+  unmount();
+  return end;
+}
 
+describe("a message on its way out", () => {
   it("is on the disk until it is known to be out, so quitting meanwhile loses nothing", async () => {
     const app = await start(ME);
     app.startDraftStorage();
@@ -320,5 +338,81 @@ describe("a message on its way out", () => {
     await aMoment();
     expect(app.draftKeys()).toEqual([app.at("chat:space", OTHER)]);
     expect(await texts()).toEqual({ "other:draft:chat:space": "someone else's" });
+  });
+});
+
+// Both read the same draft from the disk when they were opened. Sent in one,
+// it would wait in the other for an Enter that sends it a second time.
+describe("two tabs of one browser", () => {
+  const gif = { id: "a", title: "", url: "https://gif.test/a", previewUrl: "", width: 1, height: 1 };
+
+  async function twoTabs(draft: { text: string; gif?: typeof gif }) {
+    const first = await start(ME);
+    first.startDraftStorage();
+    const at = first.at("chat:space");
+    first.putDraft(at, { ...first.draftAt(""), ...draft });
+    first.write("chat:other", "stays");
+    await aMoment();
+    const second = await start(ME);
+    second.startDraftStorage();
+    await rows();
+    expect(second.draftAt(at)).toMatchObject(draft);
+    return { first, second, at };
+  }
+
+  it("a message that was sent in one is no longer a draft in the other", async () => {
+    const { first, second, at } = await twoTabs({ text: "good night" });
+    const end = await send(first, "chat:space");
+    await aMoment();
+    expect(second.read("chat:space")).toBe("good night");
+    end.arrive();
+    await aMoment();
+    expect(second.draftKeys()).toEqual([second.at("chat:other")]);
+    // The other one has nothing left to say about it.
+    for (let i = 0; i < 3; i++) await aMoment();
+    expect(said.map((m) => m.key)).toEqual([at]);
+    expect(await texts()).toEqual({ "me:draft:chat:other": "stays" });
+  });
+
+  it("nor is one that was deleted, but what was changed in the other stays there", async () => {
+    const { first, second } = await twoTabs({ text: "never mind" });
+    second.write("chat:space", "never mind that");
+    first.write("chat:space", "");
+    await rows();
+    expect(second.read("chat:space")).toBe("never mind that");
+
+    const again = await twoTabs({ text: "never mind" });
+    again.second.write("chat:space", "");
+    await rows();
+    expect(again.first.read("chat:space")).toBe("");
+  });
+
+  it("one GIF is not taken for another", async () => {
+    const { first, second, at } = await twoTabs({ text: "", gif });
+    second.putDraft(at, { ...second.draftAt(at), gif: { ...gif, url: "https://gif.test/b" } });
+    first.write("chat:space", "");
+    await rows();
+    expect(second.draftAt(at).gif?.url).toBe("https://gif.test/b");
+  });
+
+  it("nothing is said about an encrypted space", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write(`chat:${SEALED_SPACE}`, "sealed secret");
+    app.write(`chat:${SEALED_SPACE}`, "");
+    await aMoment();
+    expect(said).toEqual([]);
+  });
+
+  it("drafts are kept as well where a webview has no channel between tabs", async () => {
+    vi.stubGlobal("BroadcastChannel", undefined);
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "on my own");
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "on my own" });
+    app.write("chat:space", "");
+    await aMoment();
+    expect(await rows()).toEqual([]);
   });
 });
