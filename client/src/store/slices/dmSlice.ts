@@ -231,6 +231,24 @@ function isUnread(state: DMState, conversationId: string, m: DMMessage, myPubkey
   return m.senderPubkey !== myPubkey && m.createdAt > (state.lastReadTimestamps[conversationId] ?? 0);
 }
 
+/** All that is in this conversation has been seen: nothing is unread, and the
+ *  read cursor covers it. */
+function markAllRead(state: DMState, id: string): void {
+  const contact = state.contacts.find((c) => c.pubkey === id);
+  // The newest message's own time, not the clock: what arrives late, or comes
+  // from a device with a slow clock, is still newer than the cursor. A date
+  // further ahead than clocks drift is made up, and must not mark what follows
+  // it as read.
+  const msgs = state.messages[id];
+  const newest = msgs?.[msgs.length - 1]?.createdAt ?? 0;
+  const now = Math.floor(Date.now() / 1000);
+  const at = newest <= now + CLOCK_SKEW_SEC ? newest : now;
+  const moves = at > (state.lastReadTimestamps[id] ?? 0);
+  if (moves) state.lastReadTimestamps[id] = at;
+  if (moves || contact?.unreadCount) state.mutationCounter += 1;
+  if (contact) contact.unreadCount = 0;
+}
+
 /** Drop the unsent changes this one makes moot: a delete all of them, an edit
  *  the edit before it, a reaction or its removal the last one of its emoji. */
 function dropUnsent(msg: DMMessage, by: Pick<DMUnsentChange, "type" | "emoji">): void {
@@ -520,41 +538,19 @@ export const dmSlice = createSlice({
     },
 
     setActiveConversation(state, action: PayloadAction<string | null>) {
-      state.activeConversation = action.payload;
-
-      // Capture unread count for divider, then mark as read
-      if (action.payload) {
-        const contact = state.contacts.find((c) => c.pubkey === action.payload);
-        if (contact) {
-          if (contact.unreadCount > 0) {
-            state.unreadDividers[action.payload] = contact.unreadCount;
-          }
-          contact.unreadCount = 0;
-        }
-        // Record read timestamp for relay sync (NIP-78)
-        state.lastReadTimestamps[action.payload] = Math.floor(Date.now() / 1000);
-        state.mutationCounter += 1;
-      }
+      const id = action.payload;
+      state.activeConversation = id;
+      if (!id) return;
+      // The unread divider goes above what was unread until now.
+      const unread = state.contacts.find((c) => c.pubkey === id)?.unreadCount;
+      if (unread) state.unreadDividers[id] = unread;
+      markAllRead(state, id);
     },
 
     /** The newest message of an open conversation can be seen (DMConversation
-     *  decides that): nothing is unread, and the cursor covers it. */
+     *  decides that). */
     markConversationRead(state, action: PayloadAction<string>) {
-      const id = action.payload;
-      const contact = state.contacts.find((c) => c.pubkey === id);
-      if (contact) contact.unreadCount = 0;
-      // The message's own time, not the clock: what a device with a slow clock
-      // sends a moment later is still newer than the cursor. A date further
-      // ahead than clocks drift is made up, and must not mark what follows it
-      // as read.
-      const msgs = state.messages[id];
-      const newest = msgs?.[msgs.length - 1]?.createdAt ?? 0;
-      const now = Math.floor(Date.now() / 1000);
-      const at = newest <= now + CLOCK_SKEW_SEC ? newest : now;
-      if (at > (state.lastReadTimestamps[id] ?? 0)) {
-        state.lastReadTimestamps[id] = at;
-        state.mutationCounter += 1;
-      }
+      markAllRead(state, action.payload);
     },
 
     clearDMUnreadDivider(state, action: PayloadAction<string>) {

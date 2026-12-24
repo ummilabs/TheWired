@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { dmSlice, MAX_DM_REACTION_EMOJI } from "../dmSlice";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
@@ -140,6 +140,34 @@ describe("dmSlice", () => {
       (c) => c.pubkey === PARTNER_PK,
     );
     expect(contact?.unreadCount).toBe(0);
+  });
+
+  it("reads what is in the conversation, not what arrives after it was left", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    const arrives = (id: string, createdAt: number) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ id, wrapId: id, createdAt }) as any, myPubkey: MY_PK }),
+      );
+    arrives("w1", now - 100);
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    store.dispatch(setActiveConversation(null));
+    // Held up on its way, or sent from a device whose clock is slow.
+    arrives("w2", now - 50);
+    expect(store.getState().dm.contacts[0].unreadCount).toBe(1);
+  });
+
+  it("leaves nothing to save or sync when there is nothing new to read", () => {
+    const store = createTestStore();
+    store.dispatch(addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage() as any, myPubkey: MY_PK }));
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    const { lastReadTimestamps, mutationCounter } = store.getState().dm;
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    store.dispatch(setActiveConversation(null));
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    later.mockRestore();
+    expect(store.getState().dm.lastReadTimestamps).toBe(lastReadTimestamps);
+    expect(store.getState().dm.mutationCounter).toBe(mutationCounter);
   });
 
   it("clears active conversation when set to null", () => {
