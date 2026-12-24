@@ -170,6 +170,23 @@ describe("channel session", () => {
   });
 });
 
+describe("a participant's second device", () => {
+  it("is reported by its own identity, and our own envelope read back is not reported at all", async () => {
+    const installedFrom: string[] = [];
+    const s = createE2EESession({ kind: "channel", roomName: "space:chan" }, ME, {
+      worker: fakeWorker(),
+      send: vi.fn(async () => {}),
+      onRemoteKeyInstalled: (identity) => installedFrom.push(identity),
+    });
+    const env = { room: "space:chan", keys: [{ idx: 0, key: "0a".repeat(32) }], ts: Date.now() };
+    deliverMediaKey(PEER, { v: 2, device: "phone", ...env }, "d1");
+    deliverMediaKey(ME, { v: 1, ...env }, "d2");
+    await vi.waitFor(() => expect(h.set).toEqual([{ identity: `${PEER}:phone`, keyIndex: 0 }]));
+    expect(installedFrom).toEqual([`${PEER}:phone`]);
+    s.dispose();
+  });
+});
+
 describe("account binding", () => {
   it("the default sender seals as the session's own account, never whoever is logged in later", async () => {
     vi.mocked(sendMediaKey).mockClear();

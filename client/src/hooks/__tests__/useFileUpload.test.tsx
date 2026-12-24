@@ -35,15 +35,18 @@ vi.mock("@tauri-apps/api/webview", () => ({
     },
   }),
 }));
-vi.mock("@tauri-apps/plugin-fs", () => ({
-  readFile: vi.fn(async () => new Uint8Array([1, 2, 3])),
-  readTextFile: vi.fn(),
-  writeTextFile: vi.fn(),
-  exists: vi.fn(),
-  mkdir: vi.fn(),
-  BaseDirectory: { AppData: 0 },
+/** The native side: what `dropped_file_read` answers for each path. */
+const readable = new Map<string, ArrayBuffer | number[]>();
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (command: string, args: { path: string }) => {
+    if (command !== "dropped_file_read") throw new Error(`unexpected command ${command}`);
+    const data = readable.get(args.path);
+    if (!data) throw new Error("this file was not just dropped on the window");
+    return data;
+  }),
 }));
 
+import { invoke } from "@tauri-apps/api/core";
 import { useFileUpload, dropZoneContains } from "../useFileUpload";
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -57,6 +60,8 @@ function png(name = "pic.png") {
 beforeEach(() => {
   uploads.length = 0;
   dropHandlers.length = 0;
+  readable.clear();
+  vi.mocked(invoke).mockClear();
   failNext = false;
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => {} }));
 });
@@ -253,6 +258,7 @@ describe("Tauri native drop hit-test", () => {
       </Provider>,
     );
 
+    readable.set("/tmp/photo.png", new Uint8Array([1, 2, 3]).buffer);
     await waitFor(() => expect(dropHandlers).toHaveLength(3));
     await act(async () => {
       // (200, 300) CSS px = (400, 600) physical at 2x — inside the DM view only.
@@ -267,6 +273,46 @@ describe("Tauri native drop hit-test", () => {
     expect(view.getByTestId("dm").textContent).toBe("1");
     expect(view.getByTestId("chat").textContent).toBe("0");
     expect(view.getByTestId("right").textContent).toBe("0");
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the media files only, and one that cannot be read does not cost the others", async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    vi.stubGlobal("devicePixelRatio", 1);
+    const refused = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { result, rerender } = renderHook(() => useFileUpload({ context: { kind: "dm" } }), { wrapper });
+    const zone = document.createElement("div");
+    zone.getBoundingClientRect = () => rect(0, 0, 400, 600);
+    result.current.dropZoneRef.current = zone;
+    rerender();
+
+    readable.set("/tmp/photo.png", new Uint8Array([1, 2, 3]).buffer);
+    // Where the webview cannot pass a buffer, the bytes arrive as a list.
+    readable.set("C:\\clips\\clip.mp4", [4, 5]);
+    await waitFor(() => expect(dropHandlers).toHaveLength(1));
+    await act(async () => {
+      await dropHandlers[0]({
+        payload: {
+          type: "drop",
+          paths: ["/tmp/id_rsa", "/tmp/gone.jpg", "/tmp/photo.png", "C:\\clips\\clip.mp4"],
+          position: { x: 10, y: 10 },
+        },
+      });
+    });
+
+    await waitFor(() => expect(uploads.map((u) => u.name)).toEqual(["photo.png", "clip.mp4"]));
+    expect(result.current.attachments.map((a) => [a.file.type, a.file.size])).toEqual([
+      ["image/png", 3],
+      ["video/mp4", 2],
+    ]);
+    expect(vi.mocked(invoke).mock.calls.map(([, args]) => (args as { path: string }).path)).toEqual([
+      "/tmp/gone.jpg",
+      "/tmp/photo.png",
+      "C:\\clips\\clip.mp4",
+    ]);
+    expect(refused).toHaveBeenCalledOnce();
+    refused.mockRestore();
     vi.unstubAllGlobals();
   });
 });

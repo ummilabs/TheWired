@@ -31,7 +31,6 @@ hmac = "0.13"
 base64 = "0.23"
 tauri-plugin-opener = "2"
 tauri-plugin-http = "2.5.7"
-tauri-plugin-fs = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 # Native OS notifications: Notification Center on macOS, toasts on Windows,

@@ -7,6 +7,7 @@ import {
   type StampMap,
 } from "@ishtarservices/core";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { pruneExpiredDMs } from "./dmSlice";
 
 // ── Types ───────────────────────────────────────────────────────
 
@@ -76,6 +77,8 @@ export interface InAppNotification {
   noteId?: string;
   /** A short extra the text is built from: a reaction's emoji, a zap's sats. */
   detail?: string;
+  /** Unix seconds the message it quotes disappears; the entry goes with it. */
+  expiresAt?: number;
 }
 
 /** Entries the bell keeps. Read ones are dropped first, then quiet ones. */
@@ -857,6 +860,12 @@ export const notificationSlice = createSlice({
         state.threadSubsFloor = merged.floor;
       }
     },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(pruneExpiredDMs, (state, { payload: { now } }) => {
+      const stays = (n: InAppNotification) => (n.expiresAt ?? Infinity) > now;
+      if (!state.notifications.every(stays)) state.notifications = state.notifications.filter(stays);
+    });
   },
 });
 

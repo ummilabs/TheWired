@@ -1,4 +1,5 @@
 import { createSelector } from "@reduxjs/toolkit";
+import { repostTargetId } from "@ishtarservices/core";
 import type { RootState } from "@/store";
 import { EVENT_KINDS } from "@/types/nostr";
 import {
@@ -74,7 +75,7 @@ export const selectFriendsFeedNoteIds = createSelector(
   (notes) =>
     notes.map((e) =>
       e.kind === EVENT_KINDS.REPOST
-        ? e.tags.find((t) => t[0] === "e")?.[1] ?? e.id
+        ? repostTargetId(e) ?? e.id
         : e.id,
     ),
   stableArray,

@@ -45,7 +45,7 @@ deltas (~70ms), owns AbortControllers, writes the final message through to IDB.
 - **DB:** `client/src/lib/db/aiConversationStore.ts`
 - **Engine:** `client/src/features/ai/engine/{types,httpFetch,sse,thinkSplitter,providerCatalog,detectLocal,llmManager,streamRunner}.ts`, `engine/providers/{openaiCompat,anthropic}.ts`
 - **Actions/prefs:** `client/src/features/ai/{conversationActions,aiPrefs,aiPrefsActions}.ts`
-- **UI:** `client/src/features/ai/{AIProvider,AISidebar,AIChatView,AIMessageList,AIMessageBubble,AIComposer,AIModelPicker}.tsx`
+- **UI:** `client/src/features/ai/{AIRoot,AIProvider,AISidebar,AIChatView,AIMessageList,AIMessageBubble,AIComposer,AIModelPicker}.tsx`
 - **Markdown:** `client/src/features/ai/markdown/{AIMarkdown,CodeBlock,safeUrl,repairMarkdown}.{tsx,ts}`
 - **Settings:** `client/src/features/settings/AISettingsTab.tsx`
 - **Tests:** `client/src/features/ai/__tests__/{aiSlice,sse,safeUrl,thinkSplitter,repairMarkdown}.test.ts`
@@ -55,7 +55,7 @@ deltas (~70ms), owns AbortControllers, writes the final message through to IDB.
 - Store: `store/index.ts`, `__tests__/helpers/createTestStore.ts`
 - DB: `lib/db/database.ts` (DB_VERSION 1→2, oldVersion-guarded upgrade)
 - Secrets: `lib/nostr/secretStore.ts` (`llmApiKeySecret`, `llmProvidersKey`)
-- Shell: `store/slices/uiSlice.ts` (`SidebarMode` += `"ai"`, exported), `components/layout/Sidebar.tsx` (gated tab + `AISidebar`), `app/App.tsx` (`MainContent` keep-alive `AIChatView`), `app/Layout.tsx` (`AIProvider`), `features/settings/SettingsPage.tsx` (gated `ai` tab), `hooks/useNavigationHistory.ts`
+- Shell: `store/slices/uiSlice.ts` (`SidebarMode` += `"ai"`, exported), `components/layout/Sidebar.tsx` (gated tab + `AISidebar`), `app/App.tsx` (`MainContent` keep-alive `AIChatView`), `app/Layout.tsx` (`AIRoot`, which loads `AIProvider` once AI is on), `features/settings/SettingsPage.tsx` (gated `ai` tab), `hooks/useNavigationHistory.ts`
 - Markdown theme: `index.css` (`.hljs` transparent override)
 - Native: `src-tauri/capabilities/default.json` (added `http://localhost:*` + `127.0.0.1:*`)
 - Deps added: `marked`, `remark-breaks`, `highlight.js`, `recharts` (lazy-loaded, code-split — chart artifacts only)

@@ -129,7 +129,10 @@ vi.mock("@/lib/nostr/relayManager", () => {
     onReconnect: (fn: () => void) => {
       h.call("relayManager.onReconnect");
       h.cfg.reconnectHandlers.push(fn);
-      return () => {};
+      return () => {
+        h.call("stop:relayManager.onReconnect");
+        h.cfg.reconnectHandlers = h.cfg.reconnectHandlers.filter((f) => f !== fn);
+      };
     },
     connectToBootstrapAndWait: async () => {
       h.call("relayManager.connectToBootstrapAndWait");
@@ -489,6 +492,8 @@ vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
   ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
   startNotificationFeed: h.starter("startNotificationFeed"),
 }));
+const oldPresence = vi.hoisted(() => ({ clearOldPresenceLater: vi.fn() }));
+vi.mock("@/features/voice/clearOldPresence", () => oldPresence);
 vi.mock("@/features/music/librarySync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/librarySync")>()),
   startMusicLibrarySync: h.starter("startMusicLibrarySync"),
@@ -798,6 +803,13 @@ describe("performLogin — the bootstrap order", () => {
     expect(store.getState().identity.signerType).toBe("nip07");
     expect(getSignerTimeoutMs()).toBe(12_000);
     expect(getSigner()).not.toBeNull();
+  });
+
+  // Not in the logs here: its chunk arrives whenever it does.
+  it("ends by having the voice presence of old versions taken back, for the account that signed in", async () => {
+    oldPresence.clearOldPresenceLater.mockClear();
+    await performLogin("nip07");
+    await vi.waitFor(() => expect(oldPresence.clearOldPresenceLater.mock.calls).toEqual([[ME]]));
   });
 
   it("auto-detects the signer when no type is forced, and fails when there is none", async () => {
@@ -1613,7 +1625,7 @@ describe("relay status bridge", () => {
       [
         "publishOutbox.handleOK("#1", true, "wss://a.example")",
         "publishOutbox.handleOK("#2", false, "wss://a.example")",
-        "handlePotentialKick("#2", false, "restricted: not a member")",
+        "handlePotentialKick("#2", false, "restricted: not a member", "wss://a.example")",
         "dispatch relays/addRelay {"url":"wss://a.example","status":"connecting","mode":"read","latencyMs":42,"eventCount":7}",
         "dispatch relays/setRelayStatus {"url":"wss://a.example","status":"connected"}",
         "dispatch relays/updateLatency {"url":"wss://a.example","latencyMs":42}",
@@ -1627,16 +1639,71 @@ describe("relay status bridge", () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+describe("listeners — one of each, however often somebody logs in", () => {
+  const listenerLines = () => take().filter((l) => /(^|:)(start\w+|onProjectKeyAdded|relayManager\.onReconnect)\(/.test(l));
+
+  it("a login with no cleanup before it replaces the listeners of the earlier one", async () => {
+    await performLogin("nip07");
+    await settle();
+    take();
+    await performLogin("nip07");
+    await settle();
+    // Each is stopped right before its successor starts; a listener with no
+    // "stop:" line in front of it runs twice from here on.
+    expect(listenerLines()).toMatchInlineSnapshot(`
+      [
+        "stop:relayManager.onReconnect()",
+        "relayManager.onReconnect()",
+        "stop:startNotificationPersistence()",
+        "startNotificationPersistence()",
+        "stop:onProjectKeyAdded()",
+        "onProjectKeyAdded()",
+        "stop:startDMPersistence()",
+        "startDMPersistence()",
+        "stop:startDMReadStateSync()",
+        "startDMReadStateSync()",
+        "stop:startMusicLibrarySync()",
+        "startMusicLibrarySync("#a11")",
+        "stop:startFriendRequestPersistence()",
+        "startFriendRequestPersistence()",
+        "stop:startGiftWrapReconciliation()",
+        "startGiftWrapReconciliation("#a11", <fn>)",
+        "stop:startFollowerPersistence()",
+        "startFollowerPersistence()",
+        "stop:startNotificationFeed()",
+        "startNotificationFeed("#a11")",
+      ]
+    `);
+    // The one that is a plain store subscription, so it logs no start.
+    const { setActiveSpace } = await import("@/store/slices/spacesSlice");
+    store.dispatch(setActiveSpace("s2"));
+    await settle();
+    expect(take().filter((l) => l.startsWith("saveUserState"))).toEqual(['saveUserState("active_space", "s2")']);
+  });
+
+  it("a reconnect replays the outbox once after any number of logins", async () => {
+    h.cfg.bootstrapFails = true;
+    await expect(performLogin("nip07")).rejects.toThrow(); // one that got no further than the relays
+    h.cfg.bootstrapFails = false;
+    await performLogin("nip07");
+    await settle();
+    performCleanup();
+    await performLogin("nip07");
+    await settle();
+    take();
+    for (const fn of h.cfg.reconnectHandlers) fn();
+    expect(take()).toEqual(["publishOutbox.replay()"]);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 describe("cleanup and logout — teardown order", () => {
   it("performCleanup: flush while the old account is active, stop listeners, close subs, clear caches, drop relays", async () => {
     await performLogin("nip07");
     await settle();
     take();
     performCleanup();
-    // KNOWN DEFECT: no line here removes the `relayManager.onReconnect`
-    // listener that every login adds. The login path keeps no handle for it,
-    // so cleanup and logout leave it registered. A fix adds its removal to this
-    // log (and to the logout and account-switch logs).
     expect(take()).toMatchInlineSnapshot(`
       [
         "abandonMediaSessions()",
@@ -1646,16 +1713,17 @@ describe("cleanup and logout — teardown order", () => {
         "friendRequest.flushPendingSave()",
         "notification.flushPendingSave()",
         "flushMusicLibrarySync()",
+        "stop:relayManager.onReconnect()",
+        "stop:startNotificationPersistence()",
+        "stop:onProjectKeyAdded()",
         "stop:startDMPersistence()",
         "stop:startDMReadStateSync()",
-        "stop:startFollowerPersistence()",
-        "stop:startFriendRequestPersistence()",
-        "stop:startNotificationPersistence()",
         "stop:startMusicLibrarySync()",
-        "resetLibraryFill()",
+        "stop:startFriendRequestPersistence()",
         "stop:startGiftWrapReconciliation()",
-        "stop:onProjectKeyAdded()",
+        "stop:startFollowerPersistence()",
         "stop:startNotificationFeed()",
+        "resetLibraryFill()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1692,16 +1760,17 @@ describe("cleanup and logout — teardown order", () => {
         "friendRequest.cancelPendingSave()",
         "notification.cancelPendingSave()",
         "cancelMusicLibrarySync()",
+        "stop:relayManager.onReconnect()",
+        "stop:startNotificationPersistence()",
+        "stop:onProjectKeyAdded()",
         "stop:startDMPersistence()",
         "stop:startDMReadStateSync()",
-        "stop:startFollowerPersistence()",
-        "stop:startFriendRequestPersistence()",
-        "stop:startNotificationPersistence()",
         "stop:startMusicLibrarySync()",
-        "resetLibraryFill()",
+        "stop:startFriendRequestPersistence()",
         "stop:startGiftWrapReconciliation()",
-        "stop:onProjectKeyAdded()",
+        "stop:startFollowerPersistence()",
         "stop:startNotificationFeed()",
+        "resetLibraryFill()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1757,10 +1826,6 @@ describe("account switching", () => {
     await switchAccount(ALT);
     await settle();
     const lines = take();
-    // KNOWN DEFECT: the `relayManager.onReconnect()` in this log is the second
-    // listener, added on top of the first account's, which the cleanup above it
-    // did not remove. After N logins one reconnect replays the publish outbox
-    // N times. A fix shows the first listener being removed before this line.
     expect(lines.slice(0, lines.findIndex((l) => l.startsWith("dispatch identity/login")) + 1)).toMatchInlineSnapshot(`
       [
         "getUserState("session")",
@@ -1774,16 +1839,17 @@ describe("account switching", () => {
         "friendRequest.flushPendingSave()",
         "notification.flushPendingSave()",
         "flushMusicLibrarySync()",
+        "stop:relayManager.onReconnect()",
+        "stop:startNotificationPersistence()",
+        "stop:onProjectKeyAdded()",
         "stop:startDMPersistence()",
         "stop:startDMReadStateSync()",
-        "stop:startFollowerPersistence()",
-        "stop:startFriendRequestPersistence()",
-        "stop:startNotificationPersistence()",
         "stop:startMusicLibrarySync()",
-        "resetLibraryFill()",
+        "stop:startFriendRequestPersistence()",
         "stop:startGiftWrapReconciliation()",
-        "stop:onProjectKeyAdded()",
+        "stop:startFollowerPersistence()",
         "stop:startNotificationFeed()",
+        "resetLibraryFill()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1868,16 +1934,17 @@ describe("account switching", () => {
         "friendRequest.flushPendingSave()",
         "notification.flushPendingSave()",
         "flushMusicLibrarySync()",
+        "stop:relayManager.onReconnect()",
+        "stop:startNotificationPersistence()",
+        "stop:onProjectKeyAdded()",
         "stop:startDMPersistence()",
         "stop:startDMReadStateSync()",
-        "stop:startFollowerPersistence()",
-        "stop:startFriendRequestPersistence()",
-        "stop:startNotificationPersistence()",
         "stop:startMusicLibrarySync()",
-        "resetLibraryFill()",
+        "stop:startFriendRequestPersistence()",
         "stop:startGiftWrapReconciliation()",
-        "stop:onProjectKeyAdded()",
+        "stop:startFollowerPersistence()",
         "stop:startNotificationFeed()",
+        "resetLibraryFill()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",

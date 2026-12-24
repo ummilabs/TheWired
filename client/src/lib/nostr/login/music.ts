@@ -27,7 +27,7 @@ import { parseAnnotationEvent } from "../../../features/music/annotationParser";
 import { PROFILE_RELAYS } from "../constants";
 import { hydrateHeldProjectKeys, onProjectKeyAdded, retireMovedProjectKeys } from "../../../features/music/sharedKey/projectKeys";
 import { addressOf, movedTargetOf } from "../../../features/music/sharedKey/members";
-import { loginState } from "./state";
+import { startListener } from "./state";
 
 // Music at login: releases, playlists, annotations and the library from
 // IndexedDB, then the music subscriptions.
@@ -336,8 +336,7 @@ export function subscribeMusic(pubkey: string): void {
       relayUrls: PROFILE_RELAYS,
     });
   };
-  loginState.cleanupProjectKeyListener?.();
-  loginState.cleanupProjectKeyListener = onProjectKeyAdded((projectPubkey) => subscribeProjectAuthors([projectPubkey]));
+  startListener("projectKeys", () => onProjectKeyAdded((projectPubkey) => subscribeProjectAuthors([projectPubkey])));
   hydrateHeldProjectKeys(pubkey).then(subscribeProjectAuthors).catch(() => {});
 
   // Step 7e-b: Re-fetch any saved items (and folder members) missing from

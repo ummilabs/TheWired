@@ -325,24 +325,26 @@ export function useFileUpload(opts: UseFileUploadOptions) {
             const paths: string[] = payload.paths;
             if (!paths.length) return;
 
-            try {
-              const { readFile } = await import("@tauri-apps/plugin-fs");
-              const files: File[] = [];
-              for (const path of paths) {
-                const name = path.split(/[\\/]/).pop() || "file";
-                const ext = name.split(".").pop()?.toLowerCase() ?? "";
-                if (!(ext in EXT_TO_MIME)) continue;
+            const { invoke } = await import("@tauri-apps/api/core");
+            const files: File[] = [];
+            for (const path of paths) {
+              const name = path.split(/[\\/]/).pop() || "file";
+              const ext = name.split(".").pop()?.toLowerCase() ?? "";
+              if (!(ext in EXT_TO_MIME)) continue;
 
-                const data = await readFile(path);
-                const file = new File([data], name, { type: EXT_TO_MIME[ext] });
-                if (file.size <= MAX_FILE_SIZE) {
-                  files.push(file);
-                }
+              try {
+                // Reads only what was just dropped, once (dropped_files.rs).
+                // The bytes come as a list where the webview cannot pass a buffer.
+                const data = await invoke<ArrayBuffer | number[]>("dropped_file_read", { path });
+                files.push(
+                  new File([Array.isArray(data) ? Uint8Array.from(data) : data], name, { type: EXT_TO_MIME[ext] }),
+                );
+              } catch (err) {
+                // One unreadable file does not cost the person the others.
+                console.error("[Upload] Dropped file not read:", err);
               }
-              if (files.length && !cancelled) addFiles(files);
-            } catch (err) {
-              console.error("[Upload] Tauri file read failed:", err);
             }
+            if (files.length && !cancelled) addFiles(files);
           }
         });
 

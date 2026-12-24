@@ -61,9 +61,6 @@
     "src/features/emoji/EmojiSetManager.tsx": {
       "wired-a11y/icon-button-has-name": 1
     },
-    "src/features/identity/AddAccountModal.tsx": {
-      "wired-a11y/icon-button-has-name": 1
-    },
     "src/features/listenTogether/CallNowPlaying.tsx": {
       "wired-a11y/icon-button-has-name": 3
     },
@@ -196,13 +193,9 @@
     "src/features/music/views/ProjectProposals.tsx": {
       "wired-a11y/icon-button-has-name": 1
     },
-    "src/features/notifications/NotificationBell.tsx": {
-      "wired-a11y/icon-button-has-name": 1
-    },
     "src/features/notifications/NotificationToast.tsx": {
       "jsx-a11y/click-events-have-key-events": 1,
-      "jsx-a11y/no-static-element-interactions": 1,
-      "wired-a11y/icon-button-has-name": 1
+      "jsx-a11y/no-static-element-interactions": 1
     },
     "src/features/onboarding/ProfileWizard.tsx": {
       "wired-a11y/icon-button-has-name": 2
@@ -318,10 +311,6 @@
       "wired-a11y/icon-button-has-name": 1
     },
     "src/features/wallet/ZapListModal.tsx": {
-      "wired-a11y/icon-button-has-name": 1
-    },
-    "src/features/wallet/ZapModal.tsx": {
-      "jsx-a11y/label-has-associated-control": 1,
       "wired-a11y/icon-button-has-name": 1
     }
   }
