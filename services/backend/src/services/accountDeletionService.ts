@@ -258,13 +258,6 @@ const STEPS: Array<[string, StepFn]> = [
       n += await affected(
         sql`UPDATE app.reports SET reporter_pubkey = NULL WHERE reporter_pubkey = ${pk} AND ${before("created_at")}`,
       );
-      if (!(await exists(sql`SELECT 1 FROM app.cached_profiles WHERE pubkey = ${pk}`))) {
-        try {
-          await getMeilisearchClient().index("profiles").deleteDocument(pk);
-        } catch {
-          // not indexed
-        }
-      }
       // Every start of the account's tunnel renews `updated_at`.
       if (await exists(sql`SELECT 1 FROM app.relay_tunnels WHERE owner_pubkey = ${pk} AND ${before("updated_at")}`)) {
         n += await cloudflareTunnelService.deprovision(pk);
@@ -450,6 +443,9 @@ const STEPS: Array<[string, StepFn]> = [
       const filter = `pubkey = "${escapeMsFilter(pk)}"`;
       for (const index of ["events", "tracks", "albums"]) {
         await ms.index(index).deleteDocuments({ filter });
+      }
+      if (!(await exists(sql`SELECT 1 FROM app.cached_profiles WHERE pubkey = ${pk}`))) {
+        await ms.index("profiles").deleteDocument(pk);
       }
       // That took every document of the account. What is still there goes back.
       if (!(await suspensionService.isSuspended(pk))) await suspensionService.reindexSearchDocs(pk);

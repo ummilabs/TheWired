@@ -109,7 +109,9 @@ export const suspensionService = {
     }
   },
 
-  /** Put `pubkey`'s public content back in search (suspension lifted). */
+  /** Put `pubkey`'s public content back in search: a suspension was lifted, or
+   *  a purge took all of its documents. Throws when the search engine fails, so
+   *  that a purge knows it is not through. */
   async reindexSearchDocs(pubkey: string): Promise<void> {
     const ms = getMeilisearchClient();
     const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
@@ -148,39 +150,31 @@ export const suspensionService = {
       .filter((r) => r.kind === 33123 && isIndexableMusic(r.tags))
       .map((r) => buildMusicSearchDoc(asEvent(r), 33123));
 
-    try {
-      if (events.length) await ms.index("events").addDocuments(events);
-      if (tracks.length) await ms.index("tracks").addDocuments(tracks);
-      if (albums.length) await ms.index("albums").addDocuments(albums);
-    } catch (err) {
-      console.error("[suspensions] reindex failed:", (err as Error).message);
-    }
+    if (events.length) await ms.index("events").addDocuments(events);
+    if (tracks.length) await ms.index("tracks").addDocuments(tracks);
+    if (albums.length) await ms.index("albums").addDocuments(albums);
 
-    try {
-      const [profile] = (await db.execute(
-        sql`SELECT name, display_name, about, nip05, picture FROM app.cached_profiles WHERE pubkey = ${pubkey}`,
-      )) as unknown as Array<{
-        name: string | null;
-        display_name: string | null;
-        about: string | null;
-        nip05: string | null;
-        picture: string | null;
-      }>;
-      if (profile) {
-        await ms.index("profiles").updateDocuments([
-          {
-            pubkey,
-            name: profile.name,
-            display_name: profile.display_name,
-            about: profile.about,
-            nip05: profile.nip05,
-            picture: profile.picture,
-            has_nip05: !!profile.nip05,
-          },
-        ]);
-      }
-    } catch (err) {
-      console.error("[suspensions] profile reindex failed:", (err as Error).message);
+    const [profile] = (await db.execute(
+      sql`SELECT name, display_name, about, nip05, picture FROM app.cached_profiles WHERE pubkey = ${pubkey}`,
+    )) as unknown as Array<{
+      name: string | null;
+      display_name: string | null;
+      about: string | null;
+      nip05: string | null;
+      picture: string | null;
+    }>;
+    if (profile) {
+      await ms.index("profiles").updateDocuments([
+        {
+          pubkey,
+          name: profile.name,
+          display_name: profile.display_name,
+          about: profile.about,
+          nip05: profile.nip05,
+          picture: profile.picture,
+          has_nip05: !!profile.nip05,
+        },
+      ]);
     }
   },
 };

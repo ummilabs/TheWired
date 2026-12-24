@@ -699,6 +699,29 @@ describe("a step that fails", () => {
     error.mockRestore();
     await purge();
   });
+
+  it.each([
+    ["the profile goes", "deleteDocument"],
+    ["the posts since go back", "addDocuments"],
+    ["the profile since goes back", "updateDocuments"],
+  ] as const)("runs again when the search engine fails as %s", async (_what, call) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await pendingRequest();
+    await insertRelayEvent(note("after"));
+    if (call === "updateDocuments") {
+      await db.insert(cachedProfiles).values({ pubkey: pk, name: "marcus", createdAt: now(), fetchedAt: Date.now() });
+    }
+    const engine = vi.mocked(getMeilisearchClient().index("events")[call]);
+    engine.mockRejectedValueOnce(new Error("away"));
+
+    await accountDeletionService.resumePending();
+    expect((await accountDeletionService.get(pk))?.status).toBe("pending");
+    expect(error.mock.calls.map(([, reason]) => reason)).toEqual(["away"]);
+
+    await purge();
+    expect(engine).toHaveBeenCalledTimes(2);
+    error.mockRestore();
+  });
 });
 
 describe("a request that changes while purges run", () => {
