@@ -1,0 +1,125 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
+import type { NostrEvent } from "@/types/nostr";
+import type { Space } from "@/types/space";
+
+/**
+ * Where "Ask AI" is offered: in the menus below, with the feature on,
+ * and never for an encrypted space. What it hands over is read from the store.
+ */
+vi.mock("@/features/spaces/useSpace", () => ({ useSpace: () => ({ deleteSpace: () => {} }) }));
+vi.mock("@/features/spaces/usePermissions", () => ({ usePermissions: () => ({ can: () => false }) }));
+vi.mock("@/features/spaces/InviteGenerateModal", () => ({ InviteGenerateModal: () => null }));
+
+import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
+import { store, resetAll } from "@/store";
+import { FEATURE_AI, setFeatureEnabled } from "@/store/slices/featuresSlice";
+import { login } from "@/store/slices/identitySlice";
+import { addSpace, setActiveSpace, setChannels } from "@/store/slices/spacesSlice";
+import { addEvent, indexChatMessage } from "@/store/slices/eventsSlice";
+import { ChatMessageContextMenu } from "@/features/chat/ChatMessageContextMenu";
+import { ChannelContextMenu } from "@/features/spaces/ChannelContextMenu";
+import { SpaceContextMenu } from "@/features/spaces/SpaceContextMenu";
+
+const ME = "a".repeat(64);
+const PLAIN = "plainspace";
+const SEALED = "e2e1-" + "0123456789abcdef".repeat(2);
+
+const space = (id: string): Space => ({
+  id,
+  hostRelay: "wss://r",
+  name: id,
+  isPrivate: false,
+  adminPubkeys: [ME],
+  memberPubkeys: [ME],
+  feedPubkeys: [],
+  mode: "read-write",
+  creatorPubkey: ME,
+  createdAt: 1,
+});
+
+let n = 0;
+const event = (kind: number, content: string, tags: string[][] = []): NostrEvent => ({
+  id: (++n).toString(16).padStart(64, "0"),
+  pubkey: "b".repeat(64),
+  created_at: 1_700_000_000 + n,
+  kind,
+  tags,
+  content,
+  sig: "0".repeat(128),
+});
+
+const show = (ui: ReactElement) => renderWithProviders(ui, { store: store as never });
+const nothing = () => {};
+const at = { x: 0, y: 0 };
+
+/** Each menu that offers it, opened for a space holding one chat message. */
+const MENUS: [string, string, (spaceId: string, message: NostrEvent) => ReactElement][] = [
+  [
+    "a chat message",
+    "Ask AI",
+    (_spaceId, message) => (
+      <ChatMessageContextMenu
+        open
+        onClose={nothing}
+        position={at}
+        event={message}
+        content={message.content}
+        isOwnMessage={false}
+        canModDelete={false}
+        canEdit={false}
+        onDeleteForMe={nothing}
+        onDeleteForEveryone={nothing}
+        onModDelete={nothing}
+        onEdit={nothing}
+      />
+    ),
+  ],
+  [
+    "a space",
+    "Catch me up",
+    (spaceId) => <SpaceContextMenu open onClose={nothing} spaceId={spaceId} position={at} />,
+  ],
+  [
+    "a channel",
+    "Summarize channel",
+    () => <ChannelContextMenu open onClose={nothing} channelId="chat" position={at} />,
+  ],
+];
+
+function enter(spaceId: string): NostrEvent {
+  const message = event(9, `the plan of ${spaceId}`, [["h", spaceId], ["channel", "chat"]]);
+  store.dispatch(addSpace(space(spaceId)));
+  store.dispatch(setChannels({ spaceId, channels: [{ id: "chat", spaceId, type: "chat", label: "chat" }] } as never));
+  store.dispatch(setActiveSpace(spaceId));
+  store.dispatch(addEvent(message));
+  store.dispatch(indexChatMessage({ groupId: spaceId, eventId: message.id }));
+  return message;
+}
+
+beforeEach(() => {
+  store.dispatch(resetAll());
+  store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+  store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
+});
+
+describe.each(MENUS)("the menu of %s", (_what, name, menu) => {
+  it("hands its messages to a new chat", () => {
+    show(menu(PLAIN, enter(PLAIN)));
+    fireEvent.click(screen.getByText(name));
+    expect(store.getState().ai.pendingContext?.text).toContain("the plan of plainspace");
+    expect(store.getState().ui.sidebarMode).toBe("ai");
+  });
+
+  it("offers nothing in an encrypted space", () => {
+    show(menu(SEALED, enter(SEALED)));
+    expect(screen.queryByText(name)).toBeNull();
+  });
+
+  it("offers nothing while the feature is off", () => {
+    store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: false }));
+    show(menu(PLAIN, enter(PLAIN)));
+    expect(screen.queryByText(name)).toBeNull();
+  });
+});
