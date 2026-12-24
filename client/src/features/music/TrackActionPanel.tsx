@@ -40,6 +40,7 @@ import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { isNoteVisibleTo } from "./releaseAccess";
 import { useArtistZap } from "./ArtistZapButton";
+import { publishDraft } from "./drafts";
 
 type TabId = "actions" | "notes" | "audio" | "history";
 
@@ -50,8 +51,6 @@ interface TrackActionPanelProps {
   open: boolean;
   onClose: () => void;
   onEdit: () => void;
-  onPublish?: () => void;
-  publishing?: boolean;
   anchorRef?: RefObject<HTMLButtonElement | null>;
 }
 
@@ -93,8 +92,6 @@ export function TrackActionPanel({
   open,
   onClose,
   onEdit,
-  onPublish,
-  publishing = false,
   anchorRef: _anchorRef,
 }: TrackActionPanelProps) {
   const dispatch = useAppDispatch();
@@ -136,6 +133,7 @@ export function TrackActionPanel({
   const [spacePickerOpen, setSpacePickerOpen] = useState(false);
   const [policyChange, setPolicyChange] = useState<"sharing" | "catalog" | null>(null);
   const [policyError, setPolicyError] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -271,6 +269,19 @@ export function TrackActionPanel({
     }
   };
 
+  const handlePublish = async () => {
+    setPublishing(true);
+    setPolicyError(null);
+    try {
+      await publishDraft(track);
+      onClose();
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : "Couldn't publish it.");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const handleSaveToggle = () => {
     if (saved) unsaveTrack(track.addressableId);
     else saveTrack(track.addressableId);
@@ -395,7 +406,7 @@ export function TrackActionPanel({
                   onMove={() => setMoveOpen(true)}
                   onToggleSharing={() => changePolicy("sharing", sharingDisabled ? null : "disabled")}
                   onToggleListing={() => changePolicy("catalog", inCatalog ? "none" : null)}
-                  onPublish={onPublish ? () => { onClose(); onPublish(); } : undefined}
+                  onPublish={handlePublish}
                   onInsights={
                     insightsEnabled
                       ? () => {

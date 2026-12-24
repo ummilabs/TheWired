@@ -11,9 +11,6 @@ import { FeaturedArtistsDisplay } from "./FeaturedArtistsDisplay";
 import { TrackActionPanel } from "./TrackActionPanel";
 import { RequestAccessButton } from "./RequestAccessButton";
 import { useResolvedArtist, resolveArtistDetailTarget } from "./useResolvedArtist";
-import { publishExisting } from "@/lib/nostr/publish";
-import { getEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId } from "@/lib/db/musicStore";
 import { UpdateAvailableBadge } from "./UpdateAvailableBadge";
 import { useHasPendingUpdate } from "./useSavedVersions";
 import { acknowledgeUpdate } from "./savedVersionSync";
@@ -71,7 +68,6 @@ export const TrackRow = memo(function TrackRow({
   const isPlaying = isCurrent && player.isPlaying;
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [publishing, setPublishing] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handlePlay = () => {
@@ -88,20 +84,6 @@ export const TrackRow = memo(function TrackRow({
       playQueue(queueTracks, index);
     } else {
       play(track.addressableId);
-    }
-  };
-
-  const handlePublish = async () => {
-    setMenuOpen(false);
-    setPublishing(true);
-    try {
-      const event = await getEvent(track.eventId);
-      if (event) {
-        await publishExisting(event);
-        await removeLocalEventId(event.id);
-      }
-    } finally {
-      setPublishing(false);
     }
   };
 
@@ -266,8 +248,6 @@ export const TrackRow = memo(function TrackRow({
                 open={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 onEdit={() => setEditOpen(true)}
-                onPublish={handlePublish}
-                publishing={publishing}
                 anchorRef={menuBtnRef}
               />
             </>

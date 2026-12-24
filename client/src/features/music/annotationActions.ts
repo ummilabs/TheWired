@@ -2,10 +2,10 @@ import type { AnnotationLabel, MusicAlbum, MusicAnnotation, MusicTrack } from "@
 import { store } from "@/store";
 import { removeAnnotation } from "@/store/slices/musicSlice";
 import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { forgetLocally, signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
 import { resolvePublishTargets } from "@/lib/nostr/gatedTargets";
 import { relayManager } from "@/lib/nostr/relayManager";
-import { deleteAddressableEvent, deleteEvent } from "@/lib/db/eventStore";
+import { deleteAddressableEvent } from "@/lib/db/eventStore";
 import { getLocalEventIds, removeLocalEventId } from "@/lib/db/musicStore";
 import { buildAnnotationEvent } from "./musicEventBuilder";
 import { grantedPubkeys, type ReleasePeople } from "./releaseAccess";
@@ -96,8 +96,7 @@ export async function setNotePinned(me: string, note: MusicAnnotation, pinned: b
   });
   if (await isOnThisDeviceOnly(note)) {
     await signAndSaveLocally(unsigned);
-    await deleteEvent(note.eventId);
-    await removeLocalEventId(note.eventId);
+    await forgetLocally(note.eventId);
   } else {
     await signAndPublish(unsigned);
   }

@@ -58,17 +58,21 @@ import { addAlbum, addTrack } from "@/store/slices/musicSlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
 import { makeAlbum, makeTrack } from "@/__tests__/fixtures/music";
 import { APP_RELAY, PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { publishExisting, signAndPublish } from "@/lib/nostr/publish";
-import { publishOutbox } from "@/lib/nostr/publishOutbox";
+import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
 import { groupByRelays, relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { Space } from "@/types/space";
-import { getEventsByKind } from "@/lib/db/eventStore";
+import { deleteEvent, getEventsByKind } from "@/lib/db/eventStore";
 import { getLocalEventIds } from "@/lib/db/musicStore";
+import { clearAllUserState } from "@/lib/db/userStateStore";
 import { deleteNote, postNote, releaseNoteScope, setNotePinned } from "../annotationActions";
 import { parseAnnotationEvent } from "../annotationParser";
+import { publishDraft } from "../drafts";
 import { buildListenRequestEvent } from "../listenRequestWire";
+import { buildTrackEvent } from "../musicEventBuilder";
 import { deleteWiderCopies, publishDeletion } from "../releaseDeletion";
 import { watchSavedItemsForUpdates } from "../savedVersionSync";
+import { buildTrackVersion, trackParamsFrom } from "../sharedKey/releaseEdit";
+import { parseTrackEvent } from "../trackParser";
 
 const ME = "a".repeat(64);
 const GUEST = "b".repeat(64);
@@ -81,7 +85,9 @@ const secret = makeTrack(ME, "secret", {
 const members = makeTrack(ME, "members", { visibility: "space", spaceIds: ["space-a"] });
 const tags = (event: NostrEvent, name: string) => event.tags.filter((t) => t[0] === name).map((t) => t[1]);
 
-beforeEach(() => {
+beforeEach(async () => {
+  await clearAllUserState();
+  for (const event of await getEventsByKind(31683)) await deleteEvent(event.id);
   h.sent = [];
   h.asked = [];
   h.stored = {};
@@ -99,20 +105,38 @@ const about = (address: string, kind: number): UnsignedEvent => ({
   content: "",
 });
 
-describe("a draft that is published later", () => {
-  const draft: NostrEvent = {
-    ...about("", 31683),
-    tags: [["d", "draft"], ["title", "Draft"], ["h", "space-a"]],
-    id: "draft",
-    sig: "sig",
+describe("a release kept on this computer", () => {
+  const params = {
+    title: "Draft", artist: "me", slug: "draft", audioUrl: "https://blobs.example/a.mp3", visibility: "local" as const,
   };
+  /** Saved some time ago, the way the upload form saves one. */
+  async function draft() {
+    const event = await signAndSaveLocally({ ...buildTrackEvent(ME, params), created_at: 1_700_000_000 });
+    const track = parseTrackEvent(event);
+    store.dispatch(addTrack(track));
+    return track;
+  }
+  const kept = async () => (await getEventsByKind(31683)).map((event) => event.id);
 
-  it("goes where it belongs and waits for a relay's OK; a copy for one more relay doesn't", async () => {
-    vi.mocked(publishOutbox.record).mockClear();
-    await publishExisting(draft);
-    await publishExisting(draft, [HOST]);
-    expect(h.sent.map((s) => s.to)).toEqual([[APP_RELAY, HOST], [HOST]]);
-    expect(vi.mocked(publishOutbox.record).mock.calls).toEqual([[draft, [APP_RELAY, HOST]]]);
+  it("stays here when it is changed, and what is said about it goes to no public relay", async () => {
+    const track = await draft();
+    const next = await signAndPublish(await buildTrackVersion({ pubkey: ME }, track, trackParamsFrom(track)!));
+    expect(h.sent).toEqual([]);
+    expect([await kept(), [...(await getLocalEventIds())]]).toEqual([[next.id], [next.id]]);
+
+    await signAndPublish(about(track.addressableId, 7));
+    expect(h.sent.map((s) => s.to)).toEqual([[APP_RELAY]]);
+    expect(relaysForRelease(track.addressableId)).toEqual([APP_RELAY]);
+  });
+
+  it("is published as a new version, released now, and names no private project", async () => {
+    store.dispatch(addAlbum(makeAlbum(ME, "hidden", { visibility: "private" })));
+    await publishDraft({ ...(await draft()), albumRef: `33123:${ME}:hidden` });
+    const [{ event }] = h.sent;
+    expect([tags(event, "visibility"), tags(event, "a")]).toEqual([[], []]);
+    expect(event.created_at).toBeGreaterThan(1_700_000_000);
+    expect(tags(event, "published_at")).toEqual([String(event.created_at)]);
+    expect([await kept(), [...(await getLocalEventIds())]]).toEqual([[event.id], []]);
   });
 });
 

@@ -6,12 +6,14 @@ import { approvalSigningQueue, signingQueue } from "./signingQueue";
 import { hintBunkerApproval, needsBunkerApproval } from "./bunkerApproval";
 import { relayManager } from "./relayManager";
 import { processIncomingEvent } from "./eventPipeline";
-import { putEvent } from "../db/eventStore";
-import { addLocalEventId } from "../db/musicStore";
+import { deleteEvent, putEvent } from "../db/eventStore";
+import { addLocalEventId, removeLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
 import { devLocalTargets, inheritedScopeTags, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
+import { addressOf } from "@/features/music/sharedKey/members";
+import { visibilityOf } from "@/features/music/visibilityOf";
 
 /**
  * Where an event goes when the caller named no relays. Public events use the
@@ -83,12 +85,29 @@ export async function signWithAccount(unsigned: UnsignedEvent): Promise<NostrEve
   return signWith(unsigned);
 }
 
+/** Forget a version that only this computer has. */
+export async function forgetLocally(eventId: string): Promise<void> {
+  await deleteEvent(eventId);
+  await removeLocalEventId(eventId);
+}
+
+/** The draft of a release that `event` is a newer version of. */
+function draftBehind(event: UnsignedEvent): string | undefined {
+  const { tracks, albums } = store.getState().music;
+  const release = tracks[addressOf(event)] ?? albums[addressOf(event)];
+  return release?.visibility === "local" ? release.eventId : undefined;
+}
+
 /** Sign and publish an event to write relays */
 export async function signAndPublish(
   unsigned: UnsignedEvent,
   targetRelays?: string[],
   opts?: SignOptions,
 ): Promise<NostrEvent> {
+  // A release kept on this computer stays here, whatever it was that changed it.
+  if (visibilityOf(unsigned.tags) === "local") return signAndSaveLocally(unsigned, opts);
+
+  const draft = draftBehind(unsigned);
   const signed = await signWith(unsigned, opts);
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
   const sentTo = relayManager.publish(signed, targets);
@@ -113,6 +132,7 @@ export async function signAndPublish(
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)
   await processIncomingEvent(signed, "local");
+  if (draft) await forgetLocally(draft).catch(() => {});
 
   return signed;
 }
@@ -122,6 +142,7 @@ export async function signAndSaveLocally(
   unsigned: UnsignedEvent,
   opts?: SignOptions,
 ): Promise<NostrEvent> {
+  const draft = draftBehind(unsigned);
   const signed = await signWith(unsigned, opts);
 
   // Persist to IndexedDB
@@ -132,18 +153,15 @@ export async function signAndSaveLocally(
 
   // Process through the pipeline so it shows up in Redux immediately
   processIncomingEvent(signed, "local");
+  if (draft) await forgetLocally(draft).catch(() => {});
 
   return signed;
 }
 
-/** Publish an already-signed event to relays (e.g. promoting local → public) */
+/** Publish an already-signed event to relays (e.g. a copy for one more relay) */
 export async function publishExisting(
   event: NostrEvent,
   targetRelays?: string[],
 ): Promise<void> {
-  const targets = targetsFor(event.kind, event.tags, targetRelays);
-  relayManager.publish(event, targets);
-  // With relays named it is one more copy of something already out. Without,
-  // it goes out for the first time, so it waits for an OK like any other.
-  if (!targetRelays) publishOutbox.record(event, targets);
+  relayManager.publish(event, targetsFor(event.kind, event.tags, targetRelays));
 }

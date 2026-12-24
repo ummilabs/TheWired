@@ -16,7 +16,7 @@ A music event is in exactly one state, derived from its tags:
 | **space (multi)** | several `["h", <spaceId>]` tags — one per space the event is shared into (no `visibility` tag) | desktop (edits/moves preserve the set; the picker itself is single-select) |
 | **private** | `["visibility","private"]` | desktop (NIP-44-encrypted content + cleartext `d`/`p` tags and file hashes), mobile (cleartext metadata tags) |
 | **unlisted** | `["visibility","unlisted"]` | treated exactly like private everywhere server-side |
-| **local** | never published (desktop-only `signAndSaveLocally`) | desktop |
+| **local** | `["visibility","local"]`; never published | desktop (a draft, kept on the computer it was made on) |
 
 Both the desktop encrypted form and mobile's cleartext form of `private` must
 stay supported: gates key on the *tags* (`visibility`, `h`, `p`), which are
@@ -284,6 +284,12 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   get the new one and asks them to delete it. It looks by author, so the
   question names no release. A shared project that stops being public also
   empties its key's kind 0, which says its title, its cover and who started it.
+- **A local release stays on its computer.** `signAndPublish` saves an event
+  tagged `["visibility","local"]` here instead of sending it, so whatever changes
+  a draft (the form, Move, new audio, a project's list) leaves it a draft. Each
+  version replaces the one before it. Publishing a draft (`drafts.ts`) signs a
+  new version without the tag, dated now. Drafts from before the tag are known
+  by the list of local event ids.
 - **A release no relay takes is said, not lost.** `publishOutbox.ts` sends it
   again for a day. After 10 seconds without an OK, and when every relay it is
   for refuses it for good (`blocked:`, `invalid:`), its author is told, with the

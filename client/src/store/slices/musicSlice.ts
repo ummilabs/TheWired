@@ -384,6 +384,12 @@ export const musicSlice = createSlice({
         }
       }
     },
+    /** The releases among `eventIds` exist on this computer only. */
+    releasesKeptHere(state, action: PayloadAction<string[]>) {
+      for (const release of [...Object.values(state.tracks), ...Object.values(state.albums)]) {
+        if (action.payload.includes(release.eventId)) release.visibility = "local";
+      }
+    },
     addPlaylist(state, action: PayloadAction<MusicPlaylist>) {
       const existing = state.playlists[action.payload.addressableId];
       if (!existing || action.payload.createdAt >= existing.createdAt) {
@@ -1240,6 +1246,7 @@ export const {
   addTracks,
   addAlbum,
   addAlbums,
+  releasesKeptHere,
   addPlaylist,
   addPlaylists,
   addAnnotation,

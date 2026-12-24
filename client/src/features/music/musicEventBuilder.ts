@@ -105,8 +105,8 @@ function addVisibilityTags(
   opts: { visibility?: MusicVisibility; spaceId?: string; spaceIds?: string[]; channelId?: string },
 ) {
   const { visibility, spaceId, spaceIds, channelId } = opts;
-  if (visibility === "private") {
-    tags.push(["visibility", "private"]);
+  if (visibility === "private" || visibility === "local") {
+    tags.push(["visibility", visibility]);
   } else if (visibility === "space") {
     const ids = [...new Set((spaceIds ?? (spaceId ? [spaceId] : [])).filter(Boolean))];
     // Without an `h` tag the event would be public.
@@ -116,7 +116,7 @@ function addVisibilityTags(
       tags.push(["channel", channelId]);
     }
   }
-  // "public" = no extra tag (default), "local" = not published so no tag needed
+  // "public" = no extra tag (default)
 }
 
 export function buildTrackEvent(

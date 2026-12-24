@@ -17,6 +17,7 @@ import {
   indexTrackByArtistName,
   indexAlbumByArtist,
   indexAlbumByArtistName,
+  releasesKeptHere,
   musicLibraryHydrated,
   recordMovedRelease,
 } from "../../../store/slices/musicSlice";
@@ -24,6 +25,7 @@ import { parseTrackEvent, parsePrivateTrackEvent } from "../../../features/music
 import { parseAlbumEvent, parsePrivateAlbumEvent } from "../../../features/music/albumParser";
 import { parsePlaylistEvent } from "../../../features/music/playlistParser";
 import { parseAnnotationEvent } from "../../../features/music/annotationParser";
+import { getLocalEventIds } from "../../db/musicStore";
 import { PROFILE_RELAYS } from "../constants";
 import { hydrateHeldProjectKeys, onProjectKeyAdded, retireMovedProjectKeys } from "../../../features/music/sharedKey/projectKeys";
 import { addressOf, movedTargetOf } from "../../../features/music/sharedKey/members";
@@ -274,6 +276,10 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
       readFailed: musicReadFailed,
     }),
   );
+
+  // A draft says that it is one. Those from before that are known by their id.
+  const drafts = await getLocalEventIds().catch(() => null);
+  if (drafts?.size) store.dispatch(releasesKeptHere([...drafts]));
 }
 
 /** performLogin step 7e: the music subscriptions and library refills. */

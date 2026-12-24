@@ -90,7 +90,7 @@ export interface KnownReleases {
 
 /** The scope tags of a release; none when it is public, or not known. */
 export function scopeTagsOf(release: Release | undefined): string[][] {
-  if (release?.visibility === "private") return [["visibility", "private"]];
+  if (release?.visibility === "private" || release?.visibility === "local") return [["visibility", release.visibility]];
   if (release?.visibility === "space") return (release.spaceIds ?? []).map((id) => ["h", id]);
   return [];
 }

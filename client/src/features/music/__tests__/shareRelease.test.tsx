@@ -119,8 +119,12 @@ describe("posting a release in a space", () => {
 });
 
 describe("the action panel", () => {
+  const onClose = vi.fn();
   const panel = (track: MusicTrack, isOwner = false) =>
-    renderWithProviders(<TrackActionPanel track={track} isOwner={isOwner} isLocal={false} open onClose={() => {}} onEdit={() => {}} />, { store });
+    renderWithProviders(
+      <TrackActionPanel track={track} isOwner={isOwner} isLocal={track.visibility === "local"} open onClose={onClose} onEdit={() => {}} />,
+      { store },
+    );
   const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement;
 
   it("lists every space, and says which can't have the release and why", async () => {
@@ -155,6 +159,20 @@ describe("the action panel", () => {
     fireEvent.click(button(/The chat/));
     expect((await screen.findByRole("alert")).textContent).toBe("Signing was cancelled");
     expect(button(/The music/)).toBeTruthy();
+  });
+
+  it("offers to publish a track that is kept here, and says why when that fails", async () => {
+    onClose.mockClear();
+    h.fail = new Error("Signing was cancelled");
+    panel(makeTrack(ME, "draft", { visibility: "local", variants: [{ url: "https://m.example/a.mp3", mimeType: "audio/mpeg" }] }), true);
+    expect(screen.queryByRole("button", { name: /Share to Space|Copy Link|File export/ })).toBeNull();
+    fireEvent.click(button("Publish"));
+    expect((await screen.findByRole("alert")).textContent).toBe("Signing was cancelled");
+    expect(onClose).not.toHaveBeenCalled();
+    h.fail = null;
+    fireEvent.click(button("Publish"));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(h.signed.map(({ event }) => event.tags.some((t) => t[0] === "visibility"))).toEqual([false]);
   });
 
   describe("changing whether the file can be exported, or the track is listed", () => {
