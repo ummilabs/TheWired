@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useSyncExternalStore } from "react";
 
 /**
  * Format a unix-seconds timestamp as a short relative string.
@@ -35,7 +35,7 @@ function formatRelativeVerbose(unixSeconds: number): string {
 
 // Shared tick: all hook instances re-render off the same setInterval.
 // Avoids N independent timers for N message bubbles.
-let tickListeners = new Set<() => void>();
+const tickListeners = new Set<() => void>();
 let tickInterval: ReturnType<typeof setInterval> | null = null;
 
 function subscribeTick(cb: () => void) {
@@ -54,26 +54,18 @@ function subscribeTick(cb: () => void) {
   };
 }
 
+/** `format(at)`, asked again every 60 seconds (one interval for the whole app,
+ *  none while nothing uses it). Re-renders only when the text differs. */
+export function useTimeText(at: number, format: (at: number) => string): string {
+  return useSyncExternalStore(subscribeTick, () => format(at));
+}
+
 /**
  * Returns a live-updating relative time string for a unix-seconds timestamp.
- * Re-renders every 60 seconds (shared interval across all instances).
  *
  * @param unixSeconds - Unix timestamp in seconds
  * @param verbose - If true, use "3 minutes ago" style. Default: compact "3m" style.
  */
 export function useRelativeTime(unixSeconds: number, verbose = false): string {
-  const fmt = verbose ? formatRelativeVerbose : formatRelative;
-  const [text, setText] = useState(() => fmt(unixSeconds));
-
-  useEffect(() => {
-    // Update immediately when timestamp changes
-    setText(fmt(unixSeconds));
-
-    const unsub = subscribeTick(() => {
-      setText(fmt(unixSeconds));
-    });
-    return unsub;
-  }, [unixSeconds, verbose]);
-
-  return text;
+  return useTimeText(unixSeconds, verbose ? formatRelativeVerbose : formatRelative);
 }

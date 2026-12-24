@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { Spinner } from "../../components/ui/Spinner";
 import { RichContent } from "../../components/content/RichContent";
 import { NoteActionBar } from "../spaces/notes/NoteActionBar";
@@ -300,7 +301,7 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         >
           {displayName}
         </button>
-        <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
+        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
       </div>
 
       <ContentWarning event={event}>
