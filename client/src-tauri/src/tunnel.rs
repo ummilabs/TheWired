@@ -15,6 +15,7 @@
 //! Reachability is best-effort and lasts only while this app + tunnel run; the
 //! platform relay remains the durable fallback.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -94,23 +95,32 @@ impl NamedTunnelConfig {
     /// config injection out of it). Returns the normalised config.
     pub fn validated(self) -> Result<Self, String> {
         Ok(NamedTunnelConfig {
-            tunnel_id: validate_cf_id("tunnel_id", &self.tunnel_id)?,
-            account_tag: validate_cf_id("account_tag", &self.account_tag)?,
+            tunnel_id: validate_tunnel_id(&self.tunnel_id)?,
+            account_tag: validate_account_tag(&self.account_tag)?,
             hostname: validate_tunnel_hostname(&self.hostname)?,
         })
     }
 }
 
-/// Cloudflare tunnel ids are UUIDs and account tags are 32-hex strings:
-/// `^[0-9a-fA-F-]{1,64}$`. Nothing else (no `.`, `/`, `\`, whitespace, control
-/// characters, percent-encoding), so the value is safe as a bare filename
-/// component and as a YAML scalar.
-pub fn validate_cf_id(field: &str, value: &str) -> Result<String, String> {
-    if value.is_empty() || value.len() > 64 {
-        return Err(format!("tunnel provisioning: {field} has an invalid length"));
+/// A Cloudflare tunnel id is a UUID: hex digits in groups of 8-4-4-4-12. That
+/// makes it safe as a bare filename component and as a YAML scalar, and it can
+/// never start with the `-` of a command-line option.
+pub fn validate_tunnel_id(value: &str) -> Result<String, String> {
+    let is_uuid = value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        });
+    if !is_uuid {
+        return Err("tunnel provisioning: tunnel_id is not a tunnel id".to_string());
     }
-    if !value.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') {
-        return Err(format!("tunnel provisioning: {field} contains invalid characters"));
+    Ok(value.to_string())
+}
+
+/// A Cloudflare account tag is 32 hex digits.
+pub fn validate_account_tag(value: &str) -> Result<String, String> {
+    if value.len() != 32 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("tunnel provisioning: account_tag is not an account tag".to_string());
     }
     Ok(value.to_string())
 }
@@ -164,9 +174,11 @@ fn render_tunnel_config(
     hostname: &str,
     port: u16,
 ) -> Result<String, String> {
+    // YAML is text: a path that is not would come out as some other path.
+    let creds_path = creds_path.to_str().ok_or("the tunnel folder's path is not valid text")?;
     let cfg = CloudflaredConfig {
         tunnel: tunnel_id.to_string(),
-        credentials_file: creds_path.to_string_lossy().into_owned(),
+        credentials_file: creds_path.to_string(),
         ingress: vec![
             CloudflaredIngress {
                 hostname: Some(hostname.to_string()),
@@ -224,31 +236,54 @@ async fn resolve_cloudflared(app: &AppHandle) -> Result<PathBuf, String> {
     }
 }
 
-/// Extract a `https://<sub>.trycloudflare.com` URL from a cloudflared log line.
-fn extract_trycloudflare(line: &str) -> Option<String> {
-    let start = line.find("https://")?;
-    let rest = &line[start..];
-    // The URL ends at the first whitespace or control char.
-    let end = rest
-        .find(|c: char| c.is_whitespace())
-        .unwrap_or(rest.len());
-    let candidate = &rest[..end];
-    if candidate.contains(".trycloudflare.com") {
-        Some(candidate.trim_end_matches(['/', '|', ' ']).to_string())
-    } else {
-        None
-    }
+/// cloudflared's arguments for a quick tunnel to the relay on `port`.
+fn quick_tunnel_args(port: u16) -> Vec<OsString> {
+    let relay = format!("http://127.0.0.1:{port}");
+    ["tunnel", "--url", relay.as_str(), "--no-autoupdate"].map(OsString::from).to_vec()
 }
 
-/// Restrict a file to owner read/write (the credentials file holds the tunnel
-/// secret). No-op on non-unix.
-#[cfg(unix)]
-fn set_owner_only(path: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+/// cloudflared's arguments for a named tunnel. What the server sent is in the
+/// config file, checked and serialized, and never on the command line.
+fn named_tunnel_args(config_path: &Path) -> Vec<OsString> {
+    let mut args = ["tunnel", "--config"].map(OsString::from).to_vec();
+    args.push(config_path.into());
+    args.extend(["--no-autoupdate", "run"].map(OsString::from));
+    args
 }
-#[cfg(not(unix))]
-fn set_owner_only(_path: &Path) {}
+
+/// The `https://<sub>.trycloudflare.com` address in a cloudflared log line. It
+/// becomes the relay's public address, so the host itself has to match, not
+/// just the text. `api.` is where cloudflared asks for a tunnel, and what it
+/// names when that request fails.
+fn extract_trycloudflare(line: &str) -> Option<String> {
+    line.split_whitespace()
+        .filter_map(|word| word.find("https://").map(|at| &word[at..]))
+        .filter_map(|address| tauri::Url::parse(address.trim_end_matches('|')).ok())
+        .find_map(|url| {
+            let host = url.host_str()?;
+            let name = host.strip_suffix(".trycloudflare.com")?;
+            (!name.is_empty() && name != "api").then(|| format!("https://{host}"))
+        })
+}
+
+/// Write a file that holds the tunnel secret, readable by its owner only from
+/// the moment it exists (Unix; elsewhere the user's profile folder is private).
+fn write_owner_only(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    // The mode below counts for a new file only, so an old one goes first.
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(contents)
+}
 
 fn is_valid_b64_32(s: &str) -> bool {
     BASE64.decode(s.trim()).map(|b| b.len() == 32).unwrap_or(false)
@@ -299,19 +334,15 @@ async fn start_named_tunnel(
     std::fs::create_dir_all(&tunnel_dir).map_err(|e| format!("create tunnel dir: {e}"))?;
 
     // Credentials file: the device secret + the ids the server assigned
-    // (`tunnel_id` is hex/hyphen only, so this is a bare filename component).
+    // (`tunnel_id` is a UUID, so this is a bare filename component).
     let creds_path = tunnel_dir.join(format!("{}.json", cfg.tunnel_id));
     let creds = serde_json::json!({
         "AccountTag": cfg.account_tag,
         "TunnelID": cfg.tunnel_id,
         "TunnelSecret": secret,
     });
-    std::fs::write(
-        &creds_path,
-        serde_json::to_vec(&creds).map_err(|e| format!("serialize credentials: {e}"))?,
-    )
-    .map_err(|e| format!("write tunnel credentials: {e}"))?;
-    set_owner_only(&creds_path);
+    let creds = serde_json::to_vec(&creds).map_err(|e| format!("serialize credentials: {e}"))?;
+    write_owner_only(&creds_path, &creds).map_err(|e| format!("write tunnel credentials: {e}"))?;
 
     let config_path = tunnel_dir.join("config.yml");
     let config_yaml = render_tunnel_config(&cfg.tunnel_id, &creds_path, &cfg.hostname, port)?;
@@ -319,7 +350,7 @@ async fn start_named_tunnel(
 
     let bin = resolve_cloudflared(app).await?;
     let mut child = Command::new(&bin)
-        .args(["tunnel", "--config", &config_path.to_string_lossy(), "--no-autoupdate", "run"])
+        .args(named_tunnel_args(&config_path))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -422,12 +453,7 @@ pub async fn tunnel_start(
 
     let bin = resolve_cloudflared(&app).await?;
     let mut child = Command::new(&bin)
-        .args([
-            "tunnel",
-            "--url",
-            &format!("http://127.0.0.1:{port}"),
-            "--no-autoupdate",
-        ])
+        .args(quick_tunnel_args(port))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -476,23 +502,36 @@ pub async fn tunnel_start(
     Ok(status)
 }
 
+/// Validate + normalize a user-supplied public relay URL: ws(s):// with a host,
+/// bounded length, no trailing slash. The address is given to everybody in a
+/// space hosted here, so a name and password in it are refused.
+fn validate_custom_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.len() > 512 {
+        return Err("Custom relay URL is too long".to_string());
+    }
+    // The parser drops line breaks and reads a backslash as a slash, so what it
+    // returns can be another address than the one that was typed.
+    if trimmed.contains(|c: char| c.is_whitespace() || c.is_control() || c == '\\') {
+        return Err("Custom relay URL must not contain spaces".to_string());
+    }
+    let parsed = match tauri::Url::parse(trimmed) {
+        Ok(url) if matches!(url.scheme(), "wss" | "ws") => url,
+        _ => return Err("Custom relay URL must be a wss:// (or ws://) address".to_string()),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Custom relay URL must not contain a user name or password".to_string());
+    }
+    if parsed.fragment().is_some() {
+        return Err("Custom relay URL must not contain a #".to_string());
+    }
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
+}
+
 /// Record a user-supplied **custom public URL** for the relay (their own
 /// external tunnel / reverse proxy). We run no process — this just stores the
 /// address so the rest of the app treats it as the relay's public endpoint,
 /// exactly like a cloudflared tunnel's URL. Replaces any running tunnel.
-/// Validate + normalize a user-supplied public relay URL (ws(s):// only, bounded
-/// length, no trailing slash).
-fn validate_custom_url(url: &str) -> Result<String, String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("wss://") || trimmed.starts_with("ws://")) {
-        return Err("Custom relay URL must start with wss:// (or ws://)".to_string());
-    }
-    if trimmed.len() > 512 {
-        return Err("Custom relay URL is too long".to_string());
-    }
-    Ok(trimmed.trim_end_matches('/').to_string())
-}
-
 #[tauri::command]
 pub async fn tunnel_set_custom(
     relay_state: State<'_, EmbeddedRelayState>,
@@ -555,8 +594,12 @@ pub async fn tunnel_status(tunnel_state: State<'_, TunnelState>) -> Result<Tunne
 
 #[cfg(test)]
 mod tests {
-    use super::{extract_trycloudflare, is_valid_b64_32, BASE64};
+    use super::{
+        extract_trycloudflare, is_valid_b64_32, named_tunnel_args, quick_tunnel_args, write_owner_only, BASE64,
+    };
     use base64::Engine;
+    use std::ffi::OsString;
+    use std::path::Path;
 
     #[test]
     fn validates_a_32_byte_base64_secret() {
@@ -579,8 +622,64 @@ mod tests {
         use super::validate_custom_url;
         assert_eq!(validate_custom_url("wss://r.example.com/").unwrap(), "wss://r.example.com");
         assert_eq!(validate_custom_url("  ws://host:7777 ").unwrap(), "ws://host:7777");
+        assert_eq!(validate_custom_url("wss://R.Example.com/relay/").unwrap(), "wss://r.example.com/relay");
+        assert_eq!(validate_custom_url("ws://[fd00::1]:7787").unwrap(), "ws://[fd00::1]:7787");
         assert!(validate_custom_url("https://r.example.com").is_err()); // wrong scheme
         assert!(validate_custom_url("relay.example.com").is_err()); // no scheme
+    }
+
+    #[test]
+    fn refuses_a_custom_url_that_is_not_a_plain_relay_address() {
+        use super::validate_custom_url;
+        // Assembled here so the source holds no `user:pass@host` literal.
+        let with_password = format!("wss://me:secret{}r.example.com", '@');
+        let with_name = format!("wss://me{}r.example.com", '@');
+        let too_long = format!("wss://r.example.com/{}", "a".repeat(512));
+        for bad in [
+            "",
+            "wss://",
+            "wss:///",
+            "wss://r.example.com evil",
+            "wss://r.example.com\n--config",
+            "wss://r.exa\tmple.com",
+            "wss://r.example.com\\@evil.example",
+            "wss://r.example.com/#frag",
+            "wss://r.example.com:99999",
+            "wss://exa<mple.com",
+            with_password.as_str(),
+            with_name.as_str(),
+            too_long.as_str(),
+        ] {
+            assert!(validate_custom_url(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_command_lines_hold_nothing_but_our_own_values() {
+        let quick = quick_tunnel_args(7787);
+        assert_eq!(quick, ["tunnel", "--url", "http://127.0.0.1:7787", "--no-autoupdate"].map(OsString::from));
+
+        // A path is one argument whatever is in it: there is no shell to split it.
+        let config = Path::new("/Users/a b/Library/Application Support/x; rm -rf ~/config.yml");
+        let named = named_tunnel_args(config);
+        assert_eq!(named.len(), 5);
+        assert_eq!(named[..2], ["tunnel", "--config"].map(OsString::from));
+        assert_eq!(named[2], config);
+        assert_eq!(named[3..], ["--no-autoupdate", "run"].map(OsString::from));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_credentials_file_is_the_owners_only_even_over_an_old_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.json");
+        std::fs::write(&path, b"old and longer than the new one").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        write_owner_only(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]
@@ -590,6 +689,25 @@ mod tests {
             extract_trycloudflare(line).as_deref(),
             Some("https://happy-cat-1234.trycloudflare.com")
         );
+        // The frame cloudflared draws may touch the address, and a slash may end it.
+        assert_eq!(
+            extract_trycloudflare("INF |  https://happy-cat-1234.trycloudflare.com/|").as_deref(),
+            Some("https://happy-cat-1234.trycloudflare.com")
+        );
+    }
+
+    #[test]
+    fn an_address_that_only_mentions_the_tunnel_domain_is_not_a_tunnel() {
+        for line in [
+            "INF see https://evil.example/.trycloudflare.com",
+            "INF see https://evil.example/?u=https://a.trycloudflare.com",
+            "INF see https://a.trycloudflare.com.evil.example",
+            "INF see https://nottrycloudflare.com",
+            // What it prints when it is offline.
+            "failed to request quick Tunnel: Post \"https://api.trycloudflare.com/tunnel\": dial tcp: no such host",
+        ] {
+            assert_eq!(extract_trycloudflare(line), None, "{line}");
+        }
     }
 
     #[test]
@@ -607,21 +725,23 @@ mod tests {
 /// with `format!`. These pin the validators and the structured serializer.
 #[cfg(test)]
 mod provisioning_tests {
-    use super::{render_tunnel_config, validate_cf_id, validate_tunnel_hostname, NamedTunnelConfig, NAMED_TUNNEL_ZONE};
+    use super::{
+        render_tunnel_config, validate_account_tag, validate_tunnel_hostname, validate_tunnel_id, NamedTunnelConfig,
+        NAMED_TUNNEL_ZONE,
+    };
     use std::path::Path;
 
     const ID: &str = "6ff42ae2-765d-4adf-8112-31c55c1551ef";
+    const TAG: &str = "ABCDEF0123456789abcdef0123456789";
 
     #[test]
     fn accepts_real_cloudflare_ids() {
-        assert_eq!(validate_cf_id("tunnel_id", ID).unwrap(), ID);
-        assert_eq!(validate_cf_id("account_tag", "ABCDEF0123456789abcdef0123456789").unwrap(), "ABCDEF0123456789abcdef0123456789");
-        assert_eq!(validate_cf_id("tunnel_id", "a").unwrap(), "a");
-        assert!(validate_cf_id("tunnel_id", &"f".repeat(64)).is_ok());
+        assert_eq!(validate_tunnel_id(ID).unwrap(), ID);
+        assert_eq!(validate_account_tag(TAG).unwrap(), TAG);
     }
 
     #[test]
-    fn rejects_path_and_control_characters_in_ids() {
+    fn rejects_everything_that_is_not_an_id() {
         for bad in [
             "",
             "../../../etc/cron.d/x",
@@ -635,10 +755,20 @@ mod provisioning_tests {
             "Ab_cd",
             "%2e%2e",
             "日本",
+            "a",
+            "-f",                                    // an option made of allowed characters
+            "------------------------------------",  // 36 hyphens
+            "../../../../../../../../../../etc/pwd",  // 36 characters of a path
+            "6ff42ae2-765d-4adf-8112-31c55c1551e\n",
+            "6ff42ae2-765d-4adf-8112-31c55c1551ef0",
         ] {
-            assert!(validate_cf_id("tunnel_id", bad).is_err(), "{bad:?}");
+            assert!(validate_tunnel_id(bad).is_err(), "{bad:?}");
+            assert!(validate_account_tag(bad).is_err(), "{bad:?}");
         }
-        assert!(validate_cf_id("tunnel_id", &"f".repeat(65)).is_err());
+        assert!(validate_tunnel_id(TAG).is_err());
+        assert!(validate_account_tag(ID).is_err());
+        assert!(validate_account_tag(&"f".repeat(33)).is_err());
+        assert!(validate_account_tag(&format!("{}\n", "f".repeat(31))).is_err());
     }
 
     #[test]
@@ -679,7 +809,7 @@ mod provisioning_tests {
         let ok = NamedTunnelConfig {
             tunnel_id: ID.into(),
             hostname: format!("abc.{NAMED_TUNNEL_ZONE}"),
-            account_tag: "0123456789abcdef".into(),
+            account_tag: TAG.into(),
         };
         assert!(ok.clone().validated().is_ok());
         let bad_id = NamedTunnelConfig { tunnel_id: "../x".into(), ..ok.clone() };
@@ -702,6 +832,14 @@ mod provisioning_tests {
         assert_eq!(ingress[0]["service"].as_str(), Some("http://127.0.0.1:7787"));
         assert!(ingress[1].get("hostname").is_none(), "catch-all rule has no hostname");
         assert_eq!(ingress[1]["service"].as_str(), Some("http_status:404"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_credentials_path_yaml_cannot_hold_is_an_error() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/home/\xff/x.json"));
+        assert!(render_tunnel_config(ID, path, "abc.relay.thewired.app", 7787).is_err());
     }
 
     #[test]
