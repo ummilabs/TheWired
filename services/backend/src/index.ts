@@ -12,6 +12,7 @@ import { startProfileStatsComputer } from "./workers/profileStatsComputer.js";
 import { startNotificationDispatcher } from "./workers/notificationDispatcher.js";
 import { startAnalyticsAggregator } from "./workers/analyticsAggregator.js";
 import { startDiscoveryScoreComputer } from "./workers/discoveryScoreComputer.js";
+import { startSearchIndexSweep } from "./workers/searchIndexSweep.js";
 import { startTranscodeWorker } from "./workers/transcodeWorker.js";
 import { closeTranscodeQueue } from "./lib/queue.js";
 import { musicService } from "./services/musicService.js";
@@ -65,6 +66,8 @@ async function main() {
   run("notification dispatcher", startNotificationDispatcher());
   run("analytics", startAnalyticsAggregator());
   run("discovery scores", startDiscoveryScoreComputer());
+  // Repairs the post search index, and moves documents of an older version over.
+  run("search index sweep", startSearchIndexSweep());
   // Finishes account deletions a failed step or a crash left pending.
   run("account deletions", startAccountDeletionWorker());
 

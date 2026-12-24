@@ -43,9 +43,11 @@ describe("planIngest — own relay", () => {
   });
 
   it("indexes PUBLIC searchable content kinds to Meilisearch", () => {
-    for (const k of [1, 9, 22, 30023, 34236, 30119]) {
+    for (const k of [1, 20, 21, 22, 30023, 34235, 34236, 30119]) {
       expect(planIngest(ev(k), ownCtx).indexSearch).toBe(true);
     }
+    // Chat is not public content, even without an `h` tag.
+    expect(planIngest(ev(9), ownCtx).indexSearch).toBe(false);
   });
 
   it("never indexes space-scoped or private content into the public search index", () => {

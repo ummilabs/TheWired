@@ -4,6 +4,7 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
 import { isIndexableMusic } from "../lib/musicListing.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { SEARCHABLE_KINDS, buildEventSearchDoc, isRetracted } from "../lib/eventSearchDoc.js";
 
 /**
  * Platform suspensions (`suspend_pubkey`, App Store 1.2) as the backend sees
@@ -28,8 +29,6 @@ import { escapeMsFilter } from "../lib/meiliFilter.js";
 export type SuspensionMode = "suspended" | "shadowed";
 
 const CACHE_TTL_MS = 30_000;
-/** Kinds the ingester puts in the `events` search index (ingestHandlers SEARCHABLE_KINDS). */
-const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 const REINDEX_LIMIT = 5000;
 
 let cache: { modes: Map<string, SuspensionMode>; set: Set<string>; at: number } | null = null;
@@ -130,17 +129,10 @@ export const suspensionService = {
 
     const isPublic = (tags: string[][]) =>
       !tags.some((t) => (t[0] === "h" || t[0] === "visibility") && !!t[1]);
-    const events = rows
-      .filter((r) => SEARCHABLE_KINDS.includes(r.kind) && isPublic(r.tags))
-      .map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        pubkey: r.pubkey,
-        content: r.content,
-        created_at: Number(r.created_at),
-        tags: r.tags,
-      }));
     const asEvent = (r: (typeof rows)[number]) => ({ ...r, created_at: Number(r.created_at) });
+    const events = rows
+      .filter((r) => SEARCHABLE_KINDS.includes(r.kind) && isPublic(r.tags) && !isRetracted(r))
+      .map((r) => buildEventSearchDoc(asEvent(r)));
     const tracks = rows
       .filter((r) => r.kind === 31683 && isIndexableMusic(r.tags))
       .map((r) => buildMusicSearchDoc(asEvent(r), 31683));

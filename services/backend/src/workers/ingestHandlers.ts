@@ -32,10 +32,12 @@ import { eq, and, sql } from "drizzle-orm";
 import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
+import { SEARCHABLE_ADDRESS_KINDS, SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
 import { reportService } from "../services/reportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
 import { contentService } from "../services/contentService.js";
+import { addressDocsOf, indexEvent, syncAddressDocs } from "../services/eventSearchIndex.js";
 import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
@@ -124,8 +126,6 @@ export interface IngestPlan {
   /** Whether to add the event to the Meilisearch `events` index. */
   indexSearch: boolean;
 }
-
-const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 
 /**
  * PURE trust + routing decision — no side effects, so the security gates (own-relay
@@ -218,12 +218,24 @@ function isEventShaped(event: NostrEvent): boolean {
   );
 }
 
+/** Is this a version of something the search index holds by its address? Then
+ *  the index has to follow it even when it is not public: an article made
+ *  private takes its public version out of search. */
+function replacesSearchDoc(event: NostrEvent, ctx: IngestContext): boolean {
+  return ctx.isOwnRelay && SEARCHABLE_ADDRESS_KINDS.includes(event.kind);
+}
+
 /** Would anything be done with this event? Decided from its kind, tags and
  *  source alone, so a relay cannot make us check signatures on events we
  *  would then ignore. */
 function isWanted(event: NostrEvent, ctx: IngestContext): boolean {
   const { action, indexSearch } = planIngest(event, ctx);
-  return action !== null || indexSearch || (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind));
+  return (
+    action !== null ||
+    indexSearch ||
+    replacesSearchDoc(event, ctx) ||
+    (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind))
+  );
 }
 
 /**
@@ -310,7 +322,16 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
       break;
   }
 
-  if (indexSearch) await indexToMeilisearch(event);
+  if (indexSearch || replacesSearchDoc(event, ctx)) {
+    try {
+      await indexEvent(event);
+    } catch (err) {
+      // The sweep adds what is missing. A search engine that is away is no
+      // reason to leave out the pushes below.
+      console.error("[ingester] Failed to index an event for search:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
+    }
+  }
 
   await emitNotifications(event, ctx);
 }
@@ -1140,32 +1161,12 @@ async function relayRecordedDeletion(targetId: string, sender: string): Promise<
   }
 }
 
-/**
- * Ids of the search-indexed versions of one author's addressable events of
- * `kind` (articles, short videos, playlists) whose d-tag is in `dTags`, dated
- * at or before `upto`. The relay has dropped those rows by the time the kind 5
- * arrives, so the public search docs are what still maps an address to event
- * ids. One search answers for every d-tag of the kind: a kind 5 may name a
- * hundred addresses, and each search can return a thousand docs.
- */
-async function indexedAddressEventIds(
-  kind: number,
-  pubkey: string,
-  dTags: ReadonlySet<string>,
-  upto: number,
-): Promise<string[]> {
-  const results = await getMeilisearchClient()
-    .index("events")
-    .search("", {
-      filter: `kind = ${kind} AND pubkey = "${escapeMsFilter(pubkey)}"`,
-      attributesToRetrieve: ["id", "created_at", "tags"],
-      limit: 1000,
-    });
-  const dTagOf = (h: Record<string, unknown>) =>
-    ((h.tags as string[][] | undefined) ?? []).find((t) => t[0] === "d")?.[1] ?? "";
-  return results.hits
-    .filter((h: Record<string, unknown>) => (h.created_at as number) <= upto && dTags.has(dTagOf(h)))
-    .map((h: Record<string, unknown>) => h.id as string);
+/** Could this kind 5 name an article, a playlist or a video that is searchable
+ *  by its address? One that lists the kinds it deletes says so; most take back
+ *  a like, and are not worth a search. */
+function mayNameSearchAddress(deletion: NostrEvent): boolean {
+  const kinds = deletion.tags.filter((t) => t[0] === "k").map((t) => Number(t[1]));
+  return kinds.length === 0 || kinds.some((k) => SEARCHABLE_ADDRESS_KINDS.includes(k));
 }
 
 /**
@@ -1206,8 +1207,11 @@ async function processDeletion(event: NostrEvent) {
   // cleared once, after every tag is read.
   const deletedIds = new Set<string>();
   const recordedIds = new Set<string>();
-  // d-tags of the deleted addresses whose events live in the `events` index.
-  const searchableAddresses = new Map<number, Set<string>>();
+  // The deleted addresses that are keys of the `events` index, and the `e`
+  // targets nobody knows any more: one of those can be a version of such an
+  // address, whose document is not keyed by the version's id.
+  const searchableAddresses = new Set<string>();
+  const unknownIds = new Set<string>();
 
   // A kind 5 may name many targets; each costs database and search calls,
   // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
@@ -1248,8 +1252,8 @@ async function processDeletion(event: NostrEvent) {
         console.error(`[ingester] Failed to delete ${index} from Meilisearch:`, err);
         recordIngestError(event.kind, "search_index");
       }
-    } else if (kind >= 30000 && kind < 40000 && SEARCHABLE_KINDS.includes(kind)) {
-      searchableAddresses.set(kind, (searchableAddresses.get(kind) ?? new Set()).add(dTag));
+    } else if (SEARCHABLE_ADDRESS_KINDS.includes(kind)) {
+      searchableAddresses.add(`${kind}:${addrPubkey}:${dTag}`);
     }
 
     try {
@@ -1264,19 +1268,12 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const [kind, dTags] of searchableAddresses) {
-    try {
-      const ids = await indexedAddressEventIds(kind, event.pubkey, dTags, event.created_at);
-      for (const id of ids) deletedIds.add(id);
-    } catch (err) {
-      console.error("[ingester] Failed to look up deleted addresses in Meilisearch:", (err as Error).message);
-      recordIngestError(event.kind, "search_index");
-    }
-  }
-
   for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
     const author = await deletionTargetAuthor(tag[1]);
-    if (author === undefined && (await relayRecordedDeletion(tag[1], event.pubkey))) recordedIds.add(tag[1]);
+    if (author === undefined) {
+      unknownIds.add(tag[1]);
+      if (await relayRecordedDeletion(tag[1], event.pubkey)) recordedIds.add(tag[1]);
+    }
     if (author !== event.pubkey) continue;
     deletedIds.add(tag[1]);
     try {
@@ -1286,23 +1283,26 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
+  if (searchableAddresses.size > 0 || (unknownIds.size > 0 && mayNameSearchAddress(event))) {
+    try {
+      // One search answers for every target: only the sender's own documents.
+      for (const doc of await addressDocsOf(event.pubkey)) {
+        if (!doc.address) continue;
+        const byAddress = searchableAddresses.has(doc.address) && doc.created_at <= event.created_at;
+        if (!byAddress && !unknownIds.has(doc.event_id)) continue;
+        deletedIds.add(doc.event_id);
+        searchableAddresses.add(doc.address);
+      }
+      await syncAddressDocs([...searchableAddresses]);
+    } catch (err) {
+      console.error("[ingester] Failed to take deleted addresses out of search:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
+    }
+  }
+
   await clearDeletedEventReferences(event, [...deletedIds], [...recordedIds]);
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
 /** Most `a` and most `e` targets acted on per kind 5. */
 const MAX_DELETION_TARGETS = 100;
-
-async function indexToMeilisearch(event: NostrEvent) {
-  const ms = getMeilisearchClient();
-  await ms.index("events").addDocuments([
-    {
-      id: event.id,
-      kind: event.kind,
-      pubkey: event.pubkey,
-      content: event.content,
-      created_at: event.created_at,
-      tags: event.tags,
-    },
-  ]);
-}

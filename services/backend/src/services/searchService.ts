@@ -1,7 +1,9 @@
 import { getMeilisearchClient } from "../lib/meilisearch.js";
-import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { escapeMsFilter, hasSearchWords } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER } from "../lib/musicListing.js";
 import { newestPerAddress } from "../lib/musicSearchDoc.js";
+import { eventsIndex, publicEventsById } from "./eventSearchIndex.js";
+import type { PublicEvent } from "./publicEvents.js";
 import { suspensionService } from "./suspensionService.js";
 
 /** Sort fields a people query may order by. Allowlisted — never pass user input through. */
@@ -31,17 +33,24 @@ function normalizePeopleSort(sort: string | undefined): string | undefined {
 }
 
 export const searchService = {
-  async search(query: string, opts: { kind?: number; limit?: number }) {
-    const client = getMeilisearchClient();
-    const index = client.index<{ pubkey?: string }>("events");
-    const filters: string[] = [];
-    if (opts.kind !== undefined) filters.push(`kind = ${opts.kind}`);
-
-    const results = await index.search(query, {
-      limit: opts.limit ?? 20,
-      filter: filters.length > 0 ? filters.join(" AND ") : undefined,
+  /**
+   * Public posts whose text matches, best match first. The index only says
+   * which events to look at: each one is read from the relay's table through
+   * the public gate, so a replaced, deleted, expired, private or suspended
+   * author's post is left out however long its document lingers, and one event
+   * is one answer. A few more hits than asked for are taken to make up for it.
+   */
+  async search(query: string, opts: { kinds?: readonly number[]; limit?: number }): Promise<PublicEvent[]> {
+    if (!hasSearchWords(query)) return [];
+    const limit = opts.limit ?? 20;
+    const { hits } = await eventsIndex().search(query, {
+      limit: limit * 2,
+      filter: opts.kinds ? `kind IN [${opts.kinds.join(", ")}]` : undefined,
+      attributesToRetrieve: ["id", "event_id"],
     });
-    return suspensionService.withoutSuspended(results.hits, (h) => h.pubkey);
+    const ids = [...new Set(hits.map((hit) => hit.event_id ?? hit.id))];
+    const events = await publicEventsById(ids);
+    return ids.flatMap((id) => events.get(id) ?? []).slice(0, limit);
   },
 
   /**

@@ -221,10 +221,11 @@ function wrapsReq(): string {
  *  A kind that is not listed here never reaches `processEvent`, whatever
  *  the indexers or the push planner say about it: reposts (6, 16) were
  *  planned as pushes and listed as notifying kinds while this list left
- *  them out, so no repost was ever pushed. The planner's kinds are checked
- *  against this list in test/workers/ingestKinds.test.ts. */
+ *  them out, so no repost was ever pushed. The planner's kinds and the ones
+ *  search answers with are checked against this list in
+ *  test/workers/ingestKinds.test.ts. */
 export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
-  0, 1, 5, 6, 7, 9, 16, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
+  0, 1, 5, 6, 7, 9, 16, 20, 21, 22, 30023, 34235, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
 ];
 
 export const REPORT_LOOKBACK_SEC = 3600;
