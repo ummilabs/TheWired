@@ -11,6 +11,8 @@ export const pushSubscriptions = appSchema.table("push_subscriptions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+/** Only `expo` can be delivered to, and only it can be registered (POST
+ *  /push/devices). The column's CHECK still names the other two. */
 export type PushProvider = "expo" | "apns" | "fcm";
 export type PushPlatform = "ios" | "android";
 
@@ -61,6 +63,8 @@ export const notificationQueue = appSchema.table("notification_queue", {
   /** Deep link the tap opens (soot://…). */
   url: text("url"),
   attempts: integer("attempts").notNull().default(0),
+  /** Not before this (a retry's backoff, or a send window); null = now. */
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });
 
