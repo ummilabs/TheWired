@@ -134,6 +134,31 @@ async fn act_on(pool: &PgPool, who: &TestIdentity, mode: &str) {
         .unwrap();
 }
 
+/// What the backend's takedown does: the row goes, a copy stays with the
+/// tombstone.
+async fn take_down(pool: &PgPool, ev: &Event) {
+    sqlx::query("DELETE FROM relay.events WHERE id = $1").bind(&ev.id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO relay.tombstones (event_id, pubkey, kind, event, removed_by) VALUES ($1, $2, $3, $4, 'admin')")
+        .bind(&ev.id)
+        .bind(&ev.pubkey)
+        .bind(ev.kind)
+        .bind(serde_json::to_value(ev).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// What its restore does before it re-publishes the copy, `ago` in Postgres'
+/// words ("0 seconds").
+async fn put_back(pool: &PgPool, ev: &Event, ago: &str) {
+    sqlx::query("UPDATE relay.tombstones SET restored_at = NOW() - $2::interval, restored_by = 'admin' WHERE event_id = $1")
+        .bind(&ev.id)
+        .bind(ago)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 async fn stored(pool: &PgPool, id: &str) -> bool {
     let row: Option<(i32,)> =
         sqlx::query_as("SELECT 1 FROM relay.events WHERE id = $1").bind(id).fetch_optional(pool).await.unwrap();
@@ -422,4 +447,78 @@ async fn a_shadowed_accounts_direct_messages_reach_only_itself() {
     let mut forged = wrap(&bob, 0x43);
     forged.content = "changed".into();
     assert!(!as_eve.publish(&r, &forged).await.0);
+}
+
+// ── undoing a takedown ──────────────────────────────────────────────────
+
+/// The backend puts a removed post back by publishing the kept copy. It was
+/// let in once: that its author has since been muted, banned, removed from the
+/// space or suspended must not keep the operator from undoing the takedown.
+#[tokio::test]
+async fn a_post_the_operator_puts_back_is_let_in_whatever_became_of_its_author() {
+    let pool = pool_or_skip!();
+    let owner = TestIdentity::from_seed(1);
+    let people: Vec<TestIdentity> = (2..=5).map(TestIdentity::from_seed).collect();
+    let [muted, banned, gone, suspended] = &people[..] else { unreachable!() };
+    space(&pool, &owner, &[muted, banned, gone, suspended]).await;
+    let r = relay(pool);
+    let mut backend = Conn::new(None);
+    let posts: Vec<Event> = people.iter().map(|who| post(who, 9, Some(GENERAL), vec![], "said once")).collect();
+    for ev in &posts {
+        assert!(backend.publish(&r, ev).await.0);
+        take_down(&r.pool, ev).await;
+    }
+
+    mute(&r.pool, muted, None, now() + 3600).await;
+    insert_ban(&r.pool, SPACE, &banned.pubkey, None).await.unwrap();
+    for out in [banned, gone] {
+        sqlx::query("DELETE FROM app.space_members WHERE space_id = $1 AND pubkey = $2")
+            .bind(SPACE)
+            .bind(&out.pubkey)
+            .execute(&r.pool)
+            .await
+            .unwrap();
+    }
+    act_on(&r.pool, suspended, "suspended").await;
+
+    for ev in &posts {
+        let (ok, why) = backend.publish(&r, ev).await;
+        assert!(!ok && why.contains("removed by the relay operator"), "down until it is put back: {why}");
+        put_back(&r.pool, ev, "0 seconds").await;
+        let (ok, why) = backend.publish(&r, ev).await;
+        assert!(ok, "{why}");
+        assert!(stored(&r.pool, &ev.id).await);
+    }
+
+    // It lets that one event in, not its author.
+    for who in &people {
+        let (ok, _) = backend.publish(&r, &post(who, 9, Some(GENERAL), vec![], "and again")).await;
+        assert!(!ok);
+    }
+}
+
+/// Only while it is being put back, and never past a deletion.
+#[tokio::test]
+async fn a_post_put_back_earlier_is_a_post_like_any_other() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let r = relay(pool);
+    let mut conn = Conn::new(None);
+    let ev = post(&eve, 9, Some(GENERAL), vec![], "said once");
+    assert!(conn.publish(&r, &ev).await.0);
+    take_down(&r.pool, &ev).await;
+    insert_ban(&r.pool, SPACE, &eve.pubkey, None).await.unwrap();
+
+    put_back(&r.pool, &ev, "5 minutes").await;
+    let (ok, why) = conn.publish(&r, &ev).await;
+    assert!(!ok && why.contains("banned"), "{why}");
+
+    put_back(&r.pool, &ev, "0 seconds").await;
+    assert!(conn.publish(&r, &ev).await.0);
+    let delete = sign_event(&eve, 5, vec![vec!["e".into(), ev.id.clone()]], "", now());
+    assert!(conn.publish(&r, &delete).await.0);
+    assert!(!stored(&r.pool, &ev.id).await);
+    let (ok, why) = conn.publish(&r, &ev).await;
+    assert!(!ok && why.starts_with("deleted:"), "{why}");
 }

@@ -12,6 +12,9 @@ use std::collections::HashSet;
 pub struct ModerationState {
     /// The event id was removed by the operator (never stored again).
     pub tombstoned: bool,
+    /// The operator is putting this removed event back right now: the backend
+    /// clears the tombstone and publishes the kept copy at once.
+    pub put_back: bool,
     /// The author is suspended: writes refused (except kinds 5 / 62).
     pub suspended: bool,
     /// The author is shadowed: writes accepted and stored, served only to
@@ -32,9 +35,10 @@ pub async fn moderation_state(
     pubkey: &str,
     session: Option<&str>,
 ) -> anyhow::Result<ModerationState> {
-    let (tombstoned, mode, session_mode): (bool, Option<String>, Option<String>) = sqlx::query_as(
+    let (tombstoned, put_back, mode, session_mode): (bool, bool, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT \
            EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = $1 AND restored_at IS NULL), \
+           EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = $1 AND restored_at > NOW() - INTERVAL '1 minute'), \
            (SELECT mode FROM relay.suspended_pubkeys WHERE pubkey = $2 AND lifted_at IS NULL), \
            (SELECT mode FROM relay.suspended_pubkeys WHERE pubkey = $3 AND lifted_at IS NULL)",
     )
@@ -45,6 +49,7 @@ pub async fn moderation_state(
     .await?;
     Ok(ModerationState {
         tombstoned,
+        put_back,
         suspended: mode.as_deref() == Some("suspended"),
         shadowed: mode.as_deref() == Some("shadowed"),
         session_suspended: session_mode.as_deref() == Some("suspended"),

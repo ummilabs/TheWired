@@ -22,7 +22,11 @@
 //! that is what a sealed sender means.
 //!
 //! A lifted suspension / restored tombstone keeps its row with `lifted_at` /
-//! `restored_at` set, so both actions stay reversible and on record.
+//! `restored_at` set, so both actions stay reversible and on record. A removed
+//! event comes back by being published again, and what its author may do today
+//! (suspended, muted, banned from the space, no longer in it) is not asked
+//! about an event that was let in once: `put_back` waives those checks for that
+//! one id, for the minute the backend needs. A deletion still stands.
 //!
 //! Pure decision here; the lookup lives in `db::moderation`.
 
@@ -46,7 +50,7 @@ pub fn block_reason(kind: i32, state: &ModerationState) -> Option<&'static str> 
     if state.tombstoned {
         return Some("blocked: this event was removed by the relay operator");
     }
-    if (state.suspended || state.session_suspended) && !allowed_while_suspended(kind) {
+    if (state.suspended || state.session_suspended) && !allowed_while_suspended(kind) && !state.put_back {
         return Some("blocked: this account is suspended on this relay");
     }
     None
@@ -58,6 +62,7 @@ mod tests {
 
     const SUSPENDED: ModerationState = ModerationState {
         tombstoned: false,
+        put_back: false,
         suspended: true,
         shadowed: false,
         session_suspended: false,
@@ -78,6 +83,13 @@ mod tests {
         }
         assert_eq!(block_reason(5, &SUSPENDED), None);
         assert_eq!(block_reason(62, &SUSPENDED), None);
+    }
+
+    #[test]
+    fn an_event_the_operator_puts_back_is_let_in_for_a_suspended_author() {
+        assert_eq!(block_reason(1, &ModerationState { put_back: true, ..SUSPENDED }), None);
+        let still_removed = ModerationState { put_back: true, tombstoned: true, ..SUSPENDED };
+        assert!(block_reason(1, &still_removed).is_some());
     }
 
     #[test]

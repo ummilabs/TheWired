@@ -656,8 +656,10 @@ async fn handle_event(
     // resolves (`app.space_members` ∪ `relay.group_members`) — otherwise a
     // kicked user keeps posting via the same WebSocket (the per-connection
     // membership cache is read-side only and stale post-kick), or shares a
-    // track into a space they are not in.
+    // track into a space they are not in. An event the operator is putting back
+    // passed this gate when it was new.
     if !h_tags.is_empty()
+        && !mstate.put_back
         && crate::nostr::membership_gate::requires_h_membership_check(event.kind)
     {
         // Where the author is posting, and when: a mute can cover one channel.
