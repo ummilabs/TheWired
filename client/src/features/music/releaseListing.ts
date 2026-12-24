@@ -1,4 +1,6 @@
+import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import type { MusicVisibility } from "@/types/music";
+import type { Space } from "@/types/space";
 
 /** Who a release is for. */
 export interface Audience {
@@ -14,6 +16,18 @@ export function isReleaseAllowedInSpace(item: Audience, spaceId: string | undefi
   if (item.visibility === "private" || item.visibility === "local") return false;
   if (item.visibility === "space") return !spaceId || item.spaceIds.includes(spaceId);
   return true;
+}
+
+/**
+ * Would a release by `pubkey` be taken by this space and show up in it? The
+ * space's relay takes one from members, and a feed-mode space shows only its
+ * chosen sources. A roster that hasn't loaded yet rules nobody out: the relay
+ * has the last word.
+ */
+export function canReleaseInto(space: Space, pubkey: string | null): boolean {
+  if (!pubkey || isEncryptedSpaceId(space.id)) return false;
+  if (space.memberPubkeys.length > 0 && !space.memberPubkeys.includes(pubkey)) return false;
+  return space.mode !== "read" || space.feedPubkeys.includes(pubkey);
 }
 
 /**

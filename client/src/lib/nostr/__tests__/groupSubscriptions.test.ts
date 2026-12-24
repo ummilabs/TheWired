@@ -46,7 +46,7 @@ import {
 } from "../groupSubscriptions";
 import { store, resetAll } from "@/store";
 import { setActiveChannel, setChannelSubscription } from "@/store/slices/spacesSlice";
-import { trackFeedTimestamp, setLoadMoreError } from "@/store/slices/feedSlice";
+import { clearFeedMeta, trackFeedTimestamp, setLoadMoreError } from "@/store/slices/feedSlice";
 import { setFollowList } from "@/store/slices/identitySlice";
 import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 
@@ -644,5 +644,119 @@ describe("groupSubscriptions — more authors than one REQ may carry", () => {
     expect(meta.hasMore).not.toBe(false);
     expect(meta.loadMoreError).toBe("timeout");
     expect(meta.isLoadingMore ?? false).toBe(false);
+  });
+});
+
+// Music and articles can be posted for the space only. Those are on the space's
+// relays, which need not be among the account's read relays.
+describe("groupSubscriptions — what is posted for the space only", () => {
+  const contextId = "sp:shelf";
+  const sp = (): Space => ({
+    ...space("sp", "wss://host.example"),
+    memberPubkeys: ["m1", "m2"],
+    relayUrls: ["wss://mirror.example"],
+  });
+  const meta = () => store.getState().feed.meta[contextId];
+  /** The question about the space itself / about its members, among `calls`. */
+  const aboutSpace = <T extends { filters: object[] }>(calls: T[]) => calls.filter((c) => "#h" in c.filters[0]);
+  const aboutMembers = <T extends { filters: object[] }>(calls: T[]) => calls.filter((c) => "authors" in c.filters[0]);
+  const opened = () => subscribe.mock.calls.map((c) => c[0]);
+  const asked = () => subscribeOnce.mock.calls.map((c) => c[0]);
+
+  beforeEach(() => {
+    store.dispatch(resetAll());
+  });
+
+  it.each([
+    ["music", [31683, 33123], 30],
+    ["articles", [30023], 10],
+  ])("%s: the space's own relays are asked by its h tag, next to the members' posts", (type, kinds, limit) => {
+    switchSpaceChannel(sp(), type, "shelf");
+    expect(opened()).toHaveLength(2);
+    const [space] = aboutSpace(opened());
+    expect(space.filters).toEqual([{ kinds, "#h": ["sp"], limit }]);
+    expect(space.relayUrls).toEqual(["wss://host.example", "wss://mirror.example"]);
+    for (const url of space.relayUrls!) expect(pinRelay).toHaveBeenCalledWith(url);
+    const [members] = aboutMembers(opened());
+    expect(members.filters).toEqual([{ kinds, authors: ["m1", "m2"], limit }]);
+    expect(members.relayUrls).toBeUndefined();
+  });
+
+  it("closes both when the channel is left", () => {
+    switchSpaceChannel(sp(), "music", "shelf");
+    close.mockClear();
+    switchSpaceChannel(sp(), "notes", "n");
+    expect(close.mock.calls.map((c) => c[0]).sort()).toEqual(["sub-1", "sub-2"]);
+  });
+
+  it.each(["notes", "media"])("%s: asked of the members only, as before", (type) => {
+    switchSpaceChannel(sp(), type, "x");
+    expect(opened()).toHaveLength(1);
+    expect(aboutMembers(opened())).toHaveLength(1);
+  });
+
+  it("a refresh asks both", async () => {
+    refreshSpaceFeed(sp(), "music", true, "shelf");
+    await settle();
+    expect(asked()).toHaveLength(2);
+    expect(aboutSpace(asked())[0].relayUrls).toEqual(["wss://host.example", "wss://mirror.example"]);
+    expect(meta().isRefreshing).toBe(false);
+  });
+
+  // Five releases for the space over three years, and more public ones by its
+  // members than fit a page: the space's question reaches 2021 while the
+  // members' is still in last week.
+  it("each question goes on from where it got to, so nothing in between is skipped", async () => {
+    switchSpaceChannel(sp(), "music", "shelf");
+    aboutMembers(opened())[0].onEOSE?.({ reason: "all-eose", reached: 9_000 });
+    aboutSpace(opened())[0].onEOSE?.({ reason: "all-eose", reached: 100 });
+    store.dispatch(trackFeedTimestamp({ contextId, createdAt: 9_000 }));
+    store.dispatch(trackFeedTimestamp({ contextId, createdAt: 100 }));
+
+    subscribeOnce.mockImplementation(async ({ filters }) =>
+      "authors" in filters[0] ? { reason: "all-eose", reached: 7_000 } : { reason: "all-eose" },
+    );
+    loadMoreSpaceFeed(sp(), "music", "shelf");
+    await settle();
+    expect(aboutMembers(asked())[0].filters[0].until).toBe(8_999);
+    expect(aboutSpace(asked())[0].filters[0].until).toBe(99);
+    expect(aboutSpace(asked())[0].relayUrls).toEqual(["wss://host.example", "wss://mirror.example"]);
+    // Older posts came, though none older than the feed's oldest row.
+    expect(meta().hasMore).toBe(true);
+
+    subscribeOnce.mockReset().mockResolvedValue({ reason: "all-eose" });
+    loadMoreSpaceFeed(sp(), "music", "shelf");
+    await settle();
+    expect(aboutMembers(asked())[0].filters[0].until).toBe(6_999);
+    // Both have nothing older now: that is the end.
+    expect(meta().hasMore).toBe(false);
+  });
+
+  it("a relay that ignores the page and repeats itself doesn't keep the feed going", async () => {
+    switchSpaceChannel(sp(), "music", "shelf");
+    for (const sub of opened()) sub.onEOSE?.({ reason: "all-eose", reached: 500 });
+    store.dispatch(trackFeedTimestamp({ contextId, createdAt: 500 }));
+    subscribeOnce.mockResolvedValue({ reason: "all-eose", reached: 500 });
+    loadMoreSpaceFeed(sp(), "music", "shelf");
+    await settle();
+    expect(meta().hasMore).toBe(false);
+  });
+
+  it("says so when the space's relay couldn't be reached and nothing came", async () => {
+    store.dispatch(trackFeedTimestamp({ contextId, createdAt: 500 }));
+    subscribeOnce.mockImplementation(async ({ filters }) =>
+      "authors" in filters[0] ? { reason: "all-eose", sentTo: 1 } : { reason: "timeout", sentTo: 0 },
+    );
+    loadMoreSpaceFeed(sp(), "music", "shelf");
+    await settle();
+    expect(meta()).toMatchObject({ hasMore: true, loadMoreError: "unreachable" });
+  });
+
+  it("forgets how far it got together with the feed", () => {
+    switchSpaceChannel(sp(), "music", "shelf");
+    for (const sub of opened()) sub.onEOSE?.({ reason: "all-eose", reached: 500 });
+    expect(meta().reached).toEqual({ 0: 500, 1: 500 });
+    store.dispatch(clearFeedMeta(contextId));
+    expect(meta()).toBeUndefined();
   });
 });
