@@ -75,6 +75,13 @@ describe("before a direct message goes to a model", () => {
     }
   });
 
+  it("asks about another computer on the same network: they leave this one", async () => {
+    const nas = { ...OLLAMA, id: "nas", label: "My server", baseUrl: "https://192.168.1.20/v1" };
+    have(OLLAMA, nas);
+    prefer(nas);
+    expect((await ask()).named).toBe("My server");
+  });
+
   it("judges the provider a new chat falls back to when none is chosen", async () => {
     have(OLLAMA, CLOUD);
     store.dispatch(patchProviderStatus({ providerId: "ollama", patch: { status: "error" } }));

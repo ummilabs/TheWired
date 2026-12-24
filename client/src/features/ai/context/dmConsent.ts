@@ -10,7 +10,7 @@
 import { useEffect, useState } from "react";
 import { store } from "@/store";
 import type { AIProviderConfig } from "@/types/ai";
-import { pickDefaultProvider } from "../engine/tiers";
+import { isLoopbackUrl, pickDefaultProvider } from "../engine/tiers";
 
 export interface DMAIConsentRequest {
   providerLabel: string;
@@ -23,26 +23,6 @@ const listeners = new Set<(req: DMAIConsentRequest | null) => void>();
 
 function notify(): void {
   for (const l of listeners) l(pending);
-}
-
-/** Loopback / private-network base URLs never leave the device. */
-export function isLocalProviderUrl(baseUrl: string | undefined): boolean {
-  if (!baseUrl) return false;
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return (
-      host === "localhost" ||
-      host === "127.0.0.1" ||
-      host === "::1" ||
-      host === "[::1]" ||
-      host.endsWith(".localhost") ||
-      /^10\./.test(host) ||
-      /^192\.168\./.test(host) ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** The provider "Ask AI" will send to: it opens a new chat, which gets the default. */
@@ -59,7 +39,7 @@ function activeProvider(): AIProviderConfig | null {
 export function ensureDMAIConsent(): Promise<boolean> {
   const provider = activeProvider();
   if (!provider) return Promise.resolve(true); // the composer will complain about no provider itself
-  if (provider.kind === "local-llama" || isLocalProviderUrl(provider.baseUrl)) return Promise.resolve(true);
+  if (provider.kind === "local-llama" || isLoopbackUrl(provider.baseUrl)) return Promise.resolve(true);
   if (grantedProviders.has(provider.id)) return Promise.resolve(true);
   if (pending) return Promise.resolve(false); // one prompt at a time
   return new Promise<boolean>((resolve) => {
