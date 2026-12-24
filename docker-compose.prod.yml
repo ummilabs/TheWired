@@ -145,6 +145,13 @@ services:
       RELAY_REQ_BUFFER_BYTES: ${RELAY_REQ_BUFFER_BYTES:-4194304}
       # Time for connections to close on a stop; below Docker's own 10 s.
       RELAY_SHUTDOWN_TIMEOUT_SECS: ${RELAY_SHUTDOWN_TIMEOUT_SECS:-8}
+      # Database pool size, then how long one statement may run (ms): on every
+      # pooled connection, and for reads by a client that has not authenticated.
+      # 0 lifts a time limit.
+      RELAY_DB_MAX_CONNECTIONS: ${RELAY_DB_MAX_CONNECTIONS:-20}
+      RELAY_DB_MIN_CONNECTIONS: ${RELAY_DB_MIN_CONNECTIONS:-2}
+      RELAY_DB_STATEMENT_TIMEOUT_MS: ${RELAY_DB_STATEMENT_TIMEOUT_MS:-10000}
+      RELAY_DB_ANON_STATEMENT_TIMEOUT_MS: ${RELAY_DB_ANON_STATEMENT_TIMEOUT_MS:-2000}
       RUST_ENV: production
       RUST_LOG: ${RUST_LOG:-info,thewired_relay=info}
       LOG_FORMAT: json
