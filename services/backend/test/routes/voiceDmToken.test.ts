@@ -131,6 +131,30 @@ describe("POST /voice/dm-token", () => {
       });
     });
 
+    it("answers within a few seconds when Redis does not, and the next try works", async () => {
+      const roomId = "f".repeat(64);
+      const redis = getRedis();
+      const write = redis.set.bind(redis) as (...args: unknown[]) => Promise<"OK" | null>;
+      // Without a connection, commands wait until there is one again.
+      let connected!: () => void;
+      const connection = new Promise<void>((resolve) => (connected = resolve));
+      vi.spyOn(redis, "set").mockImplementationOnce((async (...args: unknown[]) => {
+        await connection;
+        return write(...args);
+      }) as never);
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const asked = Date.now();
+      const res = await mint(roomId);
+      expect([res.statusCode, res.json().code]).toEqual([503, "VOICE_UNAVAILABLE"]);
+      expect(Date.now() - asked).toBeLessThan(3500);
+
+      // The first one is written after all. It names the same two people.
+      connected();
+      await vi.waitFor(async () => expect(await redis.get(`voice:dm:${roomId}`)).not.toBeNull());
+      expect((await mint(roomId)).statusCode).toBe(200);
+      expect((await mint(roomId, MARCUS.pubkey, LUNA.pubkey)).statusCode).toBe(200);
+    });
+
     it("is made again when the old one lapsed while it was being read", async () => {
       const roomId = "e".repeat(64);
       const redis = getRedis();

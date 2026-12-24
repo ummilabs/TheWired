@@ -23,6 +23,10 @@ const DM_TOKEN_TTL_S = 3600;
  *  the room until it expires, and the client re-mints on reconnect. */
 const CHANNEL_TOKEN_TTL_S = 3600;
 
+/** How long binding a call room may take. Somebody waits for the call, and
+ *  Redis commands wait ten seconds and more for a lost connection. */
+const DM_BIND_TIMEOUT_MS = 2_500;
+
 /**
  * Bind a 1:1 call room to the two pubkeys of the first mint. The roomId is
  * only a pubkey the caller chose, so this record is what says whose room it
@@ -36,7 +40,7 @@ async function bindDmRoom(
 ): Promise<"bound" | "not-a-party" | "unavailable"> {
   const key = `voice:dm:${roomId}`;
   const pair = [pubkey, partnerPubkey].sort().join(",");
-  try {
+  const bind = async () => {
     const redis = getRedis();
     // Twice at most: a binding can lapse between the two commands, and then
     // the room is free again.
@@ -48,10 +52,22 @@ async function bindDmRoom(
       await redis.expire(key, DM_TOKEN_TTL_S);
       return "bound";
     }
+    return "unavailable";
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer in time")), DM_BIND_TIMEOUT_MS);
+  });
+  try {
+    // A binding that is written after we gave up names the same two people,
+    // so it is not in the way of their next try.
+    return await Promise.race([bind(), tooLate]);
   } catch (err) {
     console.warn("[voice] dm room binding unavailable:", err);
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
   }
-  return "unavailable";
 }
 
 const tokenBody = z.object({
