@@ -594,9 +594,7 @@ pub async fn tunnel_status(tunnel_state: State<'_, TunnelState>) -> Result<Tunne
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        extract_trycloudflare, is_valid_b64_32, named_tunnel_args, quick_tunnel_args, write_owner_only, BASE64,
-    };
+    use super::{extract_trycloudflare, is_valid_b64_32, named_tunnel_args, quick_tunnel_args, BASE64};
     use base64::Engine;
     use std::ffi::OsString;
     use std::path::Path;
@@ -671,6 +669,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_credentials_file_is_the_owners_only_even_over_an_old_one() {
+        use super::write_owner_only;
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("creds.json");
