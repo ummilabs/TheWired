@@ -4,6 +4,7 @@ import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { MusicAlbum, ProjectType } from "@/types/music";
 import { looksLikeNip44 } from "./nip44Shape";
 import { memberFields } from "./sharedKey/members";
+import { parseSharingDisabled } from "./trackParser";
 import { visibilityOf } from "./visibilityOf";
 
 /** Parse a kind:33123 music album event into display data */
@@ -52,7 +53,6 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
   const spaceIds = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
   const spaceId = spaceIds[0];
   const channelId = event.tags.find((t) => t[0] === "channel")?.[1];
-  const sharingDisabled = event.tags.some((t) => t[0] === "sharing" && t[1] === "disabled");
   const revisionSummary = event.tags.find((t) => t[0] === "revision_summary")?.[1];
 
   return {
@@ -79,7 +79,7 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
     spaceId,
     spaceIds,
     channelId,
-    sharingDisabled: sharingDisabled || undefined,
+    sharingDisabled: parseSharingDisabled(event),
     revisionSummary,
   };
 }
@@ -152,7 +152,9 @@ export async function parsePrivateAlbumEvent(
       createdAt: event.created_at,
       publishedAt: readPublishedAt(event),
       visibility: "private",
+      encrypted: true,
       spaceIds: [],
+      sharingDisabled: parseSharingDisabled(event),
       revisionSummary: meta.revisionSummary as string | undefined,
     };
   } catch {

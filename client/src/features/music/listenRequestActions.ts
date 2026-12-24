@@ -290,6 +290,7 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
   }
 
   return {
+    latestOwnEvent,
     loadIncomingListenRequests,
     settleListenRequests,
     grantListenRequest,

@@ -19,7 +19,7 @@ vi.mock("@/lib/nostr/publish", () => ({
   }),
 }));
 
-import { isAudioFile, noteTrackSlug, publishNoteTrack, slugifyTitle } from "../noteTrack";
+import { isAudioFile, noteTrackSlug, publishNoteTrack } from "../noteTrack";
 
 const ME = "a".repeat(64);
 
@@ -29,8 +29,8 @@ beforeEach(() => {
 
 describe("note tracks", () => {
   it("slugs carry a random suffix so equal titles never collide", () => {
-    expect(slugifyTitle("Voice Memo #2!")).toBe("voice-memo-2");
-    expect(slugifyTitle("???")).toBe("track");
+    expect(noteTrackSlug("Voice Memo #2!")).toMatch(/^voice-memo-2-[0-9a-z]{6}$/);
+    expect(noteTrackSlug("???")).toMatch(/^track-[0-9a-z]{6}$/);
     const a = noteTrackSlug("Voice memo");
     const b = noteTrackSlug("Voice memo");
     expect(a).toMatch(/^voice-memo-[0-9a-z]{6}$/);

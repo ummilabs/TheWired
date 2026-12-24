@@ -4,14 +4,20 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { uploadCoverArt } from "@/lib/api/music";
-import { buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { CatalogToggle } from "./CatalogToggle";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
-import { spacePublishRelays } from "./spacePublish";
+import { spacePublishRelaysForAll } from "./spacePublish";
 import { isSharedRelease } from "./sharedKey/members";
 import { useIsMine } from "./sharedKey/ownership";
-import { editAuthorFor, membersWithCollaborators } from "./sharedKey/releaseEdit";
-import { selectAudioSource } from "./trackParser";
+import {
+  buildTrackVersion,
+  collaboratorsOf,
+  editAuthorFor,
+  editedArtists,
+  editedSpaces,
+  membersWithCollaborators,
+  trackParamsFrom,
+} from "./sharedKey/releaseEdit";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
 import { HashtagInput } from "./HashtagInput";
 import { GenrePicker } from "./GenrePicker";
@@ -58,7 +64,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const [visibility, setVisibility] = useState<MusicVisibility>(track.visibility);
   const [spaceId, setSpaceId] = useState(track.spaceId ?? "");
   const [channelId, setChannelId] = useState(track.channelId ?? "");
-  const [collaborators, setCollaborators] = useState<string[]>(track.collaborators);
+  const [collaborators, setCollaborators] = useState<string[]>(() => collaboratorsOf(track));
   const [allowExport, setAllowExport] = useState(!track.sharingDisabled);
   const [inCatalog, setInCatalog] = useState(track.inCatalog);
   const { profile: myProfile } = useProfile(pubkey);
@@ -76,77 +82,46 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
     try {
       const author = await editAuthorFor(track, pubkey);
       const auth = { signer: author.signer };
-      // Preserve existing audio URL + imeta fields (hash/size/mime): the `x`
-      // hash is what keeps blob/HLS gating working after a republish.
-      const audioUrl = selectAudioSource(track.variants);
-      if (!audioUrl) {
+      const current = trackParamsFrom(track);
+      if (!current) {
         setError("Could not resolve audio URL from track");
         setSubmitting(false);
         return;
       }
-      const srcVariant = track.variants.find((v) => v.url === audioUrl) ?? track.variants[0];
 
       // Upload new cover if provided, otherwise keep existing
-      let imageUrl = track.imageUrl;
-      if (coverFile) {
-        const result = await uploadCoverArt(coverFile, auth);
-        imageUrl = result.url;
-      }
+      const imageUrl = coverFile ? (await uploadCoverArt(coverFile, auth)).url : track.imageUrl;
 
-      // Extract existing d-tag to publish as replacement
-      const existingDTag = track.addressableId.split(":").slice(2).join(":");
+      const artists = editedArtists(track.artistPubkeys, pubkey, iAmArtist, artistPubkeys);
+      const spaceIds = editedSpaces(track, visibility, spaceId);
 
-      const resolvedArtistPubkeys = iAmArtist ? [pubkey] : artistPubkeys;
-
-      const resolvedArtist = artist || myProfile?.display_name || myProfile?.name || pubkey;
-      const eventParams = {
+      // Everything the form doesn't show (the address, the audio and its hash,
+      // the license, members with other roles) is republished as it was.
+      const unsigned = await buildTrackVersion(author, track, {
+        ...current,
         title,
-        artist: resolvedArtist,
-        slug: existingDTag,
-        duration: track.duration,
+        artist: artist || myProfile?.display_name || myProfile?.name || pubkey,
         genre: genre || undefined,
         hashtags: hashtags.length > 0 ? hashtags : undefined,
-        audioUrl,
-        audioHash: srcVariant?.hash,
-        audioSize: srcVariant?.size,
-        audioMime: srcVariant?.mimeType,
         imageUrl,
         albumRef: albumRef || undefined,
-        artistPubkeys: resolvedArtistPubkeys.length > 0 ? resolvedArtistPubkeys : undefined,
+        artistPubkeys: artists.length > 0 ? artists : undefined,
         featuredArtists: featuredArtists.length > 0 ? featuredArtists : undefined,
         visibility,
-        spaceId: visibility === "space" ? spaceId : undefined,
-        // The picker is single-select; if the user kept the original space,
-        // republish every space the track was shared into rather than
-        // collapsing a multi-space track down to one.
-        spaceIds:
-          visibility === "space" && spaceId === track.spaceId ? track.spaceIds : undefined,
+        spaceIds,
         channelId: visibility === "space" && channelId ? channelId : undefined,
         revisionSummary: revisionSummary.trim() || undefined,
         sharingDisabled: !allowExport,
-        // Preserve (or flip) `["catalog","none"]`; rebuilding from parsed
-        // fields without it would silently re-list a note-only clip.
         inCatalog,
-        // Keep every member (shared-key owners included) on the republish.
-        members: track.members,
-      };
-
-      // A shared private track uses the relay-gated form (clear tags +
-      // `visibility`, collaborators as member tags), never NIP-44 copies.
-      const unsigned = shared
-        ? buildTrackEvent(author.pubkey, {
-            ...eventParams,
-            members: visibility === "private" ? membersWithCollaborators(track.members, collaborators) : track.members,
-          })
-        : visibility === "private"
-          ? await buildPrivateTrackEvent(author.pubkey, { ...eventParams, collaborators })
-          : buildTrackEvent(author.pubkey, eventParams);
+        members:
+          visibility === "private" ? membersWithCollaborators(current.members, collaborators) : current.members,
+      });
 
       if (visibility === "local") {
         await signAndSaveLocally(unsigned, auth);
       } else {
         const targetRelays =
-          visibility === "space" ? await spacePublishRelays(spaceId) : undefined;
+          visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
         await signAndPublish(unsigned, targetRelays, auth);
       }
       onClose();

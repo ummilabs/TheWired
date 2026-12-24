@@ -16,6 +16,11 @@ function parseInCatalog(event: NostrEvent): boolean {
   return !event.tags.some((t) => t[0] === "catalog" && t[1] === "none");
 }
 
+/** `["sharing","disabled"]`: the author keeps the file from being exported. */
+export function parseSharingDisabled(event: NostrEvent): true | undefined {
+  return event.tags.some((t) => t[0] === "sharing" && t[1] === "disabled") || undefined;
+}
+
 /** Parse a kind:31683 music track event into display data */
 export function parseTrackEvent(event: NostrEvent): MusicTrack {
   const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
@@ -90,7 +95,6 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
   const spaceIds = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
   const spaceId = spaceIds[0];
   const channelId = event.tags.find((t) => t[0] === "channel")?.[1];
-  const sharingDisabled = event.tags.some((t) => t[0] === "sharing" && t[1] === "disabled");
   const revisionSummary = event.tags.find((t) => t[0] === "revision_summary")?.[1];
 
   return {
@@ -117,7 +121,7 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
     spaceIds,
     channelId,
     visibility,
-    sharingDisabled: sharingDisabled || undefined,
+    sharingDisabled: parseSharingDisabled(event),
     inCatalog: parseInCatalog(event),
     revisionSummary,
   };
@@ -188,16 +192,23 @@ export async function parsePrivateTrackEvent(
       genre: meta.genre as string | undefined,
       hashtags: (meta.hashtags as string[]) ?? [],
       variants: audioUrl
-        ? [{ url: audioUrl, mimeType: (meta.audioMime as string) ?? "audio/mpeg" }]
+        ? [{
+            url: audioUrl,
+            mimeType: (meta.audioMime as string) ?? "audio/mpeg",
+            hash: meta.audioHash as string | undefined,
+            size: meta.audioSize as number | undefined,
+          }]
         : [],
       imageUrl: httpUrl(meta.imageUrl),
       createdAt: event.created_at,
       publishedAt: readPublishedAt(event),
       license: meta.license as string | undefined,
       visibility: "private",
+      encrypted: true,
       spaceIds: [],
-      // The catalog tag is cleartext on private events too.
+      // The catalog and sharing tags are cleartext on private events too.
       inCatalog: parseInCatalog(event),
+      sharingDisabled: parseSharingDisabled(event),
       revisionSummary: meta.revisionSummary as string | undefined,
     };
   } catch {

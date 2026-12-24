@@ -29,7 +29,7 @@ interface TrackEventParams {
   featuredArtists?: string[];
   /** Member p-tags (shared-key `owner`s, collaborator / contributor /
    *  editor), written verbatim. Thread the parsed `members` through every
-   *  rebuild, or a republish drops them. Ignored by the NIP-44 builders. */
+   *  rebuild, or a republish drops them. */
   members?: MusicMember[];
   visibility?: MusicVisibility;
   revisionSummary?: string;
@@ -89,6 +89,15 @@ interface PlaylistEventParams {
   channelId?: string;
 }
 
+/** The p-tags of a release: its artists, featured credits and members. */
+function peopleTags(params: Pick<TrackEventParams, "artistPubkeys" | "featuredArtists" | "members">): string[][] {
+  return [
+    ...(params.artistPubkeys ?? []).map((pk) => ["p", pk, "", "artist"]),
+    ...(params.featuredArtists ?? []).map((pk) => ["p", pk, "", "featured"]),
+    ...memberPTags(params.members),
+  ];
+}
+
 /** Append visibility-related tags. A space-scoped event gets one `["h", id]`
  *  per space in `spaceIds` (deduped, order kept), falling back to `spaceId`. */
 function addVisibilityTags(
@@ -132,20 +141,7 @@ export function buildTrackEvent(
     String(publishedAtFor(EVENT_KINDS.MUSIC_TRACK, pubkey, params.slug, params.visibility, now, params.publishedAt)),
   ]);
 
-  // Artist identity p-tags (role: "artist")
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-
-  // Featured artists as p-tags (role: "featured")
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-  tags.push(...memberPTags(params.members));
+  tags.push(...peopleTags(params));
 
   // imeta tag for audio file
   const imetaParts = [`url ${params.audioUrl}`];
@@ -203,20 +199,7 @@ export function buildAlbumEvent(
     String(publishedAtFor(EVENT_KINDS.MUSIC_ALBUM, pubkey, params.slug, params.visibility, now, params.publishedAt)),
   ]);
 
-  // Artist identity p-tags (role: "artist")
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-
-  // Featured artists as p-tags (role: "featured")
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-  tags.push(...memberPTags(params.members));
+  tags.push(...peopleTags(params));
 
   if (params.trackRefs) {
     for (const ref of params.trackRefs) {
@@ -271,10 +254,20 @@ export function buildProjectProfileEvent(
   };
 }
 
+/** One encrypted copy of a private release's details for each member, who can't
+ *  read the author's own copy. */
+async function memberCopies(author: string, members: MusicMember[] | undefined, plaintext: string): Promise<string[][]> {
+  const out: string[][] = [];
+  for (const pk of new Set(members?.map((m) => m.pubkey))) {
+    if (pk !== author) out.push(["encrypted_content", await nip44Encrypt(pk, plaintext), pk]);
+  }
+  return out;
+}
+
 /** Build a private (NIP-44 encrypted) track event. Metadata goes into encrypted content. */
 export async function buildPrivateTrackEvent(
   pubkey: string,
-  params: TrackEventParams & { collaborators?: string[] },
+  params: TrackEventParams,
 ): Promise<UnsignedEvent> {
   // All metadata that should be encrypted
   const metadata: Record<string, unknown> = {
@@ -317,26 +310,8 @@ export async function buildPrivateTrackEvent(
     tags.push(["catalog", "none"]);
   }
 
-  // Artist identity p-tags (still cleartext so relay can route)
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-
-  // Collaborator p-tags + per-collaborator encrypted copies
-  if (params.collaborators) {
-    for (const collab of params.collaborators) {
-      tags.push(["p", collab, "", "collaborator"]);
-      const collabEncrypted = await nip44Encrypt(collab, plaintext);
-      tags.push(["encrypted_content", collabEncrypted, collab]);
-    }
-  }
+  // The p-tags stay cleartext: the relays let the people they name read this.
+  tags.push(...peopleTags(params), ...(await memberCopies(pubkey, params.members, plaintext)));
 
   return {
     pubkey,
@@ -350,7 +325,7 @@ export async function buildPrivateTrackEvent(
 /** Build a private (NIP-44 encrypted) album event. Metadata goes into encrypted content. */
 export async function buildPrivateAlbumEvent(
   pubkey: string,
-  params: AlbumEventParams & { collaborators?: string[] },
+  params: AlbumEventParams,
 ): Promise<UnsignedEvent> {
   const metadata: Record<string, unknown> = {
     title: params.title,
@@ -380,16 +355,7 @@ export async function buildPrivateAlbumEvent(
     tags.push(["sharing", "disabled"]);
   }
 
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
+  tags.push(...peopleTags(params));
 
   // Track refs still in cleartext a-tags so relay can serve album→track resolution
   if (params.trackRefs) {
@@ -397,14 +363,7 @@ export async function buildPrivateAlbumEvent(
       tags.push(["a", ref]);
     }
   }
-
-  if (params.collaborators) {
-    for (const collab of params.collaborators) {
-      tags.push(["p", collab, "", "collaborator"]);
-      const collabEncrypted = await nip44Encrypt(collab, plaintext);
-      tags.push(["encrypted_content", collabEncrypted, collab]);
-    }
-  }
+  tags.push(...(await memberCopies(pubkey, params.members, plaintext)));
 
   return {
     pubkey,

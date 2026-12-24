@@ -4,11 +4,9 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { uploadAudio } from "@/lib/api/music";
-import { buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { signAndPublish } from "@/lib/nostr/publish";
-import { isSharedRelease } from "./sharedKey/members";
-import { editAuthorFor } from "./sharedKey/releaseEdit";
+import { buildTrackVersion, editAuthorFor, trackFieldsFrom } from "./sharedKey/releaseEdit";
 import { selectAudioSource } from "./trackParser";
 import { readAudioMetadata } from "./trackFileParser";
 import { isTagReaderLoadError } from "./tagReaderError";
@@ -126,7 +124,6 @@ function ReplaceAudioModalInner({ track, onClose, onBack }: ReplaceAudioModalPro
       // project-signed private track would be public by URL.
       const author = await editAuthorFor(track, pubkey);
       const auth = { signer: author.signer };
-      const shared = !!author.signer || isSharedRelease(track);
 
       // Upload the new audio file
       const audioResult = await uploadAudio(audioFile, {
@@ -134,42 +131,17 @@ function ReplaceAudioModalInner({ track, onClose, onBack }: ReplaceAudioModalPro
         artist: track.artist,
       }, auth);
 
-      // Extract the existing d-tag to preserve addressable identity
-      const existingDTag = track.addressableId.split(":").slice(2).join(":");
-
-      // Rebuild the track event with the new audio but same metadata. Every
-      // visibility-bearing field is threaded through: dropping `spaceIds`
-      // here silently turned a space release public, and rebuilding a private
-      // track with the cleartext builder de-encrypted it.
-      const params = {
-        title: track.title,
-        artist: track.artist,
-        slug: existingDTag,
+      // The same release with another file: its scope, members, listing and
+      // everything else are republished as they were.
+      const unsigned = await buildTrackVersion(author, track, {
+        ...trackFieldsFrom(track),
         duration: newDuration ?? audioResult.duration ?? track.duration,
-        genre: track.genre || undefined,
         audioUrl: audioResult.url,
         audioHash: audioResult.sha256,
         audioSize: audioResult.size,
         audioMime: audioResult.mimeType,
-        imageUrl: track.imageUrl,
-        hashtags: track.hashtags.length > 0 ? track.hashtags : undefined,
-        albumRef: track.albumRef,
-        artistPubkeys: track.artistPubkeys.length > 0 ? track.artistPubkeys : undefined,
-        featuredArtists: track.featuredArtists.length > 0 ? track.featuredArtists : undefined,
-        visibility: track.visibility,
-        spaceId: track.visibility === "space" ? track.spaceId : undefined,
-        spaceIds: track.visibility === "space" ? track.spaceIds : undefined,
-        channelId: track.visibility === "space" ? track.channelId : undefined,
-        sharingDisabled: track.sharingDisabled,
-        inCatalog: track.inCatalog,
         revisionSummary: revisionSummary || undefined,
-        members: track.members,
-      };
-      // Shared private tracks keep the relay-gated form (no NIP-44 copies).
-      const unsigned =
-        track.visibility === "private" && !shared
-          ? await buildPrivateTrackEvent(author.pubkey, { ...params, collaborators: track.collaborators })
-          : buildTrackEvent(author.pubkey, params);
+      });
 
       const targetRelays =
         track.visibility === "space" ? await spacePublishRelaysForAll(track.spaceIds) : undefined;

@@ -26,8 +26,9 @@ export async function addProjectOwner(
   const auth = { signer: author.signer };
 
   if (!(album.owners ?? []).includes(owner)) {
+    const params = albumParamsFrom(album);
     await signAndPublish(
-      buildAlbumEvent(album.pubkey, { ...albumParamsFrom(album), members: withOwner(album.members, owner) }),
+      buildAlbumEvent(album.pubkey, { ...params, members: withOwner(params.members, owner) }),
       undefined,
       auth,
     );
@@ -40,7 +41,7 @@ export async function addProjectOwner(
     const params = trackParamsFrom(track);
     if (!params) continue;
     await signAndPublish(
-      buildTrackEvent(track.pubkey, { ...params, members: withOwner(track.members, owner) }),
+      buildTrackEvent(track.pubkey, { ...params, members: withOwner(params.members, owner) }),
       undefined,
       auth,
     );

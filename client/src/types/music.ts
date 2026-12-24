@@ -56,6 +56,10 @@ export interface MusicTrack {
    * `/music/access` instead of trusting `visibility`.
    */
   accessUnknown?: boolean;
+  /** Private, with its details NIP-44 encrypted in the event. A private
+   *  release without this has clear tags, and only the relays keep it private.
+   *  An edit keeps the form (sharedKey/releaseEdit.ts). */
+  encrypted?: boolean;
   sharingDisabled?: boolean;
   /**
    * False when the event carries `["catalog","none"]`: a real, playable, public
@@ -104,6 +108,8 @@ export interface MusicAlbum {
   /** Every `h` tag on the event — an album may be shared into several spaces. */
   spaceIds: string[];
   channelId?: string;
+  /** See MusicTrack.encrypted. */
+  encrypted?: boolean;
   sharingDisabled?: boolean;
   revisionSummary?: string;
 }

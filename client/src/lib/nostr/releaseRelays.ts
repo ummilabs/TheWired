@@ -6,7 +6,7 @@ import { releaseScopeTags, resolvePublishTargets } from "./gatedTargets";
  * The relays a question about one release may go to: asking names the release,
  * the same as publishing does. Undefined means any relay will do (it is
  * public). A release this device doesn't hold may be a protected one, so only
- * the app relay is asked, which every release is sent to.
+ * the app relay is asked, which keeps protected ones behind their check.
  */
 export function relaysForRelease(address: string): string[] | undefined {
   const { music, spaces } = store.getState();

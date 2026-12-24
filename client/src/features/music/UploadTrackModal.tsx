@@ -20,7 +20,8 @@ import { useProfile } from "@/features/profile/useProfile";
 import type { EmbeddedCoverArt } from "./trackFileParser";
 import type { MusicVisibility } from "@/types/music";
 import { signerForRelease, useIsMine } from "./sharedKey/ownership";
-import { albumParamsFrom } from "./sharedKey/releaseEdit";
+import { albumParamsFrom, membersWithCollaborators } from "./sharedKey/releaseEdit";
+import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
 
 const ALLOWED_AUDIO_TYPES = new Set([
   "audio/mpeg",
@@ -87,8 +88,10 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
   const { profile: myProfile } = useProfile(pubkey);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const draftSlugs = useRef<DraftSlugs>(new Map());
 
   const resetForm = () => {
+    draftSlugs.current.clear();
     setTitle("");
     setArtist("");
     setGenre("");
@@ -182,7 +185,7 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
       const imageUrl = coverResult?.url;
 
       // Build and publish the track event
-      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      const slug = newReleaseSlug(title, scope, draftSlugs.current);
       // Compute artist pubkeys for the event
       const resolvedArtistPubkeys = iAmArtist ? [pubkey] : artistPubkeys;
 
@@ -206,11 +209,15 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
         spaceId: scope === "space" ? spaceId : undefined,
         channelId: scope === "space" && channelId ? channelId : undefined,
         sharingDisabled: !allowExport,
-        members: intoShared ? project!.members : undefined,
+        members: intoShared
+          ? project!.members
+          : scope === "private"
+            ? membersWithCollaborators(undefined, collaborators)
+            : undefined,
       };
 
       const unsigned = scope === "private" && !intoShared
-        ? await buildPrivateTrackEvent(author.pubkey, { ...eventParams, collaborators })
+        ? await buildPrivateTrackEvent(author.pubkey, eventParams)
         : buildTrackEvent(author.pubkey, eventParams);
 
       if (scope === "local") {
