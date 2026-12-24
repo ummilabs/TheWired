@@ -136,6 +136,23 @@ describe("cloudflareTunnelService.provision (how many tunnels there may be)", ()
     expect(tunnels.size).toBe(1);
   });
 
+  it("says in the log that every place is taken, once until one is given out again", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    limits.maxRelayTunnels = 1;
+    await provision(1);
+    expect(warn).not.toHaveBeenCalled();
+    await provision(2);
+    await provision(1); // has one, which says nothing about the room there is
+    await provision(3);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toMatch(/all 1 relay addresses .*MAX_RELAY_TUNNELS/);
+
+    await cloudflareTunnelService.deprovision(owner(1));
+    await provision(2);
+    await provision(3);
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
   it("holds for requests that arrive together", async () => {
     limits.maxRelayTunnels = 2;
     const results = await Promise.all([1, 2, 3, 4, 5, 6].map(provision));

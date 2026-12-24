@@ -157,7 +157,7 @@ const NO_TUNNEL = "";
  * pass the limit, and a tunnel whose setup stopped halfway has an owner who can
  * finish it, or delete it with the account.
  */
-async function reserveRow(ownerPubkey: string, hostname: string): Promise<boolean> {
+async function reserveRow(ownerPubkey: string, hostname: string): Promise<"held" | "reserved" | "full"> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`LOCK TABLE ${relayTunnels} IN SHARE ROW EXCLUSIVE MODE`);
     const [{ held, count }] = await tx
@@ -166,12 +166,16 @@ async function reserveRow(ownerPubkey: string, hostname: string): Promise<boolea
         count: sql<number>`count(*)::int`,
       })
       .from(relayTunnels);
-    if (held) return true;
-    if (count >= config.maxRelayTunnels) return false;
+    if (held) return "held";
+    if (count >= config.maxRelayTunnels) return "full";
     await tx.insert(relayTunnels).values({ ownerPubkey, tunnelId: NO_TUNNEL, hostname });
-    return true;
+    return "reserved";
   });
 }
+
+/** The log has said that every place is taken. Once is enough, until one is
+ *  given out again. */
+let saidFull = false;
 
 export const cloudflareTunnelService = {
   /** Whether the platform has the Cloudflare credentials to provision tunnels. */
@@ -210,7 +214,13 @@ export const cloudflareTunnelService = {
     const name = `wired-${sub}`;
     const hostname = `${sub}.${config.tunnelHostnameZone}`;
 
-    if (!(await reserveRow(ownerPubkey, hostname))) {
+    const place = await reserveRow(ownerPubkey, hostname);
+    if (place === "reserved") saidFull = false;
+    if (place === "full") {
+      if (!saidFull) {
+        console.warn(`[tunnel] all ${config.maxRelayTunnels} relay addresses are given out (MAX_RELAY_TUNNELS)`);
+        saidFull = true;
+      }
       return {
         ok: false,
         error: "This server has no more relay addresses to give. Choose Quick or Custom instead.",
