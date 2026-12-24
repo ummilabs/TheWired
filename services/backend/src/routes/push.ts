@@ -71,7 +71,7 @@ const seenBody = z.object({
 export const pushRoutes: FastifyPluginAsync = async (server) => {
   server.post("/subscribe", async (request, reply) => {
     const pubkey = (request as any).pubkey;
-    if (!pubkey) return { error: "Unauthorized", code: "UNAUTHORIZED", statusCode: 401 };
+    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
 
     const body = validate(subscribeBody, request.body, reply);
     if (!body) return;
@@ -85,7 +85,7 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
 
   server.delete("/subscribe", async (request, reply) => {
     const pubkey = (request as any).pubkey;
-    if (!pubkey) return { error: "Unauthorized", code: "UNAUTHORIZED", statusCode: 401 };
+    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
 
     const body = validate(unsubscribeBody, request.body, reply);
     if (!body) return;

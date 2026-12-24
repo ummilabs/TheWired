@@ -293,3 +293,11 @@ describe("POST /push/test", () => {
     await getRedis().del(`notif:test:${LUNA.pubkey}`);
   });
 });
+
+describe("web push subscriptions without an identity", () => {
+  it.each(["POST", "DELETE"] as const)("%s /push/subscribe answers 401, not a 200 with an error in it", async (method) => {
+    const res = await server.inject({ method, url: "/push/subscribe", payload: { endpoint: "https://push.example/x" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "Unauthorized", code: "UNAUTHORIZED" });
+  });
+});
