@@ -14,7 +14,7 @@ import { deleteSecret, nip46SecretKey } from "../secretStore";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { forgetDrafts } from "../../../features/drafts/messageDrafts";
 import { performLogin } from "./performLogin";
-import { performCleanup, performLogout } from "./cleanup";
+import { performCleanup, performLogout, tidyCache } from "./cleanup";
 import { loadNip46Connection, type Nip46Connection } from "./signerSession";
 import type { MultiAccountSession } from "./sessionStore";
 
@@ -244,5 +244,6 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
     // Again: what finished while the keystore was asked was saved for it.
     await forgetAccount(pubkeyToRemove);
     await forgetKey();
+    tidyCache();
   }
 }

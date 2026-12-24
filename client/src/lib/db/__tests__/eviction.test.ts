@@ -3,7 +3,7 @@ import { getDB, type TheWiredDB } from "../database";
 import { KEPT_DELETIONS, putEvent } from "../eventStore";
 import { addLocalEventId } from "../musicStore";
 import { putProfile } from "../profileStore";
-import { clearAllUserState, saveUserState, setActivePubkey } from "../userStateStore";
+import { clearAccountState, clearAllUserState, saveUserState, setActivePubkey } from "../userStateStore";
 import * as audioCache from "../audioCache";
 import { store } from "@/store";
 import { setHeldProjectKeys } from "@/store/slices/musicSlice";
@@ -50,7 +50,7 @@ const at = (d: string, kind: number, days: number, over: Partial<Row> = {}) =>
 const address = (kind: number, pubkey: string, d: string) => `${kind}:${pubkey}:${d}`;
 
 function stay(over: Partial<MustStay> = {}): MustStay {
-  return { ids: new Set(), accounts: new Set([ME]), addresses: new Set(), ...over };
+  return { ids: new Set(), accounts: new Set([ME]), addresses: new Set(), spaces: new Set(), ...over };
 }
 
 const removed = (rows: Row[], must = stay(), everything = false) =>
@@ -208,7 +208,7 @@ describe("which cached events go", () => {
     const facts = (count: number, characters: number): CachedEvent[] =>
       Array.from({ length: count }, (_, i) => ({
         // The first ones were cached longest ago.
-        id: `f${i}`, pubkey: OTHER, kind: 1, created_at: 1, cachedAt: NOW - 200_000 + i, characters,
+        id: `f${i}`, pubkey: OTHER, kind: 1, created_at: 1, cachedAt: NOW - 200_000 + i, characters, spaces: [],
       }));
     expect(eventsToRemove(facts(50_002, 1), stay(), NOW).sort()).toEqual(["f0", "f1"]);
     expect(eventsToRemove(facts(5, 80_000_000), stay(), NOW).sort()).toEqual(["f0", "f1", "f2"]);
@@ -218,9 +218,29 @@ describe("which cached events go", () => {
     const madeAt = daysAgo(200);
     const made = describeEvent(at("lost-mark", TRACK, 200, { created_at: Math.floor(madeAt / 1000), _cachedAt: madeAt }));
     const notes = Array.from({ length: 50_000 }, (_, i): CachedEvent => ({
-      id: `n${i}`, pubkey: OTHER, kind: 1, created_at: 1, cachedAt: NOW - 200_000 + i, characters: 1,
+      id: `n${i}`, pubkey: OTHER, kind: 1, created_at: 1, cachedAt: NOW - 200_000 + i, characters: 1, spaces: [],
     }));
     expect(eventsToRemove([made, ...notes], stay(), NOW)).toEqual(["n0"]);
+  });
+
+  it("does not keep what was written in a space that nobody here is in any more", () => {
+    const left = { tags: [["h", "left"]] };
+    const chat = row(9, 1, left);
+    const release = at("theirs", TRACK, 1, left);
+    const rows = [
+      chat,
+      release,
+      row(9, 1, { tags: [["h", "joined"]] }),
+      row(1, 1, { tags: [["h", "left"], ["h", "joined"]] }),
+      row(1, 1),
+      // What stays for another reason still does.
+      at("saved", TRACK, 1, left),
+      at("own", TRACK, 1, { ...left, pubkey: ME }),
+      at("made-here", TRACK, 1, { ...left, id: "local-only" }),
+      row(5, 1, left),
+    ];
+    const must = stay({ spaces: new Set(["joined"]), addresses: new Set([address(TRACK, OTHER, "saved")]), ids: new Set(["local-only"]) });
+    expect(removed(rows, must)).toEqual(ids(chat, release));
   });
 
   it("leaves alone what arrived in the last minute", () => {
@@ -282,6 +302,23 @@ describe("a run of the upkeep", { timeout: 30_000 }, () => {
     expect(await eventIds()).toEqual(ids(...kept));
     await clearCache();
     expect(await eventIds()).toEqual(ids(...kept));
+  });
+
+  it("knows the spaces of every account here", async () => {
+    const chat = (space: string) => row(9, 1, { id: space, tags: [["h", space]] });
+    await saveUserState("spaces", [{ id: "mine" }, { id: "both" }]);
+    setActivePubkey(ALT);
+    await saveUserState("spaces", [{ id: "both" }, { id: "alts" }]);
+    await put(...["mine", "both", "alts", "left"].map(chat));
+    await runUpkeep();
+    expect(await eventIds()).toEqual(["alts", "both", "mine"]);
+    // Logged out: their messages do not wait for the week to be over.
+    await clearAccountState(ME);
+    await runUpkeep();
+    expect(await eventIds()).toEqual(["alts", "both"]);
+    await clearAllUserState();
+    await runUpkeep();
+    expect(await eventIds()).toEqual([]);
   });
 
   it("counts a shared project as an account here while its key is held", async () => {

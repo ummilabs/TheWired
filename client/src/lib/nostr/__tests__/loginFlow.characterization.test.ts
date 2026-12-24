@@ -342,6 +342,7 @@ vi.mock("@/lib/db/userStateStore", async (orig) =>
     "clearAllUserState", "clearAccountState", "migrateUnprefixedState",
   ]),
 );
+vi.mock("@/lib/db/eviction", () => ({ runUpkeep: async () => h.call("runUpkeep") }));
 vi.mock("@/lib/db/profileStore", async (orig) => ({
   ...(await orig<typeof import("@/lib/db/profileStore")>()),
   getProfile: async (pubkey: string) => {
@@ -1795,6 +1796,7 @@ describe("cleanup and logout — teardown order", () => {
         "purgeWebSecrets()",
         "clearAllUserState()",
         "dispatch store/RESET_ALL",
+        "runUpkeep()",
       ]
     `);
     expect(getSigner()).toBeNull();
@@ -2084,6 +2086,7 @@ describe("account switching", () => {
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
         "clearAccountState("#a17")",
         "TauriSigner.logOut("#a17")",
+        "runUpkeep()",
       ]
     `);
     expect(store.getState().identity.pubkey).toBe(ME);
@@ -2198,7 +2201,7 @@ describe("account switching", () => {
     expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
     // A full logout: the keystore is only told that no account is active.
     expect(lines).toContain("TauriSigner.clearActive()");
-    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(lines.slice(-2)).toEqual(["dispatch store/RESET_ALL", "runUpkeep()"]);
     expect(store.getState().identity.pubkey).toBeNull();
   });
 
@@ -2221,7 +2224,7 @@ describe("account switching", () => {
         "drainMusicLibrarySync()",
       ]
     `);
-    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(lines.slice(-2)).toEqual(["dispatch store/RESET_ALL", "runUpkeep()"]);
     expect(h.cfg.secrets.has(nip46SecretKey(ME))).toBe(false);
   });
 });

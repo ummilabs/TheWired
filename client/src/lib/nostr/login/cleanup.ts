@@ -149,4 +149,11 @@ export async function performLogout(): Promise<void> {
 
   // 8. Reset entire Redux store (all 17+ slices → initialState)
   store.dispatch(resetAll());
+  tidyCache();
+}
+
+/** After a logout: what is cached of spaces that no account here is in any
+ *  more goes now, not in a week. In small steps, behind whatever is on screen. */
+export function tidyCache(): void {
+  void import("../../db/eviction").then((m) => m.runUpkeep()).catch(() => {});
 }

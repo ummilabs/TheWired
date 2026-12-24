@@ -11,7 +11,9 @@ import { isLocalOnlyList } from "./userStateStore";
 /**
  * The upkeep of the event and profile cache: it throws out what a relay can
  * send again, so that the cache stops growing. Loaded after the first paint
- * (`app/afterStart.ts`), it works in small steps while the app is idle.
+ * (`app/afterStart.ts`), it works in small steps while the app is idle. What
+ * was written in a space that no account here is in any more does not wait for
+ * its time to be over.
  *
  * It only ever opens the `events` and `profiles` stores for writing. Messages,
  * settings, drafts, unsent posts, AI conversations and downloaded music are in
@@ -59,12 +61,16 @@ export interface CachedEvent {
   address?: string;
   /** What a deletion names, or the tracks of an album or playlist. */
   refs?: { ids: string[]; addresses: string[] };
+  /** The spaces it was written in. */
+  spaces: string[];
 }
 
 export interface MustStay {
   ids: Set<string>;
   accounts: Set<string>;
   addresses: Set<string>;
+  /** The spaces an account of this computer is in. */
+  spaces: Set<string>;
 }
 
 type StoredEvent = TheWiredDB["events"]["value"];
@@ -83,6 +89,7 @@ export function describeEvent(row: StoredEvent): CachedEvent {
     refs: kind === EVENT_KINDS.DELETION || COLLECTIONS.includes(kind)
       ? { ids: named("e"), addresses: named("a") }
       : undefined,
+    spaces: named("h"),
   };
 }
 
@@ -134,10 +141,11 @@ export function eventsToRemove(
     if (e.kind === EVENT_KINDS.DELETION || mustStay.ids.has(e.id) || e.cachedAt > now - 60_000) continue;
     const { address } = e;
     const deleted = deletedIds.has(`${e.pubkey}:${e.id}`) || (address && (deletedAt.get(address) ?? -1) >= e.created_at);
+    const left = e.spaces.length > 0 && !e.spaces.some((id) => mustStay.spaces.has(id));
     if (deleted || (address && newest.get(address) !== e)) remove.push(e.id);
     else if (address && (mustStay.accounts.has(e.pubkey) || wanted.has(address))) continue;
     else if (mayExistOnlyHere(e)) mayGo.push(e);
-    else if (everything || e.cachedAt < now - (address ? ADDRESSABLE_TTL : REGULAR_TTL)) remove.push(e.id);
+    else if (everything || left || e.cachedAt < now - (address ? ADDRESSABLE_TTL : REGULAR_TTL)) remove.push(e.id);
     else mayGo.push(e);
   }
 
@@ -164,15 +172,14 @@ export function eventsToRemove(
 
 async function readWhatMustStay(): Promise<MustStay> {
   const db = await getDB();
-  const mustStay: MustStay = { ids: new Set(), accounts: new Set(), addresses: new Set(await getAllCachedIds()) };
+  const mustStay: MustStay = { ids: new Set(), accounts: new Set(), addresses: new Set(await getAllCachedIds()), spaces: new Set() };
   for (const key of (await db.getAllKeys("user_state")) as string[]) {
     const account = ACCOUNT.exec(key)?.[0];
     if (account) mustStay.accounts.add(account);
-    const localOnly = isLocalOnlyList(key);
-    if (!localOnly && !/(^|:)(music_library|music_folders)$/.test(key)) continue;
-    const data = (await db.get("user_state", key))?.data;
-    if (!localOnly) addressesIn(data, mustStay.addresses);
-    else for (const id of data as string[]) mustStay.ids.add(id);
+    const read = async () => (await db.get("user_state", key))?.data;
+    if (isLocalOnlyList(key)) for (const id of (await read()) as string[]) mustStay.ids.add(id);
+    else if (/(^|:)(music_library|music_folders)$/.test(key)) addressesIn(await read(), mustStay.addresses);
+    else if (/(^|:)spaces$/.test(key)) for (const { id } of (await read()) as { id: string }[]) mustStay.spaces.add(id);
   }
   // A shared project signs its releases with a key of its own.
   for (const project in store.getState().music.heldProjectKeys) mustStay.accounts.add(project);
