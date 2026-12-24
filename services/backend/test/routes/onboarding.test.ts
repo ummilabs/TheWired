@@ -57,6 +57,20 @@ describe("ticking off a checklist item", () => {
     expect(await ticked(MARCUS.pubkey)).toEqual([first, second]);
   });
 
+  it("keeps every one of several ticked at once", async () => {
+    await createSpace(SPACE);
+    const todos: string[] = [];
+    for (let i = 0; i < 6; i++) todos.push(await createTodo(SPACE, `step ${i}`));
+    await join(MARCUS.pubkey);
+
+    // The first ones make the member's row, the others find it there.
+    for (const some of [todos.slice(0, 3), todos.slice(3)]) {
+      const answers = await Promise.all(some.map((id) => tick(MARCUS.pubkey, id)));
+      expect(answers.map((r) => r.statusCode)).toEqual([200, 200, 200]);
+    }
+    expect((await ticked(MARCUS.pubkey)).sort()).toEqual([...todos].sort());
+  });
+
   it("404s an item the space does not have", async () => {
     await createSpace(SPACE);
     await createSpace(OTHER_SPACE);

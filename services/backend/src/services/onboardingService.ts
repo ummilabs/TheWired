@@ -12,7 +12,7 @@ import { spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceRoles } from "../db/schema/permissions.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { eq, and, asc, inArray } from "drizzle-orm";
+import { eq, and, asc, inArray, sql } from "drizzle-orm";
 import { roleService } from "./roleService.js";
 import type { Executor } from "./membershipService.js";
 import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
@@ -448,27 +448,16 @@ export const onboardingService = {
   async completeTodoItem(spaceId: string, pubkey: string, todoItemId: string) {
     await requireMember(spaceId, pubkey);
     await todoInSpace(spaceId, todoItemId);
-    const state = await this.getMemberState(spaceId, pubkey);
-    const existing: string[] = state?.todoCompleted ? JSON.parse(state.todoCompleted) : [];
-
-    if (!existing.includes(todoItemId)) {
-      existing.push(todoItemId);
-    }
-
-    const todoCompleted = JSON.stringify(existing);
-
-    if (state) {
-      await db
-        .update(memberOnboardingState)
-        .set({ todoCompleted })
-        .where(and(eq(memberOnboardingState.spaceId, spaceId), eq(memberOnboardingState.pubkey, pubkey)));
-    } else {
-      await db.insert(memberOnboardingState).values({
-        spaceId,
-        pubkey,
-        todoCompleted,
+    // Added in the statement itself: several items ticked at once all count.
+    const done = sql`COALESCE(${memberOnboardingState.todoCompleted}, '[]')::jsonb`;
+    await db
+      .insert(memberOnboardingState)
+      .values({ spaceId, pubkey, todoCompleted: JSON.stringify([todoItemId]) })
+      .onConflictDoUpdate({
+        target: [memberOnboardingState.spaceId, memberOnboardingState.pubkey],
+        set: { todoCompleted: sql`(${done} || excluded.todo_completed::jsonb)::text` },
+        setWhere: sql`NOT ${done} @> excluded.todo_completed::jsonb`,
       });
-    }
   },
 
   // ── Submit Answers (core onboarding logic) ──────────────────────
