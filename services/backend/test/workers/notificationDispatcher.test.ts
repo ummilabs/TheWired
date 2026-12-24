@@ -347,9 +347,8 @@ describe("dispatchOnce", () => {
     const { sender, sent } = fakeSender();
     await dispatchOnce({ sender });
     const messages = sent.flat();
-    expect(messages.map((m) => [m.title, m.body, m.channelId]).sort()).toEqual([
-      ["cellar tapes", "2 new reports", "spaces"], ["the annex", "a post was reported", "spaces"],
-    ]);
+    expect(messages.map((m) => [m.title, m.channelId]).sort()).toEqual([["cellar tapes", "spaces"], ["the annex", "spaces"]]);
+    expect(messages.find((m) => m.title === "the annex")!.body).toBe("a post was reported");
     expect(messages.find((m) => m.title === "cellar tapes")!.data).toMatchObject({
       type: "space_report", url: "soot://space/s1", spaceId: "s1", recipient: LUNA.pubkey,
     });

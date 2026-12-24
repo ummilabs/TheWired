@@ -31,7 +31,7 @@ import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
-import { notificationQueue } from "../../src/db/schema/notifications.js";
+import { notificationQueue, pushDevices } from "../../src/db/schema/notifications.js";
 import { channelOverrides } from "../../src/db/schema/permissions.js";
 import { reports, spaceReports } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
@@ -208,6 +208,12 @@ beforeEach(async () => {
   basement = await channel("chat", "Basement");
   backroom = await channel("chat", "Backroom");
   lounge = await channel("voice", "Lounge");
+  // Everyone has a phone: who is told is a matter of the rules alone.
+  await db.insert(pushDevices).values(
+    [LUNA, MARCUS, SAGE, ZARA, DECKARD, JAYDEE, ...EXTRA].map(({ pubkey }) => ({
+      id: `phone-${pubkey}`, pubkey, provider: "expo" as const, token: `ExponentPushToken[${pubkey.slice(0, 22)}]`, platform: "ios" as const,
+    })),
+  );
   await flushSpaceSignal(SPACE);
   nudges.length = 0;
 });
