@@ -1,4 +1,4 @@
-import { parseThreadRef } from "@ishtarservices/core";
+import { parseThreadRef, repostTargetId } from "@ishtarservices/core";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -107,7 +107,7 @@ export function classifyActivity(
     }
     case 6:
     case 16: {
-      const target = firstTagValue(event, "e");
+      const target = repostTargetId(event);
       if (!target || !HEX64.test(target)) return null;
       if (!targetIsMine(event, me, target, authorOf, embeddedAuthor(event))) return null;
       return { kind: "repost", noteId: target, targetId: target };

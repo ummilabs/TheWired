@@ -258,4 +258,10 @@ export async function performLogin(
   if (!onboardingState?.profileWizardCompleted) {
     store.dispatch(setShowProfileWizard(true));
   }
+
+  // Step 10: some time from now, take back what versions up to 0.8.3 left
+  // public about voice channels. Its own chunk.
+  void import("../../../features/voice/clearOldPresence")
+    .then((m) => m.clearOldPresenceLater(pubkey))
+    .catch(() => {});
 }

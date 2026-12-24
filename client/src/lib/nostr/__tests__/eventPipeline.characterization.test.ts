@@ -593,6 +593,12 @@ describe("indexEvent routing, kind by kind", () => {
     `);
   });
 
+  it("kind 6 repost of a reply, with the reply's own e tags in front: counts for the reply", async () => {
+    const repost = ev(6, { tags: [["e", hex64(0x100)], ["e", hex64(0x200)]] });
+    const lines = await route(repost);
+    expect(lines).toContain('dispatch events/indexReposts [{"targetEventId":"#200","eventId":"#1"}]');
+  });
+
   it("kind 9 chat: channel tag, default chat channel, space fallback, and edits", async () => {
     const original = ev(9, { tags: [["h", SPACE], ["channel", "ch1"]] });
     const noChannels = await route(

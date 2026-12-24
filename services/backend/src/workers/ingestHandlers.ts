@@ -20,6 +20,7 @@ import {
   isChatEdit,
   planNotifications,
   RELEASE_KINDS,
+  releaseUrl,
   threadParentId,
   type PlanDeps,
 } from "../lib/notifications/planNotifications.js";
@@ -1068,7 +1069,7 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
       type: "music_update",
       title: actorName ?? (artist ? capLine(artist, 80) : title || "soot"),
       body: title ? `updated ${noun}: ${title}` : `updated ${noun}`,
-      url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
+      url: releaseUrl(noun, address),
       collapseKey: `music_update:${recipient}`,
       data: { address, actor: event.pubkey, kind: event.kind, eventId: event.id },
     });

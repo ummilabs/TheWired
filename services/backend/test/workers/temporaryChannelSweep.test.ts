@@ -5,10 +5,11 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi, type MockInstance } from "vitest";
 
 const lk = vi.hoisted(() => ({
-  listRooms: vi.fn(async () => [] as Array<{ name: string; numParticipants: number }>),
+  /** Without names: every room. With names: those of them that exist. */
+  listRooms: vi.fn(async (_names?: string[]) => [] as Array<{ name: string; numParticipants: number }>),
 }));
 vi.mock("../../src/services/livekitService.js", () => ({ livekitService: lk }));
 
@@ -33,6 +34,7 @@ const START = 1_900_000_000_000;
 
 let server: FastifyInstance;
 let sweep: (now?: number) => Promise<number>;
+let log: MockInstance<typeof console.log>;
 
 beforeAll(async () => {
   server = await buildTestServer();
@@ -53,6 +55,10 @@ beforeEach(async () => {
   });
   expect(res.statusCode).toBe(200);
   nudges.mockClear();
+  log = vi.spyOn(console, "log").mockImplementation(() => {});
+});
+afterEach(() => {
+  log.mockRestore();
 });
 
 /** Through the route, as an app does: the flag has to survive it. */
@@ -123,6 +129,8 @@ describe("temporary channels", () => {
     expect(await exists(busy)).toBe(true);
     expect(await exists(lasting)).toBe(true);
     expect(nudges.mock.calls).toEqual([[SPACE, "channels"]]);
+    // Nobody asked for this, so the log is where an operator can find out.
+    expect(log.mock.calls).toEqual([[`[voice] removed temporary channel ${empty} of space ${SPACE}`]]);
 
     const layout = await server.inject({
       method: "GET",
@@ -192,6 +200,59 @@ describe("temporary channels", () => {
     expect(await exists(next)).toBe(false);
     remove.mockRestore();
     warn.mockRestore();
+  });
+
+  it("asks about the room once more right before it removes a channel: somebody who has just come in keeps it", async () => {
+    const id = await createChannel("#just-in-time");
+    const other = await createChannel("#empty");
+    await lookEveryMinute(0, 9);
+
+    // The list says there is no room, and by the time it is this channel's turn there is one.
+    const room = `${SPACE}:${id}`;
+    lk.listRooms.mockImplementation(async (names) =>
+      names?.includes(room) ? [{ name: room, numParticipants: 0 }] : [],
+    );
+    expect(await lookEveryMinute(10, 10)).toBe(1);
+    expect(await exists(id)).toBe(true);
+    expect(await exists(other)).toBe(false);
+    // The look itself, then one question per channel that is due.
+    const [look, ...again] = lk.listRooms.mock.calls.slice(-3).map(([names]) => names);
+    expect(look).toBeUndefined();
+    expect(again.flat().sort()).toEqual([room, `${SPACE}:${other}`].sort());
+
+    // They leave at once: the ten minutes start again.
+    lk.listRooms.mockReset().mockResolvedValue([]);
+    expect(await lookEveryMinute(11, 20)).toBe(0);
+    expect(await exists(id)).toBe(true);
+    expect(await lookEveryMinute(21, 21)).toBe(1);
+  });
+
+  it("keeps a channel whose room can't be asked about any more, and tries again", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const id = await createChannel("#unlucky");
+    await lookEveryMinute(0, 9);
+    lk.listRooms.mockImplementation(async (names) => {
+      if (names) throw new Error("timeout");
+      return [];
+    });
+    expect(await lookEveryMinute(10, 10)).toBe(0);
+    expect(await exists(id)).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    lk.listRooms.mockReset().mockResolvedValue([]);
+    expect(await lookEveryMinute(11, 11)).toBe(1);
+    warn.mockRestore();
+  });
+
+  it("removes voice and video channels only: another type never has a room, whatever its flag says", async () => {
+    // No route sets the flag on a text channel. A row that has it all the same
+    // would be found without a room for ever, and it holds people's messages.
+    const text = await createChannel("#general", { type: "chat" });
+    await db.update(spaceChannels).set({ temporary: true }).where(eq(spaceChannels.id, text));
+    const voice = await createChannel("#pop-up");
+    expect(await lookEveryMinute(0, 15)).toBe(1);
+    expect(await exists(text)).toBe(true);
+    expect(await exists(voice)).toBe(false);
   });
 
   it("asks LiveKit nothing while there is no temporary channel", async () => {

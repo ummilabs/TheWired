@@ -240,9 +240,11 @@ from everything above.
   minutes apart; a DM starts at 3 s), and only for the devices that missed it.
   A request that timed out may have arrived, so it is tried once more and no
   further.
-- **Reposts** have their own preference, `reposts`. It is off until a client
-  sends it, because an app may have a switch for them the server was never told
-  about.
+- **Reposts** have their own preference, `reposts`. Nothing is pushed until a
+  client sends it as `true`, because an app may have a switch for them the
+  server was never told about. Until one sends it, the server answers `null`,
+  not `false`: nobody chose it, so a client that adopts the server's
+  preferences keeps its own.
 - **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
 - **Devices.** `POST /push/devices` takes Expo tokens only.
 
