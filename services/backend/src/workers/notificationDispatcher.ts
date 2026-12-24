@@ -243,11 +243,14 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
   const stats: DispatchStats = { sent: 0, expired: 0, pruned: 0, deferred: 0 };
 
+  // DMs first (a call invite is one, and it has two minutes): rows held by a
+  // send window stay at the head of the queue, and a few hundred likes on one
+  // note must not stand in front of everybody's messages.
   const pending = await db
     .select()
     .from(notificationQueue)
     .where(eq(notificationQueue.sent, false))
-    .orderBy(notificationQueue.createdAt)
+    .orderBy(sql`(${notificationQueue.type} = 'dm') DESC`, notificationQueue.createdAt)
     .limit(BATCH_LIMIT);
   if (pending.length === 0) return stats;
 

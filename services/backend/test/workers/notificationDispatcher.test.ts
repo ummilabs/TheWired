@@ -866,6 +866,27 @@ describe("running dispatcher: dm kick", () => {
 });
 
 describe("running dispatcher: backlog", () => {
+  it("a full batch of rows held by a send window does not stand in front of a dm", async () => {
+    await device(LUNA.pubkey, TOKEN);
+    await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
+    await getRedis().set(`notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`, "1", "EX", GROUP_SEND_GATE_SEC);
+    await db.insert(notificationQueue).values(
+      Array.from({ length: BATCH_LIMIT + 5 }, () => ({
+        id: randomUUID(),
+        pubkey: LUNA.pubkey,
+        type: "reaction",
+        title: "t",
+        body: "b",
+        collapseKey: `activity:${LUNA.pubkey}`,
+        createdAt: new Date(Date.now() - 10_000),
+      })),
+    );
+    await seed(dmRow(wrap(1), 0, MARCUS.pubkey));
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent.flat().map((m) => m.to)).toEqual(["ExponentPushToken[marcus]"]);
+  });
+
   it("a queue longer than one batch drains without waiting for the tick", async () => {
     await db.insert(notificationQueue).values(
       Array.from({ length: BATCH_LIMIT + 5 }, (_, i) => ({
