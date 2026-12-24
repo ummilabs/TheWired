@@ -121,7 +121,7 @@ several `["h", <spaceId>]` tags. The contract, enforced by the relay and
 mirrored by the backend:
 
 - **Read (any-of):** the event is visible to the author, an access-granting
-  `p`-tag, or a member of **any** listed space (see §"Who may view" for the
+  `p`-tag (a release's, not a mention's), or a member of **any** listed space (see §"Who may view" for the
   one policy every layer applies). A `#h` filter matches on any of the tags,
   not just the first. Anonymous readers never see it.
 - **Publish (all-of, relay gate):** the author must be a member of **every**
@@ -146,7 +146,10 @@ and media (`blobAccess.ts` `authorizeProtectedRef`):
 3. The **author** → allowed.
 4. An **access-granting `p` tag** (role table below) → allowed, for every
    protected shape — including a space-scoped release (a grant is how a
-   non-member is let into a space exclusive; WIR-76).
+   non-member is let into a space exclusive; WIR-76). Not on the conversation
+   kinds (`MENTION_KINDS` in `access.rs`: chat, notes, reactions, comments,
+   media posts, articles): there a `p` tag names who is mentioned or answered,
+   and mentioning someone in a space must not let them read it.
 5. Any valued `visibility` tag → **denied** (private is private even when it
    also carries `h`: a space never widens a private event to its members).
 6. `h` only → allowed iff the reader is a member of **any** listed space and,
@@ -160,6 +163,8 @@ and A-lite spaces) **and** `relay.group_members` (NIP-29-native groups hosted
 on this relay). The backend queries the same union
 (`musicVisibility.spacesMemberOf`), so a native-group member who can read a
 track over the relay can also resolve it, mint a token and fetch its media.
+Both leave out anyone with an active ban in the space, whatever membership rows
+exist ([MODERATION.md](./MODERATION.md)).
 The embedded SQLite relay has only the relay-native world.
 
 **The backend ingest role** (`RELAY_INGEST_PUBKEYS`, the pubkey of the backend's
@@ -172,8 +177,9 @@ for the role too. Anonymous sockets and authenticated non-members are
 unchanged.
 
 Removal takes effect immediately on every DB-backed path (publish, REQ, search,
-backend). Live broadcast uses a per-connection membership cache refreshed
-lazily every 30 s, so a kicked member may receive live events for up to 30 s.
+backend). Live broadcast uses a per-connection membership cache: the backend's
+kind-20900 nudge clears it as soon as someone is removed, and it is refreshed
+every 30 s in case a nudge is lost.
 
 ### p-tag roles
 

@@ -1,0 +1,217 @@
+# Moderation
+
+What each moderation action stops, who may use it, where it is enforced and what
+is recorded. If the behavior differs from this document, the behavior is the bug.
+
+There are two separate layers:
+
+- **Space moderation**: a space's creator, admins and moderators act on its
+  members. It ends at the space's edge.
+- **Platform moderation**: the people in `ADMIN_PUBKEYS` act on accounts and
+  posts across this server.
+
+## The actions, softest first
+
+| Action | Layer | They still… | They can't… | Ends |
+|---|---|---|---|---|
+| **Delete a message** (kind 9005) | space | everything else | get the message back: its id stays refused | never |
+| **Mute in a channel** | space | read the channel, listen in voice, post elsewhere | post, react or speak there | on its own |
+| **Mute in the space** | space | read everything, listen in voice, delete their own messages, report, leave | post, react, speak, or use a role's powers | on its own |
+| **Kick** | space | come back with an invite, or at once if the space is open | stay in now | at once |
+| **Timed ban** | space | use the rest of the platform | read, post, join, or be in voice | on its own |
+| **Ban** | space | use the rest of the platform | read, post, join, or be in voice | when lifted |
+| **Remove a post / release** | platform | everything else | publish that event again | when restored |
+| **Shadow** | platform | post as usual, and are not told | reach anyone: only they see what they post | when lifted |
+| **Suspend** | platform | read, delete their own content, report, delete the account | post, message, join or create spaces, upload, call | when lifted |
+
+A "soft ban" is one of these, depending on what is wanted: a **mute** (quiet, but
+still in), a **kick** (out, free to return), a **timed ban** (out for a while), or
+for the platform a **shadow** (posting to nobody).
+
+A second ban on the same person replaces the first, so a ban can be made shorter
+or longer. The same goes for a mute in the same place.
+
+## Space moderation
+
+### Who may act
+
+Two conditions, both checked by the server on every request:
+
+1. **The permission.** `BAN_MEMBERS` (ban, unban), `MANAGE_MEMBERS` (kick),
+   `MUTE_MEMBERS` (mute, unmute, voice kick, voice mute), `MANAGE_MESSAGES`
+   (delete someone's message). The creator and the Admin role have them all.
+2. **The rank.** The actor's highest role must stand above the target's highest
+   role. Nobody acts on the creator, on an equal, or on themselves. The creator
+   acts on everyone.
+
+Roles are ordered by `position` (0 is the top). The default Member role is always
+last, and a new role is placed directly above it: a role below Member would
+outrank nobody, so its holders could not use the powers it was given.
+
+A muted or banned moderator loses the powers with it. Nobody lifts their own mute.
+
+### Where it is enforced
+
+Membership has two sources (`app.space_members` and `relay.group_members`); a
+member is anyone in either, **minus the active bans**. Every layer asks that same
+question, so a ban holds even while a membership row is still there.
+
+| Path | Banned or kicked | Muted |
+|---|---|---|
+| Publish to the relay | refused (`nostr/membership_gate.rs`) | refused, except kinds 5, 9022 and 1984 |
+| Read from the relay (REQ, search) | nothing of the space (`db/membership_source.rs`) | unchanged |
+| Live subscription already open | stops as soon as the backend's kind 20900 nudge clears the membership cache; 30 s at worst | unchanged |
+| A message that @mentions them | not served, no push | unchanged |
+| Relay join request (9021), being added (9000) | refused while banned | – |
+| Join, invite, own space list, member list, space API | refused or left out (banned); open again after a kick | reads open; anything that needs a permission is refused |
+| Voice token | refused | granted, listening only |
+| A voice room they are already in | taken out at once | loses the microphone, camera and screen at once |
+| Deleting others' messages (9005) | refused | refused |
+
+A `p` tag on a chat message, note, reaction, comment, media post or article says
+who is mentioned, not who may read it (`MENTION_KINDS` in `nostr/access.rs`,
+[MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md)).
+
+**Voice.** LiveKit checks a token only when someone joins, and a token stays good
+for its hour even after its holder was removed. So each action is applied to the
+live rooms at once, and `workers/voiceModerationSweep.ts` compares everyone in
+every room with their standing every 5 seconds. Someone who returns on an old
+token is out again within about that long, and a voice comes back the same way
+when its mute runs out.
+
+### What clients can read
+
+- `GET /spaces/:id/moderation/me` → `{ member, ban: { expiresAt } | null, mutes: [{ channelId, expiresAt }] }`.
+  Your own standing, for anyone signed in, banned people included. It never says
+  who did it or the reason they wrote.
+- The relay's refusals: `auth-required: not a member of this group` (with
+  ` (banned)` after a ban) and `restricted: you are muted in this space until <unix seconds>`.
+- A join refused by a ban answers 403 `BANNED`.
+- `/permissions/me` does not change with a mute: a mute ends without a nudge, so
+  a client that only asks there would keep its composer closed.
+
+### API
+
+All under `/spaces/:id/moderation`:
+
+| Route | Body / query | Notes |
+|---|---|---|
+| `GET /bans`, `GET /mutes` | | active ones only |
+| `POST /bans` | `{ pubkey, reason?, durationSeconds?, expiresAt? }` | neither time = until lifted. `durationSeconds` wins. `expiresAt` is unix seconds in the future, else 400 `INVALID_EXPIRY`. At most 3650 days |
+| `DELETE /bans/:pubkey` | | |
+| `POST /mutes` | `{ pubkey, durationSeconds, channelId?, reason? }` | at most 365 days |
+| `DELETE /mutes/:muteId` | | 403 on your own |
+| `POST /kick/:pubkey` | `{ reason? }` | |
+| `GET /audit-log` | `?limit&cursor&action=ban,mute&target&actor` | `{ data, nextCursor }`, newest first |
+
+A ban or kick also takes away every role the person held: a moderator who is let
+back in starts as a member.
+
+### The space audit log
+
+`app.moderation_audit_log` with `space_id` set. Readable with `BAN_MEMBERS` or
+`MANAGE_MEMBERS`. An entry holds ids and what a moderator typed as a reason,
+never the text of a message.
+
+`ban`, `unban`, `mute`, `unmute`, `kick`, `message_delete`, `voice_kick`,
+`voice_mute`, `role_create`, `role_update`, `role_delete`, `role_assign`,
+`role_remove`.
+
+- A moderator's delete goes straight to the relay, so the backend records it from
+  the kind 9005 it ingests, once per author. Deleting your own message is not
+  moderation and is not recorded.
+- Changes to who may see a channel are deliberately not recorded: the entry would
+  tell people about a channel they can't see. For the same reason a client must
+  expect a `channelId` it can't resolve.
+
+## Platform moderation
+
+### Suspend and shadow
+
+Both live in `relay.suspended_pubkeys` (`mode`), are lifted, never deleted, and
+apply on the relay to the event's author **and** to the account a connection is
+signed in as: a direct message is signed by a throwaway key, so its author alone
+says nothing.
+
+| | Suspended | Shadowed |
+|---|---|---|
+| Relay writes | refused, except deletions (5) and vanish (62) | accepted with a normal OK, served only to the author |
+| Direct messages | refused | answered OK and dropped; their own copy is kept |
+| API writes | 403 `ACCOUNT_SUSPENDED` (`middleware/suspendedWriteGuard.ts`); every read and DELETE stays open, and so do reports, push and notification settings | accepted |
+| API results, search, profiles | hidden | hidden |
+| Voice rooms and calls | taken out, no new token | untouched |
+
+A shadow is only worth something while it isn't noticed, which is why it leaves
+voice and the API alone.
+
+An account in `ADMIN_PUBKEYS` can't be suspended or shadowed (409
+`TARGET_IS_ADMIN`). Acting on an account closes every other open report about it
+or its posts.
+
+### Reports
+
+Reports arrive two ways: through the apps (`POST /reports`), and as kind 1984
+events that any Nostr client publishes to every relay it is connected to. The
+second kind brings in other people's disputes about posts that were never here,
+so a relay report stays in the queue only if there is something to decide:
+
+- the reporter or the reported account uses this platform (a name, a device, a
+  space, a setting saved by the app, a relay list naming this relay, or an earlier
+  report through the app), or
+- what is reported is stored here, or was removed here, or
+- the reported account has posted something here that a person can look at. A
+  profile, a follow list or another app's data don't count.
+
+Anything else is stored closed as `foreign`. A report about an account that is
+already suspended or shadowed, naming nothing that is still here, is stored closed
+as `already_suspended`. Neither sends a push. Reports from the apps, and reports of
+messages and voice rooms, are always kept. When a lookup fails the report is kept.
+
+`triage` on a report holds `{ origin, signals }`: why it was kept or closed.
+
+For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
+
+- `target.presence`: `here`, `removed` (by an admin), `deleted` (by its author or
+  a moderator) or `absent` (never seen here);
+- `target.account` and `reporter`: whether they use the platform, since when, how
+  many spaces and posts they have here, and the reporter's record.
+
+`pnpm reports triage` lists the open reports today's rules would not keep;
+`--apply` closes them.
+
+### API and CLI
+
+| Route | |
+|---|---|
+| `GET /admin/reports?status&cursor&limit`, `GET /admin/reports/:id` | the queue, and one report |
+| `POST /admin/reports/:id/resolve` | `{ action, note?, all? }`: `dismiss`, `escalate`, `remove_event`, `remove_music`, `suspend_pubkey`, `shadow_pubkey`. `all` closes the other open reports on the same target the same way |
+| `GET /admin/suspensions?mode&cursor&limit`, `POST /admin/suspensions/:pubkey/lift` | who is suspended or shadowed now |
+| `GET /admin/removals?cursor&limit`, `POST /admin/tombstones/:eventId/restore` | what is taken down now |
+| `GET /admin/audit-log?action&target&actor&cursor&limit` | every action on record |
+
+`pnpm reports …` runs the same functions (see `src/scripts/reports.ts`). A change
+made there reaches the API within 30 s, when its suspension cache expires.
+
+Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
+`report_escalate`, `report_remove_event`, `report_remove_music`,
+`report_suspend_pubkey`, `report_shadow_pubkey`, `report_foreign`,
+`report_already_suspended`, `suspension_lift`, `event_restore`.
+
+## What this can't do
+
+- **Direct messages from outside a session.** The relay knows who sends a gift
+  wrap only from the connection's sign-in. A suspended account can still send one
+  over a connection it doesn't sign in on, or through other relays. Blocking is
+  what protects the recipient.
+- **Other relays.** Nothing here removes a post from a relay this server doesn't
+  run.
+- **What someone already has.** A banned member keeps the messages their app
+  stored. In an encrypted space, the key is changed when someone is removed
+  ([E2EE_SPACES.md](./E2EE_SPACES.md)).
+- **Old posts of a suspended account** stay readable on the relay; the API and
+  search hide them.
+
+## Deploying a change here
+
+The relay first, then the backend: the relay owns `relay.suspended_pubkeys` and
+`relay.tombstones`, and refuses what the backend records.

@@ -131,9 +131,14 @@ function AuditLogSection({ spaceId }: { spaceId: string }) {
     mute: "Muted",
     unmute: "Unmuted",
     kick: "Kicked",
-    role_assign: "Assigned role",
-    role_remove: "Removed role",
-    override_change: "Changed overrides",
+    message_delete: "Deleted messages from",
+    voice_kick: "Removed from voice",
+    voice_mute: "Muted in voice",
+    role_create: "Created a role",
+    role_update: "Changed a role",
+    role_delete: "Deleted a role",
+    role_assign: "Gave a role to",
+    role_remove: "Took a role from",
   };
 
   return (
@@ -184,8 +189,8 @@ function AuditLogItem({
         {targetName && (
           <>{" "}<span className="text-heading font-medium">{targetName}</span></>
         )}
-        {details?.reason && (
-          <span className="text-muted"> — {details.reason}</span>
+        {(details?.reason ?? details?.role) && (
+          <span className="text-muted"> — {details.reason ?? details.role}</span>
         )}
       </div>
       <span className="text-[10px] text-muted shrink-0">{time}</span>

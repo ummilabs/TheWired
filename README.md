@@ -598,7 +598,7 @@ Custom channels, roles/permissions, moderation tools, Space Settings UI, encrypt
 - Channel CRUD: `spaceChannels` table + `channelService` (list, create, update, delete, reorder, seed defaults)
 - Role CRUD: `roleService` (list, create, update, delete, reorder, assign, remove, seed defaults, channel overrides, effective permissions)
 - Moderation CRUD: `moderationService` (ban, unban, mute, unmute, kick, list active bans/mutes)
-- `permissionService` updated: checks bans (auto-deny all) and mutes (auto-deny SEND_MESSAGES) before role permissions
+- `permissionService` updated: checks bans (auto-deny all) and mutes (auto-deny everything but viewing and listening) before role permissions
 - Routes registered under `/spaces/:spaceId/channels`, `/spaces/:spaceId/roles`, `/spaces/:spaceId/moderation`
 - Design constraint: feed-type channels (notes, media, articles, music) limited to one per space; chat channels allow multiples
 
@@ -817,7 +817,7 @@ Work that shipped after the phase plan above was written.
 - Space edits persist and admin changes sync across clients; space admins manage feed sources; moderator deletes (kind:9005) are offered only where peers apply them
 
 **Trust, safety & platform**
-- **User reports** (NIP-56 events + in-app), admin review queue, platform suspensions and restores, operator CLI (`pnpm reports:*`)
+- **User reports** (NIP-56 events + in-app), admin review queue, platform suspensions and restores, operator CLI (`pnpm reports:*`): [docs/MODERATION.md](./docs/MODERATION.md)
 - **Account deletion**
 - Open Graph share pages for music and profile links
 - Legal pages on the landing site (privacy, terms, DMCA, community guidelines)
@@ -831,7 +831,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Shipped**
 - **Right-panel preview:** clicking a space opens a preview with Join / Go to Space (the relay preview went away with the Relays tab)
 - **Listing request UI:** Space Settings → General → Discovery (category, submit, pending/listed state). The admin review UI is still missing.
-- **Audit log:** moderation actions in the Space Settings Moderation tab. Unmute and role changes are not logged yet.
+- **Audit log:** moderation actions, moderator deletes, voice actions and role changes in the Space Settings Moderation tab ([docs/MODERATION.md](./docs/MODERATION.md))
 
 **Partial**
 - **Join from Discover:** only from the preview panel; list rows have no Join button or joined badge
