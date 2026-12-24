@@ -17,6 +17,7 @@ mod relay;
 mod tunnel;
 #[cfg(test)]
 mod version_parity_tests;
+mod window_state;
 
 /// Top-level navigation guard for the privileged webview.
 ///
@@ -209,6 +210,8 @@ pub fn run() {
         .manage(llm::LlmState::default())
         .manage(background::BackgroundState::default())
         .manage(dropped_files::DroppedFiles::default())
+        .manage(window_state::WindowState::default())
+        .on_window_event(window_state::on_window_event)
         .on_window_event(background::on_window_event)
         .on_window_event(dropped_files::on_window_event)
         .plugin(
@@ -247,6 +250,9 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
+            // First, so that nothing below can leave the app without a window.
+            window_state::restore(app.handle());
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -349,6 +355,7 @@ pub fn run() {
         // The managed AI engine is a child process: never leave it running
         // after the app has gone.
         if let tauri::RunEvent::Exit = event {
+            window_state::remember(app);
             llm::shutdown(app);
         }
     });
