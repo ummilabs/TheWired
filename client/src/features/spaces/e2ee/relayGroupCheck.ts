@@ -6,6 +6,7 @@
 // instead of producing a group whose id commits to nothing.
 
 import { relayManager } from "@/lib/nostr/relayManager";
+import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 
 export const RELAY_CANNOT_HOST_MESSAGE =
@@ -22,7 +23,8 @@ const SIGN_IN_RETRY_MS = 2_000;
  *
  * A connection repeats its reads after a sign-in, but not its events. So while
  * the relay's sign-in is being answered the same event is sent again, until
- * `gaveUp` says that nobody waits any more.
+ * `gaveUp` says that nobody waits any more. A relay may also say nothing to the
+ * event until then, which is not the silence of one that is down.
  */
 export async function createGroup(
   signed: NostrEvent,
@@ -30,14 +32,16 @@ export async function createGroup(
   gaveUp: () => boolean = () => false,
 ): Promise<string | undefined> {
   relayManager.connect(relayUrl, "read+write");
+  const asking = () => relayManager.getAllConnections().get(normalizeRelayUrl(relayUrl) ?? relayUrl)?.asking;
   const until = Date.now() + SIGN_IN_WAIT_MS;
   for (;;) {
     const [verdict] = await relayManager.publishWithConfirmation(signed, [relayUrl]);
-    if (!verdict) return undefined;
-    const reason = String(verdict.message ?? "");
-    if (verdict.success || /^duplicate\s*:/i.test(reason)) return "";
-    const signingIn = /^auth-required\s*:/i.test(reason) && !relayManager.isSignInRefused(relayUrl);
-    if (!signingIn || gaveUp() || Date.now() >= until) return reason || "no reason given";
+    const reason = String(verdict?.message ?? "");
+    if (verdict?.success || /^duplicate\s*:/i.test(reason)) return "";
+    const declined = relayManager.isSignInRefused(relayUrl);
+    const wantsSignIn = verdict ? /^auth-required\s*:/i.test(reason) : declined || asking();
+    if (!wantsSignIn) return verdict && (reason || "no reason given");
+    if (declined || gaveUp() || Date.now() >= until) return reason || "auth-required: no answer without a sign-in";
     await new Promise((resolve) => setTimeout(resolve, SIGN_IN_RETRY_MS));
   }
 }

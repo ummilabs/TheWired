@@ -180,7 +180,7 @@ export class RelayConnection {
   private authRetryTimer?: ReturnType<typeof setTimeout>;
   /** The question the signer is working on (for which connection, since when),
    *  and whether an AUTH was wanted again meanwhile (see tryAuth). */
-  private asking: { ws: WebSocket; at: number } | null = null;
+  asking: { ws: WebSocket; at: number } | null = null;
   private authAskedAgain = false;
   /** How often the signer said yes on this connection. */
   private authsGiven = 0;

@@ -42,11 +42,14 @@ describe("asking a relay to create a group", () => {
 
   describe("on a relay that wants a sign-in first", () => {
     let refused: boolean;
+    let asking: object | null;
     let sent: ReturnType<typeof publish>;
     beforeEach(() => {
       vi.useFakeTimers();
       refused = false;
+      asking = {};
       vi.spyOn(relayManager, "isSignInRefused").mockImplementation(() => refused);
+      vi.spyOn(relayManager, "getAllConnections").mockImplementation(() => new Map([[RELAY, { asking }]]) as never);
       sent = publish().mockResolvedValue(answer(false, "auth-required: sign in first"));
     });
     afterEach(() => { vi.useRealTimers(); });
@@ -69,6 +72,25 @@ describe("asking a relay to create a group", () => {
       const before = sent.mock.calls.length;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(sent).toHaveBeenCalledTimes(before);
+    });
+
+    it("waits for the person even if the relay says nothing until they have answered", async () => {
+      sent.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve([]), 10_000)));
+      const approved = createGroup(event, RELAY);
+      await vi.advanceTimersByTimeAsync(11_000);
+      asking = null;
+      sent.mockResolvedValue(answer(true));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await approved).toBe("");
+
+      asking = {};
+      sent.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve([]), 10_000)));
+      const declined = createGroup(event, RELAY);
+      await vi.advanceTimersByTimeAsync(11_000);
+      asking = null;
+      refused = true;
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(await declined).toMatch(/^auth-required/);
     });
 
     it("stops when nobody waits any more, and after a minute", async () => {
