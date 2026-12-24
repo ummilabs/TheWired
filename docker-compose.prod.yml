@@ -274,6 +274,10 @@ services:
       # POST /api/reports per hour: guests by IP, signed-in callers by pubkey.
       RATE_LIMIT_REPORT_ANON_PER_HOUR: ${RATE_LIMIT_REPORT_ANON_PER_HOUR:-5}
       RATE_LIMIT_REPORT_PER_HOUR: ${RATE_LIMIT_REPORT_PER_HOUR:-30}
+      # Per-client-IP ceilings per minute (0 = off).
+      RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT_IP_PER_MIN:-1200}
+      RATE_LIMIT_BLOB_READ_PER_MIN: ${RATE_LIMIT_BLOB_READ_PER_MIN:-6000}
+      RATE_LIMIT_BLOSSOM_PER_MIN: ${RATE_LIMIT_BLOSSOM_PER_MIN:-300}
       # Whose X-Forwarded-* the gateway believes (the proxy's Docker subnets).
       # Empty = trust nobody: every client is then keyed by the proxy's
       # address, and X-Forwarded-Proto is dropped too, so NIP-98 checks the

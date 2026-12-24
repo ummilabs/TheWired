@@ -203,7 +203,7 @@ Each job runs on at most one replica per tick, so with several replicas take
 | `gateway_http_requests_total` | counter | `route`, `method`, `status` | Requests answered by the gateway. |
 | `gateway_http_request_duration_seconds` | histogram | `route`, `method` | Time from request received to response written. |
 | `gateway_auth_failures_total` | counter | `reason` | NIP-98 `Authorization` headers rejected. `reason` is `invalid_scheme`, `invalid_base64`, `invalid_event_json`, `wrong_kind`, `stale_timestamp`, `url_mismatch`, `method_mismatch`, `invalid_id`, `invalid_signature`, `payload_mismatch`, `payload_required`, `replay`, `replay_store_unavailable` or `other`. |
-| `gateway_rate_limit_rejections_total` | counter | `bucket` | Requests answered 429. `bucket` is `ip`, `read`, `write`, `search`, `media`, `report` or `auth_fail`. |
+| `gateway_rate_limit_rejections_total` | counter | `bucket` | Requests answered 429. `bucket` is `ip`, `read`, `write`, `search`, `media`, `report`, `auth_fail`, `blob_read` or `blossom`. |
 | `gateway_rate_limit_store_errors_total` | counter | `check`, `outcome` | Rate-limit or replay checks that could not reach Redis. `check` is a bucket name or `replay`; `outcome` is `allowed` (failed open) or `rejected` (failed closed). |
 | `gateway_upstream_requests_total` | counter | `upstream`, `status_class` | Requests forwarded to the backend, by the class it answered with: `2xx`, `3xx`, `4xx`, `5xx`, or `error` when it did not answer. |
 | `gateway_upstream_errors_total` | counter | `upstream`, `reason` | Forwarded requests the backend did not answer: `connection_refused`, `connection_reset`, `timeout`, `dns`, `client_canceled`, `other`. |

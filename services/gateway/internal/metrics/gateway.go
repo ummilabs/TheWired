@@ -119,12 +119,15 @@ const (
 	BucketIP       = "ip"
 	BucketReport   = "report"
 	BucketAuthFail = "auth_fail"
+	BucketBlobRead = "blob_read" // blob and HLS downloads, by IP
+	BucketBlossom  = "blossom"   // uploads, deletes and lists, by IP
 	// plus the limiter categories: read, write, search, media
 )
 
 var knownBuckets = map[string]bool{
 	"read": true, "write": true, "search": true, "media": true,
 	BucketIP: true, BucketReport: true, BucketAuthFail: true,
+	BucketBlobRead: true, BucketBlossom: true,
 }
 
 func bucketLabel(b string) string {
