@@ -6,6 +6,7 @@ mod dropped_files;
 #[cfg(test)]
 mod ipc_acl_tests;
 mod keystore;
+mod links;
 mod llm;
 #[cfg(not(dev))]
 mod localhost;
@@ -194,13 +195,14 @@ pub fn run() {
 
     // Starting the app while it is already running (its window may be closed
     // to the background) brings that window back instead of starting a second
-    // copy. Must be the first plugin: it ends a second copy before anything
-    // else is set up. Built apps only, where the fixed asset port already
-    // rules out two copies; `tauri dev` instances stay independent.
+    // copy, and passes on the link the second one was started for. Must be the
+    // first plugin: it ends a second copy before anything else is set up.
+    // Built apps only, where the fixed asset port already rules out two
+    // copies; `tauri dev` instances stay independent.
     #[cfg(not(dev))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            background::show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            links::on_second_start(app, args);
         }));
     }
 
@@ -211,6 +213,7 @@ pub fn run() {
         .manage(background::BackgroundState::default())
         .manage(dropped_files::DroppedFiles::default())
         .manage(window_state::WindowState::default())
+        .manage(links::WaitingLink::default())
         .on_window_event(window_state::on_window_event)
         .on_window_event(background::on_window_event)
         .on_window_event(dropped_files::on_window_event)
@@ -252,6 +255,7 @@ pub fn run() {
         .setup(move |app| {
             // First, so that nothing below can leave the app without a window.
             window_state::restore(app.handle());
+            links::on_start(app.handle());
 
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -337,6 +341,7 @@ pub fn run() {
             app_update::app_update_install,
             build_target::app_build_target,
             dropped_files::dropped_file_read,
+            links::link_take,
         ])
         .build(context)
         .expect("error while running tauri application");
@@ -352,6 +357,7 @@ pub fn run() {
 
     app.run(|app, event| {
         background::on_run_event(app, &event);
+        links::on_run_event(app, &event);
         // The managed AI engine is a child process: never leave it running
         // after the app has gone.
         if let tauri::RunEvent::Exit = event {

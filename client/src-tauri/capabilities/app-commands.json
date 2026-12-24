@@ -56,6 +56,7 @@
     "allow-app-update-check",
     "allow-app-update-install",
     "allow-app-build-target",
-    "allow-dropped-file-read"
+    "allow-dropped-file-read",
+    "allow-link-take"
   ]
 }

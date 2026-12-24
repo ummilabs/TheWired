@@ -228,7 +228,7 @@ describe("the OS notification layer stays out of the startup bundle", () => {
   it("the hooks are imported statically only by OsIntegration", () => {
     expect(
       offenders(
-        (s) => /(^|\/)useOs(Badge|NotificationClicks)$/.test(s),
+        (s) => /(^|\/)use(OsBadge|OsNotificationClicks|OpenedLinks)$/.test(s),
         (rel) => rel === "features/notifications/OsIntegration.tsx",
       ),
     ).toEqual([]);

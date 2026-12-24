@@ -65,4 +65,5 @@ pub const APP_COMMANDS: &[&str] = &[
     "app_update_install",
     "app_build_target",
     "dropped_file_read",
+    "link_take",
 ];
