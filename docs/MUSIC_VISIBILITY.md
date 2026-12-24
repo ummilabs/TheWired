@@ -258,26 +258,87 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 ## Client publishing rules (desktop)
 
+### Where events go
+
 - **Gated events never default to public relays.** `lib/nostr/publish.ts`
   routes any event carrying a valued `h` or `visibility` tag that was published
   without explicit targets to the app relay plus the listed spaces' host relay
   sets (`lib/nostr/gatedTargets.ts`); `features/music/spacePublish.ts` falls
   back to the app relay, never the default write relays, for a space the client
   no longer knows. soot applies the same rule (app relay + host fan-out).
-- **Republish paths thread the whole visibility set through**: `spaceIds`,
-  `channelId`, `sharingDisabled`, `inCatalog`, and for private events the
-  NIP-44 builder with the existing `collaborators`. Replace-audio, project edit
-  and collaborator edits were the paths that used to drop them.
+- **What names a protected release goes no further than the release.** A note,
+  reaction, repost, comment or deletion repeats the release's address in an `a`
+  tag, and the address alone says that the release exists. So an event without
+  explicit targets takes over the scope of the releases it names
+  (`inheritedScopeTags`). A kind-31685 proposal or listen request is for the
+  release's owner: it goes to the app relay, plus the relays of the release's
+  spaces, whether or not this device holds the release.
+- **Asking names it too.** A REQ or a lookup with a release's address goes to
+  `relaysForRelease(address)` (`lib/nostr/releaseRelays.ts`). For a release
+  this device doesn't hold that is the app relay alone, since it may be a
+  protected one.
+- **Old copies.** A deletion goes to the relays of the release, one per group
+  of releases that share them, and to any write relay that still holds a public
+  copy. When an edit narrows the audience, `deleteWiderCopies`
+  (`releaseDeletion.ts`) looks for the last version on the relays that don't
+  get the new one and asks them to delete it. It looks by author, so the
+  question names no release.
+- **A release no relay takes is said, not lost.** `publishOutbox.ts` sends it
+  again for a day. After 10 seconds without an OK, and when every relay it is
+  for refuses it for good (`blocked:`, `invalid:`), its author is told, with the
+  relay's words.
+
+### What an event says
+
+- **The `d` of a release that isn't public is random** (`releaseSlug.ts`): a
+  slug of the title would put the title into every link, note and request. An
+  edit keeps the `d` the release has.
+- **An edit keeps what it doesn't change** (`sharedKey/releaseEdit.ts`):
+  `spaceIds`, `channelId`, `sharingDisabled`, `inCatalog`, the audio's hash,
+  every member with their role, and the form. A private release written with
+  clear tags stays that way: the server finds its audio by the hash in those
+  tags, and could not protect the file of an encrypted one. Only a release that
+  was encrypted is encrypted again, for the same people.
+- **A list names only what its readers may know** (`releaseListing.ts`
+  `mayName`). Something public lists public releases only; something for spaces
+  lists what each of those spaces may see; something private lists anything.
+  That holds for a project's tracks, a track's project, a published folder and
+  the profile showcase. A project that would list something it may not is not
+  saved, and says which track is in the way. A track leaves its project out.
+- **Notes on a release (31686)** are for whoever the release is for, or for
+  the author alone (kept on the device and never sent). Only a note on a public
+  release can be public or for another space. The tags are in
+  `docs/nips/NIP-XX-Music-Events.md` "Notes on a release".
+
+### What leaves the audience
+
 - **Only public releases leave their audience**: Repost (kind 6 embeds the
-  whole event), Post with Note, and Share to Space (which mirrors the event
-  verbatim onto another host) are hidden and refused for `h` / private events.
-  Copy Link and Send to DM share only the address and stay available.
+  whole event) and Post with Note are hidden and refused for `h` / private
+  events. Copy Link and Send to DM share only the address and stay available.
+- **Share to Space** posts a members-only release only in the chat and music
+  channels of its own spaces, by address, and copies it nowhere. It is never
+  posted in a notes channel, because a kind-1 note is public. A public release
+  goes along to the space's host. The picker shows why a space can't have a
+  release (`musicChannelPost.ts` `releaseShareBlockReason`).
 - **Listen Together** sends a track's title, cover and media URLs only when
   every listener may see it: public always; space-scoped only inside a voice
   channel of one of its own spaces; private/unlisted/local never
   (`features/listenTogether/listenTogetherService.ts canShareTrackWithListeners`).
-- Moving a private track or into/out of a private project is refused until a
-  private-aware move exists (the cleartext rebuild would de-encrypt it).
+
+### Reading as someone it is for
+
+- **Audio** is read through `audioAddressFor(track)` (`audioAddress.ts`), for
+  playing, prefetching, waveforms, saving and exporting. It asks
+  `/music/access` for a protected track and answers null when this account may
+  not hear it. Its answer runs out, so it is never stored.
+- **Covers** are drawn with `Artwork` or `CoverImage` (`useCover.ts`), never
+  with a bare `<img>`. The cover of a release that isn't public is loaded with
+  the viewer's media grant (`docs/MEDIA_STORAGE.md` §4), for which the server
+  applies the same policy as `/music/access`. The grant is one signature a week
+  for all covers, where the access routes would take one for each.
+- **A space's shelf** asks the space's relay by `#h` as well as by author, so a
+  release for the space is found whoever made it. What is listed and counted is
+  what `isReleaseAllowedInSpace` allows.
 
 ## Known accepted gaps
 
@@ -319,4 +380,5 @@ exp? }` next to the audio token, and `GET /music/access/album/:pubkey/:slug`
 returns it for a project. A cover is minted only when the blob layer itself
 would serve the viewer; a cover hosted elsewhere (public Blossom) comes back
 `gated: false` with its plain URL. Clients should upload covers of protected
-releases here, not to a public host.
+releases here, not to a public host. A viewer's media grant works on the same
+URL (desktop uses that one, see "Client publishing rules").

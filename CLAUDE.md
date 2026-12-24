@@ -218,6 +218,12 @@ A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.
 - **Key managers come from the epoch chain, never from the server's role list.** Accepting a grant goes through `judgeEpochGrant` (root pinned, `seq`/`prev` must link); look up `spaceE2ee.spaces` with `encryptedSpaceEntry` (own-property), since space ids are other people's strings.
 - The relay has no code for these kinds on purpose; `services/relay/tests/sealed_space_events.rs` pins that they are gated and stored like chat.
 
+### Releases That Aren't Public (Client)
+A private or members-only track or project never leaves its audience: not its title, notes, address or files. The rules are in `docs/MUSIC_VISIBILITY.md` ("Client publishing rules").
+- **Covers and audio are read as the viewer.** Draw a cover with `Artwork` or `CoverImage`, read audio through `audioAddressFor`. A plain `<img>` or `fetch` gets nothing.
+- **An address says that the release exists.** An event that names one goes where the release goes (`publish.ts` sees to it unless the caller names relays). Send a question that names one to `relaysForRelease`, and list one only where `mayName` allows it.
+- **A new version is built with `buildTrackVersion` / `buildAlbumVersion`** (`sharedKey/releaseEdit.ts`), which keep its form, its people and its spaces.
+
 ### AI Engine (security contracts — do not break)
 Toggleable AI assistant in `features/ai/`. 3-tier engine (detect local Ollama/LM Studio · managed `llama-server` · cloud keys) behind one OpenAI-compatible adapter; every backend normalizes to a `ChatChunk` stream. Load-bearing rules:
 - **API keys NEVER touch Redux** — only `llmManager` (singleton) memory + the OS keychain (`secretStore`). The `aiSlice` holds non-secret config only.
@@ -347,7 +353,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - Event kinds used: 0, 1, 3, 7, 9, 20, 22, 34235/34236, 30023, 30311, 1311, 1059/13/14 (NIP-17), 9734/9735 (NIP-57 zaps), 13194/23194/23195/23196/23197 (NIP-47 NWC), 24133 (NIP-46), 10000, 10002, 10009, 10063, 22242, 24242, 27235, 30078 (NIP-78 — also decentralized-space layout/relay-set overlays), 31683/33123/30119 (music), 39000-39002 + 9000-9022 (NIP-29), 4290/4291 (encrypted spaces, provisional). Full table in README/ARCHITECTURE.
 - Adding a new kind has many touch-points (`EVENT_KINDS`, routes, filterBuilder, the `indexEvent` switch in `lib/nostr/pipeline/indexEvent.ts`, slices, render components) — load the `nostr-kind-rendering` skill; a missed step means the event silently never appears.
 - Bootstrap relays: `wss://relay.damus.io`, `wss://nos.lol`
-- Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`
+- Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`; a space channel whose kinds can be for the space alone sets `spaceOnly` in `features/spaces/spaceChannelRoutes.ts`, so the space's relay is also asked by `#h`
 
 ## Dependencies of Note
 

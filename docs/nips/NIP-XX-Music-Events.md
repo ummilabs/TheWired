@@ -34,7 +34,7 @@ A music track event represents a single audio recording. The `content` field MAY
 
 | Tag | Description |
 | --- | --- |
-| `d` | Unique identifier (slug). SHOULD follow the pattern `<artist-prefix>:<track-slug>`, e.g. `neon-wave:electric-dreams`. |
+| `d` | Unique identifier (slug). SHOULD follow the pattern `<artist-prefix>:<track-slug>`, e.g. `neon-wave:electric-dreams`. A track that isn't public has a random one: see [Releases that aren't public](#releases-that-arent-public). |
 | `title` | Track title. |
 | `imeta` | At least one `imeta` tag referencing an audio file (see [File References](#file-references)). |
 
@@ -116,7 +116,7 @@ An album event groups an ordered set of tracks. The `content` field MAY contain 
 
 | Tag | Description |
 | --- | --- |
-| `d` | Unique identifier (slug). SHOULD follow the pattern `<artist-prefix>:<album-slug>`. |
+| `d` | Unique identifier (slug). SHOULD follow the pattern `<artist-prefix>:<album-slug>`. An album that isn't public has a random one: see [Releases that aren't public](#releases-that-arent-public). |
 | `title` | Album title. |
 
 ### Recommended Tags
@@ -319,6 +319,58 @@ Examples:
 
 These identifiers are used in `a` tags for cross-referencing (album referencing tracks, playlist referencing tracks, track referencing album).
 
+### Releases that aren't public
+
+A track, album or playlist with a valued `visibility` or `h` tag is not
+public. Its address still travels: in links, in notes and requests about it,
+in deletions. So for one of these:
+
+- The `d` SHOULD say nothing about the release: a random string, not a slug of
+  the title. Readers treat every `d` as opaque. A release keeps its `d` for
+  life, also when its visibility changes.
+- An event that others can read SHOULD NOT name it unless they may know of it:
+  a public album, playlist or list names public releases only, and one for a
+  group names only what that group may see. A track leaves out the `a` of an
+  album its own readers may not know of.
+- An event about it (a note, reaction, comment, request or deletion) and a
+  query that names it SHOULD go only to the relays the release is on.
+
+---
+
+## Notes on a release (kind 31686)
+
+A note about a track or album, by anyone: its story, credits, lyrics, or a
+reader's comment. Addressable, so an edit or a pin replaces it. The `content`
+is Markdown.
+
+| Tag | Description |
+| --- | --- |
+| `d` | `ann:<random id>`. |
+| `a` | The release, `31683:…` or `33123:…`. |
+| `label` | Optional. `story`, `credits`, `thanks`, `process`, `lyrics`, or the author's own word. |
+| `pinned` | Optional. `"true"` puts it first among its author's notes. |
+
+Who can read it follows from the same tags as on a release:
+
+| For | Tags |
+| --- | --- |
+| anyone | no `visibility`, no `h`; `["p", <release author>]` when that is someone else |
+| the members of one or more groups | one `["h", <group-id>]` each; `["p", <release author>]` as above |
+| the people a private release is for | `["visibility", "private"]` and one `["p", <pubkey>]` for each of them, the release's author included. No `h`: a private event stays private whatever group it names |
+
+A note on a release that isn't public is never public itself. On a private
+release each `p` lets that person read the note, so it names exactly the
+people who can open the release.
+
+## Requests about a release (kind 31685)
+
+A proposal to change a project, or a request to hear a private release
+(`grant_access`), addressed to the release's owner:
+`["d", <id>]`, `["a", <release>]`, `["p", <owner>]`, `["status", "open"]`, and
+the title and changes as JSON in the `content`. It names a release that may be
+private, so it is sent to the app relay and, for a release of a group, to that
+group's relays, never to the sender's public write relays.
+
 ---
 
 ## Space Channels (NIP-29 groups)
@@ -385,7 +437,9 @@ Rendering rules shared by The Wired desktop and soot:
   note) to that row instead of adding a second card; two posts of the same
   canonical url collapse the same way.
 - A posted release that is `private`, or exclusive to other groups, is not
-  shown (the poster's client refuses to post it).
+  shown (the poster's client refuses to post it). One that is exclusive to
+  this group can be posted: the post carries its address only, and the release
+  is not copied to any other relay.
 - A kind `5` from the poster (`e` tag) removes the post.
 - In a mixed "All" view a track folds into its project when the project is on
   the shelf, except when the track itself was posted (the attribution is the
@@ -466,6 +520,8 @@ note. Each track:
 
 Tracks publish in order. A track that published stays published if a later
 one or the note fails, and a retry quotes it instead of uploading it again.
+An author who gives up on the note is asked what to do with the tracks that
+went out: delete them, or keep them for the next note.
 
 ### Reposts
 

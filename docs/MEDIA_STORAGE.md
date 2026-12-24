@@ -138,7 +138,8 @@ then served), `enforce`. Scope rows are recorded in every mode.
   media that renders before it exists waits up to 2 s for it (a same-size
   placeholder), so the first request already carries the token.
 - **Token**: append `?tk=<grant>` ONLY to own-origin sha URLs
-  (`withMediaGrant`), and only for media carried by an event with an `h` tag.
+  (`withMediaGrant`), and only for media carried by an event with an `h` tag
+  and for the cover of a release that isn't public (`useCover` on desktop).
   Do this once at the parse chokepoint, so every consumer (image, video,
   audio, lightbox, preload, download) gets the tokened URL. Copy/share/link
   `href`s use `stripMediaGrant`.
