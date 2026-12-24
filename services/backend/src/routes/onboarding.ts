@@ -495,8 +495,12 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceTodoIdParams, request.params, reply);
       if (!params) return;
 
-      await onboardingService.completeTodoItem(params.spaceId, pubkey, params.todoId);
-      return { data: { success: true } };
+      try {
+        await onboardingService.completeTodoItem(params.spaceId, pubkey, params.todoId);
+        return { data: { success: true } };
+      } catch (err) {
+        return sendServiceError(err, reply);
+      }
     },
   );
 

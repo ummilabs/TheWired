@@ -100,6 +100,16 @@ async function todoInSpace(spaceId: string, todoId: string) {
   return t;
 }
 
+/** Only members onboard: neither roles nor progress for anybody else. */
+async function requireMember(spaceId: string, pubkey: string) {
+  const [member] = await db
+    .select({ pubkey: spaceMembers.pubkey })
+    .from(spaceMembers)
+    .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey)))
+    .limit(1);
+  if (!member) throw new OnboardingError("Not a member of this space", 403);
+}
+
 // ── Service ─────────────────────────────────────────────────────────
 
 export const onboardingService = {
@@ -421,6 +431,8 @@ export const onboardingService = {
   },
 
   async completeTodoItem(spaceId: string, pubkey: string, todoItemId: string) {
+    await requireMember(spaceId, pubkey);
+    await todoInSpace(spaceId, todoItemId);
     const state = await this.getMemberState(spaceId, pubkey);
     const existing: string[] = state?.todoCompleted ? JSON.parse(state.todoCompleted) : [];
 
@@ -449,12 +461,7 @@ export const onboardingService = {
   async submitAnswers(spaceId: string, pubkey: string, answers: SubmittedAnswer[]) {
     // 0. Only members onboard — roles are only ever granted to someone who
     // actually joined this space.
-    const [member] = await db
-      .select({ pubkey: spaceMembers.pubkey })
-      .from(spaceMembers)
-      .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey)))
-      .limit(1);
-    if (!member) throw new OnboardingError("Not a member of this space", 403);
+    await requireMember(spaceId, pubkey);
 
     // 1. Fetch all questions for this space
     const questions = await db
