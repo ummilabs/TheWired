@@ -46,6 +46,10 @@ describe("normalizeReactionContent", () => {
     expect(normalizeReactionContent(raw as string | null | undefined)).toBe(out);
   });
 
+  it("a joined sequence no keyboard makes is a like, not one huge emoji", () => {
+    expect(normalizeReactionContent(Array(200).fill("\u{1F525}").join("\u{200D}"))).toBe("+");
+  });
+
   it("a very long string is one scan, never a throw", () => {
     expect(normalizeReactionContent("a".repeat(100_000) + "🎧")).toBe("🎧");
   });

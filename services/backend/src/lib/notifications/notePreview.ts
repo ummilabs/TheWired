@@ -50,14 +50,18 @@ const AUDIO_EXT = new Set(["mp3", "m4a", "wav", "ogg", "flac", "aac", "opus"]);
  *  (and then fails to decode → "@someone"), instead of leaving its tail in
  *  the text. */
 const BECH32 = "[a-z0-9]+";
+/** What may stand before an entity. Without `nostr:` it has to start a word
+ *  and be long enough to be one: "Note10" and "footnote12" are words. */
+const ENTITY_START = (hrps: string) => `(?:nostr:|(?:@|(?<!\\w))(?=(?:${hrps})1[a-z0-9]{20}))`;
+const ANY_HRP = "npub|nprofile|note|nevent|naddr";
 /** One pass over everything a note can carry besides words: a URL, a
  *  `nostr:` entity (the prefix is optional in the wild, and some clients
  *  write `@npub1…`), or a legacy `#[n]` tag reference. */
 const TOKEN_RE = new RegExp(
-  `(https?:\\/\\/[^\\s<>"']+)|((?:nostr:|@)?(npub|nprofile|note|nevent|naddr)1${BECH32})|(#\\[(\\d{1,3})\\])`,
+  `(https?:\\/\\/[^\\s<>"']+)|(${ENTITY_START(ANY_HRP)}(${ANY_HRP})1${BECH32})|(#\\[(\\d{1,3})\\])`,
   "gi",
 );
-const ENTITY_RE = new RegExp(`(?:nostr:|@)?(?:npub|nprofile)1${BECH32}`, "gi");
+const ENTITY_RE = new RegExp(`${ENTITY_START("npub|nprofile")}(?:npub|nprofile)1${BECH32}`, "gi");
 /** Punctuation that ends a sentence, not a URL. */
 const TRAILING_PUNCT = new Set(".,!?;:)]}'\"");
 

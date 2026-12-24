@@ -21,10 +21,14 @@ export const REACTION_DOWNVOTE = "-";
 const SHORTCODE_RE = /^:([A-Za-z0-9_-]+):$/;
 
 /** One emoji as people see it: a flag pair, a keycap, or a pictograph with
- *  its variation selector, skin tone, ZWJ joins and tag sequence. Explicit
- *  ranges stand in for Unicode properties some engines (Hermes) lack. */
+ *  its variation selector, skin tone, ZWJ joins and tag sequence. The one
+ *  Unicode property it needs is Extended_Pictographic; the rest is ranges. */
 const FIRST_EMOJI_RE =
   /[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]\u{FE0F}?\u{20E3}|\p{Extended_Pictographic}(?:\u{FE0F}|[\u{1F3FB}-\u{1F3FF}])*(?:\u{200D}\p{Extended_Pictographic}(?:\u{FE0F}|[\u{1F3FB}-\u{1F3FF}])*)*[\u{E0020}-\u{E007F}]*/u;
+
+/** A joined sequence longer than this is not an emoji anyone picked (the
+ *  longest real ones are under 20): read as a like. */
+const MAX_EMOJI = 32;
 
 export function isCustomEmojiCode(content: string): boolean {
   return SHORTCODE_RE.test(content);
@@ -42,7 +46,8 @@ export function normalizeReactionContent(raw: string | null | undefined): string
   if (content === "" || content === REACTION_LIKE) return REACTION_LIKE;
   if (content === REACTION_DOWNVOTE) return REACTION_DOWNVOTE;
   if (isCustomEmojiCode(content)) return content;
-  return FIRST_EMOJI_RE.exec(content)?.[0] ?? REACTION_LIKE;
+  const emoji = FIRST_EMOJI_RE.exec(content)?.[0];
+  return emoji && emoji.length <= MAX_EMOJI ? emoji : REACTION_LIKE;
 }
 
 /** Identity of one reaction kind on a note: the content, plus the image for
