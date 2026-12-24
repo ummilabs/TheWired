@@ -13,9 +13,10 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq, sql } from "drizzle-orm";
-import { finalizeEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
 import { config } from "../../src/config.js";
@@ -26,6 +27,7 @@ import { invites } from "../../src/db/schema/invites.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { nip05Checks, nip05Identities } from "../../src/db/schema/nip05.js";
 import { reputation } from "../../src/db/schema/moderation.js";
+import { musicPlayDaily, musicPlayListeners } from "../../src/db/schema/musicPlays.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
 import {
@@ -36,6 +38,7 @@ import {
   watchedBy,
 } from "../../src/db/schema/notifications.js";
 import { accountDeletions, reports } from "../../src/db/schema/reports.js";
+import { savedAlbumVersions } from "../../src/db/schema/savedVersions.js";
 import { reportService } from "../../src/services/reportService.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
 import { authorBlocked } from "../../src/workers/ingestHandlers.js";
@@ -105,6 +108,23 @@ describe("DELETE /account — validation", () => {
     expect(await db.select().from(accountDeletions)).toHaveLength(0);
   });
 
+  it("takes a request to vanish of a sensible size only", async () => {
+    const all = ["relay", "ALL_RELAYS"];
+    const tooBig: string[][][] = [
+      Array.from({ length: 65 }, () => all),
+      [[...all, ...Array.from({ length: 7 }, () => "x")]],
+      [all, ["relay", `wss://${"r".repeat(2048)}`]],
+    ];
+    for (const tags of tooBig) {
+      const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey, { tags }) });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(await db.select().from(accountDeletions)).toHaveLength(0);
+    const tags = Array.from({ length: 64 }, () => all);
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey, { tags }) });
+    expect(res.statusCode).toBe(200);
+  });
+
   it("accepts a relay tag naming this relay instead of ALL_RELAYS", async () => {
     const res = await del(MARCUS.pubkey, {
       confirm: "delete-account",
@@ -151,7 +171,7 @@ describe("DELETE /account — the purge", () => {
     ]);
     await getRedis().set(`notif:dm:${pk}`, "1");
     await getRedis().set(`notif:release:${pk}:31683:x:y`, "1");
-    await getRedis().set(`listening_history:${pk}`, "1");
+    await getRedis().zadd(`listening_history:${pk}`, t, "31683:x:y");
     await getRedis().set(`notif:dm:${other}`, "1");
 
     // Identity
@@ -233,7 +253,8 @@ describe("DELETE /account — the purge", () => {
     expect(prefs.map((p) => p.pubkey)).toEqual([other]);
     expect(prefs[0].watchedPubkeys).toEqual([LUNA.pubkey]);
     expect(await db.select().from(watchedBy)).toEqual([{ authorPubkey: LUNA.pubkey, watcherPubkey: other }]);
-    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`, `listening_history:${pk}`)).toBe(0);
+    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`)).toBe(0);
+    expect(await getRedis().zrange(`listening_history:${pk}`, 0, -1)).toEqual([]);
     expect(await getRedis().exists(`notif:dm:${other}`)).toBe(1);
 
     // Identity
@@ -276,6 +297,76 @@ describe("DELETE /account — the purge", () => {
     const [tomb] = await db.select().from(accountDeletions).where(eq(accountDeletions.pubkey, pk));
     expect(tomb).toMatchObject({ vanishEventId: vanishEvent.id, vanishCreatedAt: vanishEvent.created_at, status: "complete" });
     expect(tomb.vanishEvent).toMatchObject({ id: vanishEvent.id, kind: 62 });
+  });
+
+  it("leaves the relay a record of every wrap it deletes, so none is stored again", async () => {
+    // The relay refuses an event whose (id, author) is in this table. A wrap is
+    // signed by a one-time key, so the account's own vanish does not cover it.
+    const recorded = async (id: string) =>
+      (await db.execute(
+        sql`SELECT pubkey, deleted_by FROM relay.deleted_events WHERE event_id = ${id}`,
+      )) as unknown as Array<{ pubkey: string; deleted_by: string }>;
+    const wrap = (to: string, at: number) =>
+      finalizeEvent({ kind: 1059, created_at: at, tags: [["p", to]], content: "x" }, generateSecretKey());
+    const first = wrap(MARCUS.pubkey, now() - 3600);
+    const second = wrap(MARCUS.pubkey, now() - 7200);
+    const bystander = wrap(LUNA.pubkey, now() - 3600);
+    for (const ev of [first, second, bystander]) await insertRelayEvent(ev);
+    // Already recorded (its sender took it back): that must not stop the rest.
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by)
+          VALUES (${second.id}, ${second.pubkey}, ${second.pubkey})`,
+    );
+
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ status: "complete", deleted: { relayEvents: 2 } });
+    expect(await recorded(first.id)).toEqual([{ pubkey: first.pubkey, deleted_by: MARCUS.pubkey }]);
+    expect(await recorded(second.id)).toHaveLength(1);
+    expect(await recorded(bystander.id)).toEqual([]);
+    const left = (await db.execute(
+      sql`SELECT id FROM relay.events WHERE id IN (${first.id}, ${second.id}, ${bystander.id})`,
+    )) as unknown as Array<{ id: string }>;
+    expect(left.map((r) => r.id)).toEqual([bystander.id]);
+
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${bystander.id}`);
+    await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id IN (${first.id}, ${second.id})`);
+  });
+
+  it("clears what is kept per release, also when the relay has deleted the releases already", async () => {
+    const release = `31683:${MARCUS.pubkey}:first-light`;
+    const others = `31683:${SAGE.pubkey}:kept`;
+    await db.insert(musicPlayDaily).values([release, others].map((addressableId) => ({ addressableId, date: "2026-12-01", playCount: 3 })));
+    await db.insert(musicPlayListeners).values([release, others].map((addressableId) => ({ addressableId, pubkey: LUNA.pubkey })));
+    await db.insert(savedAlbumVersions).values(
+      [release, others].map((addressableId) => ({ pubkey: LUNA.pubkey, addressableId, savedEventId: "e".repeat(64), savedCreatedAt: 1 })),
+    );
+    await getRedis().mset(`play_count:${release}`, "3", `daily_plays:${release}:2026-12-01`, "3", `play_count:${others}`, "3");
+
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.statusCode).toBe(200);
+    expect((await db.select().from(musicPlayDaily)).map((r) => r.addressableId)).toEqual([others]);
+    expect((await db.select().from(musicPlayListeners)).map((r) => r.addressableId)).toEqual([others]);
+    expect((await db.select().from(savedAlbumVersions)).map((r) => r.addressableId)).toEqual([others]);
+    expect(await getRedis().exists(`play_count:${release}`, `daily_plays:${release}:2026-12-01`)).toBe(0);
+    expect(await getRedis().exists(`play_count:${others}`)).toBe(1);
+  });
+
+  it("an account that comes back and registers a phone is told about messages again", async () => {
+    // Somebody else's phone, and the one the account had, say nothing.
+    await givePhone(SAGE.pubkey, MARCUS.pubkey);
+    const wrap = finalizeEvent(
+      { kind: 1059, created_at: now(), tags: [["p", MARCUS.pubkey]], content: "x" },
+      generateSecretKey(),
+    );
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.json().data.status).toBe("complete");
+    accountDeletionService.invalidate();
+    expect(await authorBlocked(wrap)).toBe(true);
+
+    await givePhone(MARCUS.pubkey);
+    accountDeletionService.invalidate();
+    expect(await authorBlocked(wrap)).toBe(false);
   });
 
   it("is idempotent: a repeat returns the recorded deletion", async () => {

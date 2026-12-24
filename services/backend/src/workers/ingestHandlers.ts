@@ -323,7 +323,8 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
  *    (the relay keeps storing those, so they arrive here on every post) —
  *    except kind 5, so the account's own deletions still clean up search;
  *  - a deleted account's events dated at or before its vanish, and gift wraps
- *    addressed to it (the re-ingest block of the account-deletion tombstone).
+ *    addressed to it unless the account is back (the re-ingest block of the
+ *    account-deletion tombstone).
  */
 export async function authorBlocked(event: NostrEvent): Promise<boolean> {
   if (event.kind !== 5 && (await suspensionService.isSuspended(event.pubkey))) return true;
@@ -333,7 +334,7 @@ export async function authorBlocked(event: NostrEvent): Promise<boolean> {
   if (vanishAt !== undefined && event.created_at <= vanishAt) return true;
   if (event.kind === KIND_GIFT_WRAP) {
     const recipient = getTagValue(event, "p");
-    if (recipient && deleted.has(recipient)) return true;
+    if (recipient && (await accountDeletionService.takesNoMessages(recipient))) return true;
   }
   return false;
 }

@@ -180,6 +180,12 @@ one more every interval. The queue samples below work the same way.
 Each job runs on at most one replica per tick, so with several replicas take
 `max` across instances before comparing a timestamp to `time()`.
 
+One more job is `protectedMediaRecorder`. Every minute it notes the files of new
+private and space releases
+([MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md#when-a-protected-release-is-gone)).
+Look into it when its last success is more than a few minutes old: the files of
+a release that is published and deleted meanwhile are not noted.
+
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
 | `backend_job_runs_total` | counter | `job`, `result` | Runs in this process: `success`, `failure`. A job that catches its own error still counts as a failure. |

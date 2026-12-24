@@ -223,7 +223,10 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
 3. Otherwise, if owner-authored protected events exist → protected; a viewer
    must be authorized against **at least one** of them (author / granting p-tag
    / space membership).
-4. No owner-authored referencing events (just uploaded, or referenced only from
+4. No owner-authored referencing event any more, but a protected one of theirs
+   named the blob before → **closed**: its owners read it, nobody else. See
+   "When a protected release is gone" below.
+5. No owner-authored referencing events (just uploaded, or referenced only from
    NIP-44-encrypted tags) → public by URL **as far as the music check goes**. In
    that window the sha itself is the capability; desktop's encrypted-private
    tracks rely on this (the backend cannot see their sha to gate it). A blob
@@ -233,6 +236,35 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
    same bytes (a `neutral` owner) doesn't make it public. An owner's public
    music release does, though: someone else scoping a public track's bytes into
    their space can't take the track down.
+
+### When a protected release is gone
+
+The relay keeps one version per address and removes a deleted event for good, so
+after a deletion request (kind 5), a request to vanish, an expiry or a new
+version with other files, `relay.events` no longer says that a file was private
+or for a space. `app.protected_media` does: the files each owner's protected
+releases have named, with the address of the release. The backend notes them from
+`relay.events` every minute (`workers/protectedMediaRecorder.ts`; the ingester
+can't, because the relay does not send it events with a `visibility` tag), and
+all that are there when it starts.
+
+A noted file that no release names is closed, except when it is still somebody's
+to share by its plain URL (`protectedMedia.ownersOfClosedFile`):
+
+- an owner uploaded the bytes openly (Blossom, no `h`), and not as a track.
+  Files from before the upload states (migration 0035) say `public` for every
+  owner, covers included. For those it does not count for an owner whose own
+  protected release named the file. So a picture that somebody put up for
+  everyone back then, and later used in a private release of their own, closes
+  with that release until they upload it again;
+- the address now holds the encrypted form of the release, which desktop plays by
+  the plain URL, or a `moved` stub, whose file belongs to a release under another
+  key;
+- another owner of the same bytes, who never published them in a protected
+  release, has encrypted releases.
+
+Uploading the file again starts over: the notes of releases that are gone are
+dropped. A transfer of ownership takes them along.
 
 ## Capability tokens (`?tk=`)
 
@@ -282,10 +314,15 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 ## Known accepted gaps
 
-- Unpublished uploads are public-by-URL until an event references them (see §4
-  above).
+- Unpublished uploads are public-by-URL until an event references them (rule
+  5 above).
 - Desktop NIP-44 private tracks: the blob URL inside the encrypted content is
   capability-by-obscurity; the backend cannot gate what it cannot see.
+- The files of a protected release are noted within a minute of its publication.
+  One that is gone sooner counts as never published (rule 5).
+- An encrypted copy of a protected release, at an address of its own, has no
+  audio: the file is gated while the original is up, and closed once it is gone.
+  Uploading the file again after that opens it for the copy.
 - `visibility:unlisted` has no distinct behavior server-side; it is an alias of
   private until a product decision says otherwise.
 

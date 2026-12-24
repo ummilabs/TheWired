@@ -12,36 +12,60 @@ import { eq, and } from "drizzle-orm";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
-/** How long a `dm:<roomId>` stays bound to its two parties (≥ the token TTL). */
-const DM_ROOM_BINDING_TTL_S = 3600;
+/** Lifetime of a DM call token. The binding of its room is renewed with every
+ *  token, so it lasts as long as the newest one. */
+const DM_TOKEN_TTL_S = 3600;
 
 /** Channel tokens live one hour, like DM tokens: a leaked token is a seat in
  *  the room until it expires, and the client re-mints on reconnect. */
 const CHANNEL_TOKEN_TTL_S = 3600;
 
+/** How long binding a call room may take. Somebody waits for the call, and
+ *  Redis commands wait ten seconds and more for a lost connection. */
+const DM_BIND_TIMEOUT_MS = 2_500;
+
 /**
- * Bind a 1:1 call room to the two pubkeys of the first mint, and reject any
- * third party afterwards. The roomId is only a pubkey the caller chose, so
- * without this anyone who learns it could mint a token for the room (and,
- * with `maxParticipants: 2`, take the callee's seat — a DoS; under E2EE they
- * would only ever receive ciphertext). Returns false when `pubkey` is not one
- * of the bound pair. Redis failures fail OPEN (the E2EE layer is the real
- * confidentiality guard; this is hygiene).
+ * Bind a 1:1 call room to the two pubkeys of the first mint. The roomId is
+ * only a pubkey the caller chose, so this record is what says whose room it
+ * is: a third key gets no token, and nobody does while it cannot be read or
+ * written ("unavailable").
  */
-async function bindDmRoom(roomId: string, pubkey: string, partnerPubkey: string): Promise<boolean> {
+async function bindDmRoom(
+  roomId: string,
+  pubkey: string,
+  partnerPubkey: string,
+): Promise<"bound" | "not-a-party" | "unavailable"> {
   const key = `voice:dm:${roomId}`;
   const pair = [pubkey, partnerPubkey].sort().join(",");
-  try {
+  const bind = async () => {
     const redis = getRedis();
-    const created = await redis.set(key, pair, "EX", DM_ROOM_BINDING_TTL_S, "NX");
-    if (created === "OK") return true;
-    const existing = await redis.get(key);
-    if (existing === null) return true;
-    return existing.split(",").includes(pubkey);
+    // Twice at most: a binding can lapse between the two commands, and then
+    // the room is free again.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if ((await redis.set(key, pair, "EX", DM_TOKEN_TTL_S, "NX")) === "OK") return "bound";
+      const parties = await redis.get(key);
+      if (parties === null) continue;
+      if (!parties.split(",").includes(pubkey)) return "not-a-party";
+      await redis.expire(key, DM_TOKEN_TTL_S);
+      return "bound";
+    }
+    return "unavailable";
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLate = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("no answer in time")), DM_BIND_TIMEOUT_MS);
+  });
+  try {
+    // A binding that is written after we gave up names the same two people,
+    // so it is not in the way of their next try.
+    return await Promise.race([bind(), tooLate]);
   } catch (err) {
     console.warn("[voice] dm room binding unavailable:", err);
-    return true;
+    return "unavailable";
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -108,10 +132,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { spaceId: string; channelId: string; supportsE2EE?: boolean; device?: string };
   }>("/token", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(tokenBody, request.body, reply);
     if (!body) return;
@@ -208,10 +230,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { spaceId: string; channelId: string; targetPubkey: string };
   }>("/kick", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(kickBody, request.body, reply);
     if (!body) return;
@@ -255,10 +275,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       trackSource: "microphone" | "camera";
     };
   }>("/mute", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(muteBody, request.body, reply);
     if (!body) return;
@@ -298,10 +316,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.get<{
     Params: { spaceId: string };
   }>("/rooms/:spaceId", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(roomsParams, request.params, reply);
     if (!params) return;
@@ -358,10 +374,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { partnerPubkey: string; roomId: string; supportsE2EE?: boolean };
   }>("/dm-token", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(dmTokenBody, request.body, reply);
     if (!body) return;
@@ -374,8 +388,15 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     if (config.voiceRequireE2EE && body.supportsE2EE !== true) {
       return reply.status(409).send(e2eeRequiredError());
     }
-    if (!(await bindDmRoom(roomId, pubkey, partnerPubkey))) {
+    const binding = await bindDmRoom(roomId, pubkey, partnerPubkey);
+    if (binding === "not-a-party") {
       return reply.status(403).send({ error: "Not a party to this call", code: "FORBIDDEN" });
+    }
+    if (binding === "unavailable") {
+      return reply.status(503).send({
+        error: "Calls are not available right now. Try again in a moment.",
+        code: "VOICE_UNAVAILABLE",
+      });
     }
 
     const roomName = `dm:${roomId}`;
@@ -394,7 +415,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
         // the share; without the grant LiveKit rejects the audio track.
         canPublishSources: ["microphone", "camera", "screen_share", "screen_share_audio"],
       },
-      3600, // 1 hour TTL for DM calls
+      DM_TOKEN_TTL_S,
     );
 
     return {

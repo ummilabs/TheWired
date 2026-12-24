@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 
@@ -50,6 +51,26 @@ function buildUrl(endpoint: string, params: Record<string, string>): string {
   return url.toString();
 }
 
+/** How long the GIF service gets to answer. */
+const REQUEST_TIMEOUT_MS = 8_000;
+
+/** Ask the GIF service. The error carries the status alone: neither what the
+ *  service answered nor the URL, which holds the API key, belongs in a log. */
+async function requestGifApi<T>(endpoint: string, params: Record<string, string>): Promise<T> {
+  const res = await fetch(buildUrl(endpoint, params), { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (!res.ok) {
+    await res.body?.cancel();
+    throw new Error(`GIF API answered ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+/** The cache key of a request: the same short length whatever was typed, and
+ *  different for any two requests that differ. */
+function cacheKeyFor(kind: string, ...parts: Array<string | number | undefined>): string {
+  return `gif:${kind}:${createHash("sha256").update(JSON.stringify(parts)).digest("hex")}`;
+}
+
 /** Transform Tenor/Klipy response objects into minimal DTOs */
 function transformResults(results: TenorResult[]): GifDto[] {
   return results.map((r) => {
@@ -88,19 +109,15 @@ interface TenorSearchResponse {
 
 /** Fetch trending GIFs */
 export async function getTrendingGifs(limit = 20, pos?: string): Promise<GifSearchResult> {
-  const cacheKey = `gif:trending:${limit}:${pos ?? "0"}`;
+  const cacheKey = cacheKeyFor("trending", limit, pos);
   const redis = getRedis();
   const cached = await redis.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
-  const url = buildUrl("featured", { limit: String(limit), ...(pos ? { pos } : {}) });
-  const res = await fetch(url);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`GIF API error ${res.status}: ${body}`);
-  }
-
-  const data = (await res.json()) as TenorSearchResponse;
+  const data = await requestGifApi<TenorSearchResponse>("featured", {
+    limit: String(limit),
+    ...(pos ? { pos } : {}),
+  });
   const result: GifSearchResult = {
     results: transformResults(data.results ?? []),
     next: data.next || "",
@@ -112,19 +129,16 @@ export async function getTrendingGifs(limit = 20, pos?: string): Promise<GifSear
 
 /** Search GIFs by query */
 export async function searchGifs(query: string, limit = 20, pos?: string): Promise<GifSearchResult> {
-  const cacheKey = `gif:search:${query}:${limit}:${pos ?? "0"}`;
+  const cacheKey = cacheKeyFor("search", query, limit, pos);
   const redis = getRedis();
   const cached = await redis.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
-  const url = buildUrl("search", { q: query, limit: String(limit), ...(pos ? { pos } : {}) });
-  const res = await fetch(url);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`GIF API error ${res.status}: ${body}`);
-  }
-
-  const data = (await res.json()) as TenorSearchResponse;
+  const data = await requestGifApi<TenorSearchResponse>("search", {
+    q: query,
+    limit: String(limit),
+    ...(pos ? { pos } : {}),
+  });
   const result: GifSearchResult = {
     results: transformResults(data.results ?? []),
     next: data.next || "",
@@ -136,21 +150,15 @@ export async function searchGifs(query: string, limit = 20, pos?: string): Promi
 
 /** Get autocomplete suggestions */
 export async function getAutocomplete(query: string): Promise<string[]> {
-  const cacheKey = `gif:ac:${query}`;
+  const cacheKey = cacheKeyFor("ac", query);
   const redis = getRedis();
   const cached = await redis.get(cacheKey);
   if (cached) return JSON.parse(cached);
 
-  const url = buildUrl("autocomplete", { q: query });
-  const res = await fetch(url);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`GIF API error ${res.status}: ${body}`);
-  }
-
-  const data = (await res.json()) as { results: string[] };
-  await redis.setex(cacheKey, TTL.autocomplete, JSON.stringify(data.results));
-  return data.results;
+  const data = await requestGifApi<{ results?: string[] }>("autocomplete", { q: query });
+  const suggestions = data.results ?? [];
+  await redis.setex(cacheKey, TTL.autocomplete, JSON.stringify(suggestions));
+  return suggestions;
 }
 
 /** Register a share event (API TOS requirement) */
@@ -158,8 +166,7 @@ export async function registerShare(id: string, searchTerm?: string): Promise<vo
   try {
     const params: Record<string, string> = { id };
     if (searchTerm) params.q = searchTerm;
-    const url = buildUrl("registershare", params);
-    await fetch(url);
+    await requestGifApi("registershare", params);
   } catch {
     // Best-effort, don't fail the request
   }
