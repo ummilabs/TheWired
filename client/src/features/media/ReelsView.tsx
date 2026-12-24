@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useAppSelector } from "../../store/hooks";
-import { eventsSelectors } from "../../store/slices/eventsSlice";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { VideoCard } from "./VideoCard";
 import { VideoPlayer } from "./VideoPlayer";
 import { parseVideoEvent, selectVideoSource } from "./imetaParser";
@@ -18,14 +18,13 @@ export function ReelsView() {
   // Re-render (re-tokenize video URLs) when the media grant arrives.
   useMediaGrant();
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
-  const events = useAppSelector((s) => s.events);
+  const reelIds = useAppSelector((s) => s.events.reels[activeSpaceId ?? "global"]);
+  const loadedReels = useEventsByIds(reelIds);
+  const reelEvents = useMemo(
+    () => [...loadedReels].sort((a, b) => b.created_at - a.created_at),
+    [loadedReels],
+  );
   const [activeVideo, setActiveVideo] = useState<NostrEvent | null>(null);
-
-  const reelIds = events.reels[activeSpaceId ?? "global"] ?? [];
-  const reelEvents = reelIds
-    .map((id) => eventsSelectors.selectById(events, id))
-    .filter((e): e is NostrEvent => !!e)
-    .sort((a, b) => b.created_at - a.created_at);
 
   if (activeVideo) {
     const video = parseVideoEvent(activeVideo);

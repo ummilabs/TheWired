@@ -283,17 +283,21 @@ export function useProfileFeed(pubkey: string) {
     [classified.mediaList, mediaPage],
   );
 
-  // Articles — targeted selector
-  const articles = useAppSelector((s): LongFormArticle[] => {
+  // Articles — select the events, parse outside: a parsed article is a new
+  // object each time, so a selector returning them would never compare equal.
+  const articleEvents = useAppSelector((s) => {
     if (!longformIds) return [];
     const result: NostrEvent[] = [];
     for (const id of longformIds) {
       const ev = s.events.entities[id];
       if (ev && ev.pubkey === pubkey) result.push(ev);
     }
-    result.sort((a, b) => b.created_at - a.created_at);
-    return result.map(parseLongFormEvent);
+    return result.sort((a, b) => b.created_at - a.created_at);
   }, shallowEqual);
+  const articles = useMemo(
+    (): LongFormArticle[] => articleEvents.map(parseLongFormEvent),
+    [articleEvents],
+  );
 
   const paginatedArticles = useMemo(
     () => articles.slice(0, articlesPage * PAGE_SIZE),

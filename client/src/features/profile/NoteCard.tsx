@@ -28,6 +28,7 @@ import { useClickOutside } from "../../hooks/useClickOutside";
 import { shallowEqual } from "react-redux";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { eventsSelectors, removeEvent, removeRepost } from "../../store/slices/eventsSlice";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { buildDeletionEvent } from "../../lib/nostr/eventBuilder";
@@ -200,6 +201,7 @@ function NoteCardInner({
   const [showMedia, setShowMedia] = useRetainedState(`pnote:${event.id}:media`, true);
   const [showPopover, setShowPopover] = useState(false);
   const [mentionPopover, setMentionPopover] = useState<{ pubkey: string; anchor: HTMLElement } | null>(null);
+  const openMention = useCallback((pubkey: string, anchor: HTMLElement) => setMentionPopover({ pubkey, anchor }), []);
   const [showOverflow, setShowOverflow] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [shareAnchor, setShareAnchor] = useState<HTMLElement | null>(null);
@@ -334,7 +336,7 @@ function NoteCardInner({
           <RichContent
             content={cleanedContent}
             event={event}
-            onMentionClick={(pubkey, anchor) => setMentionPopover({ pubkey, anchor })}
+            onMentionClick={openMention}
             suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
           />
         </div>
@@ -456,29 +458,27 @@ const EMPTY_IDS: string[] = [];
  * note card, so likes/zaps/replies and nested threads all work in place.
  */
 function InlineReplies({ noteId }: { noteId: string }) {
-  // Select the (stable) id list and the entities map separately, then derive the
-  // direct-child set in a memo — so we don't rebuild + sort on every unrelated
-  // store dispatch (engagement REQs stream kind:7/6/1 constantly).
+  // Only this thread's events: the store gets a new entity map with every event,
+  // and engagement REQs stream kind:7/6/1 constantly.
   const replyIds = useAppSelector(
     (s) => s.events.replies[noteId] ?? EMPTY_IDS,
     shallowEqual,
   );
-  const entities = useAppSelector((s) => s.events.entities);
+  const replyEvents = useEventsByIds(replyIds);
 
   const items = useMemo(() => {
     const out: ProfileFeedItem[] = [];
-    for (const id of replyIds) {
-      const ev = entities[id];
+    for (const ev of replyEvents) {
       // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
       // (each reply is indexed under both its root and its parent), so without
       // this filter every nested reply would also render under each ancestor.
-      if (ev && isDirectReply(ev, noteId)) {
+      if (isDirectReply(ev, noteId)) {
         out.push({ event: ev, repostedEventId: null, reposterPubkey: null });
       }
     }
     out.sort((a, b) => a.event.created_at - b.event.created_at);
     return out;
-  }, [replyIds, entities, noteId]);
+  }, [replyEvents, noteId]);
 
   // Fetch the full thread + stream new replies for as long as it's open.
   useEffect(() => {

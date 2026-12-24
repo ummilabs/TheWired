@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAppSelector } from "../../store/hooks";
-import { eventsSelectors } from "../../store/slices/eventsSlice";
+import { eventsSelectors, selectEventByAddress } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { isSafeRelayUrl } from "../../lib/security/ssrfGuard";
@@ -27,15 +27,12 @@ export interface EventRef {
 
 interface Resolved {
   filter: NostrFilter;
-  match: (e: NostrEvent) => boolean;
   relays: string[];
-  /** true when this resolves an addressable (naddr) coordinate */
-  addressable: boolean;
-  /** the (lowercased) event id for the O(1) store fast-path — event-ref only */
+  /** the (lowercased) event id — event-ref only */
   id?: string;
+  /** the `kind:pubkey:d` store address, author included — addr-ref only */
+  address?: string;
 }
-
-const EMPTY_EVENTS: NostrEvent[] = [];
 
 /** Merge sanitized untrusted relay hints with the default profile relays. */
 function withHints(relays?: string[]): string[] {
@@ -63,9 +60,7 @@ export function resolveEmbedRef(ref: EventRef): Resolved | null {
     const id = ref.id.toLowerCase();
     return {
       filter: { ids: [id], limit: 1 },
-      match: (e) => e.id === id,
       relays: withHints(ref.relays),
-      addressable: false,
       id,
     };
   }
@@ -77,12 +72,8 @@ export function resolveEmbedRef(ref: EventRef): Resolved | null {
     const { kind, pubkey, identifier } = ref;
     return {
       filter: { kinds: [kind], authors: [pubkey], "#d": [identifier], limit: 1 },
-      match: (e) =>
-        e.kind === kind &&
-        e.pubkey === pubkey &&
-        e.tags.some((t) => t[0] === "d" && t[1] === identifier),
       relays: withHints(ref.relays),
-      addressable: true,
+      address: `${kind}:${pubkey}:${identifier}`,
     };
   }
   return null;
@@ -110,26 +101,12 @@ export function useEmbeddedEvent(ref: EventRef): UseEmbeddedEventResult {
 
   const [eose, setEose] = useState(false);
 
-  // Fast O(1) path for event-ref by id; addressable falls back to a scan.
-  const byId = useAppSelector((s) =>
-    resolved && !resolved.addressable && resolved.id
-      ? eventsSelectors.selectById(s.events, resolved.id)
-      : undefined,
-  );
-  const allEvents = useAppSelector((s) =>
-    resolved && resolved.addressable
-      ? eventsSelectors.selectAll(s.events)
-      : EMPTY_EVENTS,
-  );
-
-  const event = useMemo(() => {
-    if (!resolved) return null;
-    if (!resolved.addressable) return byId ?? null;
-    const matches = allEvents.filter(resolved.match);
-    if (matches.length === 0) return null;
-    // Addressable events can have multiple versions — keep the newest.
-    return matches.reduce((a, b) => (b.created_at > a.created_at ? b : a));
-  }, [resolved, byId, allEvents]);
+  // An address resolves to its newest version.
+  const event = useAppSelector((s): NostrEvent | null => {
+    if (resolved?.id) return eventsSelectors.selectById(s.events, resolved.id) ?? null;
+    if (resolved?.address) return selectEventByAddress(s.events, resolved.address) ?? null;
+    return null;
+  });
 
   useEffect(() => {
     if (!resolved || event) {
