@@ -33,11 +33,13 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  *
  * Retained on purpose (and why): the tombstone + kind 62 (proof of the request,
  * blocks re-ingest); bans / timed mutes targeting the pubkey (abuse prevention
- * in surviving spaces); moderation_audit_log, relay.tombstones and
- * relay.suspended_pubkeys (moderation / legal record); reports against the
- * pubkey; aggregate counters. Reports the user FILED keep their row with the
- * reporter nulled, and the reputation row is deleted (owner decision
- * 2026-09-30).
+ * in surviving spaces); what it decided about others as a moderator or admin
+ * (`banned_by`, `muted_by`, `resolved_by`, `reviewer_pubkey`),
+ * moderation_audit_log, relay.tombstones and relay.suspended_pubkeys
+ * (moderation / legal record); the relay's list of deleted events, which keeps
+ * them from coming back; reports against the pubkey; aggregate counters.
+ * Reports the user FILED keep their row with the reporter nulled, and the
+ * reputation row is deleted (owner decision 2026-09-30).
  */
 
 export const KIND_VANISH = 62;
@@ -320,6 +322,11 @@ const STEPS: Array<[string, StepFn]> = [
         sql`DELETE FROM app.space_feed_sources WHERE pubkey = ${pk} AND ${before("added_at")} AND ${elsewhere("space_id")}`,
       );
       n += await affected(sql`DELETE FROM app.invites WHERE created_by = ${pk} AND ${before("created_at")}`);
+      n += await affected(sql`DELETE FROM app.listing_requests WHERE requester_pubkey = ${pk} AND ${before("created_at")}`);
+      // A space keeps its relay, not who named it (the column takes no NULL).
+      n += await affected(
+        sql`UPDATE app.space_relays SET registered_by = '' WHERE registered_by = ${pk} AND ${before("created_at")}`,
+      );
       n += await affected(sql`DELETE FROM app.pinned_messages WHERE pinned_by = ${pk} AND ${before("pinned_at")}`);
       n += await affected(sql`DELETE FROM app.scheduled_messages WHERE scheduled_by = ${pk} AND ${before("created_at")}`);
       n += await affected(

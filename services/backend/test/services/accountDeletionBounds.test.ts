@@ -194,6 +194,18 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
     sql`SELECT code FROM app.invites`,
   ],
   [
+    "listing_requests",
+    (w) => sql`INSERT INTO app.listing_requests (id, space_id, requester_pubkey, reason, created_at)
+               VALUES (${w}, 'joined-before', ${pk}, 'r', ${ts(w)})`,
+    sql`SELECT id FROM app.listing_requests`,
+  ],
+  [
+    "space_relays",
+    (w) => sql`INSERT INTO app.space_relays (relay_url, space_id, registered_by, created_at)
+               VALUES (${`wss://${w}`}, 'joined-before', ${pk}, ${ts(w)})`,
+    sql`SELECT replace(relay_url, 'wss://', '') FROM app.space_relays WHERE registered_by = ${pk}`,
+  ],
+  [
     "pinned_messages",
     (w) => sql`INSERT INTO app.pinned_messages (id, space_id, channel_id, event_id, pinned_by, pinned_at)
                VALUES (${w}, 'joined-before', 'c', ${w}, ${pk}, ${ts(w)})`,
@@ -305,6 +317,8 @@ describe("a purge that runs some time after the request", () => {
     await purge();
 
     for (const [table, , left] of TABLES) expect(await keys(left), table).toEqual(["after"]);
+    // The space itself keeps both relays.
+    expect(await keys(sql`SELECT relay_url FROM app.space_relays`)).toEqual(["wss://after", "wss://before"]);
     const counts = await db.select({ id: spaces.id, n: spaces.memberCount }).from(spaces).where(eq(spaces.creatorPubkey, SAGE.pubkey));
     expect(Object.fromEntries(counts.map((c) => [c.id, c.n]))).toEqual({ "joined-before": 1, "joined-after": 2 });
     expect(await getRedis().exists(`play_count:${release("before")}`, `daily_plays:${release("before")}:2026-12-01`)).toBe(0);
