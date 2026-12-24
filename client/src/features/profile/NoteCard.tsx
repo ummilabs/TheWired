@@ -39,6 +39,7 @@ import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { ProfileFeedItem } from "./useProfileNotes";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
+import { useReplyFold } from "@/components/content/ReplyFold";
 
 function formatRelativeTime(unixSeconds: number): string {
   const diff = Math.floor(Date.now() / 1000) - unixSeconds;
@@ -453,7 +454,7 @@ function NoteCardInner({
           {engagement.replyCount === 1 ? "reply" : "replies"}
         </button>
       )}
-      {showReplies && <InlineReplies noteId={event.id} />}
+      {showReplies && <InlineReplies noteId={event.id} author={event.pubkey} />}
 
       <NoteShareMenu
         event={event}
@@ -473,7 +474,7 @@ const EMPTY_IDS: string[] = [];
  * (kind:1 `#e`) while expanded and renders each as a (recursively expandable)
  * note card, so likes/zaps/replies and nested threads all work in place.
  */
-function InlineReplies({ noteId }: { noteId: string }) {
+function InlineReplies({ noteId, author }: { noteId: string; author: string }) {
   // Only this thread's events: the store gets a new entity map with every event,
   // and engagement REQs stream kind:7/6/1 constantly.
   const replyIds = useAppSelector(
@@ -482,19 +483,18 @@ function InlineReplies({ noteId }: { noteId: string }) {
   );
   const replyEvents = useEventsByIds(replyIds);
 
-  const items = useMemo(() => {
-    const out: ProfileFeedItem[] = [];
-    for (const ev of replyEvents) {
-      // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
-      // (each reply is indexed under both its root and its parent), so without
-      // this filter every nested reply would also render under each ancestor.
-      if (isDirectReply(ev, noteId)) {
-        out.push({ event: ev, repostedEventId: null, reposterPubkey: null });
-      }
-    }
-    out.sort((a, b) => a.event.created_at - b.event.created_at);
-    return out;
-  }, [replyEvents, noteId]);
+  // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
+  // (each reply is indexed under both its root and its parent), so without
+  // this filter every nested reply would also render under each ancestor.
+  const direct = useMemo(
+    () => replyEvents.filter((ev) => isDirectReply(ev, noteId)).sort((a, b) => a.created_at - b.created_at),
+    [replyEvents, noteId],
+  );
+  const { list, button } = useReplyFold(noteId, author, direct, { thread: replyEvents });
+  const items = useMemo(
+    () => list.map((event): ProfileFeedItem => ({ event, repostedEventId: null, reposterPubkey: null })),
+    [list],
+  );
 
   // Fetch the full thread + stream new replies for as long as it's open.
   useEffect(() => {
@@ -506,7 +506,7 @@ function InlineReplies({ noteId }: { noteId: string }) {
     return () => subscriptionManager.close(subId);
   }, [noteId]);
 
-  if (items.length === 0) {
+  if (direct.length === 0) {
     return <p className="mt-2 pl-3 text-xs text-muted">Loading replies…</p>;
   }
 
@@ -518,6 +518,7 @@ function InlineReplies({ noteId }: { noteId: string }) {
           <ProfileNoteCard key={item.event.id} item={item} index={i} />
         ))}
       </EngagementCollectorProvider>
+      {button}
     </div>
   );
 }

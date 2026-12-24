@@ -29,6 +29,7 @@ import { FollowThreadButton } from "@/features/notifications/FollowThreadButton"
 import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
+import { useReplyFold } from "@/components/content/ReplyFold";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -98,6 +99,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
     () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
     [replyEvents],
   );
+  const { list, button } = useReplyFold(noteId, event?.pubkey, replies);
 
   // Engagement is fetched per-card (root + each reply) as it scrolls into view
   // via the EngagementCollectorProvider below — no longer truncated at 20.
@@ -146,7 +148,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
           </p>
         )}
         <div className="flex flex-col gap-3">
-          {replies.map((reply, i) => (
+          {list.map((reply, i) => (
             <ItemBoundary key={reply.id} id={reply.id} label="thread-reply" noun="reply">
               <Muted event={reply} variant="reply">
                 <ReplyCard
@@ -158,6 +160,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
             </ItemBoundary>
           ))}
         </div>
+        {button}
         {replies.length === 0 && (
           <p className="py-8 text-center text-sm text-muted">No replies yet</p>
         )}

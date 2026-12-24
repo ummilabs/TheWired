@@ -1,4 +1,5 @@
 import { parseThreadRef } from "@ishtarservices/core";
+import { tagsCrowd } from "@/lib/content/replies";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -76,7 +77,8 @@ function targetIsMine(
  * does not). Clients copy a note's people onto what answers it, so being
  * tagged is not enough: a reaction to someone else's note that tags me is
  * not a reaction to my note, and a reply in a thread I am only part of is
- * a mention, not a reply to me.
+ * a mention, not a reply to me. A note that tags a crowd mentions nobody:
+ * whoever answers one tags all of them again.
  */
 export function classifyActivity(
   event: NostrEvent,
@@ -88,11 +90,12 @@ export function classifyActivity(
 
   switch (event.kind) {
     case 1: {
+      const mention: ActivityItem | null = tagsCrowd(event) ? null : { kind: "mention", noteId: event.id };
       const ref = parseThreadRef(event);
       const parentId = ref.replyId ?? ref.rootId ?? undefined;
-      if (!parentId || !HEX64.test(parentId)) return { kind: "mention", noteId: event.id };
+      if (!parentId || !HEX64.test(parentId)) return mention;
       const hinted = event.tags.find((t) => t[0] === "e" && t[1] === parentId && HEX64.test(t[4] ?? ""))?.[4];
-      if (!targetIsMine(event, me, parentId, authorOf, hinted)) return { kind: "mention", noteId: event.id };
+      if (!targetIsMine(event, me, parentId, authorOf, hinted)) return mention;
       return { kind: "reply", noteId: event.id, targetId: parentId };
     }
     case 7: {

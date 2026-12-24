@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp } from "lucide-react";
 import { Avatar } from "../../../components/ui/Avatar";
 import { RichContent } from "../../../components/content/RichContent";
 import { Muted } from "../../../components/content/Muted";
+import { useReplyFold } from "../../../components/content/ReplyFold";
 import { useProfile } from "../../profile/useProfile";
 import { useUserPopover } from "../../profile/UserPopoverContext";
 import { useNoteThread } from "../useNoteThread";
@@ -13,6 +14,8 @@ import { ContentWarning } from "@/components/content/ContentWarning";
 
 interface ThreadViewProps {
   eventId: string;
+  /** Who wrote the note. */
+  author: string;
   expanded: boolean;
   onToggle: () => void;
 }
@@ -63,10 +66,11 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
 
 export const ThreadView = memo(function ThreadView({
   eventId,
+  author,
   expanded,
   onToggle,
 }: ThreadViewProps) {
-  const { replies, replyCount } = useNoteThread(eventId, expanded);
+  const { replies, replyCount, circle } = useNoteThread(eventId, expanded);
 
   if (replyCount === 0 && !expanded) return null;
 
@@ -85,14 +89,27 @@ export const ThreadView = memo(function ThreadView({
       </button>
 
       {expanded && replies.length > 0 && (
-        <div className="mt-2.5 space-y-1">
-          {replies.map((reply) => (
-            <Muted key={reply.id} event={reply} variant="reply">
-              <ThreadReply event={reply} rootId={eventId} />
-            </Muted>
-          ))}
-        </div>
+        <Replies eventId={eventId} author={author} replies={replies} circle={circle} />
       )}
     </div>
   );
 });
+
+function Replies({
+  eventId,
+  author,
+  replies,
+  circle,
+}: Pick<ThreadViewProps, "eventId" | "author"> & Pick<ReturnType<typeof useNoteThread>, "replies" | "circle">) {
+  const { list, button } = useReplyFold(eventId, author, replies, { circle });
+  return (
+    <div className="mt-2.5 space-y-1">
+      {list.map((reply) => (
+        <Muted key={reply.id} event={reply} variant="reply">
+          <ThreadReply event={reply} rootId={eventId} />
+        </Muted>
+      ))}
+      {button}
+    </div>
+  );
+}

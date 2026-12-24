@@ -47,5 +47,10 @@ export function useNoteThread(eventId: string, expanded: boolean) {
     [replyEvents],
   );
 
-  return { replies, replyCount: replyIds?.length ?? 0 };
+  return {
+    replies,
+    replyCount: replyIds?.length ?? 0,
+    /** Whose notes this feed shows: their replies belong here too. */
+    circle: isReadOnly ? activeSpace?.feedPubkeys : activeSpace?.memberPubkeys,
+  };
 }
