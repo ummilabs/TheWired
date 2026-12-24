@@ -23,7 +23,7 @@ Also enforce in `event_store.rs:207` — change the hardcoded 5000 fallback to 5
 
 ### 2. Extract `p_tag` and `e_tag` into Indexed Columns
 
-> Status: **done** (migration 003). Every other single-letter tag (`#t`, `#a`, `#r`, …) is served from the GIN index on `tags` through a jsonpath condition instead of a column (`tag_path` in `event_store.rs`). A filter with more than 200 values of one tag still scans: the index condition compares a row with one value at a time.
+> Status: **done** (migration 003). Every other single-letter tag (`#t`, `#a`, `#r`, …) is served from the GIN index on `tags` through a jsonpath condition instead of a column (`tag_path` in `event_store.rs`). A filter with more than 25 values of one tag still scans: the index condition compares a row with one value at a time, and from about there the scan is the cheaper one when many rows match.
 
 **Why:** Tag queries currently use `jsonb_array_elements()` with `EXISTS` subqueries that do full tag array scans on every row. Dedicated columns with B-tree indexes are 10-100x faster. We already did this for `h_tag` and `d_tag`.
 

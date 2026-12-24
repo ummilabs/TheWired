@@ -211,6 +211,7 @@ pub fn spawn_shadow_refresh(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
 /// sweep runs at boot.
 pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        crate::nostr::vanish::honour_stored(&state).await;
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             interval.tick().await;

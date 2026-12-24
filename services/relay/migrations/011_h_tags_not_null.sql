@@ -3,7 +3,8 @@
 -- "Is this event public?" is answered from `h_tag IS NULL`, so a row whose
 -- `h_tag` disagrees with its `h` tags is a space message anyone can read. The
 -- store writes both columns on every insert; the rows repaired here were
--- written before that (first `h` tag without a value) or by hand.
+-- written before that (first `h` tag without a value) or by hand (columns left
+-- out).
 --
 -- Every repair moves towards "scoped to a space": a row only ever gains an
 -- `h_tag`, none loses one.
@@ -17,7 +18,7 @@ UPDATE relay.events SET
         FROM jsonb_array_elements(tags) WITH ORDINALITY AS t(elem, ord)
         WHERE elem->>0 = 'h' AND elem->>1 IS NOT NULL
     ), '{}')
-WHERE h_tags IS NULL;
+WHERE h_tags IS NULL OR (h_tags = '{}' AND tags @> '[["h"]]');
 
 UPDATE relay.events SET h_tag = h_tags[1]
 WHERE h_tags <> '{}' AND h_tag IS DISTINCT FROM h_tags[1];

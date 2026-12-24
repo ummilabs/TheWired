@@ -99,6 +99,9 @@ const MIGRATIONS: &[Migration] = &[
 const SCHEMA_LOCK: i64 = 0x7769_7265_6400_0001;
 const INDEX_LOCK: i64 = 0x7769_7265_6400_0002;
 
+/// SQLSTATE of a lock wait cut short by `lock_timeout`.
+const LOCK_NOT_AVAILABLE: &str = "55P03";
+
 const LEDGER_SQL: &str = "CREATE SCHEMA IF NOT EXISTS relay; \
     CREATE TABLE IF NOT EXISTS relay.schema_migrations ( \
         version    INTEGER PRIMARY KEY, \
@@ -120,22 +123,38 @@ pub async fn apply_schema(pool: &PgPool) -> anyhow::Result<()> {
     conn.execute(LEDGER_SQL).await?;
     let done = applied_versions(&mut conn).await?;
     for m in MIGRATIONS.iter().filter(|m| matches!(m.step, Step::Transaction) && !done.contains(&m.version)) {
-        let mut tx = conn.begin().await?;
-        let adopted = match m.present {
-            Some(condition) => sqlx::query_scalar::<_, bool>(&format!("SELECT {condition}")).fetch_one(&mut *tx).await?,
-            None => false,
+        let adopted = loop {
+            match apply_file(&mut conn, m).await {
+                Err(e) if e.as_database_error().and_then(|d| d.code()).as_deref() == Some(LOCK_NOT_AVAILABLE) => {
+                    tracing::warn!(migration = m.name, "The table is in use; trying again");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                applied => break applied.map_err(|e| anyhow::anyhow!("migration {}: {e}", m.name))?,
+            }
         };
-        if !adopted {
-            tx.execute(m.sql)
-                .await
-                .map_err(|e| anyhow::anyhow!("migration {}: {e}", m.name))?;
-        }
-        record(&mut tx, m, adopted).await?;
-        tx.commit().await?;
         tracing::info!(migration = m.name, adopted, "Database migration recorded");
     }
     conn.close().await?;
     Ok(())
+}
+
+/// One file and its ledger row, or neither. True when it was adopted.
+///
+/// Waiting for a table lock is bounded: whoever asks for the table next queues
+/// behind the one waiting, so a single long read would stop everyone.
+async fn apply_file(conn: &mut PgConnection, m: &Migration) -> sqlx::Result<bool> {
+    let mut tx = conn.begin().await?;
+    tx.execute("SET LOCAL lock_timeout = '3s'").await?;
+    let adopted = match m.present {
+        Some(condition) => sqlx::query_scalar(&format!("SELECT {condition}")).fetch_one(&mut *tx).await?,
+        None => false,
+    };
+    if !adopted {
+        tx.execute(m.sql).await?;
+    }
+    record(&mut tx, m, adopted).await?;
+    tx.commit().await?;
+    Ok(adopted)
 }
 
 /// Phase 2: the index builds. Safe beside a serving relay.

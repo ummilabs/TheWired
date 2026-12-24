@@ -395,9 +395,10 @@ async fn insert_event(
         "INSERT OR IGNORE INTO events (id, pubkey, created_at, kind, tags, content, sig, d_tag, h_tag, visibility, expires_at, self_published, first_seen) \
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 \
          WHERE NOT EXISTS (SELECT 1 FROM deleted_events WHERE event_id = ?1 AND pubkey = ?2) \
-           AND NOT EXISTS (SELECT 1 FROM deleted_addresses \
+           AND (?4 = ?14 OR ( \
+               NOT EXISTS (SELECT 1 FROM deleted_addresses \
                            WHERE kind = ?4 AND pubkey = ?2 AND d_tag = COALESCE(?8, '') AND deleted_upto >= ?3) \
-           AND (?4 = ?14 OR NOT EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?3))",
+               AND NOT EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?3)))",
     )
     .bind(&event.id)
     .bind(&event.pubkey)
@@ -834,15 +835,28 @@ pub async fn vanish(pool: &SqlitePool, request: &Event) -> anyhow::Result<Option
         .bind(&request.id)
         .execute(&mut *tx)
         .await?;
-    insert_event(&mut tx, request, None, false).await?;
+    anyhow::ensure!(insert_event(&mut tx, request, None, false).await?, "the request itself was not stored");
     tx.commit().await?;
     Ok(Some(VanishOutcome { authored, wraps }))
+}
+
+/// Stored requests to vanish newer than what `vanished` records.
+pub async fn pending_vanish_requests(pool: &SqlitePool) -> anyhow::Result<Vec<Event>> {
+    let rows: Vec<EventRow> = sqlx::query_as(
+        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM events e WHERE kind = ? \
+         AND NOT EXISTS (SELECT 1 FROM vanished v WHERE v.pubkey = e.pubkey AND v.vanished_upto >= e.created_at) \
+         ORDER BY created_at",
+    )
+    .bind(KIND_VANISH)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row_to_event).collect())
 }
 
 /// Delete stored events a request to vanish covers (see the Postgres twin).
 pub async fn delete_vanished(pool: &SqlitePool) -> anyhow::Result<u64> {
     let r = sqlx::query(
-        "DELETE FROM events WHERE kind <> ? AND EXISTS (SELECT 1 FROM vanished v \
+        "DELETE FROM events WHERE kind <> ? AND pubkey IN (SELECT pubkey FROM vanished) AND EXISTS (SELECT 1 FROM vanished v \
          WHERE v.pubkey = events.pubkey AND events.created_at <= v.vanished_upto)",
     )
     .bind(KIND_VANISH)
@@ -853,28 +867,31 @@ pub async fn delete_vanished(pool: &SqlitePool) -> anyhow::Result<u64> {
 
 /// Does a recorded deletion cover this event (id for its author, address
 /// at/before the deletion, or its author's request to vanish)?
+/// Never for such a request itself.
 pub async fn is_deleted(pool: &SqlitePool, event: &Event) -> anyhow::Result<bool> {
+    if event.kind == KIND_VANISH {
+        return Ok(false);
+    }
     let d_tag = event.get_tag_value("d").unwrap_or_default();
     let (hit,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM deleted_events WHERE event_id = ?1 AND pubkey = ?2) \
              OR EXISTS (SELECT 1 FROM deleted_addresses WHERE kind = ?3 AND pubkey = ?2 AND d_tag = ?4 AND deleted_upto >= ?5) \
-             OR (?3 <> ?6 AND EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?5))",
+             OR EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?5)",
     )
     .bind(&event.id)
     .bind(&event.pubkey)
     .bind(event.kind)
     .bind(&d_tag)
     .bind(event.created_at)
-    .bind(KIND_VANISH)
     .fetch_one(pool)
     .await?;
     Ok(hit)
 }
 
 /// Delete an event by id. A NIP-62 request to vanish stays: a kind 5 against
-/// one has no effect.
+/// one has no effect (see the Postgres twin).
 pub async fn delete_event(pool: &SqlitePool, event_id: &str) -> anyhow::Result<bool> {
-    let r = sqlx::query("DELETE FROM events WHERE id = ? AND kind <> ?")
+    let r = sqlx::query("DELETE FROM events WHERE id = ? AND (kind <> ? OR h_tag IS NOT NULL)")
         .bind(event_id)
         .bind(KIND_VANISH)
         .execute(pool)

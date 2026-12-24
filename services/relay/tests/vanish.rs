@@ -106,7 +106,8 @@ async fn a_deletion_does_not_undo_a_request() {
     let note = sign_event(&alice, 1, vec![], "old", 1_700_000_000);
     assert!(answer(send_event(&state, &tx, &note).await).0);
     let vanish = request(&alice, &[HERE], 1_700_000_100);
-    let undo = |at: i64| sign_event(&alice, 5, vec![tag("e", &vanish.id)], "", at);
+    let address = format!("62:{}:", alice.pubkey);
+    let undo = |at: i64| sign_event(&alice, 5, vec![tag("e", &vanish.id), tag("a", &address)], "", at);
 
     assert!(answer(send_event(&state, &tx, &undo(1_700_000_200)).await).0);
     assert_eq!(answer(send_event(&state, &tx, &vanish).await), (true, String::new()));
@@ -135,6 +136,46 @@ async fn a_suspended_account_can_vanish() {
     assert!(state.pool.get_event_by_id(&note.id).await.unwrap().is_none());
     let (ok, _) = answer(send_event(&state, &tx, &sign_event(&alice, 1, vec![], "new", 1_700_000_200)).await);
     assert!(!ok, "the suspension stands");
+}
+
+/// A request is stored without the space membership gate, so one that names a
+/// space is refused: it would be a way to post into spaces one is not in.
+#[tokio::test]
+async fn a_request_cannot_be_posted_into_a_space() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state(pool.clone());
+    common::insert_space(&pool, "s1").await.unwrap();
+    let mallory = TestIdentity::from_seed(100);
+    let mut live = tx.subscribe();
+    let posted = sign_event(&mallory, 62, vec![tag("relay", "ALL_RELAYS"), tag("h", "s1")], "spam", 1_700_000_000);
+    let (ok, message) = answer(send_event(&state, &tx, &posted).await);
+    assert!(!ok && message.starts_with("invalid:"), "{message}");
+    assert!(state.pool.get_event_by_id(&posted.id).await.unwrap().is_none());
+    assert!(live.try_recv().is_err());
+}
+
+/// Requests from before the relay acted on them were stored like any event.
+/// They are honoured at the next start, once.
+#[tokio::test]
+async fn requests_stored_earlier_are_honoured_at_start() {
+    let pool = pool_or_skip!();
+    let (state, _tx) = make_app_state(pool);
+    let alice = TestIdentity::from_seed(101);
+    let bob = TestIdentity::from_seed(102);
+    let note = |who: &TestIdentity, at: i64| sign_event(who, 1, vec![], "note", at);
+    let (old, later, bobs) = (note(&alice, 1_700_000_000), note(&alice, 1_700_000_200), note(&bob, 1_700_000_000));
+    let asked = request(&alice, &[HERE], 1_700_000_100);
+    let elsewhere = request(&bob, &["wss://other.example.com"], 1_700_000_100);
+    for e in [&old, &later, &bobs, &asked, &elsewhere] {
+        assert!(state.pool.store_event(e).await.unwrap());
+    }
+    for _ in 0..2 {
+        thewired_relay::nostr::vanish::honour_stored(&state).await;
+        for (e, stored) in [(&old, false), (&later, true), (&bobs, true), (&asked, true), (&elsewhere, true)] {
+            assert_eq!(state.pool.get_event_by_id(&e.id).await.unwrap().is_some(), stored, "kind {}", e.kind);
+        }
+    }
+    assert!(state.pool.is_deleted(&old).await.unwrap());
 }
 
 /// Only the account itself can ask: the signature is checked first.

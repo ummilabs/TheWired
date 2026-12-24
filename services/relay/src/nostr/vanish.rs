@@ -9,8 +9,8 @@
 //! accepted as usual; the request is not a ban.
 //!
 //! The request itself is kept, served and broadcast like any event: it tells
-//! other readers of this relay (the backend among them) what was asked. A kind
-//! 5 against it has no effect. It is accepted from everyone the relay would
+//! other readers of this relay what was asked. A kind 5 against it has no
+//! effect. It is accepted from everyone the relay would
 //! otherwise refuse, suspended accounts included (`nostr::moderation_gate`).
 //!
 //! Only events are deleted. Group membership is state the relay keeps for the
@@ -43,6 +43,11 @@ pub struct VanishOutcome {
 /// Why this relay does not act on a request, or `None` when it must.
 /// `own_urls` are compared like a NIP-42 `relay` tag.
 fn refusal(event: &Event, own_urls: &[String]) -> Option<&'static str> {
+    // Stored without the space membership gate and out of a moderator's reach,
+    // so it must not be a way to post into a space.
+    if event.tags.iter().any(|t| t.first().is_some_and(|name| name == "h")) {
+        return Some("invalid: a request to vanish belongs to no group");
+    }
     let relays = event.get_tag_values("relay");
     if relays.is_empty() {
         return Some("invalid: a request to vanish needs a relay tag");
@@ -80,6 +85,25 @@ pub async fn handle_request(
         Err(e) => {
             tracing::error!(error = %e, pubkey = &event.pubkey[..12], "Request to vanish failed");
             ok(false, "error: could not delete the account's events, try again")
+        }
+    }
+}
+
+/// Honour the requests this relay stored before it acted on them, once each:
+/// they were answered with OK, so nobody sends them again.
+pub async fn honour_stored(state: &AppState) {
+    let own_urls = state.own_relay_urls();
+    let stored = match state.pool.pending_vanish_requests().await {
+        Ok(stored) => stored,
+        Err(e) => return tracing::error!(error = %e, "Could not read stored requests to vanish"),
+    };
+    for request in stored.iter().filter(|r| refusal(r, &own_urls).is_none()) {
+        match state.pool.vanish(request).await {
+            Ok(Some(VanishOutcome { authored, wraps })) => {
+                tracing::info!(pubkey = &request.pubkey[..12], authored, wraps, "Stored NIP-62 request honoured");
+            }
+            Ok(None) => {}
+            Err(e) => tracing::error!(error = %e, pubkey = &request.pubkey[..12], "Stored request to vanish failed"),
         }
     }
 }
@@ -130,6 +154,9 @@ mod tests {
         ] {
             assert_eq!(refusal(&request(relays), &own), None, "{relays:?}");
         }
+        let mut in_a_space = request(&["ALL_RELAYS"]);
+        in_a_space.tags.push(vec!["h".into(), "space".into()]);
+        assert!(refusal(&in_a_space, &own).is_some());
         for relays in [&[][..], &[""], &["all_relays"], &["wss://other.example.com"], &["wss://relay.example.com.evil.com"]] {
             assert!(refusal(&request(relays), &own).is_some_and(|r| r.starts_with("invalid:")), "{relays:?}");
         }

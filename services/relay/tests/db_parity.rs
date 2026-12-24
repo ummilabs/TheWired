@@ -685,9 +685,13 @@ async fn vanish_sequence(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> V
     for (label, e) in &events {
         assert!(db.store_event(e).await.unwrap(), "{label}");
     }
+    // Without effect on the request, though dated after it.
+    db.record_deleted_address(62, &alice.pubkey, "", 900, &alice.pubkey).await.unwrap();
     let count = |o: Option<thewired_relay::nostr::vanish::VanishOutcome>| o.map(|o| (o.authored, o.wraps));
     let bound = request(200);
+    assert!(db.pending_vanish_requests().await.unwrap().is_empty());
     let first = count(db.vanish(&bound).await.unwrap());
+    assert!(db.pending_vanish_requests().await.unwrap().is_empty(), "the kept request is honoured");
     let replay = count(db.vanish(&bound).await.unwrap());
     let earlier_request = count(db.vanish(&request(150)).await.unwrap());
 
@@ -811,8 +815,8 @@ async fn tag_filters_match_the_live_matcher_on_both_backends() {
         serde_json::json!({ "#r": ["\" || true) || (@[1] == \""] }),
         serde_json::json!({ "#r": ["tab\tnewline\n\u{1}\u{7f}\u{1F3B5}"] }),
         // The widest filter that uses the index, and one past it.
-        serde_json::json!({ "#t": wide(199) }),
-        serde_json::json!({ "#t": wide(200), "kinds": [1] }),
+        serde_json::json!({ "#t": wide(24) }),
+        serde_json::json!({ "#t": wide(25), "kinds": [1] }),
         serde_json::json!({ "#t": ["nostr"], "authors": [alice.pubkey], "since": 1_002 }),
     ];
     let mut stores = vec![Db::Sqlite(sqlite::connect_memory().await.unwrap())];

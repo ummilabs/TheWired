@@ -187,6 +187,23 @@ async fn a_failed_file_is_rolled_back_and_tried_again() {
     assert_eq!(ledger(&pool).await.len(), 13);
 }
 
+/// A reader that holds the table only delays the start, and others get through
+/// while it does.
+#[tokio::test]
+async fn a_table_in_use_delays_a_file_without_failing_it() {
+    let pool = empty_db_or_skip!();
+    start_an_old_relay(&pool, 10).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM relay.events").fetch_all(&mut *reader).await.unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+        reader.rollback().await.unwrap();
+    };
+    let (applied, ()) = tokio::join!(run_migrations(&pool), release);
+    applied.unwrap();
+    assert_eq!(ledger(&pool).await.len(), 13);
+}
+
 /// The relay serves between the two phases: every query works, unindexed.
 /// An interrupted build leaves an invalid index that is dropped and rebuilt.
 #[tokio::test]
@@ -235,6 +252,7 @@ async fn h_tags_are_filled_and_the_public_marker_is_enforced() {
         row("valueless-first", r#"[["h"],["h","s2"]]"#, "NULL", "NULL"),
         row("filled-but-public", r#"[["h","s3"]]"#, "NULL", "ARRAY['s3']"),
         row("scalar-only", r#"[]"#, "'s4'", "'{}'"),
+        row("columns-left-out", r#"[["t","x"],["h","s6"]]"#, "NULL", "'{}'"),
         row("fine", r#"[["h","s5"]]"#, "'s5'", "ARRAY['s5']"),
     ];
     sqlx::raw_sql(&rows.concat()).execute(&pool).await.unwrap();
@@ -247,6 +265,7 @@ async fn h_tags_are_filled_and_the_public_marker_is_enforced() {
     assert_eq!(
         got,
         [
+            ("columns-left-out", Some("s6"), vec!["s6"]),
             ("filled-but-public", Some("s3"), vec!["s3"]),
             ("fine", Some("s5"), vec!["s5"]),
             ("one", Some("s1"), vec!["s1"]),

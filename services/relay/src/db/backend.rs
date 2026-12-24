@@ -95,12 +95,14 @@ impl Db {
     /// and any event a request to vanish covers that slipped in beside it.
     pub async fn delete_expired(&self, now: i64) -> anyhow::Result<u64> {
         let vanished = match self {
-            Db::Pg(p) => event_store::delete_vanished(p).await?,
+            Db::Pg(p) => event_store::delete_vanished(p).await,
             #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite::delete_vanished(p).await?,
+            Db::Sqlite(p) => sqlite::delete_vanished(p).await,
         };
-        if vanished > 0 {
-            tracing::info!(removed = vanished, "Swept events of vanished accounts (NIP-62)");
+        match vanished {
+            Ok(0) => {}
+            Ok(removed) => tracing::info!(removed, "Swept events of vanished accounts (NIP-62)"),
+            Err(e) => tracing::warn!(error = %e, "Sweep of vanished accounts failed"),
         }
         match self {
             Db::Pg(p) => event_store::delete_expired(p, now).await,
@@ -229,6 +231,15 @@ impl Db {
             Db::Pg(p) => event_store::record_deleted_address(p, kind, pubkey, d_tag, deleted_upto, deleted_by).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(p) => sqlite::record_deleted_address(p, kind, pubkey, d_tag, deleted_upto, deleted_by).await,
+        }
+    }
+
+    /// Stored requests to vanish that were not honoured, oldest first.
+    pub async fn pending_vanish_requests(&self) -> anyhow::Result<Vec<Event>> {
+        match self {
+            Db::Pg(p) => event_store::pending_vanish_requests(p).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite::pending_vanish_requests(p).await,
         }
     }
 
