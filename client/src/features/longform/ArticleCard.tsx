@@ -1,14 +1,12 @@
 import { useMemo } from "react";
 import { BookOpen } from "lucide-react";
 import type { LongFormArticle } from "../../types/media";
-import { formatDistanceToNow } from "date-fns";
 import { ContentWarning } from "../../components/content/ContentWarning";
 import { Muted } from "../../components/content/Muted";
 import { TimeAgo } from "../../components/ui/TimeAgo";
+import { formatRelativeVerbose } from "../../hooks/useRelativeTime";
 import { useAppSetting } from "../settings/useAppSetting";
 import { articleEvent } from "./useLongForm";
-
-const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
 interface ArticleCardProps {
   article: LongFormArticle;
@@ -49,7 +47,7 @@ export function ArticleCard({ article, onClick }: ArticleCardProps) {
             <div className="mt-2 flex items-center gap-2">
               {!!article.publishedAt && (
                 <span className="text-xs text-muted">
-                  <TimeAgo at={article.publishedAt} format={formatAge} />
+                  <TimeAgo at={article.publishedAt} format={formatRelativeVerbose} />
                 </span>
               )}
               {article.hashtags.slice(0, 3).map((tag) => (

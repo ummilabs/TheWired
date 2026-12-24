@@ -1,5 +1,4 @@
 import { useRef, useState, useCallback, useMemo } from "react";
-import { formatDistanceToNow } from "date-fns";
 import { SmilePlus, Zap } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
 import { TimeAgo } from "../../components/ui/TimeAgo";
@@ -21,8 +20,7 @@ import { useAppSetting } from "../settings/useAppSetting";
 import { ContentWarning } from "../../components/content/ContentWarning";
 import { coveredText, withEditTags } from "../../lib/content/contentWarning";
 import { MUTED_LABEL } from "../../lib/content/muted";
-
-const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
+import { formatRelativeVerbose } from "../../hooks/useRelativeTime";
 
 interface ChatMessageProps {
   event: NostrEvent;
@@ -78,7 +76,7 @@ function MessageRow({
   const { openZap } = useZap();
   const displayName =
     profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
-  const timeAgo = <TimeAgo at={event.created_at} format={formatAge} />;
+  const timeAgo = <TimeAgo at={event.created_at} format={formatRelativeVerbose} />;
 
   // Context menu state. The menu (a portal with all its items) is mounted on
   // first use rather than with every message: in a virtualized list rows mount
