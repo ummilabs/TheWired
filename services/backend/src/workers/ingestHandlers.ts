@@ -36,7 +36,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
-import { mayViewEvent } from "../services/channelAccess.js";
+import { mayViewEvent, openToAllMembers } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -357,6 +357,10 @@ async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
 
 /** Names a push may show for one event, at most. */
 const PLAN_NAMES_MAX = 12;
+/** A name in a push title is cut here. A profile's name is whatever its
+ *  owner typed: one of a few thousand characters makes the whole push too
+ *  big for Expo, and with it everyone else's rows folded behind it. */
+const PUSH_NAME_MAX = 60;
 
 /** Gather everything the pure planner needs, each lookup best-effort. */
 async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
@@ -377,7 +381,11 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   // text it previews (its own for a note, the liked note's for a like) —
   // "cc @mention" used to stand in for all of them.
   const namePubkeys = new Set<string>([event.pubkey]);
-  if (event.kind === 1) for (const pk of mentionedInContent(event.content, event.tags)) namePubkeys.add(pk);
+  // A space note's text never goes in its push (planNotifications), so
+  // nobody it mentions needs a name.
+  if (event.kind === 1 && !getTagValue(event, "h")) {
+    for (const pk of mentionedInContent(event.content, event.tags)) namePubkeys.add(pk);
+  }
   if (referenced?.is_public) {
     for (const pk of mentionedInContent(referenced.content, referenced.tags)) namePubkeys.add(pk);
   }
@@ -399,10 +407,10 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   try {
     for (const p of await profileCacheService.getBatchProfiles([...namePubkeys].slice(0, PLAN_NAMES_MAX))) {
       const name = p.displayName?.trim() || p.name?.trim();
-      if (name) names.set(p.pubkey, name);
+      if (name) names.set(p.pubkey, capLine(name, PUSH_NAME_MAX));
     }
   } catch {
-    // no names → short handles
+    // no names → "someone"
   }
 
   let spaceName: string | undefined;
@@ -411,7 +419,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   if (spaceId) {
     try {
       const [row] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, spaceId)).limit(1);
-      spaceName = row?.name ?? undefined;
+      spaceName = row?.name ? capLine(row.name, PUSH_NAME_MAX) : undefined;
     } catch {
       // unknown space → planner's fallback
     }
@@ -510,8 +518,19 @@ async function viewableSpaceIntents<I extends { recipient: string; data?: Record
 ): Promise<I[]> {
   const out: I[] = [];
   let source: { kind: number; tags: string[][] } | undefined;
+  // An `@everyone` names every member of the space. Asking about each one
+  // costs several queries, up to EVERYONE_FANOUT_MAX times, and in a channel
+  // hidden from nobody the answer is the same for all of them: ask once.
+  let openToMembers: boolean | undefined;
   for (const intent of intents) {
     try {
+      if (intent.data?.everyone === true && typeof intent.data.spaceId === "string") {
+        openToMembers ??= await openToAllMembers(intent.data.spaceId, event);
+        if (openToMembers) {
+          out.push(intent);
+          continue;
+        }
+      }
       source ??= await channelSourceOf(event, intent.data?.targetEventId);
       const named = intent.data?.spaceId;
       const spaceIds =

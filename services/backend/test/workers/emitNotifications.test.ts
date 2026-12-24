@@ -90,6 +90,18 @@ afterAll(async () => {
 describe("kind 1 through processEvent (own relay)", () => {
   beforeEach(() => givePhone(LUNA.pubkey));
 
+  it("a name of any length is cut before it reaches a title", async () => {
+    await profileCacheService.upsert({
+      pubkey: MARCUS.pubkey,
+      createdAt: Math.floor(Date.now() / 1000),
+      content: JSON.stringify({ name: "m".repeat(5000) }),
+    });
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "hi" }), own);
+    const [row] = await rowsFor(LUNA.pubkey);
+    expect(row.title.length).toBeLessThan(90);
+    expect(row.title).toMatch(/^m+… mentioned you$/);
+  });
+
   it("an event the relay replays after a reconnect is pushed once, not again", async () => {
     // The ingester resubscribes from its cursor on every reconnect and
     // restart; the newest events come back. Seen live: one mention, two
@@ -249,6 +261,28 @@ describe("kind 9 @everyone through processEvent", () => {
     await prefs(LUNA.pubkey, { spaceModes: { [SPACE]: "mentions" } });
     await processEvent(ping(MARCUS, "@everyone last call"), own);
     expect((await allRows()).map((r) => r.pubkey).sort()).toEqual([LUNA.pubkey, SAGE.pubkey].sort());
+  });
+
+  it("a channel hidden from some members pings only those who may see it", async () => {
+    await db.insert(spaceRoles).values([
+      { id: "ev-admin", spaceId: SPACE, name: "Admin", position: 0, isDefault: false, isAdmin: true },
+      { id: "ev-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false },
+      { id: "ev-staff", spaceId: SPACE, name: "Staff", position: 2, isDefault: false, isAdmin: false },
+    ]);
+    await db.insert(memberRoles).values({ spaceId: SPACE, pubkey: SAGE.pubkey, roleId: "ev-staff" });
+    await db.insert(spaceChannels).values({ id: "ev-backstage", spaceId: SPACE, type: "chat", label: "#backstage", position: 1 });
+    await db.insert(channelOverrides).values([
+      { roleId: "ev-member", channelId: "ev-backstage", permission: "VIEW_CHANNEL", effect: "deny" },
+      { roleId: "ev-staff", channelId: "ev-backstage", permission: "VIEW_CHANNEL", effect: "allow" },
+    ]);
+    const to = (channel: string) =>
+      signed(MARCUS.secretKey, { kind: 9, tags: [["h", SPACE], ["channel", channel]], content: "@everyone soundcheck" });
+    await processEvent(to("ev-backstage"), own);
+    expect((await allRows()).map((r) => r.pubkey)).toEqual([SAGE.pubkey]);
+    // A channel the space does not have (deleted): nobody.
+    await db.delete(notificationQueue);
+    await processEvent(to("ev-gone"), own);
+    expect(await allRows()).toHaveLength(0);
   });
 
   it("someone tagged by name in the same message gets the personal push, not both", async () => {

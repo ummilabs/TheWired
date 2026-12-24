@@ -22,6 +22,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { config } from "../../src/config.js";
 import { spaces } from "../../src/db/schema/spaces.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { pushService } from "../../src/services/pushService.js";
@@ -243,6 +244,8 @@ afterEach(async () => {
 async function space(id: string, name: string, creator: string, members: string[]) {
   await db.insert(spaces).values({ id, name, hostRelay: "wss://relay.e2e.test", creatorPubkey: creator, createdAt: Date.now() });
   await db.insert(spaceMembers).values([...new Set([creator, ...members])].map((pubkey) => ({ spaceId: id, pubkey })));
+  // Only a channel the space really has is shown to its members.
+  await db.insert(spaceChannels).values({ id: `${id}-general`, spaceId: id, type: "chat", label: "#general", position: 0, isDefault: true });
 }
 
 describe("push pipeline, relay socket to push service", () => {
@@ -419,7 +422,7 @@ describe("push pipeline, relay socket to push service", () => {
 
   it("space mentions honour the member's settings as set through the app's own endpoint", async () => {
     const mention = (spaceId: string) =>
-      event(MARCUS.secretKey, 9, [["h", spaceId], ["channel", "general"], ["p", LUNA.pubkey]], "luna, look");
+      event(MARCUS.secretKey, 9, [["h", spaceId], ["channel", `${spaceId}-general`], ["p", LUNA.pubkey]], "luna, look");
     for (const id of ["quiet", "badge", "hour", "still", "none", "plain"]) await space(id, id, MARCUS.pubkey, [LUNA.pubkey]);
     const hourAgo = nowSec() - 60;
     const inAnHour = nowSec() + 3600;
@@ -446,7 +449,7 @@ describe("push pipeline, relay socket to push service", () => {
       .map((m) => String(m.data?.url))
       .sort();
     expect(spacesPushed).toEqual(
-      ["soot://space/badge/channel/general", "soot://space/hour/channel/general", "soot://space/plain/channel/general"].sort(),
+      ["soot://space/badge/channel/badge-general", "soot://space/hour/channel/hour-general", "soot://space/plain/channel/plain-general"].sort(),
     );
     for (const m of push.to(IOS)) expect(m).toMatchObject({ body: "mentioned you", channelId: "spaces" });
   });
