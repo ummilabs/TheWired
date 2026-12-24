@@ -1,3 +1,4 @@
+import type { LISTEN_REQUEST_COOLDOWN_SEC } from "@ishtarservices/shared-types";
 import { eq, and, desc, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { musicProposals } from "../db/schema/proposals.js";
@@ -22,8 +23,9 @@ interface NostrEvent {
 // event. These gates decide what reaches an owner's inbox. The relay's limits
 // are per connection and keys are free, so the inbox has to protect itself.
 
-/** A declined requester may ask again after this long. */
-export const ACCESS_REQUEST_COOLDOWN_SEC = 7 * 24 * 60 * 60;
+/** A declined requester may ask again after this long. The apps count with the
+ *  shared number; a different one here does not compile. */
+export const ACCESS_REQUEST_COOLDOWN_SEC: typeof LISTEN_REQUEST_COOLDOWN_SEC = 604_800;
 /** Open listen requests one account may have across all owners. */
 export const MAX_OPEN_ACCESS_REQUESTS = 25;
 /** Rows the owner's inbox route returns (newest first). */

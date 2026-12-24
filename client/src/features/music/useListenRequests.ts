@@ -9,7 +9,7 @@ import {
   loadIncomingListenRequests,
   requestListenAccess,
 } from "./listenRequests";
-import { canAskAgain, isAwaitingAnswer, parseListenTarget } from "./listenRequestWire";
+import { canAskAgain, parseListenTarget } from "./listenRequestWire";
 
 /**
  * The owner's open listen requests: fetched on mount and window focus
@@ -75,7 +75,7 @@ export function useListenAccessRequest(targetRef: string | null | undefined) {
     if (me && hydratedFor !== me) void dispatch(hydrateListenAccessRequests());
   }, [me, hydratedFor, dispatch]);
 
-  const waiting = !!record && isAwaitingAnswer(record);
+  const waiting = !!record && !record.declinedAt;
   useEffect(() => {
     if (waiting) void dispatch(checkListenAccessRequests());
   }, [waiting, dispatch]);

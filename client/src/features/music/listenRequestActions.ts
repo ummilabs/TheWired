@@ -21,7 +21,13 @@ import {
   type GrantCrypto,
 } from "./accessGrant";
 import { collapseListenRequests, type ListenRequestGroup } from "./listenRequestInbox";
-import { buildListenRequestEvent, isAwaitingAnswer, parseListenTarget, type ListenTarget } from "./listenRequestWire";
+import {
+  buildListenRequestEvent,
+  canAskAgain,
+  isListenRequest,
+  parseListenTarget,
+  type ListenTarget,
+} from "./listenRequestWire";
 
 /**
  * Listen-request sequencing against the store. Pure work lives in
@@ -269,25 +275,37 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
     };
   }
 
-  /** Requester: has the artist declined a request that is still waiting? */
+  /**
+   * Requester: has the artist declined something that has no answer here yet?
+   * Looked up by target, not by event: the backend keeps one request per
+   * target, and what this device sent need not be it. Another device may have
+   * asked later, and a request inside the wait after a decline is ignored.
+   */
   function checkListenAccessRequests(): Thunk<void> {
     return async (dispatch, getState) => {
       const me = getState().identity.pubkey;
       const now = deps.now();
       if (!me || (answersAsked.by === me && now - answersAsked.at < LISTEN_ANSWERS_STALE_SEC)) return;
-      if (!Object.values(getState().music.listenRequests.requested).some((r) => isAwaitingAnswer(r, now))) return;
+      if (!Object.values(getState().music.listenRequests.requested).some((r) => !r.declinedAt)) return;
       answersAsked = { by: me, at: now };
-      const declined = new Map(
-        (await deps.fetchOutgoing().catch(() => []))
-          .filter((row) => row.status === "rejected")
-          .map((row) => [row.eventId, row.resolvedAt ?? row.createdAt]),
-      );
+      const declines = new Map<string, number>();
+      for (const row of await deps.fetchOutgoing().catch(() => [])) {
+        if (row.status !== "rejected" || !row.resolvedAt || !isListenRequest(row)) continue;
+        declines.set(row.targetAlbum, Math.max(row.resolvedAt, declines.get(row.targetAlbum) ?? 0));
+      }
       if (getState().identity.pubkey !== me) return;
       const { requested } = getState().music.listenRequests;
-      const answered = Object.entries(requested).filter(([, r]) => !r.declinedAt && declined.has(r.eventId));
-      if (answered.length === 0) return;
       const records = { ...requested };
-      for (const [ref, record] of answered) records[ref] = { ...record, declinedAt: declined.get(record.eventId) };
+      let news = false;
+      for (const [ref, record] of Object.entries(requested)) {
+        const declinedAt = declines.get(ref);
+        if (record.declinedAt || !declinedAt) continue;
+        // Its wait was over when they asked: it answered an earlier request.
+        if (canAskAgain({ ...record, declinedAt }, record.requestedAt)) continue;
+        records[ref] = { ...record, declinedAt };
+        news = true;
+      }
+      if (!news) return;
       dispatch(listenRequestsHydrated({ pubkey: me, records }));
       deps.writeRecords(me, records);
     };
@@ -302,6 +320,8 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
       const unsigned = buildListenRequestEvent(me, targetRef);
       const signed = await deps.publish(unsigned);
       if (getState().identity.pubkey !== me) return;
+      // The answer can be there already: a decline this device did not hear of.
+      answersAsked = { by: "", at: 0 };
       dispatch(listenAccessRequested({ targetRef, record: { requestedAt: deps.now(), eventId: signed.id } }));
       deps.writeRecords(me, getState().music.listenRequests.requested);
     };

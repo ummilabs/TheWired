@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { LISTEN_REQUEST_COOLDOWN_SEC } from "@ishtarservices/shared-types";
 import {
-  LISTEN_REQUEST_COOLDOWN_SEC,
   buildListenRequestEvent,
   canAskAgain,
   isListenRequest,
