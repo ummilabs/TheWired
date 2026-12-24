@@ -4,7 +4,7 @@ import { Provider } from "react-redux";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setChannels } from "@/store/slices/spacesSlice";
-import { ArticleEditor } from "../ArticleEditor";
+import { ArticleEditor, type ArticleSeed } from "../ArticleEditor";
 import { parseLongFormEvent } from "../useLongForm";
 import { getDB } from "@/lib/db/database";
 import { getDraftsForAccount, upsertDraft } from "@/lib/db/articleDraftStore";
@@ -60,12 +60,13 @@ function makeArticlesChannel(over: Partial<SpaceChannel> = {}): SpaceChannel {
 function renderEditor(props?: Partial<Parameters<typeof ArticleEditor>[0]>) {
   const onPublished = vi.fn();
   const onCancel = vi.fn();
-  render(
+  const editor = (more?: typeof props) => (
     <Provider store={store}>
-      <ArticleEditor mode="new" onPublished={onPublished} onCancel={onCancel} {...props} />
-    </Provider>,
+      <ArticleEditor mode="new" onPublished={onPublished} onCancel={onCancel} {...props} {...more} />
+    </Provider>
   );
-  return { onPublished, onCancel };
+  const { rerender, unmount } = render(editor());
+  return { onPublished, onCancel, unmount, handOver: (seed: ArticleSeed) => rerender(editor({ seed })) };
 }
 
 function fillTitleAndBody() {
@@ -313,5 +314,72 @@ describe("ArticleEditor — publishing", () => {
     fireEvent.click(screen.getByRole("button", { name: /publish|update|save/i }));
     await waitFor(() => expect(signAndPublishMock).toHaveBeenCalledTimes(1));
     expect(signAndPublishMock.mock.calls[0][0].tags).toContainEqual(["content-warning", "gore"]);
+  });
+});
+
+describe("ArticleEditor — what is saved", () => {
+  const SEED: ArticleSeed = { title: "From the chat", content: "An answer" };
+  const PUBLISHED = parseLongFormEvent({
+    id: "e".repeat(64), pubkey: PK, created_at: 1, kind: 30023, sig: "", content: "Out there",
+    tags: [["d", "a"], ["title", "Published"], ["t", "one"], ["t", "two"]],
+  });
+  const note = () => screen.getByText(/save automatically|is saved until/).textContent;
+  const typeTitle = (value: string) =>
+    fireEvent.change(screen.getByPlaceholderText("Article title"), { target: { value } });
+  const back = () => fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+  it("says that drafts are saved only where they are", () => {
+    const own = renderEditor();
+    expect(note()).toContain("Drafts save automatically on this device.");
+    own.unmount();
+
+    const edit = renderEditor({ mode: "edit", initial: PUBLISHED });
+    expect(note()).toContain("Nothing is saved until you press Update.");
+    edit.unmount();
+
+    renderEditor({ seed: SEED });
+    expect(note()).toContain("Nothing is saved until you publish.");
+  });
+
+  it.each([
+    ["a published article", { mode: "edit", initial: PUBLISHED }],
+    ["a text from the assistant", { seed: SEED }],
+  ] as const)("asks before it leaves %s with changes", (_, props) => {
+    const { onCancel } = renderEditor(props);
+    typeTitle("Better title");
+    back();
+    expect(screen.getByRole("alertdialog", { name: "Leave without saving?" })).toBeTruthy();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByDisplayValue("Better title")).toBeTruthy();
+
+    back();
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a published article nobody changed", { mode: "edit", initial: PUBLISHED }, false],
+    ["an answer nobody changed", { seed: SEED }, false],
+    ["a new article, which is a draft by then", {}, true],
+  ] as const)("does not ask for %s", (_, props, changed) => {
+    const { onCancel } = renderEditor(props);
+    if (changed) typeTitle("New");
+    back();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on saving a new article when the assistant hands over a text meanwhile", async () => {
+    const { handOver } = renderEditor();
+    typeTitle("Mine");
+    handOver(SEED);
+    expect(screen.getByDisplayValue("Mine")).toBeTruthy();
+    expect(note()).toContain("Drafts save automatically");
+    await waitFor(async () => expect((await getDraftsForAccount(PK)).map((d) => d.title)).toEqual(["Mine"]), {
+      timeout: 2000,
+    });
   });
 });

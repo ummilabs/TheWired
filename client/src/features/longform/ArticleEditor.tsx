@@ -9,6 +9,7 @@ import { buildArticle } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { uploadContextKey, type UploadContext } from "@ishtarservices/core";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ArticleToolbar } from "./ArticleToolbar";
 import { ArticleVisibilityPicker } from "./ArticleVisibilityPicker";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
@@ -90,8 +91,9 @@ export function ArticleEditor({
   // Each "Write article" session owns one device-local draft record. Resuming
   // from the Drafts list reuses that record's id; a fresh write mints a new one.
   // AI seeds and edits don't autosave (they'd clobber an unrelated draft), so
-  // their id is never persisted to.
-  const ownsDraft = mode === "new" && !seed;
+  // their id is never persisted to. Decided once, like the text it is about: the
+  // assistant can hand over another one while this one is open.
+  const [ownsDraft] = useState(mode === "new" && !seed);
   const activeDraftId = useMemo(
     () => resumeDraftId || nanoid(),
     [resumeDraftId],
@@ -217,6 +219,14 @@ export function ArticleEditor({
     fields: draftFields,
     enabled: ownsDraft && hydrated && !publishing,
   });
+
+  const [askToLeave, setAskToLeave] = useState(false);
+  const leave = () => {
+    // Without the audience: its picker chooses a channel by itself.
+    const fields = ["title", "summary", "image", "tags", "content"] as const;
+    if (!ownsDraft && fields.some((name) => draftFields[name] !== start[name])) setAskToLeave(true);
+    else onCancel();
+  };
 
   const discardDraft = useCallback(() => {
     if (ownsDraft) void deleteDraft(activeDraftId);
@@ -348,7 +358,7 @@ export function ArticleEditor({
       {/* Top bar */}
       <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
         <button
-          onClick={onCancel}
+          onClick={leave}
           className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-soft transition-colors hover:bg-surface-hover hover:text-heading"
         >
           <ArrowLeft size={16} />
@@ -495,7 +505,9 @@ export function ArticleEditor({
             )}
 
             <p className="mt-3 text-[11px] text-muted">
-              Drafts save automatically on this device. Find and manage them under Reads on your profile.
+              {ownsDraft
+                ? "Drafts save automatically on this device. Find and manage them under Reads on your profile."
+                : `Nothing is saved until you ${mode === "edit" ? "press Update" : "publish"}. If you leave this page or quit before that, your changes are lost.`}
             </p>
           </div>
         ) : (
@@ -527,6 +539,16 @@ export function ArticleEditor({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={askToLeave}
+        title="Leave without saving?"
+        body="Your changes are not saved. If you leave now, they are lost."
+        confirmLabel="Leave"
+        danger
+        onConfirm={onCancel}
+        onClose={() => setAskToLeave(false)}
+      />
     </div>
   );
 }
