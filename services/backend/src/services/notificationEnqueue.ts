@@ -136,6 +136,15 @@ export function preferencesAllow(
 export async function enqueueNotification(params: EnqueueParams): Promise<boolean> {
   const { pubkey, type, title, body, url, collapseKey, data } = params;
   const isDm = type === "dm";
+  /** "Already pushed" markers this call set. A row that then fails to be
+   *  written gives them back, or the relay's replay of the event would find
+   *  them and the push would be lost for good. */
+  const claimed: string[] = [];
+  const claim = async (key: string, ttlSec: number): Promise<boolean> => {
+    if ((await getRedis().set(key, "1", "EX", ttlSec, "NX")) !== "OK") return false;
+    claimed.push(key);
+    return true;
+  };
   try {
     const rows = await db
       .select()
@@ -166,8 +175,7 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       // wrap id pushes at most once, ever.
       const wrapId = typeof data?.eventId === "string" ? data.eventId : undefined;
       if (wrapId) {
-        const fresh = await getRedis().set(`notif:wrap:${wrapId}`, "1", "EX", WRAP_SEEN_SEC, "NX");
-        if (fresh !== "OK") {
+        if (!(await claim(`notif:wrap:${wrapId}`, WRAP_SEEN_SEC))) {
           await pushService.recordDmOutcome(pubkey, "seen");
           return false;
         }
@@ -180,14 +188,7 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
 
     // The same event, replayed (an ingester reconnect): already pushed.
     if (!isDm && typeof data?.eventId === "string" && data.eventId) {
-      const first = await getRedis().set(
-        `notif:evt:${pubkey}:${type}:${data.eventId}`,
-        "1",
-        "EX",
-        EVENT_SEEN_SEC,
-        "NX",
-      );
-      if (first !== "OK") return false;
+      if (!(await claim(`notif:evt:${pubkey}:${type}:${data.eventId}`, EVENT_SEEN_SEC))) return false;
     }
 
     if (
@@ -196,21 +197,13 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       typeof data?.actor === "string" &&
       typeof data?.targetEventId === "string"
     ) {
-      const ok = await getRedis().set(
-        `notif:reaction:${pubkey}:${data.actor}:${data.targetEventId}`,
-        "1",
-        "EX",
-        REACTION_DEDUPE_SEC,
-        "NX",
-      );
-      if (ok !== "OK") return false;
+      if (!(await claim(`notif:reaction:${pubkey}:${data.actor}:${data.targetEventId}`, REACTION_DEDUPE_SEC))) return false;
     }
 
     // Releases AND saved-version updates are addressable: a tag fix republishes
     // the same address minutes later, so one push per fan per address per day.
     if ((type === "release" || type === "music_update") && typeof data?.address === "string") {
-      const ok = await getRedis().set(`notif:${type}:${pubkey}:${data.address}`, "1", "EX", RELEASE_DEDUPE_SEC, "NX");
-      if (ok !== "OK") return false;
+      if (!(await claim(`notif:${type}:${pubkey}:${data.address}`, RELEASE_DEDUPE_SEC))) return false;
     }
 
     await db.insert(notificationQueue).values({
@@ -223,11 +216,13 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
       collapseKey: collapseKey ?? null,
       data: data ? JSON.stringify(data) : null,
     });
+    claimed.length = 0; // written: the markers stay, whatever fails below
     if (isDm) await pushService.recordDmOutcome(pubkey, "queued");
     requestDispatchSoon(isDm || type === "test" ? DM_DISPATCH_KICK_MS : DISPATCH_KICK_MS);
     return true;
   } catch (err) {
     console.error("[notificationEnqueue] Failed to enqueue:", err);
+    if (claimed.length > 0) await getRedis().del(...claimed).catch(() => {});
     return false;
   }
 }

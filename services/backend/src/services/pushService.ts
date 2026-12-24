@@ -162,7 +162,7 @@ export const pushService = {
    *  the endpoint is new (soft cap — count and insert don't race-proof each
    *  other). The endpoint has already passed isAllowedPushEndpoint. */
   async subscribe(pubkey: string, endpoint: string, keys: { p256dh: string; auth: string }): Promise<boolean> {
-    return db.transaction(async (tx) => {
+    const added = await db.transaction(async (tx) => {
       const others = await tx
         .select({ id: pushSubscriptions.id })
         .from(pushSubscriptions)
@@ -176,9 +176,12 @@ export const pushService = {
         p256dh: keys.p256dh,
         auth: keys.auth,
       });
-      await forgetTargets(pubkey);
       return true;
     });
+    // After the commit: before it, a reader could cache "no target" again
+    // from the old rows and hold this browser's pushes back for a minute.
+    if (added) await forgetTargets(pubkey);
+    return added;
   },
 
   async unsubscribe(pubkey: string, endpoint: string) {

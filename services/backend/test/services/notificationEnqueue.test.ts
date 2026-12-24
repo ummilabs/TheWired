@@ -202,6 +202,29 @@ describe("enqueueNotification", () => {
     await getRedis().del(`notif:release:${LUNA.pubkey}:${address}`, `notif:release:${LUNA.pubkey}:${address}-2`);
   });
 
+  it("a repost is not held back by the same person's like", async () => {
+    await givePhone(LUNA.pubkey);
+    const who = { actor: "b".repeat(64), targetEventId: "e".repeat(64) };
+    expect(await enqueueNotification(intent("reaction", { eventId: "l1", ...who }))).toBe(true);
+    expect(await enqueueNotification(intent("reaction", { eventId: "p1", repost: true, ...who }))).toBe(true);
+    // …and leaves nothing that would hold a like back.
+    expect(await queued()).toHaveLength(2);
+  });
+
+  it("a row that could not be written gives its markers back: the replay still pushes", async () => {
+    await givePhone(LUNA.pubkey);
+    const like = intent("reaction", { eventId: "w1", actor: "b".repeat(64), targetEventId: "e".repeat(64) });
+    const insert = vi.spyOn(db, "insert").mockImplementationOnce(() => {
+      throw new Error("db down");
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await enqueueNotification(like)).toBe(false);
+    insert.mockRestore();
+    logged.mockRestore();
+    expect(await enqueueNotification(like)).toBe(true);
+    expect(await enqueueNotification(like)).toBe(false);
+  });
+
   it("several emoji from one person on one note push once", async () => {
     await givePhone(LUNA.pubkey);
     const actor = "b".repeat(64);
