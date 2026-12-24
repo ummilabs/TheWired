@@ -40,9 +40,9 @@ Both routes take NIP-98 through the gateway and answer `{ data: { token, url, ro
 
 What a token gives:
 
-- One identity (§3) may enter one room. It can be used more than once.
+- One identity (§3) may enter one room.
 - It lives one hour. That limits joining, not staying: LiveKit keeps giving a connected app a fresh one to reconnect with.
-- What may be published. In a channel it follows from the person's permissions there at the time of asking, and a permission that changes later counts from the next token on. In a call both people may publish all four sources.
+- What may be published. In a channel it follows from the person's permissions there at the time of asking. In a call both people may publish all four sources.
 
 | Permission | LiveKit sources |
 |---|---|
@@ -75,7 +75,11 @@ Every app, and the backend, MUST:
 
 **No app asks yet.** An app MAY send `device` only when both of these hold:
 
-1. **Every app version still in use reads both forms.** Desktop versions up to 0.8.3 do not. They have no name for such a participant, and neither side ends up with the other's frame key, so the two cannot hear each other.
+1. **Every app version still in use reads both forms**, of an identity (§3.1) and of a key envelope (§5):
+   - It files every frame key it receives under sender **and** device, which is the identity `voiceIdentity(sender, envelope.device)`. Under the sender alone, the key of one device would take the place of another's.
+   - It tells `core` so: `parseDMWire` and `parseMediaKeyEnvelope` give out `v: 2` only to a caller that passes `deviceKeys: true`. An app that raises `core` and does nothing else goes on dropping `v: 2`, as before.
+
+   Desktop versions up to 0.8.3 read neither. They have no name for such a participant, and neither side ends up with the other's frame key, so the two cannot hear each other.
 2. **Everything on the server that acts on people in a room acts on each of their identities.** `services/voicePeople.ts` does; anything new that reads participants has to go through it or through `voiceIdentityPubkey`.
 
 An app that asks MUST also:
@@ -102,7 +106,7 @@ Every room is end-to-end encrypted and there is no plaintext mode ([E2EE_CALLS.m
 
 - LiveKit looks a frame key up by identity, so each device encrypts with a key of its own.
 - A media-key envelope (kind 20016) is sealed to a person, and all of that person's devices read it. An app sends one per person, its own other devices included, not one per device.
-- The signature on the seal says whose keys they are; the envelope can only name one of that person's devices. `v: 1` is the sender's bare identity. `v: 2` has a `device` and is `<sender>:<device>`.
+- The signature on the seal says whose keys they are; the envelope can only name one of that person's devices. `v: 1` is the sender's bare identity. `v: 2` has a `device` and is `<sender>:<device>`. The keys are filed under that identity (§3.2).
 - An app drops an envelope whose version it does not know. That is why a device means a new version and not one more field on `v: 1`: an app that overlooks the field would put the key in the place of the bare identity's good one.
 - A new key is due when a person's **last** device leaves. The devices that stay could read the envelope of the next key anyway.
 - Calls derive their keys from the invite, for bare identities only.
@@ -119,7 +123,11 @@ The sender is the person in the participant's identity, never a pubkey written i
 
 - It lists and counts people, not devices. When LiveKit does not give the list of a room, `participants` is empty and the count is LiveKit's own, which counts devices and is some seconds behind.
 - The desktop asks every 15 seconds while a space is open.
-- An app MUST NOT publish to relays where somebody is. Desktop versions up to 0.8.3 sent a public kind-10312 event with the space and channel in it on every join, and an empty one on leaving. Nothing ever read them.
+- An app MUST NOT publish an event that says where somebody is. Desktop versions up to 0.8.3 sent a public kind 10312 with the space and the channel in it on every join, and an empty one on leaving. Nothing ever read them.
+- **What these versions left behind.** Somebody who quit, crashed or was kicked never sent the empty event, so the last channel they were in stayed public. The desktop takes that back once. Half a minute after signing in it asks every relay it publishes to for the account's kind 10312, and replaces one that names a channel with an empty one. A relay that does not answer, or does not take it, is asked again after the next sign-in. Two things it leaves alone:
+  - the event of another app. There is one per person for all apps together, and with others the `a` tag is `30312:<pubkey>:<id>`; ours was `30312:<spaceId>:<channelId>`.
+  - an account with a remote signer (NIP-46). The signer may ask its owner before it signs, and nothing tells the app whether it would. There the event stays until something else replaces it.
+- **What relays still see** is that frame keys are handed out (§5). When somebody joins, when a person has left, every 30 minutes and after a reconnect, the apps in a channel send each other gift wraps (kind 1059), one for each receiver: to the app relay and to the space's host relay, and to the receiver's own DM relays if the app relay does not take it. From the outside a wrap names its receiver and says that it expires after 45 seconds, and the relay knows whose connection it came over. It names neither the space nor the channel. But a relay that looks for it can tell that these people are in voice together.
 
 ## 8. Moderation
 
@@ -131,16 +139,17 @@ The sender is the person in the participant's identity, never a pubkey written i
 - 404: the person is not in the room, or does not publish that source.
 - When it fails for one device, the others are done all the same and the answer is an error. Asking again is safe.
 - A mute turns the source off once. The person can turn it on again.
-- A kick is not a ban. The token the person holds stays good until it expires, and they can ask for another. A ban, or taking CONNECT away, stops the next token, not the one they have.
+- A kick is not a ban.
 
 ## 9. Temporary channels
 
-A voice or video channel can be made with `temporary: true`; other types ignore it. It is set once: an edit does not change it.
+A voice or video channel can be made with `temporary: true`. It is set once: an edit does not change it. For any other type the flag means nothing, and such a channel is never removed.
 
 - The backend removes the channel after ten minutes without a room. It looks once a minute.
 - "Without a room" means that LiveKit lists none. LiveKit closes a room 20 seconds after the last participant left, or 5 minutes after it was made for a token that nobody used. The number of participants LiveKit gives with a room is not used: it is seconds behind, and a room people have just entered says 0.
 - A new channel gets its ten minutes too, from the first look that finds it.
-- While LiveKit cannot be asked, nothing is removed. After a gap of more than three minutes, LiveKit's or the backend's, the count starts again. A channel can go late, never early.
+- While LiveKit cannot be asked, nothing is removed. After a gap of more than three minutes, LiveKit's or the backend's, the count starts again.
+- Right before it removes a channel, the backend asks LiveKit for that one room again. A channel somebody has just entered stays, and has ten minutes again after they leave. What this does not catch is a token that is being made at that very moment: its room does not exist yet, so the channel goes, and the person comes into a room that is not in the list any more.
 - It goes the way a channel goes that a person deletes: the others keep their order, and members' apps are told to fetch the list again.
 - Apps clean up nothing. Desktop versions up to 0.8.3 call `POST /voice/cleanup-temporary` when they leave a channel. The route is gone; they ignore the 404.
 
@@ -178,11 +187,11 @@ What that leaves open: in a channel an app gives its key to everybody LiveKit li
 2. Read identities as in §3.1, and not ask for a device identity before §3.2 allows it.
 3. Not rejoin by itself after `DUPLICATE_IDENTITY` (§3.3).
 4. Look people up by pubkey, and show nothing about them that §4 does not carry.
-5. Send one media-key envelope per person, accept `v: 1` and `v: 2`, drop any other version, and make a new key when a person's last device leaves (§5).
+5. Send one media-key envelope per person, accept `v: 1` and `v: 2` and file the keys under sender and device (§3.2), drop any other version, and make a new key when a person's last device leaves (§5).
 6. Take the sender of a data message from the participant, and drop plaintext ones (§6).
-7. Count people, not participants (§7), and publish nothing about who is where.
+7. Count people, not participants, and publish no event that says where somebody is (§7).
 8. Send the pubkey to kick or mute somebody, and leave the devices to the backend (§8).
 
 ## 13. Document history
 
-- **1.0.0 (2026-12-24)** — first version. New with it: device identities, readable by the backend, `core` and the desktop, and asked for by no app (§3); `v: 2` of the media-key envelope (§5); kick and mute for every device of a person (§8); the backend removes temporary channels (§9); nothing about voice is published to relays any more (§7).
+- **1.0.0 (2026-12-24)** — first version. New with it: device identities, readable by the backend, `core` and the desktop, and asked for by no app (§3); `v: 2` of the media-key envelope (§5); kick and mute for every device of a person (§8); the backend removes temporary channels (§9); no public event says where somebody is any more, and what old versions left behind is taken back (§7).

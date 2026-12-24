@@ -100,6 +100,7 @@ describe("kind 20016 media_key envelope", () => {
     ["array", []],
   ])("rejects %s", (_label, raw) => {
     expect(parseMediaKeyEnvelope(raw)).toBeNull();
+    expect(parseMediaKeyEnvelope(raw, { deviceKeys: true })).toBeNull();
   });
 
   it("a malformed envelope surfaces as unknown, never as a chat message", () => {
@@ -114,11 +115,27 @@ describe("kind 20016 media_key envelope", () => {
 
   it("version 2 names the device whose keys these are, one this build has never heard of included", () => {
     const env = { ...valid, v: 2, device: "tv" };
-    expect(parseMediaKeyEnvelope(JSON.stringify(env))).toEqual(env);
+    expect(parseMediaKeyEnvelope(JSON.stringify(env), { deviceKeys: true })).toEqual(env);
+  });
+
+  it("version 2 goes only to a caller that asks for it", () => {
+    // An app written before version 2 files every key under the sender. If a
+    // newer core handed it one device's key, that would take the place of the
+    // bare identity's good one, and the app would not notice.
+    const env = { ...valid, v: 2, device: "phone" };
+    expect(parseMediaKeyEnvelope(env)).toBeNull();
+    expect(parseMediaKeyEnvelope(env, { deviceKeys: false })).toBeNull();
+    expect(parseDMWire(dm({ content: JSON.stringify(env) }), B).type).toBe("unknown");
+    expect(parseDMWire(dm({ content: JSON.stringify(env) }), B, { deviceKeys: true })).toMatchObject({
+      type: "media_key",
+      sender: A,
+      envelope: env,
+    });
   });
 
   it("version 1 is the bare identity whatever else it says", () => {
     expect(parseMediaKeyEnvelope({ ...valid, device: "phone" })).toEqual(valid);
+    expect(parseMediaKeyEnvelope({ ...valid, device: "phone" }, { deviceKeys: true })).toEqual(valid);
   });
 
   it("reads a key we sent ourselves: our other device in the room needs it", () => {
