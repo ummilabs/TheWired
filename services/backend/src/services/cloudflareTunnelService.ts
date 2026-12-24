@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { db } from "../db/connection.js";
 import { relayTunnels } from "../db/schema/relays.js";
 import { config } from "../config.js";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 /**
  * Provisions per-user *named* Cloudflare tunnels for self-hosted embedded relays
@@ -148,6 +148,31 @@ async function deleteDnsCname(hostname: string): Promise<void> {
   }
 }
 
+/** The row of an owner whose tunnel does not exist yet. */
+const NO_TUNNEL = "";
+
+/**
+ * The owner has a row, or gets one while the server has room. It is written
+ * before Cloudflare is asked for anything: requests that arrive together cannot
+ * pass the limit, and a tunnel whose setup stopped halfway has an owner who can
+ * finish it, or delete it with the account.
+ */
+async function reserveRow(ownerPubkey: string, hostname: string): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`LOCK TABLE ${relayTunnels} IN SHARE ROW EXCLUSIVE MODE`);
+    const [{ held, count }] = await tx
+      .select({
+        held: sql<boolean>`coalesce(bool_or(${relayTunnels.ownerPubkey} = ${ownerPubkey}), false)`,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(relayTunnels);
+    if (held) return true;
+    if (count >= config.maxRelayTunnels) return false;
+    await tx.insert(relayTunnels).values({ ownerPubkey, tunnelId: NO_TUNNEL, hostname });
+    return true;
+  });
+}
+
 export const cloudflareTunnelService = {
   /** Whether the platform has the Cloudflare credentials to provision tunnels. */
   configured(): boolean {
@@ -185,6 +210,15 @@ export const cloudflareTunnelService = {
     const name = `wired-${sub}`;
     const hostname = `${sub}.${config.tunnelHostnameZone}`;
 
+    if (!(await reserveRow(ownerPubkey, hostname))) {
+      return {
+        ok: false,
+        error: "This server has no more relay addresses to give. Choose Quick or Custom instead.",
+        code: "TUNNEL_LIMIT",
+        status: 503,
+      };
+    }
+
     try {
       let tunnelId: string | undefined;
       const existing = await findTunnelByName(name);
@@ -198,8 +232,6 @@ export const cloudflareTunnelService = {
         tunnelId = created.id;
       }
 
-      await upsertDnsCname(hostname, `${tunnelId}.cfargotunnel.com`);
-
       await db
         .insert(relayTunnels)
         .values({ ownerPubkey, relayPubkey: opts.relayPubkey ?? null, tunnelId, hostname })
@@ -208,10 +240,21 @@ export const cloudflareTunnelService = {
           set: { tunnelId, hostname, relayPubkey: opts.relayPubkey ?? null, updatedAt: new Date() },
         });
 
+      await upsertDnsCname(hostname, `${tunnelId}.cfargotunnel.com`);
+
       return { ok: true, tunnelId, hostname, accountTag: config.cloudflareAccountId };
     } catch (err) {
-      const message = err instanceof Error ? err.message : "tunnel provisioning failed";
-      return { ok: false, error: message, code: "CLOUDFLARE_ERROR", status: 502 };
+      console.error("[tunnel] provisioning failed:", (err as Error).message);
+      // Nothing was made for this owner, so the place is free again.
+      await db
+        .delete(relayTunnels)
+        .where(and(eq(relayTunnels.ownerPubkey, ownerPubkey), eq(relayTunnels.tunnelId, NO_TUNNEL)));
+      return {
+        ok: false,
+        error: "The relay address could not be set up. Try again later.",
+        code: "CLOUDFLARE_ERROR",
+        status: 502,
+      };
     }
   },
 
