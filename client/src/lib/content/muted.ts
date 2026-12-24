@@ -15,6 +15,7 @@ export type MutedBy = "account" | "thread" | "hashtag" | "word";
 export interface MuteRules {
   /** The person: nothing they wrote is hidden from them. */
   me: string | null;
+  /** Never holds `me`, whatever the list says. */
   accounts: ReadonlySet<string>;
   threads: ReadonlySet<string>;
   hashtags: ReadonlySet<string>;
@@ -25,7 +26,7 @@ export function muteRules(me: string | null, list: readonly MuteEntry[]): MuteRu
   const of = (type: MuteEntry["type"]) => list.filter((m) => m.type === type && m.value).map((m) => m.value.toLowerCase());
   return {
     me,
-    accounts: new Set(of("pubkey")),
+    accounts: new Set(of("pubkey").filter((pubkey) => pubkey !== me)),
     threads: new Set(of("event")),
     hashtags: new Set(of("tag")),
     words: of("word"),

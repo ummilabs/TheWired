@@ -94,6 +94,9 @@ describe("mutedBy", () => {
   it("never hides what the person wrote", () => {
     const r = rules(account(ME), thread(THREAD), word("spoiler"), hashtag("ads"));
     expect(mutedBy(post({ pubkey: ME, id: THREAD, content: "spoiler #ads", tags: [["t", "ads"]] }), r)).toBeNull();
+    // Nor by their own key on the list: a repost of them, and views that read the accounts themselves.
+    expect(mutedBy(post({ kind: 6, tags: [["p", ME]] }), r)).toBeNull();
+    expect(r.accounts.size).toBe(0);
   });
 
   it("an entry without a value hides nothing", () => {
