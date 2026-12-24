@@ -6,6 +6,7 @@ import { config } from "../config.js";
 import { suspensionService } from "./suspensionService.js";
 import { findSpaces } from "./spaceSearch.js";
 import { notBanned, notSuspended, readSpaceZaps } from "./engagement.js";
+import { TRENDING_ALBUMS, TRENDING_TRACKS } from "./trendingLists.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import { roomForOthers } from "../lib/ranking/rail.js";
 import { spaceScore } from "../lib/ranking/spaces.js";
@@ -59,8 +60,8 @@ async function railOf<T extends { id: string }>(
 ) {
   if (sort === "trending") {
     [tracks, albums] = await Promise.all([
-      rankByTrending(tracks, "trending:music:tracks"),
-      rankByTrending(albums, "trending:music:albums"),
+      rankByTrending(tracks, TRENDING_TRACKS),
+      rankByTrending(albums, TRENDING_ALBUMS),
     ]);
   }
   return { tracks: tracks.slice(0, limit), albums: albums.slice(0, limit) };

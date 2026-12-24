@@ -172,7 +172,7 @@ export const feedService = {
 
   /**
    * Take events out of the trending snapshots now, without waiting for the
-   * next recompute (trendingComputer rewrites a period every 30 minutes).
+   * next recompute (trendingComputer rewrites them every 30 minutes).
    */
   async removeFromTrending(eventIds: string[]): Promise<void> {
     if (eventIds.length === 0) return;
