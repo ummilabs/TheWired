@@ -16,6 +16,7 @@ import {
   isSilentWrap,
   KIND_GIFT_WRAP,
   REPOST_KINDS,
+  isChatEdit,
   planNotifications,
   RELEASE_KINDS,
   threadParentId,
@@ -435,7 +436,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   // in that space (and channel) — it is a role permission, off for ordinary
   // members — and only the members who have somewhere to push to.
   let everyone: string[] = [];
-  if (event.kind === 9 && spaceId && EVERYONE_RE.test(event.content)) {
+  if (event.kind === 9 && spaceId && !isChatEdit(event) && EVERYONE_RE.test(event.content)) {
     try {
       // An untagged message sits in the default chat channel, and so do that
       // channel's overrides: leaving the tag out must not lift a denial.

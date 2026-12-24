@@ -116,6 +116,9 @@ export interface NotificationPreferencesDto {
   mutedSpaces: string[];
   replies: boolean;
   reactions: boolean;
+  /** Reposts of my notes. Its own switch, not part of `reactions`: false until
+   *  a client sends it (an older server does not answer with it). */
+  reposts?: boolean;
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;
