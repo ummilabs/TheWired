@@ -10,6 +10,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
+import { sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 
 /** Stops the next removal of a matching file until the test lets it go on. */
@@ -46,8 +47,11 @@ import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, type TestUser } from "../helpers/testUsers.js";
 import { wavBytes } from "../helpers/audio.js";
 import { blossomAuth, ownerRows, png, sha256Hex, upload } from "../helpers/media.js";
-import { deleteRelayEventsByPubkey, ensureRelayEventsTable } from "../helpers/relayEvents.js";
+import { deleteRelayEventsByPubkey, ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
 import { config } from "../../src/config.js";
+import { db } from "../../src/db/connection.js";
+import { nanoid } from "../../src/lib/id.js";
+import { lockBlob, recordBlobOwner, type Tx } from "../../src/services/blobStore.js";
 
 const BLOB_DIR = join(process.cwd(), config.blobDir);
 const uploaded = new Set<string>();
@@ -156,5 +160,44 @@ describe.each(ways)("%s that somebody uploads while its last owner deletes it", 
     expect((await deletion).statusCode).toBe(204);
     expect((await again).statusCode).toBeLessThan(300);
     await expectOnlyOwnedBy(MARCUS, sha256);
+  });
+});
+
+describe("the cover of a release that is being deleted", () => {
+  /** Run `first` in a transaction that has the file, delete the release "going"
+   *  meanwhile, and then let `first` commit. */
+  async function deleteDuring(color: string, first: (sha256: string, tx: Tx) => Promise<unknown>, others: string[] = []) {
+    const bytes = await png(color, 9);
+    const sha256 = sha256Hex(bytes);
+    uploaded.add(sha256);
+    expect((await sendForm(LUNA, "/music/upload/cover", "c.png", "image/png", bytes)).statusCode).toBe(200);
+    for (const slug of ["going", ...others]) {
+      const tags = [["d", slug], ["title", slug], ["image", `${config.publicUrl}/${sha256}.png`]];
+      await insertRelayEvent({ id: nanoid(32), pubkey: LUNA.pubkey, kind: 31683, tags, content: "", created_at: 1, sig: "0" });
+    }
+    let deletion: Promise<{ statusCode: number }> | undefined;
+    await db.transaction(async (tx) => {
+      await lockBlob(sha256, tx);
+      await first(sha256, tx);
+      deletion = server.inject({
+        method: "DELETE",
+        url: `/music/track/${LUNA.pubkey}/going`,
+        headers: { "x-auth-pubkey": LUNA.pubkey },
+      });
+      await asFarAsItCan(deletion);
+    });
+    expect((await deletion)?.statusCode).toBe(200);
+    return existsSync(join(BLOB_DIR, sha256));
+  }
+
+  it("stays when its artist uploads it for something else at that moment", async () => {
+    const forChat = (sha256: string, tx: Tx) => recordBlobOwner(sha256, LUNA.pubkey, { state: "public" }, tx);
+    expect(await deleteDuring("#0a0b0c", forChat)).toBe(true);
+  });
+
+  it("goes when the other release that has it is deleted at that moment", async () => {
+    const other = (_: string, tx: Tx) =>
+      tx.execute(sql`DELETE FROM relay.events WHERE pubkey = ${LUNA.pubkey} AND d_tag = 'other'`);
+    expect(await deleteDuring("#0d0e0f", other, ["other"])).toBe(false);
   });
 });

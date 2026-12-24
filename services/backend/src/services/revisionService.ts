@@ -170,25 +170,23 @@ export const revisionService = {
     return rows[0] ?? null;
   },
 
-  async hasRevisions(addressableId: string): Promise<boolean> {
-    const rows = await db
-      .select({ id: musicRevisions.id })
-      .from(musicRevisions)
-      .where(eq(musicRevisions.addressableId, addressableId))
-      .limit(1);
-    return rows.length > 0;
-  },
-
   /** Delete a deleted release's revisions: all of them, or those of versions
-   *  dated at or before `upTo` when the release was published again since. */
-  async deleteRevisions(addressableId: string, upTo?: number) {
-    await db
+   *  dated at or before `upTo` when the release was published again since.
+   *  Resolves to how many there were. */
+  async deleteRevisions(
+    addressableId: string,
+    upTo?: number,
+    conn: Pick<typeof db, "delete"> = db,
+  ): Promise<number> {
+    const rows = await conn
       .delete(musicRevisions)
       .where(
         and(
           eq(musicRevisions.addressableId, addressableId),
           upTo === undefined ? undefined : lte(musicRevisions.createdAt, upTo),
         ),
-      );
+      )
+      .returning({ id: musicRevisions.id });
+    return rows.length;
   },
 };

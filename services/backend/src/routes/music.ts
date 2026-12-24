@@ -56,13 +56,21 @@ async function guardUpload(
   return { quotaRemaining: quota.remaining, quotaRetryAfter: quota.retryAfter };
 }
 
+/** A release's `d` tag is taken as it is: it can be empty (a title without a
+ *  letter made one) or end in a space. server.ts limits its length. */
 const pubkeySlugParams = z.object({
   pubkey: hexId,
-  slug: nonEmptyString,
+  slug: z.string(),
 });
 
+/** Up to 20 hashes; the app also sends an empty list. */
+const fileList = z
+  .string()
+  .regex(/^([0-9a-f]{64}(,[0-9a-f]{64}){0,19})?$/)
+  .transform((list) => list.split(",").filter(Boolean));
 const deleteReleaseQuery = z.object({
-  keep: z.string().regex(/^[0-9a-f]{64}(,[0-9a-f]{64}){0,19}$/).optional(),
+  keep: z.literal("all").or(fileList).optional(),
+  files: fileList.optional(),
 });
 
 const uploadsQuery = z.object({
@@ -452,8 +460,9 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
   });
 
   // DELETE /music/{track,album}/:pubkey/:slug -- Delete a release (owner only).
-  // `?keep=<sha256>,…` names files to leave: ones the caller still uses in a
-  // draft or an encrypted private release, which the server cannot see.
+  // `?files=<sha256>,…` names files of it that the server may not know of, and
+  // `?keep=<sha256>,…` (or `all`) files to leave: ones the caller still uses in
+  // a draft or an encrypted private release, which the server cannot see.
   // `wasPublic` tells whether other relays may hold a public version of it.
   for (const [type, kind] of [["track", 31683], ["album", 33123]] as const) {
     server.delete<{ Params: { pubkey: string; slug: string } }>(
@@ -472,7 +481,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
         if (authPubkey !== pubkey) {
           return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
         }
-        const deleted = await musicService.deleteMusic(kind, pubkey, slug, query.keep?.split(","));
+        const deleted = await musicService.deleteMusic(kind, pubkey, slug, query);
         if (!deleted) {
           return reply.status(404).send({ error: `No such ${type}`, code: "NOT_FOUND" });
         }

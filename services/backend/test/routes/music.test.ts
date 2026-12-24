@@ -107,8 +107,8 @@ async function insertRelayEvent(opts: {
     .digest("hex");
 
   await db.execute(
-    sql`INSERT INTO relay.events (id, pubkey, kind, tags, content, created_at, sig)
-        VALUES (${id}, ${opts.pubkey}, 31683, ${JSON.stringify(tags)}::jsonb, '', ${Math.floor(Date.now() / 1000)}, ${"0".repeat(128)})
+    sql`INSERT INTO relay.events (id, pubkey, kind, tags, content, created_at, sig, d_tag)
+        VALUES (${id}, ${opts.pubkey}, 31683, ${JSON.stringify(tags)}::jsonb, '', ${Math.floor(Date.now() / 1000)}, ${"0".repeat(128)}, ${opts.slug})
         ON CONFLICT (id) DO NOTHING`,
   );
 }
@@ -360,8 +360,9 @@ describe("music upload + delete lifecycle", () => {
 
     // The kind 5 was faster and the release is already off the relay.
     await seed();
-    expect((await remove()).statusCode).toBe(404);
+    expect((await remove()).json().data).toEqual({ deleted: true, wasPublic: true });
     expect(await left()).toEqual(nothing);
+    expect((await remove()).statusCode).toBe(404);
   });
 
   it("delete still removes the audio when the counters cannot be reached", async () => {

@@ -19,7 +19,7 @@ import { invalidateBlobScope } from "./blobReadAccess.js";
 import { proposalService } from "./proposalService.js";
 import { revisionService } from "./revisionService.js";
 import { savedVersionService } from "./savedVersionService.js";
-import { isDenylisted, releaseBlob, storeBlob } from "./blobStore.js";
+import { dropClaim, isDenylisted, lockBlob, removeUnclaimed, storeBlob, type Tx } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
@@ -95,34 +95,45 @@ function storedFilesOf(events: { tags: string[][] }[]): Map<string, Set<string>>
   return files;
 }
 
-/** Which of these files does `pubkey` own or have an upload row for? */
-async function claimedFiles(pubkey: string, shas: string[]): Promise<string[]> {
+/** Which of these files does `pubkey` own or have an upload row for? Sorted. */
+async function claimedFiles(pubkey: string, shas: string[], tx: Tx): Promise<string[]> {
   if (shas.length === 0) return [];
-  const [owned, uploaded] = await Promise.all([
-    db
-      .select({ sha256: blobOwners.sha256 })
-      .from(blobOwners)
-      .where(and(eq(blobOwners.pubkey, pubkey), inArray(blobOwners.sha256, shas))),
-    db
-      .select({ sha256: musicUploads.sha256 })
-      .from(musicUploads)
-      .where(and(eq(musicUploads.pubkey, pubkey), inArray(musicUploads.sha256, shas))),
-  ]);
-  return [...new Set([...owned, ...uploaded].map((r) => r.sha256))];
+  const owned = await tx
+    .select({ sha256: blobOwners.sha256 })
+    .from(blobOwners)
+    .where(and(eq(blobOwners.pubkey, pubkey), inArray(blobOwners.sha256, shas)));
+  const uploaded = await tx
+    .select({ sha256: musicUploads.sha256 })
+    .from(musicUploads)
+    .where(and(eq(musicUploads.pubkey, pubkey), inArray(musicUploads.sha256, shas)));
+  return [...new Set([...owned, ...uploaded].map((r) => r.sha256))].sort();
 }
 
 /**
- * Does something else still use a file? The same bytes are stored once, so a
- * cover can also be the artist's avatar, a picture in one of their notes or a
- * space's image, and another release can share the recording: a space, or any
- * event of this account, that names the sha keeps it. So does anybody's event
- * that shows one of these image URLs, like a collaborator's track with the
- * project cover.
+ * Does something else use a file of a release that its author deletes? The same
+ * bytes are stored once, so a cover can also be their avatar, a picture in one
+ * of their notes or a space's image, and another release can share the
+ * recording. So any event of this account, or a space, that names the sha keeps
+ * it, and so does anybody's event that shows one of these image URLs, like a
+ * collaborator's track with the project cover.
+ *
+ * Not every use is on this server: the picture can be in the chat of a space
+ * with its own relay, or in the draft of an article. But then it was uploaded
+ * for that as well, and its owner row says so: the music routes write `neutral`
+ * and nothing else. Rows from before the states were kept all say `public`,
+ * though, so for the audio of a track from that time it means nothing.
  */
-async function isStillNamed(pubkey: string, sha256: string, imageUrls: Set<string>): Promise<boolean> {
+async function isStillUsed(pubkey: string, sha256: string, imageUrls: Set<string>, tx: Tx): Promise<boolean> {
   const mention = `%${sha256}%`;
-  const own = (await db.execute(
-    sql`SELECT 1 FROM relay.events
+  const uses = (await tx.execute(
+    sql`SELECT 1 FROM app.blob_owners o
+        WHERE o.sha256 = ${sha256} AND o.pubkey = ${pubkey} AND o.upload_state <> 'neutral'
+          AND NOT EXISTS (
+            SELECT 1 FROM app.music_uploads u, app.schema_migrations m
+            WHERE u.sha256 = o.sha256 AND u.pubkey = o.pubkey
+              AND m.filename = '0035_media_storage.sql' AND u.created_at < m.applied_at)
+        UNION ALL
+        SELECT 1 FROM relay.events
         WHERE pubkey = ${pubkey} AND (tags::text LIKE ${mention} OR content LIKE ${mention})
         UNION ALL
         SELECT 1 FROM app.spaces WHERE picture LIKE ${mention}
@@ -130,9 +141,9 @@ async function isStillNamed(pubkey: string, sha256: string, imageUrls: Set<strin
         SELECT 1 FROM app.onboarding_config WHERE welcome_image LIKE ${mention}
         LIMIT 1`,
   )) as unknown[];
-  if (own.length > 0) return true;
+  if (uses.length > 0) return true;
   for (const url of imageUrls) {
-    const shown = (await db.execute(
+    const shown = (await tx.execute(
       sql`SELECT 1 FROM relay.events WHERE tags @> ${JSON.stringify([["image", url]])}::jsonb LIMIT 1`,
     )) as unknown[];
     if (shown.length > 0) return true;
@@ -1016,35 +1027,56 @@ export const musicService = {
 
   /**
    * Delete a release and everything the backend keeps for it, with its files.
-   * `keep` names files the caller still uses where the server cannot see it: a
-   * draft on their computer, an encrypted private release. Null when there is
-   * no such release; whatever is left under its address goes all the same.
+   *
+   * `own` is for the author who deletes it: a file that something else still
+   * uses stays. `own.keep` names files they use where the server cannot see it
+   * (a draft on their computer, an encrypted private release), and `own.files`
+   * more files of this release, for one the server cannot read or never had.
+   *
+   * Without `own` the files go whatever else names them. A moderator takes a
+   * release down because of what is in them, and an account's deletion leaves
+   * none of its files.
+   *
+   * Null when there was nothing to delete.
    */
   async deleteMusic(
     kind: number,
     pubkey: string,
     slug: string,
-    keep: string[] = [],
+    own?: { keep?: string[] | "all"; files?: string[] },
   ): Promise<{ wasPublic: boolean } | null> {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
     const { getRedis } = await import("../lib/redis.js");
 
     const addressableId = `${kind}:${pubkey}:${slug}`;
-    // Only public versions are kept as revisions. A copy of one can still be
-    // on other relays, also when the release has been private since.
-    const wasPublic = await revisionService.hasRevisions(addressableId);
+    // The event is the only record of which files the release has, so it goes
+    // together with the claims on them: a deletion that breaks off has done
+    // nothing, and can be made again.
+    const { deleted, versions, dropped } = await db.transaction(async (tx) => {
+      const deleted = (await tx.execute(
+        sql`DELETE FROM relay.events
+            WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${slug}
+            RETURNING id, tags`,
+      )) as unknown as { id: string; tags: string[][] }[];
+      const versions = await revisionService.deleteRevisions(addressableId, undefined, tx);
 
-    // Delete from relay.events and get the deleted rows
-    const result = await db.execute(
-      sql`DELETE FROM relay.events
-          WHERE kind = ${kind}
-            AND pubkey = ${pubkey}
-            AND tags @> ${JSON.stringify([["d", slug]])}::jsonb
-          RETURNING id, tags`,
-    );
-    const deleted = result as unknown as { id: string; tags: string[][] }[];
+      const files = storedFilesOf(deleted);
+      for (const sha of own?.files ?? []) {
+        files.set(sha, (files.get(sha) ?? new Set()).add(`${config.publicUrl}/${sha}`));
+      }
+      const dropped: string[] = [];
+      for (const sha256 of await claimedFiles(pubkey, [...files.keys()], tx)) {
+        if (own?.keep === "all" || own?.keep?.includes(sha256)) continue;
+        await lockBlob(sha256, tx); // an upload that makes use of it now waits
+        if (own && (await isStillUsed(pubkey, sha256, files.get(sha256)!, tx))) continue;
+        if (await dropClaim(sha256, pubkey, tx)) dropped.push(sha256);
+      }
+      return { deleted, versions, dropped };
+    });
+    // Those the author names also when their claim is gone already: a first try
+    // can have come as far as that.
+    for (const sha256 of new Set([...dropped, ...(own?.files ?? [])])) await removeUnclaimed(sha256);
     await musicService.forgetRelease(addressableId);
-    if (deleted.length === 0) return null;
 
     // Clean up Meilisearch and Redis for each deleted event
     const ms = getMeilisearchClient();
@@ -1053,11 +1085,10 @@ export const musicService = {
     const docIds = deleted.map((r) => r.id);
 
     try {
-      await ms.index(indexName).deleteDocuments(docIds);
+      if (docIds.length > 0) await ms.index(indexName).deleteDocuments(docIds);
     } catch { /* doc may not exist */ }
 
-    // Decrement genre/tag counts. A failure must not stop the clean-up below:
-    // the rows just deleted were the only record of which files belong here.
+    // Decrement genre/tag counts. A failure must not stop the clean-up below.
     try {
       for (const row of deleted) {
         const tags = row.tags;
@@ -1074,18 +1105,10 @@ export const musicService = {
       console.error("[music] Failed to undo genre and tag counts:", (err as Error).message);
     }
 
-    // The files go too, except those something else still names.
-    const files = storedFilesOf(deleted);
-    for (const sha256 of await claimedFiles(pubkey, [...files.keys()])) {
-      if (keep.includes(sha256)) continue;
-      try {
-        if (!(await isStillNamed(pubkey, sha256, files.get(sha256)!))) await releaseBlob(sha256, pubkey);
-      } catch (err) {
-        console.error("[music] Failed to clean up a release's file:", sha256, (err as Error).message);
-      }
-    }
-
-    return { wasPublic };
+    if (deleted.length + versions + dropped.length === 0) return null;
+    // Only public versions are kept as revisions. A copy of one can still be on
+    // other relays, also when the release has been private since.
+    return { wasPublic: versions > 0 };
   },
 
   async listUploads(

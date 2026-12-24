@@ -13,7 +13,7 @@ import { musicUploads } from "../db/schema/music.js";
 import { config } from "../config.js";
 import { removeCoverVariants } from "../lib/coverVariants.js";
 import type { SpooledUpload } from "../lib/spoolUpload.js";
-import { clearBlobAccessCache } from "./blobAccess.js";
+import { clearBlobAccessCache, invalidateBlobStatus } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -23,20 +23,17 @@ export type OwnerUpload =
   | { state: "scoped"; spaceId: string }
   | { state: "neutral" };
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * The same bytes are one file for everybody who uploads them, so storing it
- * and giving it up take turns. Otherwise an upload can find the file in place
- * just before its last owner's deletion removes it. `work` makes all its
- * queries with `tx`: waiting calls that need a second connection each could
- * use up the pool.
+ * and giving it up take turns: whoever has the lock has it until `tx` ends.
+ * Otherwise an upload can find the file in place just before its last owner's
+ * deletion removes it. Everything after it is queried with `tx`: waiting calls
+ * that need a second connection each could use up the pool.
  */
-function withBlobLock<T>(sha256: string, work: (tx: Tx) => Promise<T>): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${sha256}, 0))`);
-    return work(tx);
-  });
+export async function lockBlob(sha256: string, tx: Tx): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${sha256}, 0))`);
 }
 
 /**
@@ -50,7 +47,8 @@ export async function storeBlob(
   upload: OwnerUpload,
 ): Promise<{ blob: typeof blobs.$inferSelect; created: boolean }> {
   try {
-    const stored = await withBlobLock(sha256, async (tx) => {
+    const stored = await db.transaction(async (tx) => {
+      await lockBlob(sha256, tx);
       const uploaded = Math.floor(Date.now() / 1000);
       const [created] = await tx.insert(blobs).values({ sha256, size, type, uploaded }).onConflictDoNothing().returning();
       const [blob] = created ? [created] : await tx.select().from(blobs).where(eq(blobs.sha256, sha256));
@@ -62,6 +60,7 @@ export async function storeBlob(
       return { blob, created: !!created };
     });
     invalidateBlobScope(sha256);
+    invalidateBlobStatus(sha256);
     return stored;
   } finally {
     await unlink(tempPath).catch(() => {});
@@ -104,46 +103,61 @@ export async function recordBlobOwner(
   invalidateBlobScope(sha256);
 }
 
-/**
- * `pubkey` gives up a stored file. Its ownership goes (blob_scopes rows
- * cascade) and so do its upload rows, which have no such key and would keep
- * counting it as an owner in the read gate (services/blobAccess.ts). The bytes
- * go with the last owner. False when it had no claim on the file: then nothing
- * is removed, whoever else has one.
- */
+/** `pubkey` gives up a stored file: its claim goes, and the bytes with the last
+ *  one. False when it had no claim: then nothing is removed. */
 export async function releaseBlob(sha256: string, pubkey: string): Promise<boolean> {
-  const released = await withBlobLock(sha256, async (tx) => {
-    const owned = await tx
-      .delete(blobOwners)
-      .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)))
-      .returning({ sha256: blobOwners.sha256 });
-    const uploaded = await tx
-      .delete(musicUploads)
-      .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, pubkey)))
-      .returning({ id: musicUploads.id });
-    if (owned.length + uploaded.length === 0) return false;
-
-    const [owner] = await tx
-      .select({ pubkey: blobOwners.pubkey })
-      .from(blobOwners)
-      .where(eq(blobOwners.sha256, sha256))
-      .limit(1);
-    if (!owner) {
-      await tx.delete(blobs).where(eq(blobs.sha256, sha256));
-      await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-      // The ladder made from an audio upload is the same recording: without
-      // this it keeps playing, and with no owner left the read gate would take
-      // it for public.
-      await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-      await removeCoverVariants(BLOB_DIR, sha256);
-    }
-    return true;
-  });
-  if (released) {
-    invalidateBlobScope(sha256);
-    clearBlobAccessCache();
-  }
+  const released = await db.transaction((tx) => dropClaim(sha256, pubkey, tx));
+  if (released) await removeUnclaimed(sha256);
   return released;
+}
+
+/**
+ * The first half of releaseBlob, for a caller with more to do in the same
+ * transaction; removeUnclaimed follows once that is committed. The ownership
+ * goes (blob_scopes rows cascade) and so do the upload rows, which have no such
+ * key and would keep counting `pubkey` as an owner in the read gate
+ * (services/blobAccess.ts). With the last owner the file's own row goes.
+ *
+ * Several files in one transaction go in sorted order, or two such
+ * transactions could each hold what the other waits for.
+ */
+export async function dropClaim(sha256: string, pubkey: string, tx: Tx): Promise<boolean> {
+  await lockBlob(sha256, tx);
+  const owned = await tx
+    .delete(blobOwners)
+    .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)))
+    .returning({ sha256: blobOwners.sha256 });
+  const uploaded = await tx
+    .delete(musicUploads)
+    .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, pubkey)))
+    .returning({ id: musicUploads.id });
+  if (owned.length + uploaded.length === 0) return false;
+
+  const [owner] = await tx
+    .select({ pubkey: blobOwners.pubkey })
+    .from(blobOwners)
+    .where(eq(blobOwners.sha256, sha256))
+    .limit(1);
+  if (!owner) await tx.delete(blobs).where(eq(blobs.sha256, sha256));
+  return true;
+}
+
+/**
+ * Remove the bytes of a file whose row is gone, with its cover sizes and the
+ * stream made from it. Does nothing while the row is there, so it is safe to
+ * call for any file, and again after a deletion that broke off.
+ */
+export async function removeUnclaimed(sha256: string): Promise<void> {
+  invalidateBlobScope(sha256);
+  invalidateBlobStatus(sha256);
+  await db.transaction(async (tx) => {
+    await lockBlob(sha256, tx);
+    const [blob] = await tx.select({ sha256: blobs.sha256 }).from(blobs).where(eq(blobs.sha256, sha256));
+    if (blob) return;
+    await unlink(join(BLOB_DIR, sha256)).catch(() => {});
+    await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
+    await removeCoverVariants(BLOB_DIR, sha256);
+  });
 }
 
 /** Has a moderator removed this sha? */

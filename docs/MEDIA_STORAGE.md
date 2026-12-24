@@ -182,14 +182,31 @@ then served), `enforce`. Scope rows are recorded in every mode.
   the caller's ownership and upload rows go, and with the last owner the file,
   its cover sizes and its HLS copy. It does nothing for a caller who has no
   claim on the file. It takes turns with `storeBlob`, which every upload ends
-  in: the same bytes can be uploaded by somebody else at that moment.
+  in: the same bytes can be uploaded by somebody else at that moment. A caller
+  with more to do in the same transaction uses its two halves: `dropClaim` for
+  the rows, and `removeUnclaimed` for the bytes once that is committed.
 - **Deleting a release** (`DELETE /music/track|album/:pubkey/:slug`) gives up its
-  audio and cover, except a file that something still names: another event of the
-  same author (the same bytes are stored once, so a cover can also be an avatar
-  or a picture in a note), a space's image or welcome image, or anybody's release
-  with the same cover URL. The server cannot see a draft on somebody's computer
-  or inside an encrypted private release, so the app names those files itself
-  (`?keep=<sha256>,<sha256>`).
+  audio and cover. The release, its older versions and the claims on its files go
+  in one transaction, because the release is the only record of what its files
+  are. A file stays when
+  - another release needs it: one of the same author, or anybody's with the same
+    cover URL;
+  - its author uses it for something else, since the same bytes are stored once:
+    another event of theirs names it (an avatar, a picture in a note), a space
+    has it as its image or welcome image, or its `upload_state` is not `neutral`,
+    so it was also uploaded outside the music routes. That last one says nothing
+    about the audio of a track from before the states were kept, when every owner
+    row became `public`;
+  - the app says so: `?keep=<sha256>,<sha256>` names files the author uses where
+    the server cannot look, in a draft on their computer or inside an encrypted
+    private release, and `?keep=all` is for an app that cannot read one of its
+    own releases.
+
+  The app can name further files of the release with `?files=<sha256>,<sha256>`,
+  for a release the server cannot read or never had. They go under the same
+  conditions. None of these conditions counts when a moderator removes a
+  release, or when its author's account is deleted: then its files go whatever
+  else names them.
 - **Account deletion** gives up every file the user owns, in the same way.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists

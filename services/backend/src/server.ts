@@ -50,6 +50,8 @@ export async function createServer() {
     // so per-IP logic (report hashes, logs) sees the client, not the proxy,
     // while a direct client cannot spoof it. See config.trustProxy.
     trustProxy: config.trustProxy,
+    // The default of 100 is less than the `d` tag of a release can have.
+    routerOptions: { maxParamLength: 1000 },
     logger: {
       level: config.logLevel,
       serializers: {
