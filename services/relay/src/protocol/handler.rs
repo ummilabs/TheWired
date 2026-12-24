@@ -12,6 +12,7 @@ use crate::nostr::membership_gate::{
 use crate::nostr::moderation_gate;
 use crate::nostr::nip29::intake::{self, GroupTurn};
 use crate::nostr::report_gate;
+use crate::nostr::space_nudge;
 use crate::nostr::verify::verify_event;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate, WrapIntake, WrapIntakeGate};
 use crate::protocol::live::{LiveEvent, LiveSender};
@@ -535,9 +536,15 @@ async fn handle_event(
         )];
     }
 
-    // Clients act on the backend's word that a space changed or was deleted.
-    if event.kind == KIND_SPACE_CONFIG_CHANGED && !state.config.is_ingest(&event.pubkey) {
-        return vec![ok_frame(&event.id, false, "restricted: only this relay's backend publishes kind 20900")];
+    // Clients act on the backend's word that a space changed or was deleted
+    // (`nostr::space_nudge`).
+    if event.kind == KIND_SPACE_CONFIG_CHANGED {
+        if !state.config.is_ingest(&event.pubkey) {
+            return vec![ok_frame(&event.id, false, "restricted: only this relay's backend publishes kind 20900")];
+        }
+        if space_nudge::is_old(&event, wrap_gate::unix_now()) {
+            return vec![ok_frame(&event.id, false, "invalid: kind 20900 is passed on within a minute")];
+        }
     }
 
     // Operator moderation (App Store 1.2): an event the operator removed is
@@ -838,6 +845,9 @@ async fn handle_event(
     // nudges, typing/presence style signals), not history, and would only
     // bloat `relay.events` for REQs that must never return them anyway.
     if event.is_ephemeral() {
+        if event.kind == KIND_SPACE_CONFIG_CHANGED && !state.runtime.nudges.first(&event, wrap_gate::unix_now()) {
+            return vec![ok_frame(&event.id, true, "duplicate:")];
+        }
         tracing::debug!(
             event_id = log_prefix(&event.id),
             kind = event.kind,

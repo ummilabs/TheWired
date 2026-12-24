@@ -97,6 +97,34 @@ async fn the_space_nudge_is_taken_from_the_backend_only() {
     assert!(live.try_recv().is_err(), "a refused nudge reaches nobody");
 }
 
+/// A nudge makes everybody it reaches read their space again, so it goes out
+/// once, and only while it is news.
+#[tokio::test]
+async fn a_space_nudge_goes_out_once_and_within_a_minute() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let backend = TestIdentity::from_seed(42);
+    let (state, tx) = make_app_state_with(pool.clone(), |c| c.ingest_pubkeys = vec![backend.pubkey.clone()]);
+    let subs = Arc::new(Mutex::new(SubscriptionManager::new()));
+    let mut live = tx.subscribe();
+    let nudge = |what: &str, created_at: i64| {
+        let tags = vec![vec!["d".into(), "space_1".into()], vec!["what".into(), what.into()]];
+        sign_event(&backend, 20900, tags, "", created_at)
+    };
+
+    let first = nudge("roles", now());
+    let cases = [
+        (&first, true, "", true),
+        (&first, true, "duplicate:", false),
+        (&nudge("channels", now() - 50), true, "", true),
+        (&nudge("channels", now() - 70), false, "invalid: kind 20900 is passed on within a minute", false),
+    ];
+    for (event, accepted, message, passed_on) in cases {
+        let frames = send(&state, &tx, &subs, &format!(r#"["EVENT",{}]"#, serde_json::to_string(event).unwrap())).await;
+        assert_eq!(frames[0], serde_json::json!(["OK", event.id, accepted, message]));
+        assert_eq!(live.try_recv().is_ok(), passed_on, "{frames:?}");
+    }
+}
+
 #[tokio::test]
 async fn ephemeral_range_edges_are_exact() {
     let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
