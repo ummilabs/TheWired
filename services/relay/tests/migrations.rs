@@ -5,6 +5,7 @@
 mod common;
 
 use common::{sign_event, try_connect_pool, TestIdentity};
+use serde_json::json;
 use sqlx::PgPool;
 use thewired_relay::db::migrations::{apply_schema, build_indexes, run_migrations};
 use thewired_relay::db::Db;
@@ -327,20 +328,27 @@ async fn filters_are_served_from_their_indexes() {
 async fn group_history_is_read_from_the_stored_events() {
     let pool = empty_db_or_skip!();
     start_an_old_relay(&pool, 10).await;
-    sqlx::raw_sql("INSERT INTO relay.groups (group_id, name) VALUES ('g', 'G'), ('made-again', 'M')").execute(&pool).await.unwrap();
+    let group = "0123456789abcdef".repeat(4);
+    sqlx::query("INSERT INTO relay.groups (group_id, name) VALUES ($1, 'G'), ('made-again', 'M')").bind(&group).execute(&pool).await.unwrap();
     let ahead = common::ws::now() + 100_000;
+    let [admin, bob, carol, dave, erin, frank] = ["a", "b", "c", "d", "e", "f"].map(|digit| digit.repeat(64));
+    // As long as the index over the `p` values of all events takes it.
+    let mut long: String = (1..=42).map(|seed| TestIdentity::from_seed(seed).pubkey).collect();
+    long.truncate(2660);
     let rows = [
-        ("admin", 9008, 50, r#"[["h","gone"]]"#),
-        ("admin", 9008, 50, r#"[["h","made-again"]]"#),
-        ("admin", 9000, 100, r#"[["h","g"],["p","bob"],["p","carol","admin"],["p"],["e","x"]]"#),
-        ("admin", 9001, 120, r#"[["h","g"],["p","bob"]]"#),
-        ("dave", 9022, 95, r#"[["h","g"]]"#),
-        ("dave", 9021, 90, r#"[["h","g"]]"#),
-        ("erin", 9021, ahead, r#"[["h","g"]]"#),
-        ("frank", 9021, 10, r#"[["h","gone"]]"#),
-        ("frank", 9, 10, r#"[["h","g"],["p","frank"]]"#),
-        ("admin", 9002, 110, r#"[["h","g"],["name","G"]]"#),
-        ("admin", 9002, 105, r#"[["h","g"],["name","F"]]"#),
+        (&admin, 9008, 50, json!([["h", "gone"]])),
+        (&admin, 9008, 50, json!([["h", "made-again"]])),
+        (&admin, 9000, 100, json!([["h", group], ["p", bob], ["p", carol, "admin"], ["p"], ["e", "x"]])),
+        (&admin, 9001, 120, json!([["h", group], ["p", bob]])),
+        // No keys: nobody's change.
+        (&admin, 9001, 130, json!([["h", group], ["p", long], ["p", "bob"], ["p", bob.to_uppercase()]])),
+        (&dave, 9022, 95, json!([["h", group]])),
+        (&dave, 9021, 90, json!([["h", group]])),
+        (&erin, 9021, ahead, json!([["h", group]])),
+        (&frank, 9021, 10, json!([["h", "gone"]])),
+        (&frank, 9, 10, json!([["h", group], ["p", frank]])),
+        (&admin, 9002, 110, json!([["h", group], ["name", "G"]])),
+        (&admin, 9002, 105, json!([["h", group], ["name", "F"]])),
     ];
     for (i, (pubkey, kind, at, tags)) in rows.iter().enumerate() {
         sqlx::query("INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, $2, $3, $4, $5::jsonb, '', '')")
@@ -361,9 +369,10 @@ async fn group_history_is_read_from_the_stored_events() {
     let changes: Vec<(String, String, i64)> =
         sqlx::query_as("SELECT group_id, pubkey, changed_at FROM relay.group_member_changes ORDER BY pubkey").fetch_all(&pool).await.unwrap();
     let changes: Vec<(&str, &str, i64)> = changes.iter().map(|(g, p, at)| (g.as_str(), p.as_str(), *at)).collect();
-    assert_eq!(changes[..3], [("g", "bob", 120), ("g", "carol", 100), ("g", "dave", 95)]);
-    assert!(matches!(changes[3..], [("g", "erin", at)] if at < ahead), "a time ahead counts as now: {changes:?}");
+    let g = group.as_str();
+    assert_eq!(changes[..3], [(g, bob.as_str(), 120), (g, carol.as_str(), 100), (g, dave.as_str(), 95)]);
+    assert!(matches!(changes[3..], [(in_group, who, at)] if in_group == g && who == erin && at < ahead), "a time ahead counts as now: {changes:?}");
     let edited: Vec<(String, i64)> =
         sqlx::query_as("SELECT group_id, edited_at FROM relay.groups ORDER BY group_id").fetch_all(&pool).await.unwrap();
-    assert_eq!(edited, [("g".to_string(), 110), ("made-again".to_string(), 0)]);
+    assert_eq!(edited, [(group.clone(), 110), ("made-again".to_string(), 0)]);
 }

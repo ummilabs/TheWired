@@ -314,7 +314,8 @@ async fn ensure_group_history(pool: &SqlitePool) -> anyhow::Result<()> {
                       FROM events e, json_each(e.tags) t
                      WHERE e.kind IN (9000, 9001)
                        AND json_extract(t.value, '$[0]') = 'p'
-                       AND json_extract(t.value, '$[1]') IS NOT NULL) c
+                       AND length(json_extract(t.value, '$[1]')) = 64
+                       AND json_extract(t.value, '$[1]') NOT GLOB '*[^0-9a-f]*') c
               JOIN groups g ON g.group_id = c.group_id
              GROUP BY c.group_id, c.pubkey",
         "UPDATE groups
@@ -1158,18 +1159,23 @@ mod tests {
         sqlx::raw_sql(SCHEMA).execute(&p).await.unwrap();
         sqlx::raw_sql("INSERT INTO groups (group_id) VALUES ('g'), ('made-again')").execute(&p).await.unwrap();
         let ahead = chrono::Utc::now().timestamp() + 100_000;
+        let [admin, bob, carol, dave, erin, frank] = ["a", "b", "c", "d", "e", "f"].map(|digit| digit.repeat(64));
+        let [admin, bob, carol, dave, erin, frank] = [&admin, &bob, &carol, &dave, &erin, &frank].map(String::as_str);
+        let (long, capitals) = (bob.repeat(200), bob.to_uppercase());
         for (i, (pubkey, kind, at, tags)) in [
-            ("admin", 9008, 50, vec![vec!["h", "gone"]]),
-            ("admin", 9008, 50, vec![vec!["h", "made-again"]]),
-            ("admin", 9000, 100, vec![vec!["h", "g"], vec!["p", "bob"], vec!["p", "carol", "admin"], vec!["p"], vec!["e", "x"]]),
-            ("admin", 9001, 120, vec![vec!["h", "g"], vec!["p", "bob"]]),
-            ("dave", 9022, 95, vec![vec!["h", "g"]]),
-            ("dave", 9021, 90, vec![vec!["h", "g"]]),
-            ("erin", 9021, ahead, vec![vec!["h", "g"]]),
-            ("frank", 9021, 10, vec![vec!["h", "gone"]]),
-            ("frank", 9, 10, vec![vec!["h", "g"], vec!["p", "frank"]]),
-            ("admin", 9002, 110, vec![vec!["h", "g"], vec!["name", "G"]]),
-            ("admin", 9002, 105, vec![vec!["h", "g"], vec!["name", "F"]]),
+            (admin, 9008, 50, vec![vec!["h", "gone"]]),
+            (admin, 9008, 50, vec![vec!["h", "made-again"]]),
+            (admin, 9000, 100, vec![vec!["h", "g"], vec!["p", bob], vec!["p", carol, "admin"], vec!["p"], vec!["e", "x"]]),
+            (admin, 9001, 120, vec![vec!["h", "g"], vec!["p", bob]]),
+            // No keys: nobody's change.
+            (admin, 9001, 130, vec![vec!["h", "g"], vec!["p", &long], vec!["p", "bob"], vec!["p", &capitals]]),
+            (dave, 9022, 95, vec![vec!["h", "g"]]),
+            (dave, 9021, 90, vec![vec!["h", "g"]]),
+            (erin, 9021, ahead, vec![vec!["h", "g"]]),
+            (frank, 9021, 10, vec![vec!["h", "gone"]]),
+            (frank, 9, 10, vec![vec!["h", "g"], vec!["p", frank]]),
+            (admin, 9002, 110, vec![vec!["h", "g"], vec!["name", "G"]]),
+            (admin, 9002, 105, vec![vec!["h", "g"], vec!["name", "F"]]),
         ]
         .into_iter()
         .enumerate()
@@ -1184,8 +1190,8 @@ mod tests {
         let changes: Vec<(String, String, i64)> =
             sqlx::query_as("SELECT group_id, pubkey, changed_at FROM group_member_changes ORDER BY pubkey").fetch_all(&p).await.unwrap();
         let changes: Vec<(&str, &str, i64)> = changes.iter().map(|(g, m, at)| (g.as_str(), m.as_str(), *at)).collect();
-        assert_eq!(changes[..3], [("g", "bob", 120), ("g", "carol", 100), ("g", "dave", 95)]);
-        assert!(matches!(changes[3..], [("g", "erin", at)] if at < ahead), "a time ahead counts as now: {changes:?}");
+        assert_eq!(changes[..3], [("g", bob, 120), ("g", carol, 100), ("g", dave, 95)]);
+        assert!(matches!(changes[3..], [("g", who, at)] if who == erin && at < ahead), "a time ahead counts as now: {changes:?}");
         let edited: Vec<(String, i64)> =
             sqlx::query_as("SELECT group_id, edited_at FROM groups ORDER BY group_id").fetch_all(&p).await.unwrap();
         assert_eq!(edited, [("g".to_string(), 110), ("made-again".to_string(), 0)]);

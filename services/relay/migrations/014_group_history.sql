@@ -6,7 +6,8 @@
 -- relay.group_member_changes: when each member of a group was last put in,
 -- given a role or taken out, as the `created_at` of that event.
 -- relay.groups.edited_at is the same for the group's name, picture and text.
--- An event older than that changes nothing.
+-- An event older than that changes nothing. Only public keys are taken over
+-- from the stored events.
 --
 -- The reads of relay.events go through its index on `kind`; the short locks
 -- are on relay.groups.
@@ -43,7 +44,7 @@ SELECT c.group_id, c.pubkey, LEAST(MAX(c.created_at), EXTRACT(EPOCH FROM NOW()):
          CROSS JOIN LATERAL jsonb_array_elements(e.tags) AS t(elem)
          WHERE e.kind IN (9000, 9001)
            AND t.elem->>0 = 'p'
-           AND t.elem->>1 IS NOT NULL
+           AND t.elem->>1 ~ '^[0-9a-f]{64}$'
        ) c
   JOIN relay.groups g ON g.group_id = c.group_id
  GROUP BY c.group_id, c.pubkey
