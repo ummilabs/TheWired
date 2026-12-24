@@ -551,6 +551,7 @@ pub fn make_app_state_with(
         ip_last_connect: std::sync::Mutex::new(Default::default()),
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
     };
     (Arc::new(state), tx)

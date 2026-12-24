@@ -459,7 +459,8 @@ async fn handle_event(
     // everything else it writes. After every other check, so it gets the same
     // answers as anyone.
     if moderation_gate::drops_silently(event.kind, &mstate, self_published) {
-        return vec![format!(r#"["OK","{}",true,""]"#, event.id)];
+        let new = state.dropped_wraps.lock().map(|mut dropped| dropped.note(&event.id)).unwrap_or(true);
+        return vec![ok_frame(&event.id, true, if new { "" } else { "duplicate:" })];
     }
 
     // #115 — music events (31683/33123/30119) must carry the structural tags the
@@ -663,12 +664,12 @@ async fn handle_event(
         && crate::nostr::membership_gate::requires_h_membership_check(event.kind)
     {
         // Where the author is posting, and when: a mute can cover one channel.
-        let channel = crate::nostr::channel_gate::posting_channel(&event);
+        let posting = crate::nostr::channel_gate::Posting::of(&event);
         let now = wrap_gate::unix_now();
         // Resolve each distinct id once (at most MAX_H_TAGS — enforced above).
         let mut statuses: Vec<SpaceMembership> = Vec::with_capacity(h_tags.len());
         for h in &h_tags {
-            let status = state.pool.space_membership(h, &event.pubkey, &channel, now)
+            let status = state.pool.space_membership(h, &event.pubkey, &posting, now)
                 .await
                 .unwrap_or_else(|e| {
                     // Fail closed: a DB error during the gate check rejects

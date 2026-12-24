@@ -25,6 +25,7 @@ use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::membership_gate::SpaceMembership;
 use crate::nostr::channel_gate::ChannelLimits;
+use crate::nostr::channel_gate::Posting;
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
 use crate::nostr::wrap_gate::{ReadCtx, StoredRelayList};
 use sqlx::PgPool;
@@ -520,17 +521,17 @@ impl Db {
 
     /// The author's standing for the multi-space publish gate: `Unknown` when
     /// the relay hosts no space/group with this id, else whether they are a
-    /// member and, on Postgres, banned or muted (in the space or in `channel`)
-    /// at `now`. Same UNION-vs-native split as `is_member`.
+    /// member and, on Postgres, banned or muted (in the space, or where they are
+    /// posting) at `now`. Same UNION-vs-native split as `is_member`.
     pub async fn space_membership(
         &self,
         group_id: &str,
         pubkey: &str,
-        channel: &ChannelRef,
+        posting: &Posting,
         now: i64,
     ) -> anyhow::Result<SpaceMembership> {
         match self {
-            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey, channel, now).await,
+            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey, posting, now).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(p) => sqlite_groups::space_membership(p, group_id, pubkey).await,
         }

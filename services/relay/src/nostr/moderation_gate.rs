@@ -12,6 +12,7 @@
 //!     softer tier: writes are accepted and stored with a normal OK, but the
 //!     read paths (`db::moderation::pg_not_shadowed_predicate`, the live
 //!     broadcast filter in `connection.rs`) serve them only to the author.
+//!     A moderator's delete is the exception ([`hidden_by_shadow`]).
 //!
 //! Both tiers also apply to the account a connection is signed in as
 //! (NIP-42), not only to the event's author. A direct message is a kind-1059
@@ -30,6 +31,8 @@
 //!
 //! Pure decision here; the lookup lives in `db::moderation`.
 
+use std::collections::{HashSet, VecDeque};
+
 use crate::db::moderation::ModerationState;
 use crate::nostr::wrap_gate::KIND_GIFT_WRAP;
 
@@ -38,11 +41,50 @@ pub fn allowed_while_suspended(kind: i32) -> bool {
     matches!(kind, 5 | 62)
 }
 
+/// Kind 9005: a moderator deletes a message in a space.
+pub const KIND_MOD_DELETE: i32 = 9005;
+
+/// Is an event of this kind by a shadowed author kept from everyone else? A
+/// shadow covers what an account writes, not the spaces it looks after: the
+/// message a moderator deletes is gone for everyone, so the delete has to be
+/// seen too, by the members' apps and by the space's log.
+pub fn hidden_by_shadow(kind: i32) -> bool {
+    kind != KIND_MOD_DELETE
+}
+
 /// Is this write from a shadowed session one that must reach nobody, without
 /// the sender being told? True for a gift wrap to someone else. Their own copy
 /// of it (`self_published`) is stored, so their other devices show it as sent.
 pub fn drops_silently(kind: i32, state: &ModerationState, self_published: bool) -> bool {
     state.session_shadowed && kind == KIND_GIFT_WRAP && !self_published
+}
+
+/// How many dropped wraps the relay remembers.
+const DROPPED_WRAPS_KEPT: usize = 4096;
+
+/// Ids of the wraps dropped for shadowed sessions, the newest
+/// [`DROPPED_WRAPS_KEPT`]: one that is sent again is answered `duplicate:`,
+/// as a stored one would be.
+#[derive(Debug, Default)]
+pub struct DroppedWraps {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl DroppedWraps {
+    /// Note a dropped wrap. False when it had been dropped before.
+    pub fn note(&mut self, id: &str) -> bool {
+        if !self.ids.insert(id.to_string()) {
+            return false;
+        }
+        self.order.push_back(id.to_string());
+        if self.order.len() > DROPPED_WRAPS_KEPT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.ids.remove(&oldest);
+            }
+        }
+        true
+    }
 }
 
 /// The `OK false` reason for a write the operator has blocked, or None.
@@ -107,6 +149,26 @@ mod tests {
         assert!(!drops_silently(1059, &session, true), "their own copy is kept");
         assert!(!drops_silently(1, &session, false), "their notes are stored and shown to them");
         assert!(!drops_silently(1059, &ModerationState::default(), false));
+    }
+
+    #[test]
+    fn a_shadow_hides_what_is_written_not_what_is_moderated() {
+        assert!(!hidden_by_shadow(9005));
+        for kind in [0, 1, 5, 7, 9, 1111, 31683] {
+            assert!(hidden_by_shadow(kind), "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn a_wrap_dropped_twice_is_known_until_enough_others_came() {
+        let mut dropped = DroppedWraps::default();
+        assert!(dropped.note("a"));
+        assert!(!dropped.note("a"));
+        for i in 0..DROPPED_WRAPS_KEPT {
+            assert!(dropped.note(&format!("w{i}")));
+        }
+        assert_eq!(dropped.ids.len(), DROPPED_WRAPS_KEPT);
+        assert!(dropped.note("a"), "forgotten by now");
     }
 
     #[test]

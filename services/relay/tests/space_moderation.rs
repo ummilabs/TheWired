@@ -317,6 +317,47 @@ async fn a_channel_mute_covers_that_channel_only() {
     assert!(ok, "another channel: {why}");
 }
 
+/// The apps put the space on a reaction or a vote, but not the channel: it is
+/// where the message is that it answers.
+#[tokio::test]
+async fn a_channel_mute_covers_reactions_and_votes_there() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let until = now() + 600;
+    mute(&pool, &eve, Some(GENERAL), until).await;
+    let r = relay(pool);
+    let (mut as_owner, mut as_eve) = (Conn::new(Some(&owner.pubkey)), Conn::new(Some(&eve.pubkey)));
+    let (here, untagged, poll, elsewhere) = (
+        post(&owner, 9, Some(GENERAL), vec![], "here"),
+        post(&owner, 9, None, vec![], "an older client"),
+        post(&owner, 1068, Some(GENERAL), vec![], "a poll"),
+        post(&owner, 9, Some(RANDOM), vec![], "elsewhere"),
+    );
+    for ev in [&here, &untagged, &poll, &elsewhere] {
+        assert!(as_owner.publish(&r, ev).await.0);
+    }
+    let answer = |kind: i32, to: &str, text: &str| post(&eve, kind, None, vec![vec!["e".into(), to.into()]], text);
+
+    for (what, ev) in [
+        ("a reaction", answer(7, &here.id, "+")),
+        ("a reaction to an untagged message", answer(7, &untagged.id, "+")),
+        ("a vote", answer(1018, &poll.id, "")),
+    ] {
+        let (ok, why) = as_eve.publish(&r, &ev).await;
+        assert!(!ok, "{what} got through");
+        assert_eq!(why, format!("restricted: you are muted in this space until {until}"), "{what}");
+    }
+    // Somewhere else, or to something the relay doesn't hold.
+    for (what, ev) in [("another channel", answer(7, &elsewhere.id, "+")), ("unknown", answer(7, &"9".repeat(64), "+"))] {
+        let (ok, why) = as_eve.publish(&r, &ev).await;
+        assert!(ok, "{what}: {why}");
+    }
+    // Anyone who isn't muted there reacts as before.
+    let (ok, why) = as_owner.publish(&r, &post(&owner, 7, None, vec![vec!["e".into(), here.id.clone()]], "+")).await;
+    assert!(ok, "{why}");
+}
+
 /// A moderator who is muted can't use their tools either: the backend drops
 /// every permission but reading, and the relay's delete has to agree.
 #[tokio::test]
@@ -443,10 +484,45 @@ async fn a_shadowed_accounts_direct_messages_reach_only_itself() {
     assert_eq!(as_eve.publish(&r, &own_copy).await, (true, String::new()));
     assert!(!stored(&r.pool, &to_bob.id).await, "bob never gets it");
     assert!(stored(&r.pool, &own_copy.id).await, "eve's other devices show it as sent");
+    // Sent again, both are answered alike.
+    for ev in [&to_bob, &own_copy] {
+        assert_eq!(as_eve.publish(&r, ev).await, (true, "duplicate:".to_string()));
+    }
+    // Naming herself first doesn't make a message to bob her own copy.
+    let to_both = sign_event(&TestIdentity::from_seed(0x44), 1059, vec![p(&eve), p(&bob)], "sealed", now());
+    assert!(as_eve.publish(&r, &to_both).await.0);
+    assert!(!stored(&r.pool, &to_both.id).await);
     // The answer to a broken event is the honest one, as for anyone.
     let mut forged = wrap(&bob, 0x43);
     forged.content = "changed".into();
     assert!(!as_eve.publish(&r, &forged).await.0);
+}
+
+/// What a shadowed account writes reaches nobody, but the space it moderates
+/// still works: a message it deletes is gone, so everyone has to hear of it.
+#[tokio::test]
+async fn a_shadowed_moderators_delete_is_seen_by_everyone() {
+    let pool = pool_or_skip!();
+    let (owner, mia, bob) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    space(&pool, &owner, &[&mia, &bob]).await;
+    insert_role(&pool, SPACE, "mods", false, &["MANAGE_MESSAGES"], &[&mia.pubkey]).await.unwrap();
+    act_on(&pool, &mia, "shadowed").await;
+    let r = relay(pool);
+    let (mut as_mia, mut as_bob) = (Conn::new(Some(&mia.pubkey)), Conn::new(Some(&bob.pubkey)));
+    let spam = post(&bob, 9, Some(GENERAL), vec![], "spam");
+    let words = post(&mia, 9, Some(GENERAL), vec![], "nobody reads this");
+    let remove = post(&mia, 9005, None, vec![vec!["e".into(), spam.id.clone()]], "");
+    assert!(as_bob.publish(&r, &spam).await.0);
+    assert!(as_mia.publish(&r, &words).await.0);
+
+    let mut live = r.tx.subscribe();
+    let (ok, why) = as_mia.publish(&r, &remove).await;
+    assert!(ok, "{why}");
+    assert!(!stored(&r.pool, &spam.id).await);
+    assert_eq!(live.try_recv().expect("sent to live subscribers").id, remove.id);
+
+    let filter = format!(r##"{{"kinds":[9,9005],"#h":["{SPACE}"]}}"##);
+    assert_eq!(as_bob.read(&r, &filter).await, vec![remove.id.clone()], "the delete, not the words");
 }
 
 // ── undoing a takedown ──────────────────────────────────────────────────

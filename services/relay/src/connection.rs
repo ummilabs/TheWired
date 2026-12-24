@@ -779,7 +779,9 @@ pub async fn handle_connection(
                             continue;
                         }
                         // Shadowed author (migration 008): only they see it live.
-                        if state.is_shadowed_for(&event.pubkey, ctx.authed) {
+                        if crate::nostr::moderation_gate::hidden_by_shadow(event.kind)
+                            && state.is_shadowed_for(&event.pubkey, ctx.authed)
+                        {
                             continue;
                         }
                         let subs = subscriptions.lock().await;

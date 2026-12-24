@@ -92,14 +92,36 @@ fn channel_of(event: &Event) -> Option<&str> {
         .filter(|v| !v.is_empty())
 }
 
-/// The channel an event is being posted in, for rules about its author (a mute
-/// in one channel): the same reading as [`channel_visible`]. A kind that
-/// clients don't file under the default chat channel belongs to none.
-pub fn posting_channel(event: &Event) -> ChannelRef {
-    match channel_of(event) {
-        Some(id) => ChannelRef::Tagged(id.to_string()),
-        None if UNTAGGED_CHAT_KINDS.contains(&event.kind) => ChannelRef::DefaultChat,
-        None => ChannelRef::Unscoped,
+/// Kinds that answer a message and don't say which channel it is in: reactions
+/// and poll votes.
+pub const ANSWER_KINDS: [i32; 2] = [7, 1018];
+
+/// Where an event is being posted, for rules about its author (a mute in one
+/// channel).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Posting {
+    /// The channel it names or is filed under: the same reading as
+    /// [`channel_visible`]. A kind that clients don't file under the default
+    /// chat channel belongs to none.
+    pub channel: ChannelRef,
+    /// The messages an untagged reaction or vote answers: it is posted
+    /// wherever they were.
+    pub answers: Vec<String>,
+}
+
+impl Posting {
+    pub fn of(event: &Event) -> Self {
+        let channel = match channel_of(event) {
+            Some(id) => ChannelRef::Tagged(id.to_string()),
+            None if UNTAGGED_CHAT_KINDS.contains(&event.kind) => ChannelRef::DefaultChat,
+            None => ChannelRef::Unscoped,
+        };
+        let answers = if channel == ChannelRef::Unscoped && ANSWER_KINDS.contains(&event.kind) {
+            event.get_tag_values("e")
+        } else {
+            Vec::new()
+        };
+        Posting { channel, answers }
     }
 }
 
@@ -197,7 +219,7 @@ pub fn pg_channel_limits_sql(pk: &str, with_channels: bool) -> String {
 /// when there is none. `strict`: in the default lax mode the path unwraps the
 /// nested tag arrays and yields the string "channel" instead of the tag.
 /// Malformed entries (not arrays) are skipped, never an error.
-const PG_CHANNEL_TAG: &str = "jsonb_path_query_first(tags, 'strict $[*] ? (@[0] == \"channel\")')";
+pub(crate) const PG_CHANNEL_TAG: &str = "jsonb_path_query_first(tags, 'strict $[*] ? (@[0] == \"channel\")')";
 
 /// Postgres predicate over `relay.events` (unqualified columns): the row is
 /// not withheld from the reader `{pk}` by [`channel_visible`]'s rules. Rows

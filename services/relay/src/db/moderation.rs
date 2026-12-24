@@ -7,6 +7,8 @@
 use sqlx::PgPool;
 use std::collections::HashSet;
 
+use crate::nostr::moderation_gate::KIND_MOD_DELETE;
+
 /// What the operator has said about an event / its author.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ModerationState {
@@ -68,17 +70,14 @@ pub async fn shadowed_pubkeys(pool: &PgPool) -> anyhow::Result<HashSet<String>> 
 }
 
 /// SQL predicate (no binds) that hides shadowed authors' rows from every
-/// reader but the author. `pk_expr` is the SQL expression for the reader's
-/// pubkey, or None for an anonymous connection. Shared by the stored-query
-/// path and NIP-50 search so the two cannot drift.
+/// reader but the author (`moderation_gate::hidden_by_shadow` in SQL).
+/// `pk_expr` is the SQL expression for the reader's pubkey, or None for an
+/// anonymous connection. Shared by the stored-query path and NIP-50 search so
+/// the two cannot drift.
 pub fn pg_not_shadowed_predicate(pk_expr: Option<&str>) -> String {
-    match pk_expr {
-        Some(pk) => format!(
-            "(pubkey = {pk} OR NOT EXISTS (SELECT 1 FROM relay.suspended_pubkeys s \
-             WHERE s.pubkey = relay.events.pubkey AND s.lifted_at IS NULL AND s.mode = 'shadowed'))"
-        ),
-        None => "NOT EXISTS (SELECT 1 FROM relay.suspended_pubkeys s \
-                 WHERE s.pubkey = relay.events.pubkey AND s.lifted_at IS NULL AND s.mode = 'shadowed')"
-            .to_string(),
-    }
+    let own = pk_expr.map(|pk| format!("pubkey = {pk} OR ")).unwrap_or_default();
+    format!(
+        "({own}kind = {KIND_MOD_DELETE} OR NOT EXISTS (SELECT 1 FROM relay.suspended_pubkeys s \
+         WHERE s.pubkey = relay.events.pubkey AND s.lifted_at IS NULL AND s.mode = 'shadowed'))"
+    )
 }

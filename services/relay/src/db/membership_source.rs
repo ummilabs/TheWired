@@ -23,8 +23,8 @@
 use sqlx::PgPool;
 use std::collections::HashSet;
 
+use crate::nostr::channel_gate::{Posting, PG_CHANNEL_TAG};
 use crate::nostr::membership_gate::SpaceMembership;
-use crate::nostr::mod_delete::ChannelRef;
 
 /// SQL condition: the account `{pk}` has an active ban in the space `{space}`
 /// (both are SQL expressions).
@@ -86,11 +86,13 @@ pub async fn is_banned(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::R
 
 /// The author's standing for the publish gate: does the relay know this id at
 /// all (`app.spaces` ∪ `relay.groups`), is the pubkey a member
-/// (`app.space_members` ∪ `relay.group_members`), and may they post in
-/// `channel` right now (`app.bans`, `app.timed_mutes`)?
+/// (`app.space_members` ∪ `relay.group_members`), and may they post `posting`
+/// right now (`app.bans`, `app.timed_mutes`)?
 ///
 /// A mute without a channel covers the whole space; one with a channel covers
-/// that channel only. When several apply, the longest is reported.
+/// that channel only, reactions to its messages and votes in its polls
+/// included. When several apply, the longest is reported. The answered messages
+/// are looked up only for someone who is muted in a channel.
 ///
 /// An id that exists in neither world is [`SpaceMembership::Unknown`] and is
 /// ignored by the all-of gate (the space may be hosted on another relay).
@@ -98,10 +100,13 @@ pub async fn space_membership(
     pool: &PgPool,
     group_id: &str,
     pubkey: &str,
-    channel: &ChannelRef,
+    posting: &Posting,
     now: i64,
 ) -> anyhow::Result<SpaceMembership> {
-    let (channel_id, default_chat) = channel.bind_values();
+    const DEFAULT_CHAT: &str = "(SELECT c.id FROM app.space_channels c \
+                     WHERE c.space_id = $1 AND c.is_default AND c.type = 'chat' \
+                     ORDER BY c.position LIMIT 1)";
+    let (channel_id, default_chat) = posting.channel.bind_values();
     let sql = format!(
         "SELECT \
             (EXISTS (SELECT 1 FROM app.spaces WHERE id = $1) \
@@ -111,11 +116,10 @@ pub async fn space_membership(
             {banned}, \
             (SELECT MAX(t.expires_at) FROM app.timed_mutes t \
               WHERE t.space_id = $1 AND t.pubkey = $2 AND t.expires_at > $5 \
-                AND (t.channel_id IS NULL OR t.channel_id = CASE WHEN $4 THEN ( \
-                    SELECT c.id FROM app.space_channels c \
-                     WHERE c.space_id = $1 AND c.is_default AND c.type = 'chat' \
-                     ORDER BY c.position LIMIT 1 \
-                ) ELSE $3::text END))",
+                AND (t.channel_id IS NULL \
+                     OR t.channel_id = CASE WHEN $4 THEN {DEFAULT_CHAT} ELSE $3::text END \
+                     OR t.channel_id IN (SELECT COALESCE(NULLIF({PG_CHANNEL_TAG} ->> 1, ''), {DEFAULT_CHAT}) \
+                                           FROM relay.events WHERE id = ANY($6))))",
         banned = pg_banned("$1", "$2"),
     );
     let (known, member, banned, muted_until): (bool, bool, bool, Option<i64>) = sqlx::query_as(&sql)
@@ -124,6 +128,7 @@ pub async fn space_membership(
         .bind(channel_id)
         .bind(default_chat)
         .bind(now)
+        .bind(&posting.answers)
         .fetch_one(pool)
         .await?;
     Ok(match (known, member, banned, muted_until) {

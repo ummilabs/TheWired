@@ -60,6 +60,8 @@ pub struct AppState {
     /// [`SHADOW_REFRESH_INTERVAL`] and primed on the EVENT path, so a lift
     /// takes at most one interval to reach live subscribers.
     pub shadowed: std::sync::RwLock<std::collections::HashSet<String>>,
+    /// Direct messages dropped for shadowed sessions (`nostr::moderation_gate`).
+    pub dropped_wraps: std::sync::Mutex<crate::nostr::moderation_gate::DroppedWraps>,
     /// Community authors (`db::community`), the live fan-out's copy of what
     /// the stored query joins (`relay.community_authors`). `None` means no
     /// community — everyone: the embedded relay, or a Postgres relay before
@@ -296,6 +298,7 @@ pub async fn run(config: Config, pool: Db) -> anyhow::Result<()> {
         ip_last_connect: std::sync::Mutex::new(HashMap::new()),
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
     });
 
@@ -489,6 +492,7 @@ pub async fn run_embedded(
         ip_last_connect: std::sync::Mutex::new(HashMap::new()),
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
     });
 
