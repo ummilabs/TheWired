@@ -1,7 +1,7 @@
 /**
  * `fetch` for engines on this computer, carried over IPC: the native side makes
- * the HTTP call and streams the answer back. A packaged app's page may not
- * connect to loopback, and with this it does not need to.
+ * the HTTP call and streams the answer back. In a packaged app the HTTP plugin
+ * is not allowed to reach loopback, and with this it does not need to be.
  *
  * Two native commands answer the same way:
  *   - `llm_request`: the built-in engine. Its address and key are known to the

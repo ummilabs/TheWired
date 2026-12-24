@@ -4,7 +4,7 @@ import type { ChatChunk } from "../engine/types";
 /**
  * Ollama and LM Studio in a packaged app.
  *
- * The two ways out of the page behave as they do there: the HTTP plugin refuses
+ * Both ways a request can take behave as they do there: the HTTP plugin refuses
  * anything but https (its scope in `capabilities/localhost.json`), and
  * `llm_local_request` reaches this computer only, at three fixed routes (what
  * `src-tauri/src/llm/local.rs` allows; its own tests cover the native side).

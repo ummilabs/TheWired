@@ -1,11 +1,11 @@
 /**
  * HTTP transport for LLM engines.
  *
- *   - Desktop, an engine on this computer (Ollama, LM Studio, …): over IPC. The
- *     packaged app may fetch over https only, so the native side makes the call
- *     and decides what may be asked (`ipcFetch.ts`). `tauri dev`, where the page
- *     could reach loopback itself, takes the same path on purpose: what works
- *     there works in a release.
+ *   - Desktop, an engine on this computer (Ollama, LM Studio, …): over IPC. In a
+ *     packaged app the HTTP plugin may fetch over https only, so the native side
+ *     makes the call and decides what may be asked (`ipcFetch.ts`). `tauri dev`,
+ *     where the plugin could reach loopback, takes the same path on purpose: what
+ *     works there works in a release.
  *   - Desktop, everything else (cloud APIs, web search): the native HTTP plugin,
  *     which bypasses browser CORS and sends arbitrary headers.
  *   - Web: the browser's `fetch`.

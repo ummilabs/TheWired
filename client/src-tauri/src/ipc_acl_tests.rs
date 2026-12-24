@@ -153,10 +153,11 @@ fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
 }
 
 #[test]
-fn the_built_app_fetches_over_https_only() {
+fn the_http_scope_of_the_built_app_is_https_only() {
     // A loopback entry here would give every script in the page all of this
-    // computer's ports, with any path, method and header. A local AI engine is
-    // asked through `llm_local_request` instead (src/llm/local.rs).
+    // computer's ports, with any path, method and header, and every answer. A
+    // local AI engine is asked through `llm_local_request` instead
+    // (src/llm/local.rs).
     let cap = capability(include_str!("../capabilities/localhost.json"));
     let http = cap["permissions"]
         .as_array()

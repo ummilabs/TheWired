@@ -260,8 +260,9 @@ production origin `http://localhost:14420`, production CSP and capabilities, no 
 engine commands pass the ACL; a chat sent with the engine stopped starts it and streams the reply
 over IPC (usage reported); a read-tool call works; Stop ends the stream and the engine goes idle; a
 killed engine restarts and chat works again; quit leaves nothing behind. In the same build the
-webview's own HTTP client is refused on the engine's port ("url not allowed on the configured
-scope") while an HTTPS control request succeeds, i.e. IPC is the only route and it works.
+HTTP plugin is refused on the engine's port ("url not allowed on the configured scope") while an
+HTTPS control request succeeds. (The page's own `fetch` is another matter, see "What a hostile script
+in the page could do with it" below. It has no key, and the engine answers no question without one.)
 
 ### Remaining for Phase 2 (not done)
 - **Windows.** Upstream archives are `.zip`; no asset is wired, so the tier reports "not available
@@ -281,16 +282,18 @@ scope") while an HTTPS control request succeeds, i.e. IPC is the only route and 
 ## ✅ DONE — Local engines over IPC
 Ollama, LM Studio and any other OpenAI-compatible server the person runs on this computer.
 
-A built app's HTTP permission covers `https` only (`capabilities/localhost.json`), so its page cannot
-reach `http://localhost:11434`. Tier 1 therefore worked in `tauri dev` and in a browser, and nowhere
-else. Now `engineFetch` hands every request for this computer to the command `llm_local_request`, and
-Rust makes the HTTP call (`src-tauri/src/llm/local.rs`). `tauri dev` goes the same way on purpose: what
-works there works in a release.
+The desktop app asked them through the HTTP plugin, and a built app's permission there covers `https`
+only (`capabilities/localhost.json`), so `http://localhost:11434` was refused. Tier 1 therefore worked
+in `tauri dev` and in a browser, and nowhere else. Now `engineFetch` hands every request for this
+computer to the command `llm_local_request`, and Rust makes the HTTP call
+(`src-tauri/src/llm/local.rs`). `tauri dev` goes the same way on purpose: what works there works in a
+release.
 
 A loopback entry in the HTTP scope would have been one line. It would also have given every script in
-the page every port of this computer, with any path, method, header and body. With the command the
-page names a port and picks one of three questions. `ipc_acl_tests.rs` fails if anything but `https`
-enters that scope.
+the page every port of this computer, with any path, method, header and body, and every answer. With
+the command the page names a port and picks one of three questions. `ipc_acl_tests.rs` fails if
+anything but `https` enters that scope. The page's own `fetch` was no way out either: it gets through
+on some systems only (below), and reads an answer only if the engine allows web pages.
 
 ### What Rust decides
 - **Where to.** This computer and nowhere else. The command has no host argument, and `localhost` is
@@ -315,17 +318,13 @@ Injected script is a disaster with or without this command: it can ask the signe
 command adds to that:
 
 It **could**
-- tell whether something listens on 16 ports of its choice, and whether that is an AI engine. (The
-  first it can already find out: the content policy lets the page open `ws:` connections anywhere, this
-  computer included.)
+- tell whether something listens on 16 ports of its choice, and whether that is an AI engine
 - read the engine's list of models, chat with them and read the answers. That costs computing time. It
   costs money if the program on the port passes questions on to a paid service.
 - do the same with any other program here that answers these three routes without a key, as every
   program on this computer can.
 
-(Getting data out is not on the list: the page may fetch any `https` address already.)
-
-It **could not**
+With the command it **could not**
 - reach another computer, by address, name, proxy or redirect
 - use another route, such as Ollama's for downloading, copying or deleting models
 - send a header, a cookie or a key
@@ -336,6 +335,15 @@ It **could not**
 - learn the built-in engine's port or key
 
 Each of these has a test in `llm/local.rs` that fails without it. Keep that file and this list in step.
+
+What it can do **without the command**, so that nobody takes the list above for more than it is:
+- send data to any `https` address, and open a `ws:` connection to any address, this computer included.
+  The content policy allows both, for media and for relays.
+- on macOS, send plain `http` requests to this computer, to nearly any port and any path. WebKit takes
+  `ws:` in the policy as permission for `http:` too, as the CSP standard says, so expect the same on
+  Linux; WebView2 on Windows does not. The browser's rules still apply: the page reads an answer only
+  from a server that allows pages from `http://localhost`. Ollama does, unless it is told otherwise.
+  What the command adds there is an engine that allows no web page.
 
 ### Client
 - `engine/httpFetch.ts` picks the way by the address: `http` on this computer goes over IPC, `https` to
@@ -355,7 +363,7 @@ Each of these has a test in `llm/local.rs` that fails without it. Keep that file
 ## ⏭ REMAINING PHASES
 
 ### Phase 3 — Image + audio engines
-Remote (DALL·E/Stability/fal/Replicate/ElevenLabs/MusicGen) = pure TS HTTP via `engineFetch`. Local (ComfyUI :8188 / A1111 :7860) = detect + HTTP: a packaged app reaches loopback only through `llm_local_request`, so each route they need goes into its table first (with its own limits, and a second look at what a hostile script gains); optional download/spawn reuses Phase-2 commands. Implement `imageProvider`/`audioProvider` (same `LLMProvider`, yield `image`/`audio` chunks — already in `ChatChunk`). Pipe into artifacts + publish-out (upload via `lib/api/blossom.ts`; consider kind:20).
+Remote (DALL·E/Stability/fal/Replicate/ElevenLabs/MusicGen) = pure TS HTTP via `engineFetch`. Local (ComfyUI :8188 / A1111 :7860) = detect + HTTP: the desktop app asks loopback through `llm_local_request`, so each route they need goes into its table first (with its own limits, and a second look at what a hostile script gains); optional download/spawn reuses Phase-2 commands. Implement `imageProvider`/`audioProvider` (same `LLMProvider`, yield `image`/`audio` chunks — already in `ChatChunk`). Pipe into artifacts + publish-out (upload via `lib/api/blossom.ts`; consider kind:20).
 
 ### Phase 4 — In-process mistral.rs
 `llm_infer_stream(prompt, model, Channel<TokenChunk>)` behind cargo `mistral` feature (default off). Evaluate mac-Metal-default-on hedge. `inProcessRust.ts` provider slot already reserved.

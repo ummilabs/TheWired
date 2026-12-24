@@ -1,13 +1,13 @@
 //! Engines the person runs themselves (Ollama, LM Studio, any other
 //! OpenAI-compatible server on this computer), asked on the webview's behalf.
 //!
-//! A packaged app's HTTP permission covers `https` only, so the webview cannot
-//! reach a server on loopback. Widening that permission would hand every script
-//! in the page the whole of loopback: any port, path, method and header. Here
-//! the page names a port and one of three fixed questions, and this module
-//! decides the rest: the address (loopback, never looked up), that an answer
-//! cannot send the request elsewhere, how long and how large an answer may be,
-//! and that only an engine's answer is passed back.
+//! A packaged app's HTTP permission covers `https` only, so the HTTP plugin
+//! refuses a server on loopback. Widening that permission would hand every
+//! script in the page the whole of loopback: any port, path, method and header,
+//! and every answer. Here the page names a port and one of three fixed
+//! questions, and this module decides the rest: the address (loopback, never
+//! looked up), that an answer cannot send the request elsewhere, how long and
+//! how large an answer may be, and that only an engine's answer is passed back.
 //!
 //! What a script in the page could still do with this is written down in
 //! docs/AI_ENGINE.md, "Local engines over IPC". Keep the two in step.

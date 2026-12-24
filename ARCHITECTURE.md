@@ -1670,7 +1670,7 @@ A **toggleable** AI assistant (Settings → Features, default off). Full status 
 
 Behind ONE OpenAI-compatible HTTP adapter:
 
-1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost. In the desktop app they are asked over IPC (`src-tauri/src/llm/local.rs`): a built app's page may fetch over https only.
+1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost. In the desktop app they are asked over IPC (`src-tauri/src/llm/local.rs`): the HTTP plugin's permission in a built app covers https only.
 2. **Managed** — `llama-server` download-on-enable (native `src-tauri/src/llm.rs`), also asked over IPC. mistral.rs is the deferred in-process tier (Phase 4).
 3. **Cloud** — Claude / OpenAI / OpenRouter / DeepSeek / Kimi (BYO key).
 
