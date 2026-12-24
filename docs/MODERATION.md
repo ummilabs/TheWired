@@ -73,7 +73,7 @@ question, so a ban holds even while a membership row is still there.
 |---|---|---|
 | Publish to the relay | refused (`nostr/membership_gate.rs`) | refused, except kinds 5, 9022 and 1984 |
 | Read from the relay (REQ, search) | nothing of the space (`db/membership_source.rs`) | unchanged |
-| Live subscription already open | stops as soon as the backend's kind 20900 nudge clears the membership cache; 30 s at worst | unchanged |
+| Live subscription already open | stops with the backend's kind 20900 nudge, in a relay group with the removal itself (9001); 30 s at worst | unchanged |
 | A message that @mentions them | not served, no push | unchanged |
 | Relay join request (9021), being added (9000) | refused while banned | – |
 | Join, invite, own space list, member list, space API | refused or left out (banned); open again after a kick | reads open; anything that needs a permission is refused |

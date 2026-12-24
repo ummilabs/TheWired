@@ -125,6 +125,8 @@ The initial Phase 2 cache only refreshed on AUTH (initial connect + every reconn
 
 This was chosen over the "refresh on inbound `kind:9000/9001/9021/9022` membership events" idea floated earlier — that approach races the backend `relayIngester` (the relay broadcasts the membership event before `app.space_members` is updated, so an immediate re-query reads stale data). The TTL + authoritative-publish split sidesteps the race entirely.
 
+**Since then both worlds end the cache early**, and the 30 s are only what is left when that goes missing. The backend sends its kind 20900 nudge *after* it has written `app.space_members`, which settles the race above. The relay's own groups never had it: `relay.group_members` is changed before the relay broadcasts a `kind:9000/9001/9021/9022`, so that event ends the view of the person it moves (`connection.rs::moves_reader`).
+
 ### Tests
 
 - **Unit tests** in `services/relay/src/connection.rs::tests` — eight tests covering: public events visible to anonymous, anonymous blocked from protected, author always sees own, p-tagged sees event, **space member sees h-tagged broadcast (the fix)**, **non-member blocked from h-tagged broadcast**, **empty memberships block other authors' h-tagged events**, visibility-tagged falls back to author/p-tag without h-tag.
