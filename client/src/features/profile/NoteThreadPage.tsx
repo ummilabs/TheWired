@@ -28,6 +28,8 @@ import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
 import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { useAskAI, useCanAskAI } from "@/features/ai/context/useAskAI";
+import { buildThreadContext } from "@/features/ai/context/aiContext";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -175,6 +177,8 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
   const displayName = profile?.display_name || profile?.name || event.pubkey.slice(0, 12) + "...";
   const quoteRef = useMemo(() => parseQuoteRef(event), [event]);
   const { media, text: cleanedContent, musicRefs } = useMusicNote(event);
+  const askAI = useAskAI();
+  const canAskAI = useCanAskAI(event);
 
   const engagementRef = useEngagementReporter(event.id, 0);
 
@@ -237,6 +241,7 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
         onLike={actions.like}
         onQuote={() => setShowQuoteComposer((v) => !v)}
         onZap={() => openZap({ recipientPubkey: event.pubkey, event })}
+        onAskAI={canAskAI ? () => askAI(buildThreadContext(event.id)) : undefined}
       />
 
       {showReplyComposer && (

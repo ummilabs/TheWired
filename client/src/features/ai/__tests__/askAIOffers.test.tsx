@@ -5,9 +5,19 @@ import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
 
 /**
- * Where "Ask AI" is offered: in the menus below, with the feature on,
+ * Where "Ask AI" is offered: on the pages and menus below, with the feature on,
  * and never for an encrypted space. What it hands over is read from the store.
  */
+vi.hoisted(() => {
+  globalThis.WebSocket = class {
+    readyState = 0;
+    send() {}
+    close() {}
+    addEventListener() {}
+    removeEventListener() {}
+  } as unknown as typeof WebSocket;
+});
+vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: () => {} }) }));
 vi.mock("@/features/spaces/useSpace", () => ({ useSpace: () => ({ deleteSpace: () => {} }) }));
 vi.mock("@/features/spaces/usePermissions", () => ({ usePermissions: () => ({ can: () => false }) }));
 vi.mock("@/features/spaces/InviteGenerateModal", () => ({ InviteGenerateModal: () => null }));
@@ -17,10 +27,11 @@ import { store, resetAll } from "@/store";
 import { FEATURE_AI, setFeatureEnabled } from "@/store/slices/featuresSlice";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setActiveSpace, setChannels } from "@/store/slices/spacesSlice";
-import { addEvent, indexChatMessage } from "@/store/slices/eventsSlice";
+import { addEvent, indexChatMessage, indexReply } from "@/store/slices/eventsSlice";
 import { ChatMessageContextMenu } from "@/features/chat/ChatMessageContextMenu";
 import { ChannelContextMenu } from "@/features/spaces/ChannelContextMenu";
 import { SpaceContextMenu } from "@/features/spaces/SpaceContextMenu";
+import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 
 const ME = "a".repeat(64);
 const PLAIN = "plainspace";
@@ -121,5 +132,36 @@ describe.each(MENUS)("the menu of %s", (_what, name, menu) => {
     store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: false }));
     show(menu(PLAIN, enter(PLAIN)));
     expect(screen.queryByText(name)).toBeNull();
+  });
+});
+
+describe("the page of a note", () => {
+  const ASK = "Ask AI about this thread";
+
+  function thread(rootTags: string[][] = []): NostrEvent {
+    const root = event(1, "shall we meet?", rootTags);
+    const reply = event(1, "yes, at noon", [["e", root.id, "", "root"]]);
+    store.dispatch(addEvent(root));
+    store.dispatch(addEvent(reply));
+    store.dispatch(indexReply({ parentEventId: root.id, eventId: reply.id }));
+    return root;
+  }
+
+  it("hands the note and its replies to a new chat", () => {
+    show(<NoteThreadPage noteId={thread().id} />);
+    fireEvent.click(screen.getByTitle(ASK));
+    const context = store.getState().ai.pendingContext;
+    expect(context?.kind).toBe("thread");
+    expect(context?.text).toMatch(/shall we meet\?[\s\S]*yes, at noon/);
+  });
+
+  it("offers nothing while the feature is off, or for content of an encrypted space", () => {
+    const sealed = show(<NoteThreadPage noteId={thread([["h", SEALED]]).id} />);
+    expect(screen.queryByTitle(ASK)).toBeNull();
+    sealed.unmount();
+
+    store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: false }));
+    show(<NoteThreadPage noteId={thread().id} />);
+    expect(screen.queryByTitle(ASK)).toBeNull();
   });
 });
