@@ -48,11 +48,13 @@ async function join(pubkey: string) {
   await db.insert(spaceMembers).values({ spaceId: "s", pubkey });
 }
 
-/** Everything happened this much longer ago. */
+/** Everything happened this much longer ago, and a second more: the database
+ *  may run on a clock of its own, a little behind the one of this process. */
 async function pass(ms: number) {
+  const seconds = ms / 1000 + 1;
   await db.update(nip05Checks).set({
-    dueAt: sql`${nip05Checks.dueAt} - ${ms / 1000} * interval '1 second'`,
-    confirmedAt: sql`${nip05Checks.confirmedAt} - ${ms / 1000} * interval '1 second'`,
+    dueAt: sql`${nip05Checks.dueAt} - ${seconds} * interval '1 second'`,
+    confirmedAt: sql`${nip05Checks.confirmedAt} - ${seconds} * interval '1 second'`,
   });
 }
 
