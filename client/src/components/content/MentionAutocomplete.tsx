@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/ui/Avatar";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { Kind0Profile } from "@/types/profile";
 import { useListKeys } from "./useListKeys";
@@ -78,11 +79,7 @@ export function MentionAutocomplete({
                 <div className="truncate text-xs text-muted">@{r.profile.name}</div>
               )}
             </div>
-            {r.profile.nip05 && (
-              <span className="truncate text-xs text-faint max-w-[100px]">
-                {r.profile.nip05}
-              </span>
-            )}
+            <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} orKey className="max-w-1/2 text-right text-xs" />
           </button>
         );
       })}

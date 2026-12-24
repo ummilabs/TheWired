@@ -947,7 +947,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `analytics` | View counts, engagement metrics |
 | `insights` | Artist analytics dashboard (plays, listener stats, chart data) |
 | `content` | Media upload handling, content metadata |
-| `profiles` | Profile cache and resolution |
+| `profiles` | Profile cache and resolution. `nip05State` says whether the profile's NIP-05 address is confirmed. Reading never has a domain asked; `POST /profiles/batch` with `checkNip05`, signed, has the addresses checked that are due (`nip05Due`) |
 | `music` | Audio/cover upload, music CRUD, delete |
 | `proposals` | Music proposal (draft edit) submission and review |
 | `revisions` | Track revision history |
@@ -999,6 +999,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `transcodeWorker` | Queue-driven | Transcodes uploaded media (HLS variants); gated by `TRANSCODE_WORKER`/`TRANSCODE_ENQUEUE` env flags. |
 | `trendingComputer` | Every 5 minutes | Scores events using `(zap_count*10 + reaction_count*3 + view_count + comment_count*5 + log2(zap_sats)*2) * time_decay`. 4 periods (1h/6h/24h/7d), top 100 per period to `trending_snapshots` + Redis sorted sets. Includes music kinds 31683/33123 → `trending:music:tracks` and `trending:music:albums`. |
 | `profileRefresher` | Every hour | Finds profiles with `fetched_at > 24h` (limit 50), batch-fetches kind:0 from relay, upserts into `cached_profiles` + Meilisearch. |
+| `nip05Checker` | Every 30 seconds | Asks the domains of foreign NIP-05 addresses whether they name the profile's key (`lib/nip05Check.ts`): for the people of this platform (who used one of the apps or is in a space), and for an address somebody signed in has on screen. At most 40 checks a pass, shared out fairly (`Places` in `nip05CheckService.ts`), 5 of one domain, 4 domains at once. A confirmed address is checked again after a day; any other answer after 5 minutes, then three times as long each time, up to a day. A denial counts at once. When the domain does not answer, or not with a list of names, a confirmation still counts for 7 days and then reads as unknown, never as wrong. |
 | `notificationDispatcher` | Every 30 seconds | Queries unsent `notification_queue` (limit 100), sends via `web-push` with VAPID, removes 410 Gone subscriptions. |
 | `analyticsAggregator` | Every 24 hours | Aggregates yesterday's relay events by space into `space_activity_daily`. Rolls up per-member engagement. Updates `spaces.messages_last_24h` and `active_members_24h`. |
 | `discoveryScoreComputer` | Every 15 minutes | Computes `discovery_score = members*2 + active24h*5 + messages24h + recency_boost` for listed spaces. Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). |
@@ -1046,6 +1047,7 @@ app.music_plays             -- Per-user listening history
 app.listing_requests        -- Space listing request queue for /discover
 app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, user_count)
 app.onboarding_state        -- Profile wizard completion + app tour progress
+app.nip05_checks            -- What a foreign domain said about a profile's NIP-05 address (confirmed / mismatch / unknown), and when it is asked again [migration 0064]
 app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
 app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
@@ -1190,8 +1192,8 @@ A pseudo-space rendered at the top of the sidebar (UI label "Feed") that aggrega
 - Cross-indexes notes with media URLs into the media feed
 - Uses the same pagination + keep-alive panel infrastructure as real spaces
 - `useSpace` has `FRIENDS_FEED_ID` branches in `selectSpace`, `selectChannel`, `resolveActiveChannel`
-- **Visibility filtering** happens at the selector layer (`features/friends/friendsFeedSelectors.ts` composing downstream of the space selectors, reactive to unmute): NIP-51 muted pubkeys + muted words (kind:10000) and a local-only "hidden accounts" list are filtered out of all three channels
-- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words/accounts (read-modify-write kind:10000 with a not-yet-loaded wipe guard)
+- **Visibility filtering** happens at the selector layer, so an unmute shows events again at once: the space selectors leave out what the mute list (kind:10000) hides, through the one check the whole app uses (`lib/content/muted.ts`), and `features/friends/friendsFeedSelectors.ts` downstream of them leaves out the local-only "hidden accounts", in all three channels
+- **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words, hashtags, accounts and threads (`setMuted` in `features/mutes/`: the newest list on the relays is changed, never rebuilt)
 - The notes channel embeds the reusable `NoteComposer` (root-note publishing), and reply/repost/quote actions work in the Feed and read-only spaces (`useNoteActions` — interactions broadcast to write relays; only read-write space posts target the host relay)
 
 ## 7.12 Onboarding & Multi-Account

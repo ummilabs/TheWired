@@ -4,6 +4,7 @@ import { db } from "../db/connection.js";
 import { notificationPreferences, watchedBy } from "../db/schema/notifications.js";
 import { eq, sql } from "drizzle-orm";
 import { validate, hexId } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const spaceMode = z.enum(["all", "mentions", "nothing"]);
 
@@ -61,8 +62,8 @@ export const DEFAULT_PREFERENCES = {
 export const notificationsRoutes: FastifyPluginAsync = async (server) => {
   /** GET /notifications/preferences */
   server.get("/preferences", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const rows = await db
       .select()
@@ -101,8 +102,8 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
   /** PUT /notifications/preferences — partial upsert. `watchedPubkeys`
    *  rewrites the watched_by inverted index in the same transaction. */
   server.put("/preferences", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(preferencesBody, request.body, reply);
     if (!body) return;

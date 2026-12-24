@@ -71,6 +71,22 @@ function offenders(matches: (spec: string) => boolean, allowed: (rel: string) =>
   return out;
 }
 
+/** The files the entry reaches by static imports: what the startup bundle holds. */
+function startupFiles(): Set<string> {
+  const texts = new Map(FILES.map((f) => [f.rel, f.text]));
+  const reached = new Set(["main.tsx"]);
+  // A Set hands out what is added while it is walked.
+  for (const rel of reached) {
+    for (const { spec } of staticValueImports(texts.get(rel) ?? "")) {
+      if (!/^(@\/|\.)/.test(spec)) continue;
+      const path = new URL(spec.replace(/^@\//, "/"), `file:///${rel}`).pathname.slice(1);
+      const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((f) => texts.has(f));
+      if (file) reached.add(file);
+    }
+  }
+  return reached;
+}
+
 describe("the import scanner itself", () => {
   it("tells value imports from type-only and dynamic ones", () => {
     const sample = [
@@ -278,6 +294,47 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   });
 });
 
+describe("the report dialog stays out of the startup bundle", () => {
+  it("is loaded in one place, on demand", () => {
+    const isDialog = (s: string) => s.endsWith("/ReportDialog");
+    const provider = "features/reports/ReportProvider.tsx";
+    expect(offenders(isDialog, () => false)).toEqual([]);
+    expect(dynamicOffenders(isDialog, (rel) => rel === provider)).toEqual([]);
+    const file = FILES.find((f) => f.rel === provider);
+    expect(file && dynamicImports(file.text)).toContain("./ReportDialog");
+  });
+
+  it("is the only one that sends a report", () => {
+    const isSender = (s: string) => s.endsWith("/sendReport");
+    expect(offenders(isSender, (rel) => rel === "features/reports/ReportDialog.tsx")).toEqual([]);
+    expect(dynamicOffenders(isSender, () => false)).toEqual([]);
+  });
+});
+
+describe("what writes the person's own lists stays out of the startup bundle", () => {
+  // `ownListWriters` is loaded with the first change, or for the encrypted half
+  // of a list. A writer is named for its list: muteListWrite, pinListWrite.
+  const isWriter = (s: string) => /(^|\/)(\w+ListWrite|ownListWriters|privateHalf)$/.test(s);
+  const inChunk = (rel: string) => rel === "lib/nostr/ownListWriters.ts" || rel.endsWith("ListWrite.ts");
+
+  it("the scanner sees them", () => {
+    expect(offenders(isWriter, () => false).length).toBeGreaterThan(3);
+    expect(dynamicOffenders(isWriter, () => false).length).toBeGreaterThan(1);
+  });
+
+  it("only they import each other: everything else loads them on demand", () => {
+    expect(offenders(isWriter, inChunk)).toEqual([]);
+  });
+});
+
+describe("bringing a note to the people it names stays out of the startup bundle", () => {
+  it("publish.ts loads it on demand, and nothing else does", () => {
+    const isInbox = (s: string) => /(^|\/)inboxRelays$/.test(s);
+    expect(offenders(isInbox, () => false)).toEqual([]);
+    expect(dynamicOffenders(isInbox, (rel) => rel === "lib/nostr/publish.ts")).toEqual([]);
+  });
+});
+
 describe("block markdown for messages stays out of the startup bundle", () => {
   // Chat is the landing view and most messages have no heading, list, quote
   // or masked link. RichContent tests a message for those marks and loads the
@@ -297,6 +354,30 @@ describe("block markdown for messages stays out of the startup bundle", () => {
     ).toEqual([]);
     const rich = FILES.find((f) => f.rel === "components/content/RichContent.tsx");
     expect(rich && dynamicImports(rich.text)).toContain("./MessageBlocks");
+  });
+});
+
+describe("the print of a NIP-05 address stays out of the startup bundle", () => {
+  // The mention list, the profile card and the search in the top bar show one.
+  // They hold only the lazy wrapper, `Nip05Handle`.
+  const isView = (s: string) => /(^|\/)Nip05HandleView$/.test(s);
+
+  it("its component is loaded in one place: the wrapper", () => {
+    expect(offenders(isView, () => false)).toEqual([]);
+    expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
+  });
+
+  it("what is known about addresses is not reached from the entry", () => {
+    const reached = startupFiles();
+    // The profile card and what "Ask AI" collects are startup code. The part
+    // about a person is not.
+    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/context/aiContext.ts"]) {
+      expect(reached.has(rel), rel).toBe(true);
+    }
+    for (const rel of ["features/ai/context/profileContext.ts", "lib/nip05State.ts", "lib/nip05Utils.ts"]) {
+      expect(FILES.some((f) => f.rel === rel), rel).toBe(true);
+      expect(reached.has(rel), rel).toBe(false);
+    }
   });
 });
 

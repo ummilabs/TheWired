@@ -35,6 +35,7 @@ export function relayTestSchemaSql(): string {
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS self_published BOOLEAN NOT NULL DEFAULT FALSE;
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS p_tags TEXT[];
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS e_tags TEXT[];
+    ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW();
     CREATE TABLE IF NOT EXISTS relay.groups (
       group_id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

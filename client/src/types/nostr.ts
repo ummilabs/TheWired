@@ -66,6 +66,8 @@ export const EVENT_KINDS = {
   VIDEO_VERTICAL_ADDR: 34236,
   FILE_METADATA: 1063,
   COMMENT: 1111,
+  /** NIP-56 report: only ever to the app relay (features/reports/sendReport.ts). */
+  REPORT: 1984,
   LIVE_STREAM: 30311,
   LIVE_CHAT: 1311,
   ZAP_REQUEST: 9734,

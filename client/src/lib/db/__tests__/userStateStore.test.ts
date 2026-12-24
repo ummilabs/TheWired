@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import "fake-indexeddb/auto";
 import {
   saveUserState,
+  saveUserStateUnless,
   getUserState,
   deleteUserState,
   clearAllUserState,
@@ -28,6 +29,22 @@ describe("userStateStore", () => {
   it("returns undefined for missing keys", async () => {
     const result = await getUserState("nonexistent");
     expect(result).toBeUndefined();
+  });
+
+  it("saves unless what is there now stays", async () => {
+    const newer = (mine: number) => (stored: number) => stored > mine;
+    await saveUserStateUnless("n", 5, newer(5));
+    expect(await getUserState("n")).toBe(5); // nothing was there
+    await saveUserStateUnless("n", 3, newer(3));
+    expect(await getUserState("n")).toBe(5);
+    await saveUserStateUnless("n", 8, newer(8));
+    expect(await getUserState("n")).toBe(8);
+  });
+
+  it("two such saves at once: the one that should stay does, whichever comes last", async () => {
+    const newer = (mine: number) => (stored: number) => stored > mine;
+    await Promise.all([1, 9, 4].map((n) => saveUserStateUnless("n", n, newer(n))));
+    expect(await getUserState("n")).toBe(9);
   });
 
   it("deletes user state", async () => {

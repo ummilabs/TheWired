@@ -2,16 +2,18 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { feedService } from "../services/feedService.js";
 import { validate, limitParam, positiveInt } from "../lib/validation.js";
+import { MAX_CHIP_CHARS } from "../lib/musicSearchDoc.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const trendingQuery = z.object({
   period: z.enum(["1h", "6h", "24h", "7d"]).optional(),
   kind: z.coerce.number().int().optional(),
   limit: limitParam(50, 200),
-  genre: z.string().optional(),
+  genre: z.string().max(MAX_CHIP_CHARS).optional(),
 });
 
 const personalizedQuery = z.object({
-  page: positiveInt().default(1),
+  page: positiveInt(1000).default(1),
   pageSize: positiveInt(100).default(20),
 });
 
@@ -30,8 +32,8 @@ export const feedsRoutes: FastifyPluginAsync = async (server) => {
   });
 
   server.get("/personalized", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const query = validate(personalizedQuery, request.query, reply);
     if (!query) return;

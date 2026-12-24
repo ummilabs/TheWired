@@ -24,6 +24,7 @@ import { feedWindowFor, type FeedWindow } from "./feedWindow";
 import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { loadSettings } from "@/features/settings/appSettingsStore";
+import { mutedBy, selectMuteRules } from "@/lib/content/muted";
 import { coveredText } from "@/lib/content/contentWarning";
 import { verifyZap, type VerifiedZap } from "@/lib/lightning/verifiedZap";
 import {
@@ -126,10 +127,6 @@ function raise(n: InAppNotification, event: NostrEvent, win: FeedWindow): void {
   if (win.caughtUp && event.created_at >= win.liveFrom) {
     store.dispatch(setActivitySeenAt(Math.min(event.created_at, nowSec())));
   }
-}
-
-function isMuted(pubkey: string): boolean {
-  return store.getState().identity.muteList.some((m) => m.type === "pubkey" && m.value === pubkey);
 }
 
 function baseEntry(event: NostrEvent, win: FeedWindow): Pick<
@@ -373,8 +370,11 @@ async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promi
     hold(event, firstSeen);
     return;
   }
-  // The receipt is my provider's; the person behind the zap is the zapper.
-  if (!verdict || verdict.zapper === me || isMuted(verdict.zapper)) return;
+  if (!verdict || verdict.zapper === me) return;
+  // The receipt is my provider's; the person behind the zap is the zapper, and
+  // the comment is the zapper's words.
+  const said = { id: event.id, pubkey: verdict.zapper, tags: event.tags, content: verdict.comment };
+  if (mutedBy(said, selectMuteRules(store.getState()))) return;
   if (allowed("zap", store.getState().notifications.preferences)) {
     raise(zapNotification(event, verdict, win), event, win);
   }
