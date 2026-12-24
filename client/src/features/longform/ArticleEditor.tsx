@@ -331,9 +331,9 @@ export function ArticleEditor({
         relays: targetRelays ?? [],
       });
       onPublished(naddr);
+      // `publishing` stays on until the page changes: the draft must not be saved again.
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to publish article");
-    } finally {
       setPublishing(false);
     }
   }, [

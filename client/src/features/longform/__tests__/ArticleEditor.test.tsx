@@ -372,6 +372,30 @@ describe("ArticleEditor — what is saved", () => {
     expect(onCancel).toHaveBeenCalledTimes(1);
   });
 
+  it("saves the last words of a new article when it is left at once", async () => {
+    const { unmount } = renderEditor();
+    fillTitleAndBody();
+    unmount();
+    // Read in the same moment, as the list of drafts does on the page behind the editor.
+    const drafts = await getDraftsForAccount(PK);
+    expect(drafts.map((d) => [d.title, d.content])).toEqual([["My Title", "Hello body"]]);
+  });
+
+  it("brings no draft back when the editor is left after publishing or discarding", async () => {
+    const published = renderEditor();
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(published.onPublished).toHaveBeenCalled());
+    published.unmount();
+    expect(await getDraftsForAccount(PK)).toEqual([]);
+
+    const discarded = renderEditor();
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    discarded.unmount();
+    expect(await getDraftsForAccount(PK)).toEqual([]);
+  });
+
   it("goes on saving a new article when the assistant hands over a text meanwhile", async () => {
     const { handOver } = renderEditor();
     typeTitle("Mine");
