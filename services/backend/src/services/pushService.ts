@@ -94,6 +94,10 @@ const lastDmKey = (pubkey: string) => `notif:lastdm:${pubkey}`;
 /** Global: unix ms of the newest kind-1059 the ingester took from the own
  *  relay. Stale or missing while dms flow = the wraps subscription is dead. */
 export const INGEST_LAST_WRAP_KEY = "ingest:lastwrap";
+/** How closely `GET /push/devices` gives that time to anyone but a platform
+ *  admin: the half day (UTC) it falls in. Enough to see that messages are
+ *  being taken in, and no record of when somebody wrote one. */
+export const LAST_WRAP_STEP_MS = 12 * 3600 * 1000;
 
 /** How long "this account has (no) push target" is remembered. Most events
  *  the planner sees tag people who never registered a phone or a browser,

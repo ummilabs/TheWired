@@ -1,6 +1,12 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
-import { isAllowedPushEndpoint, MAX_BADGE_BASE, pushService } from "../services/pushService.js";
+import {
+  isAllowedPushEndpoint,
+  LAST_WRAP_STEP_MS,
+  MAX_BADGE_BASE,
+  pushService,
+} from "../services/pushService.js";
+import { isPlatformAdmin, requirePubkey } from "../lib/authz.js";
 import { validate, nonEmptyString } from "../lib/validation.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
@@ -67,8 +73,8 @@ const seenBody = z.object({
 
 export const pushRoutes: FastifyPluginAsync = async (server) => {
   server.post("/subscribe", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(subscribeBody, request.body, reply);
     if (!body) return;
@@ -81,8 +87,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
   });
 
   server.delete("/subscribe", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(unsubscribeBody, request.body, reply);
     if (!body) return;
@@ -93,8 +99,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
 
   /** POST /push/devices — register (or re-bind) this device's token. */
   server.post("/devices", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(registerDeviceBody, request.body, reply);
     if (!body) return;
@@ -110,12 +116,13 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
    *  it would push to, the last Expo delivery failure, what it decided for
    *  the newest dm wrap addressed to the caller (`lastDm`), and when the
    *  ingester last took any wrap from the relay (`ingestLastWrapAt`, unix
-   *  ms, global). The app's You → Notifications screen reads this so
+   *  ms, global: exact for platform admins, for everyone else rounded down
+   *  to LAST_WRAP_STEP_MS). The app's You → Notifications screen reads this so
    *  "pushes don't arrive" shows WHICH hop is broken (wraps not ingested,
    *  dm skipped, no token registered, the push service refusing). */
   server.get("/devices", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
     const [devices, lastError, lastDm, ingestLastWrapAt] = await Promise.all([
       pushService.devicesFor(pubkey),
       pushService.lastDeliveryError(pubkey),
@@ -136,7 +143,12 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
         })),
         lastError,
         lastDm,
-        ingestLastWrapAt,
+        // Rounded, not left out: installed apps read a missing time as "the
+        // server takes in no messages".
+        ingestLastWrapAt:
+          ingestLastWrapAt === null || isPlatformAdmin(pubkey)
+            ? ingestLastWrapAt
+            : ingestLastWrapAt - (ingestLastWrapAt % LAST_WRAP_STEP_MS),
       },
     };
   });
@@ -146,8 +158,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
    *  counts from (pushService.markSeen). Cheap on purpose — one UPDATE —
    *  because the app calls it on every such transition (throttled there). */
   server.post("/seen", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(seenBody, request.body, reply);
     if (!body) return;
@@ -163,8 +175,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
    *  either the lock screen lights up within a dispatcher tick or GET
    *  /push/devices says why not. */
   server.post("/test", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
     const devices = await pushService.devicesFor(pubkey);
     if (devices.length === 0) {
       return reply.status(409).send({ error: "No device registered for this account", code: "NO_DEVICES" });
@@ -189,8 +201,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
 
   /** DELETE /push/devices — drop this device's token (own pubkey only). */
   server.delete("/devices", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(unregisterDeviceBody, request.body, reply);
     if (!body) return;
@@ -205,8 +217,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
    *  authored. Kept for one release so older mobile builds get a 200 instead
    *  of a 404; remove afterwards. Still requires auth so it can't be probed. */
   server.post("/suppress", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
     return { data: { success: true, deprecated: true } };
   });
 };
