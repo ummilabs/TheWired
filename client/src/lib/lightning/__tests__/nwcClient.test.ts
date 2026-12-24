@@ -9,6 +9,7 @@ vi.mock("nostr-tools/relay", () => ({
   Relay: { connect: mocks.connect },
 }));
 
+import { makeInvoice } from "@/__tests__/helpers/invoice";
 import { parseNwcUri, NwcClient } from "../nwcClient";
 
 describe("parseNwcUri", () => {
@@ -120,13 +121,13 @@ describe("NwcClient request/response (mock relay)", () => {
     return client;
   }
 
-  it("pays an invoice and returns the decrypted preimage", async () => {
+  it("pays an invoice and knows the preimage in the answer for a proof", async () => {
+    const { bolt11, preimage } = makeInvoice();
     const client = setup({
       result_type: "pay_invoice",
-      result: { preimage: "deadbeef", fees_paid: 1 },
+      result: { preimage, fees_paid: 1 },
     });
-    const res = await client.payInvoice("lnbc10u1xxx");
-    expect(res.preimage).toBe("deadbeef");
+    await expect(client.payInvoice(bolt11)).resolves.toBe(true);
   });
 
   it("returns a decrypted balance", async () => {

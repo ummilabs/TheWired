@@ -11,7 +11,10 @@ import { commentLimit, commentTooLong, resolveZapEndpoint } from "../../lib/ligh
 import { useWallet } from "./useWallet";
 import { resolveZapTarget } from "./zapTarget";
 import {
+  canRetry,
   checkZap,
+  isBusy,
+  retryZap,
   startZap,
   watchZap,
   zapKey,
@@ -25,6 +28,28 @@ const PRESETS = [21, 100, 500, 1000, 5000];
 const NOTE = "rounded-lg bg-field px-3 py-3 text-sm text-soft";
 const FIELD =
   "w-full rounded-xl bg-field px-3 py-2 text-sm text-heading ring-1 ring-border focus:outline-none focus:ring-primary/30";
+
+const TIME = { dateStyle: "medium", timeStyle: "short" } as const;
+
+/** What is filled in. Kept by the dialog: the form goes away when the wallet does. */
+interface Draft {
+  amountSats: number;
+  comment?: string;
+  walletId?: string;
+}
+
+/** The time (ms), looked up again every second while somebody waits for something. Not one
+ *  timer for the whole wait: the clock can be set back meanwhile. */
+function useNow(waiting: boolean): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!waiting) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [waiting]);
+  return now;
+}
 
 function ZapModalInner({
   target,
@@ -55,6 +80,10 @@ function ZapModalInner({
     void askOfflineWallets();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  const [draft, setDraft] = useState<Draft>(payment ?? { amountSats: 100 });
+  const now = useNow(payment?.phase === "failed" || payment?.phase === "unknown");
+  const locked = payment?.phase === "failed" && canRetry(payment, now) ? payment : undefined;
 
   const sent = payment?.phase === "sent";
   useEffect(() => {
@@ -104,8 +133,10 @@ function ZapModalInner({
         ) : payment?.phase === "unknown" ? (
           <UnconfirmedZap
             payment={payment}
+            now={now}
             wallet={wallets[payment.walletId]?.label ?? "Your wallet"}
             onCheck={() => void checkZap(key)}
+            onRetry={() => void retryZap(key)}
             onNotPaid={() => zapWasNotPaid(key)}
           />
         ) : !canZap ? (
@@ -116,7 +147,7 @@ function ZapModalInner({
         ) : connectedWallets.length === 0 ? (
           <NoWallet
             last={payment}
-            onRetry={askOfflineWallets}
+            onReconnect={askOfflineWallets}
             onSettings={() => {
               onClose();
               navigate("/settings?tab=wallet");
@@ -125,14 +156,19 @@ function ZapModalInner({
         ) : (
           <ZapForm
             last={payment}
+            locked={locked}
+            draft={draft}
+            onDraft={(change) => setDraft({ ...draft, ...change })}
             lud16={lud16}
             lnurl={lnurl}
             onZap={(walletId, amountSats, comment) =>
-              void startZap(
-                key,
-                { account, walletId, recipient: displayName, amountSats, comment },
-                { recipientPubkey: target.recipientPubkey, event: target.event, lud16, lnurl },
-              )
+              void (locked
+                ? retryZap(key, walletId)
+                : startZap(
+                    key,
+                    { account, walletId, recipient: displayName, amountSats, comment },
+                    { recipientPubkey: target.recipientPubkey, event: target.event, lud16, lnurl },
+                  ))
             }
           />
         )}
@@ -154,11 +190,11 @@ function Failure({ last }: { last?: ZapPayment }) {
 /** There is no wallet to pay from, for now or at all. */
 function NoWallet({
   last,
-  onRetry,
+  onReconnect,
   onSettings,
 }: {
   last?: ZapPayment;
-  onRetry: () => Promise<unknown>;
+  onReconnect: () => Promise<unknown>;
   onSettings: () => void;
 }) {
   const { walletList } = useWallet();
@@ -180,10 +216,10 @@ function NoWallet({
           disabled={asking}
           onClick={() => {
             setAsking(true);
-            void onRetry().finally(() => setAsking(false));
+            void onReconnect().finally(() => setAsking(false));
           }}
         >
-          {asking ? "Asking your wallet…" : "Try again"}
+          {asking ? "Asking your wallet…" : "Reconnect"}
         </Button>
       )}
       <Button
@@ -219,24 +255,29 @@ function useCommentLimit(lud16?: string, lnurl?: string): number | undefined {
 
 function ZapForm({
   last,
+  locked,
+  draft,
+  onDraft,
   lud16,
   lnurl,
   onZap,
 }: {
   last?: ZapPayment;
+  /** The last zap, for as long as its invoice is the only one that may be paid. */
+  locked?: ZapPayment;
+  draft: Draft;
+  onDraft: (change: Partial<Draft>) => void;
   /** `resolveZapEndpoint` prefers lud16; lnurl is only set when there is none. */
   lud16?: string;
   lnurl?: string;
   onZap: (walletId: string, amountSats: number, comment?: string) => void;
 }) {
   const { walletList, connectedWallets, defaultWalletId } = useWallet();
-  const [amount, setAmount] = useState(last?.amountSats ?? 100);
-  const [comment, setComment] = useState(last?.comment ?? "");
-  const [chosenId, setChosenId] = useState(last?.walletId ?? null);
+  const { amountSats, comment = "" } = locked ?? draft;
 
   // Wallets come and go while the dialog is open. The picker shows the one that pays.
-  const online = (id: string | null) => connectedWallets.find((w) => w.id === id);
-  const wallet = online(chosenId) ?? online(defaultWalletId) ?? connectedWallets[0];
+  const online = (id?: string | null) => connectedWallets.find((w) => w.id === id);
+  const wallet = online(draft.walletId) ?? online(defaultWalletId) ?? connectedWallets[0];
 
   const text = comment.trim();
   const limit = useCommentLimit(lud16, lnurl);
@@ -252,7 +293,7 @@ function ZapForm({
           <select
             id="zap-wallet"
             value={wallet.id}
-            onChange={(e) => setChosenId(e.target.value)}
+            onChange={(e) => onDraft({ walletId: e.target.value })}
             className={FIELD}
           >
             {walletList.map((w) => (
@@ -268,56 +309,64 @@ function ZapForm({
           </select>
         </div>
       )}
-      <div className="mb-3 grid grid-cols-5 gap-2">
-        {PRESETS.map((p) => (
-          <button
-            key={p}
-            onClick={() => setAmount(p)}
-            className={`rounded-lg py-2 text-xs font-medium ring-1 transition-colors ${
-              amount === p
-                ? "bg-primary/20 text-primary ring-primary/40"
-                : "bg-field text-soft ring-border hover:text-heading"
-            }`}
-          >
-            {p.toLocaleString()}
-          </button>
-        ))}
-      </div>
+      <fieldset disabled={!!locked} className="min-w-0 disabled:opacity-60">
+        <div className="mb-3 grid grid-cols-5 gap-2">
+          {PRESETS.map((p) => (
+            <button
+              key={p}
+              onClick={() => onDraft({ amountSats: p })}
+              className={`rounded-lg py-2 text-xs font-medium ring-1 transition-colors ${
+                amountSats === p
+                  ? "bg-primary/20 text-primary ring-primary/40"
+                  : "bg-field text-soft ring-border hover:text-heading"
+              }`}
+            >
+              {p.toLocaleString()}
+            </button>
+          ))}
+        </div>
 
-      <input
-        type="number"
-        min={1}
-        value={amount}
-        onChange={(e) =>
-          setAmount(Math.max(0, Math.floor(Number(e.target.value) || 0)))
-        }
-        className={`mb-3 ${FIELD}`}
-        aria-label="Amount in sats"
-        placeholder="Amount in sats"
-      />
+        <input
+          type="number"
+          min={1}
+          value={amountSats}
+          onChange={(e) =>
+            onDraft({ amountSats: Math.max(0, Math.floor(Number(e.target.value) || 0)) })
+          }
+          className={`mb-3 ${FIELD}`}
+          aria-label="Amount in sats"
+          placeholder="Amount in sats"
+        />
 
-      <input
-        type="text"
-        value={comment}
-        onChange={(e) => setComment(e.target.value)}
-        disabled={limit === 0 && !comment}
-        aria-label="Comment"
-        placeholder={limit === 0 ? commentTooLong(0) : "Comment (optional)"}
-        className={FIELD}
-      />
-      <p className={`mb-4 mt-1 min-h-4 text-right text-xs ${tooLong ? "text-red-400" : "text-muted"}`}>
-        {limit !== undefined && text && (tooLong ? commentTooLong(limit) : `${text.length}/${limit}`)}
-      </p>
+        <input
+          type="text"
+          value={comment}
+          onChange={(e) => onDraft({ comment: e.target.value })}
+          disabled={limit === 0 && !comment}
+          aria-label="Comment"
+          placeholder={limit === 0 ? commentTooLong(0) : "Comment (optional)"}
+          className={FIELD}
+        />
+        <p className={`mb-4 mt-1 min-h-4 text-right text-xs ${tooLong ? "text-red-400" : "text-muted"}`}>
+          {limit !== undefined && text && (tooLong ? commentTooLong(limit) : `${text.length}/${limit}`)}
+        </p>
+      </fieldset>
 
       <Failure last={last} />
       <Button
         className="w-full gap-2"
-        disabled={amount <= 0 || tooLong}
-        onClick={() => onZap(wallet.id, amount, text || undefined)}
+        disabled={!locked && (amountSats <= 0 || tooLong)}
+        onClick={() => onZap(wallet.id, amountSats, text || undefined)}
       >
         <Zap size={16} />
-        {`Zap ${amount.toLocaleString()} sats`}
+        {`${locked ? "Try again:" : "Zap"} ${amountSats.toLocaleString()} sats`}
       </Button>
+      {locked?.invoice && (
+        <p className="mt-3 text-xs text-muted">
+          This pays the same invoice, and an invoice can't be paid twice. Once it has run out you can
+          change the zap: {new Date(locked.invoice.goodUntil).toLocaleString([], TIME)}.
+        </p>
+      )}
     </>
   );
 }
@@ -343,33 +392,29 @@ function ZapProgress({ payment }: { payment: ZapPayment }) {
   );
 }
 
-/** Whether a moment (ms) is over. Renders again when it comes. */
-function useIsOver(moment: number): boolean {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, moment - Date.now()));
-    return () => clearTimeout(timer);
-  }, [moment]);
-  return now >= moment;
-}
-
 /**
- * The wallet was told to pay and what came of it is not known. No button here sends
- * anything again: first it has to be known that the zap was not paid.
+ * The wallet was told to pay and what came of it is not known. Trying again is safe, since
+ * it pays the same invoice. Another one can be paid when that has run out and the person
+ * has said, after a look into their wallet, that it was not paid.
  */
 function UnconfirmedZap({
   payment,
+  now,
   wallet,
   onCheck,
+  onRetry,
   onNotPaid,
 }: {
   payment: Extract<ZapPayment, { phase: "unknown" }>;
+  now: number;
   wallet: string;
   onCheck: () => void;
+  onRetry: () => void;
   onNotPaid: () => void;
 }) {
-  const over = useIsOver(payment.openUntil);
   const { checking } = payment;
+  const busy = isBusy(payment, now);
+  const retry = canRetry(payment, now);
   return (
     <div className="space-y-3">
       <div role="status" className={NOTE}>
@@ -383,15 +428,24 @@ function UnconfirmedZap({
         <RefreshCw size={16} className={checking ? "animate-spin" : undefined} />
         {checking ? "Asking your wallet…" : "Check again"}
       </Button>
-      {over && (
-        <Button variant="secondary" className="w-full" disabled={checking} onClick={onNotPaid}>
-          It was not paid
-        </Button>
+      {!busy && (
+        <div className="flex gap-2">
+          {retry && (
+            <Button variant="secondary" className="flex-1" disabled={checking} onClick={onRetry}>
+              Try again
+            </Button>
+          )}
+          <Button variant="secondary" className="flex-1" disabled={checking} onClick={onNotPaid}>
+            It was not paid
+          </Button>
+        </div>
       )}
       <p className="text-xs text-muted">
-        {over
-          ? "Look in your wallet before you say so. If the zap did go through, sending it again pays twice."
-          : "Don't send it again yet. Your wallet can still pay it for a minute or two."}
+        {busy
+          ? "Don't send it again yet. Your wallet can still pay it."
+          : retry
+            ? "Trying again pays the same invoice, and an invoice can't be paid twice."
+            : "Look in your wallet before you say so. If the zap did go through, sending it again pays twice."}
       </p>
     </div>
   );

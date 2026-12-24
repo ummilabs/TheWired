@@ -25,6 +25,7 @@ import { hexToBytes } from "@noble/hashes/utils";
 import { createLogger } from "../debug/logger";
 import { RECONNECT } from "../nostr/constants";
 import { computeBackoff } from "../nostr/reconnect";
+import { isPreimage } from "./bolt11";
 
 const nwcLog = createLogger("nwc");
 
@@ -51,7 +52,7 @@ export interface WalletNotification {
 /**
  * What is known about a request that did not come back with a result.
  * - `not-sent`: it never reached the wallet.
- * - `refused`: the wallet answered that it did not do it.
+ * - `refused`: the wallet answered that it would not do it.
  * - `unknown`: it may have been carried out.
  */
 export type NwcOutcome = "not-sent" | "refused" | "unknown";
@@ -70,8 +71,16 @@ export class NwcError extends Error {
   }
 }
 
-/** What a wallet knows about an invoice it was asked to pay. */
-export type InvoiceState = "paid" | "failed" | "pending" | "not-found";
+/**
+ * What a wallet's records say about an invoice it was asked to pay. Only `paid` and
+ * `failed` settle it.
+ * - `unclear`: a state that leaves it open. `expired` is one: Alby Hub says it of a payment
+ *   that is still under way when the invoice runs out.
+ * - `silent`: it does not say. The record has no state or is not about this invoice
+ *   (cashu.me's), or there is no way to ask.
+ * - `not-found`: no record. Some wallets only keep one of invoices they issued themselves.
+ */
+export type InvoiceState = "paid" | "failed" | "pending" | "unclear" | "silent" | "not-found";
 
 /**
  * Parse a `nostr+walletconnect://` URI into its parts. Not with `URL`: its error can
@@ -126,8 +135,9 @@ const PAY_TTL_S = 90;
 /** For clocks that differ a little, and an answer given at the last moment. */
 const PAY_GRACE_S = 5;
 
-/** Codes that mean "I did not pay". Any other one (INTERNAL, OTHER, one we do not
- *  know) can come from a wallet whose payment is still under way. */
+/** Codes that mean "I did not try to pay". Any other one can come from a wallet whose
+ *  payment is still under way, PAYMENT_FAILED too: NIP-47 has it for a timeout as well,
+ *  and nostr-wallet-connect-lnd for a payment it lost sight of. */
 const REFUSED = new Set([
   "RATE_LIMITED",
   "NOT_IMPLEMENTED",
@@ -136,7 +146,6 @@ const REFUSED = new Set([
   "RESTRICTED",
   "UNAUTHORIZED",
   "UNSUPPORTED_ENCRYPTION",
-  "PAYMENT_FAILED",
 ]);
 
 const LOST = "The connection to your wallet was lost.";
@@ -436,46 +445,36 @@ export class NwcClient {
     return this.call<{ balance: number }>("get_balance");
   }
 
-  /** Resolves only when the wallet says it paid. See `NwcOutcome` for the rest. */
-  payInvoice(
-    invoice: string,
-    amountMsat?: number,
-  ): Promise<{ preimage?: string; fees_paid?: number }> {
+  /**
+   * Resolves when the wallet answers with a result, to whether that proves the payment.
+   * It has to be looked up otherwise: cashu.me says `{}` for one that it made, and Zeus
+   * `{"preimage":""}` for one still under way. See `NwcOutcome` for the rest.
+   */
+  async payInvoice(invoice: string, amountMsat?: number): Promise<boolean> {
     const params: Record<string, unknown> = { invoice };
     if (amountMsat !== undefined) params.amount = amountMsat;
-    return this.call<{ preimage?: string; fees_paid?: number }>("pay_invoice", params);
+    const { preimage } = await this.call<{ preimage?: string }>("pay_invoice", params);
+    return isPreimage(preimage, invoice);
   }
 
-  /**
-   * Ask the wallet what became of an invoice it was told to pay. `not-found` is not
-   * "not paid": some wallets only keep a record of invoices they issued themselves.
-   */
+  /** Ask the wallet what became of an invoice. Rejects when no answer comes. */
   async lookupInvoice(invoice: string): Promise<InvoiceState> {
     const { methods } = (await this.ready()).info;
-    if (methods.length > 0 && !methods.includes("lookup_invoice")) {
-      throw new NwcError("Your wallet can't look up payments.", "not-sent", "NOT_IMPLEMENTED");
-    }
+    if (methods.length > 0 && !methods.includes("lookup_invoice")) return "silent";
+    let found: { invoice?: string; type?: string; state?: string; preimage?: string };
     try {
-      const found = await this.call<{
-        type?: string;
-        state?: string;
-        preimage?: string;
-        settled_at?: number;
-      }>("lookup_invoice", { invoice });
-      if (
-        found.state === "settled" ||
-        found.settled_at ||
-        // The wallet knows the preimage of its own invoices from the start. Only for
-        // a payment it made does it prove anything.
-        (found.type === "outgoing" && found.preimage)
-      ) {
-        return "paid";
-      }
-      return found.state === "failed" || found.state === "expired" ? "failed" : "pending";
+      found = await this.call("lookup_invoice", { invoice });
     } catch (e) {
-      if (e instanceof NwcError && e.code === "NOT_FOUND") return "not-found";
-      throw e;
+      if (!(e instanceof NwcError && e.code)) throw e;
+      return e.code === "NOT_FOUND" ? "not-found" : "silent";
     }
+    const { type, state, preimage } = found;
+    if (found.invoice && found.invoice.toLowerCase() !== invoice.toLowerCase()) return "silent";
+    // Without a state it takes the preimage, and then only for a payment that the wallet
+    // made: of an invoice it issued itself it has known the preimage from the start.
+    if (!state) return type === "outgoing" && isPreimage(preimage, invoice) ? "paid" : "silent";
+    if (state === "settled") return "paid";
+    return type !== "incoming" && (state === "failed" || state === "pending") ? state : "unclear";
   }
 
   /**

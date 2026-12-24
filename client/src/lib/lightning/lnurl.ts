@@ -9,6 +9,7 @@ import { encodeBytes } from "nostr-tools/nip19";
 import type { NostrEvent } from "../../types/nostr";
 import { createLogger } from "../debug/logger";
 import { assertSafeFetchUrl } from "../security/ssrfGuard";
+import { bech32Bytes } from "./bech32";
 
 const lnurlLog = createLogger("lnurl");
 
@@ -133,27 +134,13 @@ export function encodeLnurl(url: string): string {
   return encodeBytes("lnurl", new TextEncoder().encode(url)).toUpperCase();
 }
 
-const BECH32_CHARS = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-
 /**
  * Decode a bech32 `lnurl1...` string back to its URL. nostr-tools decodes only its own
  * prefixes, and a second bech32 library would weigh more than all of this file.
  */
 export function decodeLnurl(lnurl: string): string {
   const code = lnurl.toLowerCase();
-  const bytes: number[] = [];
-  let held = 0;
-  let bits = 0;
-  // Five bits a character, up to the six characters of the checksum.
-  for (const char of code.slice("lnurl1".length, -6)) {
-    held = ((held << 5) | BECH32_CHARS.indexOf(char)) & 0xfff;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push((held >> bits) & 0xff);
-    }
-  }
-  const data = Uint8Array.from(bytes);
+  const data = bech32Bytes(code.slice("lnurl1".length, -6)); // the last six are a checksum
   // Only an intact code comes out the same again: prefix, alphabet, padding, checksum.
   if (encodeBytes("lnurl", data) !== code) {
     throw new Error("This user's Lightning address can't be read.");
