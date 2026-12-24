@@ -1,9 +1,13 @@
+import type { ReactNode } from "react";
 import { ArrowLeft, Zap, Pencil, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Avatar } from "../../components/ui/Avatar";
 import { useProfile } from "../profile/useProfile";
 import { useZap } from "../wallet/WalletProvider";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
+import { ContentWarning } from "../../components/content/ContentWarning";
+import { ClickToLoad } from "../../components/media/ClickToLoad";
+import { articleWarning } from "./useLongForm";
 import type { LongFormArticle } from "../../types/media";
 
 interface ArticleReaderProps {
@@ -53,56 +57,66 @@ export function ArticleReader({ article, onBack, onEdit, onDelete }: ArticleRead
         )}
       </div>
 
-      {article.image && (
-        <img
-          src={article.image}
-          alt={article.title}
-          className="h-48 w-full object-cover"
-        />
-      )}
-
-      <div className="mx-auto max-w-2xl px-8 py-10">
-        <h1 className="text-2xl font-bold text-heading">{article.title}</h1>
-
-        <div className="mt-4 flex items-center gap-3">
-          <Avatar src={profile?.picture} alt={authorName} size="sm" />
-          <div>
-            <div className="text-sm font-medium text-heading">
-              {authorName}
-            </div>
-            {article.publishedAt && (
-              <div className="text-xs text-muted">
-                {new Date(article.publishedAt * 1000).toLocaleDateString()}
-              </div>
-            )}
-          </div>
-          <button
-            onClick={() => openZap({ recipientPubkey: article.pubkey })}
-            className="ml-auto flex items-center gap-1.5 rounded-lg bg-yellow-400/10 px-3 py-1.5 text-xs font-medium text-yellow-400 transition-colors hover:bg-yellow-400/20"
-            title="Zap author"
-          >
-            <Zap size={14} />
-            Zap
-          </button>
-        </div>
-
-        {article.hashtags.length > 0 && (
-          <div className="mt-4 flex flex-wrap gap-2">
-            {article.hashtags.map((tag) => (
-              <span
-                key={tag}
-                className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs text-primary-soft"
-              >
-                #{tag}
-              </span>
-            ))}
-          </div>
+      <ArticleCover article={article}>
+        {article.image && (
+          <ClickToLoad url={article.image} what="cover image" className="mx-8 mt-8">
+            <img
+              src={article.image}
+              alt={article.title}
+              className="h-48 w-full object-cover"
+            />
+          </ClickToLoad>
         )}
 
-        <div className="mt-8">
-          <LazyArticleMarkdown content={article.content} />
+        <div className="mx-auto max-w-2xl px-8 py-10">
+          <h1 className="text-2xl font-bold text-heading">{article.title}</h1>
+
+          <div className="mt-4 flex items-center gap-3">
+            <Avatar src={profile?.picture} alt={authorName} size="sm" />
+            <div>
+              <div className="text-sm font-medium text-heading">
+                {authorName}
+              </div>
+              {article.publishedAt && (
+                <div className="text-xs text-muted">
+                  {new Date(article.publishedAt * 1000).toLocaleDateString()}
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => openZap({ recipientPubkey: article.pubkey })}
+              className="ml-auto flex items-center gap-1.5 rounded-lg bg-yellow-400/10 px-3 py-1.5 text-xs font-medium text-yellow-400 transition-colors hover:bg-yellow-400/20"
+              title="Zap author"
+            >
+              <Zap size={14} />
+              Zap
+            </button>
+          </div>
+
+          {article.hashtags.length > 0 && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {article.hashtags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs text-primary-soft"
+                >
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-8">
+            <LazyArticleMarkdown content={article.content} />
+          </div>
         </div>
-      </div>
+      </ArticleCover>
     </div>
   );
+}
+
+/** A flagged article waits whole behind its cover; the toolbar above stays. */
+function ArticleCover({ article, children }: { article: LongFormArticle; children: ReactNode }) {
+  const body = <ContentWarning event={articleWarning(article)}>{children}</ContentWarning>;
+  return article.contentWarning === undefined ? body : <div className="px-6 py-4">{body}</div>;
 }

@@ -22,6 +22,7 @@ import { MusicEmbedShapeContext, type MusicEmbedShape } from "./musicEmbedContex
 import { EmbedSurfaceContext } from "./embedSurface";
 import { MediaGallery, SmartImage, SmartVideo } from "../media";
 import { InlineAudio } from "../media/InlineAudio";
+import { ClickToLoad } from "../media/ClickToLoad";
 import { ErrorBoundary, ItemBoundary } from "../ui/ErrorBoundary";
 
 interface RichContentProps {
@@ -440,7 +441,11 @@ function RichSegment({
       return <MediaSegment kind="audio" url={segment.url} source={mediaSource(segment)} chat={chat} />;
 
     case "blob":
-      return <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />;
+      return (
+        <ClickToLoad url={segment.url} what="attachment">
+          <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />
+        </ClickToLoad>
+      );
 
     case "file":
       return (

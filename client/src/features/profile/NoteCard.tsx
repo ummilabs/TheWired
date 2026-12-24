@@ -36,6 +36,7 @@ import { signAndPublish } from "../../lib/nostr/publish";
 import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { ProfileFeedItem } from "./useProfileNotes";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 function formatRelativeTime(unixSeconds: number): string {
   const diff = Math.floor(Date.now() / 1000) - unixSeconds;
@@ -169,7 +170,9 @@ function RepostedNoteInner({ repostEvent }: { repostEvent: NostrEvent }) {
   if (originalEvent.kind === EVENT_KINDS.POLL) {
     return (
       <div className="card-glass rounded-xl p-5">
-        <PollCard event={originalEvent} variant="feed" />
+        <ContentWarning event={originalEvent}>
+          <PollCard event={originalEvent} variant="feed" />
+        </ContentWarning>
       </div>
     );
   }
@@ -327,52 +330,53 @@ function NoteCardInner({
         <ThreadContext parentId={threadRef.replyId} />
       )}
 
-      {/* Content — polls render the interactive card; mentions open an
-          in-place popover, never navigate away */}
-      {event.kind === EVENT_KINDS.POLL ? (
-        <PollCard event={event} variant="feed" />
-      ) : cleanedContent ? (
-        <div className="text-sm leading-relaxed text-body">
-          <RichContent
-            content={cleanedContent}
-            event={event}
-            onMentionClick={openMention}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+      <ContentWarning event={event}>
+        {/* Content — polls render the interactive card; mentions open an
+            in-place popover, never navigate away */}
+        {event.kind === EVENT_KINDS.POLL ? (
+          <PollCard event={event} variant="feed" />
+        ) : cleanedContent ? (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent
+              content={cleanedContent}
+              event={event}
+              onMentionClick={openMention}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        ) : null}
+        {mentionPopover && (
+          <UserPopoverCard
+            pubkey={mentionPopover.pubkey}
+            anchorEl={mentionPopover.anchor}
+            onClose={() => setMentionPopover(null)}
           />
-        </div>
-      ) : null}
-      {mentionPopover && (
-        <UserPopoverCard
-          pubkey={mentionPopover.pubkey}
-          anchorEl={mentionPopover.anchor}
-          onClose={() => setMentionPopover(null)}
-        />
-      )}
+        )}
 
-      {/* Media toggle + display — shown by default (not for polls: their
-          content is the question, not media) */}
-      {hasMedia && event.kind !== EVENT_KINDS.POLL && (
-        <button
-          onClick={() => setShowMedia((v) => !v)}
-          className="mt-2 flex items-center gap-1 text-xs text-muted hover:text-heading transition-colors"
-        >
-          <ImageIcon size={13} />
-          <span>{showMedia ? "Hide" : "Show"} media ({media.length})</span>
-          {showMedia ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-        </button>
-      )}
+        {/* Media toggle + display — shown by default (not for polls: their
+            content is the question, not media) */}
+        {hasMedia && event.kind !== EVENT_KINDS.POLL && (
+          <button
+            onClick={() => setShowMedia((v) => !v)}
+            className="mt-2 flex items-center gap-1 text-xs text-muted hover:text-heading transition-colors"
+          >
+            <ImageIcon size={13} />
+            <span>{showMedia ? "Hide" : "Show"} media ({media.length})</span>
+            {showMedia ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+        )}
 
-      {/* Media + the post's music (a track on its picture, or rows). Hiding
-          media keeps the music, as rows. */}
-      {(hasMedia || musicRefs.length > 0) && event.kind !== EVENT_KINDS.POLL && (
-        <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
-      )}
+        {/* Media + the post's music (a track on its picture, or rows). Hiding
+            media keeps the music, as rows. */}
+        {(hasMedia || musicRefs.length > 0) && event.kind !== EVENT_KINDS.POLL && (
+          <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
+        )}
 
-      {/* Quoted note */}
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
-
+        {/* Quoted note */}
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
+      </ContentWarning>
       {/* Zaps received (who + comments), shown only when there are zaps */}
       <ZapSummary eventId={event.id} className="mt-2" />
 
@@ -574,9 +578,11 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
           Hide
         </button>
       </div>
-      <div className="text-xs leading-relaxed text-body line-clamp-4">
-        <RichContent content={truncated} event={event} />
-      </div>
+      <ContentWarning event={event}>
+        <div className="text-xs leading-relaxed text-body line-clamp-4">
+          <RichContent content={truncated} event={event} />
+        </div>
+      </ContentWarning>
     </div>
   );
 }

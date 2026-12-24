@@ -5,6 +5,8 @@ import type { RootState } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { useEventsByIds } from "@/store/eventSelectors";
 import { profileCache } from "@/lib/nostr/profileCache";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText } from "@/lib/content/contentWarning";
 import type { NostrEvent } from "@/types/nostr";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { SpaceChannel } from "@/types/space";
@@ -272,7 +274,7 @@ function searchSpaceMessages(
 
       results.push({
         id: event.id,
-        content: event.content,
+        content: coveredText(event, loadSettings().alwaysShowSensitive) ?? event.content,
         authorPubkey: event.pubkey,
         timestamp: event.created_at,
         channelId: channel.id,

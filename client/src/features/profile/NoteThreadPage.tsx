@@ -26,6 +26,7 @@ import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
 import { parseThreadRef } from "../spaces/noteParser";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -199,26 +200,27 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
         </div>
       </div>
 
-      {/* Content — larger text for expanded view */}
-      {cleanedContent && (
-        <div className="text-[15px] leading-relaxed text-body mb-3">
-          <RichContent
-            content={cleanedContent}
-            event={event}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-          />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {/* Content — larger text for expanded view */}
+        {cleanedContent && (
+          <div className="text-[15px] leading-relaxed text-body mb-3">
+            <RichContent
+              content={cleanedContent}
+              event={event}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        )}
 
-      {/* Media + the post's music */}
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} density="expanded" heroHeight="h-[26rem]" />
-      )}
+        {/* Media + the post's music */}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="expanded" heroHeight="h-[26rem]" />
+        )}
 
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
-
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
+      </ContentWarning>
       {/* Timestamp */}
       <p className="mt-3 mb-3 text-xs text-muted border-b border-border pb-3">
         {formatTime(event.created_at)}
@@ -301,16 +303,17 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
       </div>
 
-      {cleanedContent && (
-        <div className="text-sm leading-relaxed text-body mb-2">
-          <RichContent content={cleanedContent} event={event} />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {cleanedContent && (
+          <div className="text-sm leading-relaxed text-body mb-2">
+            <RichContent content={cleanedContent} event={event} />
+          </div>
+        )}
 
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
-      )}
-
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
+        )}
+      </ContentWarning>
       <NoteActionBar
         engagement={engagement}
         canInteract={actions.canInteract}

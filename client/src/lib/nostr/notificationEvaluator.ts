@@ -13,6 +13,8 @@ import { addKnownFollower } from "../../store/slices/identitySlice";
 import { profileCache } from "./profileCache";
 import { isEncryptedSpaceId } from "../../features/spaces/e2ee/spaceIdFormat";
 import type { SpaceChannel } from "../../types/space";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText } from "@/lib/content/contentWarning";
 
 /** Kinds that are activity on my notes when they tag me: replies and
  *  mentions (1), reposts (6, 16), reactions (7), zap receipts (9735). */
@@ -409,6 +411,11 @@ function visibleChatChannelLabel(
   return channel.label.startsWith("#") ? channel.label : `#${channel.label}`;
 }
 
+/** The words of a message, or its content warning in their place. */
+function visibleText(event: NostrEvent): string {
+  return coveredText(event, loadSettings().alwaysShowSensitive) ?? resolveNostrMentions(event.content);
+}
+
 /** A message in a channel set to "all", as a quiet entry grouped per channel. */
 function raiseChannelMessage(
   event: NostrEvent,
@@ -417,7 +424,7 @@ function raiseChannelMessage(
   encrypted: boolean,
   silent: boolean,
 ): void {
-  const resolved = encrypted ? "" : resolveNostrMentions(event.content);
+  const resolved = encrypted ? "" : visibleText(event);
   const preview = resolved.length > 80 ? resolved.slice(0, 80) + "..." : resolved;
   store.dispatch(
     addNotification({
@@ -511,7 +518,7 @@ function dispatchToast(
   /** Listed only: no pop-up and no system banner. */
   silent = false,
 ): void {
-  const resolved = hideText ? "" : resolveNostrMentions(event.content);
+  const resolved = hideText ? "" : visibleText(event);
   const preview =
     resolved.length > 80
       ? resolved.slice(0, 80) + "..."

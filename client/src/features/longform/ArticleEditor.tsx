@@ -295,6 +295,7 @@ export function ArticleEditor({
         hashtags: parseTags(tags),
         slug: mode === "edit" ? initial?.dTag : undefined,
         publishedAt: mode === "edit" ? initial?.publishedAt : undefined,
+        contentWarning: mode === "edit" ? initial?.contentWarning : undefined,
         spaceId: spaceTag,
         channelId: channelTag,
       });

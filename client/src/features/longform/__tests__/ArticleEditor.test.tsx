@@ -5,6 +5,7 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setChannels } from "@/store/slices/spacesSlice";
 import { ArticleEditor } from "../ArticleEditor";
+import { parseLongFormEvent } from "../useLongForm";
 import { getDB } from "@/lib/db/database";
 import { getDraftsForAccount, upsertDraft } from "@/lib/db/articleDraftStore";
 import type { Space, SpaceChannel } from "@/types/space";
@@ -295,5 +296,22 @@ describe("ArticleEditor — publishing", () => {
     });
     // Publish is disabled until both title and content are present.
     expect((screen.getByRole("button", { name: /publish/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("an edit keeps the article's content warning", async () => {
+    const initial = parseLongFormEvent({
+      id: "e".repeat(64),
+      pubkey: PK,
+      created_at: 1,
+      kind: 30023,
+      tags: [["d", "a"], ["title", "T"], ["content-warning", "gore"]],
+      content: "body",
+      sig: "",
+    });
+    renderEditor({ mode: "edit", initial });
+    fillTitleAndBody();
+    fireEvent.click(screen.getByRole("button", { name: /publish|update|save/i }));
+    await waitFor(() => expect(signAndPublishMock).toHaveBeenCalledTimes(1));
+    expect(signAndPublishMock.mock.calls[0][0].tags).toContainEqual(["content-warning", "gore"]);
   });
 });
