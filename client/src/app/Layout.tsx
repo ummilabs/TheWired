@@ -19,6 +19,7 @@ import { useAudioPlayer } from "../features/music/useAudioPlayer";
 import { lazyView } from "../components/ui/lazyView";
 import { livekitPreload } from "../lib/webrtc/livekit";
 import { useIdleRoutePreload } from "./routePreload";
+import { ProjectNotices } from "./lazyRoutes";
 
 // Overlays that most sessions never show. Both float over the shell, so there
 // is no slot to hold while they load.
@@ -84,6 +85,9 @@ export function Layout() {
           sidebarExpanded={sidebarExpanded}
           onToggleSidebar={() => setSidebarExpanded((v) => !v)}
         />
+        <ErrorBoundary variant="inline" scope="overlay" label="project-notices" fallback={null}>
+          <ProjectNotices />
+        </ErrorBoundary>
         <div className="flex flex-1 overflow-hidden">
           <Sidebar expanded={sidebarExpanded} />
           <CenterPanel />

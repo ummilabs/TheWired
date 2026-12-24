@@ -350,6 +350,85 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   });
 });
 
+describe("project notices stay out of the startup bundle", () => {
+  // The banner, the store, the fetch and the shared contract behind them are
+  // one lazy chunk, loaded by `ProjectNotices` (app/lazyRoutes.tsx). The
+  // startup budget has room for that wrapper and its two mounts, no more.
+  const CHUNK = (rel: string) =>
+    rel === "components/layout/ProjectNoticeBar.tsx" || rel.startsWith("features/notices/");
+  const isNoticeCode = (s: string) => /(^|\/)ProjectNoticeBar$/.test(s) || /(^|\/)notices\/notice[A-Z]\w*$/.test(s) || /^\.\/notice[A-Z]\w*$/.test(s);
+  const isContract = (s: string) => s === "@ishtarservices/core/notices" || s === "@ishtarservices/shared-types/notices";
+
+  it("the scanner sees the chunk", () => {
+    expect(FILES.filter((f) => CHUNK(f.rel)).map((f) => f.rel).sort()).toEqual([
+      "components/layout/ProjectNoticeBar.tsx",
+      "features/notices/noticeAudience.ts",
+      "features/notices/noticeConfig.ts",
+      "features/notices/noticeFetch.ts",
+      "features/notices/noticeStore.ts",
+    ]);
+  });
+
+  it("nothing outside the chunk imports its code statically", () => {
+    expect(offenders(isNoticeCode, CHUNK)).toEqual([]);
+  });
+
+  it("the banner is loaded in one place: the lazy wrapper", () => {
+    expect(dynamicOffenders(isNoticeCode, (rel) => rel === "app/lazyRoutes.tsx")).toEqual([]);
+    const routes = FILES.find((f) => f.rel === "app/lazyRoutes.tsx");
+    expect(routes && dynamicImports(routes.text)).toContain("../components/layout/ProjectNoticeBar");
+  });
+
+  // The contract (parse, verify, match) is a subpath of the shared packages
+  // and deliberately not in their index files: the startup code imports those
+  // indexes, and everything an index re-exports lands in the entry chunk.
+  it("the shared contract is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isContract, CHUNK)).toEqual([]);
+    expect(dynamicOffenders(isContract, () => false)).toEqual([]);
+  });
+
+  it("the shared packages' index files do not re-export the contract", () => {
+    const indexes = import.meta.glob<string>(
+      ["../../../packages/core/src/index.ts", "../../../packages/shared-types/src/index.ts"],
+      { query: "?raw", import: "default", eager: true },
+    );
+    const texts = Object.values(indexes);
+    expect(texts).toHaveLength(2);
+    for (const text of texts) expect(text).not.toMatch(/projectNotices/i);
+  });
+
+  // The stand-in key for development must not exist in a production build.
+  // Vite replaces `import.meta.env.DEV` with `false` there and the block goes;
+  // that only holds while every read of the variables sits inside the block.
+  it("the test-key override is read in one file, inside its development-only block", () => {
+    const readers = FILES.filter((f) => /VITE_NOTICE_TEST_/.test(f.text)).map((f) => f.rel);
+    expect(readers).toEqual(["features/notices/noticeConfig.ts"]);
+
+    const text = FILES.find((f) => f.rel === "features/notices/noticeConfig.ts")!.text;
+    const start = text.indexOf("if (import.meta.env.DEV) {");
+    expect(start).toBeGreaterThan(-1);
+    // The block ends at the first closing brace at its own indentation.
+    const end = text.indexOf("\n  }\n", start);
+    expect(end).toBeGreaterThan(start);
+    const outside = text.slice(0, start) + text.slice(end);
+    expect(outside).not.toMatch(/import\.meta\.env\.VITE_NOTICE_TEST_/);
+    expect(text.slice(start, end).match(/import\.meta\.env\.VITE_NOTICE_TEST_\w+/g)).toEqual([
+      "import.meta.env.VITE_NOTICE_TEST_PUBKEY",
+      "import.meta.env.VITE_NOTICE_TEST_RECOVERY",
+      "import.meta.env.VITE_NOTICE_TEST_SPACE",
+      "import.meta.env.VITE_NOTICE_TEST_MIRROR",
+    ]);
+  });
+
+  // A notice is shown in its own banner and nowhere else: no bell entry, no
+  // OS notification, no sound. It never raises `addNotification`.
+  it("the chunk does not touch the notification system", () => {
+    for (const file of FILES.filter((f) => CHUNK(f.rel))) {
+      expect(file.text, file.rel).not.toMatch(/addNotification|notificationSlice|osNotify|osBadge/);
+    }
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [
@@ -385,6 +464,8 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     // Desktop background mode: loaded by `App` after the first paint.
     "features/settings/backgroundStartup",
     "features/settings/backgroundMode",
+    // Project notices: loaded through `ProjectNotices` in lazyRoutes.
+    "components/layout/ProjectNoticeBar",
   ];
 
   it.each(SHELL)("%s has no static import of a lazy route", (rel) => {

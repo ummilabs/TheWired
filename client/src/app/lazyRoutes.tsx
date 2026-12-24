@@ -88,3 +88,15 @@ export const AppTour = lazyView(
   () => import("../features/onboarding/AppTour").then((m) => ({ default: m.AppTour })),
   null,
 );
+
+/**
+ * Project notices (docs/PROJECT_NOTICES.md): the banner under the top bar,
+ * and with `floating` the one over every screen that has no shell. Fetching,
+ * checking and drawing all live in the chunk; the two mount points are the
+ * whole of its startup cost. Each sits in a boundary with an empty fallback:
+ * a notice that fails to load or to draw shows nothing.
+ */
+export const ProjectNotices = lazyView(
+  () => import("../components/layout/ProjectNoticeBar").then((m) => ({ default: m.ProjectNoticeBar })),
+  null,
+);
