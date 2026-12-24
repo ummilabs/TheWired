@@ -1,7 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { livekitService } from "../services/livekitService.js";
-import { trackMatchesSource } from "../lib/trackSource.js";
+import { mutePerson, peopleAmong, removePerson } from "../services/voicePeople.js";
+import { VOICE_DEVICES, voiceIdentity, voiceIdentityPubkey } from "../lib/voiceIdentity.js";
 import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
 import { VIEW_CHANNEL, can, loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
@@ -49,18 +50,26 @@ const tokenBody = z.object({
   channelId: nonEmptyString,
   /** The client will frame-encrypt in the room (docs/E2EE_CALLS.md). */
   supportsE2EE: z.boolean().optional(),
+  /** Ask for an identity of this device's own, next to the person's others
+   *  (docs/VOICE_CONTRACT.md says when an app may). Without it the identity is
+   *  the bare pubkey, which every app can read. */
+  device: z.enum(VOICE_DEVICES).optional(),
 });
+
+/** Who to act on. An app from before device identities sends what it read in
+ *  the room, so a whole identity is taken for its person. */
+const targetPerson = z.string().transform(voiceIdentityPubkey).pipe(hexId);
 
 const kickBody = z.object({
   spaceId: nonEmptyString,
   channelId: nonEmptyString,
-  targetPubkey: hexId,
+  targetPubkey: targetPerson,
 });
 
 const muteBody = z.object({
   spaceId: nonEmptyString,
   channelId: nonEmptyString,
-  targetPubkey: hexId,
+  targetPubkey: targetPerson,
   trackSource: z.enum(["microphone", "camera"]),
 });
 
@@ -93,11 +102,11 @@ function e2eeRequiredError() {
 export const voiceRoutes: FastifyPluginAsync = async (server) => {
   /**
    * POST /token — Generate a LiveKit access token
-   * Body: { spaceId, channelId }
+   * Body: { spaceId, channelId, supportsE2EE, device? }
    * Auth: NIP-98 via X-Auth-Pubkey
    */
   server.post<{
-    Body: { spaceId: string; channelId: string; supportsE2EE?: boolean };
+    Body: { spaceId: string; channelId: string; supportsE2EE?: boolean; device?: string };
   }>("/token", async (request, reply) => {
     const pubkey = (request as any).pubkey as string | undefined;
     if (!pubkey) {
@@ -171,7 +180,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     });
 
     const token = await livekitService.generateToken(
-      pubkey,
+      voiceIdentity(pubkey, body.device),
       roomName,
       pubkey, // Display name resolved on client side
       {
@@ -193,7 +202,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   });
 
   /**
-   * POST /kick — Remove a participant from a voice channel
+   * POST /kick — Remove a person from a voice channel, with every device
    * Body: { spaceId, channelId, targetPubkey }
    */
   server.post<{
@@ -225,7 +234,9 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     }
     const roomName = `${spaceId}:${channelId}`;
     try {
-      await livekitService.removeParticipant(roomName, targetPubkey);
+      if (!(await removePerson(roomName, targetPubkey))) {
+        return reply.status(404).send({ error: "Participant not found in room", code: "NOT_FOUND" });
+      }
       return { data: { success: true } };
     } catch (err: any) {
       return reply.status(400).send({ error: err.message, code: "BAD_REQUEST" });
@@ -233,7 +244,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   });
 
   /**
-   * POST /mute — Server-mute a participant's track
+   * POST /mute — Server-mute a person's microphone or camera, on every device
    * Body: { spaceId, channelId, targetPubkey, trackSource }
    */
   server.post<{
@@ -268,20 +279,13 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     }
     const roomName = `${spaceId}:${channelId}`;
     try {
-      // List participants to find the track SID
-      const participants = await livekitService.listParticipants(roomName);
-      const target = participants.find((p: any) => p.identity === targetPubkey);
-      if (!target) {
+      const outcome = await mutePerson(roomName, targetPubkey, trackSource);
+      if (outcome === "not_in_room") {
         return reply.status(404).send({ error: "Participant not found in room", code: "NOT_FOUND" });
       }
-
-      // `t.source` is LiveKit's numeric enum, not the client's name (#48).
-      const track = target.tracks?.find((t: any) => trackMatchesSource(t.source, trackSource));
-      if (!track) {
+      if (outcome === "no_track") {
         return reply.status(404).send({ error: `No ${trackSource} track found`, code: "NOT_FOUND" });
       }
-
-      await livekitService.muteParticipant(roomName, targetPubkey, track.sid, true);
       return { data: { success: true } };
     } catch (err: any) {
       return reply.status(400).send({ error: err.message, code: "BAD_REQUEST" });
@@ -331,14 +335,12 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       const result = await Promise.all(
         spaceRooms.map(async (room: any) => {
           const channelId = roomNames.get(room.name)!;
-          const participants = await livekitService.listParticipants(room.name).catch(() => []);
+          const people = await livekitService.listParticipants(room.name).then(peopleAmong, () => null);
           return {
             channelId,
-            participantCount: room.numParticipants ?? participants.length,
-            participants: (participants as any[]).map((p) => ({
-              pubkey: p.identity,
-              name: p.name,
-            })),
+            // LiveKit's own count is per device, and runs some seconds behind.
+            participantCount: people ? people.length : room.numParticipants,
+            participants: people ?? [],
           };
         }),
       );

@@ -79,7 +79,11 @@ describe("kind 20016 media_key envelope", () => {
 
   it.each([
     ["not json", "{"],
-    ["wrong version", { ...valid, v: 2 }],
+    ["wrong version", { ...valid, v: 3 }],
+    ["version 2 without a device", { ...valid, v: 2 }],
+    ["an empty device", { ...valid, v: 2, device: "" }],
+    ["a device with a colon", { ...valid, v: 2, device: "phone:2" }],
+    ["a device that is not a string", { ...valid, v: 2, device: 7 }],
     ["missing room", { ...valid, room: undefined }],
     ["empty room", { ...valid, room: "" }],
     ["room too long", { ...valid, room: "x".repeat(300) }],
@@ -106,5 +110,19 @@ describe("kind 20016 media_key envelope", () => {
   it("ignores unknown extra fields (forward compatible)", () => {
     const env = parseMediaKeyEnvelope({ ...valid, future: true });
     expect(env).toEqual(valid);
+  });
+
+  it("version 2 names the device whose keys these are, one this build has never heard of included", () => {
+    const env = { ...valid, v: 2, device: "tv" };
+    expect(parseMediaKeyEnvelope(JSON.stringify(env))).toEqual(env);
+  });
+
+  it("version 1 is the bare identity whatever else it says", () => {
+    expect(parseMediaKeyEnvelope({ ...valid, device: "phone" })).toEqual(valid);
+  });
+
+  it("reads a key we sent ourselves: our other device in the room needs it", () => {
+    const w = parseDMWire(dm({ sender: A, tags: [["p", A]], content: JSON.stringify(valid) }), A);
+    expect(w).toMatchObject({ type: "media_key", sender: A, envelope: valid });
   });
 });
