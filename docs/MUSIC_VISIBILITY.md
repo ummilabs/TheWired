@@ -198,13 +198,13 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/resolve/*` | 200 | 404 unless member/author | 404 unless author/grantee | 200 |
 | Album/playlist **child tracks** | included | dropped unless viewer authorized per child | dropped unless authorized | included |
 | Browse / search index (Meilisearch, trending) | indexed, one doc per address (§Search index) | **never indexed** (ingest, rebuild, and trending all exclude; a formerly-public version's doc is removed on privatize) | never indexed | indexed with `unlisted: true`; **filtered out** of browse/search/trending/listed-space music; not counted in genre/tag chips |
-| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or authorized NIP-98 pubkey; `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
+| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or a request signed by an authorized pubkey (NIP-98, or a Blossom `t=get` token naming this server); `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
 | HLS `/hls/<sha>/…` (master, playlists, segments) | 200 | 404 without valid `?tk=`; `private, max-age=86400` when served | same | 200 |
 | `GET /music/access` | `{gated:false}` | token minted for authorized viewers only, and only when the blob layer would serve that viewer the sha (see §Blob protection — an author cannot mint for a sha they did not upload) | same | `{gated:false}` |
 | `GET /music/insights/*` | 200 | 404 unless member/author/grantee; **404 when no current event exists** (fail closed) | 404 unless author/grantee | 200 |
 | `GET /music/revisions/*` | 200 | gated by the **current** version like `/music/resolve`: 404 unless member/author/grantee, 404 when no current event | same | 200 |
 | `GET /search` (events index: 1/9/22/30023/34236/30119) | indexed | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
-| Blossom `GET /list/:pubkey` | owner-only (NIP-98 pubkey must equal `:pubkey`); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
+| Blossom `GET /list/:pubkey` | owner-only (the request must be signed by `:pubkey`: NIP-98, or a Blossom `t=list` token naming this server); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
 | OG share pages (`thewired.app/music/*`) | full metadata | generic branded page — **no metadata, indistinguishable from a missing slug** | same | track page: full metadata; **absent from the catalog page** |
 

@@ -88,6 +88,14 @@ The descriptor `url` is `<PUBLIC_URL>/<sha256>.<ext>` for `jpg png gif webp
 avif mp4 webm mov` (`MEDIA_EXT_BY_MIME`) and extensionless otherwise. GET
 accepts both forms.
 
+A client keeps a server's `url` only if it names the uploaded hash
+(`<origin>/<sha256>[.<ext>]`, any host); otherwise it uses
+`<server>/<sha256>.<ext>`, which every Blossom server answers. The URL is what
+gets published, so a server doesn't get to put any other link there.
+
+The preflight (`HEAD /upload`) answers 411 without `X-Content-Length` and 400
+when it isn't a whole number above zero.
+
 Content type is sniffed from the bytes. Allowed image/audio/video/pdf types are
 served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 `Content-Security-Policy: sandbox`. Anything else is served as
@@ -107,12 +115,18 @@ served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 - The blob is **public** only if both checks say public.
 - Otherwise it is **allowed** if any of these holds:
   - a valid music token for the sha
-  - a valid viewer grant, or a NIP-98 viewer, whose pubkey is an owner, an
-    admin, a member of any scope space, or authorized by the music policy
+  - a valid viewer grant, or a signed request (NIP-98, or a Blossom `t=get`
+    token), whose pubkey is an owner, an admin, a member of any scope space, or
+    authorized by the music policy
+- A `t=get` or `t=list` token counts only when one of its `server` tags names
+  this server. BUD-11 lets a token leave the tag out, which makes it valid
+  everywhere: any other server it was shown to could fetch the signer's private
+  media here with it. A `t=get` token that doesn't hold is an anonymous
+  request, never an error.
 
 | Outcome | Response |
 |---|---|
-| denied | `404` |
+| denied | `404`, the same answer as for a hash that was never uploaded |
 | correctly signed but expired token | `401 {"error":"token_expired"}` |
 | gated response (every gate mode) | `Cache-Control: private, max-age=86400` |
 
