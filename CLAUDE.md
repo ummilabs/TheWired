@@ -214,6 +214,7 @@ Spaces run in three modes side-by-side, gated by one client predicate (`features
 - **Edits are ordered by when they were written, never by when they arrive**, and a delete is final (`applyDMControl`).
 - **A message is read when it can be seen, not when its conversation is open.** Only `DMConversation` dispatches `markConversationRead`: window in front, list at its newest message. The unread count, the bell and read receipts all follow from it.
 - **A disappearing message takes every copy of its text along.** `pruneExpiredDMs` runs every ten seconds, in a hidden window too, and when the saved state is loaded. Anything new that keeps the text of a DM (a slice, a saved row, a banner) carries the message's `expiresAt` and lets go on that action.
+- **`dmService.ts` stays out of the startup bundle.** Code that loads at startup (note cards, the call notice, the pipeline) reaches it through `import()` when it has something to send; `bundleHygiene.test.ts` lists who may import it directly.
 
 ### Encrypted Spaces (provisional, default-off feature)
 A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts` (imported only as `@ishtarservices/core/space-keys`; never re-export it from the package index, which puts it in the startup chunk), the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:

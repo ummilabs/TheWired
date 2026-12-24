@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 
 const mockSendDM = vi.fn(async () => {});
@@ -23,15 +23,15 @@ describe("CallNotice", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("explains an outdated peer and sends the nudge DM only on click", () => {
+  it("explains an outdated peer and sends the nudge DM only on click", async () => {
     store.dispatch(setCallNotice({ kind: "peer_outdated", pubkey: PEER }));
     render(<Provider store={store}><CallNotice /></Provider>);
     expect(screen.getByText(/Encrypted calls only/)).toBeInTheDocument();
     expect(screen.getByText(/Luna’s app doesn’t support/)).toBeInTheDocument();
     expect(mockSendDM).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Let them know"));
-    expect(mockSendDM).toHaveBeenCalledWith(PEER, updateNudgeText());
     expect(store.getState().call.notice).toBeNull();
+    await waitFor(() => expect(mockSendDM).toHaveBeenCalledWith(PEER, updateNudgeText()));
   });
 
   it("explains an unsupported device without offering a nudge, and dismisses", () => {
