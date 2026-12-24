@@ -10,7 +10,9 @@
 //! 1. An event with no `visibility` tag and no `h` tag is public.
 //! 2. Anonymous readers never see a protected event.
 //! 3. The author always does.
-//! 4. An access-granting `p` tag always does (see [`p_tag_grants_access`]).
+//! 4. An access-granting `p` tag always does (see [`p_tag_grants_access`]),
+//!    except on the conversation kinds ([`MENTION_KINDS`]), where a `p` tag
+//!    says who is mentioned or answered, not who may read.
 //! 5. `visibility` private/unlisted admits nobody else — an `h` tag on a
 //!    private event does not widen it to the space.
 //! 6. Otherwise (`h` only) a member of ANY listed space does. The backend
@@ -42,6 +44,19 @@ pub fn p_tag_grants_access(tag: &[String], pubkey: &str) -> bool {
     }
 }
 
+/// Kinds whose `p` tags only name who is mentioned, answered or reacted to:
+/// notes, reposts, reactions, chat, media posts, polls, comments, voice
+/// messages, live chat, articles. Such a tag grants nothing: otherwise a
+/// message in a space would be served to anyone it @mentions, someone banned
+/// from it included.
+pub const MENTION_KINDS: [i32; 17] =
+    [1, 6, 7, 9, 16, 20, 21, 22, 1018, 1068, 1111, 1222, 1244, 1311, 30023, 34235, 34236];
+
+/// Do this kind's `p` tags grant access at all?
+pub fn p_tags_can_grant(kind: i32) -> bool {
+    !MENTION_KINDS.contains(&kind)
+}
+
 /// Is `visibility` a value that protects the event? Any non-empty value is
 /// treated as protected (conservative: an unknown value hides rather than
 /// exposes).
@@ -67,7 +82,7 @@ pub fn is_visible_to(
     if event.pubkey == pk {
         return true;
     }
-    if event.tags.iter().any(|t| p_tag_grants_access(t, pk)) {
+    if p_tags_can_grant(event.kind) && event.tags.iter().any(|t| p_tag_grants_access(t, pk)) {
         return true;
     }
     if is_protected_visibility(visibility.as_deref()) {
@@ -85,6 +100,11 @@ pub fn sql_granting_roles() -> String {
     parts.join(", ")
 }
 
+/// SQL list of [`MENTION_KINDS`] for `kind NOT IN (...)` clauses.
+pub fn sql_mention_kinds() -> String {
+    MENTION_KINDS.iter().map(i32::to_string).collect::<Vec<_>>().join(", ")
+}
+
 /// Postgres predicate for an authenticated reader whose pubkey is bound as
 /// `{pk}` (an expression such as `$3` or `$4[1]`). `members_any` is an
 /// expression that is true when the row's `h_tags` overlaps the reader's
@@ -92,9 +112,10 @@ pub fn sql_granting_roles() -> String {
 /// `e.` when the query aliases the table.
 pub fn pg_visible_predicate(pk: &str, members_any: &str, col_prefix: &str) -> String {
     let roles = sql_granting_roles();
+    let mention_kinds = sql_mention_kinds();
     format!(
         "({p}pubkey = {pk} \
-          OR ({pk} = ANY({p}p_tags) AND EXISTS (SELECT 1 FROM jsonb_array_elements({p}tags) pt \
+          OR ({pk} = ANY({p}p_tags) AND {p}kind NOT IN ({mention_kinds}) AND EXISTS (SELECT 1 FROM jsonb_array_elements({p}tags) pt \
                WHERE pt->>0 = 'p' AND pt->>1 = {pk} AND COALESCE(pt->>3, '') IN ({roles}))) \
           OR ({p}visibility IS NULL AND ({p}h_tag IS NULL OR {members_any})))",
         p = col_prefix
@@ -111,9 +132,13 @@ pub fn pg_members_any(pk: &str, all_spaces: bool) -> String {
     if all_spaces {
         return "TRUE".to_string();
     }
+    // A ban wins over a membership row in either table.
+    let banned = |space: &str| crate::db::membership_source::pg_banned(space, pk);
     format!(
-        "h_tags && ARRAY(SELECT space_id FROM app.space_members WHERE pubkey = {pk}) \
-         OR h_tags && ARRAY(SELECT group_id FROM relay.group_members WHERE pubkey = {pk})"
+        "h_tags && ARRAY(SELECT sm.space_id FROM app.space_members sm WHERE sm.pubkey = {pk} AND NOT {}) \
+         OR h_tags && ARRAY(SELECT gm.group_id FROM relay.group_members gm WHERE gm.pubkey = {pk} AND NOT {})",
+        banned("sm.space_id"),
+        banned("gm.group_id"),
     )
 }
 
@@ -187,6 +212,30 @@ mod tests {
     }
 
     #[test]
+    fn a_mention_does_not_open_a_space_message() {
+        // Bob is @mentioned (or answered, or reacted to) in a space he is not in.
+        for kind in MENTION_KINDS {
+            let mut e = ev("alice", vec![vec!["h", "s"], vec!["p", "bob"]]);
+            e.kind = kind;
+            assert!(!is_visible_to(&e, Some("bob"), |_| false), "kind {kind}, not a member");
+            assert!(is_visible_to(&e, Some("bob"), |_| true), "kind {kind}, a member");
+            assert!(is_visible_to(&e, Some("alice"), |_| false), "kind {kind}, its author");
+            // A role on such a tag changes nothing.
+            e.tags[1] = ["p", "bob", "", "artist"].map(String::from).to_vec();
+            assert!(!is_visible_to(&e, Some("bob"), |_| false), "kind {kind}, with a role");
+        }
+    }
+
+    #[test]
+    fn someone_removed_from_a_group_is_still_told() {
+        // A NIP-29 removal names its target; they are no longer a member.
+        let mut e = ev("admin", vec![vec!["h", "s"], vec!["p", "bob"]]);
+        e.kind = 9001;
+        assert!(is_visible_to(&e, Some("bob"), |_| false));
+        assert!(!is_visible_to(&e, Some("carol"), |_| false));
+    }
+
+    #[test]
     fn space_membership_is_any_of_and_only_for_h_only_events() {
         let shared = ev("alice", vec![vec!["h", "s1"], vec!["h", "s2"]]);
         assert!(is_visible_to(&shared, Some("bob"), |hs| hs.contains(&"s2".to_string())));
@@ -214,14 +263,16 @@ mod tests {
         let p = pg_visible_predicate("$4", "h_tags && ARRAY[]::text[]", "e.");
         assert!(p.contains("e.pubkey = $4"));
         assert!(p.contains("e.visibility IS NULL AND (e.h_tag IS NULL OR h_tags && ARRAY[]::text[])"));
+        assert!(p.contains(&format!("e.kind NOT IN ({})", sql_mention_kinds())));
     }
 
     #[test]
     fn members_any_is_true_only_for_the_ingest_role() {
         assert_eq!(pg_members_any("$4", true), "TRUE");
         let m = pg_members_any("$4", false);
-        assert!(m.contains("app.space_members WHERE pubkey = $4"));
-        assert!(m.contains("relay.group_members WHERE pubkey = $4"));
+        assert!(m.contains("app.space_members sm WHERE sm.pubkey = $4"), "{m}");
+        assert!(m.contains("relay.group_members gm WHERE gm.pubkey = $4"), "{m}");
+        assert!(m.contains("app.bans"), "a ban wins over either row: {m}");
         // The private leg of the predicate is untouched by the ingest flag.
         let p = pg_visible_predicate("$4", &pg_members_any("$4", true), "");
         assert!(p.contains("visibility IS NULL AND (h_tag IS NULL OR TRUE)"));

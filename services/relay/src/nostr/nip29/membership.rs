@@ -31,6 +31,12 @@ pub async fn handle_join_request(db: &Db, event: &Event) -> anyhow::Result<Membe
         None => return Ok(MembershipOutcome::refused(event, "missing h tag")),
     };
 
+    // A space's ban covers the relay group of the same id: rejoining here
+    // would undo it.
+    if db.is_banned(&group_id, &event.pubkey).await? {
+        return Ok(MembershipOutcome::refused(event, "restricted: you are banned from this group"));
+    }
+
     // For open groups, auto-approve; closed groups defer to an admin.
     match db.group_is_closed(&group_id).await? {
         Some(false) => {

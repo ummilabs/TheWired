@@ -1,6 +1,7 @@
 //! Platform-space permission facts (Postgres only), read from the backend's
 //! role tables: `app.member_roles`, `app.space_roles`, `app.role_permissions`,
-//! `app.channel_overrides`, `app.bans`, `app.spaces`, `app.space_channels`.
+//! `app.channel_overrides`, `app.bans`, `app.timed_mutes`, `app.spaces`,
+//! `app.space_channels`.
 //! The decisions themselves are `nostr::mod_delete::may_manage_messages` and
 //! `nostr::channel_gate` (the permission order lives there).
 //!
@@ -11,14 +12,14 @@ use std::collections::HashSet;
 
 use sqlx::PgPool;
 
-use crate::db::membership_source::MEMBERS_OF_SQL;
+use crate::db::membership_source::members_of_sql;
 
 use crate::nostr::channel_gate::{self, ChannelLimits, LayerVote};
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
 
 /// Facts for `permission` held by `pubkey` in `space_id`, with the channel
 /// overrides of `channel` (none for [`ChannelRef::Unscoped`]). `now` is unix
-/// seconds, for ban expiry. Roles count only while their holder is a member
+/// seconds, for ban and mute expiry. Roles count only while their holder is a member
 /// (a kick leaves `member_roles` rows behind); the creator needs none.
 pub async fn permission_facts(
     pool: &PgPool,
@@ -28,13 +29,9 @@ pub async fn permission_facts(
     channel: &ChannelRef,
     now: i64,
 ) -> anyhow::Result<ManageMessagesFacts> {
-    let (channel_id, default_chat) = match channel {
-        ChannelRef::Unscoped => (None, false),
-        ChannelRef::Tagged(id) => (Some(id.as_str()), false),
-        ChannelRef::DefaultChat => (None, true),
-    };
+    let (channel_id, default_chat) = channel.bind_values();
 
-    let row: (bool, bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
+    let row: (bool, bool, bool, bool, bool, bool, bool, bool, bool, bool) = sqlx::query_as(
         "WITH ch AS ( \
             SELECT CASE WHEN $5 THEN ( \
                 SELECT c.id FROM app.space_channels c \
@@ -71,7 +68,10 @@ pub async fn permission_facts(
            EXISTS (SELECT 1 FROM everyone WHERE effect = 'allow'), \
            EXISTS (SELECT 1 FROM everyone WHERE effect = 'deny'), \
            EXISTS (SELECT 1 FROM mine WHERE effect = 'allow'), \
-           EXISTS (SELECT 1 FROM mine WHERE effect = 'deny')",
+           EXISTS (SELECT 1 FROM mine WHERE effect = 'deny'), \
+           EXISTS (SELECT 1 FROM app.timed_mutes t, ch \
+                    WHERE t.space_id = $1 AND t.pubkey = $2 AND t.expires_at > $6 \
+                      AND (t.channel_id IS NULL OR t.channel_id = ch.id))",
     )
     .bind(space_id)
     .bind(pubkey)
@@ -84,6 +84,7 @@ pub async fn permission_facts(
 
     Ok(ManageMessagesFacts {
         banned: row.0,
+        muted: row.9,
         creator: row.1,
         admin: row.2,
         holds_roles: row.3,
@@ -109,9 +110,10 @@ pub async fn channel_limits(pool: &PgPool, pubkey: &str) -> anyhow::Result<Chann
 /// would pass.
 pub async fn live_space_view(pool: &PgPool, pubkey: &str) -> anyhow::Result<(HashSet<String>, ChannelLimits)> {
     let sql = format!(
-        "SELECT 'm:' || m.space_id AS entry, NULL::text AS space_id FROM ({MEMBERS_OF_SQL}) m \
+        "SELECT 'm:' || m.space_id AS entry, NULL::text AS space_id FROM ({}) m \
          UNION ALL \
          SELECT x.entry, x.space_id FROM ({}) x",
+        members_of_sql(),
         channel_gate::pg_channel_limits_sql("$1", true)
     );
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;

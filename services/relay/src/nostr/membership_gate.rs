@@ -33,6 +33,26 @@ pub enum PublishVerdict {
     Allow,
     /// Reject with a static reason that becomes the prefix of the OK message.
     Reject(&'static str),
+    /// A member who is muted here, until this unix second.
+    Muted { until: i64 },
+}
+
+/// The reason sent to someone who is not in the space. Clients match
+/// `auth-required: … not a member` to drop a space they were removed from, so
+/// both of these keep that wording.
+pub const NOT_A_MEMBER: &str = "auth-required: not a member of this group";
+pub const BANNED: &str = "auth-required: not a member of this group (banned)";
+
+impl PublishVerdict {
+    /// The OK message of a refusal; None when the event may be published.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            PublishVerdict::Allow => None,
+            PublishVerdict::Reject(reason) => Some((*reason).to_string()),
+            // Clients read the trailing number to say when it ends.
+            PublishVerdict::Muted { until } => Some(format!("restricted: you are muted in this space until {until}")),
+        }
+    }
 }
 
 /// Whether an event of this kind needs to pass the h-tag membership check
@@ -71,6 +91,11 @@ pub enum SpaceMembership {
     Unknown,
     /// The space exists here and the author is NOT a member.
     NonMember,
+    /// The space exists here and the author is banned from it.
+    Banned,
+    /// A member whose moderators muted them (in the whole space, or in the
+    /// channel this event is posted to) until this unix second.
+    Muted { until: i64 },
     /// The space exists here and the author is a member.
     Member,
 }
@@ -83,9 +108,10 @@ pub enum SpaceMembership {
 ///   1. no h tag → Allow (not space-scoped);
 ///   2. exempt kind (`requires_h_membership_check` false) → Allow;
 ///   3. more than [`MAX_H_TAGS`] distinct h tags → Reject;
-///   4. any resolved space where the author is a NonMember → Reject;
-///   5. no resolved Member at all (every id Unknown) → Reject;
-///   6. otherwise Allow.
+///   4. any resolved space the author is Banned from, or a NonMember of → Reject;
+///   5. any space where the author is Muted → Muted (the longest one);
+///   6. no resolved Member at all (every id Unknown) → Reject;
+///   7. otherwise Allow.
 ///
 /// For a single-h event this is exactly the old boolean gate: `[Member]` →
 /// Allow, `[NonMember]` → Reject. The statuses are computed by the caller
@@ -108,12 +134,24 @@ pub fn evaluate_publish_gate(event: &Event, statuses: &[SpaceMembership]) -> Pub
         return PublishVerdict::Reject("invalid: too many h tags");
     }
 
+    if statuses.contains(&SpaceMembership::Banned) {
+        return PublishVerdict::Reject(BANNED);
+    }
+
     if statuses.contains(&SpaceMembership::NonMember) {
-        return PublishVerdict::Reject("auth-required: not a member of this group");
+        return PublishVerdict::Reject(NOT_A_MEMBER);
+    }
+
+    let muted_until = statuses.iter().filter_map(|s| match s {
+        SpaceMembership::Muted { until } => Some(*until),
+        _ => None,
+    });
+    if let Some(until) = muted_until.max() {
+        return PublishVerdict::Muted { until };
     }
 
     if !statuses.contains(&SpaceMembership::Member) {
-        return PublishVerdict::Reject("auth-required: not a member of this group");
+        return PublishVerdict::Reject(NOT_A_MEMBER);
     }
 
     PublishVerdict::Allow
@@ -158,10 +196,48 @@ mod tests {
         )
     }
 
-    use SpaceMembership::{Member, NonMember, Unknown};
+    use SpaceMembership::{Banned, Member, Muted, NonMember, Unknown};
 
     const NOT_A_MEMBER: PublishVerdict =
         PublishVerdict::Reject("auth-required: not a member of this group");
+
+    // ── bans and mutes ──────────────────────────────────────────────────
+
+    #[test]
+    fn a_banned_author_is_told_so_and_clients_still_recognize_it() {
+        let verdict = evaluate_publish_gate(&h_tagged(9), &[Banned]);
+        let reason = verdict.refusal().expect("refused");
+        assert!(reason.starts_with("auth-required:") && reason.contains("not a member"), "{reason}");
+        assert!(reason.contains("banned"), "{reason}");
+    }
+
+    #[test]
+    fn a_muted_member_cannot_post_any_gated_kind() {
+        for kind in [1, 7, 9, 20, 22, 1068, 1111, 30023, 31683, 20001] {
+            assert_eq!(evaluate_publish_gate(&h_tagged(kind), &[Muted { until: 50 }]), PublishVerdict::Muted { until: 50 }, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn a_muted_member_may_still_delete_leave_and_report() {
+        for kind in [5, 9022, 1984] {
+            assert_eq!(evaluate_publish_gate(&h_tagged(kind), &[Muted { until: 50 }]), PublishVerdict::Allow, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn the_mute_message_carries_when_it_ends() {
+        let reason = PublishVerdict::Muted { until: 1_766_543_210 }.refusal().unwrap();
+        assert_eq!(reason, "restricted: you are muted in this space until 1766543210");
+    }
+
+    #[test]
+    fn across_spaces_a_ban_beats_a_mute_and_the_longest_mute_is_reported() {
+        let track = multi_h(31683, &["s1", "s2", "s3"]);
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Member, Muted { until: 9 }]), PublishVerdict::Muted { until: 9 });
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Banned, Member]), PublishVerdict::Reject(BANNED));
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, NonMember, Member]), NOT_A_MEMBER);
+    }
 
     // ── requires_h_membership_check ─────────────────────────────────────
 

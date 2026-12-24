@@ -7,7 +7,7 @@ use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::FirehosePolicy;
 use crate::nostr::membership_gate::{
-    distinct_h_tags, evaluate_publish_gate, PublishVerdict, SpaceMembership,
+    distinct_h_tags, evaluate_publish_gate, SpaceMembership,
 };
 use crate::nostr::moderation_gate;
 use crate::nostr::report_gate;
@@ -392,12 +392,15 @@ async fn handle_event(
     // never stored again, and a suspended account may only delete its own
     // content. Checked before every kind-specific path, NIP-29 ops included.
     // Fails closed like the membership gate: a lookup error rejects the write.
-    match state.pool.moderation_state(&event.id, &event.pubkey).await {
+    // The connection's own account counts as well as the event's author: a
+    // gift wrap is signed by a throwaway key.
+    let mstate = match state.pool.moderation_state(&event.id, &event.pubkey, authed_pubkey.as_deref()).await {
         Ok(mstate) => {
-            if let Some(reason) = moderation_gate::block_reason(event.kind, mstate.tombstoned, mstate.suspended) {
+            if let Some(reason) = moderation_gate::block_reason(event.kind, &mstate) {
                 tracing::info!(
                     event_id = log_prefix(&event.id),
                     pubkey = log_prefix(&event.pubkey),
+                    session_suspended = mstate.session_suspended,
                     kind = event.kind,
                     reason,
                     "Rejected publish: operator moderation",
@@ -411,6 +414,7 @@ async fn handle_event(
             if mstate.shadowed {
                 state.note_shadowed(&event.pubkey);
             }
+            mstate
         }
         Err(e) => {
             tracing::error!(
@@ -423,7 +427,7 @@ async fn handle_event(
                 event.id
             )];
         }
-    }
+    };
 
     // Gift-wrap intake (`RELAY_WRAP_INTAKE_GATE`): a public relay with no
     // write auth is otherwise everyone's DM inbox. A kind-1059 lands here only
@@ -449,6 +453,13 @@ async fn handle_event(
                 event.id
             )];
         }
+    }
+
+    // A shadowed account's direct messages reach nobody but themselves, like
+    // everything else it writes. After every other check, so it gets the same
+    // answers as anyone.
+    if moderation_gate::drops_silently(event.kind, &mstate, self_published) {
+        return vec![format!(r#"["OK","{}",true,""]"#, event.id)];
     }
 
     // #115 — music events (31683/33123/30119) must carry the structural tags the
@@ -649,10 +660,13 @@ async fn handle_event(
     if !h_tags.is_empty()
         && crate::nostr::membership_gate::requires_h_membership_check(event.kind)
     {
+        // Where the author is posting, and when: a mute can cover one channel.
+        let channel = crate::nostr::channel_gate::posting_channel(&event);
+        let now = wrap_gate::unix_now();
         // Resolve each distinct id once (at most MAX_H_TAGS — enforced above).
         let mut statuses: Vec<SpaceMembership> = Vec::with_capacity(h_tags.len());
         for h in &h_tags {
-            let status = state.pool.space_membership(h, &event.pubkey)
+            let status = state.pool.space_membership(h, &event.pubkey, &channel, now)
                 .await
                 .unwrap_or_else(|e| {
                     // Fail closed: a DB error during the gate check rejects
@@ -667,12 +681,13 @@ async fn handle_event(
                 });
             statuses.push(status);
         }
-        if let PublishVerdict::Reject(reason) = evaluate_publish_gate(&event, &statuses) {
-            // Name the space that failed the check (first NonMember, else the
-            // first id) so the log says which membership was missing.
+        if let Some(reason) = evaluate_publish_gate(&event, &statuses).refusal() {
+            // Name the space that failed the check (first one the author is not
+            // free to post in, else the first id) so the log says which
+            // membership was missing.
             let offending = statuses
                 .iter()
-                .position(|s| *s == SpaceMembership::NonMember)
+                .position(|s| !matches!(s, SpaceMembership::Member | SpaceMembership::Unknown))
                 .and_then(|i| h_tags.get(i))
                 .or_else(|| h_tags.first())
                 .map(String::as_str)

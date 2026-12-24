@@ -1,5 +1,6 @@
 //! Write-path moderation lookup (Postgres only): is this event tombstoned, is
-//! its author suspended or shadowed? One round trip per EVENT. The tables are
+//! its author (or the account the connection is signed in as) suspended or
+//! shadowed? One round trip per EVENT. The tables are
 //! written by the backend's admin actions (migrations 006 + 008); see
 //! `nostr::moderation_gate`.
 
@@ -16,22 +17,38 @@ pub struct ModerationState {
     /// The author is shadowed: writes accepted and stored, served only to
     /// the author (migration 008).
     pub shadowed: bool,
+    /// The connection is signed in (NIP-42) as a suspended account. A gift
+    /// wrap is signed by a throwaway key, so this is the only way to tell that
+    /// a suspended account is sending it.
+    pub session_suspended: bool,
+    /// The connection is signed in as a shadowed account.
+    pub session_shadowed: bool,
 }
 
-pub async fn moderation_state(pool: &PgPool, event_id: &str, pubkey: &str) -> anyhow::Result<ModerationState> {
-    let (tombstoned, mode): (bool, Option<String>) = sqlx::query_as(
+/// `session` is the account the connection authenticated as, if any.
+pub async fn moderation_state(
+    pool: &PgPool,
+    event_id: &str,
+    pubkey: &str,
+    session: Option<&str>,
+) -> anyhow::Result<ModerationState> {
+    let (tombstoned, mode, session_mode): (bool, Option<String>, Option<String>) = sqlx::query_as(
         "SELECT \
            EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = $1 AND restored_at IS NULL), \
-           (SELECT mode FROM relay.suspended_pubkeys WHERE pubkey = $2 AND lifted_at IS NULL)",
+           (SELECT mode FROM relay.suspended_pubkeys WHERE pubkey = $2 AND lifted_at IS NULL), \
+           (SELECT mode FROM relay.suspended_pubkeys WHERE pubkey = $3 AND lifted_at IS NULL)",
     )
     .bind(event_id)
     .bind(pubkey)
+    .bind(session)
     .fetch_one(pool)
     .await?;
     Ok(ModerationState {
         tombstoned,
         suspended: mode.as_deref() == Some("suspended"),
         shadowed: mode.as_deref() == Some("shadowed"),
+        session_suspended: session_mode.as_deref() == Some("suspended"),
+        session_shadowed: session_mode.as_deref() == Some("shadowed"),
     })
 }
 

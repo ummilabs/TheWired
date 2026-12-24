@@ -1,0 +1,425 @@
+//! DB-backed tests for what a space's moderators can do to someone, as the
+//! relay enforces it: a ban holds against every membership row and every way
+//! back in, a mute stops posting (in the space or in one channel) and nothing
+//! else, and a mention does not hand a space message to someone outside it.
+//! Plus the operator tiers where the author can't be read off the event:
+//! direct messages, which are signed by throwaway keys.
+//!
+//! Needs the test Postgres (`pnpm dev:infra`); skips with a warning otherwise.
+
+mod common;
+
+use common::{
+    add_member, insert_ban, insert_channel, insert_platform_space, insert_role, insert_space, make_app_state,
+    setup_test_pool, sign_event, TestIdentity,
+};
+use sqlx::PgPool;
+use std::collections::HashSet;
+use std::sync::Arc;
+use thewired_relay::nostr::event::Event;
+use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::subscription::SubscriptionManager;
+use thewired_relay::server::AppState;
+use tokio::sync::{broadcast, Mutex};
+
+const SPACE: &str = "mod-space";
+const GENERAL: &str = "mod-general";
+const RANDOM: &str = "mod-random";
+
+macro_rules! pool_or_skip {
+    () => {
+        match setup_test_pool().await {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("SKIP: relay integration test — DB unreachable ({e}).");
+                return;
+            }
+        }
+    };
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+}
+
+/// One client connection, optionally signed in.
+struct Conn {
+    subs: Arc<Mutex<SubscriptionManager>>,
+    authed: Option<String>,
+    memberships: HashSet<String>,
+}
+
+impl Conn {
+    fn new(authed: Option<&str>) -> Self {
+        Conn {
+            subs: Arc::new(Mutex::new(SubscriptionManager::new())),
+            authed: authed.map(str::to_string),
+            memberships: HashSet::new(),
+        }
+    }
+
+    async fn send(&mut self, relay: &Relay, msg: &str) -> Vec<serde_json::Value> {
+        handle_message(msg, &relay.state, &self.subs, &mut self.authed, &mut self.memberships, "c", &relay.tx)
+            .await
+            .into_iter()
+            .map(|r| serde_json::from_str(&r).expect("json frame"))
+            .collect()
+    }
+
+    /// Publish and return `(accepted, message)`.
+    async fn publish(&mut self, relay: &Relay, ev: &Event) -> (bool, String) {
+        let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
+        let ok = self.send(relay, &msg).await.into_iter().next().expect("OK frame");
+        assert_eq!(ok[0], "OK", "{ok}");
+        (ok[2].as_bool().unwrap(), ok[3].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The ids a filter returns.
+    async fn read(&mut self, relay: &Relay, filter: &str) -> Vec<String> {
+        self.send(relay, &format!(r#"["REQ","r",{filter}]"#))
+            .await
+            .iter()
+            .filter(|f| f[0] == "EVENT")
+            .map(|f| f[2]["id"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+struct Relay {
+    state: Arc<AppState>,
+    tx: broadcast::Sender<Event>,
+    pool: PgPool,
+}
+
+fn relay(pool: PgPool) -> Relay {
+    let (state, tx) = make_app_state(pool.clone());
+    Relay { state, tx, pool }
+}
+
+/// A platform space with two chat channels (`general` is the default) and the
+/// given members.
+async fn space(pool: &PgPool, owner: &TestIdentity, members: &[&TestIdentity]) {
+    insert_platform_space(pool, SPACE, &owner.pubkey).await.unwrap();
+    insert_channel(pool, SPACE, GENERAL, "chat", true).await.unwrap();
+    insert_channel(pool, SPACE, RANDOM, "chat", false).await.unwrap();
+    for who in std::iter::once(&owner).chain(members) {
+        add_member(pool, SPACE, &who.pubkey).await.unwrap();
+    }
+}
+
+async fn mute(pool: &PgPool, who: &TestIdentity, channel: Option<&str>, expires_at: i64) {
+    sqlx::query(
+        "INSERT INTO app.timed_mutes (id, space_id, pubkey, channel_id, muted_by, expires_at) \
+         VALUES ($1, $2, $3, $4, 'mod', $5)",
+    )
+    .bind(format!("mute-{}-{expires_at}-{channel:?}", who.pubkey))
+    .bind(SPACE)
+    .bind(&who.pubkey)
+    .bind(channel)
+    .bind(expires_at)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn act_on(pool: &PgPool, who: &TestIdentity, mode: &str) {
+    sqlx::query("INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by, mode) VALUES ($1, 'admin', $2)")
+        .bind(&who.pubkey)
+        .bind(mode)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn stored(pool: &PgPool, id: &str) -> bool {
+    let row: Option<(i32,)> =
+        sqlx::query_as("SELECT 1 FROM relay.events WHERE id = $1").bind(id).fetch_optional(pool).await.unwrap();
+    row.is_some()
+}
+
+/// An event in the space, tagged into `channel` when given.
+fn post(who: &TestIdentity, kind: i32, channel: Option<&str>, extra: Vec<Vec<String>>, text: &str) -> Event {
+    let mut tags = vec![vec!["h".to_string(), SPACE.to_string()]];
+    if let Some(ch) = channel {
+        tags.push(vec!["channel".into(), ch.into()]);
+    }
+    tags.extend(extra);
+    sign_event(who, kind, tags, text, now())
+}
+
+fn p(who: &TestIdentity) -> Vec<String> {
+    vec!["p".into(), who.pubkey.clone()]
+}
+
+// ── bans ────────────────────────────────────────────────────────────────
+
+/// The backend deletes its own membership row on a ban, but not the relay's
+/// (`relay.group_members`), and a leftover row in either must not matter.
+#[tokio::test]
+async fn a_ban_holds_whatever_membership_rows_are_left() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let r = relay(pool);
+    let mut as_owner = Conn::new(Some(&owner.pubkey));
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+    let hello = post(&owner, 9, Some(GENERAL), vec![], "members only");
+    assert!(as_owner.publish(&r, &hello).await.0);
+    let filter = format!(r##"{{"kinds":[9],"#h":["{SPACE}"]}}"##);
+    assert_eq!(as_eve.read(&r, &filter).await, vec![hello.id.clone()], "a member reads it");
+
+    // Both rows stay; only the ban is added.
+    sqlx::query("INSERT INTO relay.groups (group_id, name) VALUES ($1, $1)").bind(SPACE).execute(&r.pool).await.unwrap();
+    sqlx::query("INSERT INTO relay.group_members (group_id, pubkey) VALUES ($1, $2)")
+        .bind(SPACE)
+        .bind(&eve.pubkey)
+        .execute(&r.pool)
+        .await
+        .unwrap();
+    insert_ban(&r.pool, SPACE, &eve.pubkey, None).await.unwrap();
+
+    assert!(as_eve.read(&r, &filter).await.is_empty(), "stored events are closed to them");
+    let (members, _) = r.state.pool.live_space_view(&eve.pubkey).await.unwrap();
+    assert!(members.is_empty(), "and so are live ones");
+    let (ok, why) = as_eve.publish(&r, &post(&eve, 9, Some(GENERAL), vec![], "still here")).await;
+    assert!(!ok);
+    assert!(why.starts_with("auth-required:") && why.contains("not a member"), "older clients read this: {why}");
+    assert!(why.contains("banned"), "{why}");
+
+    // Nobody else is affected.
+    assert_eq!(as_owner.read(&r, &filter).await, vec![hello.id]);
+}
+
+#[tokio::test]
+async fn a_timed_ban_ends_by_itself() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+
+    insert_ban(&r.pool, SPACE, &eve.pubkey, Some(now() + 60)).await.unwrap();
+    assert!(!as_eve.publish(&r, &post(&eve, 9, None, vec![], "a")).await.0);
+    sqlx::query("UPDATE app.bans SET expires_at = $1").bind(now() - 1).execute(&r.pool).await.unwrap();
+    let (ok, why) = as_eve.publish(&r, &post(&eve, 9, None, vec![], "b")).await;
+    assert!(ok, "{why}");
+}
+
+/// A relay group with the same id as a banning space is another door in.
+#[tokio::test]
+async fn a_banned_account_cannot_rejoin_and_an_admin_cannot_add_it_by_accident() {
+    let pool = pool_or_skip!();
+    let (admin, eve, bob) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    insert_space(&pool, SPACE).await.unwrap();
+    sqlx::query("INSERT INTO relay.group_roles (group_id, pubkey, role) VALUES ($1, $2, 'admin')")
+        .bind(SPACE)
+        .bind(&admin.pubkey)
+        .execute(&pool)
+        .await
+        .unwrap();
+    insert_ban(&pool, SPACE, &eve.pubkey, None).await.unwrap();
+    let r = relay(pool);
+
+    let (ok, why) = Conn::new(Some(&eve.pubkey)).publish(&r, &post(&eve, 9021, None, vec![], "")).await;
+    assert!(!ok, "a join request must be refused");
+    assert!(why.contains("banned"), "{why}");
+    let mut as_admin = Conn::new(Some(&admin.pubkey));
+    // One banned name refuses the whole request, so nobody is half-added.
+    let (ok, why) = as_admin.publish(&r, &post(&admin, 9000, None, vec![p(&bob), p(&eve)], "")).await;
+    assert!(!ok, "adding them back must be refused");
+    assert!(why.contains("banned"), "{why}");
+    let count = "SELECT count(*) FROM relay.group_members WHERE group_id = $1";
+    let (n,): (i64,) = sqlx::query_as(count).bind(SPACE).fetch_one(&r.pool).await.unwrap();
+    assert_eq!(n, 0);
+
+    // Someone who isn't banned gets in both ways.
+    let (ok, why) = as_admin.publish(&r, &post(&admin, 9000, None, vec![p(&bob)], "")).await;
+    assert!(ok, "{why}");
+}
+
+// ── mutes ───────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_muted_member_reads_but_posts_nothing() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let until = now() + 600;
+    mute(&pool, &eve, None, until).await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+    let hello = post(&owner, 9, Some(GENERAL), vec![], "hi");
+    assert!(Conn::new(Some(&owner.pubkey)).publish(&r, &hello).await.0, "others post as before");
+
+    // Chat, reactions, notes, photos, videos, comments, articles, polls, and
+    // the ones that are never stored (typing and the like).
+    for kind in [9, 7, 1, 20, 22, 1111, 30023, 1068, 20001] {
+        let ev = post(&eve, kind, Some(GENERAL), vec![vec!["d".into(), "x".into()]], "nope");
+        let (ok, why) = as_eve.publish(&r, &ev).await;
+        assert!(!ok, "kind {kind} got through");
+        assert_eq!(why, format!("restricted: you are muted in this space until {until}"), "kind {kind}");
+        assert!(!stored(&r.pool, &ev.id).await, "kind {kind} was stored");
+    }
+
+    // They still read, take back what they said, and report.
+    let filter = format!(r##"{{"kinds":[9],"#h":["{SPACE}"]}}"##);
+    assert_eq!(as_eve.read(&r, &filter).await, vec![hello.id.clone()]);
+    for (kind, tags) in [(5, vec![vec!["e".to_string(), hello.id.clone()]]), (1984, vec![p(&owner)])] {
+        let (ok, why) = as_eve.publish(&r, &post(&eve, kind, None, tags, "")).await;
+        assert!(ok, "kind {kind}: {why}");
+    }
+    // Outside the space nothing changes.
+    let (ok, why) = as_eve.publish(&r, &sign_event(&eve, 1, vec![], "my own profile", now())).await;
+    assert!(ok, "{why}");
+}
+
+#[tokio::test]
+async fn a_channel_mute_covers_that_channel_only() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    mute(&pool, &eve, Some(GENERAL), now() + 600).await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+
+    assert!(!as_eve.publish(&r, &post(&eve, 9, Some(GENERAL), vec![], "a")).await.0, "in the muted channel");
+    // An older client doesn't name the channel; its chat is filed under the default one.
+    assert!(!as_eve.publish(&r, &post(&eve, 9, None, vec![], "b")).await.0, "untagged chat");
+    let (ok, why) = as_eve.publish(&r, &post(&eve, 9, Some(RANDOM), vec![], "c")).await;
+    assert!(ok, "another channel: {why}");
+}
+
+/// A moderator who is muted can't use their tools either: the backend drops
+/// every permission but reading, and the relay's delete has to agree.
+#[tokio::test]
+async fn a_muted_moderator_cannot_delete_other_peoples_messages() {
+    let pool = pool_or_skip!();
+    let (owner, mia, bob) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    space(&pool, &owner, &[&mia, &bob]).await;
+    insert_role(&pool, SPACE, "mods", false, &["MANAGE_MESSAGES"], &[&mia.pubkey]).await.unwrap();
+    let r = relay(pool);
+    let (mut as_mia, mut as_bob) = (Conn::new(Some(&mia.pubkey)), Conn::new(Some(&bob.pubkey)));
+    let remove = |target: &Event, salt: &str| post(&mia, 9005, None, vec![vec!["e".into(), target.id.clone()]], salt);
+
+    let (first, second, third) = (
+        post(&bob, 9, Some(GENERAL), vec![], "one"),
+        post(&bob, 9, Some(RANDOM), vec![], "two"),
+        post(&bob, 9, Some(GENERAL), vec![], "three"),
+    );
+    for ev in [&first, &second, &third] {
+        assert!(as_bob.publish(&r, ev).await.0);
+    }
+
+    // Muted in #random: that channel only.
+    mute(&r.pool, &mia, Some(RANDOM), now() + 600).await;
+    assert!(!as_mia.publish(&r, &remove(&second, "a")).await.0, "deleted where they are muted");
+    assert!(stored(&r.pool, &second.id).await);
+    let (ok, why) = as_mia.publish(&r, &remove(&first, "b")).await;
+    assert!(ok, "{why}");
+
+    // Muted everywhere: nowhere.
+    mute(&r.pool, &mia, None, now() + 600).await;
+    assert!(!as_mia.publish(&r, &remove(&third, "c")).await.0);
+    assert!(stored(&r.pool, &third.id).await);
+
+    // Over: as before.
+    sqlx::query("UPDATE app.timed_mutes SET expires_at = $1").bind(now() - 1).execute(&r.pool).await.unwrap();
+    let (ok, why) = as_mia.publish(&r, &remove(&third, "d")).await;
+    assert!(ok, "{why}");
+    assert!(!stored(&r.pool, &third.id).await);
+}
+
+#[tokio::test]
+async fn the_longest_mute_counts_and_expired_ones_do_not() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let t = now();
+    mute(&pool, &eve, None, t - 5).await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+    let (ok, why) = as_eve.publish(&r, &post(&eve, 9, None, vec![], "expired")).await;
+    assert!(ok, "{why}");
+
+    mute(&r.pool, &eve, None, t + 60).await;
+    mute(&r.pool, &eve, Some(GENERAL), t + 600).await;
+    let (_, why) = as_eve.publish(&r, &post(&eve, 9, Some(GENERAL), vec![], "x")).await;
+    assert!(why.ends_with(&(t + 600).to_string()), "{why}");
+    let (_, why) = as_eve.publish(&r, &post(&eve, 9, Some(RANDOM), vec![], "y")).await;
+    assert!(why.ends_with(&(t + 60).to_string()), "{why}");
+}
+
+// ── mentions ────────────────────────────────────────────────────────────
+
+/// A `p` tag on a chat message says who it talks about. It used to open the
+/// message to that person whether or not they were in the space, so someone
+/// who was banned kept receiving every message that mentioned them.
+#[tokio::test]
+async fn a_mention_does_not_open_a_space_message_to_an_outsider() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[&eve]).await;
+    let r = relay(pool);
+    let mut as_owner = Conn::new(Some(&owner.pubkey));
+    let about_eve = post(&owner, 9, Some(GENERAL), vec![p(&eve)], "about @eve");
+    let reaction = post(&owner, 7, Some(GENERAL), vec![p(&eve), vec!["e".into(), about_eve.id.clone()]], "+");
+    assert!(as_owner.publish(&r, &about_eve).await.0);
+    assert!(as_owner.publish(&r, &reaction).await.0);
+
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+    let about_me = format!(r##"{{"kinds":[7,9],"#p":["{}"]}}"##, eve.pubkey);
+    assert_eq!(as_eve.read(&r, &about_me).await.len(), 2, "a member sees both");
+
+    sqlx::query("DELETE FROM app.space_members WHERE pubkey = $1").bind(&eve.pubkey).execute(&r.pool).await.unwrap();
+    assert!(as_eve.read(&r, &about_me).await.is_empty(), "someone removed sees neither");
+    let by_id = format!(r#"{{"ids":["{}"]}}"#, about_eve.id);
+    assert!(as_eve.read(&r, &by_id).await.is_empty(), "nor by asking for it by id");
+}
+
+// ── operator tiers and direct messages ──────────────────────────────────
+
+/// A gift wrap to `to`, signed by a throwaway key.
+fn wrap(to: &TestIdentity, seed: u8) -> Event {
+    sign_event(&TestIdentity::from_seed(seed), 1059, vec![p(to)], "sealed", now())
+}
+
+#[tokio::test]
+async fn a_suspended_account_cannot_send_direct_messages_from_its_own_session() {
+    let pool = pool_or_skip!();
+    let (eve, bob) = (TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    act_on(&pool, &eve, "suspended").await;
+    let r = relay(pool);
+
+    let dm = wrap(&bob, 0x41);
+    let (ok, why) = Conn::new(Some(&eve.pubkey)).publish(&r, &dm).await;
+    assert!(!ok);
+    assert!(why.starts_with("blocked:"), "{why}");
+    assert!(!stored(&r.pool, &dm.id).await);
+    // Anyone else's go through.
+    let (ok, why) = Conn::new(Some(&bob.pubkey)).publish(&r, &wrap(&eve, 0x42)).await;
+    assert!(ok, "{why}");
+}
+
+/// A shadowed account must not be able to tell, so its messages are answered
+/// like any other and its own copy is kept.
+#[tokio::test]
+async fn a_shadowed_accounts_direct_messages_reach_only_itself() {
+    let pool = pool_or_skip!();
+    let (eve, bob) = (TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    act_on(&pool, &eve, "shadowed").await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+
+    let (to_bob, own_copy) = (wrap(&bob, 0x41), wrap(&eve, 0x42));
+    assert_eq!(as_eve.publish(&r, &to_bob).await, (true, String::new()));
+    assert_eq!(as_eve.publish(&r, &own_copy).await, (true, String::new()));
+    assert!(!stored(&r.pool, &to_bob.id).await, "bob never gets it");
+    assert!(stored(&r.pool, &own_copy.id).await, "eve's other devices show it as sent");
+    // The answer to a broken event is the honest one, as for anyone.
+    let mut forged = wrap(&bob, 0x43);
+    forged.content = "changed".into();
+    assert!(!as_eve.publish(&r, &forged).await.0);
+}

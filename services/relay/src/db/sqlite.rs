@@ -578,10 +578,11 @@ fn push_visibility_gate(qb: &mut QueryBuilder<Sqlite>, ctx: &ReadCtx<'_>) {
 /// `"e."`).
 fn push_authed_gate(qb: &mut QueryBuilder<Sqlite>, pk: &str, table: &str, p: &str, all_spaces: bool) {
     let roles = access::sql_granting_roles();
+    let mention_kinds = access::sql_mention_kinds();
     qb.push(format!(" AND ({p}pubkey = "))
         .push_bind(pk.to_string())
         .push(format!(
-            " OR ({p}id IN (SELECT event_id FROM event_tags WHERE tag_name = 'p' AND tag_value = "
+            " OR ({p}kind NOT IN ({mention_kinds}) AND {p}id IN (SELECT event_id FROM event_tags WHERE tag_name = 'p' AND tag_value = "
         ))
         .push_bind(pk.to_string())
         .push(format!(
@@ -1118,8 +1119,8 @@ mod tests {
         // #18 — visibility-tagged (private/unlisted) content is visible to author
         // and p-tagged collaborators only.
         let p = pool().await;
-        store_event(&p, &ev("pv", "alice", 1, 100, vec![vec!["visibility", "private"], vec!["p", "bob"]], "dm")).await.unwrap();
-        let f = || filter(serde_json::json!({"kinds": [1]}));
+        store_event(&p, &ev("pv", "alice", 31683, 100, vec![vec!["d", "s"], vec!["visibility", "private"], vec!["p", "bob"]], "")).await.unwrap();
+        let f = || filter(serde_json::json!({"kinds": [31683]}));
         assert_eq!(query_events(&p, &f(), None).await.unwrap().len(), 0, "anon hidden");
         assert_eq!(query_events(&p, &f(), Some("carol")).await.unwrap().len(), 0, "stranger hidden");
         assert_eq!(query_events(&p, &f(), Some("bob")).await.unwrap().len(), 1, "collaborator reads");

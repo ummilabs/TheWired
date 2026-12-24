@@ -956,18 +956,16 @@ mod tests {
         ));
     }
 
-    /// p-tagged collaborators see protected events even if not space-members.
+    /// p-tagged collaborators see protected events even if not space-members;
+    /// someone a chat message only mentions does not.
     #[test]
-    fn p_tagged_sees_event() {
-        let evt = event_with(
-            9,
-            "alice",
-            vec![
-                vec!["h".into(), "space_x".into()],
-                vec!["p".into(), "bob".into()],
-            ],
-        );
-        assert!(is_event_visible_to(&evt, &Some("bob".into()), &empty_set()));
+    fn p_tag_shares_a_release_but_a_mention_does_not() {
+        let tags = || vec![vec!["h".into(), "space_x".into()], vec!["p".into(), "bob".into()]];
+        let track = event_with(31683, "alice", tags());
+        assert!(is_event_visible_to(&track, &Some("bob".into()), &empty_set()));
+        let chat = event_with(9, "alice", tags());
+        assert!(!is_event_visible_to(&chat, &Some("bob".into()), &empty_set()));
+        assert!(is_event_visible_to(&chat, &Some("bob".into()), &set_with(&["space_x"])));
     }
 
     /// THE PHASE 2 FIX: h-tagged events reach members of the space via broadcast.
@@ -1140,7 +1138,7 @@ mod tests {
     #[test]
     fn visibility_tagged_uses_author_and_p_tag_only() {
         let evt = event_with(
-            1,
+            31683,
             "alice",
             vec![
                 vec!["visibility".into(), "private".into()],

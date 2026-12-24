@@ -118,12 +118,17 @@ impl Db {
         }
     }
 
-    /// Operator moderation state for a write: `(tombstoned, suspended)`. The
-    /// embedded relay has no operator moderation and always answers
-    /// `(false, false)`.
-    pub async fn moderation_state(&self, event_id: &str, pubkey: &str) -> anyhow::Result<moderation::ModerationState> {
+    /// Operator moderation state for a write by `pubkey`, over a connection
+    /// signed in as `session`. The embedded relay has no operator moderation
+    /// and always answers "nothing".
+    pub async fn moderation_state(
+        &self,
+        event_id: &str,
+        pubkey: &str,
+        session: Option<&str>,
+    ) -> anyhow::Result<moderation::ModerationState> {
         match self {
-            Db::Pg(p) => moderation::moderation_state(p, event_id, pubkey).await,
+            Db::Pg(p) => moderation::moderation_state(p, event_id, pubkey, session).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(_) => Ok(moderation::ModerationState::default()),
         }
@@ -503,16 +508,29 @@ impl Db {
         }
     }
 
-    /// Three-way membership for the multi-space publish gate: `Unknown` when
-    /// the relay hosts no space/group with this id, else `Member`/`NonMember`.
-    /// Same UNION-vs-native split as `is_member`.
+    /// Does the pubkey have an active ban in this space? The embedded relay
+    /// has no `app.bans`, so nobody is.
+    pub async fn is_banned(&self, group_id: &str, pubkey: &str) -> anyhow::Result<bool> {
+        match self {
+            Db::Pg(p) => membership_source::is_banned(p, group_id, pubkey).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(false),
+        }
+    }
+
+    /// The author's standing for the multi-space publish gate: `Unknown` when
+    /// the relay hosts no space/group with this id, else whether they are a
+    /// member and, on Postgres, banned or muted (in the space or in `channel`)
+    /// at `now`. Same UNION-vs-native split as `is_member`.
     pub async fn space_membership(
         &self,
         group_id: &str,
         pubkey: &str,
+        channel: &ChannelRef,
+        now: i64,
     ) -> anyhow::Result<SpaceMembership> {
         match self {
-            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey).await,
+            Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey, channel, now).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(p) => sqlite_groups::space_membership(p, group_id, pubkey).await,
         }

@@ -31,6 +31,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::nostr::event::Event;
+use crate::nostr::mod_delete::ChannelRef;
 
 /// Kinds that clients file under the default chat channel when untagged
 /// (`indexIntoChatChannel` in the client's pipeline): chat and polls.
@@ -89,6 +90,17 @@ fn channel_of(event: &Event) -> Option<&str> {
         .find(|t| t.first().map(String::as_str) == Some("channel"))
         .and_then(|t| t.get(1).map(String::as_str))
         .filter(|v| !v.is_empty())
+}
+
+/// The channel an event is being posted in, for rules about its author (a mute
+/// in one channel): the same reading as [`channel_visible`]. A kind that
+/// clients don't file under the default chat channel belongs to none.
+pub fn posting_channel(event: &Event) -> ChannelRef {
+    match channel_of(event) {
+        Some(id) => ChannelRef::Tagged(id.to_string()),
+        None if UNTAGGED_CHAT_KINDS.contains(&event.kind) => ChannelRef::DefaultChat,
+        None => ChannelRef::Unscoped,
+    }
 }
 
 /// May a reader with these limits be served this event? (In-memory twin of

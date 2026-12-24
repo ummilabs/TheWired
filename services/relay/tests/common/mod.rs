@@ -167,6 +167,14 @@ pub async fn setup_test_pool() -> Result<PgPool, String> {
                 banned_by TEXT NOT NULL,
                 expires_at BIGINT
             );
+            CREATE TABLE app.timed_mutes (
+                id TEXT PRIMARY KEY,
+                space_id TEXT NOT NULL REFERENCES app.spaces(id) ON DELETE CASCADE,
+                pubkey TEXT NOT NULL,
+                channel_id TEXT,
+                muted_by TEXT NOT NULL,
+                expires_at BIGINT NOT NULL
+            );
             -- The account tables the community author set reads (db/community.rs).
             CREATE TABLE app.nip05_identities (
                 username TEXT PRIMARY KEY,
@@ -240,6 +248,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             app.space_roles,
             app.space_channels,
             app.bans,
+            app.timed_mutes,
             app.spaces
         RESTART IDENTITY CASCADE;
         "#,
