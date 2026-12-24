@@ -5,6 +5,8 @@ import { ownBlossomOrigin } from "@/lib/api/blossom";
 import { contentParser, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
 import { isMediaSegment, splitMessageSegments } from "@/lib/content/messageLayout";
 import type { ExtractedMedia } from "@/lib/media/mediaUrlParser";
+import { memo } from "react";
+import { shallowEqual } from "react-redux";
 import { kindFromMime, type MediaEventContext } from "@/lib/media/eventMedia";
 import { peekProbedType, probeContentType } from "@/lib/media/mediaProbe";
 import { ensureMediaGrant, useMediaGrant } from "@/lib/media/mediaGrant";
@@ -20,6 +22,7 @@ import { MusicEmbedShapeContext, type MusicEmbedShape } from "./musicEmbedContex
 import { EmbedSurfaceContext } from "./embedSurface";
 import { MediaGallery, SmartImage, SmartVideo } from "../media";
 import { InlineAudio } from "../media/InlineAudio";
+import { ClickToLoad } from "../media/ClickToLoad";
 import { ErrorBoundary, ItemBoundary } from "../ui/ErrorBoundary";
 
 interface RichContentProps {
@@ -54,7 +57,7 @@ interface RichContentProps {
  * body that cannot be rendered from taking its card, row or page with it: the
  * author, timestamp and actions around it still draw.
  */
-export function RichContent(props: RichContentProps) {
+export const RichContent = memo(function RichContent(props: RichContentProps) {
   return (
     <ErrorBoundary
       variant="inline"
@@ -65,6 +68,16 @@ export function RichContent(props: RichContentProps) {
     >
       <RichContentInner {...props} />
     </ErrorBoundary>
+  );
+}, sameContentProps);
+
+/** Callers build `emojiTags` and `suppressEventIds` while rendering, so those
+ *  two are compared by their items. */
+function sameContentProps(a: RichContentProps, b: RichContentProps): boolean {
+  return (
+    shallowEqual(a.emojiTags, b.emojiTags) &&
+    shallowEqual(a.suppressEventIds, b.suppressEventIds) &&
+    shallowEqual({ ...a, emojiTags: 0, suppressEventIds: 0 }, { ...b, emojiTags: 0, suppressEventIds: 0 })
   );
 }
 
@@ -428,7 +441,11 @@ function RichSegment({
       return <MediaSegment kind="audio" url={segment.url} source={mediaSource(segment)} chat={chat} />;
 
     case "blob":
-      return <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />;
+      return (
+        <ClickToLoad url={segment.url} what="attachment">
+          <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />
+        </ClickToLoad>
+      );
 
     case "file":
       return (

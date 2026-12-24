@@ -17,6 +17,7 @@ import { parseQuoteRef } from "../spaces/noteParser";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
 import { useAppSelector } from "../../store/hooks";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
@@ -25,6 +26,7 @@ import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
 import { parseThreadRef } from "../spaces/noteParser";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -69,6 +71,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [noteId] }],
       relayUrls,
+      priority: "view",
       onEOSE: () => setFetching(false),
     });
     return () => { subscriptionManager.close(subId); };
@@ -78,23 +81,21 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
 
   // Fetch replies
   const replyIds = useAppSelector((s) => s.events.replies[noteId]);
-  const entities = useAppSelector((s) => s.events.entities);
+  const replyEvents = useEventsByIds(replyIds);
 
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [1], "#e": [noteId], limit: 100 }],
       relayUrls: PROFILE_RELAYS,
+      priority: "view",
     });
     return () => { subscriptionManager.close(subId); };
   }, [noteId]);
 
-  const replies = useMemo(() => {
-    if (!replyIds || replyIds.length === 0) return [];
-    return replyIds
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
-      .sort((a, b) => a.created_at - b.created_at);
-  }, [replyIds, entities]);
+  const replies = useMemo(
+    () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
+    [replyEvents],
+  );
 
   // Engagement is fetched per-card (root + each reply) as it scrolls into view
   // via the EngagementCollectorProvider below — no longer truncated at 20.
@@ -199,26 +200,27 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
         </div>
       </div>
 
-      {/* Content — larger text for expanded view */}
-      {cleanedContent && (
-        <div className="text-[15px] leading-relaxed text-body mb-3">
-          <RichContent
-            content={cleanedContent}
-            event={event}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-          />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {/* Content — larger text for expanded view */}
+        {cleanedContent && (
+          <div className="text-[15px] leading-relaxed text-body mb-3">
+            <RichContent
+              content={cleanedContent}
+              event={event}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        )}
 
-      {/* Media + the post's music */}
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} density="expanded" heroHeight="h-[26rem]" />
-      )}
+        {/* Media + the post's music */}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="expanded" heroHeight="h-[26rem]" />
+        )}
 
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
-
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
+      </ContentWarning>
       {/* Timestamp */}
       <p className="mt-3 mb-3 text-xs text-muted border-b border-border pb-3">
         {formatTime(event.created_at)}
@@ -301,16 +303,17 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
       </div>
 
-      {cleanedContent && (
-        <div className="text-sm leading-relaxed text-body mb-2">
-          <RichContent content={cleanedContent} event={event} />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {cleanedContent && (
+          <div className="text-sm leading-relaxed text-body mb-2">
+            <RichContent content={cleanedContent} event={event} />
+          </div>
+        )}
 
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
-      )}
-
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
+        )}
+      </ContentWarning>
       <NoteActionBar
         engagement={engagement}
         canInteract={actions.canInteract}

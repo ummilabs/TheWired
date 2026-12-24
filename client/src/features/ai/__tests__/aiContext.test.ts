@@ -139,3 +139,12 @@ describe("buildDMConversationContext", () => {
     expect(ctx.refs.pubkeys).toEqual(["partner"]);
   });
 });
+
+describe("content warnings", () => {
+  it("the preview on screen says the warning, not the words", () => {
+    const covered = { ...ev("n1", "alice", "the ending"), tags: [["content-warning", "spoilers"]] };
+    h.state = baseState({ events: { entities: { n1: covered }, replies: {}, notesByAuthor: {} } });
+    expect(buildNoteContext("n1")!.preview).toBe("Content warning: spoilers");
+    expect(buildThreadContext("n1")!.preview).toBe("Content warning: spoilers");
+  });
+});

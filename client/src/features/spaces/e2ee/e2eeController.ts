@@ -88,6 +88,7 @@ function subscribeWithEmptyRetry<T extends { subId: string; retry: ReturnType<ty
   entry.subId = subscriptionManager.subscribe({
     filters: [filter],
     relayUrls,
+    priority: "alert",
     onEOSE: () => {
       if (!running || !isCurrent(entry) || attempt >= MAX_EMPTY_RETRIES) return;
       if (spaceIds.some((id) => delivered.has(`${kind}:${id}`))) return;
@@ -189,7 +190,7 @@ function syncHostSubs(
     const entry: HostSub = { key, subId: "", retry: null };
     subs.set(host, entry);
     if (retryKind === null) {
-      entry.subId = subscriptionManager.subscribe({ filters: [filterFor(ids)], relayUrls: [host] });
+      entry.subId = subscriptionManager.subscribe({ filters: [filterFor(ids)], priority: "alert", relayUrls: [host] });
     } else {
       subscribeWithEmptyRetry(entry, retryKind, ids, filterFor(ids), [host], (e) => subs.get(host) === e);
     }

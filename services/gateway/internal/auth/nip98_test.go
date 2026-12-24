@@ -49,7 +49,7 @@ func TestVerifyNIP98_InvalidKind(t *testing.T) {
 	event := &NostrEvent{
 		Kind: 1,
 	}
-	err := VerifyNIP98(event, "http://example.com", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com"), "GET")
 	if err == nil {
 		t.Error("expected error for invalid kind")
 	}
@@ -64,7 +64,7 @@ func TestVerifyNIP98_ExpiredTimestamp(t *testing.T) {
 			{"method", "GET"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/test", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/test"), "GET")
 	if err == nil {
 		t.Error("expected error for expired timestamp")
 	}
@@ -79,7 +79,7 @@ func TestVerifyNIP98_FutureTimestamp(t *testing.T) {
 			{"method", "GET"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/test", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/test"), "GET")
 	if err == nil {
 		t.Error("expected error for future timestamp")
 	}
@@ -94,7 +94,7 @@ func TestVerifyNIP98_URLMismatch(t *testing.T) {
 			{"method", "GET"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/correct", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/correct"), "GET")
 	if err == nil {
 		t.Error("expected error for URL mismatch")
 	}
@@ -109,7 +109,7 @@ func TestVerifyNIP98_MethodMismatch(t *testing.T) {
 			{"method", "POST"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/test", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/test"), "GET")
 	if err == nil {
 		t.Error("expected error for method mismatch")
 	}
@@ -123,7 +123,7 @@ func TestVerifyNIP98_MissingURLTag(t *testing.T) {
 			{"method", "GET"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/test", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/test"), "GET")
 	if err == nil {
 		t.Error("expected error for missing URL tag")
 	}
@@ -137,7 +137,7 @@ func TestVerifyNIP98_MissingMethodTag(t *testing.T) {
 			{"u", "http://example.com/api/test"},
 		},
 	}
-	err := VerifyNIP98(event, "http://example.com/api/test", "GET")
+	err := VerifyNIP98(event, targetFor("http://example.com/api/test"), "GET")
 	if err == nil {
 		t.Error("expected error for missing method tag")
 	}

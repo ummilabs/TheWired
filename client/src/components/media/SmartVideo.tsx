@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { attachVideoSource } from "@/lib/media/hls";
+import { attachVideoSource, isHlsDriven } from "@/lib/media/hls";
 import { Download, Gauge, Play } from "lucide-react";
 import { usePlaybackSpeed, VALID_SPEEDS } from "@/hooks/usePlaybackSpeed";
 import { downloadMedia } from "../ui/MediaLightbox";
@@ -13,6 +13,7 @@ import {
 } from "./mediaLayout";
 import { useMediaFallback, type MediaFallbackSources } from "./useMediaFallback";
 import { MediaUnavailable } from "./MediaUnavailable";
+import { ClickToLoad } from "./ClickToLoad";
 import { useResumePlayback } from "./useResumePlayback";
 
 // Keep video heights in sync with SmartImage's density map.
@@ -57,7 +58,15 @@ function isHlsUrl(url: string): boolean {
  * Carries the same speed menu + download affordances as the old `InlineVideo`,
  * and attaches hls.js for `.m3u8` sources where natively unsupported.
  */
-export const SmartVideo = memo(function SmartVideo({
+export const SmartVideo = memo(function SmartVideo(props: SmartVideoProps) {
+  return (
+    <ClickToLoad url={props.url} what="video">
+      <LoadedVideo {...props} />
+    </ClickToLoad>
+  );
+});
+
+function LoadedVideo({
   url,
   poster,
   dim,
@@ -101,6 +110,9 @@ export const SmartVideo = memo(function SmartVideo({
     }
   };
 
+  // Only whether there is one: a renewed poster URL must not reload the video.
+  const hasPoster = !!poster;
+
   // Source / HLS setup
   useEffect(() => {
     const video = videoRef.current;
@@ -108,8 +120,17 @@ export const SmartVideo = memo(function SmartVideo({
 
     // hls.js for `.m3u8` where it is needed; native MP4/WebM and native HLS
     // (Safari/WebKit) go straight to the element.
-    return attachVideoSource(video, src, { isHls: isHlsUrl(src), onFatalError: onMediaError });
-  }, [src, onMediaError]);
+    // A stream with a poster loads nothing but its manifest until play.
+    return attachVideoSource(video, src, {
+      isHls: isHlsUrl(src),
+      onFatalError: onMediaError,
+      deferLoad: hasPoster,
+    });
+  }, [src, onMediaError, hasPoster]);
+
+  const onElementError = (e: React.SyntheticEvent<HTMLVideoElement>) => {
+    if (!isHlsDriven(e.currentTarget)) onMediaError();
+  };
 
   useEffect(() => {
     if (videoRef.current) videoRef.current.playbackRate = playbackRate;
@@ -200,7 +221,7 @@ export const SmartVideo = memo(function SmartVideo({
           preload="metadata"
           onLoadedMetadata={handleLoadedMetadata}
           onPlay={() => setStarted(true)}
-          onError={onMediaError}
+          onError={onElementError}
           onRateChange={(e) => {
             const rate = (e.target as HTMLVideoElement).playbackRate;
             if (rate !== playbackRate) setPlaybackRate(rate);
@@ -240,7 +261,7 @@ export const SmartVideo = memo(function SmartVideo({
           playsInline
           preload="metadata"
           onLoadedMetadata={handleLoadedMetadata}
-          onError={onMediaError}
+          onError={onElementError}
           onRateChange={(e) => {
             const rate = (e.target as HTMLVideoElement).playbackRate;
             if (rate !== playbackRate) setPlaybackRate(rate);
@@ -267,7 +288,7 @@ export const SmartVideo = memo(function SmartVideo({
         playsInline
         preload="metadata"
         onLoadedMetadata={handleLoadedMetadata}
-        onError={onMediaError}
+        onError={onElementError}
         onRateChange={(e) => {
           const rate = (e.target as HTMLVideoElement).playbackRate;
           if (rate !== playbackRate) setPlaybackRate(rate);
@@ -280,4 +301,4 @@ export const SmartVideo = memo(function SmartVideo({
       {overlay}
     </div>
   );
-});
+}

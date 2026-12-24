@@ -84,6 +84,7 @@ export interface PushSubscribeRequest {
 
 /** POST /push/devices — a mobile device token (Expo push service for v1). */
 export interface PushDeviceRegisterRequest {
+  /** Only "expo" is accepted; the server refuses the other two (400). */
   provider: "expo" | "apns" | "fcm";
   token: string;
   platform: "ios" | "android";

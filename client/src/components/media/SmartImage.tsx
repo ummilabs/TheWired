@@ -11,6 +11,7 @@ import {
 } from "./mediaLayout";
 import { useMediaFallback, type MediaFallbackSources } from "./useMediaFallback";
 import { MediaUnavailable } from "./MediaUnavailable";
+import { ClickToLoad } from "./ClickToLoad";
 
 /** Per-density sizing: fixed height for the fitted (portrait) card + natural-image cap. */
 const DENSITY: Record<MediaDensity, { fittedHeight: string; maxH: string }> = {
@@ -42,7 +43,15 @@ export interface SmartImageProps extends MediaFallbackSources {
  *  - Portrait / panorama → shown whole (`object-contain`) inside a consistent card,
  *    with a blurred copy of itself filling the gaps (see `MediaBackdrop`).
  */
-export const SmartImage = memo(function SmartImage({
+export const SmartImage = memo(function SmartImage(props: SmartImageProps) {
+  return (
+    <ClickToLoad url={props.url} what="image">
+      <LoadedImage {...props} />
+    </ClickToLoad>
+  );
+});
+
+function LoadedImage({
   url,
   alt = "",
   onOpen,
@@ -173,4 +182,4 @@ export const SmartImage = memo(function SmartImage({
       {lightbox && src && <MediaLightbox src={src} onClose={() => setLightbox(false)} />}
     </>
   );
-});
+}

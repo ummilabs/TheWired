@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { eventsSlice, eventsSelectors } from "../eventsSlice";
+import { eventsSlice, eventsSelectors, selectEventByAddress } from "../eventsSlice";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -398,5 +398,81 @@ describe("eventsSlice — removeManyEvents (B2)", () => {
     expect(eventsSelectors.selectById(store.getState().events, "a")).toBeUndefined();
     expect(eventsSelectors.selectById(store.getState().events, "c")).toBeUndefined();
     expect(eventsSelectors.selectById(store.getState().events, "b")).toBeDefined();
+  });
+});
+
+describe("eventsSlice — an event delivered again", () => {
+  it("keeps the stored object, so views of it do not re-render", () => {
+    const store = createTestStore();
+    const event = makeEvent({ id: "a" });
+    store.dispatch(addEvent(event));
+    const before = store.getState().events.entities;
+    store.dispatch(addEvent(event));
+    store.dispatch(addEvents([event]));
+    expect(store.getState().events.entities).toBe(before);
+  });
+});
+
+describe("eventsSlice — address index", () => {
+  const AUTHOR = "a".repeat(64);
+  const ADDRESS = `30023:${AUTHOR}:slug`;
+  const version = (id: string, created_at: number, over: Partial<NostrEvent> = {}) =>
+    makeEvent({ id, created_at, kind: 30023, pubkey: AUTHOR, tags: [["d", "slug"]], ...over });
+  const at = (store: ReturnType<typeof createTestStore>, address = ADDRESS) =>
+    selectEventByAddress(store.getState().events, address)?.id;
+
+  it("answers with the newest version, whatever order they arrive in", () => {
+    const store = createTestStore();
+    store.dispatch(addEvent(version("v2", 20)));
+    expect(at(store)).toBe("v2");
+    store.dispatch(addEvents([version("v1", 10), version("v3", 30), version("v0", 5)]));
+    expect(at(store)).toBe("v3");
+    store.dispatch(addEvent(version("v3", 30))); // delivered again
+    expect(at(store)).toBe("v3");
+  });
+
+  it("breaks a tie by the lower id (NIP-01)", () => {
+    const store = createTestStore();
+    store.dispatch(addEvents([version("b", 10), version("a", 10), version("c", 10)]));
+    expect(at(store)).toBe("a");
+  });
+
+  it("keeps kinds, authors and d-tags apart, and ignores regular kinds", () => {
+    const store = createTestStore();
+    const other = "b".repeat(64);
+    store.dispatch(addEvents([
+      version("mine", 10),
+      version("forged", 99, { pubkey: other }),
+      version("elsewhere", 99, { tags: [["d", "slug:2"]] }),
+      version("other-kind", 99, { kind: 30024 }),
+      version("a-note", 99, { kind: 1 }),
+      version("profile", 10, { kind: 0, tags: [] }),
+    ]));
+    expect(at(store)).toBe("mine");
+    expect(at(store, `30023:${other}:slug`)).toBe("forged");
+    expect(at(store, `30023:${AUTHOR}:slug:2`)).toBe("elsewhere");
+    expect(at(store, `0:${AUTHOR}:`)).toBe("profile");
+    expect(at(store, `1:${AUTHOR}:slug`)).toBeUndefined();
+    expect(at(store, `30023:${AUTHOR}:missing`)).toBeUndefined();
+  });
+
+  it("falls back to the newest version left when the newest is removed", () => {
+    const store = createTestStore();
+    store.dispatch(addEvents([version("v1", 10), version("v3", 30), version("v2", 20)]));
+    store.dispatch(removeEvent("v1")); // an old one: nothing changes
+    expect(at(store)).toBe("v3");
+    store.dispatch(removeEvent("v3"));
+    expect(at(store)).toBe("v2");
+    store.dispatch(removeEvent("v2"));
+    expect(at(store)).toBeUndefined();
+    expect(store.getState().events.addrIndex).toEqual({});
+  });
+
+  it("stays right through a bulk removal", () => {
+    const store = createTestStore();
+    const second = (id: string, created_at: number) => version(id, created_at, { tags: [["d", "two"]] });
+    store.dispatch(addEvents([version("v1", 10), version("v2", 20), version("v3", 30), second("w1", 10), second("w2", 20)]));
+    store.dispatch(removeManyEvents(["v3", "v2", "w2", "w1", "never-loaded"]));
+    expect(store.getState().events.addrIndex).toEqual({ [ADDRESS]: "v1" });
   });
 });

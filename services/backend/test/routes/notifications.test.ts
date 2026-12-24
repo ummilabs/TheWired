@@ -79,6 +79,49 @@ describe("/notifications/preferences", () => {
     expect((await put(LUNA.pubkey, { musicUpdates: "yes" })).statusCode).toBe(400);
   });
 
+  it("carries the @everyone switches and the mute end times, and round-trips them", async () => {
+    const fresh = (await get(LUNA.pubkey)).json().data;
+    expect(fresh).toMatchObject({ everyone: true, everyoneMutedSpaces: [], spaceMuteUntil: {} });
+
+    const until = Math.floor(Date.now() / 1000) + 3600;
+    const res = await put(LUNA.pubkey, {
+      everyone: false,
+      everyoneMutedSpaces: ["s1"],
+      spaceMuteUntil: { s1: until, s2: null },
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({
+      everyone: false,
+      everyoneMutedSpaces: ["s1"],
+      spaceMuteUntil: { s1: until, s2: null },
+    });
+    // A partial PUT that names neither leaves them alone…
+    await put(LUNA.pubkey, { zaps: false });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({ s1: until, s2: null });
+    // …and an unmute is an empty map.
+    await put(LUNA.pubkey, { spaceMuteUntil: {} });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({});
+
+    expect((await put(LUNA.pubkey, { spaceMuteUntil: { s1: "soon" } })).statusCode).toBe(400);
+    expect((await put(LUNA.pubkey, { spaceMuteUntil: { s1: -5 } })).statusCode).toBe(400);
+    expect((await put(LUNA.pubkey, { everyone: "no" })).statusCode).toBe(400);
+  });
+
+  it("a plain mute list written on its own clears mutes that ran out, so they cannot outrank it", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const live = { later: nowSec + 3600, always: null };
+    await put(LUNA.pubkey, { spaceMuteUntil: { s1: nowSec - 60, ...live } });
+    expect((await put(LUNA.pubkey, { mutedSpaces: ["s1"] })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ mutedSpaces: ["s1"] });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual(live);
+    // Both written together are both kept as written.
+    await put(LUNA.pubkey, { mutedSpaces: ["s2"], spaceMuteUntil: { s2: nowSec - 5 } });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({ s2: nowSec - 5 });
+    // Nothing left in the map: an empty one, not null.
+    await put(LUNA.pubkey, { mutedSpaces: [] });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({});
+  });
+
   it("validates modes, pubkeys and sizes", async () => {
     expect((await put(LUNA.pubkey, { spaceModes: { s1: "loud" } })).statusCode).toBe(400);
     expect((await put(LUNA.pubkey, { watchedPubkeys: ["not-hex"] })).statusCode).toBe(400);

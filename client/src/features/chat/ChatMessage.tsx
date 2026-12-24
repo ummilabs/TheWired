@@ -17,6 +17,9 @@ import { toggleReaction } from "../reactions/reactionToggle";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { useZap } from "../wallet/WalletProvider";
 import { PollCard } from "../polls/PollCard";
+import { useAppSetting } from "../settings/useAppSetting";
+import { ContentWarning } from "../../components/content/ContentWarning";
+import { coveredText } from "../../lib/content/contentWarning";
 
 interface ChatMessageProps {
   event: NostrEvent;
@@ -135,9 +138,11 @@ export function ChatMessage({
               <span className="text-[13px] font-semibold text-heading">{displayName}</span>
               <span className="text-[11px] text-muted">{timeAgo}</span>
             </div>
-            <div className="text-sm text-body break-words">
-              <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
-            </div>
+            <ContentWarning event={event}>
+              <div className="text-sm text-body break-words">
+                <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
+              </div>
+            </ContentWarning>
           </div>
         </div>
       </BlockedMessage>
@@ -207,13 +212,15 @@ export function ChatMessage({
           </div>
         </div>
         {replyEventId && <InlineReplyPreview eventId={replyEventId} onJump={onJumpToMessage} />}
-        {event.kind === EVENT_KINDS.POLL ? (
-          <PollCard event={event} variant="chat" />
-        ) : (
-          <div className="text-sm text-body break-words">
-            <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
-          </div>
-        )}
+        <ContentWarning event={event}>
+          {event.kind === EVENT_KINDS.POLL ? (
+            <PollCard event={event} variant="chat" />
+          ) : (
+            <div className="text-sm text-body break-words">
+              <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
+            </div>
+          )}
+        </ContentWarning>
         {/* Reaction pills — tap to toggle your own reaction */}
         <ReactionPills
           pills={reactions}
@@ -245,6 +252,7 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
   const replyEvent = useAppSelector((s) => eventsSelectors.selectById(s.events, eventId));
   const { profile } = useProfile(replyEvent?.pubkey);
   const isBlocked = useIsBlocked(replyEvent?.pubkey ?? "");
+  const alwaysShow = useAppSetting("alwaysShowSensitive");
 
   if (!replyEvent) {
     return (
@@ -267,9 +275,10 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
   const name = profile?.display_name || profile?.name || replyEvent.pubkey.slice(0, 8) + "...";
   // Strip nostr: references (npub, nevent, naddr, note) from the preview text
   const cleanContent = replyEvent.content.replace(/nostr:(npub|nevent|naddr|note)1[a-z0-9]+/g, "").replace(/\s{2,}/g, " ").trim();
-  const preview = cleanContent.length > 80
+  const covered = coveredText(replyEvent, alwaysShow);
+  const preview = covered ?? (cleanContent.length > 80
     ? cleanContent.slice(0, 80) + "..."
-    : cleanContent;
+    : cleanContent);
 
   return (
     <button

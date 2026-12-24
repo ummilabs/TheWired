@@ -20,6 +20,7 @@ use thewired_relay::db::{sqlite, Db};
 use thewired_relay::nostr::event::Event;
 use thewired_relay::nostr::wrap_gate::{WrapIntakeGate, WRAP_INTAKE_BLOCKED_PREFIX};
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::relay_identity::RelayIdentity;
 use thewired_relay::server::AppState;
@@ -34,8 +35,8 @@ fn now() -> i64 {
 
 /// An embedded-shaped AppState: in-memory SQLite, hosted-only, `owner` may
 /// create groups, loopback relay URL.
-async fn embedded_state(gate: WrapIntakeGate, owner: &TestIdentity) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+async fn embedded_state(gate: WrapIntakeGate, owner: &TestIdentity) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let config = Config { wrap_intake_gate: gate, rust_env: "test".into(), ..Config::default() };
     let state = AppState {
         pool: Db::Sqlite(sqlite::connect_memory().await.unwrap()),
@@ -53,11 +54,12 @@ async fn embedded_state(gate: WrapIntakeGate, owner: &TestIdentity) -> (Arc<AppS
         shadowed: std::sync::RwLock::new(Default::default()),
         dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, authed: Option<&str>, ev: &Event) -> serde_json::Value {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, authed: Option<&str>, ev: &Event) -> serde_json::Value {
     let subs = Arc::new(Mutex::new(SubscriptionManager::new()));
     let mut authed = authed.map(str::to_string);
     let mut memberships: HashSet<String> = HashSet::new();
