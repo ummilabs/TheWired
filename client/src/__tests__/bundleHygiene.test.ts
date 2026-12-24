@@ -243,6 +243,23 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   });
 });
 
+describe("the report dialog stays out of the startup bundle", () => {
+  it("is loaded in one place, on demand", () => {
+    const isDialog = (s: string) => s.endsWith("/ReportDialog");
+    const provider = "features/reports/ReportProvider.tsx";
+    expect(offenders(isDialog, () => false)).toEqual([]);
+    expect(dynamicOffenders(isDialog, (rel) => rel === provider)).toEqual([]);
+    const file = FILES.find((f) => f.rel === provider);
+    expect(file && dynamicImports(file.text)).toContain("./ReportDialog");
+  });
+
+  it("is the only one that sends a report", () => {
+    const isSender = (s: string) => s.endsWith("/sendReport");
+    expect(offenders(isSender, (rel) => rel === "features/reports/ReportDialog.tsx")).toEqual([]);
+    expect(dynamicOffenders(isSender, () => false)).toEqual([]);
+  });
+});
+
 describe("block markdown for messages stays out of the startup bundle", () => {
   // Chat is the landing view and most messages have no heading, list, quote
   // or masked link. RichContent tests a message for those marks and loads the

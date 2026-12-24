@@ -6,6 +6,7 @@ import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
 import { WalletProvider } from "../features/wallet/WalletProvider";
+import { ReportProvider } from "../features/reports/ReportProvider";
 import { AIProvider } from "../features/ai/AIProvider";
 import { IncomingCallBanner } from "../features/calling/IncomingCallBanner";
 import { CallNotice } from "../features/calling/CallNotice";
@@ -77,6 +78,7 @@ export function Layout() {
 
   return (
     <WalletProvider>
+      <ReportProvider>
       <UserPopoverProvider>
       <AIProvider />
       <ThemeBackground />
@@ -142,6 +144,7 @@ export function Layout() {
         </ErrorBoundary>
       </div>
       </UserPopoverProvider>
+      </ReportProvider>
     </WalletProvider>
   );
 }

@@ -211,6 +211,7 @@ function MessageRow({
           open={!!ctxMenu}
           onClose={() => setCtxMenu(null)}
           position={ctxMenu ?? { x: 0, y: 0 }}
+          event={event}
           content={displayContent}
           isOwnMessage={isOwnMessage}
           canModDelete={canModDelete}

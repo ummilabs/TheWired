@@ -238,10 +238,11 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
 - **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
 
-### Mutes and the Person's Own Lists (Client)
+### Mutes, Reports and the Person's Own Lists (Client)
 - **One check decides what a mute hides**: `mutedBy` in `lib/content/muted.ts` (accounts, threads, hashtags, words; never the person's own posts). Do not compare against `identity.muteList` in a view. A feed, a search, a notification and an AI context leave out what it names; the space feeds get that from `spaceSelectors.ts`. A conversation (chat, DMs, threads, quotes, a profile) wraps the event in `<Muted event={event}>` (`components/content/Muted.tsx`), outside its `ContentWarning`: a line with "Show" takes its place, so the answers to it stay reachable. Add a new view to `mutedSites.test.tsx`.
 - **A mute is changed only through `setMuted`** (`features/mutes/`). It shows the change at once, saves it, and takes it back with a word to the person when it could not be saved.
 - **A list that other clients write too is changed, never rebuilt** (kinds 10000 and 10001, through `changeOwnList` in `lib/nostr/ownListWrite.ts`): it reads the newest signed copy from the relays, changes the one entry, keeps everything else as it is (unknown tags, relay hints, the encrypted half), runs one change at a time, and publishes nothing when the read failed. An entry of the encrypted half never moves to the public tags.
+- **A report (kind 1984) goes to the app relay and nowhere else.** It says who reported whom, and that relay shows it to its author and the moderators only. `useReport()` opens the dialog, and only `sendReport` (`features/reports/`) sends one: ids, never the reported text, and no `h` tag. Never give one to `signAndPublish` or to the default relays.
 
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
@@ -349,7 +350,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 ## Nostr Protocol Notes
 
 - Use the `mcp__nostrbook` tools to look up NIP specs, event kinds, and tag definitions
-- Event kinds used: 0, 1, 3, 7, 9, 20, 22, 34235/34236, 30023, 30311, 1311, 1059/13/14 (NIP-17), 9734/9735 (NIP-57 zaps), 13194/23194/23195/23196/23197 (NIP-47 NWC), 24133 (NIP-46), 10000, 10002, 10009, 10063, 22242, 24242, 27235, 30078 (NIP-78 — also decentralized-space layout/relay-set overlays), 31683/33123/30119 (music), 39000-39002 + 9000-9022 (NIP-29), 4290/4291 (encrypted spaces, provisional). Full table in README/ARCHITECTURE.
+- Event kinds used: 0, 1, 3, 7, 9, 20, 22, 34235/34236, 30023, 30311, 1311, 1059/13/14 (NIP-17), 1984 (NIP-56 reports), 9734/9735 (NIP-57 zaps), 13194/23194/23195/23196/23197 (NIP-47 NWC), 24133 (NIP-46), 10000, 10002, 10009, 10063, 22242, 24242, 27235, 30078 (NIP-78 — also decentralized-space layout/relay-set overlays), 31683/33123/30119 (music), 39000-39002 + 9000-9022 (NIP-29), 4290/4291 (encrypted spaces, provisional). Full table in README/ARCHITECTURE.
 - Adding a new kind has many touch-points (`EVENT_KINDS`, routes, filterBuilder, the `indexEvent` switch in `lib/nostr/pipeline/indexEvent.ts`, slices, render components) — load the `nostr-kind-rendering` skill; a missed step means the event silently never appears.
 - Bootstrap relays: `wss://relay.damus.io`, `wss://nos.lol`
 - Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`

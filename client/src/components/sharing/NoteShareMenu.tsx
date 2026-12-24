@@ -1,11 +1,12 @@
 import { useMemo, useRef, useState } from "react";
-import { Copy, Link2, Send, Users } from "lucide-react";
+import { Copy, Flag, Link2, Send, Users } from "lucide-react";
 import { nip19 } from "nostr-tools";
-import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
+import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
 import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
 import { useAppSelector } from "@/store/hooks";
 import { sendDM } from "@/features/dm/dmService";
+import { useReport } from "@/features/reports/ReportProvider";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
@@ -30,10 +31,12 @@ interface NoteShareMenuProps {
  * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
  * page doesn't show), copy its `nostr:` id, forward it to a DM,
  * or post it into a space chat channel (where it renders as an embed card).
+ * Someone else's note can also be reported from here.
  * Reused across the spaces feed, profile notes, and inline embeds.
  */
 export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMenuProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
+  const report = useReport();
   const [dmOpen, setDmOpen] = useState(false);
   const [spaceOpen, setSpaceOpen] = useState(false);
 
@@ -105,6 +108,20 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
           label="Share to a space"
           onClick={() => setSpaceOpen(true)}
         />
+        {event.pubkey !== pubkey && (
+          <>
+            <PopoverMenuSeparator />
+            <PopoverMenuItem
+              icon={<Flag size={14} />}
+              label="Report"
+              onClick={() => {
+                report(event);
+                onClose();
+              }}
+              variant="danger"
+            />
+          </>
+        )}
       </PopoverMenu>
 
       {dmOpen && (

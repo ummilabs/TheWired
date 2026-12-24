@@ -31,6 +31,7 @@ import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { hideAccount, unhideAccount } from "@/store/slices/feedPrefsSlice";
 import { persistCurrentFeedPrefs } from "@/features/friends/feedPrefsPersistence";
 import { blockAccount, setMuted } from "../mutes/setMuted";
+import { useReport } from "../reports/ReportProvider";
 import { useZap } from "../wallet/WalletProvider";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
@@ -99,6 +100,7 @@ export function UserPopoverCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const { openZap } = useZap();
+  const report = useReport();
   const askAI = useAskAI();
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
   const dispatch = useAppDispatch();
@@ -343,8 +345,8 @@ export function UserPopoverCard({
                   </button>
                   <button
                     onClick={() => {
-                      console.warn(`Report user: ${pubkey}`);
-                      setShowOverflow(false);
+                      report({ pubkey });
+                      onClose();
                     }}
                     className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
                   >

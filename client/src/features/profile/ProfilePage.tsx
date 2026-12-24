@@ -63,6 +63,7 @@ import { hideAccount, unhideAccount } from "../../store/slices/feedPrefsSlice";
 import { persistCurrentFeedPrefs } from "../friends/feedPrefsPersistence";
 import { addNotification } from "../../store/slices/notificationSlice";
 import { blockAccount, setMuted } from "../mutes/setMuted";
+import { useReport } from "../reports/ReportProvider";
 import { useClickOutside } from "../../hooks/useClickOutside";
 import { RichContent } from "../../components/content/RichContent";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
@@ -87,6 +88,7 @@ interface ProfilePageProps {
 export function ProfilePage({ pubkey }: ProfilePageProps) {
   const { profile } = useProfile(pubkey);
   const { openZap } = useZap();
+  const report = useReport();
   // `?section=music` is the mobile app's shared-catalog link — it beats the
   // remembered view for this first render (profileSection.ts).
   const [searchParams] = useSearchParams();
@@ -622,7 +624,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                     </button>
                     <button
                       onClick={() => {
-                        console.warn(`Report user: ${pubkey}`);
+                        report({ pubkey });
                         setShowOverflow(false);
                       }}
                       className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
