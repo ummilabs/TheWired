@@ -115,9 +115,10 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   undecryptable until the next rotation. During a rotation the repeat goes
   out before the encoder switch and carries both the current and the pending
   key. Mobile does the same.
-- **Receive** → bound to the session's own room name, dropped when `|now − ts| > 120 s`
-  or older than the newest seen from that sender's device; wrap ids are deduped so a relay
-  replay never re-installs a key.
+- **Receive** → bound to the session's own room name, dropped when its `ts` is more than
+  120 s from when it arrived (not from when the signer had opened it) or older than the
+  newest seen from that sender's device; wrap ids are deduped so a relay replay never
+  re-installs a key.
 - **Missed keys** → whoever is cut off from APP_RELAY for more than 45 s misses what
   the others hand out meanwhile. Three rules make up for it. Every app in the room
   follows the same ones (DM_WIRE_CONTRACT §2, 1.16.0):

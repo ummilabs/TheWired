@@ -167,7 +167,7 @@ A voice or video channel can be made with `temporary: true`. It is set once: an 
 | Room that everybody left | 20 seconds | LiveKit |
 | Temporary channel without a room | 10 minutes | the backend (§9) |
 | Keys in one envelope | 4 | `parseMediaKeyEnvelope` in core |
-| Age of an envelope | 120 seconds either way | the key manager |
+| Age of an envelope when it arrives | 120 seconds either way | the key manager |
 
 ## 11. Who enforces what
 

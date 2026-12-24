@@ -223,7 +223,7 @@ export class ChannelKeyManager {
     if (identity === this.myIdentity) return "own";
     if (!this.isPeer(identity)) return "bad_sender";
     if (env.room !== this.deps.roomName) return "wrong_room";
-    if (Math.abs(this.now() - env.ts) > MEDIA_KEY_MAX_SKEW_MS) return "skew";
+    if (Math.abs(arrivedAt - env.ts) > MEDIA_KEY_MAX_SKEW_MS) return "skew";
     const last = this.lastFrom.get(identity);
     if (last && env.ts < last.ts) return "stale";
     this.lastFrom.set(identity, { ts: env.ts, at: this.now() });

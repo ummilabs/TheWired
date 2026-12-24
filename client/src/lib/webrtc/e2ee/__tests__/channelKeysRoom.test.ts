@@ -345,13 +345,13 @@ describe("a remote signer is slow", () => {
   // Nobody may take the answer to their own key for a new one to answer.
   const PEOPLE = [..."123456789abcdef"].map((digit) => digit.repeat(64));
 
-  /** Fifteen people. These many come last, all at once, and their signers need a
-   *  second for each request. */
-  async function comeLast(slow: number) {
-    for (const person of PEOPLE.slice(slow)) r.join(person);
+  /** These many come last, all at once, and that long their signers take for each
+   *  request. */
+  async function comeLast(slow: number, signerMs = 1000, people = PEOPLE) {
+    for (const person of people.slice(slow)) r.join(person);
     await r.pass(60_000);
     r.count();
-    for (const person of PEOPLE.slice(0, slow)) r.join(person, { signerMs: 1000 });
+    for (const person of people.slice(0, slow)) r.join(person, { signerMs });
   }
 
   it("that of one person: they hand out their key twice, get one answer from each, and that is all", async () => {
@@ -370,6 +370,16 @@ describe("a remote signer is slow", () => {
     await comeLast(3);
     await r.pass(125_000);
     expect(r.deaf()).toEqual([]);
+    r.count();
+    await r.pass(20 * 60_000);
+    expect(r.count()).toEqual({});
+  });
+
+  it("and slower still: a key that waits for more than two minutes counts all the same", async () => {
+    await comeLast(3, 2000, PEOPLE.slice(0, 12));
+    await r.pass(225_000);
+    expect(r.deaf()).toEqual([]);
+    await r.pass(60_000);
     r.count();
     await r.pass(20 * 60_000);
     expect(r.count()).toEqual({});

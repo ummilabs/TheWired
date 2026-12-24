@@ -319,6 +319,29 @@ describe("remote keys", () => {
     expect(h.mgr.onRemoteKey(A, env({ ts: 1_000_000 + 60_000 }))).toBe("installed");
   });
 
+  it("judges that window by when an envelope arrived, however much later our signer opened it", async () => {
+    const h = harness();
+    await h.mgr.start([A]);
+    h.tick(600_000);
+    expect(h.mgr.onRemoteKey(A, env(), 1_000_000 + 120_000)).toBe("installed");
+    expect(h.mgr.onRemoteKey(A, env(), 1_000_000 - 120_000)).toBe("installed");
+    // Served again after its time, the same envelope is refused as before.
+    expect(h.mgr.onRemoteKey(A, env(), 1_000_000 + 120_001)).toBe("skew");
+    expect(h.mgr.onRemoteKey(A, env())).toBe("skew");
+  });
+
+  it("drops one that arrived in time but is opened after a newer one of that device", async () => {
+    const h = harness();
+    await h.mgr.start([A]);
+    const older = env({ ts: 1_000_000, keys: [{ idx: 0, key: "0a".repeat(32) }] });
+    const newer = env({ ts: 1_090_000, keys: [{ idx: 0, key: "0b".repeat(32) }] });
+    h.tick(200_000);
+    expect(h.mgr.onRemoteKey(A, newer, 1_091_000)).toBe("installed");
+    expect(h.mgr.onRemoteKey(A, older, 1_001_000)).toBe("stale");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.setKeys.filter((c) => c.identity === A)).toEqual([{ identity: A, key: "0b".repeat(32), idx: 0 }]);
+  });
+
   it("drops an older envelope after a newer one (per sender), keeps equal timestamps", async () => {
     const h = harness();
     await h.mgr.start([A, B]);
@@ -514,9 +537,10 @@ describe("keys that were missed", () => {
       expect(h.sentTo()).toEqual([A]);
       const handedOut = Date.now();
       await pass(600_000);
-      expect(h.mgr.onRemoteKey(A, keyFrom(), handedOut + ANSWER_AFTER_MS - 1)).toBe("installed");
+      const arrived = (at: number) => h.mgr.onRemoteKey(A, { ...keyFrom(), ts: at }, at);
+      expect(arrived(handedOut + ANSWER_AFTER_MS - 1)).toBe("installed");
       expect(h.sentTo()).toEqual([A]);
-      h.mgr.onRemoteKey(A, keyFrom(), handedOut + ANSWER_AFTER_MS);
+      expect(arrived(handedOut + ANSWER_AFTER_MS)).toBe("installed");
       expect(h.sentTo()).toEqual([A, A]);
     });
 
