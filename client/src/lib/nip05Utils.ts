@@ -73,3 +73,51 @@ export function withNip05Domain(value: string, domain: string, fallbackLocal = "
   const local = (at >= 0 ? trimmed.slice(0, at) : trimmed) || fallbackLocal;
   return local ? `${local}@${domain}` : "";
 }
+
+/** The rules the server checks by (`parseNip05` in its lib/nip05Check.ts). */
+const MAX_ADDRESS = 320;
+const LOCAL_PART = /^[a-z0-9._-]+$/i;
+/** Nothing a URL parser would drop, decode or stop at. */
+const DOMAIN_LETTERS = /^[\p{L}\p{M}\p{N}.-]+$/u;
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+/** Longest parts that are printed whole. */
+const LONGEST_NAME = 20;
+const LONGEST_DOMAIN = 32;
+
+export interface Nip05Text {
+  /** The whole address. `_@domain` stands for the domain itself. */
+  address: string;
+  /** The address as it is printed: a very long part is cut, and the end of the
+   *  domain, which says whose it is, is always there. */
+  shown: string;
+}
+
+/**
+ * The `nip05` of a profile as text, or null when no domain could confirm it.
+ * It is whatever its sender typed, so it can turn the line around, imitate
+ * another name with look-alike letters or push the domain out of sight. What
+ * comes back is ASCII: a domain in another script in the form it has on the
+ * network (`xn--…`), as the host after a link is printed.
+ */
+export function nip05Text(claim: string): Nip05Text | null {
+  if (claim.length > MAX_ADDRESS) return null;
+  const parts = claim.trim().split("@");
+  if (parts.length === 1) parts.unshift("_");
+  if (parts.length !== 2 || !LOCAL_PART.test(parts[0]) || !DOMAIN_LETTERS.test(parts[1])) return null;
+  const local = parts[0].toLowerCase();
+  const domain = asciiHost(parts[1]);
+  if (!DOMAIN.test(domain)) return null;
+
+  const name = local.length > LONGEST_NAME ? `${local.slice(0, LONGEST_NAME - 1)}…` : local;
+  const host = domain.length > LONGEST_DOMAIN ? `…${domain.slice(1 - LONGEST_DOMAIN)}` : domain;
+  return local === "_" ? { address: domain, shown: host } : { address: `${local}@${domain}`, shown: `${name}@${host}` };
+}
+
+function asciiHost(name: string): string {
+  try {
+    return new URL(`https://${name}`).hostname;
+  } catch {
+    return "";
+  }
+}

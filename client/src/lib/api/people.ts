@@ -1,4 +1,6 @@
 import { api } from "./client";
+import type { Nip05State } from "./profiles";
+import { noteNip05States } from "../nip05State";
 
 // People discovery over the backend's Meilisearch profiles index
 // (services/backend/src/routes/search.ts → GET /search/people). Public.
@@ -15,11 +17,14 @@ export interface PersonHit {
   name: string | null;
   displayName: string | null;
   nip05: string | null;
+  /** Whether `nip05` is this person's own; absent from an older server. */
+  nip05State?: Nip05State | null;
   about: string | null;
   picture: string | null;
   /** Notes published in the last 30 days. */
   noteCount: number;
-  /** Only ever true alongside an actual `nip05` string. */
+  /** Names an address, which says nothing about whose it is (`nip05State`).
+   *  Only ever true alongside an actual `nip05` string. */
   hasNip05: boolean;
 }
 
@@ -45,6 +50,7 @@ function asPerson(raw: unknown): PersonHit | null {
     name: str(o.name),
     displayName: str(o.display_name),
     nip05,
+    nip05State: o.nip05_state as Nip05State | null | undefined,
     about: str(o.about),
     picture: str(o.picture),
     noteCount: typeof o.note_count === "number" ? o.note_count : 0,
@@ -74,5 +80,9 @@ export async function searchPeople(options: PeopleQuery = {}): Promise<{ data: P
   if (options.sort) params.set("sort", options.sort);
   if (options.offset) params.set("offset", String(options.offset));
   const res = await api<unknown>(`/search/people?${params}`, { auth: false });
-  return { data: parsePeople(res.data) };
+  const people = parsePeople(res.data);
+  noteNip05States(
+    people.flatMap(({ pubkey, nip05, nip05State: state }) => (nip05 && state ? [{ pubkey, nip05, state }] : [])),
+  );
+  return { data: people };
 }

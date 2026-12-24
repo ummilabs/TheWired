@@ -1,5 +1,7 @@
-import { describe, it, expect } from "vitest";
-import { parsePeople } from "../people";
+import { describe, it, expect, vi, afterEach } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { useNip05Handle } from "../../nip05State";
+import { parsePeople, searchPeople } from "../people";
 
 const ROW = {
   name: "Gothic Monk",
@@ -67,5 +69,24 @@ describe("parsePeople", () => {
     });
     expect(person.about).toBeNull();
     expect(person.picture).toBeNull();
+  });
+});
+
+describe("searchPeople", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps what the server says about the addresses in the answer", async () => {
+    const people = [
+      { ...ROW, pubkey: "a".repeat(64), nip05_state: "confirmed" },
+      { ...ROW, pubkey: "b".repeat(64), nip05_state: "mismatch" },
+      { ...ROW, pubkey: "c".repeat(64) }, // an older server
+      { ...ROW, pubkey: "d".repeat(64), nip05: null, nip05_state: null },
+    ];
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ data: { people, total: 4 } })));
+    const { data } = await searchPeople({ q: "gothic" });
+    expect(data.map((p) => p.nip05State)).toEqual(["confirmed", "mismatch", undefined, null]);
+
+    const seen = data.map((p) => renderHook(() => useNip05Handle(p.pubkey, p.nip05)).result.current);
+    expect(seen.map((s) => s && s.confirmed)).toEqual([true, null, false, null]);
   });
 });

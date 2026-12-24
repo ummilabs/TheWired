@@ -1,5 +1,6 @@
 import { api, ApiRequestError } from "./client";
 import { FALLBACK_NIP05_DOMAINS } from "../nip05Utils";
+import type { CachedProfile } from "./profiles";
 
 /** A claimed name. `addresses` is the name on every served domain; a server
  *  from before there were two domains sends `nip05` alone. */
@@ -61,4 +62,18 @@ export function getNip05Domains(): Promise<string[]> {
 /** Forget the cached domain list (tests, and a change of API server). */
 export function resetNip05DomainsCache(): void {
   domainsRequest = null;
+}
+
+/**
+ * Up to 50 profiles, for the state of their addresses (`nip05State`). Low
+ * priority: a handle is on screen without it, and no content waits for it.
+ */
+export function getNip05States(pubkeys: string[], signal: AbortSignal) {
+  return api<Pick<CachedProfile, "pubkey" | "nip05" | "nip05State">[]>("/profiles/batch", {
+    method: "POST",
+    body: { pubkeys },
+    auth: false,
+    priority: "low",
+    signal,
+  });
 }
