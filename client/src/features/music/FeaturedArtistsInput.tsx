@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from "react";
 import { X, Search } from "lucide-react";
 import * as nip19 from "nostr-tools/nip19";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useUserSearch } from "@/features/search/useUserSearch";
 import { Avatar } from "@/components/ui/Avatar";
 
@@ -148,7 +149,6 @@ export function FeaturedArtistsInput({
             )}
             {filteredResults.map((r) => {
               const name = r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "...";
-              const secondary = r.profile.nip05 || r.pubkey.slice(0, 12) + "...";
               return (
                 <button
                   key={r.pubkey}
@@ -160,7 +160,7 @@ export function FeaturedArtistsInput({
                   <Avatar src={r.profile.picture} size="sm" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-heading">{name}</p>
-                    <p className="truncate text-xs text-muted">{secondary}</p>
+                    <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                   </div>
                 </button>
               );

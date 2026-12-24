@@ -39,7 +39,7 @@ export function displayName(pubkey: string): string {
   return p?.display_name?.trim() || p?.name?.trim() || `@${pubkey.slice(0, 8)}`;
 }
 
-function clamp(text: string, max: number): string {
+export function clamp(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}…`;
 }
@@ -48,7 +48,7 @@ const IMAGE_URL_RE = /\.(png|jpe?g|gif|webp|avif|svg)(\?\S*)?$/i;
 
 /** A compact, single-line preview of content for the chip. Collapses whitespace,
  *  truncates, and degrades image-only content to a marker (no thumbnail needed). */
-function previewSnippet(text: string, max = 90): string {
+export function previewSnippet(text: string, max = 90): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (!collapsed) return "";
   // Pure image/media URL → marker rather than a long opaque link.
@@ -64,19 +64,19 @@ function eventPreview(event: NostrEvent): string {
 }
 
 /** Set of pubkeys the active user has muted (so snapshots can drop them). */
-function mutedPubkeys(): Set<string> {
+export function mutedPubkeys(): Set<string> {
   const mutes = store.getState().identity.muteList;
   return new Set(mutes.filter((m) => m.type === "pubkey").map((m) => m.value));
 }
 
 /** Render one event as a single attributed line: `@name: body`. */
-function renderEventLine(event: NostrEvent): string {
+export function renderEventLine(event: NostrEvent): string {
   const body = clamp(event.content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS);
   return `${displayName(event.pubkey)}: ${body}`;
 }
 
 /** Assemble a snapshot, clamping the whole thing to MAX_CONTEXT_CHARS. */
-function makeContext(input: {
+export function makeContext(input: {
   kind: AIContextKind;
   label: string;
   preview?: string;
@@ -166,38 +166,6 @@ export function buildThreadContext(rootEventId: string): AIContext | null {
       pubkeys: [...new Set(pubkeys)],
     },
     defaultInstruction: "Summarize this thread and the main viewpoints.",
-  });
-}
-
-/** A profile: metadata plus a sample of the author's recent notes. */
-export function buildProfileContext(pubkey: string): AIContext {
-  const state = store.getState();
-  const profile = profileCache.getCached(pubkey);
-  const muted = mutedPubkeys();
-  const noteIds = (state.events.notesByAuthor[pubkey] ?? []).slice(0, 12);
-  const notes = noteIds
-    .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
-    .sort((a, b) => b.created_at - a.created_at)
-    .slice(0, 12);
-
-  const meta = [
-    `Name: ${displayName(pubkey)}`,
-    profile?.nip05 ? `NIP-05: ${profile.nip05}` : "",
-    profile?.about ? `Bio: ${clamp(profile.about.replace(/\s+/g, " "), 500)}` : "",
-  ];
-  return makeContext({
-    kind: "profile",
-    label: `Profile · ${displayName(pubkey)}`,
-    preview: previewSnippet(profile?.about || profile?.nip05 || `@${pubkey.slice(0, 12)}`),
-    parts: [
-      "Profile metadata:",
-      ...meta,
-      notes.length ? `\nRecent notes (${notes.length}):` : "",
-      ...notes.map(renderEventLine),
-    ],
-    refs: { pubkeys: [pubkey], eventIds: notes.map((n) => n.id) },
-    defaultInstruction: "Give me a quick read on who this account is and what they post about.",
   });
 }
 

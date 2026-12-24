@@ -5,6 +5,7 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { Avatar } from "@/components/ui/Avatar";
 import { useUserSearch } from "@/features/search/useUserSearch";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useProfile } from "@/features/profile/useProfile";
 import { useDMContacts } from "./useDMContacts";
 import { useFriends } from "./useFriends";
@@ -319,11 +320,7 @@ const SearchResultItem = memo(function SearchResultItem({
         <span className="text-sm font-medium text-heading truncate block">
           {name}
         </span>
-        {profile.nip05 && (
-          <span className="text-[11px] text-muted truncate block">
-            {profile.nip05}
-          </span>
-        )}
+        <Nip05Handle pubkey={pubkey} nip05={profile.nip05} orKey className="text-[11px]" />
       </div>
       {selected ? <Check size={14} className="shrink-0 text-primary" /> : <MessageCircle size={14} className="shrink-0 text-muted" />}
     </button>
@@ -360,11 +357,7 @@ const PersonItem = memo(function PersonItem({
             {subtitle}
           </span>
         ) : (
-          profile?.nip05 && (
-            <span className="text-[11px] text-muted truncate block">
-              {profile.nip05}
-            </span>
-          )
+          <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} orKey className="text-[11px]" />
         )}
       </div>
       {selected ? <Check size={14} className="shrink-0 text-primary" /> : <MessageCircle size={14} className="shrink-0 text-muted" />}

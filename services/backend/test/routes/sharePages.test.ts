@@ -14,6 +14,7 @@ import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { db } from "../../src/db/connection.js";
+import { nip05Checks } from "../../src/db/schema/nip05.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
@@ -120,6 +121,14 @@ beforeEach(async () => {
   await deleteProfiles(AUTHORS);
   await putProfile(KAI_SK, KAI_PROFILE);
   await putProfile(LUNAR_SK, { name: "lunar", nip05: "lunar@halfdub.org" });
+  // The ingester caches both; the domain of the first one has confirmed it.
+  await db.insert(cachedProfiles).values([
+    { pubkey: KAI, nip05: KAI_PROFILE.nip05, fetchedAt: Date.now() },
+    { pubkey: LUNAR, nip05: "lunar@halfdub.org", fetchedAt: Date.now() },
+  ]);
+  await db.insert(nip05Checks).values({
+    pubkey: KAI, nip05: KAI_PROFILE.nip05, domain: "ridgest.net", state: "confirmed", confirmedAt: new Date(),
+  });
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
   suspensionService.invalidate();
 });
@@ -381,16 +390,24 @@ describe("profiles", () => {
     for (const ent of [nip19.npubEncode(LUNAR), nip19.nprofileEncode({ pubkey: LUNAR, relays: ["wss://r.example"] })]) {
       const html = (await get(`/e/${ent}`)).payload;
       expect(html).toContain("<title>lunar</title>");
-      expect(html).toContain("halfdub.org");
     }
+  });
+
+  it("names the domain of an address only once the domain has confirmed it", async () => {
+    const page = `/e/${nip19.npubEncode(LUNAR)}`;
+    for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).not.toContain("halfdub.org");
+    await db.insert(nip05Checks).values({
+      pubkey: LUNAR, nip05: "lunar@halfdub.org", domain: "halfdub.org", state: "confirmed", confirmedAt: new Date(),
+    });
+    for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).toContain("halfdub.org");
   });
 
   it("are the account's current ones, and an account without one goes by its key", async () => {
     // What was once cached stays there, whatever has become of the profile.
-    await db.insert(cachedProfiles).values({
-      pubkey: KAI, name: "kai", displayName: "kai.wav", about: "cached words", nip05: "_@ridgest.net",
+    await db.update(cachedProfiles).set({
+      name: "kai", displayName: "kai.wav", about: "cached words", nip05: "_@ridgest.net",
       picture: KAI_PROFILE.picture, banner: "https://cdn.example.com/banner.jpg", createdAt: now(), fetchedAt: Date.now(),
-    });
+    }).where(sql`pubkey = ${KAI}`);
     const mention = await put(mk(1, [], `with nostr:${nip19.npubEncode(KAI)}`, LUNAR_SK));
     const urls = [`/profile/${KAI}`, `/profile/${KAI}?section=music`, `/e/${nevent(mention)}`, `/e/${nevent(await put(mk(1, [], "by kai")))}`];
 

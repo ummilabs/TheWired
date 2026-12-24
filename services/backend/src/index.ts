@@ -8,6 +8,7 @@ import { createProcessSafety } from "./lib/processSafety.js";
 import { startSingleIngester } from "./workers/ingesterLock.js";
 import { startTrendingComputer } from "./workers/trendingComputer.js";
 import { startProfileRefresher } from "./workers/profileRefresher.js";
+import { startNip05Checker } from "./workers/nip05Checker.js";
 import { startProfileStatsComputer } from "./workers/profileStatsComputer.js";
 import { startNotificationDispatcher } from "./workers/notificationDispatcher.js";
 import { startAnalyticsAggregator } from "./workers/analyticsAggregator.js";
@@ -62,6 +63,7 @@ async function main() {
   run("ingester", startSingleIngester());
   run("trending", startTrendingComputer());
   run("profile refresher", startProfileRefresher());
+  run("nip05 checker", startNip05Checker());
   run("profile stats", startProfileStatsComputer());
   run("notification dispatcher", startNotificationDispatcher());
   run("analytics", startAnalyticsAggregator());

@@ -1,5 +1,3 @@
-import { request as httpRequest } from "node:http";
-import { request as httpsRequest } from "node:https";
 import { WebSocket } from "ws";
 import { config } from "../config.js";
 import { db } from "../db/connection.js";
@@ -11,6 +9,7 @@ import { finalizeEvent, getPublicKey, nip19 } from "nostr-tools";
 import { hexToBytes } from "@noble/hashes/utils";
 import { processEvent, type NostrEvent } from "./ingestHandlers.js";
 import { checkDialTarget, pinnedLookup, type RelayUrlCheck, type VettedAddress } from "../lib/relayUrlGuard.js";
+import { pinnedGet } from "../lib/pinnedGet.js";
 import {
   ingestOwnRelayAuthenticated,
   ingestRelayConnects,
@@ -106,51 +105,16 @@ export async function fetchRelayPubkey(
   addresses: readonly VettedAddress[],
 ): Promise<string | undefined> {
   try {
-    const body = await readNip11(new URL(url.replace(/^ws/, "http")), addresses);
-    const info = body === undefined ? undefined : (JSON.parse(body) as { pubkey?: unknown } | null);
+    const { body } = await pinnedGet(new URL(url.replace(/^ws/, "http")), addresses, {
+      accept: "application/nostr+json",
+      signal: AbortSignal.timeout(NIP11_TIMEOUT_MS),
+      maxBytes: MAX_NIP11_BYTES,
+    });
+    const info = body === null ? undefined : (JSON.parse(body) as { pubkey?: unknown } | null);
     return typeof info?.pubkey === "string" ? info.pubkey : undefined;
   } catch {
     return undefined;
   }
-}
-
-/** GET with a byte cap on the stream; undefined when over it or not a 2xx. */
-function readNip11(url: URL, addresses: readonly VettedAddress[]): Promise<string | undefined> {
-  const request = url.protocol === "https:" ? httpsRequest : httpRequest;
-  return new Promise((resolve, reject) => {
-    const req = request(
-      url,
-      {
-        headers: { Accept: "application/nostr+json" },
-        lookup: pinnedLookup(addresses),
-        // A socket of its own: a pooled one was opened for another check.
-        agent: false,
-        signal: AbortSignal.timeout(NIP11_TIMEOUT_MS),
-      },
-      (res) => {
-        const giveUp = () => {
-          resolve(undefined);
-          res.destroy();
-        };
-        res.on("error", reject);
-        const status = res.statusCode ?? 0;
-        if (status < 200 || status > 299) return giveUp();
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on("data", (chunk: Buffer) => {
-          total += chunk.byteLength;
-          if (total > MAX_NIP11_BYTES) return giveUp();
-          chunks.push(chunk);
-        });
-        res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-      },
-    );
-    req.on("error", reject);
-    // Some endings are neither a response nor an error (a 101 answer to this
-    // plain GET). After one of those two, this does nothing.
-    req.on("close", () => resolve(undefined));
-    req.end();
-  });
 }
 
 /** NIP-59 gift wraps randomize created_at up to 2 days into the past, so the
