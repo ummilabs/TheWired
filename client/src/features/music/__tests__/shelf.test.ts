@@ -147,6 +147,17 @@ describe("buildShelf", () => {
     expect(removed).toHaveLength(0);
   });
 
+  it("lists no release of a muted account, whoever posted it", () => {
+    const body = buildMusicChannelPost({ kind: "track", track: t1 }, { posterPubkey: marcusCole.pubkey });
+    const posts = [post(marcusCole.pubkey, body.content, body.tags, 10)];
+    const input = { tracks: [t1], albums: [ep], posts, resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {} };
+    expect(buildShelf(input)).toHaveLength(2);
+    const muted = new Set([lunaVega.pubkey]);
+    expect(buildShelf({ ...input, muted })).toEqual([]);
+    // Nor the empty row of one that is still being looked up.
+    expect(buildShelf({ ...input, muted, tracks: [], albums: [], resolvedTracks: {} })).toEqual([]);
+  });
+
   it("collapseMemberTracks folds a track into its listed project but keeps posted tracks and loose singles", () => {
     const t1InEp = parseTrackEvent(signed(buildTrackEvent(lunaVega.pubkey, { title: "one", artist: "Luna", slug: "one", audioUrl: "https://x/a.mp3", albumRef: ep.addressableId }), "t-one", 100));
     const t2InEp = parseTrackEvent(signed(buildTrackEvent(lunaVega.pubkey, { title: "two", artist: "Luna", slug: "two", audioUrl: "https://x/a.mp3", albumRef: ep.addressableId }), "t-two", 200));
