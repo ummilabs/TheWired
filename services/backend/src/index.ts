@@ -9,6 +9,7 @@ import { startSingleIngester } from "./workers/ingesterLock.js";
 import { startTrendingComputer } from "./workers/trendingComputer.js";
 import { startProfileRefresher } from "./workers/profileRefresher.js";
 import { startProfileStatsComputer } from "./workers/profileStatsComputer.js";
+import { startProtectedMediaRecorder } from "./workers/protectedMediaRecorder.js";
 import { startNotificationDispatcher } from "./workers/notificationDispatcher.js";
 import { startAnalyticsAggregator } from "./workers/analyticsAggregator.js";
 import { startDiscoveryScoreComputer } from "./workers/discoveryScoreComputer.js";
@@ -62,6 +63,8 @@ async function main() {
   run("trending", startTrendingComputer());
   run("profile refresher", startProfileRefresher());
   run("profile stats", startProfileStatsComputer());
+  // Keeps the files of a deleted private release closed.
+  run("protected media", startProtectedMediaRecorder());
   run("notification dispatcher", startNotificationDispatcher());
   run("analytics", startAnalyticsAggregator());
   run("discovery scores", startDiscoveryScoreComputer());
