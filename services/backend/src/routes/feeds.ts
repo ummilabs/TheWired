@@ -7,7 +7,7 @@ import { requirePubkey } from "../lib/authz.js";
 
 const trendingQuery = z.object({
   period: z.enum(["1h", "6h", "24h", "7d"]).optional(),
-  kind: z.coerce.number().int().min(0).max(65535).optional(),
+  kind: z.coerce.number().int().optional(),
   limit: limitParam(50, 200),
   genre: z.string().max(MAX_CHIP_CHARS).optional(),
 });

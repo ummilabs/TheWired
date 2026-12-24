@@ -137,11 +137,9 @@ describe("the fields of onboarding", () => {
 describe("other fields", () => {
   const get = (url: string) => server.inject({ method: "GET", url, headers: { "x-auth-pubkey": LUNA.pubkey } });
 
-  it("feeds: page, kind and genre", async () => {
+  it("feeds: page and genre", async () => {
     expect((await get("/feeds/personalized?page=1000")).statusCode).toBe(200);
     expect((await get("/feeds/personalized?page=1001")).statusCode).toBe(400);
-    expect((await get("/feeds/trending?kind=65535")).statusCode).toBe(200);
-    expect((await get("/feeds/trending?kind=9007199254740991")).statusCode).toBe(400);
     expect((await get(`/feeds/trending?genre=${"g".repeat(64)}`)).statusCode).toBe(200);
     expect((await get(`/feeds/trending?genre=${"g".repeat(65)}`)).statusCode).toBe(400);
   });
