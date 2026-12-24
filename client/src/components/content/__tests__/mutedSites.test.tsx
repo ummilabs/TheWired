@@ -41,7 +41,9 @@ vi.mock("@/features/profile/NoteComposer", () => ({ NoteComposer: () => null }))
 import { EmbeddedNote } from "../EmbeddedNote";
 import { ChatMessage } from "@/features/chat/ChatMessage";
 import { DMMessage } from "@/features/dm/DMMessage";
+import { DMSidebar } from "@/features/dm/DMSidebar";
 import { useLastMessagePreview } from "@/features/dm/useDMContacts";
+import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 import { ArticleCard } from "@/features/longform/ArticleCard";
 import { ArticleReader } from "@/features/longform/ArticleReader";
 import { parseLongFormEvent } from "@/features/longform/useLongForm";
@@ -55,6 +57,8 @@ import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
 import type { DMContact, DMMessage as DM } from "@/store/slices/dmSlice";
 import { addEvent, indexChatMessage, indexReel, indexReply, indexSpaceFeed } from "@/store/slices/eventsSlice";
+import { setShowReposts } from "@/store/slices/feedPrefsSlice";
+import { addFriendRequest } from "@/store/slices/friendRequestSlice";
 import { login, setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
 import { addAnnotation } from "@/store/slices/musicSlice";
 import { setActiveSpace } from "@/store/slices/spacesSlice";
@@ -79,11 +83,15 @@ function event(kind: number, over: Partial<NostrEvent> = {}): NostrEvent {
   };
 }
 
-/** The person mutes one account and one word. */
+/** The person mutes one account, one word and one hashtag. */
 function mutingStore(...events: NostrEvent[]) {
   const store = createTestStore();
   store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
-  const mutes: MuteEntry[] = [{ type: "pubkey", value: TROLL }, { type: "word", value: "butler" }];
+  const mutes: MuteEntry[] = [
+    { type: "pubkey", value: TROLL },
+    { type: "word", value: "butler" },
+    { type: "tag", value: "finale" },
+  ];
   store.dispatch(setMuteList({ mutes, createdAt: 1 }));
   for (const e of events) store.dispatch(addEvent(e));
   return store;
@@ -91,6 +99,7 @@ function mutingStore(...events: NostrEvent[]) {
 
 const BY_ACCOUNT = "Blocked message";
 const BY_WORD = "Hidden: has a word you muted";
+const BY_HASHTAG = "Hidden: has a hashtag you muted";
 
 function expectLine(label: string) {
   expect(screen.getAllByText(label)).toHaveLength(1);
@@ -134,6 +143,16 @@ describe("a conversation puts a line in the place of what is muted", () => {
     const item = { event: repost, repostedEventId: original.id, reposterPubkey: FRIEND };
     renderWithProviders(<ProfileNoteCard item={item} />, { store: mutingStore(original, repost) });
     expectHidden(BY_ACCOUNT);
+  });
+
+  it("the note above a reply on a card", () => {
+    const parent = spoiler();
+    const reply = event(1, { content: "so true", tags: [["e", event(1).id, "", "root"], ["e", parent.id, "", "reply"]] });
+    const item = { event: reply, repostedEventId: null, reposterPubkey: null };
+    renderWithProviders(<ProfileNoteCard item={item} showThreadContext />, { store: mutingStore(parent, reply) });
+    fireEvent.click(screen.getByRole("button", { name: "View parent post" }));
+    expect(screen.getByText("so true")).toBeTruthy();
+    expectHidden(BY_WORD);
   });
 
   it("quoted note and quoted article", () => {
@@ -201,8 +220,13 @@ describe("a conversation puts a line in the place of what is muted", () => {
     expectHidden(BY_WORD);
     edited.unmount();
     const takenBack = event(9, { content: SECRET });
-    renderWithProviders(<ChatMessage event={takenBack} displayContent="never mind" {...chat} />, { store: mutingStore() });
+    const kept = renderWithProviders(<ChatMessage event={takenBack} displayContent="never mind" {...chat} />, { store: mutingStore() });
     expect(screen.getByText("never mind")).toBeTruthy();
+    kept.unmount();
+    const tagged = <ChatMessage event={event(9)} displayContent="open words" editTags={[["t", "finale"]]} {...chat} />;
+    renderWithProviders(tagged, { store: mutingStore() });
+    expect(screen.getByText(BY_HASHTAG)).toBeTruthy();
+    expect(screen.queryByText("open words")).toBeNull();
   });
 
   it("the line above a chat message that answers a muted one", () => {
@@ -247,6 +271,19 @@ describe("a conversation puts a line in the place of what is muted", () => {
     expect(previewOf(dm({ senderPubkey: ME }))).toBe(SECRET);
   });
 
+  it("the text of a friend request: the request itself stays", () => {
+    const store = mutingStore();
+    const from = (pubkey: string, message: string) =>
+      store.dispatch(addFriendRequest({ id: message, pubkey, message, createdAt: 1, status: "pending", direction: "incoming" }));
+    from(FRIEND, SECRET);
+    from("ef".repeat(32), "we met at the fair");
+    renderWithProviders(<DMSidebar activePartner={null} onSelectContact={() => {}} />, { store });
+    fireEvent.click(screen.getByRole("button", { name: /Friends/ }));
+    expect(screen.getAllByRole("button", { name: "Accept" })).toHaveLength(2);
+    expect(screen.getByText("we met at the fair")).toBeTruthy();
+    expect(screen.queryByText(SECRET)).toBeNull();
+  });
+
   it("nothing the person wrote is hidden from them", () => {
     const mine = event(1, { pubkey: ME, content: SECRET });
     renderWithProviders(<NoteCard event={mine} />, { store: mutingStore() });
@@ -287,17 +324,30 @@ describe("a list leaves out what is muted", () => {
   ];
   const nothingOfIt = () => {
     expect(document.body.innerHTML).not.toContain(SECRET);
-    for (const label of [BY_ACCOUNT, BY_WORD]) expect(screen.queryByText(label)).toBeNull();
+    for (const label of [BY_ACCOUNT, BY_WORD, BY_HASHTAG]) expect(screen.queryByText(label)).toBeNull();
   };
 
-  it("space notes, a repost of a muted note included", () => {
-    const posts = listed();
-    const reposts = [posts[1], posts[2]].map((o) => event(6, { tags: [["e", o.id], ["p", o.pubkey]], content: "" }));
-    const store = mutingStore(...posts, ...reposts);
-    store.dispatch(setActiveSpace("s1"));
-    for (const e of [...posts, ...reposts]) store.dispatch(indexSpaceFeed({ contextId: "s1:notes", eventId: e.id }));
-    renderWithProviders(inList(<NotesFeed />), { store });
+  function feedOf(spaceId: string, posts: NostrEvent[], others: NostrEvent[] = []) {
+    const store = mutingStore(...posts, ...others);
+    store.dispatch(setShowReposts(true));
+    store.dispatch(setActiveSpace(spaceId));
+    for (const e of posts) store.dispatch(indexSpaceFeed({ contextId: `${spaceId}:notes`, eventId: e.id }));
+    return renderWithProviders(inList(<NotesFeed />), { store });
+  }
+
+  it("space notes", () => {
+    feedOf("s1", listed());
     expect(screen.getByText("a fine post")).toBeTruthy();
+    nothingOfIt();
+  });
+
+  it("a repost in the Feed, judged by the note it repeats", () => {
+    const notes = listed();
+    // Without its "p" tag a repost does not say whose note it is.
+    const reposts = notes.map((o) => event(6, { tags: [["e", o.id]], content: "" }));
+    feedOf(FRIENDS_FEED_ID, reposts, notes);
+    expect(screen.getByText("a fine post")).toBeTruthy();
+    expect(screen.getAllByText(/Reposted by/)).toHaveLength(1);
     nothingOfIt();
   });
 
