@@ -360,12 +360,12 @@ const STEPS: Array<[string, StepFn]> = [
     },
   ],
   // 8. Relay events, in one transaction: everything authored up to the
-  //    vanish, and the gift wraps addressed to the pubkey up to then (the
-  //    relay's own rule: what is sent later is not part of the request). Then
-  //    the search documents.
+  //    vanish, and the gift wraps addressed to the pubkey that were there when
+  //    the request came (what is sent later is not part of it). Then the
+  //    search documents.
   [
     "relayEvents",
-    async (pk, { eventSec }) => {
+    async (pk, { before, eventSec }) => {
       const n = await db.transaction(async (tx) => {
         // The kind 62 itself stays: it is the request other relays and clients
         // act on, and the proof that this relay honoured it.
@@ -374,13 +374,19 @@ const STEPS: Array<[string, StepFn]> = [
               WHERE pubkey = ${pk} AND created_at <= ${eventSec} AND kind <> ${KIND_VANISH}`,
           tx,
         );
+        // A wrap is dated up to two days before it is sent, so what counts is
+        // when it was stored. If the relay has honoured the request already,
+        // it took the wraps of that moment and any left has come since.
         // A wrap is signed by a one-time key, so the relay cannot tell from
         // its author that it belonged to this account: each deleted one is
         // recorded by id, in the same statement, and never stored again.
         const [wraps] = (await tx.execute(
           sql`WITH gone AS (DELETE FROM relay.events
                             WHERE kind = 1059 AND p_tags @> ARRAY[${pk}]::text[]
-                              AND created_at <= ${eventSec} RETURNING id, pubkey),
+                              AND created_at <= ${eventSec} AND ${before("first_seen")}
+                              AND NOT EXISTS (SELECT 1 FROM relay.vanished
+                                              WHERE pubkey = ${pk} AND vanished_upto >= ${eventSec})
+                            RETURNING id, pubkey),
                    recorded AS (INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by)
                                 SELECT id, pubkey, ${pk} FROM gone ON CONFLICT DO NOTHING)
               SELECT COUNT(*)::int AS n FROM gone`,

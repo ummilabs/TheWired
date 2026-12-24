@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { eq, sql, type SQL } from "drizzle-orm";
-import { finalizeEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { sha256Hex } from "../helpers/media.js";
 import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
@@ -49,6 +49,8 @@ beforeEach(async () => {
 async function cleanRelay() {
   await deleteRelayEventsByPubkey([pk, ...others]);
   await db.execute(sql`DELETE FROM relay.groups WHERE group_id LIKE 'bounds-%'`);
+  await db.execute(sql`DELETE FROM relay.vanished WHERE pubkey = ${pk}`);
+  await db.execute(sql`DELETE FROM relay.deleted_events WHERE deleted_by = ${pk}`);
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey = ${pk}`);
   suspensionService.invalidate();
 }
@@ -426,5 +428,51 @@ describe("files", () => {
     ]);
     await purge();
     expect(await mine()).toEqual([track, scoped].sort());
+  });
+});
+
+describe("messages to the account", () => {
+  /** A gift wrap: signed by a one-time key and dated up to two days back. */
+  async function wrap(stored: When) {
+    const ev = finalizeEvent(
+      { kind: 1059, created_at: sec("before") - 3600, tags: [["p", pk]], content: "x" },
+      generateSecretKey(),
+    );
+    await insertRelayEvent(ev);
+    await db.execute(sql`UPDATE relay.events SET first_seen = ${ts(stored)} WHERE id = ${ev.id}`);
+    return ev.id;
+  }
+  const refused = (...ids: string[]) =>
+    keys(sql`SELECT event_id FROM relay.deleted_events WHERE event_id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
+
+  it("that came after the request stay, whatever their date says", async () => {
+    await pendingRequest();
+    const old = await wrap("before");
+    const fresh = await wrap("after");
+    await purge();
+    expect(await eventIds(old, fresh)).toEqual([fresh]);
+    expect(await refused(old, fresh)).toEqual([old]);
+  });
+
+  it("are left to the relay once it has honoured the request itself", async () => {
+    // It took what was there then. This one came between that and our request.
+    const { created_at } = await pendingRequest();
+    const between = await wrap("before");
+    await db.execute(
+      sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES (${pk}, ${created_at}, 'e')`,
+    );
+    await purge();
+    expect(await eventIds(between)).toEqual([between]);
+    expect(await refused(between)).toEqual([]);
+  });
+
+  it("go when the relay has honoured an older request only", async () => {
+    const { created_at } = await pendingRequest();
+    const old = await wrap("before");
+    await db.execute(
+      sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES (${pk}, ${created_at - 1}, 'e')`,
+    );
+    await purge();
+    expect(await eventIds(old)).toEqual([]);
   });
 });
