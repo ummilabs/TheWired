@@ -13,6 +13,8 @@ import {
   type RelayEvent,
   normalizeEvent,
   checkEventVisibility,
+  fetchLatestByAddressableId,
+  isEventVisibleTo,
   resolveVisibleChildTracks,
   isListedPublicMusic,
   hasProtectedVisibility,
@@ -85,7 +87,8 @@ const browseAlbumsQuery = z.object({
 });
 
 /** `<kind>:<pubkey>:<d>`: the address of the track played. Each one names
- *  counters kept in Redis, so it is bounded and checked against the relay. */
+ *  counters kept in Redis, so it is bounded, and only the address of a stored
+ *  track the listener may hear gets that far. */
 const playBody = z.object({
   trackId: z.string().regex(/^31683:[0-9a-f]{64}:[^\n]{0,256}$/),
 });
@@ -444,7 +447,12 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(playBody, request.body, reply);
     if (!body) return;
 
-    if (!(await musicService.trackAddressExists(body.trackId))) return { data: { recorded: false } };
+    // One answer for "no such track" and "not yours to hear", so a report
+    // cannot be used to find out which private addresses exist.
+    const track = await fetchLatestByAddressableId(body.trackId);
+    if (!track || !(await isEventVisibleTo(track, track.pubkey, pubkey))) {
+      return { data: { recorded: false } };
+    }
     const recorded = await musicService.recordPlay(body.trackId, pubkey);
     return { data: { recorded } };
   });

@@ -221,7 +221,7 @@ const STEPS: Array<[string, StepFn]> = [
         sql`DELETE FROM app.music_proposals WHERE proposer_pubkey = ${pk} OR owner_pubkey = ${pk}`,
       );
       n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk}`);
-      n += await getRedis().del(`listening_history:${pk}`, `personalized:${pk}:feed`);
+      n += await getRedis().del(`listening_history:${pk}`, `plays_today:${pk}`, `personalized:${pk}:feed`);
       return n;
     },
   ],

@@ -4,6 +4,7 @@ import { mkdir, unlink, rename, rm } from "fs/promises";
 import { join, resolve } from "path";
 import { Readable } from "stream";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
+import type { Redis } from "ioredis";
 import { db } from "../db/connection.js";
 import { musicUploads } from "../db/schema/music.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
@@ -110,6 +111,29 @@ async function recentListedFromPostgres(
     hits: rows.map((r) => ({ id: r.id, addressableId: `${kind}:${r.pubkey}:${r.d_tag ?? ""}` })),
     total: rows[0]?.total ?? 0,
   };
+}
+
+/** Plays of one track that count per listener and UTC day. */
+export const MAX_DAILY_PLAYS_PER_TRACK = 10;
+/** Plays of any track that count per listener and UTC day: about 24 hours of
+ *  three-minute songs, so nobody who really listens reaches it. */
+export const MAX_DAILY_PLAYS = 500;
+
+/**
+ * Does this play still count today? One hash per listener holds the plays
+ * reported for each track and the total, and is gone at midnight UTC. A play
+ * over a track's own ceiling is not charged to the total, so a song on repeat
+ * does not use up the plays of the rest of the day.
+ */
+async function countsToday(redis: Redis, addressableId: string, pubkey: string): Promise<boolean> {
+  const key = `plays_today:${pubkey}`;
+  const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400;
+  const charge = async (field: string): Promise<number> => {
+    const [count] = await Promise.all([redis.hincrby(key, field, 1), redis.expireat(key, midnight)]);
+    return count;
+  };
+  if ((await charge(addressableId)) > MAX_DAILY_PLAYS_PER_TRACK) return false;
+  return (await charge("total")) <= MAX_DAILY_PLAYS;
 }
 
 type MusicIndex = "tracks" | "albums";
@@ -785,20 +809,12 @@ export const musicService = {
     return { albums: events, total };
   },
 
-  /** Whether any version of this `31683:<pubkey>:<d>` track is stored. */
-  async trackAddressExists(addressableId: string): Promise<boolean> {
-    const first = addressableId.indexOf(":");
-    const second = addressableId.indexOf(":", first + 1);
-    if (first < 0 || second < 0) return false;
-    const kind = Number(addressableId.slice(0, first));
-    const pubkey = addressableId.slice(first + 1, second);
-    const d = addressableId.slice(second + 1);
-    const rows = (await db.execute(
-      sql`SELECT 1 FROM relay.events WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d} LIMIT 1`,
-    )) as unknown as unknown[];
-    return rows.length > 0;
-  },
-
+  /**
+   * Count one play of a track the listener may hear (the route checks that).
+   * False when it doesn't count: a second report within 30 seconds, or a
+   * listener over a daily ceiling. The number feeds the trending list and the
+   * artist's insights, so one account must not be able to run it up.
+   */
   async recordPlay(addressableId: string, pubkey: string) {
     const { getRedis } = await import("../lib/redis.js");
     const redis = getRedis();
@@ -807,6 +823,7 @@ export const musicService = {
     const dedupKey = `played:${pubkey}:${addressableId}`;
     const wasSet = await redis.set(dedupKey, "1", "EX", 30, "NX");
     if (!wasSet) return false;
+    if (!(await countsToday(redis, addressableId, pubkey))) return false;
 
     const today = new Date().toISOString().split("T")[0];
 

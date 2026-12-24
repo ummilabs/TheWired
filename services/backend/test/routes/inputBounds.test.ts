@@ -15,9 +15,8 @@ import { spaces } from "../../src/db/schema/spaces.js";
 import { relayDirectory } from "../../src/db/schema/discovery.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
-import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertMusicEvent } from "../helpers/relayEvents.js";
+import { ensureRelayEventsTable } from "../helpers/relayEvents.js";
 import { getRedis } from "../../src/lib/redis.js";
-import { musicService } from "../../src/services/musicService.js";
 
 let server: FastifyInstance;
 const auth = { "x-auth-pubkey": LUNA.pubkey };
@@ -27,7 +26,6 @@ beforeAll(async () => {
   await ensureRelayEventsTable();
 });
 afterAll(async () => {
-  await deleteRelayEventsBySlugPrefix("bounds-");
   await closeTestServer();
 });
 
@@ -199,12 +197,6 @@ describe("POST /music/play", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().data.recorded).toBe(false);
     expect(await getRedis().get(`play_count:${trackId}`)).toBeNull();
-  });
-
-  it("knows a stored track address from an unknown one", async () => {
-    await insertMusicEvent({ kind: 31683, pubkey: LUNA.pubkey, slug: "bounds-real-track" });
-    expect(await musicService.trackAddressExists(`31683:${LUNA.pubkey}:bounds-real-track`)).toBe(true);
-    expect(await musicService.trackAddressExists(`31683:${LUNA.pubkey}:bounds-other-track`)).toBe(false);
   });
 });
 
