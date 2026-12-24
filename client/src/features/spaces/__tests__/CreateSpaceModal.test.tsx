@@ -96,7 +96,7 @@ describe("CreateSpaceModal (encrypted platform space)", () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledTimes(1));
     const id = sentId(0);
     expect(id).toMatch(COMMITTED);
-    const { committedSpaceId } = await import("@ishtarservices/core");
+    const { committedSpaceId } = await import("@ishtarservices/core/space-keys");
     const record = store.getState().spaceE2ee.spaces[id];
     expect(record.root).toBe(ME);
     expect(committedSpaceId(ME, record.rootSalt!)).toBe(id);

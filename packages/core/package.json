@@ -6,7 +6,8 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./notices": "./src/notices/projectNotices.ts"
+    "./notices": "./src/notices/projectNotices.ts",
+    "./space-keys": "./src/crypto/spaceKeys.ts"
   },
   "files": [
     "dist"
@@ -23,6 +24,10 @@
       "./notices": {
         "types": "./dist/notices/projectNotices.d.ts",
         "default": "./dist/notices/projectNotices.js"
+      },
+      "./space-keys": {
+        "types": "./dist/crypto/spaceKeys.d.ts",
+        "default": "./dist/crypto/spaceKeys.js"
       }
     }
   },
