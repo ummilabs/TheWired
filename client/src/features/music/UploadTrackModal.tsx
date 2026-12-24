@@ -19,9 +19,10 @@ import { TagReaderNotice } from "./TagReaderNotice";
 import { useProfile } from "@/features/profile/useProfile";
 import type { EmbeddedCoverArt } from "./trackFileParser";
 import type { MusicVisibility } from "@/types/music";
+import { EVENT_KINDS } from "@/types/nostr";
 import { signerForRelease, useIsMine } from "./sharedKey/ownership";
 import { albumParamsFrom, membersWithCollaborators } from "./sharedKey/releaseEdit";
-import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
+import { newReleaseSlug, type DraftSlugs } from "./newReleaseSlug";
 import { PROJECT_NOT_NAMED, projectRefFor } from "./releaseListing";
 
 const ALLOWED_AUDIO_TYPES = new Set([
@@ -183,14 +184,14 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
       const scope: MusicVisibility = intoShared ? project!.visibility : visibility;
       const spaceIds = intoShared ? project!.spaceIds : [spaceId];
 
-      const [audioResult, coverResult] = await Promise.all([
+      const [audioResult, coverResult, slug] = await Promise.all([
         uploadAudio(audioFile, { title, artist, duration: fileDuration ?? undefined }, auth),
         coverFile ? uploadCoverArt(coverFile, auth) : Promise.resolve(undefined),
+        newReleaseSlug({ kind: EVENT_KINDS.MUSIC_TRACK, pubkey: author.pubkey, title, visibility: scope }, draftSlugs.current),
       ]);
       const imageUrl = coverResult?.url;
 
       // Build and publish the track event
-      const slug = newReleaseSlug(title, scope, draftSlugs.current);
       // Compute artist pubkeys for the event
       const resolvedArtistPubkeys = iAmArtist ? [pubkey] : artistPubkeys;
 

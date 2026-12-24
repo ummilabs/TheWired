@@ -291,9 +291,11 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 ### What an event says
 
-- **The `d` of a release that isn't public is random** (`releaseSlug.ts`): a
-  slug of the title would put the title into every link, note and request. An
-  edit keeps the `d` the release has.
+- **The `d` of a release that isn't public is random** (`newReleaseSlug.ts`): a
+  slug of the title would put the title into every link, note and request. A
+  public release is named after its title, with a random ending when its author
+  has a release there already: the new one would replace it. An edit, and a form
+  that is sent again after an error, keep the `d` the release has.
 - **An edit keeps what it doesn't change** (`sharedKey/releaseEdit.ts`):
   `spaceIds`, `channelId`, `sharingDisabled`, `inCatalog`, the audio's hash,
   every member with their role, and the form. A private release written with

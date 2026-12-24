@@ -1,7 +1,7 @@
 /**
- * Saving a project or a track and moving a track: a list never names a release
- * to people who may not know of it, and private releases can be moved like any
- * other.
+ * Uploading and saving a project or a track, and moving a track: a list never
+ * names a release to people who may not know of it, private releases can be
+ * moved like any other, and no release replaces another one.
  */
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -15,6 +15,8 @@ import type { UnsignedEvent } from "@/types/nostr";
 
 const h = vi.hoisted(() => ({
   published: [] as unknown[],
+  /** kind:d of every event that was to go out, refused ones too. */
+  addresses: [] as string[],
   widened: [] as unknown[][],
   refusedKind: null as number | null,
   keyMissing: false,
@@ -24,7 +26,8 @@ vi.mock("@/store", async () => {
   return { store: createTestStore() };
 });
 vi.mock("@/lib/nostr/publish", () => ({
-  signAndPublish: async (unsigned: { kind: number }) => {
+  signAndPublish: async (unsigned: { kind: number; tags: string[][] }) => {
+    h.addresses.push(`${unsigned.kind}:${unsigned.tags.find((t) => t[0] === "d")?.[1]}`);
     if (unsigned.kind === h.refusedKind) throw new Error("Signing was refused");
     h.published.push(unsigned);
     return unsigned;
@@ -33,6 +36,12 @@ vi.mock("@/lib/nostr/publish", () => ({
 }));
 vi.mock("../releaseDeletion", () => ({ deleteWiderCopies: async (...args: unknown[]) => void h.widened.push(args) }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
+vi.mock("music-metadata", () => ({ parseBlob: async () => ({ common: {}, format: {} }) }));
+vi.mock("@/lib/api/music", () => ({
+  uploadAudio: async () => ({ url: "https://x/a.mp3", sha256: "f".repeat(64), size: 3, mimeType: "audio/mpeg" }),
+  uploadCoverArt: vi.fn(),
+}));
+vi.mock("@/lib/nostr/relayFetch", () => ({ fetchPage: async () => ({ events: [], complete: true }) }));
 vi.mock("../sharedKey/projectKeys", () => ({
   createProjectKey: vi.fn(),
   getProjectSigner: async (pubkey: string) => (h.keyMissing ? null : { pubkey }),
@@ -42,6 +51,7 @@ import { store } from "@/store";
 import { CreateAlbumModal } from "../CreateAlbumModal";
 import { EditTrackModal } from "../EditTrackModal";
 import { MoveTrackModal } from "../MoveTrackModal";
+import { UploadTrackModal } from "../UploadTrackModal";
 
 const ME = "a".repeat(64);
 const FRIEND = "b".repeat(64);
@@ -62,6 +72,7 @@ function show(ui: React.ReactElement, items: { tracks: MusicTrack[]; albums: Mus
 
 beforeEach(() => {
   h.published = [];
+  h.addresses = [];
   h.widened = [];
   h.refusedKind = null;
   h.keyMissing = false;
@@ -280,5 +291,66 @@ describe("moving a track", () => {
     move(open);
     expect(screen.getByText(/for fewer people than that project/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move Track" })).toBeDisabled();
+  });
+});
+
+describe("a title that was used before", () => {
+  const ENDING = /^intro-[0-9a-z]{6}$/;
+  const intro = makeTrack(ME, "intro", { title: "Intro", variants });
+  const pick = (...names: string[]) =>
+    fireEvent.change(document.body.querySelector('input[type="file"][accept*=".mp3"]')!, {
+      target: { files: names.map((name) => new File(["mp3"], name, { type: "audio/mpeg" })) },
+    });
+
+  it("gives an upload an address of its own, and the same one when it is sent again", async () => {
+    const onClose = vi.fn();
+    show(<UploadTrackModal open onClose={onClose} />, { tracks: [intro], albums: [] });
+    const upload = () => fireEvent.click(screen.getByRole("button", { name: "Upload & Publish" }));
+    pick("Intro.mp3");
+    await screen.findByDisplayValue("Intro");
+    h.refusedKind = 31683;
+    upload();
+    await screen.findByText("Signing was refused");
+    h.refusedKind = null;
+    upload();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [first, second] = h.addresses.map((d) => d.split(":")[1]);
+    expect(first).toMatch(ENDING);
+    expect(second).toBe(first);
+  });
+
+  it("holds for two tracks of a new project, also when it is saved a second time", async () => {
+    const onClose = vi.fn();
+    show(<CreateAlbumModal open onClose={onClose} />, { tracks: [], albums: [] });
+    pick("Intro.mp3", "intro.wav");
+    await screen.findByDisplayValue("intro");
+    fireEvent.change(screen.getByPlaceholderText("Project title"), { target: { value: "Intro" } });
+    h.refusedKind = 33123;
+    const save = () => fireEvent.click(screen.getByRole("button", { name: "Create Project" }));
+    save();
+    await screen.findByText("Signing was refused");
+    const sent = ofKind(31683).map((e) => values(e, "d")![0]);
+    act(() => sent.forEach((d) => void store.dispatch(addTrack(makeTrack(ME, d, { variants })))));
+
+    h.published = [];
+    h.refusedKind = null;
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect([...sent].sort()).toEqual(["intro", expect.stringMatching(ENDING)]);
+    expect(ofKind(31683).map((e) => values(e, "d")![0]).sort()).toEqual([...sent].sort());
+    expect(values(ofKind(33123)[0], "d")).toEqual(["intro"]);
+    expect(new Set(values(ofKind(33123)[0], "a"))).toEqual(new Set(sent.map((d) => `31683:${ME}:${d}`)));
+  });
+
+  it.each([
+    ["track", (onClose: () => void) => <EditTrackModal track={intro} onClose={onClose} />],
+    ["project", (onClose: () => void) => <CreateAlbumModal open onClose={onClose} album={makeAlbum(ME, "intro", { title: "Intro" })} />],
+  ])("changes nothing about where an edited %s is", async (_, form) => {
+    const onClose = vi.fn();
+    show(form(onClose), { tracks: [intro], albums: [makeAlbum(ME, "intro", { title: "Intro" })] });
+    fireEvent.change(screen.getByDisplayValue("Intro"), { target: { value: "Outro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(published().map((e) => [values(e, "d"), values(e, "title")])).toEqual([[["intro"], ["Outro"]]]);
   });
 });

@@ -30,7 +30,7 @@ import {
   trackParamsFrom,
 } from "./sharedKey/releaseEdit";
 import { createProjectKey } from "./sharedKey/projectKeys";
-import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
+import { newReleaseSlug, type DraftSlugs } from "./newReleaseSlug";
 import { deleteWiderCopies } from "./releaseDeletion";
 import { mayName, projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
 import { stopNamingProject } from "./projectTracks";
@@ -49,6 +49,7 @@ import {
 import type { ParsedTrackInfo } from "./trackFileParser";
 import { useResolvedArtist } from "./useResolvedArtist";
 import type { MusicAlbum, MusicMember, MusicTrack, MusicVisibility, ProjectType } from "@/types/music";
+import { EVENT_KINDS } from "@/types/nostr";
 
 function ExistingTrackArtist({ track }: { track: MusicTrack }) {
   const resolved = useResolvedArtist(track.artist, track.artistPubkeys);
@@ -346,7 +347,10 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     try {
       const slug = isEditing
         ? album.addressableId.split(":").slice(2).join(":")
-        : newReleaseSlug(title, visibility, draftSlugs.current);
+        : await newReleaseSlug(
+            { kind: EVENT_KINDS.MUSIC_ALBUM, pubkey: sharedProject ? undefined : pubkey, title, visibility },
+            draftSlugs.current,
+          );
 
       // Who the project (and every track uploaded here) is signed by: my
       // account, or the project's own key. A new shared project mints its key
@@ -423,7 +427,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             // Audio + per-track cover upload in parallel. Cover failure is
             // non-fatal: the track still gets published, falling back to the
             // album cover if one was provided.
-            const [result, coverResult] = await Promise.all([
+            const [result, coverResult, trackSlug] = await Promise.all([
               uploadAudio(track.file, {
                 title: track.title,
                 artist: track.artist || resolvedArtist,
@@ -432,10 +436,14 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
               track.embeddedCover
                 ? uploadCoverArt(track.embeddedCover.file, auth).catch(() => null)
                 : Promise.resolve(null),
+              newReleaseSlug(
+                { kind: EVENT_KINDS.MUSIC_TRACK, pubkey: author.pubkey, title: track.title, visibility },
+                draftSlugs.current,
+                track.key,
+              ),
             ]);
             const trackImageUrl = coverResult?.url ?? imageUrl;
 
-            const trackSlug = newReleaseSlug(track.title, visibility, draftSlugs.current, track.key);
             const trackParams = {
               title: track.title,
               artist: track.artist || resolvedArtist,
