@@ -34,6 +34,8 @@ import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
 import { reportService } from "../services/reportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
+import { contentService } from "../services/contentService.js";
+import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
@@ -198,11 +200,44 @@ function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
   }
 }
 
+/** The shape every check below relies on. An external relay's frame is only
+ *  known to be JSON. */
+function isEventShaped(event: NostrEvent): boolean {
+  return (
+    typeof event === "object" &&
+    event !== null &&
+    typeof event.id === "string" &&
+    typeof event.pubkey === "string" &&
+    typeof event.sig === "string" &&
+    typeof event.content === "string" &&
+    Number.isInteger(event.kind) &&
+    Number.isInteger(event.created_at) &&
+    Array.isArray(event.tags) &&
+    event.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === "string"))
+  );
+}
+
+/** Would anything be done with this event? Decided from its kind, tags and
+ *  source alone, so a relay cannot make us check signatures on events we
+ *  would then ignore. */
+function isWanted(event: NostrEvent, ctx: IngestContext): boolean {
+  const { action, indexSearch } = planIngest(event, ctx);
+  return action !== null || indexSearch || (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind));
+}
+
 /**
- * Route a verified event to the right indexer, applying the trust context
- * computed by {@link planIngest}.
+ * Route an event to the right indexer, applying the trust context computed by
+ * {@link planIngest}. Nothing acts on it before its signature is verified.
  */
 export async function processEvent(event: NostrEvent, ctx: IngestContext): Promise<void> {
+  if (!isEventShaped(event)) {
+    ingestEventsRejected.inc({ reason: "malformed" });
+    return;
+  }
+  if (!isWanted(event, ctx)) {
+    ingestEventsRejected.inc({ reason: "unwanted" });
+    return;
+  }
   if (!verifyEvent(event)) {
     ingestEventsRejected.inc({ reason: "invalid_signature" });
     return;
@@ -807,24 +842,31 @@ async function indexGroupMetadata(event: NostrEvent) {
   if (!groupId) return;
 
   // Prefer tags (NIP-29), fall back to a JSON content blob.
-  let name = getTagValue(event, "name");
-  let picture = getTagValue(event, "picture");
-  let about = getTagValue(event, "about");
-  if (!name || !picture || !about) {
-    try {
-      const meta = JSON.parse(event.content);
-      name = name ?? meta.name;
-      picture = picture ?? meta.picture;
-      about = about ?? meta.about;
-    } catch {
-      // not JSON
-    }
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(event.content);
+    if (parsed && typeof parsed === "object") meta = parsed as Record<string, unknown>;
+  } catch {
+    // not JSON
   }
+  const field = (name: string): string | undefined => {
+    const value = getTagValue(event, name) ?? meta[name];
+    return typeof value === "string" ? value : undefined;
+  };
 
-  await db
-    .update(spaces)
-    .set({ name: name ?? groupId, picture: picture ?? null, about: about ?? null })
-    .where(eq(spaces.id, groupId));
+  // Only what the event states. A 39000 lists the fields its relay knows, and
+  // one it leaves out says nothing about the value stored here; an empty
+  // picture or about is a statement, and clears it. A name is never cleared.
+  const name = field("name");
+  const picture = field("picture");
+  const about = field("about");
+  const changes: { name?: string; picture?: string | null; about?: string | null } = {};
+  if (name) changes.name = name;
+  if (picture !== undefined) changes.picture = picture || null;
+  if (about !== undefined) changes.about = about || null;
+  if (Object.keys(changes).length === 0) return;
+
+  await db.update(spaces).set(changes).where(eq(spaces.id, groupId));
 }
 
 /**
@@ -1044,6 +1086,100 @@ async function indexProposal(event: NostrEvent) {
   }
 }
 
+/**
+ * The author of a kind 5's `e` target, from the two places that can still
+ * say. The relay hard-deletes the target before it broadcasts the kind 5, so
+ * relay.events usually no longer has the row; a public event's search doc
+ * carries its author too. Undefined when neither knows the event.
+ */
+async function deletionTargetAuthor(targetId: string): Promise<string | undefined> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT pubkey FROM relay.events WHERE id = ${targetId} LIMIT 1`,
+    )) as unknown as { pubkey: string }[];
+    if (rows[0]?.pubkey) return rows[0].pubkey;
+  } catch {
+    // relay schema unavailable: the search doc may still know
+  }
+  try {
+    const doc = await getMeilisearchClient().index("events").getDocument<{ pubkey?: string }>(targetId);
+    return doc?.pubkey;
+  } catch {
+    return undefined; // no such doc
+  }
+}
+
+/**
+ * Did the relay record `targetId` as deleted by `sender`? It does so for the
+ * sender's own events and for ids it does not hold, never for an event it
+ * holds from someone else. So for whatever our relay held this proves the
+ * author (a space message is in no search index, and this is the only trace
+ * left of one); for an event that lives on another relay it proves nothing.
+ */
+async function relayRecordedDeletion(targetId: string, sender: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.deleted_events WHERE event_id = ${targetId} AND pubkey = ${sender} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    return false; // relay schema unavailable
+  }
+}
+
+/**
+ * Ids of the search-indexed versions of one author's addressable events of
+ * `kind` (articles, short videos, playlists) whose d-tag is in `dTags`, dated
+ * at or before `upto`. The relay has dropped those rows by the time the kind 5
+ * arrives, so the public search docs are what still maps an address to event
+ * ids. One search answers for every d-tag of the kind: a kind 5 may name a
+ * hundred addresses, and each search can return a thousand docs.
+ */
+async function indexedAddressEventIds(
+  kind: number,
+  pubkey: string,
+  dTags: ReadonlySet<string>,
+  upto: number,
+): Promise<string[]> {
+  const results = await getMeilisearchClient()
+    .index("events")
+    .search("", {
+      filter: `kind = ${kind} AND pubkey = "${escapeMsFilter(pubkey)}"`,
+      attributesToRetrieve: ["id", "created_at", "tags"],
+      limit: 1000,
+    });
+  const dTagOf = (h: Record<string, unknown>) =>
+    ((h.tags as string[][] | undefined) ?? []).find((t) => t[0] === "d")?.[1] ?? "";
+  return results.hits
+    .filter((h: Record<string, unknown>) => (h.created_at as number) <= upto && dTags.has(dTagOf(h)))
+    .map((h: Record<string, unknown>) => h.id as string);
+}
+
+/**
+ * Take deleted events out of the stores that list events by id: pinned
+ * messages, the trending snapshots and every cached personalized feed. Each
+ * is attempted even when another fails; none may stop the deletion.
+ *
+ * `recorded` ids rest on relayRecordedDeletion alone. Trending and the feeds
+ * list only what our relay held; a pin can also be of a message on a space's
+ * own relay, so those ids are unpinned only in spaces our relay hosts.
+ */
+async function clearDeletedEventReferences(deletion: NostrEvent, proven: string[], recorded: string[]) {
+  const all = [...proven, ...recorded];
+  if (all.length === 0) return;
+  const results = await Promise.allSettled([
+    contentService.unpinEvents(proven),
+    contentService.unpinEventsOnOwnRelay(recorded),
+    feedService.removeFromTrending(all),
+    feedService.removeFromPersonalizedFeeds(all),
+  ]);
+  for (const result of results) {
+    if (result.status === "fulfilled") continue;
+    console.error("[ingester] Failed to clear a deleted event's references:", (result.reason as Error).message);
+    recordIngestError(deletion.kind, "deletion");
+  }
+}
+
 async function processDeletion(event: NostrEvent) {
   const ms = getMeilisearchClient();
 
@@ -1051,6 +1187,14 @@ async function processDeletion(event: NostrEvent) {
   const alreadyProcessed = await redis.get(dedupeKey);
   if (alreadyProcessed) return;
   await redis.set(dedupeKey, "1", "EX", 604800);
+
+  // Event ids this deletion has shown to be its sender's own: by address for
+  // an `a` tag, by deletionTargetAuthor for an `e` tag. Their references are
+  // cleared once, after every tag is read.
+  const deletedIds = new Set<string>();
+  const recordedIds = new Set<string>();
+  // d-tags of the deleted addresses whose events live in the `events` index.
+  const searchableAddresses = new Map<number, Set<string>>();
 
   // A kind 5 may name many targets; each costs database and search calls,
   // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
@@ -1083,15 +1227,16 @@ async function processDeletion(event: NostrEvent) {
       try {
         await inAddressOrder(addr, async () => {
           const docs = await findAddressDocs(index, addr, addrPubkey);
-          await dropMusicDocs(
-            index,
-            docs.filter((h) => (h.created_at as number) <= event.created_at),
-          );
+          const gone = docs.filter((h) => (h.created_at as number) <= event.created_at);
+          for (const h of gone) deletedIds.add(h.id as string);
+          await dropMusicDocs(index, gone);
         });
       } catch (err) {
         console.error(`[ingester] Failed to delete ${index} from Meilisearch:`, err);
         recordIngestError(event.kind, "search_index");
       }
+    } else if (kind >= 30000 && kind < 40000 && SEARCHABLE_KINDS.includes(kind)) {
+      searchableAddresses.set(kind, (searchableAddresses.get(kind) ?? new Set()).add(dTag));
     }
 
     try {
@@ -1106,29 +1251,29 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+  for (const [kind, dTags] of searchableAddresses) {
     try {
-      // The relay hard-deletes the target before it broadcasts the kind 5,
-      // so relay.events usually no longer has the row; the search doc itself
-      // carries the author. Either source proves authorship.
-      const rows = (await db.execute(
-        sql`SELECT pubkey FROM relay.events WHERE id = ${tag[1]} LIMIT 1`,
-      )) as unknown as { pubkey: string }[];
-      let author: string | undefined = rows[0]?.pubkey;
-      if (!author) {
-        const doc = await ms
-          .index("events")
-          .getDocument<{ pubkey?: string }>(tag[1])
-          .catch(() => null);
-        author = doc?.pubkey;
-      }
-      if (author === event.pubkey) {
-        await ms.index("events").deleteDocument(tag[1]);
-      }
+      const ids = await indexedAddressEventIds(kind, event.pubkey, dTags, event.created_at);
+      for (const id of ids) deletedIds.add(id);
+    } catch (err) {
+      console.error("[ingester] Failed to look up deleted addresses in Meilisearch:", (err as Error).message);
+      recordIngestError(event.kind, "search_index");
+    }
+  }
+
+  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+    const author = await deletionTargetAuthor(tag[1]);
+    if (author === undefined && (await relayRecordedDeletion(tag[1], event.pubkey))) recordedIds.add(tag[1]);
+    if (author !== event.pubkey) continue;
+    deletedIds.add(tag[1]);
+    try {
+      await ms.index("events").deleteDocument(tag[1]);
     } catch {
       // doc may not exist
     }
   }
+
+  await clearDeletedEventReferences(event, [...deletedIds], [...recordedIds]);
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
