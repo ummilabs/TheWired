@@ -13,6 +13,7 @@ import type { FastifyInstance } from "fastify";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
+import { spaceRoles, channelOverrides } from "../../src/db/schema/permissions.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
 import { SHARE_LOOKBACK_SEC } from "../../src/services/discoveryService.js";
@@ -169,6 +170,26 @@ describe("GET /discovery/spaces/music?source=shares", () => {
     });
 
     expect((await shares()).tracks).toEqual([]);
+  });
+
+  it("ignores shares into a music channel hidden from @everyone", async () => {
+    await seedSpace("room-a", { musicChannel: "room-a-music" });
+    await seedSpace("room-b", { musicChannel: "room-b-music" });
+    await db.insert(spaceRoles).values([
+      { id: "room-a-member", spaceId: "room-a", name: "Member", position: 0, isDefault: true, isAdmin: false },
+      { id: "room-b-member", spaceId: "room-b", name: "Member", position: 0, isDefault: true, isAdmin: false },
+    ]);
+    await db.insert(channelOverrides).values([
+      { roleId: "room-a-member", channelId: "room-a-music", permission: "VIEW_CHANNEL", effect: "deny" },
+      { roleId: "room-b-member", channelId: "room-b-music", permission: "VIEW_CHANNEL", effect: "allow" },
+    ]);
+    const hidden = await seedRelease({ pubkey: SAGE.pubkey, slug: "hidden" });
+    const open = await seedRelease({ pubkey: SAGE.pubkey, slug: "open" });
+    await seedShare({ by: MARCUS.pubkey, spaceId: "room-a", channelId: "room-a-music", addr: hidden.addr });
+    await seedShare({ by: MARCUS.pubkey, spaceId: "room-b", channelId: "room-b-music", addr: open.addr });
+
+    const { tracks } = await shares();
+    expect(tracks.map((t: { id: string }) => t.id)).toEqual([open.id]);
   });
 
   it("never surfaces a space-exclusive, private, unlisted or catalog:none release, wherever it was shared", async () => {

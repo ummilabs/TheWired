@@ -27,7 +27,7 @@ import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
 import { savedVersionService, addressableIdOf as savedVersionAddress } from "../services/savedVersionService.js";
 import { eq, and, sql } from "drizzle-orm";
-import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
+import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
@@ -36,6 +36,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
+import { mayViewEvent } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -484,6 +485,54 @@ export async function isSelfPublishedWrap(eventId: string): Promise<boolean> {
   }
 }
 
+/** The event whose channel a push is about: a reaction's target (looked up in
+ *  the relay's store), anything else itself. A reaction whose target isn't
+ *  stored is judged on its own tags. */
+async function channelSourceOf(
+  event: NostrEvent,
+  targetEventId: unknown,
+): Promise<{ kind: number; tags: string[][] }> {
+  if (event.kind !== 7 || typeof targetEventId !== "string") return event;
+  const rows = (await db.execute(
+    sql`SELECT kind, tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
+  )) as unknown as Array<{ kind: number; tags: string[][] }>;
+  return rows[0] ?? event;
+}
+
+/** Space pushes go only to people who may be shown the event they are about,
+ *  in every space it belongs to (channelAccess.ts `mayViewEvent`, the relay's
+ *  read gate). An intent names its space, or the event's `h` tags do. A
+ *  lookup that fails drops the push: a missed push beats telling someone
+ *  about a channel hidden from them. */
+async function viewableSpaceIntents<I extends { recipient: string; data?: Record<string, unknown> }>(
+  event: NostrEvent,
+  intents: I[],
+): Promise<I[]> {
+  const out: I[] = [];
+  let source: { kind: number; tags: string[][] } | undefined;
+  for (const intent of intents) {
+    try {
+      source ??= await channelSourceOf(event, intent.data?.targetEventId);
+      const named = intent.data?.spaceId;
+      const spaceIds =
+        typeof named === "string"
+          ? [named]
+          : [...new Set(source.tags.filter((t) => t[0] === "h" && typeof t[1] === "string").map((t) => t[1]))];
+      let shown = true;
+      for (const spaceId of spaceIds) {
+        if (!(await mayViewEvent(spaceId, intent.recipient, source))) {
+          shown = false;
+          break;
+        }
+      }
+      if (shown) out.push(intent);
+    } catch {
+      // dropped, see above
+    }
+  }
+  return out;
+}
+
 /** Plan + enqueue pushes for one ingested event. Never throws into ingest. */
 export async function emitNotifications(event: NostrEvent, ctx: IngestContext): Promise<void> {
   if (!ctx.isOwnRelay || !NOTIFYING_KINDS.has(event.kind)) return;
@@ -500,7 +549,7 @@ export async function emitNotifications(event: NostrEvent, ctx: IngestContext): 
       }
     }
     const deps = await collectPlanDeps(event);
-    const intents = planNotifications(event, ctx, deps);
+    const intents = await viewableSpaceIntents(event, planNotifications(event, ctx, deps));
     for (const intent of intents) {
       await enqueueNotification({
         pubkey: intent.recipient,
@@ -644,7 +693,8 @@ export async function recordZapReceipt(
 
 async function indexZapReceipt(event: NostrEvent) {
   const targetEventId = getTagValue(event, "e");
-  if (!targetEventId) return;
+  // It names permanent Redis keys: only a real event id.
+  if (!targetEventId || !HEX64_RE.test(targetEventId)) return;
 
   await recordZapReceipt(redis, event.id, targetEventId, parseZapSats(event.tags));
 }
@@ -834,8 +884,10 @@ async function syncMusicSearchDocs(event: NostrEvent, kind: 31683 | 33123) {
     // what /music/browse returns. Albums never carry catalog:none.
     const listed = kind === 33123 || isListedPublicMusic(event.tags);
     if (!listed || !(await redis.sadd("music:counted_events", event.id))) return;
-    const genre = getTagValue(event, "genre");
-    const hashtags = event.tags.filter((t) => t[0] === "t").map((t) => t[1]);
+    // Each value is a member of a permanent sorted set: keep them chip-sized,
+    // exactly as the search doc stores them (dropMusicDocs undoes from that).
+    const genre = chipGenre(event.tags);
+    const hashtags = chipHashtags(event.tags);
     const pipeline = redis.pipeline();
     if (genre) pipeline.zincrby("music:genre_counts", 1, genre);
     for (const tag of hashtags) pipeline.zincrby("music:tag_counts", 1, tag);
@@ -941,8 +993,14 @@ async function processDeletion(event: NostrEvent) {
   if (alreadyProcessed) return;
   await redis.set(dedupeKey, "1", "EX", 604800);
 
-  for (const tag of event.tags) {
-    if (tag[0] !== "a" || !tag[1]) continue;
+  // A kind 5 may name many targets; each costs database and search calls,
+  // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
+  // the author's own addresses count toward it, so an album's kind 5 (the
+  // album plus every track) isn't cut short by foreign tags.
+  const ownAddressTags = event.tags.filter(
+    (t) => t[0] === "a" && typeof t[1] === "string" && t[1].split(":")[1] === event.pubkey,
+  );
+  for (const tag of ownAddressTags.slice(0, MAX_DELETION_TARGETS)) {
     const addr = tag[1];
     const [kindStr, addrPubkey, ...dParts] = addr.split(":");
     const dTag = dParts.join(":");
@@ -989,8 +1047,7 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const tag of event.tags) {
-    if (tag[0] !== "e" || !tag[1]) continue;
+  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
     try {
       // The relay hard-deletes the target before it broadcasts the kind 5,
       // so relay.events usually no longer has the row; the search doc itself
@@ -1014,6 +1071,10 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 }
+
+const HEX64_RE = /^[0-9a-f]{64}$/;
+/** Most `a` and most `e` targets acted on per kind 5. */
+const MAX_DELETION_TARGETS = 100;
 
 async function indexToMeilisearch(event: NostrEvent) {
   const ms = getMeilisearchClient();

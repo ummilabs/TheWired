@@ -42,6 +42,7 @@ const h = vi.hoisted(() => {
     fetchToken: vi.fn(async (_partner: string, _roomId: string) => ({ token: "t", url: "wss://x", roomName: "r" })),
     giftWrap: vi.fn(async (..._a: unknown[]) => ({ wrap: { id: "w" } })),
     selfWrap: vi.fn(async (..._a: unknown[]) => ({ wrap: { id: "s" } })),
+    unwrap: vi.fn(),
     publish: vi.fn(),
   };
 });
@@ -73,6 +74,7 @@ vi.mock("@/lib/api/voice", () => ({
 vi.mock("@/lib/nostr/giftWrap", () => ({
   createGiftWrappedDM: (...a: unknown[]) => h.giftWrap(...a),
   createSelfWrap: (...a: unknown[]) => h.selfWrap(...a),
+  unwrapGiftWrap: (...a: unknown[]) => h.unwrap(...a),
 }));
 vi.mock("@/lib/nostr/relayManager", () => ({
   relayManager: {
@@ -101,6 +103,7 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { setIncomingCall, acceptCall } from "@/store/slices/callSlice";
 import { MediaEngineLoadError, MEDIA_ENGINE_LOAD_MESSAGE } from "@/lib/webrtc/loadError";
+import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 
 const ME = "f".repeat(64);
 const PARTNER = "a".repeat(64);
@@ -207,6 +210,64 @@ describe("outgoing call", () => {
     expect(wrapsOfType("call_missed")).toHaveLength(1);
   });
 
+  it("a room that fails to connect still cancels the invite and says why", async () => {
+    vi.useFakeTimers();
+    // What the SDK does when a connect fails: the room reports a drop first,
+    // and only then does the connect reject.
+    h.connectRoom.mockImplementationOnce(async () => {
+      listener().onDisconnected?.(0, false);
+      throw new Error("could not establish signal connection");
+    });
+    await expect(initiateCall(PARTNER, "audio")).rejects.toThrow(/signal connection/);
+
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+    // The callee is ringing on the invite; the drop report must not make the
+    // join think the call had already ended some other way.
+    expect(wrapsOfType("call_missed")).toHaveLength(1);
+    expect(store.getState().voice.mediaError).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(PAST_RING_TIMEOUT_MS);
+    expect(wrapsOfType("call_missed")).toHaveLength(1);
+  });
+
+  it("a drop reported for a room that is still connecting leaves a later call alone", async () => {
+    // Call A is hung up while its connect is in flight; call B is placed and
+    // is fetching its token when A's connect fails and reports a drop.
+    let failA!: () => void;
+    h.connectRoom.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          failA = () => {
+            listener().onDisconnected?.(0, false);
+            reject(new Error("could not establish signal connection"));
+          };
+        }),
+    );
+    const placingA = initiateCall(PARTNER, "audio");
+    await vi.waitFor(() => expect(failA).toBeTypeOf("function"));
+    await hangupCall();
+
+    let releaseB!: () => void;
+    h.fetchToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseB = () => resolve({ token: "t", url: "wss://x", roomName: "r" });
+        }),
+    );
+    const placingB = initiateCall(PARTNER_B, "audio");
+    await vi.waitFor(() => expect(releaseB).toBeTypeOf("function"));
+    const roomB = call()!.roomId;
+
+    failA();
+    await expect(placingA).resolves.toBeUndefined();
+    expect(call()?.roomId).toBe(roomB);
+    expect(call()!.state).toBe("ringing");
+
+    releaseB();
+    await placingB;
+    expect(call()?.roomId).toBe(roomB);
+  });
+
   it("clears the call if the invite itself cannot be built or sent", async () => {
     h.giftWrap.mockRejectedValueOnce(new Error("no signer"));
     await expect(initiateCall(PARTNER, "audio")).rejects.toThrow();
@@ -282,6 +343,202 @@ describe("hangup semantics", () => {
   });
 });
 
+/**
+ * The callee ends the call from their side. The caller joined the room while
+ * ringing, so every one of these has to leave it: before, a decline only
+ * ended the call in the store, and the caller stayed in the room with the
+ * mic published and nothing on screen to hang up with. The ring timer that
+ * might have cleaned up found no call and did nothing.
+ */
+describe("the callee ends it from their side", () => {
+  let wrapSeq = 0;
+  /** A `call_decline` gift wrap from `sender`, through the real pipeline,
+   *  settled once the pipeline has recorded it. */
+  async function decline(sender = PARTNER): Promise<void> {
+    const id = (0xd000 + ++wrapSeq).toString(16).padStart(64, "0");
+    const nowSec = Math.floor(Date.now() / 1000);
+    h.unwrap.mockResolvedValueOnce({
+      sender,
+      content: "",
+      tags: [["p", ME], ["type", "call_decline"]],
+      createdAt: nowSec - 2,
+      wrapId: id,
+      rumorId: (0xe000 + wrapSeq).toString(16).padStart(64, "0"),
+      kind: 14,
+    });
+    await processIncomingEvent(
+      { id, pubkey: "c".repeat(64), created_at: nowSec - 5, kind: 1059, tags: [["p", ME]], content: "x", sig: "0".repeat(128) },
+      "wss://relay.example",
+    );
+    await vi.waitFor(() => expect(store.getState().call.processedWrapIds).toContain(id));
+  }
+  /** A token fetch that waits until the test lets it go. */
+  function holdTokenFetch() {
+    const held: { release: () => void; fail: (err: Error) => void } = { release: () => {}, fail: () => {} };
+    h.fetchToken.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          held.release = () => resolve({ token: "t", url: "wss://x", roomName: "r" });
+          held.fail = reject;
+        }),
+    );
+    return held;
+  }
+
+  it("a decline while ringing leaves the room (so the mic stops) and ends the call as declined", async () => {
+    vi.useFakeTimers();
+    await initiateCall(PARTNER, "audio");
+    expect(h.connectRoom).toHaveBeenCalledTimes(1);
+    expect(h.micEnabled).toHaveBeenCalledWith(true);
+    h.giftWrap.mockClear();
+    h.disconnectRoom.mockClear();
+
+    await decline();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(h.disconnectRoom).toHaveBeenCalledTimes(1);
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0].outcome).toBe("declined");
+    // The callee said no, so nothing of theirs is ringing: nothing to cancel.
+    expect(h.giftWrap).not.toHaveBeenCalled();
+
+    // The ring timer ended with the call: nothing fires later.
+    await vi.advanceTimersByTimeAsync(PAST_RING_TIMEOUT_MS);
+    expect(h.giftWrap).not.toHaveBeenCalled();
+    expect(h.disconnectRoom).toHaveBeenCalledTimes(1);
+  });
+
+  it("a decline that lands while the room is still connecting leaves it once connected, before any mic goes out", async () => {
+    const held = holdTokenFetch();
+    const placing = initiateCall(PARTNER, "audio");
+    await vi.waitFor(() => expect(h.fetchToken).toHaveBeenCalledTimes(1));
+
+    await decline();
+    await vi.waitFor(() => expect(call()).toBeNull());
+    held.release();
+    await placing;
+
+    expect(h.connectRoom).toHaveBeenCalledTimes(1);
+    const lastLeave = Math.max(0, ...h.disconnectRoom.mock.invocationCallOrder);
+    expect(lastLeave).toBeGreaterThan(h.connectRoom.mock.invocationCallOrder[0]);
+    expect(h.micEnabled).not.toHaveBeenCalled();
+    expect(store.getState().call.callHistory[0].outcome).toBe("declined");
+    expect(store.getState().voice.mediaError).toBeNull();
+  });
+
+  it("a decline from someone else, or after the callee is in the room, leaves the call alone", async () => {
+    await initiateCall(PARTNER, "audio");
+    await decline(STRANGER);
+    expect(call()!.state).toBe("ringing");
+
+    listener().onParticipantConnected?.(PARTNER);
+    h.disconnectRoom.mockClear();
+    // One of their devices said no while another answered. Leaving the room
+    // is how a callee who is in it hangs up.
+    await decline(PARTNER);
+    expect(call()!.state).toBe("active");
+    expect(h.disconnectRoom).not.toHaveBeenCalled();
+  });
+
+  it("the ring timeout that fires while the room is still connecting leaves it once connected", async () => {
+    vi.useFakeTimers();
+    const held = holdTokenFetch();
+    const placing = initiateCall(PARTNER, "audio");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.fetchToken).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(PAST_RING_TIMEOUT_MS);
+    expect(call()).toBeNull();
+    held.release();
+    await placing;
+
+    const lastLeave = Math.max(0, ...h.disconnectRoom.mock.invocationCallOrder);
+    expect(lastLeave).toBeGreaterThan(h.connectRoom.mock.invocationCallOrder[0]);
+    expect(h.micEnabled).not.toHaveBeenCalled();
+    expect(store.getState().call.callHistory[0].outcome).toBe("missed");
+  });
+
+  it("a join that fails after the callee declined leaves the next call alone", async () => {
+    vi.useFakeTimers();
+    const held = holdTokenFetch();
+    const placing = initiateCall(PARTNER, "audio");
+    await vi.advanceTimersByTimeAsync(0);
+    await decline();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(call()).toBeNull();
+
+    await initiateCall(PARTNER_B, "audio");
+    const roomB = call()!.roomId;
+    h.giftWrap.mockClear();
+    h.disconnectRoom.mockClear();
+
+    held.fail(new Error("token service down"));
+    // The first call is already over; its late failure is not an error.
+    await expect(placing).resolves.toBeUndefined();
+
+    expect(call()?.roomId).toBe(roomB);
+    expect(call()!.state).toBe("ringing");
+    expect(wrapsOfType("call_missed")).toHaveLength(0);
+    expect(h.disconnectRoom).not.toHaveBeenCalled();
+    expect(store.getState().voice.mediaError).toBeNull();
+
+    // Its ring timer survived too: the second call still times out on its own.
+    await vi.advanceTimersByTimeAsync(PAST_RING_TIMEOUT_MS);
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0]).toMatchObject({ partnerPubkey: PARTNER_B, outcome: "missed" });
+  });
+
+  it("an answer whose join fails after the call ended leaves the next call alone", async () => {
+    vi.useFakeTimers();
+    const held = holdTokenFetch();
+    seedIncoming("audio");
+    store.dispatch(acceptCall());
+    const answering = answerCall();
+    await vi.advanceTimersByTimeAsync(0);
+    await hangupCall();
+
+    await initiateCall(PARTNER_B, "audio");
+    const roomB = call()!.roomId;
+    h.disconnectRoom.mockClear();
+
+    held.fail(new Error("token service down"));
+    await expect(answering).resolves.toBeUndefined();
+
+    expect(call()?.roomId).toBe(roomB);
+    expect(call()!.state).toBe("ringing");
+    expect(h.disconnectRoom).not.toHaveBeenCalled();
+    expect(store.getState().voice.mediaError).toBeNull();
+  });
+
+  it("a hang-up still signing its cancel when the decline lands does not end the next call", async () => {
+    await initiateCall(PARTNER, "audio");
+    // A remote signer waiting for approval of the `call_missed`.
+    let signed!: () => void;
+    h.giftWrap.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          signed = () => resolve({ wrap: { id: "w" } });
+        }),
+    );
+    const hangingUp = hangupCall();
+    await vi.waitFor(() => expect(signed).toBeTypeOf("function"));
+
+    await decline();
+    await vi.waitFor(() => expect(call()).toBeNull());
+    expect(store.getState().call.callHistory[0].outcome).toBe("declined");
+
+    await initiateCall(PARTNER_B, "audio");
+    const roomB = call()!.roomId;
+    h.disconnectRoom.mockClear();
+
+    signed();
+    await hangingUp;
+
+    expect(call()?.roomId).toBe(roomB);
+    expect(h.disconnectRoom).not.toHaveBeenCalled();
+  });
+});
+
 describe("#37 — decline ordering", () => {
   it("rejectCall sends call_decline AND clears the invite (capture before dispatch)", async () => {
     seedIncoming();
@@ -327,6 +584,20 @@ describe("answering", () => {
     await vi.advanceTimersByTimeAsync(PAST_CONNECT_TIMEOUT_MS);
     expect(call()).toBeNull();
     expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+  });
+
+  it("an answer whose room fails to connect ends as failed and says why", async () => {
+    h.connectRoom.mockImplementationOnce(async () => {
+      listener().onDisconnected?.(0, false);
+      throw new Error("could not establish signal connection");
+    });
+    seedIncoming("audio");
+    store.dispatch(acceptCall());
+    await expect(answerCall()).rejects.toThrow(/signal connection/);
+
+    expect(call()).toBeNull();
+    expect(store.getState().call.callHistory[0].outcome).toBe("failed");
+    expect(store.getState().voice.mediaError).not.toBeNull();
   });
 });
 

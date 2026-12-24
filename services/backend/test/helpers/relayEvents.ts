@@ -58,6 +58,8 @@ export interface MusicEventOpts {
   pTags?: string[][];
   /** Addressable refs for `a` tags (albums/playlists → child tracks). */
   aTags?: string[];
+  /** The space channel it is filed in (`["channel", id]`). */
+  channel?: string;
   createdAt?: number;
 }
 
@@ -72,6 +74,7 @@ export async function insertMusicEvent(opts: MusicEventOpts): Promise<string> {
   if (opts.visibility) tags.push(["visibility", opts.visibility]);
   const hTags = opts.hTags ?? (opts.hTag ? [opts.hTag] : []);
   for (const h of hTags) tags.push(["h", h]);
+  if (opts.channel) tags.push(["channel", opts.channel]);
   if (opts.pTags) tags.push(...opts.pTags);
   if (opts.aTags) for (const ref of opts.aTags) tags.push(["a", ref]);
   if (opts.imetaSha) {

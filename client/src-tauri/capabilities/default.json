@@ -11,6 +11,7 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-set-content-protected",
     "core:window:allow-set-badge-count",
+    "core:window:allow-set-badge-label",
     "core:window:allow-set-overlay-icon",
     "core:window:allow-request-user-attention",
     "core:window:allow-show",
@@ -22,7 +23,6 @@
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
     "opener:default",
-    "updater:default",
     "process:default",
     "fs:allow-read-file",
     {

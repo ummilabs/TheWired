@@ -59,14 +59,17 @@ type RoleRank = { id: string; position: number; isAdmin: boolean };
 /** What the acting member may do to other roles' channel permissions. */
 export interface CopyAuthority {
   /**
-   * May a category template be applied to a channel? `addedAllows` are the
-   * allow-permissions it would add (never grantable beyond what the actor
-   * holds). `replacing` = it would overwrite overrides the channel already
-   * has, which also lifts their denies — that takes authority over every role.
+   * May a category template be applied to `channelId`? Never to a channel the
+   * actor may not view. `addedAllows` are the allow-permissions it would add
+   * (never grantable beyond what the actor holds in that channel).
+   * `replacing` = it would overwrite overrides the channel already has, which
+   * also lifts their denies — that takes authority over every role.
    */
-  mayApply(args: { roles: RoleRank[]; addedAllows: string[]; replacing: boolean }): boolean;
+  mayApply(args: { channelId: string; roles: RoleRank[]; addedAllows: string[]; replacing: boolean }): boolean;
   /** Authority over every one of these roles' overrides. */
   mayManage(roles: RoleRank[]): boolean;
+  /** May the actor view this channel (and so change its permissions)? */
+  mayViewChannel(channelId: string): boolean;
 }
 
 type OverrideInput = { allow: string[]; deny: string[] };
@@ -280,6 +283,7 @@ async function adoptCategory(
     if (!allowed) {
       const roleIds = [...new Set([...template, ...own].map((r) => r.roleId))];
       allowed = (authority as CopyAuthority).mayApply({
+        channelId: id,
         roles: await rolesFor(tx, spaceId, roleIds),
         addedAllows: allowsAdded(own, template),
         replacing: own.length > 0,
@@ -416,8 +420,31 @@ export function addedAllows(before: OverrideInput | undefined, after: OverrideIn
 }
 
 export interface OverrideWriteGuard {
-  /** Throws (403/400) when the actor may not add these allow-permissions. */
-  checkAddedAllows(perms: string[]): void;
+  /** Throws (403/400) when the actor may not add these allow-permissions in
+   *  every one of these channels (none: judged at the space level). */
+  checkAddedAllows(perms: string[], channelIds: string[]): void;
+  /** May the actor view this channel? Its overrides are not theirs to read or
+   *  change otherwise. */
+  mayViewChannel(channelId: string): boolean;
+  /** May the actor see this subfolder and every channel in it? A template
+   *  reaches every synced channel inside. */
+  mayViewCategory(categoryId: string, channelIds: string[]): boolean;
+}
+
+/** The space's channels grouped by subfolder id (uncategorized left out). */
+async function channelsByCategory(q: Tx | typeof db, spaceId: string): Promise<Map<string, string[]>> {
+  const rows = await q
+    .select({ id: spaceChannels.id, categoryId: spaceChannels.categoryId })
+    .from(spaceChannels)
+    .where(eq(spaceChannels.spaceId, spaceId));
+  const out = new Map<string, string[]>();
+  for (const r of rows) {
+    if (r.categoryId === null) continue;
+    const list = out.get(r.categoryId) ?? [];
+    list.push(r.id);
+    out.set(r.categoryId, list);
+  }
+  return out;
 }
 
 // ── Public service ───────────────────────────────────────────────────────
@@ -867,7 +894,9 @@ export const channelLayoutService = {
 
   // ── Category permission templates ──────────────────────────────────────
 
-  async getCategoryOverrides(spaceId: string, roleId: string) {
+  /** One role's category templates, leaving out subfolders the reader may not
+   *  see in full (`guard.mayViewCategory`). */
+  async getCategoryOverrides(spaceId: string, roleId: string, guard: Pick<OverrideWriteGuard, "mayViewCategory">) {
     const [owned] = await db
       .select({ id: spaceRoles.id })
       .from(spaceRoles)
@@ -878,7 +907,9 @@ export const channelLayoutService = {
       .select()
       .from(categoryOverrides)
       .where(and(eq(categoryOverrides.roleId, roleId), eq(categoryOverrides.spaceId, spaceId)));
-    return [...groupOverrides(rows, (r) => r.categoryId)].map(([categoryId, o]) => ({
+    const inCategory = await channelsByCategory(db, spaceId);
+    const readable = rows.filter((r) => guard.mayViewCategory(r.categoryId, inCategory.get(r.categoryId) ?? []));
+    return [...groupOverrides(readable, (r) => r.categoryId)].map(([categoryId, o]) => ({
       roleId,
       categoryId,
       allow: o.allow,
@@ -915,7 +946,14 @@ export const channelLayoutService = {
         .limit(1);
       if (!owned) throw new LayoutError(404, "NOT_FOUND", "Role not found");
 
-      const categoryIds = new Set((await listCategoriesTx(tx, spaceId)).map((c) => c.id));
+      // Only subfolders the actor sees in full: a template reaches every
+      // synced channel inside, hidden ones included. Others answer like an
+      // unknown subfolder, and a whole-role replace leaves them alone.
+      const inCategory = await channelsByCategory(tx, spaceId);
+      const editable = (await listCategoriesTx(tx, spaceId))
+        .map((c) => c.id)
+        .filter((id) => guard.mayViewCategory(id, inCategory.get(id) ?? []));
+      const categoryIds = new Set(editable);
       const seen = new Set<string>();
       for (const o of overrides) {
         if (!categoryIds.has(o.categoryId)) throw new LayoutError(400, "BAD_REQUEST", "Unknown subfolder");
@@ -923,14 +961,18 @@ export const channelLayoutService = {
         seen.add(o.categoryId);
         assertNoOverlap(o);
       }
+      const inScope = onlyCategoryId !== null ? [onlyCategoryId] : editable;
+      if (inScope.length === 0) return { channelsChanged: 0 };
 
       const scope = and(
         eq(categoryOverrides.roleId, roleId),
         eq(categoryOverrides.spaceId, spaceId),
-        ...(onlyCategoryId !== null ? [eq(categoryOverrides.categoryId, onlyCategoryId)] : []),
+        inArray(categoryOverrides.categoryId, inScope),
       );
       const before = groupOverrides(await tx.select().from(categoryOverrides).where(scope), (r) => r.categoryId);
-      for (const o of overrides) guard.checkAddedAllows(addedAllows(before.get(o.categoryId), o));
+      for (const o of overrides) {
+        guard.checkAddedAllows(addedAllows(before.get(o.categoryId), o), inCategory.get(o.categoryId) ?? []);
+      }
 
       const touched = [...new Set([...before.keys(), ...overrides.map((o) => o.categoryId)])].filter(
         (id) => overrideSignature(before.get(id)) !== overrideSignature(overrides.find((o) => o.categoryId === id)),
@@ -989,7 +1031,7 @@ export const channelLayoutService = {
         .from(spaceChannels)
         .where(and(eq(spaceChannels.id, channelId), eq(spaceChannels.spaceId, spaceId)))
         .limit(1);
-      if (!channel) throw new LayoutError(404, "NOT_FOUND", "Channel not found");
+      if (!channel || !authority.mayViewChannel(channelId)) throw new LayoutError(404, "NOT_FOUND", "Channel not found");
       if (!channel.categoryId) throw new LayoutError(400, "BAD_REQUEST", "This channel isn't in a subfolder");
 
       const template = await tx
@@ -999,6 +1041,7 @@ export const channelLayoutService = {
       const own = await tx.select().from(channelOverrides).where(eq(channelOverrides.channelId, channelId));
       const roleIds = [...new Set([...template, ...own].map((r) => r.roleId))];
       const ok = authority.mayApply({
+        channelId,
         roles: await rolesFor(tx, spaceId, roleIds),
         addedAllows: allowsAdded(own, template),
         replacing: true,
@@ -1063,15 +1106,19 @@ export const channelLayoutService = {
           await tx.select({ id: spaceChannels.id }).from(spaceChannels).where(eq(spaceChannels.spaceId, spaceId))
         ).map((c) => c.id),
       );
+      // A channel the actor may not view answers like one that doesn't exist,
+      // and a whole-role replace leaves its overrides alone.
       const seen = new Set<string>();
       for (const o of overrides) {
-        if (!spaceChannelIds.has(o.channelId)) throw new LayoutError(404, "NOT_FOUND", "Channel not found");
+        if (!spaceChannelIds.has(o.channelId) || !guard.mayViewChannel(o.channelId)) {
+          throw new LayoutError(404, "NOT_FOUND", "Channel not found");
+        }
         if (seen.has(o.channelId)) throw new LayoutError(400, "BAD_REQUEST", "A channel is listed twice");
         seen.add(o.channelId);
         assertNoOverlap(o);
       }
 
-      const scope = onlyChannelId ? [onlyChannelId] : [...spaceChannelIds];
+      const scope = onlyChannelId ? [onlyChannelId] : [...spaceChannelIds].filter((id) => guard.mayViewChannel(id));
       const beforeRows =
         scope.length === 0
           ? []
@@ -1080,7 +1127,7 @@ export const channelLayoutService = {
               .from(channelOverrides)
               .where(and(eq(channelOverrides.roleId, roleId), inArray(channelOverrides.channelId, scope)));
       const before = groupOverrides(beforeRows, (r) => r.channelId);
-      for (const o of overrides) guard.checkAddedAllows(addedAllows(before.get(o.channelId), o));
+      for (const o of overrides) guard.checkAddedAllows(addedAllows(before.get(o.channelId), o), [o.channelId]);
 
       const after = new Map(overrides.map((o) => [o.channelId, o]));
       const changed = [...new Set([...before.keys(), ...after.keys()])].filter(

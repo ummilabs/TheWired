@@ -17,7 +17,7 @@ import {
 } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
-import { overrideGuard, sendLayoutError } from "../lib/layoutAuthority.js";
+import { layoutActor, overrideGuard, sendLayoutError } from "../lib/layoutAuthority.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
 
 const spaceIdParamsSchema = z.object({
@@ -69,7 +69,7 @@ function checkGrantable(rank: ActorRank, perms: string[], reply: FastifyReply): 
 }
 
 const reorderBodySchema = z.object({
-  orderedIds: z.array(z.string()).min(1),
+  orderedIds: z.array(z.string().max(128)).min(1).max(200),
 });
 
 const permList = z.array(z.string().max(64)).max(64);
@@ -265,7 +265,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
   // ── Channel overrides ──────────────────────────────────────
 
-  /** GET /:spaceId/roles/:roleId/overrides — Get channel overrides (MANAGE_ROLES) */
+  /** GET /:spaceId/roles/:roleId/overrides — Get channel overrides (MANAGE_ROLES),
+   *  on the channels the reader may view */
   server.get<{ Params: { spaceId: string; roleId: string } }>(
     "/:spaceId/roles/:roleId/overrides",
     async (request, reply) => {
@@ -279,8 +280,10 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
 
       try {
+        // Only channels the reader may view (admins and the creator see all).
+        const guard = overrideGuard(await layoutActor(params.spaceId, pubkey));
         const overrides = await roleService.getChannelOverrides(params.spaceId, params.roleId);
-        return { data: overrides };
+        return { data: overrides.filter((o) => guard.mayViewChannel(o.channelId)) };
       } catch (err: any) {
         return reply.status(404).send({ error: err.message, code: "NOT_FOUND" });
       }
@@ -307,7 +310,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
       const target = await requireRoleInSpace(params.spaceId, params.roleId, reply);
       if (!target) return;
-      const rank = await getActorRank(params.spaceId, pubkey);
+      const actor = await layoutActor(params.spaceId, pubkey);
+      const rank = actor.rank;
       if (!canManageRole(rank, target)) {
         return reply.status(403).send({ error: "Cannot override a role equal to or above your own", code: "FORBIDDEN" });
       }
@@ -317,7 +321,7 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
           params.spaceId,
           params.roleId,
           body.overrides,
-          overrideGuard(rank),
+          overrideGuard(actor),
         );
         notifySpaceChanged(params.spaceId, changedChannels.length > 0 ? ["roles", "channels"] : "roles");
         return { data: { success: true } };
@@ -346,7 +350,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
       const target = await requireRoleInSpace(params.spaceId, params.roleId, reply);
       if (!target) return;
-      const rank = await getActorRank(params.spaceId, pubkey);
+      const actor = await layoutActor(params.spaceId, pubkey);
+      const rank = actor.rank;
       if (!canManageRole(rank, target)) {
         return reply.status(403).send({ error: "Cannot override a role equal to or above your own", code: "FORBIDDEN" });
       }
@@ -357,7 +362,7 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
           params.roleId,
           params.channelId,
           body,
-          overrideGuard(rank),
+          overrideGuard(actor),
         );
         notifySpaceChanged(params.spaceId, changedChannels.length > 0 ? ["roles", "channels"] : "roles");
         return { data: { success: true } };
@@ -388,7 +393,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
       const target = await requireRoleInSpace(params.spaceId, params.roleId, reply);
       if (!target) return;
-      const rank = await getActorRank(params.spaceId, pubkey);
+      const actor = await layoutActor(params.spaceId, pubkey);
+      const rank = actor.rank;
       if (!canManageRole(rank, target)) {
         return reply.status(403).send({ error: "Cannot override a role equal to or above your own", code: "FORBIDDEN" });
       }
@@ -399,7 +405,7 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
           params.roleId,
           body.categoryId,
           { allow: body.allow, deny: body.deny },
-          overrideGuard(rank),
+          overrideGuard(actor),
         );
         notifySpaceChanged(params.spaceId, channelsChanged > 0 ? ["roles", "channels"] : "roles");
         return { data: { success: true, channelsChanged } };
@@ -424,7 +430,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
 
       try {
-        return { data: await channelLayoutService.getCategoryOverrides(params.spaceId, params.roleId) };
+        const guard = overrideGuard(await layoutActor(params.spaceId, pubkey));
+        return { data: await channelLayoutService.getCategoryOverrides(params.spaceId, params.roleId, guard) };
       } catch (err) {
         if (sendLayoutError(reply, err)) return;
         throw err;
@@ -450,7 +457,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
 
       const target = await requireRoleInSpace(params.spaceId, params.roleId, reply);
       if (!target) return;
-      const rank = await getActorRank(params.spaceId, pubkey);
+      const actor = await layoutActor(params.spaceId, pubkey);
+      const rank = actor.rank;
       if (!canManageRole(rank, target)) {
         return reply.status(403).send({ error: "Cannot override a role equal to or above your own", code: "FORBIDDEN" });
       }
@@ -460,7 +468,7 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
           params.spaceId,
           params.roleId,
           body.overrides,
-          overrideGuard(rank),
+          overrideGuard(actor),
         );
         notifySpaceChanged(params.spaceId, channelsChanged > 0 ? ["roles", "channels"] : "roles");
         return { data: { success: true, channelsChanged } };

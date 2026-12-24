@@ -7,6 +7,7 @@ import { spaces } from "../db/schema/spaces.js";
 import { spaceRoles } from "../db/schema/permissions.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
+import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { eq, and, asc } from "drizzle-orm";
 import { onboardingService } from "../services/onboardingService.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
@@ -102,8 +103,13 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     if (memberCount !== null) notifySpaceChanged(id, "members");
 
     // Return space info + channels + feed sources for client to hydrate
-    const channels = await db.select().from(spaceChannels).where(eq(spaceChannels.spaceId, id)).orderBy(asc(spaceChannels.position));
-    const { categoriesBySpace, revisionBySpace } = await channelLayoutService.layoutsForSpaces([id]);
+    const [allChannels, { categoriesBySpace, revisionBySpace }, access] = await Promise.all([
+      db.select().from(spaceChannels).where(eq(spaceChannels.spaceId, id)).orderBy(asc(spaceChannels.position)),
+      channelLayoutService.layoutsForSpaces([id]),
+      loadOneSpaceAccess(id, pubkey, { categories: true }),
+    ]);
+    // Only the channels (and subfolders) the new member may view.
+    const { channels, categories } = visibleLayout(access, allChannels, categoriesBySpace[id] ?? []);
 
     // Feed sources for read-only spaces
     let feedPubkeys: string[] = [];
@@ -128,7 +134,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
           memberCount: memberCount ?? space.memberCount ?? 0,
         },
         channels,
-        categories: categoriesBySpace[id] ?? [],
+        categories,
         layoutRevision: revisionBySpace[id] ?? 0,
         feedPubkeys,
         onboarding: obConfig?.enabled

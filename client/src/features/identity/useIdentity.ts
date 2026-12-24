@@ -62,6 +62,22 @@ export function useIdentity() {
     }
   }, [dispatch]);
 
+  /** Sign in with a key the keystore already holds (see `StoredKeys`). */
+  const openStored = useCallback(async (storedPubkey: string) => {
+    setLoading(true);
+    setError(null);
+    try {
+      dispatch(setLoginMethod("import"));
+      // Fails here, with the keystore's own reason, when the key is not there.
+      await TauriSigner.switchAccount(storedPubkey);
+      await performLogin("tauri", storedPubkey);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't open this key");
+    } finally {
+      setLoading(false);
+    }
+  }, [dispatch]);
+
   const connectBunker = useCallback(async (uri: string) => {
     const trimmed = uri.trim();
     if (!trimmed) return;
@@ -123,6 +139,7 @@ export function useIdentity() {
     loading,
     error,
     logIn,
+    openStored,
     logOut,
     logOutAll,
     importNsec,

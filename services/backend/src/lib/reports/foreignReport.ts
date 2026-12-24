@@ -21,6 +21,7 @@
  * they name is this platform's.
  */
 import type { ReportInput } from "./reportInput.js";
+import { trimTrailing } from "../trimTrailing.js";
 
 /** What the relay and the app tables say about the two accounts involved. */
 export interface ReportFootprint {
@@ -107,7 +108,7 @@ export function relayUrlKey(raw: string): string | null {
   if (!host) return null;
   const secure = url.protocol === "wss:" || url.protocol === "https:";
   const port = url.port === "" || url.port === (secure ? "443" : "80") ? "" : `:${url.port}`;
-  const path = url.pathname.replace(/\/+$/, "");
+  const path = trimTrailing(url.pathname, "/");
   return `${host}${port}${path}`;
 }
 

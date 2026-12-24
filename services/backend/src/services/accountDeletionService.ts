@@ -13,6 +13,7 @@ import { removeCoverVariants } from "../lib/coverVariants.js";
 import { musicService } from "./musicService.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 import { cloudflareTunnelService } from "./cloudflareTunnelService.js";
+import { trimTrailing } from "../lib/trimTrailing.js";
 
 /**
  * Account deletion (App Store 5.1.1(v), NIP-62).
@@ -58,7 +59,7 @@ export interface Rejection {
 }
 
 function normalizeRelayUrl(u: string): string {
-  return u.trim().toLowerCase().replace(/\/+$/, "");
+  return trimTrailing(u.trim().toLowerCase(), "/");
 }
 
 /** Pure validation of the second proof of intent (the signed kind 62). */

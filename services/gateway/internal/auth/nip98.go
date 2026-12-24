@@ -117,19 +117,21 @@ func serializeEvent(event *NostrEvent) ([]byte, error) {
 }
 
 func verifySignature(event *NostrEvent) error {
-	idBytes, err := hex.DecodeString(event.ID)
-	if err != nil || len(idBytes) != 32 {
-		return fmt.Errorf("invalid event ID hex")
+	idBytes, ok := decodeLowerHex(event.ID, 32)
+	if !ok {
+		return fmt.Errorf("invalid event ID hex: want 64 lowercase hex characters")
 	}
 
-	sigBytes, err := hex.DecodeString(event.Sig)
-	if err != nil || len(sigBytes) != 64 {
-		return fmt.Errorf("invalid signature hex")
+	sigBytes, ok := decodeLowerHex(event.Sig, 64)
+	if !ok {
+		return fmt.Errorf("invalid signature hex: want 128 lowercase hex characters")
 	}
 
-	pubkeyBytes, err := hex.DecodeString(event.PubKey)
-	if err != nil || len(pubkeyBytes) != 32 {
-		return fmt.Errorf("invalid pubkey hex")
+	// The pubkey is forwarded as X-Auth-Pubkey and compared as a string
+	// downstream, so it must have exactly one spelling.
+	pubkeyBytes, ok := decodeLowerHex(event.PubKey, 32)
+	if !ok {
+		return fmt.Errorf("invalid pubkey hex: want 64 lowercase hex characters")
 	}
 
 	// Parse 32-byte x-only BIP-340 pubkey
@@ -150,6 +152,23 @@ func verifySignature(event *NostrEvent) error {
 	}
 
 	return nil
+}
+
+// decodeLowerHex decodes s as exactly size bytes written in lowercase hex,
+// the only spelling NIP-01 uses for ids, pubkeys and signatures.
+// hex.DecodeString alone also accepts uppercase digits.
+func decodeLowerHex(s string, size int) ([]byte, bool) {
+	if len(s) != 2*size {
+		return nil, false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return nil, false
+		}
+	}
+	b, err := hex.DecodeString(s)
+	return b, err == nil
 }
 
 func getTagValue(tags [][]string, name string) string {

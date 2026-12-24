@@ -707,8 +707,9 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
             // that respect NIP-11 don't build REQs the relay then rejects.
             "max_filters": 16,
             "max_limit": 500,
-            "max_event_tags": 2500,
-            "max_content_length": 102400,
+            // Enforced on EVENT (nostr::event::size_limit_violation).
+            "max_event_tags": crate::nostr::event::MAX_EVENT_TAGS,
+            "max_content_length": crate::nostr::event::MAX_CONTENT_LENGTH,
             "max_message_length": 131072,
             // AUTH is required only to read kind 1059, not for the relay as a whole.
             "auth_required": false,

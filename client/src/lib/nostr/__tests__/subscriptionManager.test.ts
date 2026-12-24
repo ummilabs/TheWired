@@ -204,7 +204,7 @@ describe("subscriptionManager — discriminated EOSE reason", () => {
     const opts = lastSubOpts();
     opts.onEOSE("sub", LOCAL);
     opts.onEOSE("sub", DAMUS);
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "all-eose", sentTo: 1 });
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "all-eose", sentTo: 1, silent: 0 });
   });
 
   it("reports 'no-relays' when every relay is stripped (nothing to wait on)", async () => {
@@ -216,7 +216,7 @@ describe("subscriptionManager — discriminated EOSE reason", () => {
       onEOSE,
     });
     await Promise.resolve(); // the no-relays EOSE fires on a microtask
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "no-relays", sentTo: 0 });
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "no-relays", sentTo: 0, silent: 0 });
   });
 
   it("reports 'timeout' when a tracked relay never EOSEs", () => {
@@ -229,8 +229,11 @@ describe("subscriptionManager — discriminated EOSE reason", () => {
       timeoutMs: 1000,
     });
     expect(onEOSE).not.toHaveBeenCalled();
+    (relayManager.getSubscriptionDelivery as unknown as Mock).mockReturnValueOnce({ relays: 2, sent: 2, sentUrls: [LOCAL, DAMUS] });
+    lastSubOpts().onEOSE("sub", LOCAL);
     vi.advanceTimersByTime(1000);
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "timeout", sentTo: 1 });
+    // Both got the request; one answered.
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "timeout", sentTo: 2, silent: 1 });
     vi.useRealTimers();
   });
 });
@@ -242,7 +245,7 @@ describe("subscriptionManager — subscribeOnce", () => {
       relayUrls: [LOCAL],
     });
     lastSubOpts().onEOSE("sub", LOCAL); // all-eose
-    await expect(p).resolves.toEqual({ reason: "all-eose", sentTo: 1 });
+    await expect(p).resolves.toEqual({ reason: "all-eose", sentTo: 1, silent: 0 });
     expect(relayCloseMock).toHaveBeenCalledWith("relayman-sub"); // guaranteed close (no leak)
   });
 
@@ -251,7 +254,7 @@ describe("subscriptionManager — subscribeOnce", () => {
       filters: [{ kinds: [1], authors: ["a".repeat(64)] }],
       relayUrls: [PURPLEPAG],
     });
-    await expect(p).resolves.toEqual({ reason: "no-relays", sentTo: 0 });
+    await expect(p).resolves.toEqual({ reason: "no-relays", sentTo: 0, silent: 0 });
     expect(relayCloseMock).toHaveBeenCalledWith("relayman-sub");
   });
 });
@@ -322,7 +325,7 @@ describe("subscriptionManager — dead relays and delivery", () => {
     });
     // The live relay alone completes the quorum; no 5 s wait for the dead one.
     lastSubOpts().onEOSE("sub", LOCAL);
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "all-eose", sentTo: 1 });
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "all-eose", sentTo: 1, silent: 0 });
   });
 
   it("reports no-relays when the only target is a dropped relay", async () => {
@@ -330,7 +333,7 @@ describe("subscriptionManager — dead relays and delivery", () => {
     const onEOSE = vi.fn();
     subscriptionManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [DEAD], onEOSE });
     await Promise.resolve();
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "no-relays", sentTo: 0 });
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "no-relays", sentTo: 0, silent: 0 });
   });
 
   it("reports sentTo: 0 on a timeout when the REQ never left the client", () => {
@@ -340,7 +343,7 @@ describe("subscriptionManager — dead relays and delivery", () => {
     subscriptionManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [LOCAL], onEOSE, timeoutMs: 1000 });
     vi.advanceTimersByTime(1000);
     expect(deliveryMock).toHaveBeenCalledWith("relayman-sub");
-    expect(onEOSE).toHaveBeenCalledWith({ reason: "timeout", sentTo: 0 });
+    expect(onEOSE).toHaveBeenCalledWith({ reason: "timeout", sentTo: 0, silent: 0 });
     vi.useRealTimers();
   });
 

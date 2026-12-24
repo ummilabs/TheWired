@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Settings, ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
@@ -48,6 +48,15 @@ export function SettingsPage() {
   const [activeTab, setActiveTab] = useState<Tab>(() =>
     tabs.some((t) => t.id === requestedTab) ? (requestedTab as Tab) : "profile",
   );
+  // A link to a tab (`?tab=security`) followed while Settings is already open.
+  // Each navigation counts, not each new tab name: the person may have moved
+  // to another tab by hand since the address last said "security".
+  const navigation = useLocation().key;
+  const [followed, setFollowed] = useState(navigation);
+  if (navigation !== followed) {
+    setFollowed(navigation);
+    if (tabs.some((t) => t.id === requestedTab)) setActiveTab(requestedTab as Tab);
+  }
   const navigate = useNavigate();
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 

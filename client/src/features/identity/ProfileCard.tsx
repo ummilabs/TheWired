@@ -7,16 +7,19 @@ import {
   PopoverMenuItem,
   PopoverMenuSeparator,
 } from "../../components/ui/PopoverMenu";
-import { ProfileEditModal } from "../profile/ProfileEditModal";
 import { lazyModal } from "@/components/ui/lazyView";
 
 const AddAccountModal = lazyModal(
   () => import("./AddAccountModal").then((m) => ({ default: m.AddAccountModal })),
   "add-account",
 );
+const ProfileEditModal = lazyModal(
+  () => import("../profile/ProfileEditModal").then((m) => ({ default: m.ProfileEditModal })),
+  "profile-edit",
+);
 import { useIdentity } from "./useIdentity";
 import { useProfile } from "../profile/useProfile";
-import { useEndCallConfirm } from "../calling/EndCallConfirmDialog";
+import { useLogoutPrompt } from "./useLogoutPrompt";
 
 export function ProfileCard() {
   const { pubkey, profile, accounts, logOut, logOutAll, switchTo } = useIdentity();
@@ -26,7 +29,8 @@ export function ProfileCard() {
   const [editOpen, setEditOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   // Switching / logging out ends a call: ask first when one is running.
-  const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
+  // Logging out of an account whose key is on this computer asks about the key.
+  const { askToLogOut, confirmIfInCall, dialog: accountDialogs } = useLogoutPrompt();
 
   const hasTauri =
     typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -130,7 +134,7 @@ export function ProfileCard() {
               variant="danger"
               onClick={() => {
                 closeMenu();
-                confirmIfInCall("logout", logOut);
+                askToLogOut(pubkey, logOut);
               }}
             />
             <PopoverMenuItem
@@ -139,7 +143,7 @@ export function ProfileCard() {
               variant="danger"
               onClick={() => {
                 closeMenu();
-                confirmIfInCall("logout", logOutAll);
+                askToLogOut(null, logOutAll);
               }}
             />
           </>
@@ -150,7 +154,7 @@ export function ProfileCard() {
             variant="danger"
             onClick={() => {
               closeMenu();
-              confirmIfInCall("logout", logOut);
+              askToLogOut(pubkey, logOut);
             }}
           />
         )}
@@ -161,7 +165,7 @@ export function ProfileCard() {
         open={addAccountOpen}
         onClose={() => setAddAccountOpen(false)}
       />
-      {endCallDialog}
+      {accountDialogs}
     </>
   );
 }

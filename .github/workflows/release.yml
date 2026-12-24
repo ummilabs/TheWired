@@ -8,6 +8,17 @@ on:
 permissions:
   contents: write
 
+env:
+  # "true" only when the Windows installer is code-signed with a certificate
+  # Windows trusts. It decides whether latest.json carries the `windows-x86_64`
+  # entry, which is the one versions up to 0.8.2 read. When Windows refuses to
+  # start the installer such a version has downloaded, it stays running with no
+  # window and no tray icon, and the app cannot be opened again until that copy
+  # is ended; Windows refuses installers that are not code-signed on some
+  # computers. Later versions keep running as they were and read their own
+  # entry, which is always written (client/src-tauri/src/app_update.rs).
+  WINDOWS_INSTALLER_CODE_SIGNED: "false"
+
 jobs:
   create-release:
     runs-on: ubuntu-latest
@@ -85,13 +96,13 @@ jobs:
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master (2026-10)
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master (2026-10)
         with:
           toolchain: stable
           targets: ${{ matrix.rust_targets }}
@@ -142,10 +153,11 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Marks this as a signed CI build: the ONLY kind allowed to drop the
-          # plaintext identity-key fallback file once the keychain copy is
-          # verified and the user confirmed a backup (client/src-tauri/src/keystore.rs).
-          # Local `tauri build`s are ad-hoc signed and must keep the file.
+          # Marks this as a signed CI build: the ONLY kind that goes without the
+          # plaintext identity-key file, and only once the keychain copy is
+          # verified AND the user has confirmed a backup of the key
+          # (client/src-tauri/src/keystore.rs). Local `tauri build`s are ad-hoc
+          # signed and must keep the file.
           WIRED_SIGNED_RELEASE: "1"
         working-directory: client
         run: pnpm tauri build ${{ matrix.args }}
@@ -293,11 +305,29 @@ jobs:
           echo "=== Bundle contents ==="
           find "$BUNDLE_DIR" -type f 2>/dev/null
 
+          # The Tauri bundler keeps the linuxdeploy tools it downloads in
+          # bundle/appimage/tools/ (since 2.13). They are AppImages too, so
+          # leave that folder out: uploaded, they end up as the Linux entry of
+          # latest.json and behind the website's Linux download button.
+          mapfile -d '' files < <(find "$BUNDLE_DIR" \
+            -path "$BUNDLE_DIR/appimage/tools" -prune -o \
+            -type f \( \
+              -name "*.AppImage" -o -name "*.deb" -o \
+              -name "*.AppImage.tar.gz" -o -name "*.sig" \
+            \) -print0)
+
+          appimages=0
+          for f in "${files[@]}"; do
+            case "$f" in *.AppImage) appimages=$((appimages + 1)) ;; esac
+          done
+          if [ "$appimages" -ne 1 ]; then
+            echo "::error::expected exactly one .AppImage to upload, found $appimages"
+            printf '  %s\n' "${files[@]}"
+            exit 1
+          fi
+
           echo "=== Uploading ==="
-          find "$BUNDLE_DIR" -type f \( \
-            -name "*.AppImage" -o -name "*.deb" -o \
-            -name "*.AppImage.tar.gz" -o -name "*.sig" \
-          \) -print0 | while IFS= read -r -d '' f; do
+          for f in "${files[@]}"; do
             echo "Uploading: $(basename "$f")"
             gh release upload "$TAG" "$f" --clobber
           done
@@ -340,7 +370,7 @@ jobs:
           MAC_AARCH64_SIG=$(read_sig "aarch64.app.tar.gz.sig")
           MAC_X64_SIG=$(read_sig "x64.app.tar.gz.sig")
           WIN_SIG=$(read_sig "x64-setup.exe.sig")
-          LINUX_SIG=$(read_sig "AppImage.sig")
+          LINUX_SIG=$(read_sig "_amd64.AppImage.sig")
 
           # Build download URLs from actual asset names on the release
           # (GitHub replaces spaces with dots in asset names)
@@ -358,9 +388,27 @@ jobs:
           MAC_ARM_URL=$(get_asset_url "_aarch64\.app\.tar\.gz$")
           MAC_X64_URL=$(get_asset_url "_x64\.app\.tar\.gz$")
           WIN_URL=$(get_asset_url "x64-setup\.exe$")
-          LINUX_URL=$(get_asset_url "\.AppImage$")
+          LINUX_URL=$(get_asset_url "_amd64\.AppImage$")
 
           DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          # Windows has two entries, both for the same installer:
+          #   windows-x86_64-gen2  read by every version that installs through
+          #                        the app's own command. Always written.
+          #   windows-x86_64       read by versions up to 0.8.2. Written only
+          #                        for a code-signed installer (the switch at
+          #                        the top of this file). Without it those
+          #                        versions find no update and stay as they
+          #                        are; people on them move on by running a
+          #                        later installer themselves.
+          OLD_WINDOWS='{}'
+          if [ "$WINDOWS_INSTALLER_CODE_SIGNED" = "true" ]; then
+            OLD_WINDOWS=$(jq -n --arg sig "$WIN_SIG" --arg url "$WIN_URL" \
+              '{ "windows-x86_64": { signature: $sig, url: $url } }')
+            echo "The entry for versions up to 0.8.2 is written."
+          else
+            echo "The entry for versions up to 0.8.2 is left out: the installer is not code-signed."
+          fi
 
           jq -n \
             --arg version "$VERSION" \
@@ -374,16 +422,17 @@ jobs:
             --arg win_url "$WIN_URL" \
             --arg linux_sig "$LINUX_SIG" \
             --arg linux_url "$LINUX_URL" \
+            --argjson old_windows "$OLD_WINDOWS" \
             '{
               version: $version,
               notes: $notes,
               pub_date: $date,
-              platforms: {
+              platforms: ({
                 "darwin-aarch64": { signature: $mac_arm_sig, url: $mac_arm_url },
                 "darwin-x86_64": { signature: $mac_x64_sig, url: $mac_x64_url },
-                "windows-x86_64": { signature: $win_sig, url: $win_url },
+                "windows-x86_64-gen2": { signature: $win_sig, url: $win_url },
                 "linux-x86_64": { signature: $linux_sig, url: $linux_url }
-              }
+              } + $old_windows)
             }' > latest.json
 
           echo "=== Generated latest.json ==="
@@ -395,10 +444,30 @@ jobs:
           MISSING=""
           [ -z "$MAC_AARCH64_SIG" ] && MISSING="$MISSING darwin-aarch64"
           [ -z "$MAC_X64_SIG" ] && MISSING="$MISSING darwin-x86_64"
-          [ -z "$WIN_SIG" ] && MISSING="$MISSING windows-x86_64"
+          [ -z "$WIN_SIG" ] && MISSING="$MISSING windows-x86_64-gen2"
           [ -z "$LINUX_SIG" ] && MISSING="$MISSING linux-x86_64"
           if [ -n "$MISSING" ]; then
             echo "::error::Missing updater signatures for:$MISSING - not uploading latest.json"
+            exit 1
+          fi
+
+          # Each entry must name a file on this release and carry that file's
+          # own signature. A URL to the wrong file makes every update on that
+          # platform download it and then fail the signature check.
+          ASSETS="$(gh release view "$TAG" --json assets --jq '.assets[].name')"
+          MISMATCH=""
+          # Fields are joined with \x1f, not a tab: read merges runs of tabs,
+          # so an empty url would shift the signature into its place.
+          while IFS=$'\x1f' read -r platform url sig; do
+            name="${url##*/}"
+            if ! grep -qxF -- "$name" <<<"$ASSETS"; then
+              MISMATCH="$MISMATCH $platform (no asset named '$name')"
+            elif [ ! -f "sigs/$name.sig" ] || [ "$(cat "sigs/$name.sig")" != "$sig" ]; then
+              MISMATCH="$MISMATCH $platform (signature is not $name.sig)"
+            fi
+          done < <(jq -r '.platforms | to_entries[] | [.key, .value.url, .value.signature] | join("\u001f")' latest.json)
+          if [ -n "$MISMATCH" ]; then
+            echo "::error::latest.json does not match the release assets:$MISMATCH - not uploading latest.json"
             exit 1
           fi
 

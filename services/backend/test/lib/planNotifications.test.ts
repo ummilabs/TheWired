@@ -5,6 +5,7 @@ import {
   isQuietWrap,
   isSignalWrap,
   isSilentWrap,
+  MAX_PUSH_RECIPIENTS,
   planNotifications,
   preview,
   SIGNAL_WRAP_MAX_TTL_SEC,
@@ -432,6 +433,25 @@ describe("planNotifications", () => {
     const [m] = planNotifications(mention, own, deps());
     expect(m).toMatchObject({ type: "mention", title: "alice mentioned you", body: "cc @someone" });
     expect(m.url).toBe(`soot://note/${"1".repeat(64)}`);
+  });
+
+  it("kind 1 in a space: no text reaches the push providers", () => {
+    const reply = ev({ tags: [["e", NOTE, "", "root"], ["p", ME], ["h", "s1"]], content: "members-only words" });
+    const [r] = planNotifications(reply, own, deps());
+    expect(r).toMatchObject({ type: "reply", body: "replied to you" });
+    const mention = ev({ tags: [["p", ME], ["h", "s1"]], content: "members-only words" });
+    const [m] = planNotifications(mention, own, deps());
+    expect(m).toMatchObject({ type: "mention", body: "mentioned you" });
+  });
+
+  it("an event tagging more than MAX_PUSH_RECIPIENTS people pushes only to the one it answers", () => {
+    const crowd = Array.from({ length: MAX_PUSH_RECIPIENTS + 1 }, (_, i) => ["p", i.toString(16).padStart(64, "0")]);
+    const spam = ev({ tags: crowd, content: "look" });
+    expect(planNotifications(spam, own, deps())).toEqual([]);
+    const reply = ev({ tags: [["e", NOTE, "", "root"], ...crowd, ["p", ME]], content: "in a long thread" });
+    expect(planNotifications(reply, own, deps()).map((i) => [i.recipient, i.type])).toEqual([[ME, "reply"]]);
+    const few = ev({ tags: crowd.slice(0, MAX_PUSH_RECIPIENTS), content: "ok" });
+    expect(planNotifications(few, own, deps())).toHaveLength(MAX_PUSH_RECIPIENTS);
   });
 
   it("kind 1: a top-level note fans out to watchers as a post, skipping tagged recipients", () => {

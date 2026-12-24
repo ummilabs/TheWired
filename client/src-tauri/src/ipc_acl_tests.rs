@@ -156,13 +156,14 @@ fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
 /// its click listener (`features/notifications/osNotify.ts`), bringing the
 /// window forward on a click, and the dock / taskbar badge and attention
 /// request (`osBadge.ts`). None of these are in a default set.
-const OS_NOTIFICATION_PERMISSIONS: [&str; 11] = [
+const OS_NOTIFICATION_PERMISSIONS: [&str; 12] = [
     "notification:allow-is-permission-granted",
     "notification:allow-request-permission",
     "notification:allow-notify",
     "notification:allow-register-listener",
     "notification:allow-remove-listener",
     "core:window:allow-set-badge-count",
+    "core:window:allow-set-badge-label",
     "core:window:allow-set-overlay-icon",
     "core:window:allow-request-user-attention",
     "core:window:allow-show",

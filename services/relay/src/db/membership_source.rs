@@ -37,14 +37,15 @@ pub async fn is_member(pool: &PgPool, group_id: &str, pubkey: &str) -> anyhow::R
     Ok(row.is_some())
 }
 
+/// [`members_of`]'s query, for the pubkey `$1` (one column, the group id).
+pub(crate) const MEMBERS_OF_SQL: &str = "SELECT space_id FROM app.space_members WHERE pubkey = $1 \
+     UNION \
+     SELECT group_id FROM relay.group_members WHERE pubkey = $1";
+
 /// The set of group ids the pubkey belongs to, unioned across both worlds.
 /// Used to populate the per-connection broadcast-visibility cache on AUTH.
 pub async fn members_of(pool: &PgPool, pubkey: &str) -> anyhow::Result<HashSet<String>> {
-    let rows: Vec<(String,)> = sqlx::query_as(
-        "SELECT space_id FROM app.space_members WHERE pubkey = $1 \
-         UNION \
-         SELECT group_id FROM relay.group_members WHERE pubkey = $1",
-    )
+    let rows: Vec<(String,)> = sqlx::query_as(MEMBERS_OF_SQL)
     .bind(pubkey)
     .fetch_all(pool)
     .await?;

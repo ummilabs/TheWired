@@ -5,7 +5,6 @@ import { RightPanel } from "../components/layout/RightPanel";
 import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
-import { NotificationToastStack } from "../features/notifications/NotificationToast";
 import { WalletProvider } from "../features/wallet/WalletProvider";
 import { AIProvider } from "../features/ai/AIProvider";
 import { IncomingCallBanner } from "../features/calling/IncomingCallBanner";
@@ -20,6 +19,7 @@ import { useAudioPlayer } from "../features/music/useAudioPlayer";
 import { lazyView } from "../components/ui/lazyView";
 import { livekitPreload } from "../lib/webrtc/livekit";
 import { useIdleRoutePreload } from "./routePreload";
+import { ProjectNotices } from "./lazyRoutes";
 
 // Overlays that most sessions never show. Both float over the shell, so there
 // is no slot to hold while they load.
@@ -32,6 +32,12 @@ const FloatingPlaybackBar = lazyView(
 );
 const CallController = lazyView(
   () => import("../features/calling/CallController").then((m) => ({ default: m.CallController })),
+  null,
+);
+// The pop-ups. The stack shows every entry that has not popped up yet, so one
+// raised while its chunk loads still appears.
+const NotificationToastStack = lazyView(
+  () => import("../features/notifications/NotificationToast").then((m) => ({ default: m.NotificationToastStack })),
   null,
 );
 // Dock / taskbar badge and click-through from OS notifications. Renders
@@ -79,6 +85,9 @@ export function Layout() {
           sidebarExpanded={sidebarExpanded}
           onToggleSidebar={() => setSidebarExpanded((v) => !v)}
         />
+        <ErrorBoundary variant="inline" scope="overlay" label="project-notices" fallback={null}>
+          <ProjectNotices />
+        </ErrorBoundary>
         <div className="flex flex-1 overflow-hidden">
           <Sidebar expanded={sidebarExpanded} />
           <CenterPanel />

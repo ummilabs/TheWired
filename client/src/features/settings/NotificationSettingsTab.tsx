@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Bell, BellOff, Clock, MessageSquareLock } from "lucide-react";
+import { Bell, BellOff, BellRing, Clock, MessageSquareLock } from "lucide-react";
 import { useAppDispatch } from "../../store/hooks";
 import { getDMPrefs, setDMPrefs, subscribeDMPrefs } from "../dm/dmPrefs";
 import { setPreferences } from "../../store/slices/notificationSlice";
 import { useNotificationPreferences } from "../notifications/useNotifications";
 import { requestOsNotificationPermission } from "../notifications/osNotify";
 import { savePreferences } from "../notifications/notificationPersistence";
+import { SubscriptionsList } from "./SubscriptionsList";
 
 const DND_DURATIONS = [
   { label: "1 hour", ms: 60 * 60 * 1000 },
@@ -104,9 +105,51 @@ export function NotificationSettingsTab() {
           />
           <Toggle
             label="Mentions"
-            description="When someone @mentions you in a space"
+            description="When someone mentions you in a note or a space"
             checked={prefs.mentions}
             onChange={(v) => update("mentions", v)}
+          />
+          <Toggle
+            label="Replies"
+            description="When someone replies to your notes"
+            checked={prefs.replies}
+            onChange={(v) => update("replies", v)}
+          />
+          <Toggle
+            label="Reactions"
+            description="Quietly, grouped per note: no banner, a dot on the bell"
+            checked={prefs.reactions}
+            onChange={(v) => update("reactions", v)}
+          />
+          <Toggle
+            label="Reposts"
+            description="Quietly, grouped per note: no banner, a dot on the bell"
+            checked={prefs.reposts}
+            onChange={(v) => update("reposts", v)}
+          />
+          <Toggle
+            label="Zaps"
+            description="When someone zaps you through your Lightning address"
+            checked={prefs.zaps}
+            onChange={(v) => update("zaps", v)}
+          />
+          <Toggle
+            label="People you subscribe to"
+            description="Quietly, when they post a note or release music"
+            checked={prefs.subscriptions}
+            onChange={(v) => update("subscriptions", v)}
+          />
+          <Toggle
+            label="Threads you follow"
+            description="Quietly, when someone replies anywhere in a thread you follow"
+            checked={prefs.threads}
+            onChange={(v) => update("threads", v)}
+          />
+          <Toggle
+            label="Follow threads you reply to"
+            description="Replying to a note follows its thread"
+            checked={prefs.followRepliedThreads}
+            onChange={(v) => update("followRepliedThreads", v)}
           />
           <Toggle
             label="Direct messages"
@@ -133,14 +176,14 @@ export function NotificationSettingsTab() {
             onChange={(v) => update("musicUpdates", v)}
           />
           <Toggle
-            label="Browser notifications"
-            description="Show OS notifications when the app is in the background"
+            label="System notifications"
+            description="Banners from your system while The Wired is not in front"
             checked={prefs.browserNotifications}
             onChange={handleBrowserToggle}
           />
           <Toggle
             label="Sound"
-            description="Play a sound for new notifications"
+            description="Play a sound for messages, mentions, replies and zaps"
             checked={prefs.sound}
             onChange={(v) => update("sound", v)}
           />
@@ -172,6 +215,15 @@ export function NotificationSettingsTab() {
         </div>
       </div>
 
+      {/* People subscribed to */}
+      <div className="rounded-lg border border-border bg-panel p-4">
+        <div className="mb-1 flex items-center gap-2">
+          <BellRing size={16} className="text-primary" />
+          <h3 className="text-sm font-semibold text-heading">Subscriptions</h3>
+        </div>
+        <SubscriptionsList />
+      </div>
+
       {/* Do Not Disturb */}
       <div className="rounded-lg border border-border bg-panel p-4">
         <div className="mb-1 flex items-center gap-2">
@@ -179,7 +231,8 @@ export function NotificationSettingsTab() {
           <h3 className="text-sm font-semibold text-heading">Do Not Disturb</h3>
         </div>
         <p className="mb-3 text-xs text-muted">
-          Silence all toasts and badges temporarily.
+          Silence pop-ups, system notifications and sounds for a while. The bell and the app icon still
+          count what arrives.
         </p>
 
         <Toggle

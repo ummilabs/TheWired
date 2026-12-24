@@ -8,6 +8,9 @@ describe("handleFor", () => {
     // (search) carries verification instead.
     expect(handleFor("gothicmonk@thewired.app", "Gothic Monk")).toBeNull();
     expect(handleFor("LunaVega@thewired.app", "Luna Vega")).toBeNull();
+    // soot.win is the same name on the app's second domain.
+    expect(handleFor("gothicmonk@soot.win", "Gothic Monk")).toBeNull();
+    expect(handleFor("dj_sludge@Soot.Win", "Marcus Cole")).toBe("dj_sludge");
   });
 
   it("keeps an own-domain handle that differs from the name", () => {

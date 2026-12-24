@@ -22,6 +22,9 @@ import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import type { NostrEvent } from "../../types/nostr";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
+import { NoteNotFound } from "./NoteNotFound";
+import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
+import { parseThreadRef } from "../spaces/noteParser";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -44,10 +47,13 @@ function formatRelativeTime(unixSeconds: number): string {
 }
 
 interface NoteThreadPageProps {
+  /** Hex event id. */
   noteId: string;
+  /** Extra relays to look for the note on (from an `nevent` link). */
+  relayHints?: string[];
 }
 
-export function NoteThreadPage({ noteId }: NoteThreadPageProps) {
+export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
   const navigate = useNavigate();
   const { scrollPaddingClass } = usePlaybackBarSpacing();
   const event = useAppSelector((s) => eventsSelectors.selectById(s.events, noteId));
@@ -59,12 +65,15 @@ export function NoteThreadPage({ noteId }: NoteThreadPageProps) {
       setFetching(false);
       return;
     }
+    const relayUrls = relayHints?.length ? [...new Set([...PROFILE_RELAYS, ...relayHints])] : PROFILE_RELAYS;
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [noteId] }],
-      relayUrls: PROFILE_RELAYS,
+      relayUrls,
       onEOSE: () => setFetching(false),
     });
     return () => { subscriptionManager.close(subId); };
+    // relayHints is left out on purpose: a new array each render, and it only
+    // matters for the first fetch of this note.
   }, [noteId, event]);
 
   // Fetch replies
@@ -98,30 +107,7 @@ export function NoteThreadPage({ noteId }: NoteThreadPageProps) {
     );
   }
 
-  if (!event) {
-    return (
-      <div className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${scrollPaddingClass}`}>
-        <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-          <button
-            onClick={() => navigate(-1)}
-            className="rounded-full p-1.5 text-muted hover:text-heading hover:bg-surface-hover transition-colors"
-          >
-            <ArrowLeft size={18} />
-          </button>
-          <h2 className="text-lg font-semibold text-heading">Note</h2>
-        </div>
-        <div className="flex flex-col items-center gap-3 py-16 text-center">
-          <p className="text-sm text-muted">This note could not be found.</p>
-          <button
-            onClick={() => navigate(-1)}
-            className="rounded-lg bg-surface-hover px-4 py-2 text-sm text-heading hover:bg-surface-hover/80 transition-colors"
-          >
-            Go back
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (!event) return <NoteNotFound />;
 
   return (
     <EngagementCollectorProvider relayUrls={PROFILE_RELAYS}>
@@ -135,6 +121,9 @@ export function NoteThreadPage({ noteId }: NoteThreadPageProps) {
           <ArrowLeft size={18} />
         </button>
         <h2 className="text-lg font-semibold text-heading">Note</h2>
+        <div className="ml-auto">
+          <FollowThreadButton rootId={parseThreadRef(event).rootId ?? event.id} />
+        </div>
       </div>
 
       {/* Main note — expanded view */}

@@ -39,6 +39,7 @@ import { formatAge, rankTracks, sortDisclosure, trackSignalLabel } from "./ranki
 import { matchesScene, sceneBySlug, sceneChips } from "./taxonomy";
 import { useScenes } from "./useScenes";
 import { hasReachableAudio } from "./reachableAudio";
+import { releasedAt } from "@/features/music/releasedAt";
 
 const DEBOUNCE_MS = 300;
 const TRACK_LIMIT = 30;
@@ -260,7 +261,7 @@ export function MusicSegment({ query }: { query: string }) {
         // The store also holds tracks from feeds and other relays, so the
         // discovery bar applies here too: public, listed, and playable.
         .filter((t) => t.visibility === "public" && t.inCatalog !== false && hasReachableAudio(t, origin))
-        .sort((a, b) => b.createdAt - a.createdAt)
+        .sort((a, b) => releasedAt(b) - releasedAt(a))
         .slice(0, TRACK_LIMIT)
     );
   }, [source, tracks]);
@@ -269,7 +270,7 @@ export function MusicSegment({ query }: { query: string }) {
       source === "relay"
         ? Object.values(albums)
             .filter((a) => a.visibility === "public")
-            .sort((a, b) => b.createdAt - a.createdAt)
+            .sort((a, b) => releasedAt(b) - releasedAt(a))
             .slice(0, ALBUM_LIMIT)
         : [],
     [source, albums],

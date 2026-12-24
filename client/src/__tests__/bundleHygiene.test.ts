@@ -201,6 +201,15 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("the HTTP plugin stays out of the startup bundle", () => {
+  // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
+  // their first request long after startup, and load it with import() then.
+  // One static import anywhere puts it back in the `vendor` chunk.
+  it("@tauri-apps/plugin-http is never imported statically", () => {
+    expect(offenders((s) => s === "@tauri-apps/plugin-http", () => false)).toEqual([]);
+  });
+});
+
 describe("the OS notification layer stays out of the startup bundle", () => {
   // osNotify.ts and osBadge.ts are reached through the lazy OsIntegration
   // chunk (hooks) and through import() in the store middleware. The settings
@@ -226,6 +235,178 @@ describe("the OS notification layer stays out of the startup bundle", () => {
   });
 });
 
+describe("the bell's list and the pop-ups stay out of the startup bundle", () => {
+  // The bell (top bar) and the layout load them with lazyView; the startup
+  // budget has no room for either.
+  it("nothing imports NotificationPanel or NotificationToast statically", () => {
+    expect(offenders((s) => /(^|\/)Notification(Panel|Toast)$/.test(s), () => false)).toEqual([]);
+  });
+});
+
+describe("the logout question stays out of the startup bundle", () => {
+  // The profile menu is in the startup bundle and holds only `useLogoutPrompt`,
+  // which loads the dialog with lazyModal the first time it has to ask.
+  it("nothing imports the dialog statically", () => {
+    expect(offenders((s) => /(^|\/)LogoutKeyDialog$/.test(s), () => false)).toEqual([]);
+  });
+
+  it("the key removal code is imported statically only by the two dialogs and Settings › Security", () => {
+    const lazy = new Set([
+      "features/identity/LogoutKeyDialog.tsx",
+      "features/identity/RemoveStoredKeyDialog.tsx",
+      "features/settings/SecuritySettingsTab.tsx",
+    ]);
+    expect(
+      offenders((s) => /(^|\/)(removeKeysOnLogout|KeyRemovalWarning)$/.test(s), (rel) => lazy.has(rel)),
+    ).toEqual([]);
+  });
+});
+
+describe("the list of stored keys stays out of the startup bundle", () => {
+  // The login screen is in the startup bundle and loads the list with
+  // lazyView. Add Account imports it directly, and is itself loaded on demand:
+  // with lazyModal from the profile menu, and inside the Settings route.
+  it("StoredKeys is imported statically only by Add Account", () => {
+    expect(
+      offenders((s) => /(^|\/)StoredKeys$/.test(s), (rel) => rel === "features/identity/AddAccountModal.tsx"),
+    ).toEqual([]);
+  });
+
+  it("Add Account is imported statically only by Settings › App", () => {
+    expect(
+      offenders((s) => /(^|\/)AddAccountModal$/.test(s), (rel) => rel === "features/settings/AppSettingsTab.tsx"),
+    ).toEqual([]);
+  });
+
+  // "Remove from this computer": the list loads the dialog with lazyModal the
+  // first time a row asks for it.
+  it("nothing imports the dialog that removes a stored key statically", () => {
+    expect(offenders((s) => /(^|\/)RemoveStoredKeyDialog$/.test(s), () => false)).toEqual([]);
+  });
+
+  it("that dialog is loaded in one place: the list", () => {
+    expect(
+      dynamicOffenders((s) => /(^|\/)RemoveStoredKeyDialog$/.test(s), (rel) => rel === "features/identity/StoredKeys.tsx"),
+    ).toEqual([]);
+    const list = FILES.find((f) => f.rel === "features/identity/StoredKeys.tsx");
+    expect(list && dynamicImports(list.text)).toContain("./RemoveStoredKeyDialog");
+  });
+
+  // It rewrites the saved session, which the login code owns, and the login
+  // code is in the startup bundle. It is a file of its own so that it loads
+  // with the removal code instead.
+  it("the code that forgets a removed key's account is imported only by the removal code", () => {
+    expect(
+      offenders((s) => /(^|\/)forgetSignedOutAccount$/.test(s), (rel) => rel === "features/identity/removeKeysOnLogout.ts"),
+    ).toEqual([]);
+    const remover = FILES.find((f) => f.rel === "features/identity/removeKeysOnLogout.ts");
+    expect(remover && staticValueImports(remover.text).map((i) => i.spec)).toContain("./forgetSignedOutAccount");
+  });
+});
+
+describe("the activity and subscription chunks stay out of the startup bundle", () => {
+  // Everything under features/notifications/activity/ and subscriptions/ is
+  // loaded with import(): by the evaluator on the first event that tags the
+  // account, and by performLogin for the feed. They may import each other.
+  const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
+  const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
+
+  it("is never imported statically from outside", () => {
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+  });
+
+  it("is loaded only by the evaluator and the sign-in flow", () => {
+    expect(
+      dynamicOffenders(
+        isLazyChunk,
+        (rel) =>
+          LAZY_DIRS.test(rel) ||
+          rel === "lib/nostr/notificationEvaluator.ts" ||
+          rel === "lib/nostr/login/performLogin.ts",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("project notices stay out of the startup bundle", () => {
+  // The banner, the store, the fetch and the shared contract behind them are
+  // one lazy chunk, loaded by `ProjectNotices` (app/lazyRoutes.tsx). The
+  // startup budget has room for that wrapper and its two mounts, no more.
+  const CHUNK = (rel: string) =>
+    rel === "components/layout/ProjectNoticeBar.tsx" || rel.startsWith("features/notices/");
+  const isNoticeCode = (s: string) => /(^|\/)ProjectNoticeBar$/.test(s) || /(^|\/)notices\/notice[A-Z]\w*$/.test(s) || /^\.\/notice[A-Z]\w*$/.test(s);
+  const isContract = (s: string) => s === "@ishtarservices/core/notices" || s === "@ishtarservices/shared-types/notices";
+
+  it("the scanner sees the chunk", () => {
+    expect(FILES.filter((f) => CHUNK(f.rel)).map((f) => f.rel).sort()).toEqual([
+      "components/layout/ProjectNoticeBar.tsx",
+      "features/notices/noticeAudience.ts",
+      "features/notices/noticeConfig.ts",
+      "features/notices/noticeFetch.ts",
+      "features/notices/noticeStore.ts",
+    ]);
+  });
+
+  it("nothing outside the chunk imports its code statically", () => {
+    expect(offenders(isNoticeCode, CHUNK)).toEqual([]);
+  });
+
+  it("the banner is loaded in one place: the lazy wrapper", () => {
+    expect(dynamicOffenders(isNoticeCode, (rel) => rel === "app/lazyRoutes.tsx")).toEqual([]);
+    const routes = FILES.find((f) => f.rel === "app/lazyRoutes.tsx");
+    expect(routes && dynamicImports(routes.text)).toContain("../components/layout/ProjectNoticeBar");
+  });
+
+  // The contract (parse, verify, match) is a subpath of the shared packages
+  // and deliberately not in their index files: the startup code imports those
+  // indexes, and everything an index re-exports lands in the entry chunk.
+  it("the shared contract is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isContract, CHUNK)).toEqual([]);
+    expect(dynamicOffenders(isContract, () => false)).toEqual([]);
+  });
+
+  it("the shared packages' index files do not re-export the contract", () => {
+    const indexes = import.meta.glob<string>(
+      ["../../../packages/core/src/index.ts", "../../../packages/shared-types/src/index.ts"],
+      { query: "?raw", import: "default", eager: true },
+    );
+    const texts = Object.values(indexes);
+    expect(texts).toHaveLength(2);
+    for (const text of texts) expect(text).not.toMatch(/projectNotices/i);
+  });
+
+  // The stand-in key for development must not exist in a production build.
+  // Vite replaces `import.meta.env.DEV` with `false` there and the block goes;
+  // that only holds while every read of the variables sits inside the block.
+  it("the test-key override is read in one file, inside its development-only block", () => {
+    const readers = FILES.filter((f) => /VITE_NOTICE_TEST_/.test(f.text)).map((f) => f.rel);
+    expect(readers).toEqual(["features/notices/noticeConfig.ts"]);
+
+    const text = FILES.find((f) => f.rel === "features/notices/noticeConfig.ts")!.text;
+    const start = text.indexOf("if (import.meta.env.DEV) {");
+    expect(start).toBeGreaterThan(-1);
+    // The block ends at the first closing brace at its own indentation.
+    const end = text.indexOf("\n  }\n", start);
+    expect(end).toBeGreaterThan(start);
+    const outside = text.slice(0, start) + text.slice(end);
+    expect(outside).not.toMatch(/import\.meta\.env\.VITE_NOTICE_TEST_/);
+    expect(text.slice(start, end).match(/import\.meta\.env\.VITE_NOTICE_TEST_\w+/g)).toEqual([
+      "import.meta.env.VITE_NOTICE_TEST_PUBKEY",
+      "import.meta.env.VITE_NOTICE_TEST_RECOVERY",
+      "import.meta.env.VITE_NOTICE_TEST_SPACE",
+      "import.meta.env.VITE_NOTICE_TEST_MIRROR",
+    ]);
+  });
+
+  // A notice is shown in its own banner and nowhere else: no bell entry, no
+  // OS notification, no sound. It never raises `addNotification`.
+  it("the chunk does not touch the notification system", () => {
+    for (const file of FILES.filter((f) => CHUNK(f.rel))) {
+      expect(file.text, file.rel).not.toMatch(/addNotification|notificationSlice|osNotify|osBadge/);
+    }
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [
@@ -243,6 +424,7 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/music/MusicRouter",
     "features/music/MusicSidebar",
     "features/music/MusicLinkResolver",
+    "features/spaces/SpaceLinkResolver",
     "features/music/QueueContent",
     "features/music/NowPlayingDetail",
     "features/music/playbackBar/FloatingPlaybackBar",
@@ -250,6 +432,7 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/onboarding/AppTour",
     "features/calling/CallController",
     "features/notifications/OsIntegration",
+    "features/notifications/NotificationToast",
     "features/ai/AIChatView",
     "features/ai/AISidebar",
     "features/ai/artifacts/ArtifactsPanel",
@@ -259,6 +442,8 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     // Desktop background mode: loaded by `App` after the first paint.
     "features/settings/backgroundStartup",
     "features/settings/backgroundMode",
+    // Project notices: loaded through `ProjectNotices` in lazyRoutes.
+    "components/layout/ProjectNoticeBar",
   ];
 
   it.each(SHELL)("%s has no static import of a lazy route", (rel) => {

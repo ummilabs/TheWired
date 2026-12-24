@@ -38,7 +38,6 @@ export function planMusicUpdateNotification(
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.musicUpdates) return null;
-  if (prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now())) return null;
 
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === c.authorPubkey)) {
     return null;

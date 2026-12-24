@@ -602,7 +602,7 @@ interface NostrSigner {
 // NIP-46: delegates to a remote bunker over nostr-tools BunkerSigner (key never on device)
 ```
 
-**NIP-46 remote signing (bunker):** `lib/nostr/nip46Signer.ts` wraps nostr-tools `BunkerSigner`. `connect()` requests a broad perms set (including `sign_event:<kind>` for every kind we publish) so the bunker doesn't prompt per signature. The bunker URI + ephemeral client key are persisted in the OS-keychain secret store and restored on restart. Because a bunker round-trip may need manual approval, the signing timeout is raised to 90s for `signerType === "nip46"` (vs 12s otherwise). All three signers serialize through a single signing queue so concurrent publishes don't interleave.
+**NIP-46 remote signing (bunker):** `lib/nostr/nip46Signer.ts` wraps nostr-tools `BunkerSigner`. `connect()` requests the perms in `lib/nostr/nip46Perms.ts`: `sign_event:<kind>` for every kind the app signs in the background, plus NIP-44, with no bare `sign_event`, so the bunker doesn't prompt per signature for those. Profile, follows, deletions, the mute list and relay lists are left out on purpose, and the bunker asks the user for each one. The bunker URI + ephemeral client key are persisted in the OS-keychain secret store and restored on restart. Because a bunker round-trip may need manual approval, the signing timeout is raised to 90s for `signerType === "nip46"` (vs 12s otherwise), and to 180s for the kinds the bunker asks about. All three signers serialize through the signing queue so concurrent publishes don't interleave; a request waiting on the user at the bunker uses a second lane, so background signing carries on meanwhile.
 
 **Tauri NIP-44 v2 Encryption:**
 
@@ -739,7 +739,10 @@ Backend (relayIngester)
 - `src-tauri/src/background.rs` (+ `background/tray.rs`) -- Keep running when the window is closed: the native close handler (hide, ask first during a call, first-close hint), the Dock reopen, the Windows / Linux tray icon
 - `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `App` after the first paint)
 - `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
+- `src-tauri/src/relaunch.rs` -- Restart after an update. On macOS: exit, then a helper opens the app once the old process is gone, so the Dock keeps one icon
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
+- `features/notices/` + `components/layout/ProjectNoticeBar.tsx` -- Project notices: banners only the project can send (one signed kind-30078 document, checked against keys pinned in `packages/shared-types/src/projectNotices.ts`). Separate from notifications and from the updater; one lazy chunk. See `docs/PROJECT_NOTICES.md`
+- `src-tauri/src/build_target.rs` -- The platform and architecture the desktop binary was built for, which a notice can be addressed to
 - `store/slices/notificationSlice.ts` -- Redux state: unread counts, mentions, mutes, preferences, in-app notifications
 
 ---
@@ -950,7 +953,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `proposals` | Music proposal (draft edit) submission and review |
 | `revisions` | Track revision history |
 | `onboarding` | Profile wizard state, welcome checklist, app tour |
-| `nip05` | `.well-known/nostr.json` NIP-05 identity service |
+| `nip05` | `.well-known/nostr.json` NIP-05 identity service: one name on every served domain (`NIP05_DOMAINS`), `/nip05/domains` lists them |
 | `blossom` | BUD-01/02/06/11: `GET/HEAD /<sha256>`, `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>` |
 | `gif` | GIF search proxy (Tenor/Giphy wrapper) |
 | `voice` | LiveKit token generation, room/participant management |
@@ -1043,7 +1046,7 @@ app.music_plays             -- Per-user listening history
 app.listing_requests        -- Space listing request queue for /discover
 app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, user_count)
 app.onboarding_state        -- Profile wizard completion + app tour progress
-app.nip05_identities        -- `name@thewired.app` mappings served via `.well-known/nostr.json`
+app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
 app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
 app.temporary_channels      -- Ephemeral space channels
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
@@ -1278,7 +1281,7 @@ Dev infrastructure runs via `docker-compose.yml`:
 
 ### 10.2 Release Pipeline
 
-- **Tauri auto-updater:** `latest.json` signed manifests uploaded to GitHub Releases on tag push
+- **Tauri auto-updater:** `latest.json` signed manifests uploaded to GitHub Releases on tag push. Windows has two entries: `windows-x86_64-gen2`, read by every version that installs through the app's own command, and `windows-x86_64`, read by versions up to 0.8.2 and written only for a code-signed installer (`WINDOWS_INSTALLER_CODE_SIGNED` in `release.yml`; see `client/src-tauri/src/app_update.rs`)
 - **CI:** Per-platform Rust targets (Darwin arm64/x86, Windows x64, Linux arm64/x64)
 - **Docker image builds** gated on test workflow success (diffed against last successful build)
 - **CLIENT landing page** pulls download URLs dynamically from GitHub Releases API
@@ -1305,6 +1308,8 @@ Check `window.nostr`, delegate `getPublicKey()` and `signEvent()`. Support NIP-4
 ### 11.2 Tauri Native Keystore
 
 Private key stored in OS keychain (macOS Keychain / Windows DPAPI / Linux Secret Service). Signing happens in Rust via Tauri IPC -- private key **never** exposed to JavaScript layer.
+
+The key exists only on the user's computer, so the keystore keeps a second copy until the user has one of their own: an owner-only plaintext file in the app data folder. It is removed only on a signed release build, once the keychain copy has read back identical and the user has confirmed a backup (or imported the key); Settings → Security says where the key is stored and why the file exists. A new or imported key that neither the keychain nor the file took is refused rather than used from memory. Logging out of an account whose key is in the keystore asks whether the key stays on the computer or is removed too. Keeping it is the default: the key stays in the keystore, the copy held in memory is erased so that signing back in reads the keystore again, and the login screen lists the keys stored on the computer. Removing it, there or with Settings → Security → Delete Key, takes a second step that warns when no backup is confirmed. The key is removed before the logout, and when the keystore cannot confirm that every copy is gone the account stays signed in and the reason is shown. A key that was kept can also be removed later without signing in: each row of that list has a control for it, with the same second step and the same rule that nothing counts as removed until the keystore confirms it. Because nobody has unlocked such a key, the keystore asks the operating system to authenticate the device owner before it deletes anything, with the prompt the secret-key reveal uses (Touch ID, Apple Watch or the login password on macOS; Windows Hello where it is set up), and the prompt names the account. The keystore decides this itself, from the keys it holds in memory, so it does not depend on what the page says. A cancelled or failed check removes nothing, and so does a check that exists but could not be asked right now (Windows Hello busy, a session that cannot show a prompt): the person is told to try again. On a computer with no way to authenticate its owner at all (Linux, Windows without Hello, a Mac with no login password) the removal goes ahead after the dialog's warning, since signing in asks for nothing there either. In onboarding, a backup counts as confirmed only for a key that was revealed there.
 
 ### 11.3 NIP-42 Relay Authentication
 
@@ -1335,17 +1340,19 @@ A third signer backend (`signerType: "nip46"`) delegates signing to a remote bun
 ```
 1. User pastes a bunker URI (bunker://<pubkey>?relay=...&secret=...)
 2. Client generates an ephemeral client keypair
-3. connect() requests a broad perms set (get_public_key, nip44_encrypt/decrypt,
-   sign_event:<kind> for every kind we publish) so the bunker won't prompt per signature
+3. connect() requests nip44_encrypt/decrypt and sign_event:<kind> for every kind
+   the app signs in the background (nip46Perms.ts), so the bunker won't prompt per
+   signature for those; profile, follows, deletions, mute and relay lists are not
+   requested, so the bunker asks the user for each
 4. Bunker URI + ephemeral client key are stored in the OS-keychain secret store
 5. On restart, the connection is restored from the keychain
 ```
 
-NIP-44 DM encryption is also routed through the bunker. Signing timeout is raised to 90s (bunkers may require manual approval). All signers share one signing queue.
+NIP-44 DM encryption is also routed through the bunker. Signing timeout is raised to 90s (bunkers may require manual approval), 180s for the kinds the bunker asks the user about. All signers share the signing queue; those approval requests wait in a second lane of it.
 
 ### 11.6 Multi-Account
 
-Multiple accounts can be added (`AddAccountModal`), each with its own signer (NIP-07 / Tauri / NIP-46). The active account is tracked in Redux; IndexedDB caches are isolated per pubkey (separate `thewired_<pubkey>` databases). Switching accounts closes all subscriptions and reloads relay list + state. The Tauri keystore supports multiple stored keys via `keystore_list_accounts` / `keystore_switch_account`, plus a generic secret store (`keystore_set_secret` / `keystore_get_secret`) used for bunker URIs and NWC configs.
+Multiple accounts can be added (`AddAccountModal`), each with its own signer (NIP-07 / Tauri / NIP-46). The active account is tracked in Redux; IndexedDB caches are isolated per pubkey (separate `thewired_<pubkey>` databases). Switching accounts closes all subscriptions and reloads relay list + state. Removing an account from the session (Log Out) asks whether its key stays on the computer; a key that is kept can be signed in to again, or removed from the computer, from the login screen or Add Account. The Tauri keystore supports multiple stored keys via `keystore_list_accounts` / `keystore_switch_account`, plus a generic secret store (`keystore_set_secret` / `keystore_get_secret`) used for bunker URIs and NWC configs.
 
 ---
 

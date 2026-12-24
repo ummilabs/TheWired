@@ -625,9 +625,10 @@ describe("indexEvent routing, kind by kind", () => {
     store.dispatch(
       setChannels({ spaceId: SPACE, channels: [channel("lobby", "chat"), channel("main", "chat", { isDefault: true })] }),
     );
+    // The unread count goes to the channel the message is listed in.
     expect(await route(ev(9, { tags: [["h", SPACE]] }))).toMatchInlineSnapshot(`
       [
-        "dispatch notifications/incrementUnread {"spaceId":"space1","channelId":"space1:lobby"}",
+        "dispatch notifications/incrementUnread {"spaceId":"space1","channelId":"space1:main"}",
         "dispatch events/addEvents ["event:#6"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:main","eventId":"#6"}]",

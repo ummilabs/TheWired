@@ -5,8 +5,10 @@ import { TagReaderLoadError } from "./tagReaderError";
 /**
  * The tag parsers are large and only needed once a file has been picked. A
  * download that fails is not kept, so the next file (or a retry) fetches again.
+ * Only `parseBlob` is taken from the import, so the bundler can leave the rest
+ * of the library (its stream, file and web-stream entry points) out.
  */
-const loadTagReader = preloadable(() => import("music-metadata"));
+const loadTagReader = preloadable(() => import("music-metadata").then(({ parseBlob }) => ({ parseBlob })));
 
 /** Embedded cover art extracted from audio file metadata */
 export interface EmbeddedCoverArt {

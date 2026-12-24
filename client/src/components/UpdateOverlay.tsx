@@ -8,8 +8,9 @@ interface UpdateOverlayProps {
 
 /**
  * Full-screen overlay shown when an update has been found and is
- * downloading/installing. Only rendered once an update is confirmed —
- * the silent check happens behind the normal startup UI.
+ * downloading/installing, and when its install then failed. Only rendered
+ * once an update is confirmed: the silent check happens behind the normal
+ * startup UI.
  */
 export function UpdateOverlay({
   status,
@@ -47,7 +48,7 @@ export function UpdateOverlay({
               Updating to v{version}
             </p>
             <p className="mt-1 text-xs text-muted">
-              Downloading... {progress ?? 0}%
+              {progress === 100 ? "Installing..." : `Downloading... ${progress ?? 0}%`}
             </p>
           </>
         ) : status === "ready" ? (
@@ -55,13 +56,17 @@ export function UpdateOverlay({
             Update installed, restarting...
           </p>
         ) : status === "error" ? (
-          <div className="flex flex-col items-center gap-3">
-            <p className="text-sm text-red-400">{error}</p>
+          <div className="flex max-w-sm flex-col items-center gap-3 px-6">
+            <p className="text-sm font-medium text-heading">Version {version} could not be installed</p>
+            <p className="text-xs text-red-400">{error}</p>
+            <p className="text-xs text-muted">
+              You are still on the version you had. Settings → App can try again.
+            </p>
             <button
               onClick={onSkip}
               className="rounded-lg bg-card px-4 py-2 text-sm font-medium text-heading transition-colors hover:bg-faint"
             >
-              Continue anyway
+              Continue
             </button>
           </div>
         ) : null}

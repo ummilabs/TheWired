@@ -402,10 +402,90 @@ occluded-window capture quirks (`PrintWindow`), and no system audio through
 this path. Ship behind a "Custom window picker" toggle with the OS picker as the
 fallback. Estimate: 3–5 days for both platforms including permission prompts.
 
+**The floating "is sharing a window" bar on Windows** (checked 2026-12-02)
+also comes from `getDisplayMedia`: WebView2 shows Chromium's capture bar, and
+it names the page's origin, so it reads "http://localhost:14420 is sharing a
+window". WebView2 has no API to rename or hide it (`ScreenCaptureStarting` can
+only cancel the capture), and Chromium decides whether to show it per request,
+with no command-line switch or feature. Serving from another origin would wipe
+everyone's stored data and still show a URL. Its Stop sharing button works:
+LiveKit unpublishes the ended track and the app's own "You're sharing your
+screen" pill goes away with it. The native pipeline above is the only way to
+drop the bar.
+
 **Where:** `client/src-tauri/src/` (new `screencap.rs` + IPC commands),
 `client/src/features/voice/devices/` (picker UI), `lib/webrtc/livekitClient.ts`
 (`setScreenShareEnabled` gains a `source` option that publishes a canvas track
 via `localParticipant.publishTrack`).
+
+### 11. A hidden window's page runs slowly on macOS (PARTLY SHIPPED)
+
+**What happens:** with "Keep running in the background" on and the window
+closed, the app keeps working but its page is slowed. A 100 ms `setInterval`
+fires about twice a second. On an idle Mac a command to the page is still
+answered in 2 to 10 ms; with every CPU core busy with other work the page stalls
+for seconds at a time (measured on macOS 27.2, Apple M3 Max: nine in ten
+commands answered within 0.3 to 8 s, the slowest took 1.4 to 14 s). Messages,
+notifications and incoming calls still arrive; on a busy machine they arrive
+late.
+
+**Why:** three separate things, read from RunningBoard's lines in the unified
+log (`Set darwin role to`, `Set AppNap state`) and from thread priorities
+(`ps -M`):
+
+1. The page does not run in the app's process but in WebKit's helpers
+   (WebContent, Networking, GPU). One to four seconds after no window shows the
+   page (hidden, minimised, or completely covered by other windows), WebKit
+   gives up its foreground claim on them and macOS moves all three to the
+   Background role: their threads run only when nothing else wants the CPU.
+   `backgroundThrottling: "disabled"` (`WKPreferences.inactiveSchedulingPolicy =
+   none`) keeps them from being *suspended*, which is what makes background mode
+   work at all; it does not keep them in the foreground.
+2. WebKit aligns a hidden page's timers to one second.
+3. macOS naps the app's own process (App Nap) half a minute to a minute after
+   its window goes: lowest priority, timers coalesced.
+
+**Shipped:** the third. `background/awake.rs` holds an `NSProcessInfo` activity
+(`NSActivityUserInitiatedAllowingIdleSystemSleep`) while the window is hidden,
+so the process that signs and decrypts for the page, posts notifications and
+runs the embedded relay is not napped. With every core busy, over six
+alternating trials each, it answered in a median of 12 ms with none of 401
+calls over a quarter of a second (slowest 0.19 s); without, 51 ms with one call
+in six over a quarter of a second (slowest 2.2 s). It takes no power assertion,
+so the Mac and its display sleep as before, and it made no measurable
+difference to CPU use or wake-ups while idle. `NSActivityLatencyCritical` on
+top brings the median to 1 ms, but Apple reserves it for work that needs exact
+timing.
+
+**Why the rest is deferred:** no public interface reaches the first two. What
+does work uses private ones, and was tried on macOS 27.2 only:
+
+- a RunningBoard assertion (`RBSAssertion`, private `RunningBoardServices`
+  framework) carrying WebKit's own "Foreground" attribute (domain
+  `com.apple.webkit`) on each helper process, taken from the app's process.
+  The helper pids come from WebKit SPI (`_webProcessIdentifier`,
+  `_networkProcessIdentifier`, `_gpuProcessIdentifier`);
+- the `WKPreferences` key `pageVisibilityBasedProcessSuppressionEnabled` set to
+  0, without which the WebContent process stays at the lowest priority even
+  with the assertion;
+- `hiddenPageDOMTimerThrottlingEnabled` set to 0 for the timers.
+
+With all three, and every core busy, nine in ten commands to the hidden page
+were answered within 2 to 12 ms and the slowest took 4 to 26 ms; timers ran at
+their own rate. The cost while hidden and idle was about three times the
+wake-ups (1,300 a minute against 450) and half as much CPU again (0.2 s a
+minute against 0.14 s). The larger cost is the dependency: any macOS update may
+change these interfaces, and the app supports macOS 14 and later. If this is
+picked up, put it behind a setting that is off by default, look every class and
+selector up by name and do nothing when one is missing, and make the claim
+follow the WebContent process when WebKit replaces it.
+
+Not measured: a page that is playing audio or holds the microphone. WebKit
+keeps its own foreground claim for those, so calls and music should not be
+slowed; check before relying on it.
+
+**Where:** `client/src-tauri/src/background/awake.rs`, `settle_awake` in
+`client/src-tauri/src/background.rs`.
 
 ---
 

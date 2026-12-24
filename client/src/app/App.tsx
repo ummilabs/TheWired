@@ -17,12 +17,14 @@ import {
   JoinSpaceModal,
   MusicLinkResolver,
   MusicRouter,
-  NoteThreadPage,
   ProfilePage,
   ProfileWizard,
+  ProjectNotices,
   RelayStatusPanel,
   SettingsPage,
+  SpaceLinkResolver,
 } from "./lazyRoutes";
+import { NoteRoute } from "./NoteRoute";
 import { FriendsFeedPanel } from "../features/friends/FriendsFeedPanel";
 import { FRIENDS_FEED_ID } from "../features/friends/friendsFeedConstants";
 import { ThemeProvider } from "../contexts/ThemeContext";
@@ -31,7 +33,7 @@ import { UpdateOverlay } from "../components/UpdateOverlay";
 import { ZoomIndicator } from "../components/ZoomIndicator";
 import { NavigationLogger } from "../lib/debug/NavigationLogger";
 import { getAutoUpdatesEnabled } from "../features/settings/appSettingsStore";
-import { useAppUpdater } from "../hooks/useAppUpdater";
+import { updateScreenIsDue, useAppUpdater } from "../hooks/useAppUpdater";
 import { useZoomShortcuts } from "../hooks/useZoomShortcuts";
 import { useEmbeddedRelayAutostart } from "../features/settings/useEmbeddedRelayAutostart";
 import { useSpaceE2ee } from "../features/spaces/e2ee/useSpaceE2ee";
@@ -199,16 +201,11 @@ const shouldAutoUpdate = isTauri && getAutoUpdatesEnabled();
 
 /** Silently checks for updates on startup; shows overlay only when an update is found */
 function AutoUpdateGate({ children }: { children: React.ReactNode }) {
-  const { status, version, progress, error } = useAppUpdater(true, true);
+  const update = useAppUpdater(true, true);
+  const { status, version, progress, error } = update;
   const [dismissed, setDismissed] = useState(false);
 
-  const showOverlay =
-    !dismissed &&
-    (status === "available" ||
-      status === "downloading" ||
-      status === "ready");
-
-  if (showOverlay) {
+  if (!dismissed && updateScreenIsDue(update)) {
     return (
       <UpdateOverlay
         status={status}
@@ -220,7 +217,6 @@ function AutoUpdateGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  // Error — don't block the app, just let it through
   return <>{children}</>;
 }
 
@@ -248,6 +244,11 @@ export default function App() {
             )}
           </ErrorBoundary>
         </BoundaryResetProvider>
+        {/* Outside the update gate and the routes: a project notice shows over
+            any screen (login, starting, updating) and replaces none of them. */}
+        <ErrorBoundary variant="inline" scope="overlay" label="project-notices" fallback={null}>
+          <ProjectNotices floating />
+        </ErrorBoundary>
         <ZoomIndicator />
       </BrowserRouter>
     </ThemeProvider>
@@ -271,10 +272,11 @@ function AppRoutes() {
           <Route path="write" element={<ArticleEditorPage />} />
           <Route path="write/:naddr" element={<ArticleEditorPage />} />
           <Route path="article/:id" element={<ArticlePage />} />
-          <Route
-            path="note/:noteId"
-            element={<NoteRouteWrapper />}
-          />
+          {/* hex, note1 or nevent1 — whatever a shared link carried */}
+          <Route path="note/:noteId" element={<NoteRoute />} />
+          {/* Space links from thewired.app / soot.win content */}
+          <Route path="space/:spaceId" element={<SpaceLinkResolver />} />
+          <Route path="space/:spaceId/channel/:channelId" element={<SpaceLinkResolver />} />
           <Route
             path="profile/:pubkey"
             element={<ProfileRouteWrapper />}
@@ -291,12 +293,6 @@ function AppRoutes() {
       </Route>
     </Routes>
   );
-}
-
-function NoteRouteWrapper() {
-  const { noteId } = useParams<{ noteId: string }>();
-  if (!noteId) return null;
-  return <NoteThreadPage noteId={noteId} />;
 }
 
 function ProfileRouteWrapper() {

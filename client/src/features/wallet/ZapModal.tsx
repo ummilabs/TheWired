@@ -98,6 +98,8 @@ function ZapModalInner({
           title: "⚡ Zap sent",
           body: `${amount.toLocaleString()} sats to ${displayName}`,
           timestamp: Date.now(),
+          // Feedback on the person's own zap: a toast, not a bell entry.
+          ephemeral: true,
         }),
       );
       setTimeout(onClose, 1200);

@@ -314,6 +314,11 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
             let pk = format!("${auth_param}[1]");
             let members_any = access::pg_members_any(&pk, ctx.serve_all_spaces);
             conditions.push(access::pg_visible_predicate(&pk, &members_any, ""));
+            // Platform-space channels the reader may not view
+            // (nostr::channel_gate). The ingest role reads every space.
+            if !ctx.serve_all_spaces {
+                conditions.push(crate::nostr::channel_gate::pg_channel_visible_predicate(&pk));
+            }
 
             if !ctx.serve_all_wraps {
                 conditions.push(format!(
@@ -545,7 +550,9 @@ pub async fn get_event_by_id(pool: &PgPool, event_id: &str) -> anyhow::Result<Op
 }
 
 /// Remember that `event_id` (authored by `pubkey`) was deleted by `deleted_by`,
-/// so a re-publish is refused (`relay.deleted_events`, migration 007).
+/// so a re-publish is refused (`relay.deleted_events`, migrations 007 + 010).
+/// One row per (id, author): a row recorded for the same id under another
+/// pubkey does not stand in for this one.
 pub async fn record_deleted_event(
     pool: &PgPool,
     event_id: &str,
@@ -553,7 +560,8 @@ pub async fn record_deleted_event(
     deleted_by: &str,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES ($1, $2, $3) \
+         ON CONFLICT (event_id, pubkey) DO NOTHING",
     )
     .bind(event_id)
     .bind(pubkey)

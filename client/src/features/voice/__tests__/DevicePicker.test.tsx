@@ -7,11 +7,17 @@
  * so it must stay the exact inverse of "Echo cancellation" in Settings.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, act } from "@testing-library/react";
 import { DevicePicker } from "../devices/DevicePicker";
 import { DeviceMenuButton } from "../devices/DeviceMenuButton";
 import { enumerateDevices } from "@/lib/webrtc/mediaDevices";
-import { getMediaPrefs, setMediaPrefs, __resetMediaPrefsForTests } from "@/lib/webrtc/mediaPrefs";
+import {
+  getMediaPrefs,
+  setMediaPrefs,
+  endCallMediaOverrides,
+  __resetMediaPrefsForTests,
+  __reloadMediaPrefsForTests,
+} from "@/lib/webrtc/mediaPrefs";
 
 beforeEach(() => {
   __resetMediaPrefsForTests();
@@ -36,6 +42,35 @@ describe("Let voices overlap", () => {
     render(<DevicePicker showOverlap showProcessing />);
     expect(screen.getByRole("switch", { name: "Let voices overlap" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("switch", { name: "Echo cancellation" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("lasts for this call only: the saved setting is untouched and comes back when it ends", () => {
+    render(<DevicePicker compact showOverlap />);
+    const toggle = screen.getByRole("switch", { name: "Let voices overlap" });
+    fireEvent.click(toggle);
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+
+    act(() => endCallMediaOverrides());
+    expect(getMediaPrefs().echoCancellation).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(toggle);
+    __reloadMediaPrefsForTests(); // a relaunch mid-call
+    expect(getMediaPrefs().echoCancellation).toBe(true);
+  });
+
+  it("Settings shows the saved choice, not the switch that is on for this call", () => {
+    render(<DevicePicker showOverlap showProcessing />);
+    fireEvent.click(screen.getByRole("switch", { name: "Let voices overlap" }));
+    expect(getMediaPrefs().echoCancellation).toBe(false);
+    const settings = screen.getByRole("switch", { name: "Echo cancellation" });
+    expect(settings.getAttribute("aria-checked")).toBe("true");
+
+    // Choosing in Settings saves it and replaces the call's switch.
+    fireEvent.click(settings);
+    expect(settings.getAttribute("aria-checked")).toBe("false");
+    act(() => endCallMediaOverrides());
+    expect(getMediaPrefs().echoCancellation).toBe(false);
   });
 
   it("is not shown where it was not asked for", () => {
@@ -72,6 +107,11 @@ describe("device menu", () => {
     try {
       await enumerateDevices({ video: false });
       expect(getUserMedia.mock.calls.map((c) => Object.keys((c as unknown[])[0] as object)[0])).toEqual(["audio"]);
+      // No processing: on macOS, echo cancellation would start Apple's voice
+      // processing just to read names, turning the music down.
+      expect((getUserMedia.mock.calls[0] as unknown[])[0]).toEqual({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      });
       getUserMedia.mockClear();
       await enumerateDevices();
       expect(getUserMedia.mock.calls.map((c) => Object.keys((c as unknown[])[0] as object)[0])).toEqual(["audio", "video"]);

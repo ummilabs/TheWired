@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Download, FileText, Lock, AlertTriangle, Loader2 } from "lucide-react";
-import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
 import { blobFallbackCandidates, decryptDMFile, parseBlobUrl } from "@ishtarservices/core";
 import type { DMFileMeta } from "@ishtarservices/shared-types";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
@@ -17,9 +16,15 @@ import {
 import { InlineAudio } from "@/components/media/InlineAudio";
 
 /** Tauri's HTTP plugin bypasses CORS in the desktop app; the plain browser
- *  preview has no `invoke` bridge, so fall back to window.fetch there. */
+ *  preview has no `invoke` bridge, so fall back to window.fetch there. The
+ *  plugin is loaded on the first download. */
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
-const httpFetch: typeof fetch = isTauri ? (tauriFetch as unknown as typeof fetch) : (...a) => fetch(...a);
+const httpFetch: typeof fetch = isTauri
+  ? async (...a) => {
+      const { fetch: pluginFetch } = await import("@tauri-apps/plugin-http");
+      return (pluginFetch as unknown as typeof fetch)(...a);
+    }
+  : (...a) => fetch(...a);
 
 /** Anything above this is click-to-load rather than auto-fetched. */
 const AUTO_LOAD_MAX_BYTES = 8 * 1024 * 1024;

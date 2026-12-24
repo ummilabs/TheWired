@@ -10,8 +10,12 @@ import {
 } from "@/lib/nostr/secretStore";
 import { useKeyBackupStatus } from "./useKeyBackupStatus";
 import { KeyBackupNotice } from "./KeyBackupNotice";
-import { selectActiveMediaSession, endMediaSessionsForAccountChange } from "@/features/calling/accountChangeMedia";
-import { CallDropNotice, useEndCallConfirm } from "@/features/calling/EndCallConfirmDialog";
+import { KeyStorageNotice } from "./KeyStorageNotice";
+import { selectActiveMediaSession } from "@/features/calling/accountChangeMedia";
+import { CallDropNotice } from "@/features/calling/EndCallConfirmDialog";
+import { useLogoutPrompt } from "@/features/identity/useLogoutPrompt";
+import { KeyRemovalWarning } from "@/features/identity/KeyRemovalWarning";
+import { KeyNotRemovedError, logOutRemovingKeys } from "@/features/identity/removeKeysOnLogout";
 
 const AUTO_HIDE_MS = 30_000;
 
@@ -176,6 +180,20 @@ function SecretKeySection() {
     );
   }
 
+  // A remote signer holds this account's key. The keystore may still hold the
+  // key of an account that was logged out of: revealing here would show that
+  // one under this account's name.
+  if (signerType === "nip46") {
+    return (
+      <div className="space-y-2" data-testid="secret-key-remote">
+        <h3 className="text-sm font-semibold text-heading">Secret Key</h3>
+        <p className="text-xs text-muted">
+          Your private key is held by your remote signer, not by The Wired. Back it up there.
+        </p>
+      </div>
+    );
+  }
+
   const handleReveal = async () => {
     setLoading(true);
     setError(null);
@@ -211,6 +229,7 @@ function SecretKeySection() {
         </div>
       </div>
 
+      {backup.status && <KeyStorageNotice status={backup.status} />}
       {backup.status && (
         <KeyBackupNotice
           status={backup.status}
@@ -328,19 +347,30 @@ function DangerZoneSection() {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
+  // Read when the confirm step opens, so a backup confirmed a moment ago counts.
+  const [backedUp, setBackedUp] = useState<boolean | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const { askToLogOut, confirmIfInCall, dialog: accountDialogs } = useLogoutPrompt();
 
   const handleLogout = () => {
     if (!pubkey) return;
-    // removeAccount switches to another account if one exists,
-    // or does a full logout if this is the last account
-    confirmIfInCall("logout", () => removeAccount(pubkey));
+    // removeAccount switches to another account if one exists, or does a full
+    // logout if this is the last account. A keystore account is first asked
+    // whether its key stays on this computer.
+    askToLogOut(pubkey, () => removeAccount(pubkey));
   };
 
   const handleDeleteKey = () => {
     if (!pubkey) return;
     if (!confirmDelete) {
       setConfirmDelete(true);
+      setBackedUp(null);
+      void import("@/lib/nostr/tauriSigner")
+        .then(({ TauriSigner }) => TauriSigner.backupStatus())
+        .then((status) => setBackedUp(status.backedUp))
+        .catch(() => {
+          // Unknown: the warning below assumes there is no backup.
+        });
       return;
     }
     confirmIfInCall("remove", () => deleteKeyAndLogOut(pubkey));
@@ -348,19 +378,17 @@ function DangerZoneSection() {
 
   const deleteKeyAndLogOut = async (pubkey: string) => {
     setDeleting(true);
+    setDeleteError(null);
     try {
-      // The key is deleted next; end the call while it can still sign the
-      // hang-up (removeAccount would be too late).
-      await endMediaSessionsForAccountChange();
-      // removeAccount already handles keystore deletion for tauri accounts,
-      // but we delete explicitly here since the user chose "Delete Key"
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("keystore_delete_key", { pubkey });
-    } catch {
-      // Key may already be deleted
-    }
-    try {
-      await removeAccount(pubkey);
+      // The key goes first (the call is ended while it can still sign the
+      // hang-up), and the logout happens only once it is gone.
+      await logOutRemovingKeys({ pubkeys: [pubkey], activePubkey: pubkey, logOut: () => removeAccount(pubkey) });
+    } catch (err) {
+      if (!(err instanceof KeyNotRemovedError)) throw err;
+      // Logging out now would look like the key was deleted, and it was not.
+      setDeleteError(
+        `The key was not deleted${err.reason ? ` (${err.reason})` : ""}. It is still on this computer, and you are still logged in.`,
+      );
     } finally {
       setDeleting(false);
       setConfirmDelete(false);
@@ -369,14 +397,18 @@ function DangerZoneSection() {
 
   return (
     <div className="space-y-3">
-      {endCallDialog}
+      {accountDialogs}
       <h3 className="text-sm font-semibold text-red-400">Danger Zone</h3>
 
       <div className="rounded-lg border border-red-500/20 p-4 space-y-3">
         <div className="flex items-center justify-between">
           <div>
             <div className="text-sm font-medium text-heading">Log Out</div>
-            <div className="text-xs text-muted">Clear your session. Your key remains in the keystore.</div>
+            <div className="text-xs text-muted">
+              {signerType === "tauri_keystore"
+                ? "Signs this account out. You're asked whether its key stays on this computer or is removed too."
+                : "Signs this account out."}
+            </div>
           </div>
           <Button variant="secondary" size="sm" onClick={handleLogout}>
             <LogOut size={14} className="mr-1.5" />
@@ -390,7 +422,7 @@ function DangerZoneSection() {
               <div>
                 <div className="text-sm font-medium text-heading">Delete Key &amp; Log Out</div>
                 <div className="text-xs text-muted">
-                  Permanently removes your private key from the OS keychain.
+                  Permanently removes your private key from this computer.
                 </div>
               </div>
               <Button
@@ -408,12 +440,16 @@ function DangerZoneSection() {
                 {confirmDelete ? "Confirm Delete" : "Delete Key"}
               </Button>
             </div>
+            {deleteError && (
+              <p className="mt-2 text-xs text-red-400" role="alert" data-testid="delete-key-error">
+                {deleteError}
+              </p>
+            )}
             {confirmDelete && (
-              <div className="mt-2 flex items-start gap-2 rounded-md bg-red-500/10 p-2">
-                <AlertTriangle size={14} className="mt-0.5 shrink-0 text-red-400" />
-                <p className="text-xs text-red-400">
-                  This is irreversible. Make sure you have backed up your nsec before deleting.
-                </p>
+              <div className="mt-2">
+                <KeyRemovalWarning backedUp={backedUp === true} testId="delete-key-warning">
+                  <p>Reveal the key above and save it first.</p>
+                </KeyRemovalWarning>
               </div>
             )}
           </div>

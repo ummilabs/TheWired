@@ -19,6 +19,8 @@
  *    and what must be loaded before which subscription opens,
  *  - the relay-list (kind 10002) and DM-relay (kind 10050) bootstraps,
  *  - account switch, add, remove,
+ *  - what a saved session forgets when a stored key is removed with nobody
+ *    signed in (`features/identity/forgetSignedOutAccount.ts`, loaded on demand),
  *  - cleanup and logout: what is torn down, and in which order.
  *
  * The real `loginFlow`, store, slices and IndexedDB user state run; every
@@ -90,6 +92,10 @@ const h = vi.hoisted(() => {
     detect: "nip07" as "nip07" | "tauri" | null,
     bootstrapFails: false,
     bunkerOffline: false,
+    /** Accounts the keystore holds no key for: switching to one fails. */
+    missingKeys: [] as string[],
+    /** The keystore cannot store a new key: generate and import fail. */
+    keyNotSaved: false,
     secretPubkeys: {} as Record<string, string>,
     generatedPubkey: "",
     storedProfile: undefined as unknown,
@@ -253,11 +259,13 @@ vi.mock("@/lib/nostr/tauriSigner", async (orig) => ({
     switchAccount: async (pubkey: string) => {
       h.call("TauriSigner.switchAccount", pubkey);
       await h.io();
+      if (h.cfg.missingKeys.includes(pubkey)) throw new Error("No key found for account (test)");
       h.cfg.signerPubkey = pubkey; // the Rust-side active key
     },
     importKey: async (secret: string) => {
       h.call("TauriSigner.importKey", secret);
       await h.io();
+      if (h.cfg.keyNotSaved) throw new Error("Couldn't save the key on this computer (test)");
       h.cfg.signerPubkey = h.cfg.secretPubkeys[secret];
       return h.cfg.signerPubkey;
     },
@@ -269,11 +277,16 @@ vi.mock("@/lib/nostr/tauriSigner", async (orig) => ({
     generateKey: async () => {
       h.call("TauriSigner.generateKey");
       await h.io();
+      if (h.cfg.keyNotSaved) throw new Error("Couldn't save the key on this computer (test)");
       h.cfg.signerPubkey = h.cfg.generatedPubkey;
       return h.cfg.generatedPubkey;
     },
     clearActive: async () => {
       h.call("TauriSigner.clearActive");
+      await h.io();
+    },
+    logOut: async (pubkey: string) => {
+      h.call("TauriSigner.logOut", pubkey);
       await h.io();
     },
   },
@@ -467,6 +480,10 @@ vi.mock("@/features/notifications/notificationPersistence", async (orig) => ({
   cancelPendingSave: () => h.call("notification.cancelPendingSave"),
   flushPendingSave: () => h.call("notification.flushPendingSave"),
 }));
+vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
+  ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
+  startNotificationFeed: h.starter("startNotificationFeed"),
+}));
 vi.mock("@/features/music/librarySync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/librarySync")>()),
   startMusicLibrarySync: h.starter("startMusicLibrarySync"),
@@ -573,6 +590,7 @@ import {
   switchAccount,
   addAccountFromSecret,
   addGeneratedAccount,
+  addStoredAccount,
   addBunkerAccount,
   removeAccount,
   performCleanup,
@@ -580,6 +598,9 @@ import {
   getSigner,
   getSignerTimeoutMs,
 } from "../loginFlow";
+// Not part of `loginFlow`: it rewrites the session `loginFlow` saves, and is
+// pinned here because this file is where that session is recorded.
+import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccount";
 import { store, resetAll } from "@/store";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
@@ -658,7 +679,7 @@ beforeEach(async () => {
   store.dispatch(resetAll());
 
   Object.assign(h.cfg, {
-    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false,
+    signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
     secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
@@ -755,6 +776,7 @@ describe("performLogin — the bootstrap order", () => {
         "loadFollowerState()",
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
+        "startNotificationFeed("#a11")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
@@ -951,6 +973,7 @@ describe("performLogin — the bootstrap order", () => {
         "loadFollowerState()",
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
+        "startNotificationFeed("#a11")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}]",
@@ -1622,6 +1645,7 @@ describe("cleanup and logout — teardown order", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1667,6 +1691,7 @@ describe("cleanup and logout — teardown order", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1740,6 +1765,7 @@ describe("account switching", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1814,9 +1840,9 @@ describe("account switching", () => {
     expect(lines.slice(0, lines.findIndex((l) => l.startsWith("relayManager.setGlobalCallbacks")) + 1)).toMatchInlineSnapshot(`
       [
         "TauriSigner.pubkeyForSecret("nsec-new")",
-        "dispatch identity/setSwitchingAccount true",
         "endMediaSessionsForAccountChange()",
         "TauriSigner.importKey("nsec-new")",
+        "dispatch identity/setSwitchingAccount true",
         "abandonMediaSessions()",
         "dm.flushPendingSave()",
         "dmReadState.flushPendingSave()",
@@ -1833,6 +1859,7 @@ describe("account switching", () => {
         "resetLibraryFill()",
         "stop:startGiftWrapReconciliation()",
         "stop:onProjectKeyAdded()",
+        "stop:startNotificationFeed()",
         "clearProjectKeySession()",
         "subscriptionManager.closeAll()",
         "stopAllBgChatSubs()",
@@ -1866,15 +1893,15 @@ describe("account switching", () => {
     expect({ generated: head(generated).slice(0, 6), bunker: head(bunker).slice(0, 4) }).toMatchInlineSnapshot(`
       {
         "bunker": [
-          "dispatch identity/setSwitchingAccount true",
           "endMediaSessionsForAccountChange()",
+          "dispatch identity/setSwitchingAccount true",
           "abandonMediaSessions()",
           "dm.flushPendingSave()",
         ],
         "generated": [
-          "dispatch identity/setSwitchingAccount true",
           "endMediaSessionsForAccountChange()",
           "TauriSigner.generateKey()",
+          "dispatch identity/setSwitchingAccount true",
           "abandonMediaSessions()",
           "dm.flushPendingSave()",
           "dmReadState.flushPendingSave()",
@@ -1889,7 +1916,71 @@ describe("account switching", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
   });
 
-  it("removeAccount: a background account is only dropped from the list", async () => {
+  it("addStoredAccount: a key the keystore still holds is switched to, then cleanup, reset and login", async () => {
+    await twoAccounts();
+    await addStoredAccount(OTHER);
+    await settle();
+    const lines = take();
+    const head = lines.slice(0, lines.findIndex((l) => l.startsWith("relayManager.setGlobalCallbacks")) + 1).filter((l) => !/^(stop:|dispatch relays)/.test(l));
+    expect(head.slice(0, 4)).toMatchInlineSnapshot(`
+      [
+        "endMediaSessionsForAccountChange()",
+        "TauriSigner.switchAccount("#c4f")",
+        "dispatch identity/setSwitchingAccount true",
+        "abandonMediaSessions()",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBe(OTHER);
+    expect(store.getState().identity.signerType).toBe("tauri_keystore");
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT, OTHER]);
+  });
+
+  it("addStoredAccount: a key the keystore no longer holds fails before anything is torn down", async () => {
+    await twoAccounts();
+    h.cfg.missingKeys = [OTHER];
+    await expect(addStoredAccount(OTHER)).rejects.toThrow(/No key found/);
+    await settle();
+    expect(take()).toMatchInlineSnapshot(`
+      [
+        "endMediaSessionsForAccountChange()",
+        "TauriSigner.switchAccount("#c4f")",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  // The loading screen replaces the whole tree, and with it the modal that
+  // asked. A keystore refusal has to arrive while that modal is still up, or
+  // nobody reads why nothing happened.
+  it("a key the keystore cannot store never raises the loading screen, and the session is untouched", async () => {
+    await twoAccounts();
+    h.cfg.keyNotSaved = true;
+    h.cfg.secretPubkeys = { "nsec-new": OTHER };
+
+    await expect(addGeneratedAccount()).rejects.toThrow(/Couldn't save the key/);
+    await expect(addAccountFromSecret("nsec-new")).rejects.toThrow(/Couldn't save the key/);
+    await settle();
+
+    const lines = take();
+    expect(lines.filter((l) => l.includes("setSwitchingAccount"))).toEqual([]);
+    expect(lines.filter((l) => /^(abandonMediaSessions|dispatch store\/RESET_ALL|dispatch identity\/login)/.test(l))).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  it("addStoredAccount: the account that is already active is left alone", async () => {
+    await twoAccounts();
+    await addStoredAccount(ME);
+    await settle();
+    expect(take()).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
+  });
+
+  // Logging out must never cost anyone their key: it used to delete it from
+  // the keystore, with no warning, which ended the account for anyone without
+  // a backup. The key stays; only Settings › Security › Delete Key removes it.
+  it("removeAccount: a background keystore account is dropped from the list and its key stays", async () => {
     await twoAccounts();
     win.__TAURI_INTERNALS__ = {};
     await removeAccount(ALT);
@@ -1898,9 +1989,9 @@ describe("account switching", () => {
       [
         "getUserState("session")",
         "clearAccountState("#a17")",
-        "invoke("keystore_delete_key", {"pubkey":"#a17"})",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
+        "TauriSigner.logOut("#a17")",
       ]
     `);
     expect(store.getState().identity.pubkey).toBe(ME);
@@ -1931,6 +2022,52 @@ describe("account switching", () => {
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
   });
 
+  // The key stays stored, so the keystore has to drop its in-memory copy, or
+  // the account could be signed back in to with one click and no Touch ID.
+  // It goes last, once the session has moved to the other account.
+  it("removeAccount: the active keystore account's key is forgotten after the switch, and never deleted", async () => {
+    await saveUserState("session", {
+      accounts: [
+        { pubkey: ME, signerType: "tauri_keystore", addedAt: 1 },
+        { pubkey: ALT, signerType: "nip07", addedAt: 2 },
+      ],
+      activePubkey: ME,
+    });
+    win.__TAURI_INTERNALS__ = {};
+    await performLogin("tauri", ME);
+    await settle();
+    take();
+
+    h.cfg.signerPubkey = ALT;
+    await removeAccount(ME);
+    await settle();
+    const lines = take();
+
+    expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
+    expect(lines.filter((l) => l.startsWith("TauriSigner.logOut"))).toEqual([`TauriSigner.logOut("#a11")`]);
+    const loggedInAsOther = lines.findIndex((l) => l.startsWith(`dispatch identity/login {"pubkey":"#a17"`));
+    expect(loggedInAsOther).toBeGreaterThan(-1);
+    expect(lines.indexOf(`TauriSigner.logOut("#a11")`)).toBeGreaterThan(loggedInAsOther);
+    expect(store.getState().identity.pubkey).toBe(ALT);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
+  });
+
+  it("removeAccount: logging out of the last keystore account keeps its key in the keystore", async () => {
+    await saveUserState("session", { accounts: [{ pubkey: ME, signerType: "tauri_keystore", addedAt: 1 }], activePubkey: ME });
+    win.__TAURI_INTERNALS__ = {};
+    await performLogin("tauri", ME);
+    await settle();
+    take();
+    await removeAccount(ME);
+    await settle();
+    const lines = take();
+    expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
+    // A full logout: the keystore is only told that no account is active.
+    expect(lines).toContain("TauriSigner.clearActive()");
+    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(store.getState().identity.pubkey).toBeNull();
+  });
+
   it("removeAccount: the last account is a full logout; a bunker account's stored connection is deleted", async () => {
     await saveUserState("session", { accounts: [{ pubkey: ME, signerType: "nip46", addedAt: 1 }], activePubkey: ME });
     h.cfg.secrets.set(nip46SecretKey(ME), JSON.stringify({ bunkerUri: "bunker://z", clientSecretHex: "44".repeat(32) }));
@@ -1952,5 +2089,136 @@ describe("account switching", () => {
     `);
     expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
     expect(h.cfg.secrets.has(nip46SecretKey(ME))).toBe(false);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Removing a stored key from the login screen is not a logout: nobody is
+// signed in. But a session that could not be restored at startup is still
+// saved, and still lists the account whose key just went. Left there, that
+// account is what the next start tries to open, and it sits in the account
+// menu as an entry nothing can open.
+describe("forgetSignedOutAccount — a stored key was removed with nobody signed in", () => {
+  const keystore = (pubkey: string, addedAt: number) => ({ pubkey, signerType: "tauri_keystore", addedAt });
+
+  /** The desktop app starts and the keystore will not open the active account's key: the login screen. */
+  async function sessionNotRestored(accounts: Array<{ pubkey: string; signerType: string; addedAt: number }>) {
+    await saveUserState("session", { accounts, activePubkey: accounts[0].pubkey });
+    for (const { pubkey } of accounts) {
+      setActivePubkey(pubkey);
+      await saveUserState("dm_state", { of: pubkey });
+    }
+    setActivePubkey(null);
+    win.__TAURI_INTERNALS__ = {};
+    // The keystore opens no key, so the signer cannot answer for the session's account.
+    h.cfg.missingKeys = accounts.map((a) => a.pubkey);
+    h.cfg.signerPubkey = "";
+    const mismatch = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await tryRestoreSession()).toBe(false);
+    mismatch.mockRestore();
+    await settle();
+    expect(store.getState().identity.pubkey).toBeNull();
+    take();
+  }
+
+  async function cachedStateOf(pubkey: string) {
+    setActivePubkey(pubkey);
+    const state = await getUserState("dm_state");
+    setActivePubkey(null);
+    take();
+    return state;
+  }
+
+  it("drops the account from the saved session and clears its cached state, and touches nothing else", async () => {
+    await sessionNotRestored([keystore(ME, 1), keystore(ALT, 2)]);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toMatchInlineSnapshot(`
+      [
+        "getUserState("session")",
+        "clearAccountState("#a11")",
+        "saveUserState("session", {"accounts":[{"pubkey":"#a17","signerType":"tauri_keystore","addedAt":2}],"activePubkey":"#a17"})",
+        "dispatch identity/setAccounts [{"pubkey":"#a17","signerType":"tauri_keystore","addedAt":2}]",
+      ]
+    `);
+    expect(store.getState().identity.pubkey).toBeNull();
+    expect(await cachedStateOf(ME)).toBeUndefined();
+    expect(await cachedStateOf(ALT)).toEqual({ of: ALT });
+  });
+
+  it("leaves the session's active account alone when another one is forgotten", async () => {
+    await sessionNotRestored([keystore(ME, 1), keystore(ALT, 2)]);
+
+    await forgetSignedOutAccount(ALT);
+    await settle();
+    take();
+
+    expect(await getUserState("session")).toEqual({ accounts: [keystore(ME, 1)], activePubkey: ME });
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME]);
+    expect(await cachedStateOf(ME)).toEqual({ of: ME });
+    expect(await cachedStateOf(ALT)).toBeUndefined();
+  });
+
+  it("forgetting the only account leaves no saved session", async () => {
+    await sessionNotRestored([keystore(ME, 1)]);
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+    take();
+
+    expect(await getUserState("session")).toBeUndefined();
+    expect(store.getState().identity.accounts).toEqual([]);
+    expect(await tryRestoreSession()).toBe(false);
+  });
+
+  it("does nothing for an account the saved session does not list", async () => {
+    await sessionNotRestored([keystore(ME, 1)]);
+
+    await forgetSignedOutAccount(OTHER);
+    await settle();
+
+    expect(take()).toEqual([`getUserState("session")`]);
+    expect(await getUserState("session")).toEqual({ accounts: [keystore(ME, 1)], activePubkey: ME });
+  });
+
+  // The same person can be in the session through a remote signer while an
+  // older copy of their key sits in the keystore. Removing that copy does not
+  // end the remote-signer account.
+  it("keeps an entry for the same pubkey that signs with a remote signer", async () => {
+    const remote = { pubkey: ME, signerType: "nip46", addedAt: 1 };
+    await saveUserState("session", { accounts: [remote], activePubkey: ME });
+    setActivePubkey(ME);
+    await saveUserState("dm_state", { of: ME });
+    setActivePubkey(null);
+    take();
+
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toEqual([`getUserState("session")`]);
+    expect(await getUserState("session")).toEqual({ accounts: [remote], activePubkey: ME });
+    expect(await cachedStateOf(ME)).toEqual({ of: ME });
+  });
+
+  // An account in a running session is logged out with removeAccount, which
+  // ends its call and switches away first. This is not that.
+  it("does nothing while anyone is signed in", async () => {
+    await saveUserState("session", { accounts: [{ pubkey: ME, signerType: "nip07", addedAt: 1 }, keystore(ALT, 2)], activePubkey: ME });
+    await performLogin("nip07", ME);
+    await settle();
+    take();
+
+    await forgetSignedOutAccount(ALT);
+    await forgetSignedOutAccount(ME);
+    await settle();
+
+    expect(take()).toEqual([]);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+    expect((await getUserState<{ accounts: unknown[] }>("session"))?.accounts).toHaveLength(2);
   });
 });

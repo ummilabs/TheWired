@@ -1,4 +1,5 @@
 import { createSelector } from "@reduxjs/toolkit";
+import { releasedAt } from "@/features/music/releasedAt";
 import { sortFolders, type FolderMemberLike } from "@ishtarservices/core";
 import { getTrackImage } from "./trackImage";
 import type { RootState } from "@/store";
@@ -100,7 +101,7 @@ export const selectLibraryTracks = (pubkey: string | null) =>
     const savedSet = new Set(music.library.savedTrackIds);
     const ownExtras = Object.values(music.tracks)
       .filter((t) => isMineIn(music, pubkey, t.pubkey) && !savedSet.has(t.addressableId))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => releasedAt(b) - releasedAt(a));
     return [...saved, ...ownExtras].filter(
       (t) => !(isMineIn(music, pubkey, t.pubkey) && t.inCatalog === false),
     );
@@ -117,7 +118,7 @@ export const selectLibraryAlbums = (pubkey: string | null) =>
     const savedSet = new Set(music.library.savedAlbumIds);
     const ownExtras = Object.values(music.albums)
       .filter((a) => isMineIn(music, pubkey, a.pubkey) && !savedSet.has(a.addressableId))
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => releasedAt(b) - releasedAt(a));
     return [...saved, ...ownExtras];
   });
 
@@ -171,7 +172,7 @@ export const selectMyTracks = (pubkey: string) =>
   createSelector(selectMusicState, (music) =>
     Object.values(music.tracks)
       .filter((t) => isMineIn(music, pubkey, t.pubkey))
-      .sort((a, b) => b.createdAt - a.createdAt),
+      .sort((a, b) => releasedAt(b) - releasedAt(a)),
   );
 
 /** Own albums, plus shared projects whose key this device holds. */
@@ -179,7 +180,7 @@ export const selectMyAlbums = (pubkey: string) =>
   createSelector(selectMusicState, (music) =>
     Object.values(music.albums)
       .filter((a) => isMineIn(music, pubkey, a.pubkey))
-      .sort((a, b) => b.createdAt - a.createdAt),
+      .sort((a, b) => releasedAt(b) - releasedAt(a)),
   );
 
 /** Albums where the user is featured or a member but that aren't theirs (a
@@ -193,7 +194,7 @@ export const selectMyCollaborations = (pubkey: string) =>
           a.collaborators.includes(pubkey) ||
           !!a.members?.some((m) => m.pubkey === pubkey)),
       )
-      .sort((a, b) => b.createdAt - a.createdAt),
+      .sort((a, b) => releasedAt(b) - releasedAt(a)),
   );
 
 /** Unified artist directory merging pubkey-linked and text-only artists -- library + own content only */
@@ -331,7 +332,7 @@ export const selectProfileTracks = (pubkey: string) =>
         seen.add(t.addressableId);
         return true;
       })
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => releasedAt(b) - releasedAt(a));
   });
 
 /** Albums where pubkey is owner, artist, or featured -- for profile display (no library filter) */
@@ -354,7 +355,7 @@ export const selectProfileAlbums = (pubkey: string) =>
         seen.add(a.addressableId);
         return true;
       })
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => releasedAt(b) - releasedAt(a));
   });
 
 // ── Folders (synced shelves; docs/MUSIC_LIBRARY_SYNC.md) ──────────────

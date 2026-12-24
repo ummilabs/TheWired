@@ -331,6 +331,9 @@ describe("per-reporter cap at ingest", () => {
     mutableConfig.adminPubkeys = [SAGE.pubkey];
     await givePhone(SAGE.pubkey);
     await db.insert(nip05Identities).values({ username: "luna", pubkey: LUNA.pubkey });
+    // The reported author has no content here (relay.events outlives app.*,
+    // and other files seed MARCUS rows), or the report is classed as local.
+    await deleteRelayEventsByPubkey([MARCUS.pubkey]);
   });
   afterEach(() => {
     mutableConfig.adminPubkeys = saved.admins;

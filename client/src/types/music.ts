@@ -37,6 +37,9 @@ export interface MusicTrack {
   imageUrl?: string;
   blurhash?: string;
   createdAt: number;
+  /** First publication (`published_at`), kept across edits; absent on
+   *  versions published before the tag was written. */
+  publishedAt?: number;
   license?: string;
   /** First `h` tag (the primary space). Kept for single-select UI; see spaceIds. */
   spaceId?: string;
@@ -88,6 +91,8 @@ export interface MusicAlbum {
   trackCount: number;
   totalDuration?: number;
   createdAt: number;
+  /** First publication (`published_at`), kept across edits. */
+  publishedAt?: number;
   visibility: MusicVisibility;
   /** First `h` tag (the primary space). Kept for single-select UI; see spaceIds. */
   spaceId?: string;
@@ -164,7 +169,7 @@ export type TrackSortKey =
   | "artist"
   | "genre"
   | "duration"
-  | "released"; // track.createdAt (date released/uploaded)
+  | "released"; // releasedAt(track): first publication, else the version's time
 
 /** Sort keys available for album/project grids */
 export type AlbumSortKey =

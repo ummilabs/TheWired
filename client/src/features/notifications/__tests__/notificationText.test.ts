@@ -1,0 +1,51 @@
+import { describe, it, expect } from "vitest";
+import type { InAppNotification } from "@/store/slices/notificationSlice";
+import { describeNotification, leadActor, nameOrKey } from "../notificationText";
+
+function n(overrides: Partial<InAppNotification>): InAppNotification {
+  return { id: "x", type: "reply", title: "stored", body: "the text", timestamp: 1, ...overrides };
+}
+
+describe("describeNotification", () => {
+  it.each<[Partial<InAppNotification>, string, string]>([
+    [{ type: "reply" }, "Ada replied to you", "the text"],
+    [{ type: "reply", count: 3 }, "3 replies to your note", "Ada: the text"],
+    [{ type: "mention", noteId: "n" }, "Ada mentioned you", "the text"],
+    [{ type: "reaction", detail: "+" }, "Ada liked your note", "the text"],
+    [{ type: "reaction", detail: "🔥" }, "Ada reacted 🔥", "the text"],
+    [{ type: "reaction", count: 2 }, "Ada and 1 other reacted to your note", "the text"],
+    [{ type: "reaction", count: 4 }, "Ada and 3 others reacted to your note", "the text"],
+    [{ type: "repost" }, "Ada reposted your note", "the text"],
+    [{ type: "post" }, "Ada posted", "the text"],
+    [{ type: "post", count: 2 }, "Ada posted 2 notes", "the text"],
+    [{ type: "release", detail: "project" }, "Ada released a new project", "the text"],
+    [{ type: "release" }, "Ada released a new track", "the text"],
+    [{ type: "thread_reply" }, "Ada replied in a thread you follow", "the text"],
+    [{ type: "thread_reply", count: 5 }, "5 new replies in a thread you follow", "Ada: the text"],
+    [{ type: "zap", detail: "2,100" }, "Ada zapped you 2,100 sats", "the text"],
+    [{ type: "chat", groupKey: "chat:s:c", detail: "#general" }, "Ada in #general", "the text"],
+    [{ type: "chat", groupKey: "chat:s:c", detail: "#general", count: 3 }, "3 new messages in #general", "Ada: the text"],
+  ])("%o reads %s", (overrides, title, body) => {
+    expect(describeNotification(n(overrides), "Ada")).toEqual({ title, body });
+  });
+
+  it("keeps the stored words of kinds raised before (DMs, chat mentions, the zap-sent toast)", () => {
+    expect(describeNotification(n({ type: "dm" }), "Ada")).toEqual({ title: "stored", body: "the text" });
+    expect(describeNotification(n({ type: "mention" }), "Ada")).toEqual({ title: "stored", body: "the text" });
+    expect(describeNotification(n({ type: "zap", ephemeral: true }), "Ada")).toEqual({ title: "stored", body: "the text" });
+    expect(describeNotification(n({ type: "chat" }), "Ada")).toEqual({ title: "stored", body: "the text" });
+  });
+});
+
+describe("nameOrKey / leadActor", () => {
+  it("falls back to the start of the key", () => {
+    expect(nameOrKey("Ada", "a".repeat(64))).toBe("Ada");
+    expect(nameOrKey(undefined, "abcdef0123456789")).toBe("abcdef01…");
+    expect(nameOrKey(undefined, undefined)).toBe("Someone");
+  });
+
+  it("leads with the newest actor of a group", () => {
+    expect(leadActor(n({ actorPubkey: "old", actors: ["new", "old"] }))).toBe("new");
+    expect(leadActor(n({ actorPubkey: "only" }))).toBe("only");
+  });
+});

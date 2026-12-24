@@ -3,10 +3,18 @@ import { LogIn, Key, AlertCircle, Plus, Download, Radio } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { ShimmerButton } from "@/components/ui/ShimmerButton";
 import { Spinner } from "../../components/ui/Spinner";
+import { lazyView } from "@/components/ui/lazyView";
 import { useIdentity } from "./useIdentity";
 
+// Only people with a key already on this computer see it, so it stays out of
+// the startup bundle. It renders nothing until it has something to offer.
+const StoredKeys = lazyView(
+  () => import("./StoredKeys").then((m) => ({ default: m.StoredKeys })),
+  null,
+);
+
 export function LoginScreen() {
-  const { logIn, importNsec, generateNew, connectBunker, loading, error } =
+  const { logIn, importNsec, generateNew, openStored, connectBunker, loading, error } =
     useIdentity();
   const [nsecInput, setNsecInput] = useState("");
   const [bunkerInput, setBunkerInput] = useState("");
@@ -66,6 +74,8 @@ export function LoginScreen() {
               </span>
             </ShimmerButton>
           )}
+
+          {hasTauri && <StoredKeys disabled={loading} onPick={openStored} />}
 
           {hasTauri && (
             <div className="space-y-2">

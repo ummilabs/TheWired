@@ -7,12 +7,15 @@
  *    immutable + ETag (304 on a match), `Vary: Accept`.
  *  - A cover that predates variants is rendered once on its first sized GET.
  *  - Gated covers: the `?tk=` from /music/access keeps working with `&w=`.
+ *  - Only JPEG and PNG covers are resized, and only inside the limits of
+ *    lib/coverVariants.ts. Any other cover uploads all the same and is served
+ *    as uploaded at every width; variants a WebP or GIF got earlier are kept.
  *
  * Harness TRUNCATEs app.* between tests. Needs Postgres `thewired_test`.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { stat, writeFile, rm } from "node:fs/promises";
+import { mkdir, stat, writeFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import sharp from "sharp";
@@ -24,6 +27,7 @@ import { config } from "../../src/config.js";
 import { clearBlobAccessCache } from "../../src/services/blobAccess.js";
 import { mintMediaToken } from "../../src/lib/mediaToken.js";
 import { coverVariantPath } from "../../src/lib/coverVariants.js";
+import { pngChunk, sparsePng } from "../helpers/rasters.js";
 import { ensureRelayEventsTable, insertMusicEvent, deleteRelayEventsBySlugPrefix } from "../helpers/relayEvents.js";
 import { LUNA, SAGE, JAYDEE } from "../helpers/testUsers.js";
 
@@ -166,13 +170,107 @@ describe("lazy backfill for covers that predate variants", () => {
     expect((await stat(coverVariantPath(BLOB_DIR, sha, 256, "jpeg"))).ino).toBe(ino);
   });
 
-  it("an image that can't be rendered falls back to the original, cacheable only briefly", async () => {
-    const sha = await seedCover(Buffer.from("definitely not a png"), "image/png");
+  it("an image whose render fails falls back to the original, cacheable only briefly", async () => {
+    // A header the walk accepts, and pixel data no decoder can read.
+    const whole = sparsePng(64, 64);
+    const damaged = Buffer.concat([whole.subarray(0, 8 + 25), pngChunk("IDAT", Buffer.from("these are not the pixels")), pngChunk("IEND")]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sha = await seedCover(damaged, "image/png");
     const res = await get(`/${sha}?w=256`);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
     expect(res.statusCode).toBe(200);
     expect(res.headers["content-type"]).toBe("image/png");
+    // It may render after a fix or a restart: the sized URL must not pin the original.
     expect(res.headers["cache-control"]).toBe("public, max-age=60");
     expect(res.headers["vary"]).toContain("Accept");
+  });
+
+  it("an image the resize refuses is the original for good, cached like any blob", async () => {
+    const sha = await seedCover(Buffer.from("definitely not a png"), "image/png");
+    for (const width of [256, 1024]) {
+      const res = await get(`/${sha}?w=${width}`);
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["content-type"]).toBe("image/png");
+      expect(res.headers["etag"]).toBe(`"${sha}"`);
+      expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+      expect(res.headers["vary"]).toContain("Accept");
+    }
+  });
+});
+
+describe("covers that aren't resized", () => {
+  const picture = (width: number, color: string) => sharp({ create: { width, height: width, channels: 3, background: color } });
+
+  it("a WebP or GIF cover uploads, gets no variants, and is served as uploaded at every width", async () => {
+    const covers: Array<[Buffer, string]> = [
+      [await picture(1200, "#31c48d").webp().toBuffer(), "image/webp"],
+      [await picture(1200, "#c431a0").gif().toBuffer(), "image/gif"],
+    ];
+    for (const [data, type] of covers) {
+      const res = await uploadCover(data);
+      expect(res.statusCode, type).toBe(200);
+      const { sha256 } = res.json().data;
+      await expect(stat(join(BLOB_DIR, "covers", sha256))).rejects.toThrow();
+
+      for (const url of [`/${sha256}?w=256`, `/${sha256}?w=1024`]) {
+        const sized = await get(url, { accept: WEBP });
+        expect(sized.statusCode, type).toBe(200);
+        expect(sized.headers["content-type"]).toBe(type);
+        expect(sized.headers["etag"]).toBe(`"${sha256}"`);
+        // Nothing is on its way to replace it, so it is cached like any blob.
+        expect(sized.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+        expect(sized.rawPayload.equals(data)).toBe(true);
+      }
+      await expect(stat(join(BLOB_DIR, "covers", sha256))).rejects.toThrow();
+    }
+  });
+
+  it("a WebP blob this server never tried to resize is cached like any blob at every width", async () => {
+    // Stored without the cover upload: nothing has asked for its variants.
+    const data = await picture(900, "#77aa22").webp().toBuffer();
+    const sha = await seedCover(data, "image/webp");
+    const sized = await get(`/${sha}?w=256`, { accept: WEBP });
+    expect(sized.statusCode).toBe(200);
+    expect(sized.headers["etag"]).toBe(`"${sha}"`);
+    expect(sized.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(sized.rawPayload.equals(data)).toBe(true);
+    await expect(stat(join(BLOB_DIR, "covers", sha))).rejects.toThrow();
+  });
+
+  it("a WebP cover that got variants when those were still made is served them", async () => {
+    const sha = await seedCover(await picture(1200, "#4455cc").webp().toBuffer(), "image/webp");
+    await mkdir(join(BLOB_DIR, "covers", sha), { recursive: true });
+    for (const w of [256, 1024] as const) {
+      await picture(w, "#4455cc").webp().toFile(coverVariantPath(BLOB_DIR, sha, w, "webp"));
+      await picture(w, "#4455cc").jpeg().toFile(coverVariantPath(BLOB_DIR, sha, w, "jpeg"));
+    }
+
+    const webp = await get(`/${sha}?w=256`, { accept: WEBP });
+    expect(webp.headers["etag"]).toBe(`"${sha}-256.webp"`);
+    expect(webp.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect((await sharp(webp.rawPayload).metadata()).width).toBe(256);
+    const jpeg = await get(`/${sha}?w=600`);
+    expect(jpeg.headers["content-type"]).toBe("image/jpeg");
+    expect(jpeg.headers["etag"]).toBe(`"${sha}-1024.jpeg"`);
+  });
+
+  it("a PNG past the limits uploads, and every width gets the original", async () => {
+    // A strip: valid, small on disk, and not a picture this server opens.
+    const strip = sparsePng(4097, 1024);
+    const res = await uploadCover(strip);
+    expect(res.statusCode).toBe(200);
+    const { sha256 } = res.json().data;
+    await expect(stat(join(BLOB_DIR, "covers", sha256))).rejects.toThrow();
+
+    const sized = await get(`/${sha256}?w=256`, { accept: WEBP });
+    expect(sized.statusCode).toBe(200);
+    expect(sized.headers["content-type"]).toBe("image/png");
+    expect(sized.headers["etag"]).toBe(`"${sha256}"`);
+    // Nothing is on its way to replace it, so it is cached like any blob.
+    expect(sized.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(sized.rawPayload.equals(strip)).toBe(true);
+    await expect(stat(join(BLOB_DIR, "covers", sha256))).rejects.toThrow();
   });
 });
 

@@ -12,11 +12,48 @@ type UpdateStatus =
   | "up-to-date"
   | "error";
 
+/** What `app_update_check` answers when there is an update (`src-tauri/src/app_update.rs`). */
+interface AvailableUpdate {
+  version: string;
+  failedBefore: string | null;
+  installUnasked: boolean;
+}
+
+/** Download progress from `app_update_install`, as the updater plugin reports it. */
+type InstallEvent =
+  | { event: "Started"; data: { contentLength?: number | null } }
+  | { event: "Progress"; data: { chunkLength: number } }
+  | { event: "Finished" };
+
 interface UpdateState {
   status: UpdateStatus;
   version: string | null;
   error: string | null;
   progress: number | null;
+  /** Why installing this version failed on this computer before, if it did. */
+  failedBefore: string | null;
+  /** False while that failure is recent: the update is then installed only when asked. */
+  installUnasked: boolean;
+  /** The error is of the install itself, not of finding or downloading the update. */
+  installFailed: boolean;
+}
+
+/**
+ * Whether the automatic update at startup puts its screen in front of the app.
+ * An install that failed is said, once. A failed check or download is not:
+ * the next start tries again. Nor is a version that failed to install here
+ * lately: it waits in Settings → App.
+ */
+export function updateScreenIsDue(
+  update: Pick<UpdateState, "status" | "installUnasked" | "installFailed">,
+): boolean {
+  const { status } = update;
+  return (
+    (status === "available" && update.installUnasked) ||
+    status === "downloading" ||
+    status === "ready" ||
+    (status === "error" && update.installFailed)
+  );
 }
 
 export function useAppUpdater(checkOnMount = true, autoDownload = false) {
@@ -25,24 +62,26 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
     version: null,
     error: null,
     progress: null,
+    failedBefore: null,
+    installUnasked: true,
+    installFailed: false,
   });
   const autoDownloadTriggered = useRef(false);
 
   const checkForUpdate = useCallback(async () => {
     if (!isTauri) return;
 
-    setState((s) => ({ ...s, status: "checking", error: null }));
+    setState((s) => ({ ...s, status: "checking", error: null, installFailed: false }));
 
     try {
-      const { check } = await import("@tauri-apps/plugin-updater");
-      const update = await check();
+      // The app's own check, not the plugin's: on Windows the app reads its
+      // own entry of the release list, and the check also says whether this
+      // version already failed to install here.
+      const { invoke } = await import("@tauri-apps/api/core");
+      const update = await invoke<AvailableUpdate | null>("app_update_check");
 
       if (update) {
-        setState((s) => ({
-          ...s,
-          status: "available",
-          version: update.version,
-        }));
+        setState((s) => ({ ...s, status: "available", ...update }));
       } else {
         setState((s) => ({ ...s, status: "up-to-date" }));
       }
@@ -58,17 +97,19 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
   const downloadAndInstall = useCallback(async () => {
     if (!isTauri) return;
 
-    setState((s) => ({ ...s, status: "downloading", progress: 0 }));
+    setState((s) => ({ ...s, status: "downloading", progress: 0, installFailed: false }));
 
     try {
-      const { check } = await import("@tauri-apps/plugin-updater");
-      const update = await check();
-      if (!update) return;
-
       let totalLength = 0;
       let downloaded = 0;
 
-      await update.downloadAndInstall((event) => {
+      // The app's own install (`src-tauri/src/app_update.rs`), not the
+      // plugin's: on Windows that one hides the app before it starts the
+      // installer, and leaves it running unseen, holding the app's port, when
+      // the installer cannot start.
+      const { invoke, Channel } = await import("@tauri-apps/api/core");
+      const onEvent = new Channel<InstallEvent>();
+      onEvent.onmessage = (event) => {
         if (event.event === "Started" && event.data.contentLength) {
           totalLength = event.data.contentLength;
         } else if (event.event === "Progress") {
@@ -80,24 +121,43 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
             }));
           }
         } else if (event.event === "Finished") {
-          setState((s) => ({ ...s, status: "ready", progress: 100 }));
+          // The download is done, the install is not: the update is unpacked
+          // and put in place after this event. Restarting now would kill that
+          // half way, and the app would come back as the old version.
+          setState((s) => ({ ...s, progress: 100 }));
         }
-      });
+      };
 
-      setState((s) => ({ ...s, status: "ready", progress: 100 }));
+      // On Windows a successful install ends the app here: the installer
+      // starts the new version.
+      const installed = await invoke<string | null>("app_update_install", { onEvent });
+      if (installed === null) {
+        setState((s) => ({ ...s, status: "up-to-date", progress: null }));
+        return;
+      }
+
+      // Only now is the new version in place.
+      setState((s) => ({ ...s, status: "ready", version: installed, progress: 100 }));
     } catch (err) {
+      // The command rejects with where it stopped and why; a call that was
+      // refused before it ran rejects with a string.
+      const failure = err as { stage?: string; message?: string } | null;
       setState((s) => ({
         ...s,
         status: "error",
-        error: err instanceof Error ? err.message : "Download failed",
+        error: failure?.message || (typeof err === "string" && err) || "Download failed",
+        installFailed: failure?.stage === "install",
       }));
     }
   }, []);
 
   const relaunch = useCallback(async () => {
     try {
-      const { relaunch: tauriRelaunch } = await import("@tauri-apps/plugin-process");
-      await tauriRelaunch();
+      // The app's own restart (`src-tauri/src/relaunch.rs`), not the process
+      // plugin's: on macOS that one starts the new copy while this one is
+      // still running, and the Dock then shows the app twice.
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("app_relaunch");
     } catch {
       // Fallback: exit the app
       const { exit } = await import("@tauri-apps/plugin-process");
@@ -111,13 +171,14 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
     }
   }, [checkOnMount, checkForUpdate]);
 
-  // Auto-download when an update is found and autoDownload is enabled
+  // Auto-download when an update is found and autoDownload is enabled. Not a
+  // version that just failed to install here: that one waits to be asked for.
   useEffect(() => {
-    if (autoDownload && state.status === "available" && !autoDownloadTriggered.current) {
+    if (autoDownload && state.status === "available" && state.installUnasked && !autoDownloadTriggered.current) {
       autoDownloadTriggered.current = true;
       downloadAndInstall();
     }
-  }, [autoDownload, state.status, downloadAndInstall]);
+  }, [autoDownload, state.status, state.installUnasked, downloadAndInstall]);
 
   // Auto-relaunch when download completes and autoDownload is enabled
   useEffect(() => {

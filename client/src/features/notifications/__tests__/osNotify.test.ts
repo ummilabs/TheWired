@@ -20,10 +20,30 @@ vi.mock("@tauri-apps/api/window", () => ({
   UserAttentionType: { Critical: 1, Informational: 2 },
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+const profiles = vi.hoisted(() => ({ getCached: vi.fn() }));
+vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: profiles }));
 
-import { onOsNotificationClick, requestOsNotificationPermission, showOsNotification } from "../osNotify";
+import {
+  onOsNotificationClick,
+  requestOsNotificationPermission,
+  resetOsPacing,
+  showOsNotification,
+  BURST_MAX,
+  BURST_WINDOW_MS,
+  QUIET_GROUP_GAP_MS,
+  SUMMARY_ID,
+  CHIME_GAP_MS,
+} from "../osNotify";
+import type { InAppNotification } from "@/store/slices/notificationSlice";
 
-const NOTE = { id: "dm-abc-1", title: "New direct message", body: "hello" };
+const NOTE: InAppNotification = {
+  id: "dm-abc-1",
+  type: "dm",
+  title: "New direct message",
+  body: "hello",
+  timestamp: 1,
+};
+const ADA = "a".repeat(64);
 const CLICK_ID = "wiredNotificationId";
 
 type ActionCallback = (event: {
@@ -63,6 +83,8 @@ const trims = () => invoke.mock.calls.filter(([cmd]) => cmd === "os_notification
 let unregister: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
+  resetOsPacing();
+  profiles.getCached.mockReset().mockReturnValue(null);
   plugin.isPermissionGranted.mockReset().mockResolvedValue(true);
   plugin.requestPermission.mockReset().mockResolvedValue("granted");
   plugin.sendNotification.mockReset();
@@ -92,6 +114,7 @@ describe("in a browser", () => {
       body: "hello",
       icon: "/favicon.svg",
       tag: "dm-abc-1",
+      silent: true,
     });
     expect(plugin.sendNotification).not.toHaveBeenCalled();
   });
@@ -200,12 +223,13 @@ describe("in the desktop app", () => {
     await vi.waitFor(() => expect(appWindow.requestUserAttention).toHaveBeenCalledWith(2));
   });
 
-  it("withdraws the attention request once when the window gets focus back", async () => {
+  it("asks for attention once per spell away, and withdraws it once when the window gets focus back", async () => {
     enterDesktopApp();
     setFocused(false);
     showOsNotification(NOTE);
     showOsNotification({ ...NOTE, id: "dm-abc-2" });
-    await vi.waitFor(() => expect(appWindow.requestUserAttention).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(appWindow.requestUserAttention).toHaveBeenCalledTimes(1));
 
     window.dispatchEvent(new Event("focus"));
     window.dispatchEvent(new Event("focus"));
@@ -374,5 +398,189 @@ describe("a click on a desktop notification", () => {
 
     expect(() => stop()).not.toThrow();
     expect(unregister).not.toHaveBeenCalled();
+  });
+});
+
+describe("pacing and loudness", () => {
+  const reply = (id: string, overrides: Partial<InAppNotification> = {}): InAppNotification => ({
+    id,
+    type: "reply",
+    title: "stored title",
+    body: "nice note",
+    timestamp: 1,
+    actorPubkey: ADA,
+    noteId: id,
+    ...overrides,
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("words the banner when it is shown, with the name the profile cache has by then", () => {
+    const { ctor } = stubWebNotification("granted");
+    setFocused(false);
+    profiles.getCached.mockReturnValue({ name: "ada" });
+
+    showOsNotification(reply("r1"));
+
+    expect(ctor).toHaveBeenCalledWith("ada replied to you", expect.objectContaining({ body: "nice note" }));
+  });
+
+  it("counts a burst past the limit into one 'more' banner", () => {
+    vi.useFakeTimers();
+    const { ctor } = stubWebNotification("granted");
+    setFocused(false);
+
+    for (let i = 0; i < BURST_MAX + 4; i++) showOsNotification({ ...NOTE, id: `dm-${i}` });
+    expect(ctor).toHaveBeenCalledTimes(BURST_MAX);
+
+    vi.advanceTimersByTime(BURST_WINDOW_MS);
+    expect(ctor).toHaveBeenCalledTimes(BURST_MAX + 1);
+    expect(ctor).toHaveBeenLastCalledWith("4 more notifications", expect.objectContaining({ tag: SUMMARY_ID }));
+  });
+
+  it("drops the 'more' banner when the window got focus meanwhile", () => {
+    vi.useFakeTimers();
+    const { ctor } = stubWebNotification("granted");
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+
+    for (let i = 0; i < BURST_MAX + 1; i++) showOsNotification({ ...NOTE, id: `dm-${i}` });
+    focus.mockReturnValue(true);
+    vi.advanceTimersByTime(BURST_WINDOW_MS);
+
+    expect(ctor).toHaveBeenCalledTimes(BURST_MAX);
+  });
+
+  it("shows a quiet group at most once per gap; the tag lets a browser replace it", () => {
+    vi.useFakeTimers();
+    const { ctor } = stubWebNotification("granted");
+    setFocused(false);
+    const post = (id: string) =>
+      ({ ...reply(id), type: "post", quiet: true, groupKey: `post:${ADA}` }) as InAppNotification;
+
+    showOsNotification(post("p1"));
+    showOsNotification(post("p2"));
+    expect(ctor).toHaveBeenCalledTimes(1);
+    expect(ctor).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ tag: `post:${ADA}` }));
+
+    vi.advanceTimersByTime(QUIET_GROUP_GAP_MS);
+    showOsNotification(post("p3"));
+    expect(ctor).toHaveBeenCalledTimes(2);
+  });
+
+  it("never asks for attention for a quiet notification", async () => {
+    enterDesktopApp();
+    setFocused(false);
+
+    showOsNotification({ ...reply("p1"), type: "post", quiet: true });
+
+    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(appWindow.requestUserAttention).not.toHaveBeenCalled();
+  });
+
+  it("plays a sound only for a loud notification with Sound on", () => {
+    const { ctor } = stubWebNotification("granted");
+    setFocused(false);
+
+    showOsNotification(NOTE, { sound: true });
+    showOsNotification({ ...reply("p1"), quiet: true }, { sound: true });
+    showOsNotification({ ...NOTE, id: "dm-2" }, { sound: false });
+
+    const silent = (ctor.mock.calls as unknown as Array<[string, { silent: boolean }]>).map(([, opts]) => opts.silent);
+    expect(silent).toEqual([false, true, true]);
+  });
+});
+
+describe("sound", () => {
+  /** A fake Web Audio context that records the notes played. */
+  function stubAudio() {
+    const started = vi.fn();
+    const node = () => ({ connect: vi.fn(), gain: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() } });
+    const Ctx = vi.fn(function (this: Record<string, unknown>) {
+      Object.assign(this, {
+        state: "running",
+        currentTime: 0,
+        destination: {},
+        createGain: node,
+        createOscillator: () => ({
+          type: "",
+          frequency: { setValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          start: started,
+          stop: vi.fn(),
+        }),
+      });
+    });
+    vi.stubGlobal("AudioContext", Ctx);
+    return { started };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("a loud banner in the desktop app carries the platform's sound when Sound is on", async () => {
+    enterDesktopApp("MacIntel");
+    setFocused(false);
+    showOsNotification(NOTE, { sound: true });
+    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalled());
+    expect(plugin.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ sound: "Glass" }));
+  });
+
+  it.each([
+    ["Win32", "IM"],
+    ["Linux x86_64", "message-new-instant"],
+  ])("on %s the sound is %s", async (platform, name) => {
+    enterDesktopApp(platform);
+    setFocused(false);
+    showOsNotification(NOTE, { sound: true });
+    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalled());
+    expect(plugin.sendNotification).toHaveBeenLastCalledWith(expect.objectContaining({ sound: name }));
+  });
+
+  it("a quiet banner, or Sound off, names no sound", async () => {
+    enterDesktopApp("MacIntel");
+    setFocused(false);
+    showOsNotification({ ...NOTE, quiet: true }, { sound: true });
+    showOsNotification({ ...NOTE, id: "dm-2" }, { sound: false });
+    await vi.waitFor(() => expect(plugin.sendNotification).toHaveBeenCalledTimes(2));
+    for (const [arg] of plugin.sendNotification.mock.calls) expect(arg).not.toHaveProperty("sound");
+  });
+
+  it("with the window in front, a loud notification chimes instead (at most once in a while)", () => {
+    vi.useFakeTimers();
+    const { started } = stubAudio();
+    const { ctor } = stubWebNotification("granted");
+    setFocused(true);
+
+    showOsNotification(NOTE, { sound: true });
+    showOsNotification({ ...NOTE, id: "dm-2" }, { sound: true });
+    expect(ctor).not.toHaveBeenCalled();
+    expect(started).toHaveBeenCalledTimes(2); // two notes of one chime
+
+    vi.advanceTimersByTime(CHIME_GAP_MS);
+    showOsNotification({ ...NOTE, id: "dm-3" }, { sound: true });
+    expect(started).toHaveBeenCalledTimes(4);
+  });
+
+  it("with banners off, a loud notification only chimes; a quiet one does nothing", () => {
+    const { started } = stubAudio();
+    const { ctor } = stubWebNotification("granted");
+    setFocused(false);
+
+    showOsNotification({ ...NOTE, quiet: true }, { sound: true, browserNotifications: false });
+    expect(started).not.toHaveBeenCalled();
+    showOsNotification(NOTE, { sound: true, browserNotifications: false });
+    expect(started).toHaveBeenCalled();
+    expect(ctor).not.toHaveBeenCalled();
+  });
+
+  it("does not chime with Sound off", () => {
+    const { started } = stubAudio();
+    setFocused(true);
+    showOsNotification(NOTE, { sound: false });
+    expect(started).not.toHaveBeenCalled();
   });
 });

@@ -139,6 +139,18 @@ function mentionedPubkeys(event: NostrEvent): string[] {
   return out;
 }
 
+/** More distinct `p` recipients than this and an event pushes only to the
+ *  one person it is about (the replied-to or reacted-to author), so one cheap
+ *  event can't push to a scraped list of users. */
+export const MAX_PUSH_RECIPIENTS = 20;
+
+/** `mentionedPubkeys`, cut to `keep` alone when the list is too long. */
+function pushRecipients(event: NostrEvent, keep?: string): string[] {
+  const all = mentionedPubkeys(event);
+  if (all.length <= MAX_PUSH_RECIPIENTS) return all;
+  return keep && all.includes(keep) ? [keep] : [];
+}
+
 /** One capped line of a note's content: its words, or what it carries
  *  when it has none ("a photo", "a link to example.com"). Mentions read
  *  "@someone" here — the planner passes names; this form is for callers
@@ -196,9 +208,12 @@ export function planNotifications(
     case 1: {
       const parentId = threadParentId(event);
       const parentAuthor = parentId ? deps.parentAuthorOf(parentId) : undefined;
-      const summary = summarizeNote(event.content, { tags: event.tags, nameOf });
-      const body = noteLine(summary, PREVIEW_MAX);
-      const tagged = mentionedPubkeys(event);
+      // A space note (h-tagged) is for its members: content-free, like space
+      // chat, so its text never transits Expo/APNs/FCM.
+      const inSpace = !!tagValue(event, "h");
+      const summary = summarizeNote(inSpace ? "" : event.content, { tags: event.tags, nameOf });
+      const text = noteLine(summary, PREVIEW_MAX);
+      const tagged = pushRecipients(event, parentAuthor);
       // A quote names the quoted note in a `q` tag (NIP-18) and its author
       // in a `p`: say "quoted your note", not "mentioned you".
       const quoted = event.tags.filter((t) => t[0] === "q" && t[1]);
@@ -213,7 +228,7 @@ export function planNotifications(
             : isQuote
               ? `${name()} quoted your note`
               : `${name()} mentioned you`,
-          body,
+          body: inSpace ? (isReply ? "replied to you" : isQuote ? "quoted your note" : "mentioned you") : text,
           url: `soot://note/${isReply ? parentId : event.id}`,
           collapseKey: `activity:${recipient}`,
           data: { eventId: event.id, actor: event.pubkey },
@@ -253,7 +268,7 @@ export function planNotifications(
       // non-public space message, so the body stays empty.
       const spaceId = tagValue(event, "h");
       const spaceName = spaceId ? deps.spaceName(spaceId) ?? "a space" : undefined;
-      for (const recipient of mentionedPubkeys(event)) {
+      for (const recipient of pushRecipients(event, targetAuthor)) {
         if (spaceId) {
           out.push({
             recipient,
@@ -376,7 +391,7 @@ export function planNotifications(
       // Content-free, like DM pushes: space chat (private spaces included)
       // must not transit Expo/APNs/FCM. The app fetches the message on open.
       const url = channel ? `soot://space/${spaceId}/channel/${channel}` : `soot://space/${spaceId}`;
-      const tagged = mentionedPubkeys(event);
+      const tagged = pushRecipients(event);
       for (const recipient of tagged) {
         out.push({
           recipient,

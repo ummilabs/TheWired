@@ -27,7 +27,9 @@ import { parseRange } from "../lib/httpRange.js";
 import {
   coverVariantPath,
   ensureCoverVariants,
+  isCoverRefused,
   isCoverSourceType,
+  mayHaveCoverVariants,
   negotiateCoverFormat,
   pickCoverWidth,
   removeCoverVariants,
@@ -137,13 +139,16 @@ export async function blossomRoutes(server: FastifyInstance) {
     // `?w=256&tk=…` works). A cover that predates variants is rendered on its
     // first sized request; if that takes longer than the wait, this response is
     // the original, cacheable only briefly so the sized URL doesn't pin it.
-    const width = isCoverSourceType(blob.type) ? pickCoverWidth((request.query as { w?: unknown }).w) : null;
+    // A type that is no longer resized is served a variant it already has, and
+    // otherwise the original for good; so is a cover the resize refuses.
+    const width = mayHaveCoverVariants(blob.type) ? pickCoverWidth((request.query as { w?: unknown }).w) : null;
     if (width) {
+      const renders = isCoverSourceType(blob.type);
       const format = negotiateCoverFormat(request.headers.accept);
       const variantPath = coverVariantPath(BLOB_DIR, sha256, width, format);
       const variantSize = async () => stat(variantPath).then((s) => s.size, () => null);
       let size = await variantSize();
-      if (size === null) {
+      if (size === null && renders) {
         const rendered = await Promise.race([
           ensureCoverVariants(sha256, filePath, BLOB_DIR),
           new Promise<false>((r) => setTimeout(() => r(false), LAZY_VARIANT_WAIT_MS).unref()),
@@ -163,7 +168,7 @@ export async function blossomRoutes(server: FastifyInstance) {
           .header("Content-Length", size)
           .send(createReadStream(variantPath));
       }
-      cacheControl = gated ? "private, max-age=60" : "public, max-age=60";
+      if (renders && !isCoverRefused(sha256)) cacheControl = gated ? "private, max-age=60" : "public, max-age=60";
     }
 
     // Range support (seeking on large audio) — applied AFTER the access check above.

@@ -171,10 +171,12 @@ import {
   onTrackTopologyChanged,
   getParticipantTrack,
   setScreenShareEnabled,
+  setMicrophoneEnabled,
 } from "../livekitClient";
+import { hasRecentMicCaptureStart, __resetMicCaptureForTests } from "../../audio/micCapture";
 import { deliverMediaKey, resetMediaKeyInbox } from "../e2ee/mediaKeyInbox";
 import { attachRemoteAudio, clearRemoteAudio } from "../remoteAudio";
-import { startOutgoingCall } from "@/store/slices/callSlice";
+import { startOutgoingCall, endCall } from "@/store/slices/callSlice";
 import {
   toggleMute,
   toggleVideo,
@@ -192,7 +194,12 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addParticipant } from "@/store/slices/voiceSlice";
 import { buildRoomOptions } from "../livekitClient";
-import { DEFAULT_MEDIA_PREFS, setMediaPrefs, __resetMediaPrefsForTests } from "../mediaPrefs";
+import {
+  DEFAULT_MEDIA_PREFS,
+  setMediaPrefs,
+  setCallEchoCancellation,
+  __resetMediaPrefsForTests,
+} from "../mediaPrefs";
 import { E2EEUnsupportedError } from "../e2ee/session";
 import { sendMediaKey } from "../e2ee/mediaKeySender";
 import { handleIncomingMessage, broadcastSessionToLateJoiner } from "@/features/listenTogether/listenTogetherService";
@@ -395,6 +402,17 @@ describe("audio playback recovery", () => {
  * self-view never heard that the camera had been published and stayed black
  * for the whole call (until the panel was expanded, which remounted it).
  */
+describe("mic starts", () => {
+  // The music player undoes a WebView pause only right after one of these.
+  it("turning the mic on is recorded as our own mic start; turning it off is not", async () => {
+    __resetMicCaptureForTests();
+    await setMicrophoneEnabled(false);
+    expect(hasRecentMicCaptureStart()).toBe(false);
+    await setMicrophoneEnabled(true);
+    expect(hasRecentMicCaptureStart()).toBe(true);
+  });
+});
+
 describe("track change notifications outlive the room", () => {
   it("a listener registered before the room exists hears the room come up and its tracks change", async () => {
     await disconnectFromRoom();
@@ -556,6 +574,12 @@ describe("E2EE", () => {
     expect(h.state.lastRoom).toBeNull();
   });
 
+  /** A remote as LiveKit hands it to the status event: what it publishes. */
+  const publishing = (...encrypted: boolean[]) => ({
+    identity: REMOTE,
+    trackPublications: new Map(encrypted.map((isEncrypted, i) => [`TR_${i}`, { isEncrypted }])),
+  });
+
   it("local encryption status → voice.e2ee.active; remote status → participant.encrypted + listener", async () => {
     await connectToRoom("wss://x", "token", { e2ee: CALL_CTX });
     const seen: Array<[string, boolean]> = [];
@@ -563,9 +587,33 @@ describe("E2EE", () => {
     seedRemote();
     room().emit("participantEncryptionStatusChanged", true, local);
     expect(store.getState().voice.e2ee.active).toBe(true);
-    room().emit("participantEncryptionStatusChanged", false, remote);
+    room().emit("participantEncryptionStatusChanged", false, publishing(true, false));
     expect(store.getState().voice.participants[REMOTE].encrypted).toBe(false);
     expect(seen).toEqual([[REMOTE, false]]);
+    off();
+  });
+
+  // livekit-client 2.26.3 reports `participant.isEncrypted`, which is false
+  // with no publications, and reports it again after a participant update. A
+  // partner who joined muted, shared a screen and stopped: their last
+  // publication goes away, and reading that as "plaintext" ended the 1:1 call
+  // as "outdated client".
+  it("a remote with no publications left is unknown, not plaintext", async () => {
+    await connectToRoom("wss://x", "token", { e2ee: CALL_CTX });
+    const seen: Array<[string, boolean]> = [];
+    const off = addRoomListener({ onParticipantEncryption: (id, enc) => seen.push([id, enc]) });
+    seedRemote();
+    room().emit("participantEncryptionStatusChanged", true, publishing(true));
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBe(true);
+
+    room().emit("participantEncryptionStatusChanged", false, publishing());
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBeUndefined();
+    expect(seen).toEqual([[REMOTE, true]]);
+
+    // A plaintext publication afterwards is still caught.
+    room().emit("participantEncryptionStatusChanged", false, publishing(false));
+    expect(store.getState().voice.participants[REMOTE].encrypted).toBe(false);
+    expect(seen).toEqual([[REMOTE, true], [REMOTE, false]]);
     off();
   });
 
@@ -750,11 +798,29 @@ describe("media prefs → room options", () => {
     expect(audioOf({ noiseSuppression: false }).voiceIsolation).toBe(false);
   });
 
-  it("\"Let voices overlap\" mid-call re-captures the mic without echo cancellation or voice isolation", async () => {
+  function ringCall() {
+    store.dispatch(
+      startOutgoingCall({
+        partnerPubkey: REMOTE,
+        callType: "audio",
+        roomId: ROOM_ID,
+        roomSecretKey: SECRET,
+        e2ee: true,
+      }),
+    );
+  }
+
+  function fakeMicTrack() {
     const restartTrack = vi.fn(async (_opts: Record<string, unknown>) => {});
     (room().localParticipant as unknown as Record<string, unknown>).getTrackPublication = () => ({
       track: { restartTrack },
     });
+    return restartTrack;
+  }
+
+  it("\"Let voices overlap\" mid-call re-captures the mic without echo cancellation or voice isolation", async () => {
+    ringCall();
+    const restartTrack = fakeMicTrack();
     try {
       setMediaPrefs({ echoCancellation: false });
       await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(1));
@@ -767,6 +833,24 @@ describe("media prefs → room options", () => {
       setMediaPrefs({ echoCancellation: true });
       await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(2));
       expect(restartTrack.mock.calls[1][0]).toMatchObject({ echoCancellation: true, voiceIsolation: true });
+    } finally {
+      __resetMediaPrefsForTests();
+    }
+  });
+
+  // Review of #262: a call that ends (ring timeout, failed join, decline)
+  // while its room is still being torn down ended the overlap switch, and
+  // that re-opened the mic, voice processing and all, for a room nobody was
+  // in any more.
+  it("a call that ends before its room is gone does not re-open the mic", async () => {
+    ringCall();
+    const restartTrack = fakeMicTrack();
+    try {
+      setCallEchoCancellation(false);
+      await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(1));
+      store.dispatch(endCall("missed"));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(restartTrack).toHaveBeenCalledTimes(1);
     } finally {
       __resetMediaPrefsForTests();
     }

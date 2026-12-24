@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useAppSelector } from "@/store/hooks";
-import type { NotificationPreferences, SpaceMute, ChannelNotifMode, SpaceNotifSettings } from "@/store/slices/notificationSlice";
+import { attentionOf, type Attention, type NotificationPreferences, type SpaceMute, type ChannelNotifMode, type SpaceNotifSettings } from "@/store/slices/notificationSlice";
 
 /** Unread count for a specific space (aggregated across all channels) */
 export function useSpaceUnread(spaceId: string | undefined): number {
@@ -73,6 +73,14 @@ export function useUnreadNotificationCount(): number {
     () => notifications.filter((n) => !n.read).length,
     [notifications],
   );
+}
+
+/** What wants attention: the count of loud unread notifications (DMs,
+ *  mentions, replies…) and whether quiet ones (reactions, subscriptions) wait
+ *  too. The bell and the app icon show the same thing. */
+export function useAttention(): Attention {
+  const notifications = useAppSelector((s) => s.notifications.notifications);
+  return useMemo(() => attentionOf(notifications), [notifications]);
 }
 
 /** Per-channel notification mode (returns "default" if no override set) */

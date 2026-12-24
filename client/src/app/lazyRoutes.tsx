@@ -65,6 +65,12 @@ export const MusicLinkResolver = lazyView(
   <PanelLoading label="Opening music link" />,
 );
 
+/** `/space/:spaceId[/channel/:channelId]`: a space link opened from content. */
+export const SpaceLinkResolver = lazyView(
+  () => import("../features/spaces/SpaceLinkResolver").then((m) => ({ default: m.SpaceLinkResolver })),
+  <PanelLoading label="Opening space" />,
+);
+
 /** `/invite/:code`. */
 export const JoinSpaceModal = lazyModal(
   () => import("../features/spaces/JoinSpaceModal").then((m) => ({ default: m.JoinSpaceModal })),
@@ -80,5 +86,17 @@ export const ProfileWizard = lazyView(
 
 export const AppTour = lazyView(
   () => import("../features/onboarding/AppTour").then((m) => ({ default: m.AppTour })),
+  null,
+);
+
+/**
+ * Project notices (docs/PROJECT_NOTICES.md): the banner under the top bar,
+ * and with `floating` the one over every screen that has no shell. Fetching,
+ * checking and drawing all live in the chunk; the two mount points are the
+ * whole of its startup cost. Each sits in a boundary with an empty fallback:
+ * a notice that fails to load or to draw shows nothing.
+ */
+export const ProjectNotices = lazyView(
+  () => import("../components/layout/ProjectNoticeBar").then((m) => ({ default: m.ProjectNoticeBar })),
   null,
 );

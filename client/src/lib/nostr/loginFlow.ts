@@ -5,7 +5,7 @@
  *   performLogin.ts    the session bootstrap: the order of a login, step by step
  *   signerSession.ts   the active signer (getSigner), its timeout, the saved bunker connection
  *   restore.ts         tryRestoreSession (app start)
- *   accounts.ts        switchAccount, add (import / generate / bunker), removeAccount
+ *   accounts.ts        switchAccount, add (import / generate / stored / bunker), removeAccount
  *   cleanup.ts         performCleanup (account switch) and performLogout: the teardown order
  *   state.ts           the one object holding the signer and the listener cleanup handles
  *   sessionStore.ts    the persisted multi-account session
@@ -27,8 +27,10 @@ export {
   switchAccount,
   addAccountFromSecret,
   addGeneratedAccount,
+  addStoredAccount,
   addBunkerAccount,
   removeAccount,
 } from "./login/accounts";
 export type { AddAccountResult } from "./login/accounts";
+export type { MultiAccountSession } from "./login/sessionStore";
 export { performCleanup, performLogout } from "./login/cleanup";

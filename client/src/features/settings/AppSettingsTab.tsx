@@ -7,7 +7,7 @@ import { persistOnboardingFlag } from "../onboarding/onboardingPersistence";
 import { useIdentity } from "../identity/useIdentity";
 import { useProfile } from "../profile/useProfile";
 import { AddAccountModal } from "../identity/AddAccountModal";
-import { useEndCallConfirm } from "../calling/EndCallConfirmDialog";
+import { useLogoutPrompt } from "../identity/useLogoutPrompt";
 import { Avatar } from "../../components/ui/Avatar";
 import { DiagnosticsSection } from "./DiagnosticsSection";
 import { useAppUpdater } from "../../hooks/useAppUpdater";
@@ -30,6 +30,9 @@ import { backgroundPlatform, backgroundSettingDescription, backgroundUnavailable
 
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** Where the installers are, for an update the app could not install itself. */
+const DOWNLOADS_URL = "https://github.com/ummilabs/TheWired/releases/latest";
 
 interface ToggleProps {
   label: string;
@@ -283,9 +286,10 @@ function ZoomSection() {
 function AccountsSection() {
   const { pubkey, accounts, switchTo, removeAccount } = useIdentity();
   const [addOpen, setAddOpen] = useState(false);
-  // Switching ends a call: ask first when one is running. (Removing a
-  // non-active account doesn't touch the call.)
-  const { confirmIfInCall, dialog: endCallDialog } = useEndCallConfirm();
+  // Switching ends a call: ask first when one is running. Removing an account
+  // (always another one than the active, so no call is touched) asks what
+  // happens to its key when that key is on this computer.
+  const { askToLogOut, confirmIfInCall, dialog: accountDialogs } = useLogoutPrompt();
 
   return (
     <div className="rounded-lg border border-border bg-panel p-4">
@@ -302,7 +306,9 @@ function AccountsSection() {
             signerType={account.signerType}
             isActive={account.pubkey === pubkey}
             onSwitch={() => confirmIfInCall("switch", () => switchTo(account.pubkey))}
-            onRemove={() => removeAccount(account.pubkey)}
+            onRemove={() =>
+              askToLogOut(account.pubkey, () => removeAccount(account.pubkey), { endsCall: false })
+            }
           />
         ))}
       </div>
@@ -316,7 +322,7 @@ function AccountsSection() {
       </button>
 
       <AddAccountModal open={addOpen} onClose={() => setAddOpen(false)} />
-      {endCallDialog}
+      {accountDialogs}
     </div>
   );
 }
@@ -371,7 +377,11 @@ function AccountRow({
           <button
             onClick={onRemove}
             className="rounded-md p-1 text-muted hover:text-red-400 hover:bg-red-500/10 transition-colors"
-            title="Remove account"
+            title={
+              signerType === "tauri_keystore"
+                ? "Log this account out (asks whether its key stays on this computer)"
+                : "Remove account"
+            }
           >
             <Trash2 size={12} />
           </button>
@@ -387,10 +397,17 @@ function UpdateSection() {
     version,
     error,
     progress,
+    failedBefore,
+    installFailed,
     checkForUpdate,
     downloadAndInstall,
     relaunch,
   } = useAppUpdater(false);
+
+  // The app's own install did not work here, now or on an earlier try: say
+  // so, and where the installer is.
+  const earlierFailure = status === "available" ? failedBefore : null;
+  const installTrouble = Boolean(earlierFailure) || (status === "error" && installFailed);
 
   return (
     <div className="rounded-lg border border-border bg-panel p-4">
@@ -448,7 +465,7 @@ function UpdateSection() {
         {status === "downloading" && (
           <div className="flex w-full flex-col gap-1">
             <div className="flex items-center justify-between text-sm text-muted">
-              <span>Downloading...</span>
+              <span>{progress === 100 ? "Installing..." : "Downloading..."}</span>
               <span>{progress ?? 0}%</span>
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-faint">
@@ -488,6 +505,27 @@ function UpdateSection() {
           </div>
         )}
       </div>
+
+      {installTrouble && (
+        <div className="mt-3 space-y-1 text-xs text-muted">
+          {earlierFailure ? (
+            <>
+              <p>An earlier try to install it on this computer did not work:</p>
+              <p className="text-red-400">{earlierFailure}</p>
+            </>
+          ) : (
+            <p>You are still on the version you had.</p>
+          )}
+          <p>
+            {/* Opens in the system browser (`useExternalLinkHandler`). */}
+            You can also{" "}
+            <a href={DOWNLOADS_URL} target="_blank" rel="noreferrer" className="text-primary hover:underline">
+              download the installer
+            </a>{" "}
+            and run it yourself.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

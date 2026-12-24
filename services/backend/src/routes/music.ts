@@ -84,8 +84,10 @@ const browseAlbumsQuery = z.object({
   offset: offsetParam,
 });
 
+/** `<kind>:<pubkey>:<d>`: the address of the track played. Each one names
+ *  counters kept in Redis, so it is bounded and checked against the relay. */
 const playBody = z.object({
-  trackId: nonEmptyString,
+  trackId: z.string().regex(/^31683:[0-9a-f]{64}:[^\n]{0,256}$/),
 });
 
 const saveVersionBody = z.object({
@@ -442,6 +444,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(playBody, request.body, reply);
     if (!body) return;
 
+    if (!(await musicService.trackAddressExists(body.trackId))) return { data: { recorded: false } };
     const recorded = await musicService.recordPlay(body.trackId, pubkey);
     return { data: { recorded } };
   });

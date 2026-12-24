@@ -9,13 +9,58 @@
  *
  * `osNotifyMiddleware` is the only caller of `showOsNotification`. To notify,
  * dispatch `addNotification`; do not call this from a feature.
+ *
+ * Pacing, so a burst (a reconnect after sleep, a busy thread) is not a wall
+ * of banners: a group (a thread's replies, an author's posts) shows at most
+ * one banner a minute, or one every ten minutes when quiet; past three
+ * banners in ten seconds the rest are counted into one "N more" banner. Only
+ * a loud notification asks for attention (dock bounce, taskbar flash), once
+ * per spell away from the window. The bell and the app icon still count
+ * everything.
+ *
+ * Sound (Settings → Notifications → Sound) is for loud notifications only:
+ * the system's sound with the banner, or a short chime from the app when no
+ * banner is shown (the window is in front, or banners are off).
  */
+import type { InAppNotification, NotificationPreferences } from "@/store/slices/notificationSlice";
+import { profileCache } from "@/lib/nostr/profileCache";
+import { describeNotification, leadActor, nameOrKey } from "./notificationText";
 
-export interface OsNotification {
-  /** The in-app notification's id. A browser replaces an earlier one with the same id. */
+interface OsBanner {
+  /** The in-app notification's id, reported back on click. */
   id: string;
+  /** A banner with the same tag replaces the earlier one (browsers only). */
+  tag: string;
   title: string;
   body: string;
+  /** Loud: may ask for attention and play a sound. */
+  loud: boolean;
+  sound: boolean;
+}
+
+export const BURST_WINDOW_MS = 10_000;
+export const BURST_MAX = 3;
+export const LOUD_GROUP_GAP_MS = 60_000;
+export const QUIET_GROUP_GAP_MS = 10 * 60_000;
+const MAX_TRACKED_GROUPS = 200;
+/** The id a "N more notifications" banner reports on click: it opens nothing. */
+export const SUMMARY_ID = "os-summary";
+
+let recentBanners: number[] = [];
+let suppressed = 0;
+let summaryTimer: ReturnType<typeof setTimeout> | null = null;
+const lastBannerByGroup = new Map<string, number>();
+
+/** Test seam: forget the pacing state. */
+export function resetOsPacing(): void {
+  recentBanners = [];
+  suppressed = 0;
+  if (summaryTimer) clearTimeout(summaryTimer);
+  summaryTimer = null;
+  lastBannerByGroup.clear();
+  attentionRequested = false;
+  lastChime = 0;
+  audio = null;
 }
 
 type ClickHandler = (id: string) => void;
@@ -106,46 +151,164 @@ export function onOsNotificationClick(handler: ClickHandler): () => void {
   };
 }
 
-/**
- * Show an OS notification, unless the app's window has focus: the in-app
- * toast already covers that case.
- */
-export function showOsNotification(notification: OsNotification): void {
-  if (typeof document === "undefined" || document.hasFocus()) return;
+/** At most one chime this often, however many notifications arrive. */
+export const CHIME_GAP_MS = 2_000;
+let lastChime = 0;
+let audio: AudioContext | null = null;
 
+/** A short two-note chime, made by the page (no sound file to load). */
+function playChime(): void {
+  const now = Date.now();
+  if (now - lastChime < CHIME_GAP_MS) return;
+  lastChime = now;
+  const Ctx =
+    typeof window === "undefined"
+      ? undefined
+      : (window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext);
+  if (!Ctx) return;
+  try {
+    audio ??= new Ctx();
+    const ctx = audio;
+    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
+    const t = ctx.currentTime;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.08, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.4);
+    gain.connect(ctx.destination);
+    for (const [freq, start] of [
+      [880, 0],
+      [1318.5, 0.09],
+    ]) {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t + start);
+      osc.connect(gain);
+      osc.start(t + start);
+      osc.stop(t + 0.4);
+    }
+  } catch {
+    // No audio output: nothing to play.
+  }
+}
+
+/** The system sound a loud banner plays, by platform. */
+function systemSound(): string {
+  if (onMacOS()) return "Glass";
+  if (/Win/.test(navigator.platform)) return "IM";
+  return "message-new-instant"; // freedesktop sound theme
+}
+
+/**
+ * Tell the person about an in-app notification outside the app's window: a
+ * system banner while the window is not in front (the in-app toast covers
+ * the other case) and the pacing above lets it through, and a sound for a
+ * loud one when Sound is on.
+ */
+export function showOsNotification(
+  n: InAppNotification,
+  prefs?: Partial<Pick<NotificationPreferences, "sound" | "browserNotifications">>,
+): void {
+  if (typeof document === "undefined") return;
+  const loud = !n.quiet;
+  const sound = loud && prefs?.sound === true;
+  if (document.hasFocus() || prefs?.browserNotifications === false) {
+    if (sound) playChime();
+    return;
+  }
+  const now = Date.now();
+
+  if (n.groupKey) {
+    const last = lastBannerByGroup.get(n.groupKey);
+    const gap = n.quiet ? QUIET_GROUP_GAP_MS : LOUD_GROUP_GAP_MS;
+    if (last !== undefined && now - last < gap) return;
+    lastBannerByGroup.delete(n.groupKey);
+    lastBannerByGroup.set(n.groupKey, now);
+    if (lastBannerByGroup.size > MAX_TRACKED_GROUPS) {
+      lastBannerByGroup.delete(lastBannerByGroup.keys().next().value as string);
+    }
+  }
+
+  recentBanners = recentBanners.filter((t) => now - t < BURST_WINDOW_MS);
+  if (recentBanners.length >= BURST_MAX) {
+    suppressed += 1;
+    summaryTimer ??= setTimeout(showSummary, BURST_WINDOW_MS);
+    return;
+  }
+  recentBanners.push(now);
+
+  const actor = leadActor(n);
+  const profile = actor ? profileCache.getCached(actor) : null;
+  const text = describeNotification(n, nameOrKey(profile?.display_name || profile?.name, actor));
+  deliver({
+    id: n.id,
+    tag: n.groupKey ?? n.id,
+    title: text.title,
+    body: text.body,
+    loud,
+    sound,
+  });
+}
+
+function showSummary(): void {
+  summaryTimer = null;
+  const count = suppressed;
+  suppressed = 0;
+  if (count === 0 || typeof document === "undefined" || document.hasFocus()) return;
+  deliver({
+    id: SUMMARY_ID,
+    tag: SUMMARY_ID,
+    title: count === 1 ? "1 more notification" : `${count} more notifications`,
+    body: "Open The Wired to see them.",
+    loud: false,
+    sound: false,
+  });
+}
+
+function deliver(banner: OsBanner): void {
   if (inDesktopApp()) {
-    void showInDesktopApp(notification);
+    void showInDesktopApp(banner);
     return;
   }
 
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try {
-    const shown = new Notification(notification.title, {
-      body: notification.body,
+    const shown = new Notification(banner.title, {
+      body: banner.body,
       icon: "/favicon.svg",
-      tag: notification.id,
+      tag: banner.tag,
+      silent: !banner.sound,
     });
     shown.onclick = () => {
       window.focus();
       shown.close();
-      clickHandler?.(notification.id);
+      clickHandler?.(banner.id);
     };
   } catch {
     // Some browsers only allow notifications from a service worker.
   }
 }
 
-async function showInDesktopApp({ id, title, body }: OsNotification): Promise<void> {
+async function showInDesktopApp({ id, title, body, loud, sound }: OsBanner): Promise<void> {
   try {
     const plugin = await import("@tauri-apps/plugin-notification");
     if (!(await plugin.isPermissionGranted())) return;
-    plugin.sendNotification({ title, body, extra: { [CLICK_ID]: id } });
+    plugin.sendNotification({
+      title,
+      body,
+      extra: { [CLICK_ID]: id },
+      // Without a sound name the banner is silent on macOS and Windows.
+      ...(sound ? { sound: systemSound() } : null),
+    });
   } catch {
     return;
   }
   settleOnFocus();
   void trimDelivered(MAX_WAITING_ON_MACOS);
-  await requestAttention();
+  if (loud && !attentionRequested) {
+    attentionRequested = true;
+    await requestAttention();
+  }
 }
 
 /**
@@ -163,6 +326,8 @@ async function trimDelivered(keep: number): Promise<void> {
 }
 
 let awaitingFocus = false;
+/** Attention was asked for since the window last had focus. */
+let attentionRequested = false;
 
 /**
  * Once the window has focus again, what was raised while it was away is
@@ -177,6 +342,7 @@ function settleOnFocus(): void {
     "focus",
     () => {
       awaitingFocus = false;
+      attentionRequested = false;
       void withdrawAttention();
       void trimDelivered(0);
     },

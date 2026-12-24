@@ -1,13 +1,14 @@
 import { z } from "zod";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { eq, and, inArray, asc } from "drizzle-orm";
+import { eq, and, inArray, asc, sql } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
+import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
@@ -30,6 +31,28 @@ const pictureUrl = z
   .max(2048)
   .url()
   .refine((u) => u.startsWith("https://"), { message: "picture must be an https URL" });
+
+/** New space ids: what clients generate (hex, `e2e1-<hex>`), nothing that can
+ *  collide with a LiveKit room prefix. */
+const NEW_SPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const RESERVED_SPACE_IDS = new Set(["dm"]);
+
+/** Whether the relay holds a NIP-29 group under this id; `null` when the
+ *  check itself failed (the caller refuses rather than guess). */
+async function relayGroupExists(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.groups WHERE group_id = ${id} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch (err) {
+    // No relay schema (a backend test DB without it) is not a clash.
+    const e = err as { code?: string; cause?: { code?: string } };
+    if ((e.code ?? e.cause?.code) === "42P01") return false;
+    log.error({ err }, "relay group lookup failed");
+    return null;
+  }
+}
 
 const createSpaceBodySchema = z.object({
   id: nonEmptyString.max(128),
@@ -105,7 +128,17 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     for (const f of feedRows) {
       (feedsBySpace[f.spaceId] ??= []).push(f.pubkey);
     }
-    const { categoriesBySpace, revisionBySpace } = await channelLayoutService.layoutsForSpaces(spaceIds);
+    const [{ categoriesBySpace, revisionBySpace }, accessBySpace] = await Promise.all([
+      channelLayoutService.layoutsForSpaces(spaceIds),
+      loadSpaceAccess(spaceIds, pubkey, { categories: true }),
+    ]);
+    // Only the channels (and subfolders) this member may view.
+    const visibleBySpace = new Map(
+      spaceIds.map((id) => [
+        id,
+        visibleLayout(accessBySpace.get(id)!, channelsBySpace[id] ?? [], categoriesBySpace[id] ?? []),
+      ]),
+    );
 
     const result = spaceRows.map((s) => ({
       space: {
@@ -119,8 +152,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
         memberCount: s.memberCount ?? 0,
         listed: s.listed,
       },
-      channels: channelsBySpace[s.id] ?? [],
-      categories: categoriesBySpace[s.id] ?? [],
+      channels: visibleBySpace.get(s.id)?.channels ?? [],
+      categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
       feedPubkeys: feedsBySpace[s.id] ?? [],
     }));
@@ -195,7 +228,31 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       return { data: { id: body.id } };
     }
 
-    // Create branch. hostRelay is checked here only: re-registration (above)
+    // Create branch. A new id is plain ([A-Za-z0-9_-]): voice rooms are named
+    // `<spaceId>:<channelId>` and 1:1 call rooms `dm:<roomId>`, so a colon or
+    // the id `dm` would let a space's rooms overlap the calls'. Existing rows
+    // (the branch above) keep whatever id they have.
+    if (!NEW_SPACE_ID_RE.test(body.id) || RESERVED_SPACE_IDS.has(body.id.toLowerCase())) {
+      return reply.status(400).send({ error: "id: use letters, digits, '-' and '_'", code: "INVALID_SPACE_ID" });
+    }
+    // An id the relay already hosts as a NIP-29 group belongs to that group:
+    // the relay counts members of either world for the same id, so a platform
+    // space over it would hand its creator the group's history.
+    const groupExists = await relayGroupExists(body.id, request.log);
+    if (groupExists === null) {
+      return reply.status(503).send({
+        error: "Could not check the space id, try again",
+        code: "RELAY_CHECK_UNAVAILABLE",
+      });
+    }
+    if (groupExists) {
+      return reply.status(403).send({
+        error: "A space with this id already exists and is owned by someone else",
+        code: "SPACE_EXISTS",
+      });
+    }
+
+    // hostRelay is checked here only: re-registration (above)
     // never changes it, so a legacy row's value cannot block cache recovery.
     // Only the PUBLIC relay URL is exempt: RELAY_URL is the internal address
     // (ws://relay:7777 in production), which no member's client can reach.

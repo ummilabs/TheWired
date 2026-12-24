@@ -52,6 +52,7 @@ vi.mock("@/lib/nostr/loginFlow", () => ({ tryRestoreSession: () => Promise.resol
 vi.mock("@/features/settings/useEmbeddedRelayAutostart", () => ({ useEmbeddedRelayAutostart: () => {} }));
 vi.mock("@/hooks/useAppUpdater", () => ({
   useAppUpdater: () => ({ status: "idle", version: null, progress: 0, error: null }),
+  updateScreenIsDue: () => false,
 }));
 vi.mock("@/hooks/useZoomShortcuts", () => ({ useZoomShortcuts: () => {} }));
 vi.mock("@/components/ZoomIndicator", () => ({ ZoomIndicator: () => null }));

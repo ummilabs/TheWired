@@ -124,7 +124,9 @@ export function createAuthContext(opts: AuthContextOptions) {
       }
     }
 
-    if (pubkey.length === 64) {
+    // Lowercase hex only: identities are compared as strings everywhere (bans,
+    // roles, ownership), so `AB12…` must not pass as a second spelling of `ab12…`.
+    if (/^[0-9a-f]{64}$/.test(pubkey)) {
       (request as any).pubkey = pubkey;
       // Which of our apps this account uses (activity report). Throttled and
       // fire-and-forget inside; a missing or malformed header is a no-op.
@@ -133,6 +135,9 @@ export function createAuthContext(opts: AuthContextOptions) {
       } catch {
         // Informational only: never let it fail the request.
       }
+    } else if (pubkey) {
+      // Routes that read x-auth-pubkey directly must not see it either.
+      delete request.headers[AUTH_PUBKEY_HEADER];
     }
     done();
   };

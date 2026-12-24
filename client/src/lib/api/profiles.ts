@@ -1,3 +1,4 @@
+import { httpUrl, websiteUrl } from "@ishtarservices/core";
 import { api } from "./client";
 import type { Kind0Profile } from "../../types/profile";
 
@@ -26,18 +27,23 @@ export async function batchProfiles(pubkeys: string[], signal?: AbortSignal) {
   return api<CachedProfile[]>("/profiles/batch", { method: "POST", body: { pubkeys }, auth: false, signal });
 }
 
-/** Convert a backend CachedProfile into a client Kind0Profile + its version (created_at). */
+/** Convert a backend CachedProfile into a client Kind0Profile + its version (created_at).
+ *  The cache stores kind:0 fields raw, so the URL fields go through the same
+ *  gates as core's parseProfile: they land in href/src attributes. */
 export function cachedProfileToKind0(p: CachedProfile): { profile: Kind0Profile; createdAt: number } {
   const profile: Kind0Profile = {};
+  const picture = httpUrl(p.picture);
+  const banner = httpUrl(p.banner);
+  const website = websiteUrl(p.website);
   if (p.name) profile.name = p.name;
   if (p.displayName) profile.display_name = p.displayName;
-  if (p.picture) profile.picture = p.picture;
+  if (picture) profile.picture = picture;
   if (p.about) profile.about = p.about;
   if (p.nip05) profile.nip05 = p.nip05;
-  if (p.banner) profile.banner = p.banner;
+  if (banner) profile.banner = banner;
   if (p.lud16) profile.lud16 = p.lud16;
   if (p.lud06) profile.lud06 = p.lud06;
-  if (p.website) profile.website = p.website;
+  if (website) profile.website = website;
   const createdAt = p.createdAt ?? 0;
   if (createdAt > 0) profile.created_at = createdAt;
   return { profile, createdAt };

@@ -220,7 +220,7 @@
       "wired-a11y/icon-button-has-name": 1
     },
     "src/features/profile/NoteThreadPage.tsx": {
-      "wired-a11y/icon-button-has-name": 2
+      "wired-a11y/icon-button-has-name": 1
     },
     "src/features/profile/ProfileMusicTab.tsx": {
       "wired-a11y/icon-button-has-name": 2
@@ -289,9 +289,6 @@
     },
     "src/features/spaces/WelcomeChecklist.tsx": {
       "wired-a11y/icon-button-has-name": 2
-    },
-    "src/features/spaces/notes/NoteActionBar.tsx": {
-      "wired-a11y/icon-button-has-name": 1
     },
     "src/features/spaces/notes/ReplyComposer.tsx": {
       "wired-a11y/icon-button-has-name": 2

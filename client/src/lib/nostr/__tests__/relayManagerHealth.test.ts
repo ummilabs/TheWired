@@ -713,11 +713,12 @@ describe("relayManager — user-initiated requests get through a saturated cap",
 
     const standing = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop });
     expect(reqIds(ws)).not.toContain(standing);
-    expect(relayManager.getSubscriptionDelivery(standing)).toEqual({ relays: 1, sent: 0 });
+    expect(relayManager.getSubscriptionDelivery(standing)).toMatchObject({ relays: 1, sent: 0, sentUrls: [] });
 
     const page = relayManager.subscribe({ filters: [{ kinds: [1], until: 1000, limit: 30 }], onEvent: noop, priority: true });
     expect(reqIds(ws)).toContain(page);
-    expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 1, sent: 1 });
+    expect(relayManager.getSubscriptionDelivery(page)).toMatchObject({ relays: 1, sent: 1 });
+    expect(relayManager.getSubscriptionDelivery(page).sentUrls).toHaveLength(1);
     // It borrowed exactly one standing sub's slot…
     const parked = frames(ws, "CLOSE").map((m) => m[1] as string);
     expect(parked).toHaveLength(1);
@@ -770,7 +771,7 @@ describe("relayManager — user-initiated requests get through a saturated cap",
 
   it("reports sent: 0 when no relay is connected to take the request", () => {
     const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: true });
-    expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 0, sent: 0 });
+    expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 0, sent: 0, sentUrls: [] });
   });
 
   it("waitForReadRelay: true at once when connected, true when one connects in time, false otherwise", async () => {

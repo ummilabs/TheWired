@@ -6,16 +6,16 @@
       "gzip": 502784
     },
     "total:js": {
-      "raw": 6657024,
-      "gzip": 1951744
+      "raw": 6686720,
+      "gzip": 1972224
     },
     "total:css": {
       "raw": 156672,
       "gzip": 23552
     },
     "chunk:livekitClient.js": {
-      "raw": 619520,
-      "gzip": 160768
+      "raw": 648192,
+      "gzip": 167936
     },
     "chunk:hls.js": {
       "raw": 612352,

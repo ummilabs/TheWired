@@ -4,6 +4,10 @@
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./notices": "./src/notices/projectNotices.ts"
+  },
   "files": [
     "dist"
   ],
@@ -15,6 +19,10 @@
       ".": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.js"
+      },
+      "./notices": {
+        "types": "./dist/notices/projectNotices.d.ts",
+        "default": "./dist/notices/projectNotices.js"
       }
     }
   },
