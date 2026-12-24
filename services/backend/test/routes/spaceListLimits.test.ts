@@ -102,6 +102,62 @@ describe("a space's lists end where an order ends", () => {
   });
 });
 
+describe("items of a list that are made one after the other, or at once", () => {
+  const lists = {
+    roles: {
+      table: spaceRoles,
+      path: "roles",
+      body: { name: "new", permissions: [] },
+      row: (i: number) => ({ id: `n${i}`, spaceId: SPACE, name: `n${i}`, position: i }),
+    },
+    questions: {
+      table: onboardingQuestions,
+      path: "onboarding/questions",
+      body: { title: "New?" },
+      row: (i: number) => ({ id: `n${i}`, spaceId: SPACE, title: `n${i}`, position: i }),
+    },
+    answers: {
+      table: onboardingAnswers,
+      path: "onboarding/questions/genre/answers",
+      body: { label: "New" },
+      row: (i: number) => ({ id: `n${i}`, questionId: "genre", label: `n${i}`, position: i }),
+    },
+    "to-dos": {
+      table: onboardingTodoItems,
+      path: "onboarding/todos",
+      body: { title: "New" },
+      row: (i: number) => ({ id: `n${i}`, spaceId: SPACE, title: `n${i}`, position: i }),
+    },
+  };
+  /** The list with `count` items in it: positions 0 to count-1. */
+  async function listOf(name: keyof typeof lists, count: number) {
+    const { table, path, body, row } = lists[name];
+    if (name === "answers") await db.insert(onboardingQuestions).values({ id: "genre", spaceId: SPACE, title: "Genre?", position: 0 });
+    // The role that lets its creator add more stays, as the first.
+    if (name === "roles") await db.delete(spaceRoles).where(eq(spaceRoles.isAdmin, false));
+    await db.insert(table).values(fill(count, row).slice(name === "roles" ? 1 : 0) as never);
+    return {
+      table,
+      add: () => call("POST", path, body),
+      positions: async () => (await db.select({ position: table.position }).from(table)).map((r) => r.position).sort((a, b) => a - b),
+    };
+  }
+
+  it.each(Object.keys(lists) as Array<keyof typeof lists>)("%s: five at once for the last two places", async (name) => {
+    const { add, positions } = await listOf(name, MAX_ORDERED_ITEMS - 2);
+    const answers = await Promise.all(fill(5, add));
+    expect(answers.map((r) => r.statusCode).sort()).toEqual([200, 200, 400, 400, 400]);
+    expect(await positions()).toEqual(fill(MAX_ORDERED_ITEMS, (i) => i));
+  });
+
+  it.each(Object.keys(lists) as Array<keyof typeof lists>)("%s: a new one is last, also when others have gone", async (name) => {
+    const { table, add, positions } = await listOf(name, 4);
+    await db.delete(table).where(eq(table.id, "n1"));
+    expect((await add()).json().data).toMatchObject({ position: 4 });
+    expect(await positions()).toEqual([0, 2, 3, 4]);
+  });
+});
+
 describe("the fields of onboarding", () => {
   it("are bounded when an item is made and when it is changed", async () => {
     const question = (await call("POST", "onboarding/questions", { title: "t".repeat(300), description: "d".repeat(2000) })).json().data;

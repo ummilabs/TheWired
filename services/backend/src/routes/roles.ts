@@ -19,7 +19,7 @@ import {
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
 import { layoutActor, overrideGuard, sendLayoutError } from "../lib/layoutAuthority.js";
-import { MAX_ORDERED_ITEMS, orderedIds, validate, hexId, nonEmptyString, positiveInt } from "../lib/validation.js";
+import { orderedIds, validate, hexId, nonEmptyString, positiveInt } from "../lib/validation.js";
 
 const spaceIdParamsSchema = z.object({
   spaceId: nonEmptyString,
@@ -154,11 +154,6 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
         return reply.status(403).send({ error: "Only the space creator can create admin roles", code: "CREATOR_ONLY" });
       }
       if (!checkGrantable(rank, body.permissions, reply)) return;
-      if ((await roleService.listRoles(params.spaceId)).length >= MAX_ORDERED_ITEMS) {
-        return reply
-          .status(400)
-          .send({ error: `A space can have at most ${MAX_ORDERED_ITEMS} roles`, code: "ROLE_LIMIT" });
-      }
 
       const role = await roleService.createRole(params.spaceId, body);
       notifySpaceChanged(params.spaceId, "roles");

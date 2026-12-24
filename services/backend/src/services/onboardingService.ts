@@ -9,10 +9,12 @@ import {
   memberOnboardingState,
 } from "../db/schema/onboarding.js";
 import { spaceMembers } from "../db/schema/members.js";
+import { spaces } from "../db/schema/spaces.js";
 import { spaceRoles } from "../db/schema/permissions.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, asc, inArray } from "drizzle-orm";
 import { roleService } from "./roleService.js";
+import type { Executor } from "./membershipService.js";
 import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 // ── Types ───────────────────────────────────────────────────────────
@@ -101,9 +103,19 @@ async function todoInSpace(spaceId: string, todoId: string) {
   return t;
 }
 
-/** One more item may join a list that already has `count` of them. */
-function requireRoom(count: number, items: string) {
-  if (count >= MAX_ORDERED_ITEMS) throw new OnboardingError(`At most ${MAX_ORDERED_ITEMS} ${items}`, 400);
+/** Add to one of the space's lists, one writer at a time: two requests must
+ *  not both find room for the last item, or take the same position. */
+function addToSpace<T>(spaceId: string, add: (tx: Executor) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for("no key update");
+    return add(tx);
+  });
+}
+
+/** Where one more item goes in a list, which has an end. */
+function nextPosition(existing: Array<{ position: number }>, items: string): number {
+  if (existing.length >= MAX_ORDERED_ITEMS) throw new OnboardingError(`At most ${MAX_ORDERED_ITEMS} ${items}`, 400);
+  return Math.max(-1, ...existing.map((item) => item.position)) + 1;
 }
 
 /** Only members onboard: neither roles nor progress for anybody else. */
@@ -189,26 +201,24 @@ export const onboardingService = {
   },
 
   async createQuestion(spaceId: string, params: CreateQuestionParams) {
-    const existing = await db
-      .select()
-      .from(onboardingQuestions)
-      .where(eq(onboardingQuestions.spaceId, spaceId));
-    requireRoom(existing.length, "questions in a space");
-    const nextPosition = existing.length;
-
-    const id = nanoid(12);
-    const [question] = await db
-      .insert(onboardingQuestions)
-      .values({
-        id,
-        spaceId,
-        title: params.title,
-        description: params.description ?? null,
-        position: nextPosition,
-        required: params.required ?? false,
-        multiple: params.multiple ?? false,
-      })
-      .returning();
+    const [question] = await addToSpace(spaceId, async (tx) => {
+      const existing = await tx
+        .select({ position: onboardingQuestions.position })
+        .from(onboardingQuestions)
+        .where(eq(onboardingQuestions.spaceId, spaceId));
+      return tx
+        .insert(onboardingQuestions)
+        .values({
+          id: nanoid(12),
+          spaceId,
+          title: params.title,
+          description: params.description ?? null,
+          position: nextPosition(existing, "questions in a space"),
+          required: params.required ?? false,
+          multiple: params.multiple ?? false,
+        })
+        .returning();
+    });
 
     return { ...question, answers: [] };
   },
@@ -256,24 +266,22 @@ export const onboardingService = {
 
   async addAnswer(spaceId: string, questionId: string, params: CreateAnswerParams) {
     await questionInSpace(spaceId, questionId);
-    const existing = await db
-      .select()
-      .from(onboardingAnswers)
-      .where(eq(onboardingAnswers.questionId, questionId));
-    requireRoom(existing.length, "answers to a question");
-    const nextPosition = existing.length;
-
-    const id = nanoid(12);
-    const [answer] = await db
-      .insert(onboardingAnswers)
-      .values({
-        id,
-        questionId,
-        label: params.label,
-        emoji: params.emoji ?? null,
-        position: nextPosition,
-      })
-      .returning();
+    const [answer] = await addToSpace(spaceId, async (tx) => {
+      const existing = await tx
+        .select({ position: onboardingAnswers.position })
+        .from(onboardingAnswers)
+        .where(eq(onboardingAnswers.questionId, questionId));
+      return tx
+        .insert(onboardingAnswers)
+        .values({
+          id: nanoid(12),
+          questionId,
+          label: params.label,
+          emoji: params.emoji ?? null,
+          position: nextPosition(existing, "answers to a question"),
+        })
+        .returning();
+    });
 
     return { ...answer, mappings: [] };
   },
@@ -376,25 +384,23 @@ export const onboardingService = {
   },
 
   async createTodoItem(spaceId: string, params: CreateTodoParams) {
-    const existing = await db
-      .select()
-      .from(onboardingTodoItems)
-      .where(eq(onboardingTodoItems.spaceId, spaceId));
-    requireRoom(existing.length, "to-dos in a space");
-    const nextPosition = existing.length;
-
-    const id = nanoid(12);
-    const [item] = await db
-      .insert(onboardingTodoItems)
-      .values({
-        id,
-        spaceId,
-        title: params.title,
-        description: params.description ?? null,
-        linkChannelId: params.linkChannelId ?? null,
-        position: nextPosition,
-      })
-      .returning();
+    const [item] = await addToSpace(spaceId, async (tx) => {
+      const existing = await tx
+        .select({ position: onboardingTodoItems.position })
+        .from(onboardingTodoItems)
+        .where(eq(onboardingTodoItems.spaceId, spaceId));
+      return tx
+        .insert(onboardingTodoItems)
+        .values({
+          id: nanoid(12),
+          spaceId,
+          title: params.title,
+          description: params.description ?? null,
+          linkChannelId: params.linkChannelId ?? null,
+          position: nextPosition(existing, "to-dos in a space"),
+        })
+        .returning();
+    });
 
     return item;
   },
