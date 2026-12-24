@@ -8,7 +8,7 @@ import { publishSigned, signWith } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { deleteEvent, deleteAddressableEvent } from "@/lib/db/eventStore";
 import { removeLocalEventId, getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
-import { deleteMusic } from "@/lib/api/music";
+import { deleteMusic } from "@/lib/api/deleteMusic";
 import { removeCachedAudio } from "@/lib/db/audioCache";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
 import { signerForRelease, type ReleaseSigner } from "./sharedKey/ownership";

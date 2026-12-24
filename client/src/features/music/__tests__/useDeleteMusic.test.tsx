@@ -30,10 +30,7 @@ vi.mock("@/lib/nostr/publish", () => {
     publishExisting: vi.fn(),
   };
 });
-vi.mock("@/lib/api/music", async (original) => ({
-  ...(await original<typeof import("@/lib/api/music")>()),
-  deleteMusic: h.deleteMusic,
-}));
+vi.mock("@/lib/api/deleteMusic", () => ({ deleteMusic: h.deleteMusic }));
 vi.mock("../ArtistZapButton", () => ({ useArtistZap: () => ({}) }));
 vi.mock("@/features/profile/useProfileShowcase", () => ({
   useProfileShowcase: () => ({ isInShowcase: () => false }),
