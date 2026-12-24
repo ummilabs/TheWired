@@ -50,6 +50,15 @@ describe("mutedBy", () => {
     }
   });
 
+  it("a hashtag whose letters carry marks: read to its end", () => {
+    for (const tag of ["हिन्दी", "เที่ยว", "café"]) {
+      expect(mutedBy(post({ content: `one #${tag} two` }), rules(hashtag(tag))), tag).toBe("hashtag");
+      // A part of it is another hashtag, and none starts right after a mark.
+      expect(mutedBy(post({ content: `one #${tag} two` }), rules(hashtag(tag[0]))), tag).toBeNull();
+      expect(mutedBy(post({ content: `${tag}#ads` }), rules(hashtag("ads"))), tag).toBeNull();
+    }
+  });
+
   it("a word: anywhere in the text, whatever its case", () => {
     const r = rules(word("Spoiler"), word("the end"));
     expect(mutedBy(post({ content: "no SPOILERS please" }), r)).toBe("word");
@@ -74,6 +83,14 @@ describe("mutedBy", () => {
     }
     expect(mutedBy(post({ content: `${id} at the cafe` }), r)).toBe("word");
     expect(mutedBy(post({ content: "https://files.example/cafe.png" }), r)).toBe("word");
+  });
+
+  it("a key, an id or a file hash that is muted as a word is found", () => {
+    const npub = `npub1${"q".repeat(58)}`;
+    for (const muted of [npub, `nostr:${npub}`, TROLL.toUpperCase(), `${TROLL}.png`]) {
+      expect(mutedBy(post({ content: `see nostr:${npub} and https://files.example/${TROLL}.png` }), rules(word(muted))), muted).toBe("word");
+      expect(mutedBy(post({ content: `see nostr:npub1${"p".repeat(58)}` }), rules(word(muted))), muted).toBeNull();
+    }
   });
 
   it("content that is data has no words: follow lists, reposts, reactions, zap receipts", () => {

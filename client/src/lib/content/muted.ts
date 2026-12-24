@@ -63,8 +63,10 @@ const WORDLESS: ReadonlySet<number | undefined> = new Set([3, 6, 7, 16, 9735]);
 const READ_TAGS: ReadonlySet<string> = new Set(["title", "summary", "subject", "option"]);
 /** Keys, ids and file hashes contain short words by accident. */
 const MACHINE_TEXT = /(?:nostr:)?\w{32,}/gi;
+/** A muted word that holds such text itself is looked for there as well. */
+const IS_LONG = /\w{32}/;
 /** Not the fragment of a link: "/#name", "page#name". */
-const HASHTAG = /(?:^|[^\p{L}\p{N}_/])#([\p{L}\p{N}_]+)/gu;
+const HASHTAG = /(?:^|[^\p{L}\p{M}\p{N}_/])#([\p{L}\p{M}\p{N}_]+)/gu;
 
 /**
  * Why `event` is hidden, or null. `text` is what is shown of it, where that is
@@ -92,8 +94,9 @@ export function mutedBy(event: Written, rules: MuteRules, text = event.content):
   }
   if (rules.words.length > 0) {
     const read = tags.filter((t) => READ_TAGS.has(t[0])).map((t) => t[t.length - 1]);
-    const words = [text, ...read].join("\n").replace(MACHINE_TEXT, " ").toLowerCase();
-    if (rules.words.some((w) => words.includes(w))) return "word";
+    const all = [text, ...read].join("\n").toLowerCase();
+    const words = all.replace(MACHINE_TEXT, " ");
+    if (rules.words.some((w) => (IS_LONG.test(w) ? all : words).includes(w))) return "word";
   }
   return null;
 }
