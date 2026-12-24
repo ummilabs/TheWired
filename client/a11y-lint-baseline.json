@@ -315,10 +315,6 @@
     },
     "src/features/wallet/ZapListModal.tsx": {
       "wired-a11y/icon-button-has-name": 1
-    },
-    "src/features/wallet/ZapModal.tsx": {
-      "jsx-a11y/label-has-associated-control": 1,
-      "wired-a11y/icon-button-has-name": 1
     }
   }
 }

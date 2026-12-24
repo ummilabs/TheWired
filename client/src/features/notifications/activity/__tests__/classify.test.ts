@@ -101,7 +101,7 @@ describe("classifyActivity", () => {
     expect(classifyActivity(ev(1, [["e", "nope", "", "reply"], ["p", ME]], "x"), ME, authorOf)?.kind).toBe("mention");
   });
 
-  it("does not decide zap receipts (they need the zap gate)", () => {
+  it("does not decide zap receipts (verifyZap does)", () => {
     expect(classifyActivity(ev(9735, [["p", ME]]), ME, authorOf)).toBeNull();
   });
 });

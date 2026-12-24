@@ -127,7 +127,8 @@ and a relay given up on this session never answer.
 
 A zap receipt counts only when its embedded request is validly signed by the
 zapper, the amounts agree, and the receipt is signed by the provider behind
-my own Lightning address. While only a saved copy of my profile is known
+my own Lightning address (`lib/lightning/verifiedZap.ts`, the check behind the
+zap numbers too). While only a saved copy of my profile is known
 (the relays have not answered for it yet), an unclear receipt is held, for at
 most ten minutes, rather than dropped.
 
