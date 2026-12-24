@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { db } from "../db/connection.js";
 import { notificationPreferences, watchedBy } from "../db/schema/notifications.js";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { validate, hexId } from "../lib/validation.js";
 
 const spaceMode = z.enum(["all", "mentions", "nothing"]);
@@ -157,6 +157,17 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
             ...(body.everyone !== undefined && { everyone: body.everyone }),
             ...(body.everyoneMutedSpaces !== undefined && { everyoneMutedSpaces: body.everyoneMutedSpaces }),
             ...(body.spaceMuteUntil !== undefined && { spaceMuteUntil: body.spaceMuteUntil }),
+            // A client that only knows the plain list: mutes that already ran
+            // out leave the map, or they would outrank the mute it just wrote.
+            ...(body.mutedSpaces !== undefined &&
+              body.spaceMuteUntil === undefined && {
+                spaceMuteUntil: sql`COALESCE((
+                  SELECT jsonb_object_agg(m.key, m.value)
+                  FROM jsonb_each(${notificationPreferences.spaceMuteUntil}) AS m
+                  WHERE m.value = 'null'::jsonb
+                     OR (m.value #>> '{}')::bigint > ${Math.floor(Date.now() / 1000)}::bigint
+                ), '{}'::jsonb)`,
+              }),
             ...(body.spaceModes !== undefined && { spaceModes: body.spaceModes }),
             ...(watched !== undefined && { watchedPubkeys: watched }),
             ...(body.dndUntil !== undefined && { dndUntil: body.dndUntil }),
