@@ -129,6 +129,40 @@ func TestAuthFailGuard_WindowExpiry(t *testing.T) {
 	}
 }
 
+// TestAuthFailGuard_SlowFailureKeepsOtherCounts confirms that a request which
+// takes minutes to fail doesn't clear the counts of everybody else.
+func TestAuthFailGuard_SlowFailureKeepsOtherCounts(t *testing.T) {
+	g := NewAuthFailGuard(2)
+	now := timeNowForTest()
+	g.clock = func() time.Time { return now }
+
+	request := func(ip string) *http.Request {
+		req := httptest.NewRequest("GET", "http://localhost:9080/api/spaces", nil)
+		req.RemoteAddr = ip + ":5555"
+		req.Header.Set("Authorization", "Nostr deadbeef")
+		return req
+	}
+
+	// While the slow request is being handled, three minutes pass and another
+	// client uses up its budget.
+	slow := g.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		now = now.Add(3 * time.Minute)
+		g.recordFailure("203.0.113.21", now)
+		g.recordFailure("203.0.113.21", now)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	slow.ServeHTTP(httptest.NewRecorder(), request("203.0.113.20"))
+
+	rr := httptest.NewRecorder()
+	g.Middleware(handlerReturning401()).ServeHTTP(rr, request("203.0.113.21"))
+	if rr.Code != http.StatusTooManyRequests {
+		t.Errorf("a client over its budget must stay blocked, got %d", rr.Code)
+	}
+	if failures := g.window.cur["203.0.113.20"]; failures != 1 {
+		t.Errorf("the slow request's own failure should be counted once, got %d", failures)
+	}
+}
+
 // timeNowForTest returns a fixed reference time. We avoid time.Now() in the
 // window-math tests so they're deterministic; the Middleware uses time.Now()
 // itself, which the integration-style tests above exercise.
