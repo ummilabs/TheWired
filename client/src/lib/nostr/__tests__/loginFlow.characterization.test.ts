@@ -1606,7 +1606,7 @@ describe("relay status bridge", () => {
       [
         "publishOutbox.handleOK("#1", true, "wss://a.example")",
         "publishOutbox.handleOK("#2", false, "wss://a.example")",
-        "handlePotentialKick("#2", false, "restricted: not a member")",
+        "handlePotentialKick("#2", false, "restricted: not a member", "wss://a.example")",
         "dispatch relays/addRelay {"url":"wss://a.example","status":"connecting","mode":"read","latencyMs":42,"eventCount":7}",
         "dispatch relays/setRelayStatus {"url":"wss://a.example","status":"connected"}",
         "dispatch relays/updateLatency {"url":"wss://a.example","latencyMs":42}",

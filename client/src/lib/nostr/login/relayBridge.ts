@@ -24,7 +24,7 @@ export function wireRelayStatusBridge(): void {
         // Reactive kick detection: if the relay rejected this event because
         // we're no longer a member, sync membership and clean up locally.
         // No-op for any other rejection.
-        void handlePotentialKick(eventId, success, message);
+        void handlePotentialKick(eventId, success, message, relayUrl);
       }
     },
     onStatusChange: (url, status, error) => {
