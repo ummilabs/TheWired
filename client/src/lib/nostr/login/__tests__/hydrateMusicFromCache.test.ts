@@ -68,4 +68,17 @@ describe("music at login, from the cache", () => {
     expect(pending[id(102_099)]).toEqual([OTHER]);
     expect(pending[id(100_000)]).toBeUndefined();
   });
+
+  // The login waits for this step, and anybody can write such a deletion.
+  it("is not stopped by a deletion that names a word every object knows", async () => {
+    const words = ["constructor", "__proto__", "toString"];
+    await putEvents([event({ id: id(1), kind: 5, pubkey: OTHER, tags: words.map((w) => ["e", w]) })]);
+    await hydrateMusicFromCache(ME);
+    // Another account in the same run, with that deletion no longer cached.
+    await (await getDB()).clear("events");
+    await putEvents([event({ id: id(2), kind: 5, tags: [["e", id(3)]] }), track(8)]);
+    await hydrateMusicFromCache(ME);
+    expect(store.getState().events.pendingDeletions[id(3)]).toEqual([ME]);
+    expect(Object.keys(store.getState().music.tracks)).toEqual([`31683:${ME}:t8`]);
+  });
 });

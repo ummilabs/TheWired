@@ -30,8 +30,8 @@ import { clearProjectKeySession } from "../../../features/music/sharedKey/projec
 import { clearMediaGrant } from "../../media/mediaGrant";
 import { musicTokenCache } from "../../cache/tokenCache";
 import { abandonMediaSessions } from "../../webrtc/mediaSession";
-import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { forgetDrafts } from "../../../features/drafts/messageDrafts";
+import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { loginState } from "./state";
 import { closeSignerIfRemote } from "./signerSession";
 
