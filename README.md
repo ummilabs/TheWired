@@ -302,6 +302,7 @@ TheWiredV1/
 │   │   │   ├── emoji/             # Emoji picker, custom emoji sets
 │   │   │   ├── friends/           # Friends Feed virtual space (follow list aggregation, feed prefs)
 │   │   │   ├── identity/          # Login, multi-account switcher, profile card
+│   │   │   ├── links/             # Links that open the app (nostr:, thewired:)
 │   │   │   ├── listenTogether/    # Synced playback sessions (now playing, vote-skip, DJ transfer)
 │   │   │   ├── longform/          # Kind:30023 article reader + rich editor (drafts stay local in IndexedDB)
 │   │   │   ├── media/             # Video playback (HLS via hls.js) + shared MediaStage tile layout for calls/voice

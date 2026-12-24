@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
+import { useState, useCallback, useRef, useEffect, type FormEvent, type KeyboardEvent } from "react";
 import { Send, Paperclip, Check, Smile } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Button } from "@/components/ui/Button";
@@ -8,6 +8,7 @@ import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
 import { FormattingToolbar } from "@/components/content/FormattingToolbar";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { GifPreview } from "@/components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker } from "@/components/chat/lazyPickers";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
@@ -16,13 +17,6 @@ import type { UploadedAttachment } from "@/hooks/useFileUpload";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { GifItem } from "@/types/emoji";
 import type { EmojiSelectResult } from "@/components/chat/EmojiPicker";
-
-const LazyGifPicker = lazy(() =>
-  import("@/components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("@/components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
 
 interface DMInputProps {
   /** `encrypted` = attachments uploaded as kind-15 ciphertext (their URLs are
@@ -366,12 +360,10 @@ export function DMInput({
         onClose={() => setShowGifPicker(false)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[360px] h-[420px] max-h-[var(--popover-max-h,420px)] rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyGifPicker
-            onSelect={handleGifSelect}
-            onClose={() => setShowGifPicker(false)}
-          />
-        </Suspense>
+        <LazyGifPicker
+          onSelect={handleGifSelect}
+          onClose={() => setShowGifPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Emoji Picker */}
@@ -381,12 +373,10 @@ export function DMInput({
         onClose={() => setShowEmojiPicker(false)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[352px] h-[435px] max-h-[var(--popover-max-h,435px)] rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyEmojiPicker
-            onEmojiSelect={handleEmojiPickerSelect}
-            onClose={() => setShowEmojiPicker(false)}
-          />
-        </Suspense>
+        <LazyEmojiPicker
+          onEmojiSelect={handleEmojiPickerSelect}
+          onClose={() => setShowEmojiPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Attachment previews */}

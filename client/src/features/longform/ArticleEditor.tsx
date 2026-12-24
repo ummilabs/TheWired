@@ -1,7 +1,9 @@
-import { useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Send, Pilcrow, Code, Eye } from "lucide-react";
 import { nanoid } from "nanoid";
 import { nip19 } from "nostr-tools";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { lazyView } from "@/components/ui/lazyView";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { useAppSelector } from "@/store/hooks";
@@ -36,8 +38,11 @@ const VISIBILITY_BY_CONTEXT_KEY: Record<string, ArticleVisibility> = {
 };
 
 // ProseMirror is heavy — only load the WYSIWYG surface when the editor opens.
-const RichArticleEditor = lazy(() =>
-  import("./RichArticleEditor").then((m) => ({ default: m.RichArticleEditor })),
+const RichArticleEditor = lazyView(
+  () => import("./RichArticleEditor").then((m) => ({ default: m.RichArticleEditor })),
+  <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border/60">
+    <Loader2 size={18} className="animate-spin text-muted" />
+  </div>,
 );
 
 /** External prefill for a new article (e.g. AI output handed to the editor). */
@@ -434,13 +439,7 @@ export function ArticleEditor({
 
             {/* Body editor — WYSIWYG (default) or raw Markdown source */}
             {view === "rich" ? (
-              <Suspense
-                fallback={
-                  <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border/60">
-                    <Loader2 size={18} className="animate-spin text-muted" />
-                  </div>
-                }
-              >
+              <ErrorBoundary label="rich-article-editor" className="min-h-[360px] rounded-xl border border-border/60">
                 <RichArticleEditor
                   value={content}
                   onChange={setContent}
@@ -448,7 +447,7 @@ export function ArticleEditor({
                   onUploaded={recordUpload}
                   placeholder="Write your article — use the toolbar to format, or paste images directly."
                 />
-              </Suspense>
+              </ErrorBoundary>
             ) : (
               <div className="overflow-hidden rounded-xl border border-border/60">
                 <ArticleToolbar

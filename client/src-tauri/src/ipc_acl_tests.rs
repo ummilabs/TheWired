@@ -135,6 +135,22 @@ fn the_dev_and_production_origins_get_the_same_plugin_permissions() {
 }
 
 #[test]
+fn the_page_has_no_file_system_permission() {
+    // The page needs the bytes of an attachment dropped on it and nothing else:
+    // `dropped_file_read` gives it those and checks the path itself. A
+    // permission of the file system plugin would open more than that.
+    for file in [
+        include_str!("../capabilities/default.json"),
+        include_str!("../capabilities/localhost.json"),
+        include_str!("../capabilities/app-commands.json"),
+    ] {
+        let granted: Vec<String> =
+            permission_ids(file).into_iter().filter(|id| id.starts_with("fs:")).collect();
+        assert!(granted.is_empty(), "capability {} grants {granted:?}", capability(file)["identifier"]);
+    }
+}
+
+#[test]
 fn commands_are_granted_on_the_dev_origin_and_only_the_production_origin() {
     let cap = capability(include_str!("../capabilities/app-commands.json"));
     let plugins = capability(include_str!("../capabilities/localhost.json"));
