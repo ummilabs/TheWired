@@ -12,6 +12,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { Button } from "@/components/ui/Button";
 import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
+import { isInputMethodKey } from "@/components/content/useListKeys";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
 import { FormattingToolbar } from "@/components/content/FormattingToolbar";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
@@ -195,6 +196,7 @@ export function MessageComposer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isInputMethodKey(e.nativeEvent)) return;
     if (e.key === "Escape" && editing) {
       e.preventDefault();
       onEditCancel?.();

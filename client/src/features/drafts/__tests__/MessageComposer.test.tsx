@@ -261,6 +261,28 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
     }
   });
 
+  // Japanese and Chinese are typed as sounds, and Enter accepts the words made
+  // of them; Escape goes back to the sounds.
+  it.each([
+    ["while they are being chosen", { isComposing: true }],
+    ["in WebKit, which reports that Enter after they were", { keyCode: 229 }],
+  ])("does not take the Enter that accepts words for the one that sends, %s", (_when, more) => {
+    const { unmount } = show();
+    type("こんにちは");
+    expect(press("Enter", more)).toBe(true);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue("こんにちは");
+    press("Enter");
+    expect(sent().content).toBe("こんにちは");
+    unmount();
+
+    show({ editingMessage: message });
+    expect(press("Enter", more)).toBe(true);
+    expect(press("Escape", more)).toBe(true);
+    expect(calls.onEditSubmit).not.toHaveBeenCalled();
+    expect(calls.onEditCancel).not.toHaveBeenCalled();
+  });
+
   it("sends nothing when there is nothing, not yet or not here", () => {
     const { unmount } = show();
     type("   ");

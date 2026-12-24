@@ -53,7 +53,7 @@ describe.each([names, emojis])("the list of $list", ({ element, entries, marked,
     const view = renderWithProviders(page(query), { store });
     return (next: string) => view.rerender(page(next));
   }
-  const press = (key: string) => fireEvent.keyDown(screen.getByRole("textbox"), { key });
+  const press = (key: string, more: object = {}) => fireEvent.keyDown(screen.getByRole("textbox"), { key, ...more });
   /** The entry that Enter would pick. */
   const active = () =>
     screen.getAllByRole("button").filter((b) => b.className.split(" ").includes(marked)).map((b) => b.textContent);
@@ -102,6 +102,18 @@ describe.each([names, emojis])("the list of $list", ({ element, entries, marked,
     expect(heard).not.toHaveBeenCalled();
     expect(press("u")).toBe(true);
     expect(heard.mock.calls).toEqual([["u"]]);
+  });
+
+  // Enter accepts a Japanese or Chinese word, the arrows choose one.
+  it.each([
+    ["while a word is being converted", { isComposing: true }],
+    ["in WebKit, which reports the last of them after that", { keyCode: 229 }],
+  ])("leaves the keys of an input method alone %s", (_when, more) => {
+    show("pa");
+    for (const key of ["ArrowDown", "Enter", "Tab", "Escape"]) expect(press(key, more)).toBe(true);
+    expect(active()).toEqual([first]);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("leaves every key to the text box when it has nothing to show", () => {
