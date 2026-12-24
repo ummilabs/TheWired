@@ -2,6 +2,7 @@ mod app_update;
 mod background;
 mod build_target;
 mod cloudflared;
+mod dropped_files;
 #[cfg(test)]
 mod ipc_acl_tests;
 mod keystore;
@@ -207,7 +208,9 @@ pub fn run() {
         .manage(tunnel::TunnelState::default())
         .manage(llm::LlmState::default())
         .manage(background::BackgroundState::default())
+        .manage(dropped_files::DroppedFiles::default())
         .on_window_event(background::on_window_event)
+        .on_window_event(dropped_files::on_window_event)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(move |_webview, url| {
@@ -221,7 +224,6 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
@@ -328,6 +330,7 @@ pub fn run() {
             app_update::app_update_check,
             app_update::app_update_install,
             build_target::app_build_target,
+            dropped_files::dropped_file_read,
         ])
         .build(context)
         .expect("error while running tauri application");

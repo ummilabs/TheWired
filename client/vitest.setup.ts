@@ -80,14 +80,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 // Tauri plugin mocks
-vi.mock("@tauri-apps/plugin-fs", () => ({
-  readTextFile: vi.fn().mockRejectedValue(new Error("Not in Tauri")),
-  writeTextFile: vi.fn().mockRejectedValue(new Error("Not in Tauri")),
-  exists: vi.fn().mockResolvedValue(false),
-  mkdir: vi.fn().mockResolvedValue(undefined),
-  BaseDirectory: { AppData: 0 },
-}));
-
 vi.mock("@tauri-apps/plugin-http", () => ({
   fetch: vi.fn().mockRejectedValue(new Error("Not in Tauri")),
 }));
