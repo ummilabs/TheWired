@@ -6,6 +6,7 @@ pub mod group_store;
 pub mod membership_source;
 pub mod moderation;
 pub mod pool;
+pub mod slow_mode;
 pub mod space_membership;
 pub mod space_permissions;
 

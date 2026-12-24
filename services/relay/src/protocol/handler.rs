@@ -10,6 +10,7 @@ use crate::nostr::membership_gate::{
     distinct_h_tags, evaluate_publish_gate, SpaceMembership,
 };
 use crate::nostr::moderation_gate;
+use crate::nostr::post_rules::{slow_mode_refusal, SlowMode};
 use crate::nostr::report_gate;
 use crate::nostr::verify::verify_event;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate, WrapIntake, WrapIntakeGate};
@@ -663,13 +664,15 @@ async fn handle_event(
         && !mstate.put_back
         && crate::nostr::membership_gate::requires_h_membership_check(event.kind)
     {
-        // Where the author is posting, and when: a mute can cover one channel.
+        // What the author is posting, where, and when: a mute can cover one
+        // channel, and a channel has settings of its own.
         let posting = crate::nostr::channel_gate::Posting::of(&event);
         let now = wrap_gate::unix_now();
         // Resolve each distinct id once (at most MAX_H_TAGS — enforced above).
         let mut statuses: Vec<SpaceMembership> = Vec::with_capacity(h_tags.len());
+        let mut slowed: Vec<SlowMode> = Vec::new();
         for h in &h_tags {
-            let status = state.pool.space_membership(h, &event.pubkey, &posting, now)
+            let standing = state.pool.space_membership(h, &event.pubkey, &posting, now)
                 .await
                 .unwrap_or_else(|e| {
                     // Fail closed: a DB error during the gate check rejects
@@ -680,9 +683,10 @@ async fn handle_event(
                         pubkey = log_prefix(&event.pubkey),
                         "Membership lookup failed; rejecting publish",
                     );
-                    SpaceMembership::NonMember
+                    SpaceMembership::NonMember.into()
                 });
-            statuses.push(status);
+            statuses.push(standing.membership);
+            slowed.extend(standing.slow_mode);
         }
         if let Some(reason) = evaluate_publish_gate(&event, &statuses).refusal() {
             // Name the space that failed the check (first one the author is not
@@ -707,6 +711,27 @@ async fn handle_event(
                 r#"["OK","{}",false,"{}"]"#,
                 event.id, reason
             )];
+        }
+        // Slow mode comes last: only what is about to be stored takes a turn.
+        if !slowed.is_empty() {
+            match state.pool.claim_slow_mode(&event, posting.edits.as_deref(), &slowed).await {
+                Ok(None) => {}
+                Ok(Some(until)) => {
+                    let reason = slow_mode_refusal(until, now);
+                    tracing::info!(
+                        pubkey = log_prefix(&event.pubkey),
+                        channel_id = %slowed[0].channel,
+                        kind = event.kind,
+                        until,
+                        "Rejected publish: slow mode",
+                    );
+                    return vec![format!(r#"["OK","{}",false,"{}"]"#, event.id, reason)];
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, event_id = log_prefix(&event.id), "Slow mode lookup failed");
+                    return vec![format!(r#"["OK","{}",false,"error: could not check slow mode"]"#, event.id)];
+                }
+            }
         }
     }
 

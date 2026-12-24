@@ -132,7 +132,9 @@ pub async fn setup_test_pool() -> Result<PgPool, String> {
                 type TEXT NOT NULL,
                 label TEXT NOT NULL DEFAULT '',
                 position INTEGER NOT NULL DEFAULT 0,
-                is_default BOOLEAN NOT NULL DEFAULT false
+                is_default BOOLEAN NOT NULL DEFAULT false,
+                admin_only BOOLEAN NOT NULL DEFAULT false,
+                slow_mode_seconds INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE app.space_roles (
                 id TEXT PRIMARY KEY,
@@ -239,6 +241,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.deleted_events,
             relay.deleted_addresses,
             relay.community_authors,
+            relay.slow_mode_posts,
             app.nip05_identities,
             app.push_devices,
             app.space_members,

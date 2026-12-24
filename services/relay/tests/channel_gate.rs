@@ -389,13 +389,14 @@ mod live {
 
         let (mut m_tx, mut m_rx) = reader(&url, &w.member, "m").await;
         let (_mod_tx, mut mod_rx) = reader(&url, &w.moderator, "mod").await;
-        let (mut a_tx, mut a_rx) = reader(&url, &w.author, "a").await;
+        let (mut a_tx, mut a_rx) = reader(&url, &w.owner, "a").await;
 
-        // A staff message reaches the moderator, not the member; the general
-        // one after it reaches both (so the member's socket is live).
-        let staff = chat(&w.author, STAFF, "staff only");
+        // The owner posts: they may anywhere. A staff message reaches the
+        // moderator, not the member; the general one after it reaches both (so
+        // the member's socket is live).
+        let staff = chat(&w.owner, STAFF, "staff only");
         publish(&mut a_tx, &mut a_rx, &staff).await;
-        let general = chat(&w.author, GENERAL, "hello");
+        let general = chat(&w.owner, GENERAL, "hello");
         publish(&mut a_tx, &mut a_rx, &general).await;
         assert_eq!(next_live(&mut mod_rx, "mod").await.as_deref(), Some(staff.id.as_str()));
         assert_eq!(next_live(&mut mod_rx, "mod").await.as_deref(), Some(general.id.as_str()));
@@ -413,9 +414,9 @@ mod live {
         );
         let (mut i_tx, mut i_rx) = reader(&url, &ingest, "i").await;
         publish(&mut i_tx, &mut i_rx, &nudge).await;
-        let hidden_now = chat(&w.author, GENERAL, "after the change");
+        let hidden_now = chat(&w.owner, GENERAL, "after the change");
         publish(&mut a_tx, &mut a_rx, &hidden_now).await;
-        let random = chat(&w.author, RANDOM, "random");
+        let random = chat(&w.owner, RANDOM, "random");
         publish(&mut a_tx, &mut a_rx, &random).await;
         // The member's next live chat is #random, not the hidden #general one.
         let mut seen = Vec::new();
@@ -449,13 +450,13 @@ mod live {
         // Not a member yet when they AUTH.
         let t0 = Instant::now();
         let (_n_tx, mut n_rx) = reader(&url, &newcomer, "n").await;
-        let (mut a_tx, mut a_rx) = reader(&url, &w.author, "a").await;
+        let (mut a_tx, mut a_rx) = reader(&url, &w.owner, "a").await;
         let (mut i_tx, mut i_rx) = reader(&url, &ingest, "i").await;
 
         // A space event passes the socket 8 s later: its space view is read
         // now (member of nothing).
         sleep(Duration::from_secs(8)).await;
-        let first = chat(&w.author, GENERAL, "before the join");
+        let first = chat(&w.owner, GENERAL, "before the join");
         publish(&mut a_tx, &mut a_rx, &first).await;
         let t1 = Instant::now();
         assert_eq!(next_live(&mut n_rx, "n").await, None, "a non-member was sent a space event");
@@ -482,15 +483,15 @@ mod live {
         // 30 s after AUTH, inside 30 s of the view: where the two caches used
         // to disagree.
         tokio::time::sleep_until(t0 + Duration::from_secs(31)).await;
-        let staff = chat(&w.author, STAFF, "staff only, after the join");
+        let staff = chat(&w.owner, STAFF, "staff only, after the join");
         publish(&mut a_tx, &mut a_rx, &staff).await;
         assert_eq!(next_live(&mut n_rx, "n").await, None, "a hidden channel was sent live to a new member");
 
         // Once the view is re-read the join applies: #general arrives, #staff doesn't.
         tokio::time::sleep_until(t1 + Duration::from_secs(31)).await;
-        let staff_later = chat(&w.author, STAFF, "staff only, later");
+        let staff_later = chat(&w.owner, STAFF, "staff only, later");
         publish(&mut a_tx, &mut a_rx, &staff_later).await;
-        let general = chat(&w.author, GENERAL, "general, later");
+        let general = chat(&w.owner, GENERAL, "general, later");
         publish(&mut a_tx, &mut a_rx, &general).await;
         assert_eq!(next_live(&mut n_rx, "n").await.as_deref(), Some(general.id.as_str()));
     }

@@ -32,6 +32,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::nostr::event::Event;
 use crate::nostr::mod_delete::ChannelRef;
+use crate::nostr::post_rules::{self, Act};
 
 /// Kinds that clients file under the default chat channel when untagged
 /// (`indexIntoChatChannel` in the client's pipeline): chat and polls.
@@ -96,17 +97,24 @@ fn channel_of(event: &Event) -> Option<&str> {
 /// and poll votes.
 pub const ANSWER_KINDS: [i32; 2] = [7, 1018];
 
-/// Where an event is being posted, for rules about its author (a mute in one
-/// channel).
+/// What an event posts, and where, for rules about its author: a mute in one
+/// channel, and the limits of `post_rules`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Posting {
     /// The channel it names or is filed under: the same reading as
     /// [`channel_visible`]. A kind that clients don't file under the default
     /// chat channel belongs to none.
     pub channel: ChannelRef,
-    /// The messages an untagged reaction or vote answers: it is posted
-    /// wherever they were.
+    /// The messages a reaction or vote answers, or the one an edit replaces:
+    /// it is posted wherever they were, whatever channel it names itself.
     pub answers: Vec<String>,
+    pub act: Act,
+    /// It is chat: a message or a poll.
+    pub chat: bool,
+    /// It attaches a file.
+    pub files: bool,
+    /// The message it replaces, when it edits one.
+    pub edits: Option<String>,
 }
 
 impl Posting {
@@ -116,12 +124,20 @@ impl Posting {
             None if UNTAGGED_CHAT_KINDS.contains(&event.kind) => ChannelRef::DefaultChat,
             None => ChannelRef::Unscoped,
         };
-        let answers = if channel == ChannelRef::Unscoped && ANSWER_KINDS.contains(&event.kind) {
+        let edits = post_rules::edited_message(event);
+        let answers = if ANSWER_KINDS.contains(&event.kind) {
             event.get_tag_values("e")
         } else {
-            Vec::new()
+            edits.iter().cloned().collect()
         };
-        Posting { channel, answers }
+        Posting {
+            channel,
+            answers,
+            act: Act::of(event),
+            chat: UNTAGGED_CHAT_KINDS.contains(&event.kind),
+            files: post_rules::attaches_files(event),
+            edits,
+        }
     }
 }
 

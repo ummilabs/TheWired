@@ -26,6 +26,7 @@
 //! 5 NIP-09 self-deletion, 1984 NIP-56 report).
 
 use crate::nostr::event::Event;
+use crate::nostr::post_rules::{Limit, SlowMode};
 
 /// Outcome of the publish gate.
 #[derive(Debug, PartialEq, Eq)]
@@ -96,8 +97,28 @@ pub enum SpaceMembership {
     /// A member whose moderators muted them (in the whole space, or in the
     /// channel this event is posted to) until this unix second.
     Muted { until: i64 },
-    /// The space exists here and the author is a member.
+    /// A member, but the space's settings don't let them post this here.
+    Limited(Limit),
+    /// The space exists here and the author is a member who may post this,
+    /// slow mode aside ([`Standing::slow_mode`]).
     Member,
+}
+
+/// What the relay finds out about the author in one h-tagged space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub membership: SpaceMembership,
+    /// The slowed channel this event takes its author's turn in, for a
+    /// [`SpaceMembership::Member`]. Whether it is their turn is asked last
+    /// (`Db::claim_slow_mode`), so that a refusal for any other reason leaves
+    /// the turn alone.
+    pub slow_mode: Option<SlowMode>,
+}
+
+impl From<SpaceMembership> for Standing {
+    fn from(membership: SpaceMembership) -> Self {
+        Standing { membership, slow_mode: None }
+    }
 }
 
 /// Pure gate: given an event and the author's membership status in each of
@@ -110,8 +131,9 @@ pub enum SpaceMembership {
 ///   3. more than [`MAX_H_TAGS`] distinct h tags → Reject;
 ///   4. any resolved space the author is Banned from, or a NonMember of → Reject;
 ///   5. any space where the author is Muted → Muted (the longest one);
-///   6. no resolved Member at all (every id Unknown) → Reject;
-///   7. otherwise Allow.
+///   6. any space whose settings don't let the author post this → Reject;
+///   7. no resolved Member at all (every id Unknown) → Reject;
+///   8. otherwise Allow.
 ///
 /// For a single-h event this is exactly the old boolean gate: `[Member]` →
 /// Allow, `[NonMember]` → Reject. The statuses are computed by the caller
@@ -148,6 +170,14 @@ pub fn evaluate_publish_gate(event: &Event, statuses: &[SpaceMembership]) -> Pub
     });
     if let Some(until) = muted_until.max() {
         return PublishVerdict::Muted { until };
+    }
+
+    let limited = statuses.iter().find_map(|s| match s {
+        SpaceMembership::Limited(limit) => Some(*limit),
+        _ => None,
+    });
+    if let Some(limit) = limited {
+        return PublishVerdict::Reject(limit.reason());
     }
 
     if !statuses.contains(&SpaceMembership::Member) {
@@ -237,6 +267,31 @@ mod tests {
         assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Member, Muted { until: 9 }]), PublishVerdict::Muted { until: 9 });
         assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Banned, Member]), PublishVerdict::Reject(BANNED));
         assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, NonMember, Member]), NOT_A_MEMBER);
+    }
+
+    // ── the space's settings ────────────────────────────────────────────
+
+    #[test]
+    fn a_limited_member_is_refused_with_the_reason() {
+        for limit in [Limit::Unseen, Limit::AdminsOnly, Limit::NoSending, Limit::NoFiles, Limit::NoReactions] {
+            let verdict = evaluate_publish_gate(&h_tagged(9), &[SpaceMembership::Limited(limit)]);
+            let reason = verdict.refusal().expect("refused");
+            assert!(reason.starts_with("restricted: "), "{reason}");
+            // Neither of the lines clients act on: they are still a member, and
+            // nobody muted them.
+            assert!(!reason.contains("not a member") && !reason.contains("muted"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_limit_in_one_space_stops_a_post_to_several_and_comes_after_bans_and_mutes() {
+        let track = multi_h(31683, &["s1", "s2"]);
+        let limited = SpaceMembership::Limited(Limit::NoSending);
+        assert_eq!(evaluate_publish_gate(&track, &[Member, limited]), PublishVerdict::Reject(Limit::NoSending.reason()));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Unknown]), PublishVerdict::Reject(Limit::NoSending.reason()));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Banned]), PublishVerdict::Reject(BANNED));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, NonMember]), NOT_A_MEMBER);
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Muted { until: 5 }]), PublishVerdict::Muted { until: 5 });
     }
 
     // ── requires_h_membership_check ─────────────────────────────────────

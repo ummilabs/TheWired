@@ -7,6 +7,7 @@ pub mod membership_gate;
 pub mod mod_delete;
 pub mod moderation_gate;
 pub mod nip29;
+pub mod post_rules;
 pub mod report_gate;
 pub mod verify;
 pub mod wrap_gate;

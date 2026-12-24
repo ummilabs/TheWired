@@ -222,6 +222,9 @@ pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
                 Ok(_) => {}
                 Err(e) => tracing::warn!(error = %e, "Expiration sweep failed"),
             }
+            if let Err(e) = state.pool.prune_slow_mode().await {
+                tracing::warn!(error = %e, "Slow mode sweep failed");
+            }
             let days = state.config.wrap_retention_days;
             if days > 0 {
                 match state.pool.delete_wraps_older_than_days(days).await {

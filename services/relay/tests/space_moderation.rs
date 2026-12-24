@@ -348,6 +348,12 @@ async fn a_channel_mute_covers_reactions_and_votes_there() {
         assert!(!ok, "{what} got through");
         assert_eq!(why, format!("restricted: you are muted in this space until {until}"), "{what}");
     }
+    // Naming another channel doesn't move it there.
+    for kind in [7, 1018] {
+        let to = if kind == 7 { &here.id } else { &poll.id };
+        let ev = post(&eve, kind, Some(RANDOM), vec![vec!["e".into(), to.clone()]], "+");
+        assert!(!as_eve.publish(&r, &ev).await.0, "a kind {kind} that names another channel");
+    }
     // Somewhere else, or to something the relay doesn't hold.
     for (what, ev) in [("another channel", answer(7, &elsewhere.id, "+")), ("unknown", answer(7, &"9".repeat(64), "+"))] {
         let (ok, why) = as_eve.publish(&r, &ev).await;
@@ -525,7 +531,7 @@ async fn a_shadowed_moderators_delete_is_seen_by_everyone() {
     let pool = pool_or_skip!();
     let (owner, mia, bob) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2), TestIdentity::from_seed(3));
     space(&pool, &owner, &[&mia, &bob]).await;
-    insert_role(&pool, SPACE, "mods", false, &["MANAGE_MESSAGES"], &[&mia.pubkey]).await.unwrap();
+    insert_role(&pool, SPACE, "mods", false, &["MANAGE_MESSAGES", "SEND_MESSAGES"], &[&mia.pubkey]).await.unwrap();
     act_on(&pool, &mia, "shadowed").await;
     let r = relay(pool);
     let (mut as_mia, mut as_bob) = (Conn::new(Some(&mia.pubkey)), Conn::new(Some(&bob.pubkey)));

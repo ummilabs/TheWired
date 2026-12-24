@@ -64,6 +64,7 @@ pub async fn run_migrations(pool: &PgPool) -> anyhow::Result<()> {
         include_str!("../../migrations/008_shadow_mode.sql"),
         include_str!("../../migrations/009_community_authors.sql"),
         include_str!("../../migrations/010_deleted_events_author_key.sql"),
+        include_str!("../../migrations/017_slow_mode.sql"),
     ];
     // One connection, no statement timeout: an index build or a backfill on
     // a large relay.events legitimately outlives the per-REQ cap.
