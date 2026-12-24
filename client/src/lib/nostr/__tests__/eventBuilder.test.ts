@@ -11,7 +11,6 @@ import {
   buildDeletionEvent,
   buildModDeletionEvent,
   buildChatEditEvent,
-  buildFollowListEvent,
   buildMuteListEvent,
   buildRelayListEvent,
   buildDMRelayListEvent,
@@ -440,24 +439,6 @@ describe("buildChatEditEvent", () => {
   it("includes channel tag when provided", () => {
     const ev = buildChatEditEvent(PK, "group1", "orig-evt", "edit", "ch-1");
     expect(ev.tags).toContainEqual(["channel", "ch-1"]);
-  });
-});
-
-// ─── buildFollowListEvent ────────────────────────────────
-
-describe("buildFollowListEvent", () => {
-  it("builds a kind:3 event with p-tags", () => {
-    const ev = buildFollowListEvent(PK, [PK2, "abc123"]);
-    expect(ev.kind).toBe(3);
-    expect(ev.tags).toEqual([
-      ["p", PK2],
-      ["p", "abc123"],
-    ]);
-    expect(ev.content).toBe("");
-  });
-
-  it("throws on empty follow list", () => {
-    expect(() => buildFollowListEvent(PK, [])).toThrow("empty follow list");
   });
 });
 

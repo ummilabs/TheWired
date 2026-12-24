@@ -12,6 +12,7 @@ import type { MuteEntry } from "../../../store/slices/identitySlice";
 import type { RelayListEntry } from "../../../types/relay";
 import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
+import { takeFollowList } from "../follow";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
 import { notePinListSeen } from "../../../features/profile/pinListWrite";
@@ -75,11 +76,7 @@ export function subscribeUserData(
           break;
         }
         case EVENT_KINDS.FOLLOW_LIST: {
-          const follows = event.tags
-            .filter((t) => t[0] === "p" && t[1])
-            .map((t) => t[1]);
-          store.dispatch(setFollowList({ follows, createdAt: event.created_at }));
-          saveUserState("follow_list", follows);
+          takeFollowList(event, pubkey);
           break;
         }
         case EVENT_KINDS.MUTE_LIST: {
@@ -110,11 +107,12 @@ export function subscribeUserData(
       store.dispatch(markProfileChecked());
       // If no kind:3 was found on relays (new user or contact list not on these
       // relays), mark the follow list as loaded so follow actions aren't blocked.
-      // createdAt: 1 is a sentinel meaning "checked relays, confirmed empty" —
-      // any real kind:3 event will have a much larger timestamp and override this.
-      const { followListCreatedAt } = store.getState().identity;
+      // createdAt: 1 is a sentinel meaning "a relay has answered": what is kept
+      // from an earlier session stays on screen, and any real kind:3 event will
+      // have a much larger timestamp and override it.
+      const { followListCreatedAt, savedFollows } = store.getState().identity;
       if (followListCreatedAt === 0) {
-        store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
+        store.dispatch(setFollowList({ follows: savedFollows, createdAt: 1 }));
       }
     },
   });
@@ -144,10 +142,8 @@ export async function hydrateCachedUserLists(): Promise<void> {
     }
   }
 
-  // Step 5c: Load cached follow list from IndexedDB
-  // CRITICAL: without this, followList starts as [] after login/reset, and any
-  // follow action (manual or auto-follow from friend accept) would publish a
-  // kind:3 containing only the new follow — nuking the real contact list.
+  // Step 5c: Load cached follow list from IndexedDB, for what is on screen: a
+  // follow action builds on the newest copy it can read (followListWrite).
   const cachedFollowList = await getUserState<string[]>("follow_list");
   if (cachedFollowList?.length) {
     store.dispatch(setFollowList({ follows: cachedFollowList, createdAt: 0 }));

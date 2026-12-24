@@ -379,6 +379,18 @@ describe("the DM service stays out of the startup bundle", () => {
   });
 });
 
+describe("saving the follow list stays out of the startup bundle", () => {
+  // Following itself is in it: profiles, the bell and friend requests do it.
+  // It is also the only way to the writer, which shows nothing by itself and
+  // leaves it to its caller to say that a change was refused.
+  it("follow.ts loads the writer on demand, and nothing else does", () => {
+    const isWriter = (s: string) => /(^|\/)followListWrite$/.test(s);
+    expect(offenders(isWriter, () => false)).toEqual([]);
+    expect(dynamicOffenders(isWriter, (rel) => rel === "lib/nostr/follow.ts")).toEqual([]);
+    expect(dynamicOffenders(isWriter, () => false)).toHaveLength(1);
+  });
+});
+
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the

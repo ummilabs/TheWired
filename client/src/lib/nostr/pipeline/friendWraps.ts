@@ -100,7 +100,7 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
         dispatch(markOutgoingAccepted(partnerPubkey));
         dispatch(addKnownFollower(partnerPubkey));
         // Send accept back (state is already resolved above)
-        acceptFriendRequestAction(partnerPubkey).catch(() => {});
+        acceptFriendRequestAction(partnerPubkey, false).catch(() => {});
         return;
       }
     }
@@ -149,11 +149,8 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
     // Friendship implies mutual following. The accepting device already follows
     // in acceptFriendRequestAction; the requesting side (and any other device of
     // ours) follows when the accept arrives.
-    const currentFollows = getState().identity.followList;
-    if (!currentFollows.includes(partnerPubkey)) {
-      followUser(partnerPubkey).catch((err) => {
-        console.error("[FriendReq] Auto-follow on accept receipt failed:", err);
-      });
+    if (!getState().identity.followList.includes(partnerPubkey)) {
+      void followUser(partnerPubkey, { keepTrying: true });
     }
 
     if (!isOwnMessage) evaluateFriendAcceptNotification(partnerPubkey, createdAt, dm.rumorId);

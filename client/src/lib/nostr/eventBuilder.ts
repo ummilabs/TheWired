@@ -3,9 +3,8 @@ import type { RelayListEntry } from "../../types/relay";
 import { cleanReason } from "@/lib/content/contentWarning";
 
 // buildProfileEvent lives in @ishtarservices/core (shared with mobile). Re-exported
-// below alongside buildFollowListEvent so existing desktop import sites are
-// unchanged.
-export { buildProfileEvent, buildFollowListEvent } from "@ishtarservices/core";
+// so existing desktop import sites are unchanged.
+export { buildProfileEvent } from "@ishtarservices/core";
 
 /** File metadata for imeta tags (NIP-92 inline) */
 export interface AttachmentMeta {

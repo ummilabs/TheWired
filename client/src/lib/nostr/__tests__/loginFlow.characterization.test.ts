@@ -191,6 +191,13 @@ vi.mock("@/lib/nostr/relayList", async (orig) => ({
     await h.io();
   },
 }));
+vi.mock("@/lib/nostr/ownLists", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nostr/ownLists")>()),
+  takeOwnList: (event: unknown, pubkey: string) => {
+    h.call("takeOwnList", event, pubkey);
+    return event;
+  },
+}));
 vi.mock("@/lib/nostr/dmRelayList", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/dmRelayList")>()),
   clearDMRelayCache: () => h.call("clearDMRelayCache"),
@@ -1461,6 +1468,7 @@ describe("own user data, followers and the gift-wrap subscription", () => {
       [
         "dispatch identity/setProfile {"profile":{"name":"me","lud06":"keepme","created_at":1767225540},"createdAt":1767225540}",
         "profileCache.handleProfileEvent("event:#e001")",
+        "takeOwnList("event:#e003", "#a11")",
         "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
         "saveUserState("follow_list", ["#c4f","#a17"])",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}],"createdAt":1767225540}",
@@ -1487,6 +1495,16 @@ describe("own user data, followers and the gift-wrap subscription", () => {
         "dispatch identity/markProfileChecked",
       ]
     `);
+  });
+
+  it("with no kind 3 found, the follows of the last session stay on screen", async () => {
+    setActivePubkey(ME);
+    await saveUserState("follow_list", [OTHER]);
+    setActivePubkey(null);
+    await performLogin("nip07");
+    await settle();
+    userDataSub().onEOSE?.("s", APP_RELAY);
+    expect(store.getState().identity).toMatchObject({ followList: [OTHER], followListCreatedAt: 1 });
   });
 
   it("followers are buffered until EOSE and merged with the cached set; later ones are added one by one", async () => {

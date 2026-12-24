@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { applyFollow, applyUnfollow } from "@ishtarservices/core";
 import type { Kind0Profile } from "../../types/profile";
 import type { RelayListEntry } from "../../types/relay";
 
@@ -8,6 +9,16 @@ export interface AccountEntry {
   pubkey: string;
   signerType: SignerType;
   addedAt: number;
+}
+
+/** One follow (`on`) or unfollow. */
+export interface FollowOp {
+  pubkey: string;
+  on: boolean;
+}
+
+function applyFollowOp(follows: string[], { pubkey, on }: FollowOp): string[] {
+  return on ? applyFollow(follows, pubkey) : applyUnfollow(follows, pubkey);
 }
 
 export interface MuteEntry {
@@ -24,7 +35,12 @@ interface IdentityState {
    *  the real profile on relays with a thin form submitted before it loaded. */
   profileChecked: boolean;
   relayList: RelayListEntry[];
+  /** Who the app shows as followed: `savedFollows` plus `pendingFollows`. */
   followList: string[];
+  /** The list as last read or saved. */
+  savedFollows: string[];
+  /** Follows and unfollows that are not saved yet, oldest first. */
+  pendingFollows: FollowOp[];
   knownFollowers: string[];
   muteList: MuteEntry[];
   pinnedNoteIds: string[];
@@ -48,6 +64,8 @@ const initialState: IdentityState = {
   profileChecked: false,
   relayList: [],
   followList: [],
+  savedFollows: [],
+  pendingFollows: [],
   knownFollowers: [],
   muteList: [],
   pinnedNoteIds: [],
@@ -113,8 +131,22 @@ export const identitySlice = createSlice({
       action: PayloadAction<{ follows: string[]; createdAt: number }>,
     ) {
       if (action.payload.createdAt < state.followListCreatedAt) return;
-      state.followList = action.payload.follows;
+      state.savedFollows = action.payload.follows;
+      state.followList = state.pendingFollows.reduce(applyFollowOp, action.payload.follows);
       state.followListCreatedAt = action.payload.createdAt;
+    },
+    /** Show a follow or unfollow while it is being saved (lib/nostr/follow). */
+    startFollowOp(state, action: PayloadAction<FollowOp>) {
+      state.pendingFollows.push(action.payload);
+      state.followList = applyFollowOp(state.followList, action.payload);
+    },
+    /** It is in the saved list by now, or it was refused: then this undoes it. */
+    endFollowOp(state, action: PayloadAction<FollowOp>) {
+      const { pubkey, on } = action.payload;
+      const i = state.pendingFollows.findIndex((op) => op.pubkey === pubkey && op.on === on);
+      if (i < 0) return;
+      state.pendingFollows.splice(i, 1);
+      state.followList = state.pendingFollows.reduce(applyFollowOp, state.savedFollows);
     },
     setMuteList(
       state,
@@ -178,6 +210,8 @@ export const {
   setRelayList,
   setDMRelayList,
   setFollowList,
+  startFollowOp,
+  endFollowOp,
   setMuteList,
   setPinnedNotes,
   applyPinnedNoteOp,

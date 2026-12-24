@@ -332,6 +332,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 
 ### State Management (Client)
 - Redux is the single source of truth for all UI state
+- **Never publish a follow list (kind 3) built from `identity.followList`.** Other apps keep relay hints, pet names, other tags and a content in it, and may have changed it since the login. `followUser` / `unfollowUser` (`lib/nostr/follow.ts`) are the only way to change it: they show the change at once and save it on the newest signed copy the relays have. They answer whether it was saved, never throw, and tell the person themselves when it was not. A follow nobody clicked passes `keepTrying`: it tries again while the relays are silent, and says nothing
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
 - **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
 - **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer

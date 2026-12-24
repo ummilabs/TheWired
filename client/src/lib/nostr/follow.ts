@@ -1,78 +1,87 @@
 import { store } from "@/store";
-import { setFollowList } from "@/store/slices/identitySlice";
-import { buildFollowListEvent } from "./eventBuilder";
-import { signAndPublish } from "./publish";
+import { endFollowOp, setFollowList, startFollowOp } from "@/store/slices/identitySlice";
+import { addNotification } from "@/store/slices/notificationSlice";
+import { saveUserState } from "@/lib/db/userStateStore";
+import type { NostrEvent } from "@/types/nostr";
+import { takeOwnList } from "./ownLists";
 
-/** Follow a user: appends to follow list, publishes kind:3.
- *  Rolls back optimistic update if publish fails. */
-export async function followUser(targetPubkey: string): Promise<void> {
-  const state = store.getState();
-  const myPubkey = state.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-
-  const currentFollows = state.identity.followList;
-  const prevCreatedAt = state.identity.followListCreatedAt;
-  if (currentFollows.includes(targetPubkey)) return;
-
-  // GUARD: Refuse to publish kind:3 if the follow list hasn't been loaded yet.
-  // Without this, a follow action before relay data arrives would publish a
-  // kind:3 with only the new follow, permanently wiping the real contact list.
-  if (currentFollows.length === 0 && prevCreatedAt === 0) {
-    throw new Error("Follow list not yet loaded from relays — cannot safely publish kind:3");
-  }
-
-  const newFollows = [...currentFollows, targetPubkey];
-  const now = Math.floor(Date.now() / 1000);
-
-  // Optimistic update
-  store.dispatch(setFollowList({ follows: newFollows, createdAt: now }));
-
-  try {
-    const unsigned = buildFollowListEvent(myPubkey, newFollows);
-    await signAndPublish(unsigned);
-  } catch (err) {
-    // Rollback: restore previous follow list. Use `now` (the optimistic
-    // timestamp), NOT prevCreatedAt — setFollowList's freshness guard is
-    // strict `<`, so restoring with the older createdAt would be silently
-    // dropped and the optimistic follow would stick.
-    console.error("[Follow] Publish failed, rolling back:", err);
-    store.dispatch(setFollowList({ follows: currentFollows, createdAt: now }));
-    throw err;
-  }
+/** Take in a copy of the person's follow list (kind 3). The newest one they
+ *  signed is what the app shows, now and at the next start. */
+export function takeFollowList(event: NostrEvent, pubkey: string): void {
+  const list = takeOwnList(event, pubkey);
+  // A late answer after an account switch is not the list of the next one.
+  if (!list || store.getState().identity.pubkey !== pubkey) return;
+  const follows = list.tags.filter((t) => t[0] === "p" && t[1]).map((t) => t[1]);
+  store.dispatch(setFollowList({ follows, createdAt: list.created_at }));
+  void saveUserState("follow_list", follows).catch(() => {});
 }
 
-/** Unfollow a user: removes from follow list, publishes kind:3.
- *  Rolls back optimistic update if publish fails. */
-export async function unfollowUser(targetPubkey: string): Promise<void> {
-  const state = store.getState();
-  const myPubkey = state.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
+const loadWriter = () => import("./followListWrite");
 
-  const currentFollows = state.identity.followList;
-  const prevCreatedAt = state.identity.followListCreatedAt;
-  if (!currentFollows.includes(targetPubkey)) return;
+/**
+ * Show a follow or an unfollow at once, and save it to the list on the
+ * person's relays. Answers with what went wrong, or null: the change is taken
+ * back then, and it is up to the caller to say so.
+ */
+export async function changeFollow(target: string, on: boolean): Promise<unknown> {
+  const { pubkey, followList } = store.getState().identity;
+  if (!pubkey || followList.includes(target) === on) return null;
 
-  // GUARD: Refuse to publish kind:3 if the follow list hasn't been loaded yet.
-  if (currentFollows.length <= 1 && prevCreatedAt === 0) {
-    throw new Error("Follow list not yet loaded from relays — cannot safely publish kind:3");
-  }
-
-  const newFollows = currentFollows.filter((pk) => pk !== targetPubkey);
-  const now = Math.floor(Date.now() / 1000);
-
-  // Optimistic update
-  store.dispatch(setFollowList({ follows: newFollows, createdAt: now }));
-
+  const op = { pubkey: target, on };
+  store.dispatch(startFollowOp(op));
+  let failure: unknown = null;
   try {
-    const unsigned = buildFollowListEvent(myPubkey, newFollows);
-    await signAndPublish(unsigned);
+    await (await loadWriter()).writeFollow(pubkey, op);
   } catch (err) {
-    // Rollback: restore previous follow list. Use `now` (the optimistic
-    // timestamp), NOT prevCreatedAt — setFollowList's freshness guard is
-    // strict `<`, so restoring with the older createdAt would be silently
-    // dropped and the optimistic unfollow would stick.
-    console.error("[Unfollow] Publish failed, rolling back:", err);
-    store.dispatch(setFollowList({ follows: currentFollows, createdAt: now }));
-    throw err;
+    failure = err;
   }
+  // Another account on screen has its own list.
+  if (store.getState().identity.pubkey === pubkey) store.dispatch(endFollowOp(op));
+  return failure;
 }
+
+/** The failure the person was just told about: changes saved together also fail
+ *  together, and once is enough. */
+let told: unknown = null;
+
+/** Answers whether it was saved. If not, the person is told, so a caller has
+ *  nothing to catch. */
+async function setFollowed(target: string, on: boolean): Promise<boolean> {
+  const { pubkey } = store.getState().identity;
+  if (!pubkey) return false;
+  told = null;
+  const failure = await changeFollow(target, on);
+  // After an account switch this news is not for whoever is on screen.
+  if (failure && failure !== told && store.getState().identity.pubkey === pubkey) {
+    told = failure;
+    store.dispatch(
+      addNotification({
+        id: `follow-${Date.now()}`,
+        type: "follow",
+        title: "Your follow list was not changed",
+        // `ListNotSaved` (ownListWrite) explains itself. Anything else, a
+        // chunk that did not load say, would only read as noise.
+        body:
+          failure instanceof Error && failure.name === "ListNotSaved"
+            ? failure.message
+            : "Try again, or restart the app.",
+        timestamp: Date.now(),
+      }),
+    );
+  }
+  return !failure;
+}
+
+/** Follow someone. This and `unfollowUser` are the one way to change who the
+ *  person follows. `keepTrying` is for a follow that nobody clicked: see
+ *  `followFriend`. */
+export function followUser(pubkey: string, { keepTrying = false } = {}): Promise<boolean> {
+  if (!keepTrying) return setFollowed(pubkey, true);
+  // Before the chunk loads: the account can change meanwhile.
+  const account = store.getState().identity.pubkey;
+  return loadWriter()
+    .then((writer) => writer.followFriend(account, pubkey))
+    .catch(() => false);
+}
+
+export const unfollowUser = (pubkey: string): Promise<boolean> => setFollowed(pubkey, false);

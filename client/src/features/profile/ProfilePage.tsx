@@ -61,7 +61,6 @@ import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { setMuteList } from "../../store/slices/identitySlice";
 import { hideAccount, unhideAccount } from "../../store/slices/feedPrefsSlice";
 import { persistCurrentFeedPrefs } from "../friends/feedPrefsPersistence";
-import { addNotification } from "../../store/slices/notificationSlice";
 import { buildMuteListEvent } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { useClickOutside } from "../../hooks/useClickOutside";
@@ -259,27 +258,16 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const askAI = useAskAI();
 
   const handleFollow = useCallback(async () => {
-    try {
-      if (iFollow) {
-        if (wouldBreakFriendship(pubkey)) {
-          setShowUnfollowConfirm(true);
-          return;
-        }
-        await unfollowUser(pubkey);
-      } else {
-        await followUser(pubkey);
+    if (iFollow) {
+      if (wouldBreakFriendship(pubkey)) {
+        setShowUnfollowConfirm(true);
+        return;
       }
-    } catch (err) {
-      console.error("[ProfilePage] Follow action failed:", err);
-      dispatch(addNotification({
-        id: `follow-error-${Date.now()}`,
-        type: "follow",
-        title: "Follow failed",
-        body: "Your contact list is still loading. Please wait a moment and try again.",
-        timestamp: Date.now(),
-      }));
+      await unfollowUser(pubkey);
+    } else {
+      await followUser(pubkey);
     }
-  }, [pubkey, iFollow, dispatch]);
+  }, [pubkey, iFollow]);
 
   const handleConfirmUnfollow = useCallback(async () => {
     setShowUnfollowConfirm(false);
