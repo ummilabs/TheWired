@@ -262,6 +262,11 @@ export function RelaySettingsTab() {
           Your published relay list (NIP-65). The toggle disables a relay on
           this device only — it stays in your published list.
         </p>
+        {!relayListSynced && pubkey && (
+          <div className="mb-3">
+            <RelayListSearch pubkey={pubkey} />
+          </div>
+        )}
         {!hasPublishedList && relayListSynced && (
           <p className="mb-3 text-xs text-amber-400">
             No relay list published yet — these are the default relays. Save to
@@ -425,7 +430,6 @@ export function RelaySettingsTab() {
       {success && (
         <p className="text-xs text-green-400">Relay list published!</p>
       )}
-      {!relayListSynced && pubkey && <RelayListSearch pubkey={pubkey} />}
 
       <div className="flex justify-end gap-2">
         {isDirty && hasPublishedList && (
