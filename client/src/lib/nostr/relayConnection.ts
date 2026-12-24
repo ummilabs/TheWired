@@ -88,7 +88,6 @@ export class RelayConnection {
   private lastDialAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private subscriptions = new Map<string, NostrFilter[]>();
-  private pendingEOSE = new Set<string>();
   private messageQueue: ClientMessage[] = [];
   private latencyMs = 0;
   private pingStart = 0;
@@ -400,7 +399,6 @@ export class RelayConnection {
       this.ws = null;
     }
     this.subscriptions.clear();
-    this.pendingEOSE.clear();
     this.messageQueue = [];
     this.waiting = [];
     this.classes.clear();
@@ -431,7 +429,6 @@ export class RelayConnection {
       const filters = this.subscriptions.get(subId);
       if (!filters) return; // closed locally in the meantime
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return; // resubscribe() covers reconnects
-      this.pendingEOSE.add(subId);
       this.sendReq(subId, filters);
     }, delay);
     this.reqRetryTimers.set(subId, timer);
@@ -698,7 +695,6 @@ export class RelayConnection {
       this.parkAcks.set(subId, { n: (this.parkAcks.get(subId)?.n ?? 0) + 1, at: Date.now() });
     }
     this.parked.add(subId);
-    this.pendingEOSE.delete(subId);
     this.enqueue(subId, true);
   }
 
@@ -736,7 +732,6 @@ export class RelayConnection {
       this.waiting.splice(this.waiting.indexOf(next), 1);
       this.parked.delete(next);
       this.lent.delete(next);
-      this.pendingEOSE.add(next);
       this.sendReq(next, this.subscriptions.get(next)!);
     }
   }
@@ -749,7 +744,6 @@ export class RelayConnection {
    */
   subscribe(subId: string, filters: NostrFilter[], opts: { priority?: SubClass } = {}): void {
     this.subscriptions.set(subId, filters);
-    this.pendingEOSE.add(subId);
     this.classes.set(subId, CLASSES.indexOf(opts.priority ?? "background"));
 
     // slotsUsed() already includes this sub.
@@ -787,7 +781,7 @@ export class RelayConnection {
   /** Drop every trace of a sub and hand its slot on. */
   private forget(subId: string): void {
     for (const tracked of [
-      this.subscriptions, this.pendingEOSE, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
+      this.subscriptions, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
       this.onWire, this.parkAcks, this.parked, this.lent,
       this.heldReqs, // so that opening the AUTH gate does not resurrect it
     ]) tracked.delete(subId);
@@ -842,7 +836,6 @@ export class RelayConnection {
         break;
       }
       case "EOSE": {
-        this.pendingEOSE.delete(msg[1]);
         if (this.subscriptions.has(msg[1])) this.eoseReceived.add(msg[1]);
         this.closedRetries.delete(msg[1]); // succeeded — reset any retry counter
         this.onEOSE?.(msg[1], this.url);
@@ -940,7 +933,6 @@ export class RelayConnection {
         // never, the relay would only refuse it again.
         if (/^auth-required/i.test(reason) && this.subscriptions.has(subId)) {
           this.everChallenged = true;
-          this.pendingEOSE.delete(subId);
           this.heldReqs.add(subId);
           if (this.pendingAuthChallenge) {
             this.tryAuth();
@@ -953,7 +945,6 @@ export class RelayConnection {
           const tries = (this.closedRetries.get(subId) ?? 0) + 1;
           if (tries <= MAX_CLOSED_RETRIES) {
             this.closedRetries.set(subId, tries);
-            this.pendingEOSE.delete(subId);
             this.learnedCap = Math.max(1, Math.min(this.cap(), liveThen - 1));
             this.enqueue(subId);
             this.warnIfFirstDeferral();
@@ -979,7 +970,6 @@ export class RelayConnection {
           const tries = (this.closedRetries.get(subId) ?? 0) + 1;
           if (tries <= MAX_RETRYABLE_CLOSED) {
             this.closedRetries.set(subId, tries);
-            this.pendingEOSE.delete(subId);
             this.scheduleReqRetry(
               subId,
               Math.min(RETRYABLE_CLOSED_BASE_MS * 2 ** (tries - 1), RETRYABLE_CLOSED_MAX_MS),
@@ -1057,7 +1047,6 @@ export class RelayConnection {
         const filters = this.subscriptions.get(subId);
         // Closed, sent or out of its slot since the batches were laid out.
         if (!filters || this.onWire.has(subId) || this.waiting.includes(subId)) continue;
-        this.pendingEOSE.add(subId);
         this.sendReq(subId, filters);
       }
     };
