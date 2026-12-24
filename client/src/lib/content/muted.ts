@@ -47,6 +47,16 @@ export interface Written {
   content: string;
 }
 
+/** A release in that shape. Posts name it by its address, so that stands for
+ *  its id. There is more to judge once it has been looked up. */
+export function writtenRelease(
+  address: string,
+  release?: { eventId: string; title: string; hashtags?: readonly string[] },
+): Written {
+  const tags = release ? [["e", release.eventId], ...(release.hashtags ?? []).map((tag) => ["t", tag])] : [];
+  return { id: address, pubkey: address.split(":")[1] ?? "", tags, content: release?.title ?? "" };
+}
+
 /** Follow lists, reposts, reactions, zap receipts: their content is data. */
 const WORDLESS: ReadonlySet<number | undefined> = new Set([3, 6, 7, 16, 9735]);
 /** Tags whose last value is read by people: titles, a summary, poll options. */

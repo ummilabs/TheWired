@@ -7,7 +7,7 @@
  */
 import type { RootState } from "@/store";
 import type { InAppNotification } from "@/store/slices/notificationSlice";
-import { mutedBy, muteRules } from "@/lib/content/muted";
+import { mutedBy, muteRules, writtenRelease } from "@/lib/content/muted";
 import { kindOf } from "./savedVersions";
 
 export interface MusicUpdateCandidate {
@@ -40,9 +40,7 @@ export function planMusicUpdateNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.musicUpdates) return null;
 
-  if (mutedBy({ id: c.eventId, pubkey: c.authorPubkey, tags: [], content: c.title }, muteRules(me, state.identity.muteList))) {
-    return null;
-  }
+  if (mutedBy(writtenRelease(c.addressableId, c), muteRules(me, state.identity.muteList))) return null;
 
   const noun = kindOf(c.addressableId) === 33123 ? "project" : "track";
   const who = c.artist?.trim() ? c.artist.trim() : "The artist";

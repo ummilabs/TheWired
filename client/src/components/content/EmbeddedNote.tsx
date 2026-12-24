@@ -26,6 +26,7 @@ import { hasSpaceTag, imetaByUrl, imetaFor, tokenizeEventMediaUrl } from "../../
 import { useMediaGrant } from "../../lib/media/mediaGrant";
 import { ContentWarning } from "./ContentWarning";
 import { Muted } from "./Muted";
+import { MutedRelease } from "./MutedRelease";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 
 interface EmbeddedNoteProps {
@@ -62,8 +63,11 @@ export function EmbeddedNote({ idRef, addrRef }: EmbeddedNoteProps) {
   // Music coordinates resolve via the dedicated music backend (not a relay sub),
   // so short-circuit straight to the existing card — at any depth.
   if (addrRef && MUSIC_KINDS.has(addrRef.kind)) {
+    const { kind, pubkey, identifier } = addrRef;
     return (
-      <MusicEmbedCard kind={addrRef.kind} pubkey={addrRef.pubkey} identifier={addrRef.identifier} />
+      <MutedRelease address={`${kind}:${pubkey}:${identifier}`}>
+        <MusicEmbedCard kind={kind} pubkey={pubkey} identifier={identifier} />
+      </MutedRelease>
     );
   }
 

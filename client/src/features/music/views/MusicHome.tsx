@@ -56,7 +56,7 @@ export function MusicHome() {
   const spaceChannels = useAppSelector((s) => s.spaces.channels);
   const { selectSpace } = useSpace();
   const scenes = useScenes();
-  const mutedAccounts = useAppSelector(selectMuteRules).accounts;
+  const muted = useAppSelector(selectMuteRules);
 
   const libraryTracksSelector = useMemo(() => selectLibraryTracks(pubkey), [pubkey]);
   const libraryAlbumsSelector = useMemo(() => selectLibraryAlbums(pubkey), [pubkey]);
@@ -146,10 +146,10 @@ export function MusicHome() {
     return spaceShelf(albums, tracks, {
       joined: new Set(spaces.map((s) => s.id)),
       isMine,
-      muted: mutedAccounts,
+      muted,
       exclude: new Set(collection.map((i) => i.id)),
     });
-  }, [albums, tracks, spaces, isMine, mutedAccounts, collection]);
+  }, [albums, tracks, spaces, isMine, muted, collection]);
 
   const [showAll, setShowAll] = useState(false);
 

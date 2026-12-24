@@ -84,6 +84,18 @@ describe("a muted account in music", () => {
     expect(screen.queryByText("Loud Noise")).toBeNull();
   });
 
+  it("nor is a song with a muted word in its title, whoever released it", () => {
+    const store = spaceWithSongs();
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "slow" }], createdAt: 2 }));
+    const shelf = renderWithProviders(<SpaceMusicView />, { store });
+    expect(screen.getAllByText("Loud Noise").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Slow Tide")).toBeNull();
+    shelf.unmount();
+    renderWithProviders(<MusicHome />, { store });
+    expect(screen.getAllByText("Loud Noise").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Slow Tide")).toBeNull();
+  });
+
   it("does not ask to listen", () => {
     const ask = (id: string, proposerPubkey: string) =>
       ({

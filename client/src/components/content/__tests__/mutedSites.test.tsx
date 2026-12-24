@@ -39,6 +39,7 @@ vi.mock("@/features/spaces/FeedToolbar", () => ({ FeedToolbar: () => null }));
 vi.mock("@/features/profile/NoteComposer", () => ({ NoteComposer: () => null }));
 
 import { EmbeddedNote } from "../EmbeddedNote";
+import { MusicPostMedia } from "../MusicPostMedia";
 import { ChatMessage } from "@/features/chat/ChatMessage";
 import { DMMessage } from "@/features/dm/DMMessage";
 import { DMSidebar } from "@/features/dm/DMSidebar";
@@ -49,19 +50,24 @@ import { ArticleReader } from "@/features/longform/ArticleReader";
 import { parseLongFormEvent } from "@/features/longform/useLongForm";
 import { ReelsView } from "@/features/media/ReelsView";
 import { AnnotationsPanel } from "@/features/music/AnnotationsPanel";
+import { buildTrackEvent } from "@/features/music/musicEventBuilder";
+import { parseTrackEvent } from "@/features/music/trackParser";
+import { PollCard } from "@/features/polls/PollCard";
 import { MutedProfile } from "@/features/profile/MutedProfile";
 import { NoteCard, ProfileNoteCard } from "@/features/profile/NoteCard";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 import { useMessageSearch } from "@/features/search/useMessageSearch";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
+import { ZapSummary } from "@/features/wallet/ZapSummary";
 import type { DMContact, DMMessage as DM } from "@/store/slices/dmSlice";
 import { addEvent, indexChatMessage, indexReel, indexReply, indexSpaceFeed } from "@/store/slices/eventsSlice";
 import { setShowReposts } from "@/store/slices/feedPrefsSlice";
 import { addFriendRequest } from "@/store/slices/friendRequestSlice";
 import { login, setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
-import { addAnnotation } from "@/store/slices/musicSlice";
+import { addAnnotation, addTrack } from "@/store/slices/musicSlice";
 import { setActiveSpace } from "@/store/slices/spacesSlice";
+import { addZap } from "@/store/slices/zapsSlice";
 import type { SpaceChannel } from "@/types/space";
 
 const ME = "11".repeat(32);
@@ -163,6 +169,64 @@ describe("a conversation puts a line in the place of what is muted", () => {
     fixture.event = event(30023, { tags: [["d", "a"], ["title", SECRET]] });
     renderWithProviders(<EmbeddedNote addrRef={{ kind: 30023, pubkey: FRIEND, identifier: "a" }} />, { store: mutingStore() });
     expectHidden(BY_WORD);
+  });
+
+  describe("a release that somebody shares", () => {
+    const cover = "https://pictures.example/cover.jpg";
+    const picture = { url: cover, type: "image" as const, matchText: cover };
+    /** The store knows a track of TROLL's and one of FRIEND's, both with `title`. */
+    function releases(title: string) {
+      const store = mutingStore();
+      for (const artist of [TROLL, FRIEND]) {
+        const audioUrl = `https://api.example/blobs/${"d".repeat(64)}`;
+        const track = buildTrackEvent(artist, { title, artist: "Luna", slug: "song", duration: 5, audioUrl, imageUrl: cover, visibility: "public" });
+        store.dispatch(addTrack(parseTrackEvent({ ...track, id: artist, sig: "" } as NostrEvent)));
+      }
+      return store;
+    }
+    const by = (pubkey: string) => ({ kind: 31683, pubkey, identifier: "song", type: "track" as const, addressableId: `31683:${pubkey}:song` });
+
+    it("in the middle of a note, a message or a DM", () => {
+      const byArtist = renderWithProviders(<EmbeddedNote addrRef={by(TROLL)} />, { store: releases(SECRET) });
+      expectHidden(BY_ACCOUNT);
+      byArtist.unmount();
+      const byTitle = renderWithProviders(<EmbeddedNote addrRef={by(FRIEND)} />, { store: releases(SECRET) });
+      expectHidden(BY_WORD);
+      byTitle.unmount();
+      renderWithProviders(<EmbeddedNote addrRef={by(FRIEND)} />, { store: releases("a fine tune") });
+      expect(screen.getByText("a fine tune")).toBeTruthy();
+    });
+
+    it("among the music a note ends with: only that one", () => {
+      renderWithProviders(<MusicPostMedia media={[]} refs={[by(FRIEND), by(TROLL)]} />, { store: releases("a fine tune") });
+      expect(screen.getAllByText("a fine tune")).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Show" }));
+      expect(screen.getAllByText("a fine tune")).toHaveLength(2);
+    });
+
+    it("on the note's picture, still as one when that does not load", async () => {
+      const { container } = renderWithProviders(<MusicPostMedia media={[picture]} refs={[by(TROLL)]} />, { store: releases(SECRET) });
+      expect(container.querySelector("img")).toBeNull();
+      expectHidden(BY_ACCOUNT);
+      const hero = container.querySelector("img.object-contain")!;
+      fireEvent.error(hero);
+      await waitFor(() => expect(hero.isConnected).toBe(false));
+      expect(screen.getByText(SECRET)).toBeTruthy();
+      expect(screen.getAllByRole("button", { name: "Hide" })).toHaveLength(1);
+    });
+
+    it("in a poll: the option keeps the words of whoever asks", () => {
+      const poll = event(1068, {
+        content: "Which one?",
+        tags: [
+          ["option", "1", "the first"], ["track", "1", by(TROLL).addressableId],
+          ["option", "2", "the second"], ["track", "2", by(FRIEND).addressableId],
+        ],
+      });
+      renderWithProviders(<PollCard event={poll} variant="feed" />, { store: releases("a fine tune") });
+      expect(screen.getByText("the first")).toBeTruthy();
+      expect(screen.getAllByText("a fine tune")).toHaveLength(1);
+    });
   });
 
   /** A root with a reply the person muted and an answer to that reply. */
@@ -379,6 +443,24 @@ describe("a list leaves out what is muted", () => {
     renderWithProviders(<AnnotationsPanel targetRef={targetRef} targetName="Song" ownerPubkey={FRIEND} />, { store });
     expect(screen.getByText("a fine note")).toBeTruthy();
     expect(screen.getByText("(1)")).toBeTruthy();
+    nothingOfIt();
+  });
+
+  it("what was written with a zap: the zap still counts", () => {
+    const store = mutingStore();
+    const zap = (receiptId: string, zapper: string | null, comment: string, createdAt: number) =>
+      store.dispatch(addZap({ targetEventId: "note", receiptId, zapper, comment, createdAt, msat: 200_000 }));
+    zap("a", FRIEND, "a fine note", 1);
+    zap("b", TROLL, `${SECRET}!`, 2);
+    zap("c", null, SECRET, 3); // nobody's name on it
+    renderWithProviders(<ZapSummary eventId="note" />, { store });
+    const chip = screen.getByTitle("See who zapped");
+    expect(chip.textContent).toBe("600a fine note"); // the newest that is left
+    nothingOfIt();
+    fireEvent.click(chip);
+    const list = screen.getByRole("dialog");
+    expect(list.textContent).toContain("600 sats· 3 zaps");
+    expect(list.textContent).toContain("a fine note");
     nothingOfIt();
   });
 

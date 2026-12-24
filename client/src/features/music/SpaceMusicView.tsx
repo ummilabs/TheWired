@@ -62,7 +62,7 @@ export function SpaceMusicView() {
     return id ? s.spaces.list.find((sp) => sp.id === id) : undefined;
   });
   const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const mutedAccounts = useAppSelector(selectMuteRules).accounts;
+  const muted = useAppSelector(selectMuteRules);
   const allChannels = useAppSelector((s) => activeSpace ? s.spaces.channels[activeSpace.id] : undefined);
   const activeChannelIdPart = activeChannelId ? parseChannelIdPart(activeChannelId) : undefined;
   const activeChannel = allChannels?.find((c) => c.id === activeChannelIdPart);
@@ -119,11 +119,11 @@ export function SpaceMusicView() {
         posts,
         resolvedTracks: tracks,
         resolvedAlbums: albums,
-        muted: mutedAccounts,
+        muted,
         spaceId: activeSpace?.id,
       }),
     );
-  }, [feedEvents, postEvents, deletedMessageIds, tracks, albums, mutedAccounts, activeSpace?.id, activeChannelIdPart]);
+  }, [feedEvents, postEvents, deletedMessageIds, tracks, albums, muted, activeSpace?.id, activeChannelIdPart]);
 
   // Posted refs the catalog hasn't seen: ask the host relay once per ref.
   const requestedRefs = useRef(new Set<string>());
