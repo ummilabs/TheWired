@@ -28,6 +28,8 @@ const h = vi.hoisted(() => ({
   open: new Set<string>(),
   /** Connection status per relay (default connected). */
   status: {} as Record<string, string>,
+  /** It is known which relays are the person's. */
+  relaysKnown: Promise.resolve() as Promise<void>,
 }));
 
 vi.mock("@/store", async () => {
@@ -82,6 +84,8 @@ vi.mock("@/lib/nostr/relayManager", () => ({
     },
   },
 }));
+// How they are found: ownListRelays, and its tests.
+vi.mock("@/lib/nostr/ownListRelays", () => ({ ownRelaysKnown: () => h.relaysKnown }));
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(unsigned, h.sk),
 }));
@@ -120,6 +124,7 @@ beforeEach(() => {
   h.asked = [];
   h.open.clear();
   h.status = {};
+  h.relaysKnown = Promise.resolve();
   store.dispatch(setDisabledRelays([]));
   __forgetOwnListsForTest();
   store.dispatch(logout());
@@ -338,14 +343,17 @@ describe("which relays the read waits for", () => {
     expect(h.asked).toEqual([["wss://app.test", "wss://mine.test", "wss://other.test"]]);
   });
 
-  it("the person's own ones, once the login has found out which these are", async () => {
+  it("the person's own ones, once it is known which these are", async () => {
     vi.useFakeTimers();
     store.dispatch(logout());
     store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+    let found!: () => void;
+    h.relaysKnown = new Promise((resolve) => (found = resolve));
     const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.asked).toEqual([]);
     ownWriteRelays("wss://mine.test");
+    found();
     await vi.advanceTimersByTimeAsync(100);
     await run;
     expect(h.publishTargets[0]).toContain("wss://mine.test");

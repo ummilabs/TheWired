@@ -2,6 +2,7 @@ import { store } from "@/store";
 import { getUserState } from "@/lib/db/userStateStore";
 import type { NostrEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS } from "./constants";
+import { ownRelaysKnown } from "./ownListRelays";
 import { newestOwnList, ownListKey, takeOwnList } from "./ownLists";
 import { signWithAccount } from "./publish";
 import { INDEXER_URL_SET, relayManager } from "./relayManager";
@@ -22,7 +23,7 @@ import { normalizeRelayUrl } from "./relayUrl";
  *
  * - Right after the start, the relays known here are the ones kept on this
  *   computer, and the person may have left them since. A change waits until
- *   the login has looked for the current ones, and starts over if they turn
+ *   the current ones are known (`ownRelaysKnown`), and starts over if they turn
  *   out to be others while it is under way.
  * - The read waits for every relay it needs, not for the first fast, empty
  *   answer.
@@ -34,8 +35,6 @@ import { normalizeRelayUrl } from "./relayUrl";
  *   first.
  */
 
-/** The login looks for the relay list for 10 s at most. */
-const RELAY_LIST_TIMEOUT_MS = 12_000;
 const READ_TIMEOUT_MS = 6_000;
 /** How often the read looks whether a relay it waits for has failed. */
 const LIVENESS_POLL_MS = 250;
@@ -105,26 +104,6 @@ function listRelays(): { asked: string[]; required: string[]; own: string[] } {
   return { asked, required: required.length > 0 ? required : asked, own: listed.filter(usable) };
 }
 
-/** Waits until the login has looked for the person's relay list. */
-function relayListKnown(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const settle = (done: () => void) => {
-      clearTimeout(timer);
-      stop();
-      done();
-    };
-    const look = () => {
-      if (store.getState().identity.relayListCreatedAt !== 0) settle(resolve);
-    };
-    const timer = setTimeout(
-      () => settle(() => reject(new ListNotSaved("Your relay list is still loading. Try again in a moment."))),
-      RELAY_LIST_TIMEOUT_MS,
-    );
-    const stop = store.subscribe(look);
-    look();
-  });
-}
-
 /** Read the list from the relays into ownLists. Answers with the relays that
  *  sent EOSE: from the others, "no list" means "unknown", not "empty". */
 function readList(pubkey: string, kind: number, relays: { asked: string[]; required: string[] }): Promise<Set<string>> {
@@ -184,7 +163,7 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
   };
   sameAccount();
   try {
-    await relayListKnown();
+    await ownRelaysKnown(pubkey);
     sameAccount();
     // Relays can lag behind, or be unreachable: the last copy this computer
     // saw is never older than what the person knows of.

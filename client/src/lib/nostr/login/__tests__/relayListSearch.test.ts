@@ -186,6 +186,18 @@ describe("somebody without a relay list", () => {
     expect(identity().relayListCreatedAt).toBe(1);
   });
 
+  it("can mute and pin then as well: the login alone does not find that out", async () => {
+    world.relay(INDEXER).mood = "down";
+    signIn(me);
+    await pass(60_000);
+    expect(identity().relayListCreatedAt).toBe(0);
+    const { updatePinnedNotes, writeMute } = await import("../../ownListWriters");
+    expect((await over(writeMute(me.pubkey, { type: "pubkey", value: "ann" }, true))).error).toBeUndefined();
+    expect((await over(updatePinnedNotes(me.pubkey, { id: "7".repeat(64), pin: true }))).error).toBeUndefined();
+    expect(mutedOn(DEFAULT)).toEqual(["ann"]);
+    expect(world.relay(DEFAULT).copy(10001)?.tags).toHaveLength(1);
+  });
+
   it("can save although connecting to an indexer never ends, once that has failed", async () => {
     world.relay(INDEXER).mood = "hanging";
     signIn(me);
