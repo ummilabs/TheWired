@@ -126,6 +126,9 @@ interface ActionsTabProps {
   inCatalog: boolean;
   listingToggling: boolean;
   exporting: boolean;
+  exportedFlash: boolean;
+  /** Why the last download or export didn't work. */
+  fileError: string | null;
   publishing: boolean;
   deleting: boolean;
   confirmDelete: boolean;
@@ -175,6 +178,8 @@ export function ActionsTab({
   inCatalog,
   listingToggling,
   exporting,
+  exportedFlash,
+  fileError,
   publishing,
   deleting,
   confirmDelete,
@@ -211,16 +216,6 @@ export function ActionsTab({
   const [playNextFlash, triggerPlayNext] = useFlash();
   const [queueFlash, triggerQueue] = useFlash();
   const [linkFlash, triggerLink] = useFlash();
-  const [exportFlash, triggerExport] = useFlash();
-
-  // Detect export completion (exporting transitions from true → false)
-  const prevExporting = useRef(exporting);
-  useEffect(() => {
-    if (prevExporting.current && !exporting) {
-      triggerExport();
-    }
-    prevExporting.current = exporting;
-  }, [exporting, triggerExport]);
 
   const confirmIcon = <CheckCircle2 size={14} />;
 
@@ -425,11 +420,12 @@ export function ActionsTab({
           confirmedIcon={confirmIcon}
           label={exporting ? "Exporting..." : "Export File"}
           confirmedLabel="Exported!"
-          confirmed={exportFlash}
+          confirmed={exportedFlash}
           onClick={onExport}
           disabled={exporting}
         />
       )}
+      {fileError && <p role="alert" className="col-span-2 px-3 pb-1 text-xs text-red-400">{fileError}</p>}
 
       {/* ── Danger (owner) ── */}
       {isOwner && (

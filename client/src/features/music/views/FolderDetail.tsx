@@ -25,6 +25,7 @@ import { useAudioPlayer } from "../useAudioPlayer";
 import { selectFolderMembers } from "../musicSelectors";
 import { buildMusicLink } from "../musicLinks";
 import { FolderNameModal } from "../FolderNameModal";
+import { CoverImage } from "../CoverImage";
 import { FolderCover } from "../FolderCover";
 import {
   deleteFolderById,
@@ -228,7 +229,7 @@ export function FolderDetail() {
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-surface"
                     >
                       {album.imageUrl ? (
-                        <img src={album.imageUrl} alt="" className="h-10 w-10 rounded object-cover" />
+                        <CoverImage src={album.imageUrl} alt="" className="h-10 w-10 rounded object-cover" />
                       ) : (
                         <div className="flex h-10 w-10 items-center justify-center rounded bg-card">
                           <Disc3 size={16} className="text-muted" />

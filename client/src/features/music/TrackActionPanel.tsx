@@ -10,7 +10,7 @@ import { buildMusicLink } from "./musicLinks";
 import { copyToClipboard } from "@/lib/clipboard";
 import { addToQueue, insertNextInQueue, setActiveDetailId } from "@/store/slices/musicSlice";
 import { selectFeatureEnabled, FEATURE_MUSIC_INSIGHTS } from "@/store/slices/featuresSlice";
-import { selectAudioSource } from "./trackParser";
+import { fetchAudioFile } from "./audioAddress";
 import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
@@ -113,7 +113,7 @@ export function TrackActionPanel({
   });
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
   const { deleteTrack, deleting } = useDeleteMusic();
-  const { downloadTrack, removeDownload, isDownloaded, downloading } = useDownload();
+  const { downloadTrack, removeDownload, isDownloaded, downloading, error: downloadError } = useDownload();
 
   const saved = !isLocal && isTrackSaved(track.addressableId);
   const favorited = !isLocal && isTrackFavorited(track.addressableId);
@@ -139,12 +139,14 @@ export function TrackActionPanel({
   const [sharingToggling, setSharingToggling] = useState(false);
   const [listingToggling, setListingToggling] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // Flash states for async actions
   const [dmSentFlash, triggerDmSent] = useFlash();
   const [spaceSharedFlash, triggerSpaceShared] = useFlash();
   const [showcaseFlash, triggerShowcase] = useFlash();
   const [repostFlash, triggerRepost] = useFlash();
+  const [exportedFlash, triggerExported] = useFlash();
   const [postModalOpen, setPostModalOpen] = useState(false);
 
   // Profile showcase (picks)
@@ -197,20 +199,20 @@ export function TrackActionPanel({
   // ── Handlers ──
 
   const handleExport = async () => {
-    const url = selectAudioSource(track.variants);
-    if (!url || exporting) return;
+    if (exporting) return;
     setExporting(true);
+    setExportError(null);
     try {
-      const res = await fetch(url);
-      const blob = await res.blob();
+      const blob = await fetchAudioFile(track);
       const blobUrl = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = blobUrl;
       a.download = `${resolvedArtist} - ${track.title}.${getExtFromMime(track.variants[0]?.mimeType)}`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(blobUrl), 5000);
-    } catch {
-      // Silently fail -- user can retry
+      triggerExported();
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : "Couldn't export the file.");
     } finally {
       setExporting(false);
     }
@@ -459,6 +461,8 @@ export function TrackActionPanel({
                   listingToggling={listingToggling}
                   onToggleListing={handleToggleListing}
                   exporting={exporting}
+                  exportedFlash={exportedFlash}
+                  fileError={downloadError ?? exportError}
                   publishing={publishing}
                   deleting={deleting}
                   confirmDelete={confirmDelete}
@@ -514,6 +518,7 @@ export function TrackActionPanel({
                   onReplaceAudio={() => setReplaceAudioOpen(true)}
                   onExport={handleExport}
                   exporting={exporting}
+                  exportError={exportError}
                 />
               )}
               {activeTab === "history" && canManage && (

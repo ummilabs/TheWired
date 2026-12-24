@@ -33,6 +33,7 @@ import { createProjectKey } from "./sharedKey/projectKeys";
 import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
 import { deleteWiderCopies } from "./releaseDeletion";
 import { projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
+import { CoverImage } from "./CoverImage";
 import { ExportToggle } from "./ExportToggle";
 import { useProfile } from "@/features/profile/useProfile";
 import {
@@ -566,7 +567,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
                 className="group relative flex h-24 w-24 items-center justify-center overflow-hidden rounded-xl border border-dashed border-border bg-surface transition-colors hover:border-primary/40"
               >
                 {coverPreview || (isEditing && album.imageUrl) ? (
-                  <img
+                  <CoverImage
                     src={coverPreview ?? album?.imageUrl}
                     alt="Cover"
                     className="h-full w-full object-cover"

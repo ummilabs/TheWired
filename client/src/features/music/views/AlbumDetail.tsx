@@ -24,6 +24,7 @@ import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { useResolvedArtist, resolveArtistDetailTarget } from "../useResolvedArtist";
 import { ListenRequestsSection } from "../ListenRequestsSection";
 import { Artwork } from "../Artwork";
+import { CoverImage } from "../CoverImage";
 import { resolveMusic } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 
@@ -260,7 +261,7 @@ export function AlbumDetail() {
               section comes from the artwork, not from the chrome. */}
           {album.imageUrl && (
             <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-              <img
+              <CoverImage
                 src={album.imageUrl}
                 alt=""
                 className="h-full w-full scale-150 object-cover opacity-30 blur-3xl saturate-150"

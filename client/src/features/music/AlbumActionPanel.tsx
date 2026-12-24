@@ -31,6 +31,7 @@ import type { UnsignedEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
 import { NotesTab } from "./panel/NotesTab";
+import { CoverImage } from "./CoverImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { isNoteVisibleTo } from "./releaseAccess";
 import { useArtistZap } from "./ArtistZapButton";
@@ -311,7 +312,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
             <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
               <div className="h-10 w-10 flex-none overflow-hidden rounded-lg bg-surface">
                 {album.imageUrl ? (
-                  <img src={album.imageUrl} alt={album.title} className="h-full w-full object-cover" />
+                  <CoverImage src={album.imageUrl} alt={album.title} className="h-full w-full object-cover" />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">
                     <Disc3 size={16} className="text-muted" />

@@ -1,11 +1,11 @@
 import { store } from "@/store";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 import type { NostrEvent } from "@/types/nostr";
-import { fetchPage } from "@/features/notifications/activity/relayFetch";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
 import { resolvePublishTargets, scopeTagsOf } from "@/lib/nostr/gatedTargets";
 import { publishExisting, signAndPublish, type SignOptions } from "@/lib/nostr/publish";
+import { fetchPage } from "@/lib/nostr/relayFetch";
 import { groupByRelays } from "@/lib/nostr/releaseRelays";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
