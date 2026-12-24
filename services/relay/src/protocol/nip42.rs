@@ -98,8 +98,9 @@ pub fn relay_url_allowed(url: &str, allowed_relay_urls: &[String]) -> bool {
 /// check is never skipped (security audit 2026-10): without it a hostile relay
 /// the user connects to can forward OUR challenge, have the user sign a 22242
 /// naming the hostile relay, and present that event here. An empty set accepts
-/// nothing. `now` is the current unix time, for the ±10-minute `created_at`
-/// freshness window.
+/// nothing. It carries one `relay` and one `challenge` tag, so that a signature
+/// answers one relay and one connection. `now` is the current unix time, for
+/// the ±10-minute `created_at` freshness window.
 pub fn verify_auth_event(
     event: &crate::nostr::event::Event,
     challenge: &str,
@@ -113,17 +114,11 @@ pub fn verify_auth_event(
         return false;
     }
 
-    let has_relay = event.tags.iter().any(|t| {
-        t.first().map(|s| s.as_str()) == Some("relay")
-            && t.get(1).is_some_and(|u| relay_url_allowed(u, allowed_relay_urls))
-    });
-
-    let has_challenge = event
-        .tags
-        .iter()
-        .any(|t| t.first().map(|s| s.as_str()) == Some("challenge") && t.get(1).map(|s| s.as_str()) == Some(challenge));
-
-    has_relay && has_challenge && crate::nostr::verify::verify_event(event)
+    let (relays, challenges) = (event.get_tag_values("relay"), event.get_tag_values("challenge"));
+    let ([relay], [answered]) = (&relays[..], &challenges[..]) else {
+        return false;
+    };
+    relay_url_allowed(relay, allowed_relay_urls) && answered == challenge && crate::nostr::verify::verify_event(event)
 }
 
 #[cfg(test)]
@@ -171,14 +166,15 @@ mod tests {
 
     /// A real schnorr-signed kind:22242 naming `relay` and `challenge`.
     fn signed_auth(relay: &str, challenge: &str, created_at: i64) -> crate::nostr::event::Event {
+        signed_tags(&[("relay", relay), ("challenge", challenge)], created_at)
+    }
+
+    fn signed_tags(tags: &[(&str, &str)], created_at: i64) -> crate::nostr::event::Event {
         use secp256k1::{Keypair, SecretKey};
         use sha2::{Digest, Sha256};
         let keypair = Keypair::from_secret_key(&SecretKey::from_secret_bytes([0x42; 32]).unwrap());
         let pubkey = hex::encode(keypair.x_only_public_key().0.to_byte_array());
-        let tags = vec![
-            vec!["relay".to_string(), relay.to_string()],
-            vec!["challenge".to_string(), challenge.to_string()],
-        ];
+        let tags: Vec<Vec<String>> = tags.iter().map(|(name, value)| vec![name.to_string(), value.to_string()]).collect();
         let canonical = serde_json::to_string(&serde_json::json!([0, &pubkey, created_at, 22242, &tags, ""])).unwrap();
         let hash = Sha256::digest(canonical.as_bytes());
         let sig = secp256k1::schnorr::sign_no_aux_rand(&hash, &keypair);
@@ -228,6 +224,21 @@ mod tests {
         ] {
             assert!(verify_auth_event(&signed_auth(url, "c1", now), "c1", &allowed, now), "{url}");
         }
+    }
+
+    /// One answer, one relay, one connection.
+    #[test]
+    fn auth_names_one_relay_and_one_challenge() {
+        let allowed = urls(&["ws://127.0.0.1:7787"]);
+        let now = 1_700_000_000;
+        let (relay, other) = (("relay", "ws://127.0.0.1:7787"), ("relay", "wss://other.example.com"));
+        let (challenge, another) = (("challenge", "c1"), ("challenge", "c2"));
+        let accepted = |tags: &[(&str, &str)]| verify_auth_event(&signed_tags(tags, now), "c1", &allowed, now);
+        assert!(accepted(&[relay, challenge]));
+        assert!(!accepted(&[relay, challenge, another]));
+        assert!(!accepted(&[relay, challenge, challenge]));
+        assert!(!accepted(&[relay, other, challenge]));
+        assert!(!accepted(&[relay]) && !accepted(&[challenge]));
     }
 
     #[test]
