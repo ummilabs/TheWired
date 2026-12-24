@@ -3,7 +3,7 @@ import { relayListAnswered, setRelayList } from "@/store/slices/identitySlice";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "./constants";
 import { getSigner, takeRelayList } from "./loginFlow";
-import { isAhead, keptOwnList, newestOwnList, takeOwnList } from "./ownListStore";
+import { keptOwnList, newestOwnList, takeOwnList } from "./ownListStore";
 import { signWithAccount } from "./publish";
 import { INDEXER_URL_SET, isIndexerSafe, relayManager } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
@@ -487,7 +487,8 @@ class ListReading {
         kind,
         tags,
         content,
-        // Newer than the copy it replaces, or relays keep that one.
+        // Newer than the copy it replaces, or relays keep that one. Whoever took
+        // a copy from the future takes this one too.
         created_at: Math.max(Math.floor(Date.now() / 1000), (base?.created_at ?? 0) + 1),
       }).catch(() => {
         throw new ListNotSaved("Your signer did not sign the change.");
@@ -574,9 +575,6 @@ async function runChange(c: ListChange): Promise<NostrEvent | null> {
       const next = await whileSignedIn(pubkey, Promise.resolve(c.change(base, reading.report())));
       // Also when there is no list: an empty one says nothing new.
       if (!next || isSame(next, base)) return base;
-      if (base && isAhead(base)) {
-        throw new ListNotSaved("The newest copy is dated in the future. Check this computer's clock.");
-      }
       // `change` may have waited for the signer.
       if (newestOwnList(pubkey, kind)?.id !== base?.id) continue;
       const signed = await reading.sign(next, base);

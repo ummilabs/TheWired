@@ -17,8 +17,7 @@ import { verifyEventSync } from "./verifyEvent";
  * with the next change, so a relay's word is not enough.
  */
 
-/** How far ahead of this computer's clock a list may be dated and still be
- *  changed: relays refuse events from the future. */
+/** How far ahead of this computer's clock a list may be dated and still be kept. */
 const MAX_AHEAD_S = 15 * 60;
 
 /** By storage key: the newest copy known, null when the disk has none. */
@@ -29,7 +28,7 @@ const keyOf = (pubkey: string, kind: number) => `${pubkey}:own_list:${kind}`;
 
 const isOwn = (event: NostrEvent, pubkey: string) => event.pubkey === pubkey && verifyEventSync(event);
 
-export const isAhead = (list: NostrEvent) => list.created_at > Date.now() / 1000 + MAX_AHEAD_S;
+const isAhead = (list: NostrEvent) => list.created_at > Date.now() / 1000 + MAX_AHEAD_S;
 
 /** Bring memory and disk together: both have the newer copy afterwards. */
 async function sync(pubkey: string, kind: number): Promise<NostrEvent | null> {
@@ -41,8 +40,9 @@ async function sync(pubkey: string, kind: number): Promise<NostrEvent | null> {
     if (kept?.kind === kind && (!known || isNewerEvent(kept, known)) && isOwn(kept, pubkey)) {
       newest.set(key, kept);
     } else if (known && known.id !== kept?.id && !isAhead(known) && getActivePubkey() === pubkey) {
-      // Not one from the future: once the relays have dropped it, it would
-      // still stop every change made here.
+      // Not one from the future: a change is dated after the copy it replaces,
+      // and most relays refuse such dates. This one would stay in the way after
+      // the relays have dropped it.
       await tx.store.put({ key, data: known, _cachedAt: Date.now() });
     }
     await tx.done;

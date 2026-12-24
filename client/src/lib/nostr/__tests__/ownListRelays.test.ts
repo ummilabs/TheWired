@@ -437,11 +437,17 @@ describe("saving", () => {
     expect((await over(add("cy"))).value?.created_at).toBe(ahead.created_at + 1);
   });
 
-  it("does not build on a copy from the future, which relays would not replace", async () => {
-    world.relay(OWN).hold(list(-3600, "ann"));
-    const { error } = await over(add("cy"));
-    expect(error?.message).toBe("The newest copy is dated in the future. Check this computer's clock.");
-    expect(asked).toEqual([]);
+  it("replaces a copy from the far future where that was taken, and only there", async () => {
+    // An app with a wrong clock. Most relays refuse such dates, this one does not.
+    const future = list(-86_400, "ann");
+    world.relay(OWN).hold(future);
+    for (const url of [APP_RELAY, ALSO_OWN]) {
+      world.relay(url).hold(list(200)).refuses = "invalid: created_at is too far in the future";
+    }
+    expect((await over(add("cy"))).value?.created_at).toBe(future.created_at + 1);
+    expect(namesOn(OWN)).toEqual(["ann", "cy"]);
+    world.relay(OWN).refuses = "blocked: not on the list";
+    expect((await over(add("dee"))).error?.message).toBe("None of your own relays took the change. Try again in a moment.");
   });
 
   it("publishes nothing when the list reads that way already", async () => {

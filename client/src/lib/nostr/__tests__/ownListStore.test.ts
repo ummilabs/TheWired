@@ -91,7 +91,7 @@ describe("the copy kept on this computer", () => {
     expect(await kept()).toEqual(real);
   });
 
-  it("is never one from the future: it would stop every change made here", async () => {
+  it("is never one from the future: every change would have to be dated after it", async () => {
     const early = list(now() + 14 * 60, "ann");
     const future = list(now() + 3600, "ann", "bob");
     await takeOwnList(early, me.pubkey);
