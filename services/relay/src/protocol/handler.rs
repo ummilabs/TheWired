@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-use crate::nostr::event::Event;
+use crate::nostr::event::{Event, KIND_SPACE_CONFIG_CHANGED};
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::FirehosePolicy;
 use crate::nostr::membership_gate::{
@@ -526,6 +526,11 @@ async fn handle_event(
             r#"["OK","{}",false,"restricted: kind {} is relay-generated"]"#,
             event.id, event.kind
         )];
+    }
+
+    // Clients act on the backend's word that a space changed or was deleted.
+    if event.kind == KIND_SPACE_CONFIG_CHANGED && !state.config.is_ingest(&event.pubkey) {
+        return vec![ok_frame(&event.id, false, "restricted: only this relay's backend publishes kind 20900")];
     }
 
     // Operator moderation (App Store 1.2): an event the operator removed is

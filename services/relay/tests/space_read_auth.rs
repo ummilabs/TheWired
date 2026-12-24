@@ -174,3 +174,68 @@ async fn live_space_messages_reach_members_only() {
     assert!(publisher.publish(&after).await.0);
     assert_eq!(former.next().await.unwrap()[2]["id"], after.id.as_str());
 }
+
+/// The backend's nudge about a space ("its roles changed", "it was deleted")
+/// reaches the people who are in it, whatever a subscription asks for.
+#[tokio::test]
+async fn a_space_nudge_reaches_the_members_only() {
+    let _serial = SERIAL.lock().await;
+    let pool = pg_or_skip!();
+    let (alice, bob, mallory) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2), TestIdentity::from_seed(3));
+    let (carol, backend) = (TestIdentity::from_seed(4), TestIdentity::from_seed(0x6f));
+    for space in ["club", "annex"] {
+        insert_platform_space(&pool, space, &alice.pubkey).await.unwrap();
+    }
+    add_member(&pool, "club", &bob.pubkey).await.unwrap();
+    let ingest = backend.pubkey.clone();
+    let relay = TestRelay::start(pool.clone(), |c| c.ingest_pubkeys = vec![ingest]).await;
+
+    let nudges = r##"{"kinds":[1,20900]}"##;
+    let mut anonymous = Client::connect(&relay.url()).await;
+    let mut readers = Vec::new();
+    for who in [&bob, &mallory, &carol] {
+        let mut client = Client::connect(&relay.url()).await;
+        client.auth(who).await;
+        client.req("live", nudges).await;
+        client.answer("live").await;
+        readers.push(client);
+    }
+    anonymous.req("live", nudges).await;
+    anonymous.answer("live").await;
+    let [member, outsider, newcomer] = &mut readers[..] else { unreachable!() };
+
+    let mut api = Client::connect(&relay.url()).await;
+    let nudge = |space: &str, what: &str| {
+        sign_event(&backend, 20900, vec![vec!["d".into(), space.into()], vec!["what".into(), what.into()]], "", now())
+    };
+    // Carol joined after she connected: the relay looks once more.
+    add_member(&pool, "club", &carol.pubkey).await.unwrap();
+    for what in ["roles", "channels"] {
+        let changed = nudge("club", what);
+        assert!(api.publish(&changed).await.0);
+        assert_eq!(member.next().await.unwrap()[2]["id"], changed.id.as_str());
+        assert_eq!(newcomer.next().await.unwrap()[2]["id"], changed.id.as_str());
+    }
+    // The last nudge ended what the relay knew of her spaces, so the next one
+    // she joins counts at once.
+    add_member(&pool, "annex", &carol.pubkey).await.unwrap();
+    let elsewhere = nudge("annex", "members");
+    assert!(api.publish(&elsewhere).await.0);
+    assert_eq!(newcomer.next().await.unwrap()[2]["id"], elsewhere.id.as_str());
+
+    // The space and its member rows are gone by the time the news goes out;
+    // the people who were in it are told all the same.
+    sqlx::query("DELETE FROM app.space_members WHERE space_id = 'club'").execute(&pool).await.unwrap();
+    sqlx::query("DELETE FROM app.spaces WHERE id = 'club'").execute(&pool).await.unwrap();
+    let deleted = nudge("club", "deleted");
+    assert!(api.publish(&deleted).await.0);
+    assert_eq!(member.next().await.unwrap()[2]["id"], deleted.id.as_str());
+    assert_eq!(newcomer.next().await.unwrap()[2]["id"], deleted.id.as_str());
+
+    // Nobody else hears of either: the public note is the first they get.
+    let public = note(&alice, "for everyone", now());
+    assert!(api.publish(&public).await.0);
+    for reader in [outsider, &mut anonymous] {
+        assert_eq!(reader.next().await.unwrap()[2]["id"], public.id.as_str());
+    }
+}

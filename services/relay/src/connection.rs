@@ -9,7 +9,7 @@ use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::nostr::access;
 use crate::nostr::channel_gate;
-use crate::nostr::event::Event;
+use crate::nostr::event::{Event, KIND_SPACE_CONFIG_CHANGED};
 use crate::nostr::report_gate;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate};
 use crate::protocol::conn_slots::{client_key, ConnSlot};
@@ -31,7 +31,8 @@ const MEMBERSHIP_TTL: Duration = Duration::from_secs(30);
 
 /// After a failed space-view refresh, how long to wait before the next try
 /// (so a database outage costs one query per socket per interval, not one per
-/// live event).
+/// live event). Also how old a view is before it is read again for a nudge
+/// about a space it does not list ([`hears_of_space`]).
 const SPACE_VIEW_RETRY: Duration = Duration::from_secs(5);
 
 /// One socket's view of its reader's spaces, for live delivery: the groups
@@ -47,6 +48,8 @@ struct SpaceViewCache {
     limits: channel_gate::ChannelLimits,
     /// When the view was read; `None` while unknown or ended early.
     refreshed_at: Option<Instant>,
+    /// `memberships` has been read, however long ago. Ending the view leaves it.
+    read_before: bool,
     /// No new attempt before this, after a failure.
     retry_at: Option<Instant>,
 }
@@ -55,6 +58,12 @@ impl SpaceViewCache {
     /// The view, or `None` while it has never been read (or was ended).
     fn known(&self) -> Option<(&HashSet<String>, &channel_gate::ChannelLimits)> {
         self.refreshed_at.map(|_| (&self.memberships, &self.limits))
+    }
+
+    /// The groups the reader belonged to at the last read, even one that was
+    /// ended since; `at_auth` stands in until there has been one.
+    fn last_memberships<'a>(&'a self, at_auth: &'a HashSet<String>) -> &'a HashSet<String> {
+        if self.read_before { &self.memberships } else { at_auth }
     }
 
     /// Ends the view: the next space event reads it again.
@@ -75,6 +84,11 @@ async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<
     if cache.refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
         return;
     }
+    refresh_space_view(state, pk, cache).await;
+}
+
+/// Re-read the space view, unless a read failed a moment ago.
+async fn refresh_space_view(state: &Arc<AppState>, pk: &str, cache: &mut SpaceViewCache) {
     if cache.retry_at.is_some_and(|t| Instant::now() < t) {
         return;
     }
@@ -83,6 +97,7 @@ async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<
             cache.memberships = memberships;
             cache.limits = limits;
             cache.refreshed_at = Some(Instant::now());
+            cache.read_before = true;
             cache.retry_at = None;
         }
         Err(e) => {
@@ -96,14 +111,39 @@ async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<
     }
 }
 
-/// The backend's "space settings changed" nudge (ephemeral kind 20900,
-/// `["d", spaceId]`), signed by the ingest key. Roles, channels and members
-/// all decide what a reader may see, so it ends the reader's caches early.
-const SPACE_CONFIG_CHANGED_KIND: i32 = 20900;
+/// Does this reader get a nudge about a space that one of their subscriptions
+/// asks for? The members of the space do, and the ingest role. The last read
+/// decides, however old it is: a space that was just deleted has no members in
+/// the database any more, and they are the ones to tell. (Someone who was
+/// removed may hear of it until the next read; a nudge carries no data.) A
+/// space it does not list may have been joined since, so the view is read
+/// again, unless it is less than [`SPACE_VIEW_RETRY`] old and nothing has
+/// ended it.
+async fn hears_of_space(
+    state: &Arc<AppState>,
+    nudge: &Event,
+    ctx: &ReadCtx<'_>,
+    at_auth: &HashSet<String>,
+    view: &mut SpaceViewCache,
+) -> bool {
+    let Some(pk) = ctx.authed else { return false };
+    let spaces = nudge.get_tag_values("d");
+    let in_one = |memberships: &HashSet<String>| spaces.iter().any(|d| memberships.contains(d));
+    if ctx.serve_all_spaces || in_one(view.last_memberships(at_auth)) {
+        return true;
+    }
+    if view.refreshed_at.is_some_and(|t| t.elapsed() < SPACE_VIEW_RETRY) {
+        return false;
+    }
+    refresh_space_view(state, pk, view).await;
+    in_one(view.last_memberships(at_auth))
+}
 
-/// Does this event tell a reader in `memberships` to drop their caches?
+/// Does this event tell a reader in `memberships` to drop their caches? Roles,
+/// channels and members all decide what a reader may see, so the backend's
+/// nudge about one of their spaces ends the view early.
 fn ends_space_caches(state: &AppState, event: &Event, memberships: &HashSet<String>) -> bool {
-    event.kind == SPACE_CONFIG_CHANGED_KIND
+    event.kind == KIND_SPACE_CONFIG_CHANGED
         && state.config.is_ingest(&event.pubkey)
         && event.get_tag_values("d").iter().any(|d| memberships.contains(d))
 }
@@ -841,6 +881,13 @@ pub async fn handle_connection(
                         let subs = subscriptions.lock().await;
                         let matching = live_matching_subs(&state, &subs, &event, &ctx);
                         drop(subs);
+                        // It has no `h` tag, so the checks above let it pass.
+                        if event.kind == KIND_SPACE_CONFIG_CHANGED
+                            && !matching.is_empty()
+                            && !hears_of_space(&state, &event, &ctx, &space_memberships, &mut space_view).await
+                        {
+                            continue;
+                        }
 
                         // Gate in `warn` mode: a wrap about to be sent to a
                         // connection `enforce` would not serve it to. Counted
