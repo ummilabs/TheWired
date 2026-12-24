@@ -27,6 +27,7 @@ const drafts = new Map<string, MessageDraft>();
 /** Handed over to be sent, in the order of `no`, and not known to be out yet. */
 const leaving = new Set<{ key: string; no: number; draft: MessageDraft }>();
 let handedOver = 0;
+const forgotten = new Set<string>();
 const listeners = new Set<(key: string) => void>();
 
 /** Also the key of the draft's row in `user_state`, which a logout clears. */
@@ -79,12 +80,18 @@ export function onDraftChange(listener: (key: string) => void): () => void {
 
 export const draftKeys = (): string[] => [...drafts.keys()];
 
-/** Forget the drafts whose key starts with `prefix`: an account that logged
- *  out, a deleted conversation or, without one, all of them. */
-export function forgetDrafts(prefix = ""): void {
-  for (const message of leaving) if (message.key.startsWith(prefix)) leaving.delete(message);
-  for (const key of draftKeys()) if (key.startsWith(prefix)) putDraft(key, EMPTY);
+const isUnder = (key: string, under: string) => !under || key === under || key.startsWith(`${under}:`);
+
+/** Forget the draft at `under` and those below it: of one conversation, of a
+ *  space's channels, of an account or, without a key, all of them. */
+export function forgetDrafts(under = ""): void {
+  if (under) forgotten.add(under);
+  for (const message of leaving) if (isUnder(message.key, under)) leaving.delete(message);
+  for (const key of draftKeys()) if (isUnder(key, under)) putDraft(key, EMPTY);
 }
+
+/** Whether what the disk still has at `key` was forgotten before it was read. */
+export const isForgotten = (key: string): boolean => [...forgotten].some((under) => isUnder(key, under));
 
 /**
  * The text a composer shows and changes: its conversation's draft or, while a

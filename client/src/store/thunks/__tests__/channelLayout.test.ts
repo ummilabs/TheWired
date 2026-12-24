@@ -27,6 +27,7 @@ import {
 } from "../channelLayout";
 import { moveChannel, renameCategory, TreeOpError } from "@/features/spaces/channelTree";
 import { setNativeLayoutLoaded } from "@/features/spaces/nip29SpaceSync";
+import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
 
 const api = vi.mocked(channelsApi);
 const publish = vi.mocked(signAndPublish);
@@ -125,6 +126,31 @@ describe("loadChannelLayout", () => {
     api.fetchLayout.mockRejectedValue(new ApiRequestError(500, "X", "boom"));
     await expect(store.dispatch(loadChannelLayout(S) as never)).rejects.toThrow("boom");
     expect(api.fetchChannels).not.toHaveBeenCalled();
+  });
+});
+
+describe("the unsent message in a channel that is deleted", () => {
+  const at = (channel: string, account = ME) => draftKey(account, `chat:${S}:${channel}`);
+
+  it.each([
+    ["on the server", space(), api.deleteChannel],
+    ["in the space's signed layout", space({ spaceType: "nip29-native" }), publish],
+  ])("goes once the channel is gone %s, and no other", async (_where, sp, write) => {
+    setNativeLayoutLoaded(S, true);
+    forgetDrafts();
+    const kept = [at("chat"), at("b2"), at("b", "f".repeat(64))];
+    for (const key of [at("b"), ...kept]) putDraft(key, { ...draftAt(""), text: "half a" });
+    const store = storeWith(sp, [ch("chat", 0), ch("b", 1), ch("b2", 2)], [], 1);
+    api.fetchLayout.mockResolvedValue({ revision: 2, categories: [], channels: [ch("chat", 0), ch("b2", 1)] });
+
+    write.mockRejectedValueOnce(new Error("not now"));
+    await expect(store.dispatch(deleteSpaceChannel(S, "b") as never)).rejects.toThrow("not now");
+    expect(draftKeys()).toEqual([at("b"), ...kept]);
+
+    write.mockResolvedValueOnce(undefined as never);
+    await store.dispatch(deleteSpaceChannel(S, "b") as never);
+    expect(labels(store)).toEqual(["chat@-", "b2@-"]);
+    expect(draftKeys()).toEqual(kept);
   });
 });
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
+import type { SpaceChannel } from "@/types/space";
 
 const ME = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -11,25 +12,34 @@ let database: typeof import("@/lib/db/database");
 /** The app started again: new modules, the same disk. */
 async function start(account: string | null) {
   vi.resetModules();
-  // Who is signed in is all the storage reads from the store. Mocked here and
-  // not at the top, so that every start gets a store of its own.
+  // Who is signed in, and the channels, are all the storage reads from the store.
+  // Mocked here and not at the top, so that every start gets a store of its own.
   vi.doMock("@/store", async () => {
     const { configureStore } = await import("@reduxjs/toolkit");
     const { identitySlice } = await import("@/store/slices/identitySlice");
-    return { store: configureStore({ reducer: { identity: identitySlice.reducer } }) };
+    const { spacesSlice } = await import("@/store/slices/spacesSlice");
+    return { store: configureStore({ reducer: { identity: identitySlice.reducer, spaces: spacesSlice.reducer } }) };
   });
   database = await import("@/lib/db/database");
   const { store } = await import("@/store");
   const { login } = await import("@/store/slices/identitySlice");
+  const { setActiveChannel, setChannels } = await import("@/store/slices/spacesSlice");
   const drafts = await import("../messageDrafts");
   const storage = await import("../draftStorage");
   const signIn = (pubkey: string) => void store.dispatch(login({ pubkey, signerType: "nip07" }));
   if (account) signIn(account);
+  /** The channels of a space: `*` marks its default one, `notes` is of that type. */
+  const channels = (spaceId: string, ...ids: string[]) =>
+    void store.dispatch(setChannels({
+      spaceId,
+      channels: ids.map((id) => ({ id: id.replace("*", ""), type: id === "notes" ? "notes" : "chat", isDefault: id.endsWith("*") }) as SpaceChannel),
+    }));
+  const open = (channel: string) => void store.dispatch(setActiveChannel(channel));
   const at = (conversation: string, who = ME) => drafts.draftKey(who, conversation);
   const write = (conversation: string, text: string, who = ME) =>
     drafts.putDraft(at(conversation, who), { ...drafts.draftAt(""), text });
   const read = (conversation: string, who = ME) => drafts.draftAt(at(conversation, who)).text;
-  return { ...drafts, ...storage, store, signIn, at, write, read };
+  return { ...drafts, ...storage, store, signIn, channels, open, at, write, read };
 }
 
 /** What is on the disk, once everything asked of it before has been done. */
@@ -145,6 +155,44 @@ describe("unsent messages across restarts", () => {
     expect(await rows()).toHaveLength(8);
     expect((await rows())[0]).toMatchObject({ key: app.at("chat:0"), data: { text: "new" } });
     expect(said).toMatchObject([{ key: app.at("chat:1"), text: "" }]);
+  });
+
+  // Which spaces are still there may be known before the drafts have been read.
+  it("are not brought back into a space that is gone, and leave the disk", async () => {
+    const first = await start(ME);
+    first.startDraftStorage();
+    first.write("chat:gone:general", "to nobody");
+    first.write("chat:left-and-joined:general", "to nobody either");
+    first.write("chat:gone-not:general", "stays");
+    await aMoment();
+    const second = await start(ME);
+    second.forgetDrafts(second.at("chat:gone"));
+    second.forgetDrafts(second.at("chat:left-and-joined"));
+    second.write("chat:left-and-joined:general", "back again");
+    second.startDraftStorage();
+    await aMoment();
+    await aMoment();
+    expect(await texts()).toEqual({
+      "me:draft:chat:gone-not:general": "stays",
+      "me:draft:chat:left-and-joined:general": "back again",
+    });
+    expect(second.read("chat:gone:general")).toBe("");
+    expect(second.read("chat:left-and-joined:general")).toBe("back again");
+  });
+
+  it("are read as well for an account that signs in after everybody logged out", async () => {
+    const first = await start(OTHER);
+    first.startDraftStorage();
+    first.write("chat:space", "written in another tab", OTHER);
+    await aMoment();
+    const second = await start(ME);
+    second.startDraftStorage();
+    second.write("chat:space", "mine");
+    second.forgetDrafts();
+    expect(second.draftKeys()).toEqual([]);
+    second.signIn(OTHER);
+    await rows();
+    expect(second.read("chat:space", OTHER)).toBe("written in another tab");
   });
 
   it("are read when an account signs in later, and only that account's", async () => {
@@ -441,5 +489,83 @@ describe("two tabs of one browser", () => {
     app.write("chat:space", "");
     await aMoment();
     expect(await rows()).toEqual([]);
+  });
+});
+
+// Until a space's channels are known, it shows a chat of its own making. No
+// list leads back there, so what was typed in it would be out of reach.
+describe("what was typed before a space's channels were known", () => {
+  const STAND_IN = "chat:space:default-chat";
+
+  it("goes to the first chat once that one is open, in front of what is there", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.channels("space", "default-chat*");
+    app.open("space:default-chat");
+    app.write(STAND_IN, "good mor");
+    // Another account of this computer may see other channels there.
+    app.write(STAND_IN, "theirs", OTHER);
+    app.write("chat:space:general", "see you");
+    // The list arrives while the person is typing.
+    app.channels("space", "notes", "dev", "general*");
+    app.write(STAND_IN, "good morning");
+    await aMoment();
+    expect(app.read(STAND_IN)).toBe("good morning");
+    app.open("space:general");
+    expect(app.read("chat:space:general")).toBe("good morning\nsee you");
+    // Not a moment later: quitting now must not lose it.
+    const kept = { "me:draft:chat:space:general": "good morning\nsee you", "other:draft:chat:space:default-chat": "theirs" };
+    expect(await texts()).toEqual(kept);
+    await aMoment();
+    expect(await texts()).toEqual(kept);
+  });
+
+  it.each([["default-chat"], ["chat"]])("goes there after a restart too (%s)", async (standIn) => {
+    const first = await start(ME);
+    first.startDraftStorage();
+    first.write(`chat:space:${standIn}`, "from yesterday");
+    first.write(`chat:space:${standIn}`, "theirs", OTHER);
+    await aMoment();
+    const second = await start(ME);
+    second.channels("space", "notes", "dev", "ops");
+    second.startDraftStorage();
+    await aMoment();
+    expect(await texts()).toEqual({
+      "me:draft:chat:space:dev": "from yesterday",
+      [`other:draft:chat:space:${standIn}`]: "theirs",
+    });
+    expect(second.read("chat:space:dev")).toBe("from yesterday");
+  });
+
+  it("stays while there is no real chat to go to, or it is the real one", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write(STAND_IN, "a");
+    app.write("chat:relay-only:chat", "b");
+    app.write("chat:unknown:chat", "c");
+    app.channels("space", "default-chat*");
+    app.channels("space", "notes");
+    app.channels("relay-only", "dev", "chat*");
+    await aMoment();
+    expect(app.read(STAND_IN)).toBe("a");
+    expect(app.read("chat:relay-only:chat")).toBe("b");
+    expect(app.read("chat:unknown:chat")).toBe("c");
+  });
+
+  it.each([["space", 1], [SEALED_SPACE, 0]])("comes back in the first chat when it was sent from there and did not go out (%s)", async (space, onDisk) => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.open(`${space}:default-chat`);
+    app.write(`chat:${space}:default-chat`, "good morning");
+    const end = await send(app, `chat:${space}:default-chat`);
+    app.write(`chat:${space}:default-chat`, "and more");
+    // The one real chat may have the id of the other stand-in.
+    app.channels(space, "chat*");
+    app.open(`${space}:chat`);
+    expect(app.read(`chat:${space}:chat`)).toBe("and more");
+    end.fail();
+    await aMoment();
+    expect(app.read(`chat:${space}:chat`)).toBe("good morning\nand more");
+    expect(Object.values(await texts())).toEqual(Array(onDisk).fill("good morning\nand more"));
   });
 });

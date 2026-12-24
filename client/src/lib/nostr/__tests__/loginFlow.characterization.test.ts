@@ -1081,8 +1081,11 @@ describe("performLogin — the bootstrap order", () => {
       mySpaceEntry("renamed", { space: { ...mySpaceEntry("renamed").space, name: "New name" } }),
       mySpaceEntry("joined-elsewhere"),
     ];
+    const [kept, unreachable] = ["keep", "left"].map((space) => draftKey(ME, `chat:${space}:general`));
+    for (const key of [kept, unreachable]) putDraft(key, { ...draftAt(""), text: "half a" });
     await performLogin("nip07");
     await settle();
+    expect(draftKeys()).toEqual([kept]);
     expect(
       take().filter((l) =>
         /fetchMySpaces|closeBgChatSub|openBgChatSub|removeSpaceFromStore|updateSpaceInStore|addSpaceToStore|spaces\/(addSpace|removeSpace|updateSpace)\b|thunk\/|Spaces updated/.test(l),

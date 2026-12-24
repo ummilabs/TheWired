@@ -3,8 +3,10 @@ import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import { store } from "@/store";
 import {
   draftAt,
+  draftKey,
   draftKeys,
   isEmptyDraft,
+  isForgotten,
   onDraftChange,
   putDraft,
   putDraftInFront,
@@ -28,12 +30,34 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 let started = false;
 /** To the other tabs of the browser. */
 let tabs: BroadcastChannel | undefined;
+let seenSpaces: unknown;
 
 /** Any part of `<account>:draft:chat:<space>:<channel>` that names an encrypted
  *  space will do. Without an account, no logout would ever clear the row. */
 const staysInMemory = (key: string) => key.startsWith("null:") || key.split(":").some(isEncryptedSpaceId);
 
+/** While a space's channels are not known, it shows a chat with one of these
+ *  ids. Real channels do not have them, but for `chat` in a relay-only space. */
+const STAND_IN = /^(.+):(?:default-)?chat$/;
+
+/** What was typed in a stand-in goes to the space's first chat, once that is
+ *  known and the stand-in is no longer open: no list leads back to it. */
+function leaveStandIn(key: string): void {
+  const space = key.match(STAND_IN)?.[1];
+  if (!space || isEmptyDraft(draftAt(key))) return;
+  const { identity, spaces } = store.getState();
+  const chats = draftKey(identity.pubkey, "chat:");
+  if (!key.startsWith(chats) || key === chats + spaces.activeChannelId) return;
+  const channels = (spaces.channels[space.slice(chats.length)] ?? []).filter((c) => c.type === "chat");
+  const first = channels.find((c) => c.isDefault) ?? channels[0];
+  if (!first || channels.some((c) => key === `${space}:${c.id}`)) return;
+  // In this order both are written at once, and quitting now loses nothing.
+  putDraftInFront(`${space}:${first.id}`, draftAt(key));
+  putDraft(key, draftAt(""));
+}
+
 function changed(key: string): void {
+  leaveStandIn(key);
   if (staysInMemory(key)) return;
   waiting.add(key);
   // Sent or deleted: at once, or quitting right after would bring it back.
@@ -102,7 +126,8 @@ async function loadDrafts(account: string): Promise<void> {
     }
     for (const { key, data } of rows) {
       const draft = draftIn(data);
-      if (!isEmptyDraft(draft)) putDraftInFront(key, draft);
+      if (isForgotten(key)) changed(key);
+      else if (!isEmptyDraft(draft)) putDraftInFront(key, draft);
     }
   } catch {
     // Unreadable: drafts of this run still work, from memory.
@@ -121,8 +146,11 @@ export function startDraftStorage(): void {
   onDraftChange(changed);
   window.addEventListener("beforeunload", flushDrafts);
   const follow = () => {
-    const { pubkey } = store.getState().identity;
-    if (pubkey) void loadDrafts(pubkey);
+    const { identity, spaces } = store.getState();
+    if (identity.pubkey) void loadDrafts(identity.pubkey);
+    if (spaces === seenSpaces) return;
+    seenSpaces = spaces;
+    draftKeys().forEach(leaveStandIn);
   };
   follow();
   store.subscribe(follow);
