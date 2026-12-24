@@ -25,6 +25,9 @@ export const TEST_PUSH = {
 const pushEndpoint = z
   .string()
   .max(2048)
+  // As browsers hand it out. The unique index covers 2048 bytes, not as many
+  // characters of several bytes each.
+  .regex(/^[\x21-\x7e]*$/, "endpoint must be plain ASCII")
   .url()
   .refine((u) => isAllowedPushEndpoint(u).ok, {
     message: "endpoint must be an https URL on a known push service",
