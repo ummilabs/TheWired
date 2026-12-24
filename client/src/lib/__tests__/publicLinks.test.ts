@@ -63,12 +63,15 @@ describe("buildMusicLink", () => {
   });
 
   it("links a release by its naddr when its d-tag can't be one path segment", () => {
-    for (const slug of ["a/b", "a\\b", "..", "x".repeat(101)]) {
+    for (const slug of ["", "a/b", "a\\b", "..", "x".repeat(101)]) {
       const link = buildMusicLink(`33123:${pk}:${slug}`);
       expect(link, slug).toMatch(new RegExp(`^${PUBLIC_WEB_ORIGIN}/naddr1`));
       expect(parsePlatformLink(link), slug).toMatchObject({ type: "address", kind: 33123, pubkey: pk, identifier: slug });
     }
     expect(buildMusicLink(`33123:${pk}:${"x".repeat(100)}`)).toContain("/music/album/");
+    // Half of a surrogate pair is no text at all: a link all the same, not an error.
+    expect(buildMusicLink(`33123:${pk}:a${String.fromCharCode(0xd800)}b`)).toContain("/naddr1");
+    expect(buildMusicLink(`33123:${pk}:${String.fromCodePoint(0x1f3b5)}`)).toContain("/music/album/");
   });
 
   it("links a release by its event when its d-tag is too long for an naddr", () => {

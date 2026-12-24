@@ -15,10 +15,11 @@ const KIND_TO_TYPE: Record<string, string> = {
 export function buildMusicLink(addressableId: string, eventId = ""): string {
   const [kind, pubkey, ...slugParts] = addressableId.split(":");
   const slug = slugParts.join(":");
-  // The page takes a slug as one segment of its path: at most 100 characters,
-  // no slash, not a dot segment (`musicPath` in the backend's
-  // services/share/model.ts). Any other release is linked like an article.
-  if (slug.length > 100 || /^\.{1,2}$|[/\\]/.test(slug)) {
+  // The page takes a slug as one segment of its path: 1 to 100 characters, no
+  // slash, not a dot segment, nothing a URL can't hold (`musicPath` in the
+  // backend's services/share/model.ts). Any other release is linked like an
+  // article.
+  if (!slug || slug.length > 100 || /^\.{1,2}$|[/\\\p{Cs}]/u.test(slug)) {
     return eventWebLink({ id: eventId, kind: Number(kind), pubkey, tags: [["d", slug]] }, []);
   }
   const type = KIND_TO_TYPE[kind] ?? "track";
