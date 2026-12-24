@@ -996,6 +996,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `notificationDispatcher` | Every 30 seconds | Queries unsent `notification_queue` (limit 100), sends via `web-push` with VAPID, removes 410 Gone subscriptions. |
 | `analyticsAggregator` | Every 24 hours | Aggregates yesterday's relay events by space into `space_activity_daily`. Rolls up per-member engagement. Updates `spaces.messages_last_24h` and `active_members_24h`. |
 | `discoveryScoreComputer` | Every 15 minutes | Computes `discovery_score = members*2 + active24h*5 + messages24h + recency_boost` for listed spaces. Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). |
+| `temporaryChannelSweep` | Every minute | Removes voice/video channels created as temporary once they have had no room for 10 minutes (docs/VOICE_CONTRACT.md §9). |
 
 ### 7.4 PostgreSQL Schema Design
 
@@ -1041,7 +1042,6 @@ app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, us
 app.onboarding_state        -- Profile wizard completion + app tour progress
 app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
 app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
-app.temporary_channels      -- Ephemeral space channels
 app.space_relays            -- Decentralized-space relay registry (space_id, relay_url, status, registered_by, last_event_at) [migration 0024]
 app.relay_tunnels           -- Cloudflare tunnel records for self-hosted relays (tunnel id, hostname, status) [migration 0025]
 app.space_channel_categories -- Channel subfolders (stable id, name, position) per space [migration 0039; docs/CHANNEL_LAYOUT.md]
@@ -1120,6 +1120,7 @@ Two independent real-time paths:
 
 **Space voice/video channels (LiveKit SFU):**
 - `SpaceChannelType` extended with `"voice" | "video"`
+- Rooms, tokens, identities and who enforces what: [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md)
 - `services/backend/src/services/livekitService.ts` issues JWT tokens scoped to a room (space/channel ID) and pubkey
 - `POST /voice/token` returns a token; client connects `livekit-client` to `ws://livekit:7880`
 - `VoiceChannel.tsx` hosts `VoiceStage` → `features/media/MediaStage` (pure `computeGridLayout` /
@@ -1128,7 +1129,8 @@ Two independent real-time paths:
 - Devices: `lib/webrtc/mediaPrefs.ts` (persisted mic/camera/speaker + AEC/NS/AGC) is applied on
   connect and live via `room.switchActiveDevice`; per-participant volume/local mute lives in
   `lib/webrtc/remoteAudio.ts`
-- `useVoiceRoomPresence` publishes kind:30311-style presence for UI badges
+- `useVoiceRoomPresence` asks the backend every 15 s who is in the channels of the open space (`GET /voice/rooms/:spaceId`);
+  nothing about voice is published to relays
 - Keep-alive pattern in `ChannelPanel` keeps the session alive while browsing other channels
 - `config/livekit.yaml` configures the LiveKit SFU (dev key/secret; prod uses real credentials)
 

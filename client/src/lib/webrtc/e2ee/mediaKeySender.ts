@@ -5,8 +5,8 @@
 // relays: a room sends one wrap per member and repeats it, and public relays
 // answer that with rate limits and bans. Those (our write relays, for someone
 // without a relay list) are only asked when APP_RELAY did not take the key,
-// because a lost key is silence. No self-wrap: our own
-// keys never need to reach our other devices. Wrap + seal expire 45 s after they are
+// because a lost key is silence. No copy to ourselves unless our other device is
+// in the room (the key manager then names us). Wrap + seal expire 45 s after they are
 // built (`ttl`, stamped after any wait for the signer): under the backend's
 // 60 s signal line, so a key wrap is never pushed as a "new message" — a
 // room used to ring every co-participant's phone on each join, leave and

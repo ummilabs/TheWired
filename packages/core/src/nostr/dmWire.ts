@@ -33,6 +33,8 @@ import { participantsOf, roomKeyFromParticipants } from "../crypto/nip17Room";
 import { DM_FILE_ALGORITHM } from "../crypto/fileCrypto";
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
+/** The device part of a LiveKit identity, whatever names exist by then. */
+const VOICE_DEVICE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
 // ─── Parsed shape ────────────────────────────────────────────────────
 
@@ -361,7 +363,8 @@ export function controlRumorTags(
  * Strict decoder for a kind-20016 media-key envelope (JSON string or an
  * already-parsed value). Null for anything malformed: wrong version, missing
  * or non-string room, empty or over-long key list, an index outside 0–255,
- * a key that is not 32 bytes hex, or a non-finite `ts`.
+ * a key that is not 32 bytes hex, a non-finite `ts`, or a version 2 that does
+ * not name a device.
  */
 export function parseMediaKeyEnvelope(raw: unknown): DMMediaKeyEnvelope | null {
   let value: unknown = raw;
@@ -374,7 +377,7 @@ export function parseMediaKeyEnvelope(raw: unknown): DMMediaKeyEnvelope | null {
   }
   if (!value || typeof value !== "object") return null;
   const o = value as Record<string, unknown>;
-  if (o.v !== 1) return null;
+  if (o.v !== 1 && o.v !== 2) return null;
   if (typeof o.room !== "string" || o.room.length === 0 || o.room.length > 256) return null;
   if (typeof o.ts !== "number" || !Number.isFinite(o.ts)) return null;
   if (!Array.isArray(o.keys) || o.keys.length === 0 || o.keys.length > 4) return null;
@@ -386,7 +389,9 @@ export function parseMediaKeyEnvelope(raw: unknown): DMMediaKeyEnvelope | null {
     if (typeof key !== "string" || !HEX64_RE.test(key)) return null;
     keys.push({ idx, key: key.toLowerCase() });
   }
-  return { v: 1, room: o.room, keys, ts: o.ts };
+  if (o.v === 1) return { v: 1, room: o.room, keys, ts: o.ts };
+  if (typeof o.device !== "string" || !VOICE_DEVICE_RE.test(o.device)) return null;
+  return { v: 2, device: o.device, room: o.room, keys, ts: o.ts };
 }
 
 /** Extra tags for a media-key rumor (kind 20016). None today — everything

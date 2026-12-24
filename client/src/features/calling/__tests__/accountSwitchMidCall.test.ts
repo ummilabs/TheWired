@@ -36,7 +36,6 @@ const h = vi.hoisted(() => {
     identity: () => null as string | null,
     /** Everything the fake signer sealed, and as whom. */
     signed: [] as Array<{ as: string | null; kind: string; to?: string }>,
-    presence: [] as Array<{ op: "publish" | "clear"; as: string | null; roomRef?: string }>,
   };
 
   class FakeLocal {
@@ -211,14 +210,6 @@ vi.mock("@/lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/client")>()),
   api: vi.fn(async () => ({ data: {} })),
 }));
-vi.mock("@/lib/nostr/roomPresence", () => ({
-  publishRoomPresence: vi.fn(async (roomRef: string) => {
-    h.state.presence.push({ op: "publish", as: h.state.identity(), roomRef });
-  }),
-  clearRoomPresence: vi.fn(async () => {
-    h.state.presence.push({ op: "clear", as: h.state.identity() });
-  }),
-}));
 // Signing happens with whatever signer is active, i.e. the current account.
 vi.mock("@/lib/nostr/giftWrap", async (importOriginal) => {
   const typeOf = (tags?: string[][]) => tags?.find((t) => t[0] === "type")?.[1] ?? "?";
@@ -327,7 +318,6 @@ beforeEach(async () => {
   h.state.seed = [PEER];
   h.state.tokenGate = null;
   h.state.signed.length = 0;
-  h.state.presence.length = 0;
   resetMediaKeyInbox();
   setActivePubkey(A);
   await saveUserState("session", {
@@ -361,18 +351,6 @@ describe("switching accounts while in a space video channel", () => {
     expect(room.localParticipant.mic).toBe(false);
     expect(getLivekitRoom()).toBeNull();
     expect(liveRooms()).toHaveLength(0);
-  });
-
-  it("clears the old account's room presence, signed as the old account", async () => {
-    await joinVideoChannelWithCamera();
-    expect(h.state.presence).toEqual([
-      { op: "publish", as: A, roomRef: `30312:${SPACE}:${CHANNEL}` },
-    ]);
-
-    await switchTo(B);
-
-    expect(h.state.presence).toContainEqual({ op: "clear", as: A });
-    expect(h.state.presence.filter((p) => p.as === B)).toEqual([]);
   });
 
   it("never signs anything for the old room as the new account (no cross-account linkage)", async () => {
@@ -432,7 +410,6 @@ describe("switching accounts while in a space video channel", () => {
 
     expect(store.getState().voice.connectedRoom).toBeNull();
     expect(liveRooms()).toHaveLength(0);
-    expect(h.state.presence.filter((p) => p.op === "publish")).toEqual([]);
   });
 });
 
@@ -531,14 +508,13 @@ describe("importing a key mid-meeting (QA: re-imported the same account)", () =>
     expect(lastRoom().state).toBe("connected");
   });
 
-  it("a different key ends the call as the current account BEFORE the keystore swaps signers", async () => {
+  it("a different key ends the call BEFORE the keystore swaps signers", async () => {
     await joinVideoChannelWithCamera();
     const room = lastRoom();
-    const atImport: { room?: string; presence?: typeof h.state.presence } = {};
+    let roomAtImport: string | undefined;
     vi.mocked(invoke).mockImplementation(async (cmd: string) => {
       if (cmd === "keystore_import_key") {
-        atImport.room = room.state;
-        atImport.presence = [...h.state.presence];
+        roomAtImport = room.state;
         return OTHER;
       }
       throw new Error("Not in Tauri environment");
@@ -549,8 +525,7 @@ describe("importing a key mid-meeting (QA: re-imported the same account)", () =>
       if (!/offline \(test\)/.test(err.message)) throw err;
     });
 
-    expect(atImport.room).toBe("disconnected");
-    expect(atImport.presence).toContainEqual({ op: "clear", as: ME });
+    expect(roomAtImport).toBe("disconnected");
     expect(liveRooms()).toHaveLength(0);
   });
 

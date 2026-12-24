@@ -24,7 +24,7 @@ const ROOM = "space:chan";
 type SetKeyCall = { identity: string; key: string; idx: number };
 type SendCall = { to: string; env: DMMediaKeyEnvelope };
 
-function harness(opts: { now?: () => number } = {}) {
+function harness(opts: { now?: () => number; myDevice?: string } = {}) {
   const setKeys: SetKeyCall[] = [];
   const sends: SendCall[] = [];
   let counter = 0;
@@ -39,6 +39,7 @@ function harness(opts: { now?: () => number } = {}) {
   const mgr = new ChannelKeyManager({
     roomName: ROOM,
     myPubkey: ME,
+    myDevice: opts.myDevice,
     sink: {
       async setSenderKey(identity, keyBytes, keyIndex) {
         setKeys.push({ identity, key: bytesToHex(keyBytes), idx: keyIndex });
@@ -312,11 +313,13 @@ describe("remote keys", () => {
     expect(h.mgr.onRemoteKey(B, env({ ts: 1_000_400 }))).toBe("installed");
   });
 
-  it("rejects our own pubkey and non-pubkey senders", async () => {
+  it("never installs over our own key, and rejects non-pubkey senders", async () => {
     const h = harness();
     await h.mgr.start([A]);
-    expect(h.mgr.onRemoteKey(ME, env())).toBe("bad_sender");
+    expect(h.mgr.onRemoteKey(ME, env())).toBe("own");
     expect(h.mgr.onRemoteKey("bot", env())).toBe("bad_sender");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.setKeys).toEqual([{ identity: ME, key: h.myKeyAt(0), idx: 0 }]);
   });
 
   it("forgets the per-sender timestamp when they leave, so a rejoin with a reset clock works", async () => {
@@ -326,6 +329,122 @@ describe("remote keys", () => {
     h.mgr.onParticipantLeft(A);
     await h.mgr.onParticipantJoined(A);
     expect(h.mgr.onRemoteKey(A, env({ ts: 1_000_100 }))).toBe("installed");
+  });
+});
+
+describe("a person with more than one device", () => {
+  const A_PHONE = `${A}:phone`;
+  const MY_PHONE = `${ME}:phone`;
+  const key = (fill: string) => fill.repeat(32);
+  const from = (device: string | undefined, fill: string, ts = 1_000_000): DMMediaKeyEnvelope => ({
+    ...(device ? { v: 2, device } : { v: 1 }),
+    room: ROOM,
+    keys: [{ idx: 0, key: key(fill) }],
+    ts,
+  });
+
+  it("gets one envelope, which all their devices read", async () => {
+    const h = harness();
+    await h.mgr.start([A, A_PHONE, B]);
+    expect(h.mgr.memberCount).toBe(3);
+    expect(h.sends.map((s) => s.to).sort()).toEqual([A, B]);
+  });
+
+  it("gets our key again when a second device joins: it was not here for the first", async () => {
+    const h = harness();
+    await h.mgr.start([A]);
+    h.sends.length = 0;
+    await h.mgr.onParticipantJoined(A_PHONE);
+    expect(h.sends.map((s) => s.to)).toEqual([A]);
+  });
+
+  it("has a key per device, neither replacing or outdating the other", async () => {
+    const h = harness();
+    await h.mgr.start([A, A_PHONE]);
+    expect(h.mgr.onRemoteKey(A, from(undefined, "0a", 1_000_900))).toBe("installed");
+    expect(h.mgr.onRemoteKey(A, from("phone", "0b", 1_000_100))).toBe("installed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.setKeys.filter((c) => c.identity !== ME)).toEqual([
+      { identity: A, key: key("0a"), idx: 0 },
+      { identity: A_PHONE, key: key("0b"), idx: 0 },
+    ]);
+  });
+
+  it("is shut out by a new key when the last device leaves, not the first", async () => {
+    const h = harness();
+    await h.mgr.start([A, A_PHONE, B]);
+    h.mgr.onParticipantLeft(A);
+    await vi.advanceTimersByTimeAsync(ROTATE_DEBOUNCE_MS + USE_KEY_DELAY_MS);
+    expect(h.mgr.currentIndex).toBe(0);
+    h.sends.length = 0;
+    h.mgr.onParticipantLeft(A_PHONE);
+    await vi.advanceTimersByTimeAsync(ROTATE_DEBOUNCE_MS + USE_KEY_DELAY_MS);
+    expect(h.mgr.currentIndex).toBe(1);
+    expect([...new Set(h.sends.map((s) => s.to))]).toEqual([B]);
+  });
+
+  it("may be ourselves: our phone gets our key, we get its key, and its leaving changes nothing", async () => {
+    const h = harness();
+    await h.mgr.start([B]);
+    h.sends.length = 0;
+    await h.mgr.onParticipantJoined(MY_PHONE);
+    expect(h.sends.map((s) => s.to)).toEqual([ME]);
+    // What we sent comes back to us as well; what the phone sent is new.
+    expect(h.mgr.onRemoteKey(ME, h.sends[0].env)).toBe("own");
+    expect(h.mgr.onRemoteKey(ME, from("phone", "0c"))).toBe("installed");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.setKeys.filter((c) => c.identity !== ME)).toEqual([{ identity: MY_PHONE, key: key("0c"), idx: 0 }]);
+    h.mgr.onParticipantLeft(MY_PHONE);
+    await vi.advanceTimersByTimeAsync(ROTATE_DEBOUNCE_MS + USE_KEY_DELAY_MS);
+    expect(h.mgr.currentIndex).toBe(0);
+  });
+
+  it("everyone in the room ends up with the key of every device in it", async () => {
+    // Three apps joined by what a relay does: a wrap reaches every device of the
+    // person it names, and nobody else.
+    const apps = [
+      { person: ME, device: undefined, keys: new Map<string, string>() },
+      { person: ME, device: "phone", keys: new Map<string, string>() },
+      { person: A, device: "phone", keys: new Map<string, string>() },
+    ].map((app) => ({ ...app, identity: app.device ? `${app.person}:${app.device}` : app.person }));
+    const managers = apps.map(
+      (app) =>
+        new ChannelKeyManager({
+          roomName: ROOM,
+          myPubkey: app.person,
+          myDevice: app.device,
+          sink: {
+            async setSenderKey(identity, bytes, idx) {
+              app.keys.set(`${identity}#${idx}`, bytesToHex(bytes));
+            },
+          },
+          send: async (to, envelope) => {
+            apps.forEach((other, i) => {
+              if (other.person === to) managers[i].onRemoteKey(app.person, envelope);
+            });
+          },
+        }),
+    );
+    for (const [i, app] of apps.entries()) {
+      await managers[i].start(apps.slice(0, i).map((a) => a.identity));
+      for (let j = 0; j < i; j++) await managers[j].onParticipantJoined(app.identity);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    for (const app of apps) {
+      expect([...app.keys.keys()].sort(), app.identity).toEqual(apps.map((a) => `${a.identity}#0`).sort());
+      for (const other of apps) {
+        expect(app.keys.get(`${other.identity}#0`)).toBe(other.keys.get(`${other.identity}#0`));
+      }
+    }
+    managers.forEach((m) => m.dispose());
+  });
+
+  it("names our device in the envelope only if we joined with one", async () => {
+    const h = harness({ myDevice: "desktop" });
+    await h.mgr.start([A]);
+    expect(h.setKeys).toEqual([{ identity: `${ME}:desktop`, key: expect.any(String), idx: 0 }]);
+    expect(h.sends[0].env).toMatchObject({ v: 2, device: "desktop", room: ROOM });
+    // The other tests here pin the envelope of a bare identity, `device` absent.
   });
 });
 

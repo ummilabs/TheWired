@@ -114,7 +114,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
   - `dm/` -- NIP-17 encrypted DMs, contacts, friend requests
   - `spaces/` -- NIP-29 spaces, channels, members, moderation; **three space modes** (see below)
   - `music/` -- Music library, player, upload (kinds 31683/33123/30119)
-  - `voice/` + `calling/` + `media/` -- LiveKit voice/video channels + 1:1 DM calls (SFU-first, room `dm:<roomId>`), shared `MediaStage` layout engine
+  - `voice/` + `calling/` + `media/` -- LiveKit voice/video channels + 1:1 DM calls (SFU-first, room `dm:<roomId>`), shared `MediaStage` layout engine. Contract: `docs/VOICE_CONTRACT.md`. A LiveKit identity is `<pubkey>` or `<pubkey>:<device>`: read the person with `voiceIdentityPubkey`, never test `identity === pubkey`
   - `ai/` -- Toggleable AI assistant: engine, providers, gated tools, artifacts (see below)
   - `wallet/` -- NIP-47 NWC wallet + NIP-57 zaps
   - `longform/`, `media/`, `profile/`, `relay/`, `discover/`, `notifications/`, `settings/`, `onboarding/`
@@ -148,7 +148,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 
 - `routes/` -- Fastify route handlers (spaces, channels, roles, members, moderation, permissions, invites, search, feeds, discovery, push, notifications, analytics, insights, content, profiles, music, proposals, revisions, onboarding, nip05, blossom, gif, voice, **spaceRelays, relayTunnels**, hls, **wellKnown** (mobile universal-links AASA/assetlinks), **linkPreview** (OG share pages for thewired.app/music/* + /profile/*), health)
 - `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, spam, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
-- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `transcodeWorker`.
+- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `transcodeWorker`, `temporaryChannelSweep`.
 - `db/schema/` -- Drizzle ORM table definitions (in `app` PostgreSQL schema)
 - `db/migrations/` -- SQL migrations, applied in file-name order at startup, each in a transaction (one that cannot run in a transaction starts with the line `-- migrate:no-transaction` and holds a single statement). Before you pick a number, look at the open pull requests too
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler

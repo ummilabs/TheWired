@@ -139,7 +139,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "media_key":
           // Frame-E2EE sender key for a LiveKit room we are in (docs/E2EE_CALLS.md).
           // Never rendered; the active E2EE session picks it up (or nobody does).
-          if (dm.sender !== myPubkey) deliverMediaKey(dm.sender, w.envelope, dm.wrapId);
+          // From ourselves too: our other device in the room has a key of its own.
+          deliverMediaKey(dm.sender, w.envelope, dm.wrapId);
           return;
         case "edit":
           dispatch(
