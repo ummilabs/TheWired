@@ -121,7 +121,7 @@ Compose refuses to start without these (`${VAR:?}`):
 
 | Variable | Generate with |
 |---|---|
-| `POSTGRES_PASSWORD` | `openssl rand -base64 32` |
+| `POSTGRES_PASSWORD` | `openssl rand -hex 32`. Hex, because it goes into a URL: a `/` from `-base64` breaks it |
 | `MEILI_MASTER_KEY` | `openssl rand -base64 32` |
 | `RELAY_SECRET_KEY` | `openssl rand -hex 32` |
 | `PUBLIC_RELAY_URL` | the relay's public `wss://` address — clients sign it when they log in to the relay |
