@@ -9,6 +9,11 @@ interface ContentWarningProps {
   event: { id: string; tags: readonly string[][] };
   /** Shape of the cover: a line in a card (default), or a tile of a grid. */
   shape?: "line" | "square" | "tall";
+  /**
+   * Shown under the cover, not once revealed: who posted this, where the
+   * children are what says it. Nothing else of the event.
+   */
+  whileCovered?: ReactNode;
   children: ReactNode;
 }
 
@@ -21,11 +26,11 @@ interface ContentWarningProps {
  *
  * The choice is kept while the row is scrolled out of a virtual list.
  */
-export function ContentWarning({ event, shape = "line", children }: ContentWarningProps) {
+export function ContentWarning({ event, shape = "line", whileCovered, children }: ContentWarningProps) {
   const reason = contentWarningOf(event);
   if (reason === null) return <>{children}</>;
   return (
-    <Cover id={event.id} reason={reason} shape={shape}>
+    <Cover id={event.id} reason={reason} shape={shape} whileCovered={whileCovered}>
       {children}
     </Cover>
   );
@@ -44,11 +49,13 @@ function Cover({
   id,
   reason,
   shape,
+  whileCovered,
   children,
 }: {
   id: string;
   reason: string;
   shape: keyof typeof COVERED;
+  whileCovered?: ReactNode;
   children: ReactNode;
 }) {
   const alwaysShow = useAppSetting("alwaysShowSensitive");
@@ -93,7 +100,7 @@ function Cover({
           {revealed ? "Hide" : "Show"}
         </button>
       </div>
-      {revealed && children}
+      {revealed ? children : whileCovered}
     </div>
   );
 }

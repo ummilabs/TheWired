@@ -1,10 +1,11 @@
 /** "Load media automatically" off: nothing is asked of a media host before a click. */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { loadSettings, saveSettings } from "@/features/settings/appSettingsStore";
 import { imageCache } from "@/lib/cache/imageCache";
 import { EmbedRenderer } from "@/components/content/EmbedRenderer";
+import { RichContent } from "@/components/content/RichContent";
 import { matchEmbed } from "@/lib/content/embedPatterns";
 import { AnnotationCard } from "@/features/music/AnnotationCard";
 import type { MusicAnnotation } from "@/types/music";
@@ -51,6 +52,83 @@ describe("with the setting off", () => {
     expect(loads(container)).toBe(0);
     fireEvent.click(screen.getByRole("button", { name: "Load 2 images from media.example" }));
     expect(loads(container)).toBe(2);
+  });
+
+  const picture = (u: string, fallbacks?: string[]) => ({ type: "image" as const, url: u, matchText: u, fallbacks });
+  const sources = (c: HTMLElement) => [...c.querySelectorAll("img, video")].map((el) => el.getAttribute("src"));
+
+  it("names both hosts of a two-host gallery and loads from neither before the click", () => {
+    const [a, b] = [url("png"), `https://tracker.example/${n++}.png`];
+    const { container } = renderWithProviders(<MediaGallery media={[picture(a), picture(b)]} />);
+    expect(container.innerHTML).not.toContain(a);
+    expect(container.innerHTML).not.toContain(b);
+    fireEvent.click(screen.getByRole("button", { name: "Load 2 images from media.example and tracker.example" }));
+    expect(sources(container)).toEqual([a, b]);
+  });
+
+  it("counts further hosts and lists them all in the tooltip", () => {
+    const media = ["a.example", "b.example", "c.example"].map((h) => picture(`https://${h}/${n++}.png`));
+    renderWithProviders(<MediaGallery media={media} />);
+    const button = screen.getByRole("button", { name: "Load 3 images from a.example and 2 more" });
+    expect(button.title).toBe("Loads from a.example, b.example, c.example");
+  });
+
+  it("a picture loaded before does not carry a new one beside it", () => {
+    const [seen, hostile] = [url("png"), `https://tracker.example/${n++}.png`];
+    const first = renderWithProviders(<SmartImage url={seen} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load image from media.example" }));
+    expect(loads(first.container)).toBeGreaterThan(0);
+    first.unmount();
+
+    const reply = renderWithProviders(<MediaGallery media={[picture(seen), picture(hostile)]} />);
+    expect(loads(reply.container)).toBe(0);
+    reply.unmount();
+
+    // The one that was clicked is still remembered on its own.
+    const again = renderWithProviders(<SmartImage url={seen} />);
+    expect(loads(again.container)).toBeGreaterThan(0);
+  });
+
+  it("a new poster or fallback copy on a video loaded before asks again", () => {
+    const video = url("mp4");
+    const first = renderWithProviders(<SmartVideo url={video} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load video from media.example" }));
+    first.unmount();
+
+    const poster = renderWithProviders(<SmartVideo url={video} poster="https://tracker.example/p.png" />);
+    expect(loads(poster.container)).toBe(0);
+    expect(screen.getByRole("button", { name: "Load video from media.example and tracker.example" })).toBeTruthy();
+    poster.unmount();
+
+    const mirror = renderWithProviders(<SmartVideo url={video} fallbacks={["https://mirror.example/v.mp4"]} />);
+    expect(loads(mirror.container)).toBe(0);
+    expect(screen.getByRole("button", { name: "Load video from media.example and mirror.example" })).toBeTruthy();
+  });
+
+  it("names the fallback copies of a gallery's pictures", () => {
+    const media = [picture(url("png")), picture(url("png"), ["https://mirror.example/a.png"])];
+    renderWithProviders(<MediaGallery media={media} />);
+    expect(screen.getByRole("button", { name: "Load 2 images from media.example and mirror.example" })).toBeTruthy();
+  });
+
+  it("an attachment of unknown type asks once, for its poster and copies too", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { headers: { "content-type": "image/png" } })));
+    const sha = "ef".repeat(32);
+    const blob = `https://media.example/${sha}`;
+    const event = {
+      id: "1".repeat(64),
+      pubkey: "2".repeat(64),
+      kind: 1,
+      created_at: 1,
+      content: blob,
+      sig: "",
+      tags: [["imeta", `url ${blob}`, `x ${sha}`, `fallback https://mirror.example/${sha}`]],
+    };
+    const { container } = renderWithProviders(<RichContent content={blob} event={event} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load attachment from media.example and mirror.example" }));
+    await waitFor(() => expect(container.querySelector("img")).not.toBeNull());
+    expect(screen.queryByRole("button", { name: /^Load/ })).toBeNull();
+    vi.unstubAllGlobals();
   });
 
   it("does not follow a link the picture sits in", () => {

@@ -8,6 +8,8 @@ export interface ChatMessageView {
   event: NostrEvent;
   isEdited: boolean;
   displayContent: string;
+  /** The edit's own tags: a content warning may have come with the edit. */
+  editTags: string[][] | undefined;
 }
 
 /** The view last built for each event, so a row that did not change keeps its
@@ -17,9 +19,17 @@ const views = new WeakMap<NostrEvent, ChatMessageView>();
 function viewOf(event: NostrEvent, edit: NostrEvent | undefined): ChatMessageView {
   const isEdited = !!edit;
   const displayContent = edit?.content ?? event.content;
+  const editTags = edit?.tags;
   const known = views.get(event);
-  if (known && known.isEdited === isEdited && known.displayContent === displayContent) return known;
-  const view = { event, isEdited, displayContent };
+  if (
+    known &&
+    known.isEdited === isEdited &&
+    known.displayContent === displayContent &&
+    known.editTags === editTags
+  ) {
+    return known;
+  }
+  const view = { event, isEdited, displayContent, editTags };
   views.set(event, view);
   return view;
 }

@@ -79,7 +79,11 @@ export const MediaGallery = memo(function MediaGallery({
       )}
 
       {images.length >= 2 && (
-        <ClickToLoad url={images[0].url} what={`${images.length} images`}>
+        <ClickToLoad
+          url={images[0].url}
+          also={images.flatMap((m) => [m.url, ...(m.fallbacks ?? [])])}
+          what={`${images.length} images`}
+        >
           <MediaGrid
             images={images.map((m) => ({
               url: m.url,

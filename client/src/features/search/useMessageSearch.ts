@@ -6,7 +6,7 @@ import { useAppSelector } from "@/store/hooks";
 import { useEventsByIds } from "@/store/eventSelectors";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { loadSettings } from "@/features/settings/appSettingsStore";
-import { coveredText } from "@/lib/content/contentWarning";
+import { coveredText, withEditTags } from "@/lib/content/contentWarning";
 import type { NostrEvent } from "@/types/nostr";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { SpaceChannel } from "@/types/space";
@@ -230,6 +230,7 @@ function dmContentHasType(content: string, type: string): boolean {
 
 const NO_IDS: string[] = [];
 const NO_CHANNELS: string[][] = [];
+const NO_EDITS: Record<string, string> = {};
 const NO_DMS: Record<string, DMMessage[]> = {};
 
 /** Chat channels use the chatMessages index; others use spaceFeeds. */
@@ -247,6 +248,7 @@ function searchSpaceMessages(
   /** Per channel, in the order of `channels`. */
   channelEventIds: readonly (readonly string[])[],
   events: ReadonlyMap<string, NostrEvent>,
+  editedMessages: Record<string, string>,
 ): MessageSearchResult[] {
   const results: MessageSearchResult[] = [];
   const textLower = filters.text.toLowerCase();
@@ -274,7 +276,11 @@ function searchSpaceMessages(
 
       results.push({
         id: event.id,
-        content: coveredText(event, loadSettings().alwaysShowSensitive) ?? event.content,
+        content:
+          coveredText(
+            withEditTags(event, events.get(editedMessages[event.id])?.tags),
+            loadSettings().alwaysShowSensitive,
+          ) ?? event.content,
         authorPubkey: event.pubkey,
         timestamp: event.created_at,
         channelId: channel.id,
@@ -352,7 +358,13 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     (s) => (searchedSpace ? (channels ?? []).map((c) => channelIds(s.events, searchedSpace, c)) : NO_CHANNELS),
     shallowEqual,
   );
-  const searchedIds = useMemo(() => channelEventIds.flat(), [channelEventIds]);
+  const editedMessages = useAppSelector((s) => (searchedSpace ? s.events.editedMessages : NO_EDITS));
+  // A message's edit is in no channel's list, and may be what carries the
+  // content warning.
+  const searchedIds = useMemo(
+    () => channelEventIds.flat().flatMap((id) => (editedMessages[id] ? [id, editedMessages[id]] : id)),
+    [channelEventIds, editedMessages],
+  );
   const spaceEvents = useEventsByIds(searchedIds);
   const dmMsgs = useAppSelector((s) => (searching && mode === "dm" ? s.dm.messages : NO_DMS));
 
@@ -397,6 +409,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
           channels ?? [],
           channelEventIds,
           new Map(spaceEvents.map((e) => [e.id, e])),
+          editedMessages,
         );
       } else if (mode === "dm") {
         found = searchDMMessages(parsed, dmMsgs, partnerPubkey ?? null);
@@ -410,7 +423,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [query, mode, spaceId, channels, partnerPubkey, channelEventIds, spaceEvents, dmMsgs]);
+  }, [query, mode, spaceId, channels, partnerPubkey, channelEventIds, spaceEvents, editedMessages, dmMsgs]);
 
   // ── History ──
 
