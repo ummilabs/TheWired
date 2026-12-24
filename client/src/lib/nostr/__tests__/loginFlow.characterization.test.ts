@@ -197,8 +197,8 @@ vi.mock("@/lib/nostr/dmRelayList", async (orig) => ({
 }));
 vi.mock("@/lib/nostr/dmRelayListEnsure", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/dmRelayListEnsure")>()),
-  ensureAppRelayInOwnDMList: async (...a: unknown[]) => {
-    h.call("ensureAppRelayInOwnDMList", ...a);
+  keepOwnDMRelayList: async (...a: unknown[]) => {
+    h.call("keepOwnDMRelayList", ...a);
     await h.io();
   },
 }));
@@ -1140,11 +1140,6 @@ describe("NIP-46 bunker login", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
     expect(getSignerTimeoutMs()).toBe(90_000);
     expect(h.cfg.secrets.get(nip46SecretKey(ME))).toBe(JSON.stringify(CONN));
-
-    // No kind:10050 anywhere: a bunker user is not asked to sign a default list.
-    for (const url of BOOTSTRAP_RELAYS) dmRelaySub().onEOSE?.("s", url);
-    await settle();
-    expect(take().filter((l) => l.startsWith("signAndPublish"))).toEqual([]);
   });
 
   it("falls back to the stored connection for a known pubkey, and fails without one", async () => {
@@ -1387,16 +1382,16 @@ describe("relay list bootstrap (kind 10002)", () => {
 describe("DM relay bootstrap (kind 10050)", () => {
   const dmListEvent = (created_at: number, urls: string[]) => ev(10050, { created_at, tags: urls.map((u) => ["relay", u]) });
 
-  it("a served list is applied, saved and dialled; once every bootstrap relay answered, the platform relay is ensured on the newest one", async () => {
+  it("a served list is applied, saved and dialled unless a newer one is known", async () => {
     await performLogin("nip07");
     await settle();
     take();
     const s = dmRelaySub();
     expect(s.relayUrls).toEqual(BOOTSTRAP_RELAYS);
     s.onEvent?.(dmListEvent(NOW - 100, ["wss://old.example"]));
+    await settle();
     s.onEvent?.(dmListEvent(NOW - 10, ["wss://dm1.example", "wss://dm2.example"]));
     s.onEvent?.(dmListEvent(NOW - 50, ["wss://older.example"]));
-    for (const url of BOOTSTRAP_RELAYS) s.onEOSE?.("s", url);
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
@@ -1407,40 +1402,29 @@ describe("DM relay bootstrap (kind 10050)", () => {
         "saveUserState("dm_relay_list", ["wss://dm1.example","wss://dm2.example"])",
         "relayManager.connect("wss://dm1.example")",
         "relayManager.connect("wss://dm2.example")",
-        "dispatch identity/setDMRelayList {"relays":["wss://older.example"],"createdAt":1767225550}",
-        "saveUserState("dm_relay_list", ["wss://older.example"])",
-        "relayManager.connect("wss://older.example")",
-        "ensureAppRelayInOwnDMList("#a11", "nip07", {"relays":["wss://dm1.example","wss://dm2.example"],"createdAt":1767225590})",
       ]
     `);
   });
 
-  it("with no list anywhere, defaults are published once every bootstrap relay has answered, then stored", async () => {
+  it("the list is looked after once, some seconds later", async () => {
     await performLogin("nip07");
     await settle();
     take();
-    const s = dmRelaySub();
-    for (const url of BOOTSTRAP_RELAYS.slice(0, -1)) s.onEOSE?.("s", url);
+    vi.advanceTimersByTime(4_000);
+    await settle();
     expect(take()).toEqual([]);
-    s.onEOSE?.("s", BOOTSTRAP_RELAYS[BOOTSTRAP_RELAYS.length - 1]);
+    vi.advanceTimersByTime(60_000);
     await settle();
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "signAndPublish({"kind":10050,"tags":[["relay","ws://localhost:7777"],["relay","wss://relay.damus.io"],["relay","wss://nos.lol"]]}, ["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"])",
-        "dispatch identity/setDMRelayList {"relays":["ws://localhost:7777","wss://relay.damus.io","wss://nos.lol"],"createdAt":1767225600}",
-        "saveUserState("dm_relay_list", ["ws://localhost:7777","wss://relay.damus.io","wss://nos.lol"])",
-      ]
-    `);
+    expect(take().filter((l) => l.startsWith("keepOwnDMRelayList"))).toEqual(['keepOwnDMRelayList("#a11")']);
   });
 
-  it("a cached list alone publishes nothing and ensures nothing", async () => {
-    setActivePubkey(ME);
-    await saveUserState("dm_relay_list", ["wss://cached-dm.example"]);
-    setActivePubkey(null);
+  it("nobody looks after the list of an account that was left meanwhile", async () => {
     await performLogin("nip07");
     await settle();
+    await performLogout();
+    await settle();
     take();
-    for (const url of BOOTSTRAP_RELAYS) dmRelaySub().onEOSE?.("s", url);
+    vi.advanceTimersByTime(60_000);
     await settle();
     expect(take()).toEqual([]);
   });

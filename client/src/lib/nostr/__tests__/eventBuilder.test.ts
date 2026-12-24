@@ -14,7 +14,6 @@ import {
   buildFollowListEvent,
   buildMuteListEvent,
   buildRelayListEvent,
-  buildDMRelayListEvent,
   buildPollEvent,
   buildPollVote,
   gifAttachment,
@@ -495,19 +494,6 @@ describe("buildRelayListEvent", () => {
       ["r", "wss://relay1.com"],
       ["r", "wss://relay2.com", "read"],
       ["r", "wss://relay3.com", "write"],
-    ]);
-  });
-});
-
-// ─── buildDMRelayListEvent ───────────────────────────────
-
-describe("buildDMRelayListEvent", () => {
-  it("builds a kind:10050 event with relay tags", () => {
-    const ev = buildDMRelayListEvent(PK, ["wss://dm1.com", "wss://dm2.com"]);
-    expect(ev.kind).toBe(10050);
-    expect(ev.tags).toEqual([
-      ["relay", "wss://dm1.com"],
-      ["relay", "wss://dm2.com"],
     ]);
   });
 });

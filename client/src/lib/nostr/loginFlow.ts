@@ -22,7 +22,7 @@ import "./login/evaluationOrder";
 
 export { getSigner, getSignerTimeoutMs } from "./login/signerSession";
 export { performLogin } from "./login/performLogin";
-export { takeRelayList } from "./login/relayBootstrap";
+export { takeDMRelayList, takeRelayList } from "./login/relayBootstrap";
 export { tryRestoreSession } from "./login/restore";
 export {
   switchAccount,

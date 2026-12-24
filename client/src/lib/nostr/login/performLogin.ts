@@ -127,7 +127,7 @@ export async function performLogin(
   subscribeRelayList(pubkey);
 
   // Step 6b: DM relay list (kind:10050)
-  subscribeDMRelayList(pubkey, signerType);
+  subscribeDMRelayList(pubkey);
 
   // Step 7: Subscribe for user metadata from bootstrap relays
   subscribeUserData(pubkey, BOOTSTRAP_RELAYS);

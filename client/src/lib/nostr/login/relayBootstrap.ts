@@ -7,15 +7,12 @@ import {
 import { relayManager } from "../relayManager";
 import { parseRelayList } from "../nip65";
 import { parseDMRelayList } from "../dmRelayList";
-import { ensureAppRelayInOwnDMList, createEoseSettler } from "../dmRelayListEnsure";
 import { takeOwnList } from "../ownListStore";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
 import { saveUserState } from "../../db/userStateStore";
-import { BOOTSTRAP_RELAYS, APP_RELAY, INDEXER_RELAYS } from "../constants";
-import { signAndPublish } from "../publish";
-import { buildDMRelayListEvent } from "../eventBuilder";
+import { BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { subscribeUserData } from "./userData";
-import type { LoginSignerType } from "./signerSession";
+import { startListener } from "./state";
 
 // The two relay-list bootstraps of a login: NIP-65 (kind:10002) and DM
 // relays (kind:10050).
@@ -85,56 +82,38 @@ export function subscribeRelayList(pubkey: string): void {
   });
 }
 
+/** The same for their message relays (kind:10050). */
+export async function takeDMRelayList(pubkey: string, event: NostrEvent): Promise<void> {
+  const list = await takeOwnList(event, pubkey);
+  const { identity } = store.getState();
+  if (!list || identity.pubkey !== pubkey || list.created_at <= identity.dmRelayListCreatedAt) return;
+  const relays = parseDMRelayList(list);
+  if (relays.length === 0) return;
+  store.dispatch(setDMRelayList({ relays, createdAt: list.created_at }));
+  saveUserState("dm_relay_list", relays);
+  // Connect to DM relays so gift wraps can be received
+  for (const url of relays) {
+    relayManager.connect(url);
+  }
+}
+
 /** performLogin step 6b: the DM-relay-list (kind:10050) bootstrap. */
-export function subscribeDMRelayList(pubkey: string, signerType: LoginSignerType): void {
+export function subscribeDMRelayList(pubkey: string): void {
   // Step 6b: Subscribe for DM relay list (kind:10050) from bootstrap relays
-  /** The newest list a relay served this session (not the IndexedDB cache). */
-  let newestDMRelayList: { relays: string[]; createdAt: number } | null = null;
-  // Act only once every bootstrap relay has EOSEd (or a grace after the first):
-  // the first relay to answer may hold a stale list, and publishing a
-  // "default" or an appended copy over a newer list we had not yet received
-  // would overwrite the user's choice.
-  const dmRelaySettler = createEoseSettler(BOOTSTRAP_RELAYS, () => {
-    if (store.getState().identity.pubkey !== pubkey) return; // switched mid-login
-    if (newestDMRelayList) {
-      // A list exists: keep the platform relay in it (DM_WIRE_CONTRACT §1 —
-      // append when missing, once a day, never after the user removed it).
-      // Judged on the newest list a relay served, never on the cache alone.
-      void ensureAppRelayInOwnDMList(pubkey, store.getState().identity.signerType, newestDMRelayList).catch(() => {});
-      return;
-    }
-    // No kind:10050 found and no cache → auto-publish defaults
-    const currentDMRelays = store.getState().identity.dmRelayList;
-    // Don't auto-publish on a remote signer's behalf — it fires an unprompted
-    // bunker approval at login. Bunker users can set DM relays manually.
-    if (currentDMRelays.length === 0 && signerType !== "nip46") {
-      const defaults = [APP_RELAY, "wss://relay.damus.io", "wss://nos.lol"];
-      const unsigned = buildDMRelayListEvent(pubkey, defaults);
-      signAndPublish(unsigned, BOOTSTRAP_RELAYS).then(() => {
-        store.dispatch(setDMRelayList({ relays: defaults, createdAt: Math.floor(Date.now() / 1000) }));
-        saveUserState("dm_relay_list", defaults);
-      }).catch((err) => {
-        console.error("[LoginFlow] Failed to auto-publish kind:10050:", err);
-      });
-    }
-  });
   relayManager.subscribe({
-    filters: [{ kinds: [10050], authors: [pubkey], limit: 1 }],
+    filters: [{ kinds: [EVENT_KINDS.DM_RELAYS], authors: [pubkey], limit: 1 }],
     relayUrls: BOOTSTRAP_RELAYS,
-    onEvent: (event) => {
-      const relays = parseDMRelayList(event);
-      if (relays.length > 0) {
-        if (!newestDMRelayList || event.created_at > newestDMRelayList.createdAt) {
-          newestDMRelayList = { relays, createdAt: event.created_at };
-        }
-        store.dispatch(setDMRelayList({ relays, createdAt: event.created_at }));
-        saveUserState("dm_relay_list", relays);
-        // Connect to DM relays so gift wraps can be received
-        for (const url of relays) {
-          relayManager.connect(url);
-        }
-      }
-    },
-    onEOSE: (_subId, relayUrl) => dmRelaySettler.onEOSE(relayUrl),
+    onEvent: (event) => void takeDMRelayList(pubkey, event),
+  });
+  // A little later, when the relays have had time to answer: see that the
+  // platform relay is on the list, and that there is a list at all.
+  startListener("dmRelayList", () => {
+    const timer = setTimeout(() => {
+      import("../dmRelayListEnsure").then(
+        (m) => m.keepOwnDMRelayList(pubkey),
+        () => {}, // the chunk failed to load: the next login does it
+      );
+    }, 5_000);
+    return () => clearTimeout(timer);
   });
 }
