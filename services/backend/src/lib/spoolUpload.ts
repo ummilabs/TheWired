@@ -18,8 +18,8 @@ class OverLimit extends Error {}
  * Write an upload to a temp file in `dir` and hash it on the way. Null when it
  * has more than `maxBytes`; throws when it breaks off or can't be written.
  *
- * In both cases no file stays behind: only a finished upload counts toward its
- * sender's daily quota, so a leftover is disk space anyone could fill for free.
+ * In both cases no file stays behind: it has no row in the database, so nothing
+ * else would ever count it or clean it up.
  */
 export async function spoolUpload(body: Readable, dir: string, maxBytes: number): Promise<SpooledUpload | null> {
   const tempPath = join(dir, `.tmp_${nanoid(16)}`);

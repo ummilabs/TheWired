@@ -112,10 +112,11 @@ async function claimedFiles(pubkey: string, shas: string[]): Promise<string[]> {
 
 /**
  * Does something else still use a file? The same bytes are stored once, so a
- * cover can also be the artist's avatar, a picture in one of their notes or
- * a space's image, and another release can share the recording: any event of
- * this account that names the sha keeps it. So does anybody's event that shows
- * one of these image URLs, like a collaborator's track with the project cover.
+ * cover can also be the artist's avatar, a picture in one of their notes or a
+ * space's image, and another release can share the recording: a space, or any
+ * event of this account, that names the sha keeps it. So does anybody's event
+ * that shows one of these image URLs, like a collaborator's track with the
+ * project cover.
  */
 async function isStillNamed(pubkey: string, sha256: string, imageUrls: Set<string>): Promise<boolean> {
   const mention = `%${sha256}%`;
@@ -124,6 +125,8 @@ async function isStillNamed(pubkey: string, sha256: string, imageUrls: Set<strin
         WHERE pubkey = ${pubkey} AND (tags::text LIKE ${mention} OR content LIKE ${mention})
         UNION ALL
         SELECT 1 FROM app.spaces WHERE picture LIKE ${mention}
+        UNION ALL
+        SELECT 1 FROM app.onboarding_config WHERE welcome_image LIKE ${mention}
         LIMIT 1`,
   )) as unknown[];
   if (own.length > 0) return true;

@@ -18,6 +18,7 @@ import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { blobOwners, blobs } from "../../src/db/schema/blobs.js";
 import { musicUploads } from "../../src/db/schema/music.js";
+import { onboardingConfig } from "../../src/db/schema/onboarding.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { nanoid } from "../../src/lib/id.js";
 import { revisionService } from "../../src/services/revisionService.js";
@@ -116,6 +117,14 @@ describe("the files of a deleted release", () => {
       async (c) => {
         await seedSpace("files-space", "platform", [LUNA.pubkey]);
         await db.update(spaces).set({ picture: c.url }).where(eq(spaces.id, "files-space"));
+      },
+    ],
+    [
+      "the image a space greets new members with",
+      "#777777",
+      async (c) => {
+        await seedSpace("files-space", "platform", [LUNA.pubkey]);
+        await db.insert(onboardingConfig).values({ spaceId: "files-space", welcomeImage: c.url });
       },
     ],
   ])("leave a cover that is also %s", async (_use, color, use) => {

@@ -1,9 +1,7 @@
 /**
  * An upload that doesn't arrive whole leaves nothing behind, on the three
- * routes that take files. Bytes count toward the daily quota only when the
- * upload succeeds, so a file kept from one that broke off is disk space anyone
- * with a key could fill for free. And one that is refused half way gets its
- * answer. Over a real socket: `inject` can neither hang up nor be left hanging.
+ * routes that take files, and one that is refused half way gets its answer.
+ * Over a real socket: `inject` can neither hang up nor be left hanging.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { existsSync, readdirSync } from "node:fs";
