@@ -27,8 +27,8 @@ vi.mock("@/lib/nostr/relayList", () => ({ loadAndApplyDisabledRelays: async () =
 import { store } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { clearAllUserState, getUserState, saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
-import { hydrateCachedUserLists, subscribeUserData } from "../login/userData";
-import { __forgetOwnListsForTest, ownListKey, takeOwnList } from "../ownLists";
+import { __forgetOwnListsForTest, ownListKey, takeOwnList } from "@/lib/nostr/ownLists";
+import { hydrateCachedUserLists, subscribeUserData } from "../userData";
 
 const ANA = "a".repeat(64);
 const BEN = "b".repeat(64);
