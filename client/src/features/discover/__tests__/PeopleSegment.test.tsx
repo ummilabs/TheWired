@@ -116,7 +116,9 @@ describe("PeopleSegment", () => {
     expect(screen.queryByText(/some-bank/)).not.toBeInTheDocument();
 
     act(() => noteNip05States([{ ...luna, state: "confirmed" }]));
-    expect(screen.getByTestId("verifier")).toHaveTextContent("thewired.app");
+    // The row listens from a passive effect on, which can trail the line above
+    // on a slow runner. It looks again then, so poll.
+    await waitFor(() => expect(screen.getByTestId("verifier")).toHaveTextContent("thewired.app"));
   });
 
   it("merges local/relay results the index missed, server rows first", async () => {
