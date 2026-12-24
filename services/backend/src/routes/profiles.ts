@@ -51,7 +51,7 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
       (p) => p.pubkey,
     );
     // A guest reads what is known, and no domain is asked because of it.
-    if (body.checkNip05 && request.headers["x-auth-pubkey"]) await nip05CheckService.askAbout(profiles);
+    if (body.checkNip05 && callerPubkey(request)) await nip05CheckService.askAbout(profiles);
     return { data: await withNip05State(profiles) };
   });
 };
