@@ -224,7 +224,8 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
   };
 
   const handlePost = async () => {
-    if (!pubkey || (!content.trim() && !hasAttachments && !pendingGif)) return;
+    const hasUploads = attachments.some((a) => a.status === "done");
+    if (!pubkey || (!content.trim() && !hasUploads && !pendingGif)) return;
     setError(null);
     setSubmitting(true);
     try {

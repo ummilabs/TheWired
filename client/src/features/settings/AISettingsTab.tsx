@@ -144,11 +144,7 @@ function WebSearchSection() {
   const [hasKey, setHasKey] = useState(() => !!getWebSearchKey());
   const [saving, setSaving] = useState(false);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   const provider = getWebSearchProvider(prefs.webSearchProvider);
   const enabled = prefs.webSearchEnabled === true;
@@ -243,11 +239,7 @@ function PersonalizationSection() {
   const dispatch = useAppDispatch();
   const prefs = useAppSelector(selectAIPrefs);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   const temp = prefs.temperature;
   return (
@@ -311,11 +303,7 @@ function PreferencesSection() {
   const dispatch = useAppDispatch();
   const prefs = useAppSelector(selectAIPrefs);
 
-  const set = (patch: Partial<AIPrefs>) => {
-    const next = { ...prefs, ...patch };
-    dispatch(setPrefs(next));
-    saveAIPrefs(next);
-  };
+  const set = (change: Partial<AIPrefs>) => dispatch(setPrefs(saveAIPrefs(change)));
 
   return (
     <section className="space-y-1">

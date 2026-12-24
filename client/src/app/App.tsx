@@ -295,24 +295,24 @@ function AppRoutes() {
   );
 }
 
+// Both are keyed by what they show. A link can lead from one profile or invite
+// to the next, and a question that is open must not carry over to that one.
+
 function ProfileRouteWrapper() {
   const { pubkey } = useParams<{ pubkey: string }>();
   if (!pubkey) return null;
-  return <ProfilePage pubkey={pubkey} />;
+  return <ProfilePage key={pubkey} pubkey={pubkey} />;
 }
 
 function InviteRouteWrapper() {
   const { code, spaceId } = useParams<{ code: string; spaceId?: string }>();
   const navigate = useNavigate();
   if (!code) return null;
+  const invite = spaceId ? `/invite/${code}/${spaceId}` : code;
   return (
     <>
       <MainContent />
-      <JoinSpaceModal
-        open
-        onClose={() => navigate("/")}
-        initialCode={spaceId ? `/invite/${code}/${spaceId}` : code}
-      />
+      <JoinSpaceModal key={invite} open onClose={() => navigate("/")} initialCode={invite} />
     </>
   );
 }
