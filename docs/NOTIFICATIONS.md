@@ -214,12 +214,19 @@ from everything above.
 
 - **Mute list.** A push is not queued for someone whose NIP-51 mute list (kind
   10000) names the person who acted (`p`), a note it points at (`e`), one of
-  its hashtags (`t`) or a word in its text (`word`). Only the public tags of a
-  list published to our relay count: the server cannot read the encrypted part.
+  its hashtags (`t`) or a word in its text or a zap's comment (`word`). Only the
+  public tags of a list published to our relay count: the server cannot read
+  the encrypted part.
   A DM is never held back by it, because the server does not know who wrote it.
   If the lookup fails, the push goes out.
 - **Retries.** A failed push is tried five times at most (30 s, then 1, 2 and 4
   minutes apart; a DM starts at 3 s), and only for the devices that missed it.
+  A request that timed out may have arrived, so it is tried once more and no
+  further.
+- **Reposts** have their own preference, `reposts`. It is off until a client
+  sends it, because an app may have a switch for them the server was never told
+  about.
+- **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
 - **Devices.** `POST /push/devices` takes Expo tokens only.
 
 ## Known gaps
