@@ -9,7 +9,6 @@ import {
   User,
   Globe,
   Zap,
-  AtSign,
   ArrowLeft,
   UserPlus,
   UserCheck,
@@ -40,6 +39,7 @@ import { Avatar } from "../../components/ui/Avatar";
 import { MediaLightbox } from "../../components/ui/MediaLightbox";
 import { Spinner } from "../../components/ui/Spinner";
 import { useProfile } from "./useProfile";
+import { Nip05Handle } from "./Nip05Handle";
 import { initialProfileTab } from "./profileSection";
 import { useZap } from "../wallet/WalletProvider";
 import { useProfileFeed } from "./useProfileNotes";
@@ -68,7 +68,7 @@ import { useClickOutside } from "../../hooks/useClickOutside";
 import { RichContent } from "../../components/content/RichContent";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
-import { buildProfileContext } from "../ai/context/aiContext";
+import { buildProfileContext } from "../ai/context/profileContext";
 import { useProfileSettings } from "./useProfileSettings";
 import { readProfileView, writeProfileView } from "./profileFeedViewState";
 import type { ProfileTab } from "./profileSettings";
@@ -681,10 +681,13 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
         </div>
 
         {profile?.nip05 && (
-          <div className="mt-1 flex items-center gap-1 text-sm text-primary">
-            <AtSign size={14} />
-            <span>{profile.nip05}</span>
-          </div>
+          <Nip05Handle
+            pubkey={pubkey}
+            nip05={profile.nip05}
+            whole
+            className="mt-1 text-sm"
+            fallback={<p className="mt-1 text-sm text-muted">The address in this profile could not be confirmed.</p>}
+          />
         )}
 
         {profile?.about && (

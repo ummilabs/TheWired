@@ -2,9 +2,13 @@ import { createServer } from "./server.js";
 import { config } from "./config.js";
 import { runMigrations } from "./db/migrate.js";
 import { initIndexes } from "./lib/meilisearch.js";
-import { startRelayIngester } from "./workers/relayConnectionManager.js";
+import { assertProductionConfig } from "./configCheck.js";
+import { closeDb } from "./db/connection.js";
+import { createProcessSafety } from "./lib/processSafety.js";
+import { startSingleIngester } from "./workers/ingesterLock.js";
 import { startTrendingComputer } from "./workers/trendingComputer.js";
 import { startProfileRefresher } from "./workers/profileRefresher.js";
+import { startNip05Checker } from "./workers/nip05Checker.js";
 import { startProfileStatsComputer } from "./workers/profileStatsComputer.js";
 import { startNotificationDispatcher } from "./workers/notificationDispatcher.js";
 import { startAnalyticsAggregator } from "./workers/analyticsAggregator.js";
@@ -16,7 +20,16 @@ import { startAccountDeletionWorker } from "./workers/accountDeletionWorker.js";
 import { parseMetricsAddr, startMetricsServer } from "./metricsServer.js";
 import { startMetricsSampler } from "./workers/metricsSampler.js";
 
+const safety = createProcessSafety();
+
 async function main() {
+  // First, so an error while booting is logged and ends the process too.
+  safety.install();
+  // What the steps above them still use (a no-op if never opened).
+  safety.onShutdown({ name: "transcode queue", last: true, run: closeTranscodeQueue });
+  safety.onShutdown({ name: "database pool", last: true, run: () => closeDb() });
+  assertProductionConfig();
+
   // A malformed METRICS_ADDR is a boot error, before anything is started.
   const metricsAddr = parseMetricsAddr(config.metricsAddr);
 
@@ -24,6 +37,7 @@ async function main() {
   await runMigrations();
 
   const server = await createServer();
+  safety.onShutdown({ name: "http server", run: () => server.close() });
 
   await server.listen({ port: config.port, host: "0.0.0.0" });
   server.log.info(`Backend listening on port ${config.port}`);
@@ -42,25 +56,26 @@ async function main() {
   });
 
   // Start background workers
-  const workers: Array<{ stop: () => void | Promise<void> }> = [
-    startRelayIngester(),
-    startTrendingComputer(),
-    startProfileRefresher(),
-    startProfileStatsComputer(),
-    startNotificationDispatcher(),
-    startAnalyticsAggregator(),
-    startDiscoveryScoreComputer(),
-    // Finishes account deletions a failed step or a crash left pending.
-    startAccountDeletionWorker(),
-  ];
+  const run = (name: string, worker: { stop: () => void | Promise<void> }) =>
+    safety.onShutdown({ name, run: () => worker.stop() });
+  // Holds the relay sockets on one backend at a time.
+  run("ingester", startSingleIngester());
+  run("trending", startTrendingComputer());
+  run("profile refresher", startProfileRefresher());
+  run("nip05 checker", startNip05Checker());
+  run("profile stats", startProfileStatsComputer());
+  run("notification dispatcher", startNotificationDispatcher());
+  run("analytics", startAnalyticsAggregator());
+  run("discovery scores", startDiscoveryScoreComputer());
+  // Finishes account deletions a failed step or a crash left pending.
+  run("account deletions", startAccountDeletionWorker());
 
   // Internal Prometheus listener + the sampler that keeps its pull-style
   // gauges fresh. Off unless METRICS_ADDR is set.
-  let metricsServer: Awaited<ReturnType<typeof startMetricsServer>> | null = null;
   if (metricsAddr) {
     try {
-      metricsServer = await startMetricsServer(metricsAddr);
-      workers.push(startMetricsSampler());
+      run("metrics listener", await startMetricsServer(metricsAddr));
+      run("metrics sampler", startMetricsSampler());
     } catch (err) {
       // The API is already serving: losing metrics must not take it down.
       // The scraper's own `up == 0` is what reports this.
@@ -72,40 +87,14 @@ async function main() {
   // consumers independently. Flag off by default; flip `TRANSCODE_WORKER=true`
   // to enable.
   if (config.transcodeWorker) {
-    workers.push(startTranscodeWorker());
+    // Its stop() waits for the job in progress; one the drain limit cuts off is
+    // picked up again by the next worker.
+    run("transcoder", startTranscodeWorker());
     console.log(`[transcode] worker started (concurrency=${config.transcodeConcurrency})`);
   }
-
-  // Graceful shutdown
-  const shutdown = async (signal: string) => {
-    console.log(`[shutdown] ${signal} received, shutting down...`);
-
-    // Stop all workers — await any that return promises so BullMQ drains in-flight jobs
-    for (const worker of workers) {
-      await worker.stop();
-    }
-
-    // Close the transcode queue connection (harmless no-op if never opened)
-    await closeTranscodeQueue().catch(() => {});
-
-    await metricsServer?.stop().catch(() => {});
-
-    // Close Fastify server (drains in-flight requests)
-    try {
-      await server.close();
-      console.log("[shutdown] Server closed");
-    } catch (err) {
-      console.error("[shutdown] Error closing server:", err);
-    }
-
-    process.exit(0);
-  };
-
-  process.on("SIGTERM", () => shutdown("SIGTERM"));
-  process.on("SIGINT", () => shutdown("SIGINT"));
 }
 
 main().catch((err) => {
   console.error("Failed to start server:", err);
-  process.exit(1);
+  return safety.shutdown("failed to start", 1);
 });

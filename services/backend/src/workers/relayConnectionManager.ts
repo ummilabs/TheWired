@@ -1,3 +1,4 @@
+import { WebSocket } from "ws";
 import { config } from "../config.js";
 import { db } from "../db/connection.js";
 import { spaceRelays } from "../db/schema/relays.js";
@@ -7,7 +8,8 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { finalizeEvent, getPublicKey, nip19 } from "nostr-tools";
 import { hexToBytes } from "@noble/hashes/utils";
 import { processEvent, type NostrEvent } from "./ingestHandlers.js";
-import { checkDialTarget, type RelayUrlCheck } from "../lib/relayUrlGuard.js";
+import { checkDialTarget, pinnedLookup, type RelayUrlCheck, type VettedAddress } from "../lib/relayUrlGuard.js";
+import { pinnedGet } from "../lib/pinnedGet.js";
 import {
   ingestOwnRelayAuthenticated,
   ingestRelayConnects,
@@ -32,76 +34,87 @@ import {
  * Trust: external connections carry an `allowedSpaceIds` set so a relay can only
  * affect spaces registered to it, and global kinds (profiles/music/zaps) and
  * app.space_members writes are accepted from the own relay only (ingestHandlers).
+ * The connection itself is bounded: it is opened only to an address the dial
+ * guard vetted, every frame counts against a rate cap and has a size cap, and
+ * a relay that keeps failing or misbehaving is paused (scheduleReconnect).
+ *
+ * Only one backend may run this at a time: start it through
+ * startSingleIngester (ingesterLock.ts).
  */
 
 const RECONNECT_MAX_MS = 60_000;
 
-/** WebSocket.OPEN, as a number: the readyState check must not depend on the
- *  static being present on whatever WebSocket implementation is installed. */
+/** WebSocket.OPEN */
 const WS_OPEN = 1;
 
-/** Largest frame accepted from an EXTERNAL relay (Node's built-in WebSocket
- *  has no maxPayload, so the cap is applied on receipt and the socket closed).
- *  Nostr events are a few KB; the relay's own limit is far below this. The own
- *  relay is exempt, like the rate cap. */
-export const MAX_EXTERNAL_FRAME_BYTES = 1024 * 1024;
-
-/** Close code sent when an external relay's frame is over the cap (private
- *  use range: the WHATWG close() refuses the standard 1009). */
-export const FRAME_TOO_LARGE_CLOSE_CODE = 4009;
+/** Largest frame accepted from an EXTERNAL relay: 128 KiB, the largest message
+ *  our own relay software takes in, plus room for the subscription id it adds
+ *  when it passes an event on. Without that room, an event a relay just barely
+ *  accepted would cut the ingester off. Enforced by the socket from the length
+ *  in the frame header, before the payload is buffered. The own relay is
+ *  exempt, like the rate cap. */
+export const MAX_EXTERNAL_FRAME_BYTES = 128 * 1024 + 256;
 
 /** Largest NIP-11 document read from an external relay. */
 export const MAX_NIP11_BYTES = 1024 * 1024;
 
-function frameSize(data: unknown): number {
-  if (typeof data === "string") return data.length;
-  if (data instanceof ArrayBuffer) return data.byteLength;
-  if (data && typeof (data as { size?: unknown }).size === "number") return (data as { size: number }).size;
-  return 0;
+const CONNECT_TIMEOUT_MS = 10_000;
+const NIP11_TIMEOUT_MS = 5_000;
+/** How long stop() waits for events already being handled. */
+const STOP_DRAIN_MS = 5_000;
+
+/** The part of a WebSocket the manager uses; tests pass a fake. */
+export interface IngestSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  terminate?(): void;
+  ping?(): void;
+  addEventListener(type: "open" | "close", cb: () => void): void;
+  addEventListener(type: "message", cb: (ev: { data: unknown }) => void): void;
+  addEventListener(type: "error", cb: (ev: { error?: unknown }) => void): void;
+}
+
+/** What an external relay's socket is limited to; null for the own relay. */
+export interface ExternalDial {
+  /** Where the socket may go: what the dial guard vetted. */
+  addresses: readonly VettedAddress[];
+}
+
+/** Open a socket. Redirects are not followed (`ws` default). */
+function openSocket(url: string, external: ExternalDial | null): IngestSocket {
+  if (!external) return new WebSocket(url, { handshakeTimeout: CONNECT_TIMEOUT_MS }) as IngestSocket;
+  return new WebSocket(url, {
+    handshakeTimeout: CONNECT_TIMEOUT_MS,
+    maxPayload: MAX_EXTERNAL_FRAME_BYTES,
+    // No inflating on a stranger's behalf.
+    perMessageDeflate: false,
+    lookup: pinnedLookup(external.addresses),
+  }) as IngestSocket;
 }
 
 /**
  * The relay's NIP-11 document, for its signing key (39000/39002 trust). The
- * relay is attacker-registered: redirects are NOT followed (a 3xx to an
- * internal address would otherwise be fetched) and the body is capped.
- * Undefined on any failure — the key is optional.
+ * relay is attacker-registered: the request goes to a vetted address only,
+ * redirects are NOT followed (a 3xx to an internal address would otherwise be
+ * fetched) and the body is capped. Undefined on any failure — the key is
+ * optional.
  */
-export async function fetchRelayPubkey(url: string, fetchImpl: typeof fetch = fetch): Promise<string | undefined> {
+export async function fetchRelayPubkey(
+  url: string,
+  addresses: readonly VettedAddress[],
+): Promise<string | undefined> {
   try {
-    const httpUrl = url.replace(/^wss:\/\//, "https://").replace(/^ws:\/\//, "http://");
-    const res = await fetchImpl(httpUrl, {
-      headers: { Accept: "application/nostr+json" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(5000),
+    const { body } = await pinnedGet(new URL(url.replace(/^ws/, "http")), addresses, {
+      accept: "application/nostr+json",
+      signal: AbortSignal.timeout(NIP11_TIMEOUT_MS),
+      maxBytes: MAX_NIP11_BYTES,
     });
-    if (!res.ok) return undefined;
-    const declared = Number(res.headers?.get?.("content-length"));
-    if (Number.isFinite(declared) && declared > MAX_NIP11_BYTES) return undefined;
-    const info = (await readJsonCapped(res, MAX_NIP11_BYTES)) as { pubkey?: unknown } | undefined;
+    const info = body === null ? undefined : (JSON.parse(body) as { pubkey?: unknown } | null);
     return typeof info?.pubkey === "string" ? info.pubkey : undefined;
   } catch {
     return undefined;
   }
-}
-
-/** `res.json()` with a running byte cap on the stream; undefined when over. */
-async function readJsonCapped(res: Response, max: number): Promise<unknown> {
-  const body = res.body;
-  if (!body || typeof body.getReader !== "function") return res.json();
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => {});
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 /** NIP-59 gift wraps randomize created_at up to 2 days into the past, so the
@@ -166,6 +179,18 @@ function wrapsReq(): string {
  *  They look back an hour past the shared cursor: a report published while the
  *  ingester was reconnecting must still reach the queue, and a replay is
  *  absorbed by app.reports.report_event_id being unique. */
+/** The kinds the ingester asks its own relay for on the main subscription
+ *  (gift wraps and reports have their own gated REQs below).
+ *
+ *  A kind that is not listed here never reaches `processEvent`, whatever
+ *  the indexers or the push planner say about it: reposts (6, 16) were
+ *  planned as pushes and listed as notifying kinds while this list left
+ *  them out, so no repost was ever pushed. The planner's kinds are checked
+ *  against this list in test/workers/ingestKinds.test.ts. */
+export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
+  0, 1, 5, 6, 7, 9, 16, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
+];
+
 export const REPORT_LOOKBACK_SEC = 3600;
 
 function reportsReq(since: number): string {
@@ -180,14 +205,24 @@ function tunables() {
   return {
     reconnectBaseMs: Number(process.env.INGEST_RECONNECT_MS) || 5000,
     refreshIntervalMs: Number(process.env.INGEST_REFRESH_MS) || 60_000,
-    /** Per-external-relay event cap per window before we drop the connection. */
+    /** Per-external-relay frame cap per window before we drop the connection.
+     *  Every frame counts, whatever is in it. */
     rateWindowMs: Number(process.env.INGEST_RATE_WINDOW_MS) || 10_000,
-    rateMaxEvents: Number(process.env.INGEST_RATE_MAX) || 2000,
+    rateMaxFrames: Number(process.env.INGEST_RATE_MAX) || 2000,
+    /** How long a connection has to last to count as a good one. */
+    stableMs: Number(process.env.INGEST_STABLE_MS) || 60_000,
+    /** Failures in a row before an external relay is paused, and for how long.
+     *  With the backoff above, 8 failures take about 4 minutes. */
+    breakerFailures: Number(process.env.INGEST_BREAKER_FAILURES) || 8,
+    breakerMs: Number(process.env.INGEST_BREAKER_MS) || 30 * 60_000,
+    /** External sockets are pinged this often, so a proxy in front of a quiet
+     *  relay does not close them as idle (which would count as failures). */
+    pingMs: Number(process.env.INGEST_PING_MS) || 25_000,
   };
 }
 
 interface Conn {
-  ws: WebSocket | null;
+  ws: IngestSocket | null;
   /** Space ids this external relay serves (empty/ignored for the own relay). */
   spaceIds: Set<string>;
   relayPubkey?: string;
@@ -206,6 +241,18 @@ interface Conn {
   sinceReady: boolean;
   reconnectTimer: ReturnType<typeof setTimeout> | null;
   backoffMs: number;
+  /** When the current socket opened; 0 while it has not. */
+  openedAt: number;
+  /** Connections in a row that were refused, short-lived or misbehaving. */
+  failures: number;
+  /** A frame was over the size cap. Usually that is the member list of a very
+   *  large group, which the relay sends on every subscribe: from then on member
+   *  lists are not asked for, so the chat of every space there still arrives. */
+  withoutMemberLists: boolean;
+  /** The current socket is being closed for something the relay did. */
+  misbehaved: boolean;
+  /** The current socket is being closed by us, to subscribe again. */
+  resubscribing: boolean;
   /** External only: counts dial attempts, so a guard result that lands after
    *  the connection was closed or re-opened is ignored. */
   dialSeq: number;
@@ -219,18 +266,31 @@ export interface RelayIngesterOptions {
    *  dialled (default: checkDialTarget — resolve + refuse private addresses).
    *  Tests inject one; the own relay never goes through it. */
   dialGuard?: (url: string) => Promise<RelayUrlCheck>;
+  /** How a socket is opened (tests). */
+  openSocket?: (url: string, external: ExternalDial | null) => IngestSocket;
+  /** How an external relay's signing key is read (tests). */
+  fetchPubkey?: typeof fetchRelayPubkey;
 }
 
 export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () => Promise<void> } {
   const redis = getRedis();
   const cfg = tunables();
   const dialGuard = opts.dialGuard ?? checkDialTarget;
+  const connect = opts.openSocket ?? openSocket;
+  const fetchPubkey = opts.fetchPubkey ?? fetchRelayPubkey;
   const connections = new Map<string, Conn>();
   let stopped = false;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
   // The reconcile in flight, if any: stop() waits for it so no query outlives
   // the manager, and a slow query doesn't stack another reconcile behind it.
   let refreshing: Promise<void> | null = null;
+  // Writes started from a socket's callbacks. stop() waits for them, for the
+  // same reason; none of them may reject.
+  const inFlight = new Set<Promise<void>>();
+  function track(work: Promise<void>): void {
+    inFlight.add(work);
+    void work.finally(() => inFlight.delete(work));
+  }
 
   const isOwn = (url: string) => url === config.relayUrl;
   const scopeOf = (url: string): RelayScope => (isOwn(url) ? "own" : "external");
@@ -287,6 +347,11 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       spaceIds,
       reconnectTimer: null,
       backoffMs: cfg.reconnectBaseMs,
+      openedAt: 0,
+      failures: 0,
+      withoutMemberLists: false,
+      misbehaved: false,
+      resubscribing: false,
       dialSeq: 0,
       maxSeen: 0,
       windowStart: Date.now(),
@@ -299,38 +364,62 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     };
   }
 
-  /** Returns false (and tears down the connection) if the relay is flooding us. */
-  function rateOk(conn: Conn, url: string): boolean {
-    if (isOwn(url)) return true; // never throttle our own relay
+  /** Is the relay within its frame budget? */
+  function rateOk(conn: Conn): boolean {
     const now = Date.now();
     if (now - conn.windowStart > cfg.rateWindowMs) {
       conn.windowStart = now;
       conn.windowCount = 0;
     }
     conn.windowCount += 1;
-    if (conn.windowCount > cfg.rateMaxEvents) {
-      void recordRelayError(url, "event rate cap exceeded");
-      try {
-        conn.ws?.close();
-      } catch {
-        /* ignore */
-      }
-      return false;
-    }
-    return true;
+    return conn.windowCount <= cfg.rateMaxFrames;
   }
 
-  /** Arm one reconnect after the current backoff. `ws` is the socket (or
-   *  null) the caller believes is current: a stale socket's close/error, or a
-   *  guard result for a dial since superseded, arms nothing. */
-  function scheduleReconnect(conn: Conn, url: string, ws: WebSocket | null): void {
-    if (stopped || !connections.has(url) || conn.ws !== ws || conn.reconnectTimer) return;
+  /**
+   * Arm one reconnect. `ws` is the socket (or null) the caller believes is
+   * current: a stale socket's close/error, or a guard result for a dial since
+   * superseded, arms nothing.
+   *
+   * The wait doubles with every failure and starts over only after a
+   * connection that lasted (`stableMs`) and did not end in misbehaviour: a
+   * relay that accepts the socket and then floods or drops it is a failing
+   * relay, not a healthy one. An external relay that fails `breakerFailures`
+   * times in a row is paused; each attempt after a pause is one more chance,
+   * and the next failure pauses it again. The own relay is never paused.
+   */
+  function scheduleReconnect(conn: Conn, url: string, ws: IngestSocket | null): void {
+    if (stopped || connections.get(url) !== conn || conn.ws !== ws || conn.reconnectTimer) return;
+    const lasted = conn.openedAt > 0 && Date.now() - conn.openedAt >= cfg.stableMs;
+    let wait: number;
+    if (conn.resubscribing && !conn.misbehaved) {
+      wait = cfg.reconnectBaseMs;
+    } else {
+      if (lasted && !conn.misbehaved) {
+        conn.backoffMs = cfg.reconnectBaseMs;
+        conn.failures = 0;
+      }
+      conn.failures += 1;
+      if (!isOwn(url) && conn.failures >= cfg.breakerFailures) {
+        wait = cfg.breakerMs;
+        if (conn.failures === cfg.breakerFailures) {
+          console.warn(`[ingester] pausing relay ${url}: ${conn.failures} failed connections in a row`);
+          track(recordRelayError(url, `paused after ${conn.failures} failed connections`));
+        }
+      } else {
+        wait = conn.backoffMs;
+        conn.backoffMs = Math.min(conn.backoffMs * 2, RECONNECT_MAX_MS);
+      }
+    }
+    conn.openedAt = 0;
+    conn.misbehaved = false;
+    conn.resubscribing = false;
+    // Half fixed, half random: sockets a restart dropped together do not all
+    // come back in the same instant.
     conn.reconnectTimer = setTimeout(() => {
       conn.reconnectTimer = null;
       open(url);
-    }, conn.backoffMs);
+    }, wait / 2 + Math.random() * (wait / 2));
     ingestRelayReconnects.inc({ scope: scopeOf(url) });
-    conn.backoffMs = Math.min(conn.backoffMs * 2, RECONNECT_MAX_MS);
   }
 
   function open(url: string): void {
@@ -338,12 +427,13 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     const conn = connections.get(url);
     if (!conn) return;
     if (isOwn(url)) {
-      dial(url, conn);
+      dial(url, conn, null);
       return;
     }
     // External relay: the registry is attacker-influenced, so the target is
     // resolved and re-checked right before every connect (lib/relayUrlGuard
-    // checkDialTarget — DNS rebinding). A refusal is treated like a failed
+    // checkDialTarget — DNS rebinding), and the socket goes to the addresses
+    // that check saw. A refusal is treated like a failed
     // connect: recorded on the relay row and retried with backoff, since a
     // DNS answer can change either way.
     const attempt = ++conn.dialSeq;
@@ -352,27 +442,52 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       (check) => {
         if (stopped || connections.get(url) !== conn || conn.dialSeq !== attempt) return;
         if (!check.ok) {
-          void recordRelayError(url, `dial refused: ${check.reason ?? "unsafe target"}`);
+          track(recordRelayError(url, `dial refused: ${check.reason ?? "unsafe target"}`));
           scheduleReconnect(conn, url, current);
           return;
         }
-        dial(url, conn);
+        dial(url, conn, { addresses: check.addresses ?? [] });
       },
       () => {
         if (stopped || connections.get(url) !== conn || conn.dialSeq !== attempt) return;
-        void recordRelayError(url, "dial refused: guard failed");
+        track(recordRelayError(url, "dial refused: guard failed"));
         scheduleReconnect(conn, url, current);
       },
     );
   }
 
-  function dial(url: string, conn: Conn): void {
-    const ws = new WebSocket(url);
+  function dial(url: string, conn: Conn, external: ExternalDial | null): void {
+    let ws: IngestSocket;
+    try {
+      ws = connect(url, external);
+    } catch (err) {
+      // A URL the client refuses outright.
+      if (external) track(recordRelayError(url, `dial failed: ${(err as Error).message}`));
+      scheduleReconnect(conn, url, conn.ws);
+      return;
+    }
     conn.ws = ws;
+    /** Still the socket this relay is served by? Not after stop(), a removed
+     *  registration or a redial, when late callbacks must do nothing. */
+    const current = () => !stopped && connections.get(url) === conn && conn.ws === ws;
+    let pinger: ReturnType<typeof setInterval> | undefined;
+    let dropped = false;
+    /** Cut off a relay that broke a limit. Not close(): that waits for the
+     *  other side while it goes on sending. */
+    const drop = (reason: string) => {
+      dropped = true;
+      conn.misbehaved = true;
+      track(recordRelayError(url, reason));
+      if (ws.terminate) ws.terminate();
+      else ws.close();
+    };
 
-    ws.addEventListener("open", async () => {
-      conn.backoffMs = cfg.reconnectBaseMs;
+    const onOpen = async () => {
+      conn.openedAt = Date.now();
+      conn.windowStart = Date.now();
+      conn.windowCount = 0;
       conn.authed = false;
+      if (external) pinger = setInterval(() => ws.ping?.(), cfg.pingMs);
       ingestRelayConnects.inc({ scope: scopeOf(url) });
       publishConnectionGauges();
       conn.pendingAuthId = undefined;
@@ -387,7 +502,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       const since = await getSince(url);
       // Closed and redialled while the cursor was read: the new socket's own
       // open handler owns the connection state now.
-      if (conn.ws !== ws) return;
+      if (!current()) return;
       conn.reportsSince = since;
       conn.sinceReady = true;
       // One line per (re)connect: a relay restart that leaves the ingester
@@ -399,13 +514,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
-        ws.send(
-          JSON.stringify([
-            "REQ",
-            "ingester",
-            { kinds: [0, 1, 5, 7, 9, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000], since },
-          ]),
-        );
+        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));
         // 1059 (NIP-59 gift wraps) is ingested for ONE reason: a content-free
         // "new message" push to the `p` recipient. Never indexed. Separate REQ:
@@ -428,32 +537,35 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
 
       // External relay: learn its signing key (for 39000/39002 trust) and
       // subscribe ONLY to the registered spaces' chat + metadata.
-      if (conn.relayPubkey === undefined) conn.relayPubkey = await fetchRelayPubkey(url);
+      if (conn.relayPubkey === undefined) conn.relayPubkey = await fetchPubkey(url, external?.addresses ?? []);
+      if (!current()) return;
       const ids = [...conn.spaceIds];
       if (ids.length === 0) return;
       ws.send(JSON.stringify(["REQ", "ext-chat", { kinds: [9, 7], "#h": ids, since }]));
-      ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: [39000, 39002], "#d": ids }]));
+      const metaKinds = conn.withoutMemberLists ? [39000] : [39000, 39002];
+      ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: metaKinds, "#d": ids }]));
+    };
+
+    ws.addEventListener("open", () => {
+      onOpen().catch((err) => {
+        // Usually Redis, for the cursor. A socket with no subscription would
+        // look connected and deliver nothing, so start over.
+        console.error(`[ingester] could not subscribe on ${url}:`, (err as Error).message);
+        if (current()) ws.close();
+      });
     });
 
-    ws.addEventListener("message", (ev: MessageEvent) => {
-      // No maxPayload on the built-in WebSocket: an external relay's oversize
-      // frame is dropped unparsed and the socket closed. The WHATWG close()
-      // only takes 1000 or 3000–4999 (1009 Message Too Big would throw), so a
-      // private-use code carries the reason.
-      if (!isOwn(url) && frameSize(ev.data) > MAX_EXTERNAL_FRAME_BYTES) {
-        void recordRelayError(url, "frame over size cap");
-        try {
-          ws.close(FRAME_TOO_LARGE_CLOSE_CODE, "frame too large");
-        } catch {
-          /* ignore */
-        }
+    ws.addEventListener("message", (ev) => {
+      if (dropped || !current()) return;
+      // Before parsing: a flood of anything is a flood.
+      if (external && !rateOk(conn)) {
+        drop("frame rate cap exceeded");
         return;
       }
       try {
         const msg = JSON.parse(String(ev.data));
         if (isOwn(url) && handleOwnRelayControl(conn, ws, msg)) return;
         if (msg[0] !== "EVENT" || !msg[2]) return;
-        if (!rateOk(conn, url)) return;
         const event = msg[2] as NostrEvent;
         const ctx = {
           relayUrl: url,
@@ -462,36 +574,45 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
           relayPubkey: conn.relayPubkey,
         };
         // A throw is counted inside processEvent (ingest_handler_errors).
-        processEvent(event, ctx).catch((err) => {
-          console.error("[ingester] Error processing event:", (err as Error).message);
-        });
+        track(
+          processEvent(event, ctx).catch((err) => {
+            console.error("[ingester] Error processing event:", (err as Error).message);
+          }),
+        );
         // Never past now: relays accept times a little in the future, and a
         // cursor pushed ahead would skip what arrives meanwhile on reconnect.
         const seen = Math.min(event.created_at, Math.floor(Date.now() / 1000));
         if (seen > conn.maxSeen) {
           conn.maxSeen = seen;
-          void redis.set(sinceKey(url), String(seen));
+          // A cursor that is not saved only means more is replayed later.
+          track(redis.set(sinceKey(url), String(seen)).then(() => undefined, () => undefined));
         }
       } catch {
         // ignore parse errors
       }
     });
 
-    // Reconnect from BOTH close and error. Node's built-in (undici) WebSocket
-    // fires only `error` — never `close` — when the connect itself is refused
-    // (relay restarting, ECONNREFUSED), so a close-only reconnect gave up for
-    // good the first time a retry landed while the relay was still down. The
-    // guard in scheduleReconnect makes the pair idempotent when an established
-    // socket errors and then closes.
+    // Reconnect from BOTH close and error. Not every WebSocket client fires
+    // `close` when the connect itself is refused (Node's built-in one does
+    // not), and a close-only reconnect then gives up for good the first time a
+    // retry lands while the relay is down. The guard in scheduleReconnect
+    // makes the pair idempotent when a socket errors and then closes.
     const reconnect = () => {
+      clearInterval(pinger);
       publishConnectionGauges();
       scheduleReconnect(conn, url, ws);
     };
     ws.addEventListener("close", reconnect);
-    ws.addEventListener("error", reconnect);
+    ws.addEventListener("error", (ev) => {
+      if ((ev?.error as { code?: string } | undefined)?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" && current()) {
+        conn.withoutMemberLists = true;
+        drop("frame over size cap");
+      }
+      reconnect();
+    });
   }
 
-  function sendGated(conn: Conn, ws: WebSocket, subId: string): void {
+  function sendGated(conn: Conn, ws: IngestSocket, subId: string): void {
     ws.send(subId === "ingester-reports" ? reportsReq(conn.reportsSince) : wrapsReq());
     conn.gatedSent.add(subId);
   }
@@ -500,7 +621,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
    *  socket, so an AUTH OK always yields them once — when AUTH has completed
    *  AND the reports cursor is known. Whichever of the two lands last sends.
    *  Returns the sub ids sent. */
-  function flushGated(conn: Conn, ws: WebSocket): string[] {
+  function flushGated(conn: Conn, ws: IngestSocket): string[] {
     if (!conn.authed || !conn.sinceReady) return [];
     const sent: string[] = [];
     for (const subId of GATED_SUBS) {
@@ -516,7 +637,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
    *  send the gated REQs (wraps, reports) once the AUTH is acknowledged, and
    *  re-send one when the relay CLOSED it as auth-required. Returns true when
    *  the frame was a control frame (not an EVENT). */
-  function handleOwnRelayControl(conn: Conn, ws: WebSocket, msg: unknown[]): boolean {
+  function handleOwnRelayControl(conn: Conn, ws: IngestSocket, msg: unknown[]): boolean {
     const type = msg[0];
     if (type === "AUTH" && typeof msg[1] === "string") {
       const sk = ingestSecretKeyBytes();
@@ -621,11 +742,12 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         open(url);
       } else if (!setEq(existing.spaceIds, ids)) {
         existing.spaceIds = ids;
-        // NIP-01 has no edit-REQ; bounce the socket to re-subscribe with the new set.
-        try {
-          existing.ws?.close();
-        } catch {
-          /* reconnect handles it */
+        // NIP-01 has no edit-REQ; bounce the socket to re-subscribe with the
+        // new set. Between connections there is nothing to bounce: the next
+        // one reads the set when it opens.
+        if (existing.ws?.readyState === WS_OPEN) {
+          existing.resubscribing = true;
+          existing.ws.close();
         }
       }
     }
@@ -656,7 +778,16 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       stopped = true;
       if (refreshTimer) clearInterval(refreshTimer);
       for (const url of [...connections.keys()]) closeConnection(url);
-      await refreshing;
+      // Bounded: a handler stuck on a dependency must not keep the ingester
+      // from being stopped (or, after a lost lock, from standing by).
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.all([refreshing, ...inFlight]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, STOP_DRAIN_MS);
+        }),
+      ]);
+      clearTimeout(timer);
       console.log("[ingester] Stopped");
     },
   };

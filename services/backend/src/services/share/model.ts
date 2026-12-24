@@ -16,6 +16,7 @@ import { spaceChannels } from "../../db/schema/channels.js";
 import { channelOverrides } from "../../db/schema/permissions.js";
 import { invites } from "../../db/schema/invites.js";
 import { config } from "../../config.js";
+import { nip05CheckService } from "../nip05CheckService.js";
 import { profileCacheService } from "../profileCacheService.js";
 import { suspensionService } from "../suspensionService.js";
 import { fetchPublicCatalogByPubkey, isListedPublicMusic } from "../musicVisibility.js";
@@ -57,7 +58,8 @@ export interface AuthorView {
   pubkey: string;
   npub: string;
   name: string;
-  /** The domain of the profile's nip05, as claimed (not verified). */
+  /** The domain of the profile's nip05, only once it has confirmed the
+   *  address: a claim could put any domain beside the name. */
   nip05Domain: string | null;
   picture: string | null;
   initial: string;
@@ -292,6 +294,7 @@ async function authorViews(pubkeys: Array<string | null | undefined>): Promise<M
     suspensionService.suspendedSet(),
   ]);
   const byPk = new Map(rows.map((r) => [r.pubkey, r]));
+  const nip05States = await nip05CheckService.statesFor(rows);
   for (const pk of wanted) {
     const base = fallbackAuthor(pk);
     const row = suspended.has(pk) ? undefined : byPk.get(pk);
@@ -299,7 +302,7 @@ async function authorViews(pubkeys: Array<string | null | undefined>): Promise<M
     out.set(pk, {
       ...base,
       name: name ?? base.name,
-      nip05Domain: nip05Domain(row?.nip05),
+      nip05Domain: nip05States.get(pk)?.state === "confirmed" ? nip05Domain(row?.nip05) : null,
       picture: safeHttpsUrl(row?.picture),
       initial: name ? [...name][0].toLowerCase() : base.initial,
     });

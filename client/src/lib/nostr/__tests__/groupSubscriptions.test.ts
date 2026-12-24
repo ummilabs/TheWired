@@ -450,13 +450,13 @@ describe("groupSubscriptions — load more is delivered or says why not", () => 
     await settle();
     expect(subscribeOnce).toHaveBeenCalledTimes(1);
     const opts = subscribeOnce.mock.calls[0][0];
-    expect(opts.priority).toBe(true);
+    expect(opts.priority).toBe("page");
     expect(opts.filters[0]).toMatchObject({ authors: ["pk1"], until: 999 });
   });
 
-  // Refreshes (the automatic first fetch of a feed among them) are ordinary
-  // one-shots: two of them must not be able to crowd a "load more" out.
-  it("a refresh is NOT a priority request, automatic or manual", async () => {
+  // A refresh (the automatic first fetch of a feed among them) is what is on
+  // screen, but it must not be able to crowd a "load more" out.
+  it("a refresh ranks like the feed on screen, automatic or manual", async () => {
     refreshSpaceFeed(member(), "notes", true);
     refreshSpaceFeed(member(), "notes", false);
     store.dispatch(setFollowList({ follows: ["f1"], createdAt: 5 }));
@@ -464,7 +464,7 @@ describe("groupSubscriptions — load more is delivered or says why not", () => 
     refreshFriendsFeed("notes");
     await settle();
     expect(subscribeOnce).toHaveBeenCalledTimes(4);
-    for (const call of subscribeOnce.mock.calls) expect(call[0].priority).toBeUndefined();
+    for (const call of subscribeOnce.mock.calls) expect(call[0].priority).toBe("view");
   });
 
   it("only load more is priority, for space feeds and the friends feed", async () => {
@@ -473,7 +473,7 @@ describe("groupSubscriptions — load more is delivered or says why not", () => 
     store.dispatch(trackFeedTimestamp({ contextId: `${FRIENDS_FEED_ID}:notes`, createdAt: 1000 }));
     loadMoreFriendsFeed("notes");
     await settle();
-    expect(subscribeOnce.mock.calls.map((c) => c[0].priority)).toEqual([true, true]);
+    expect(subscribeOnce.mock.calls.map((c) => c[0].priority)).toEqual(["page", "page"]);
   });
 
   it("shows the loading state while the request is out and clears it after", async () => {
@@ -558,7 +558,7 @@ describe("groupSubscriptions — load more is delivered or says why not", () => 
     subscribeOnce.mockResolvedValue({ reason: "timeout", sentTo: 0 });
     loadMoreFriendsFeed("notes");
     await settle();
-    expect(subscribeOnce.mock.calls[0][0].priority).toBe(true);
+    expect(subscribeOnce.mock.calls[0][0].priority).toBe("page");
     expect(store.getState().feed.meta[friends]).toMatchObject({ isLoadingMore: false, loadMoreError: "unreachable" });
   });
 });
@@ -579,5 +579,70 @@ describe("groupSubscriptions — space hosts are pinned (never dropped as dead f
     store.dispatch(resetAll());
     switchSpaceChannel(space("s3", "wss://relay-c"), "chat");
     expect(pinRelay).toHaveBeenCalledWith("wss://relay-c");
+  });
+});
+
+describe("groupSubscriptions — more authors than one REQ may carry", () => {
+  const authors = (n: number) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(64, "0"));
+  const bigSpace = (n: number) => ({ ...space("big", "wss://host"), memberPubkeys: authors(n) });
+  /** 128 KiB: our relay closes the socket on a longer frame. */
+  const MAX_FRAME = 128 * 1024;
+  const frameSize = (filters: unknown[]) => JSON.stringify(["REQ", "x".repeat(64), ...filters]).length;
+  const asked = (calls: { filters: { authors?: string[] }[] }[]) =>
+    calls.flatMap((c) => c.filters.flatMap((f) => f.authors ?? []));
+
+  beforeEach(() => {
+    store.dispatch(resetAll());
+    let n = 0;
+    subscribe.mockImplementation(() => `live-${++n}`);
+    subscribeOnce.mockResolvedValue({ reason: "all-eose", sentTo: 1 });
+  });
+
+  it("a space feed opens several subscriptions, covers every member, and closes them all", () => {
+    switchSpaceChannel(bigSpace(4_100), "notes");
+    const opts = subscribe.mock.calls.map((c) => c[0]);
+    expect(opts).toHaveLength(3);
+    for (const o of opts) {
+      expect(o.priority).toBe("view");
+      expect(frameSize(o.filters)).toBeLessThan(MAX_FRAME);
+    }
+    expect(new Set(asked(opts)).size).toBe(4_100);
+
+    close.mockClear();
+    switchSpaceChannel(bigSpace(3), "chat");
+    expect(close.mock.calls.map((c) => c[0]).sort()).toEqual(["live-1", "live-2", "live-3"]);
+    expect(Object.values(store.getState().spaces.subscriptions)).toEqual(["live-4"]);
+  });
+
+  it("a space of ordinary size is asked for exactly as before: one REQ, one filter", () => {
+    switchSpaceChannel(bigSpace(1_800), "notes");
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe.mock.calls[0][0].filters).toHaveLength(1);
+  });
+
+  it("the friends feed splits a very long follow list the same way", async () => {
+    store.dispatch(setFollowList({ follows: authors(4_000), createdAt: 5 }));
+    refreshFriendsFeed("notes", true);
+    await settle();
+    const opts = subscribeOnce.mock.calls.map((c) => c[0]);
+    expect(opts).toHaveLength(3);
+    for (const o of opts) {
+      expect(frameSize(o.filters)).toBeLessThan(MAX_FRAME);
+      for (const f of o.filters) expect(f.authors!.length).toBeLessThanOrEqual(500);
+    }
+    expect(new Set(asked(opts)).size).toBe(4_000);
+  });
+
+  it("a page is only the end of the feed when every part of it was", async () => {
+    const contextId = "big:notes";
+    store.dispatch(trackFeedTimestamp({ contextId, createdAt: 1000 }));
+    subscribeOnce.mockResolvedValueOnce({ reason: "all-eose", sentTo: 1 });
+    subscribeOnce.mockResolvedValueOnce({ reason: "timeout", sentTo: 1 });
+    loadMoreSpaceFeed(bigSpace(3_000), "notes");
+    await settle();
+    const meta = store.getState().feed.meta[contextId];
+    expect(meta.hasMore).not.toBe(false);
+    expect(meta.loadMoreError).toBe("timeout");
+    expect(meta.isLoadingMore ?? false).toBe(false);
   });
 });

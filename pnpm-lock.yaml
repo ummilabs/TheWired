@@ -349,9 +349,6 @@ importers:
       nostr-tools:
         specifier: ^2.26.1
         version: 2.26.1(nostr-wasm@0.1.0)(typescript@7.0.2)
-      pino:
-        specifier: ^10.4.0
-        version: 10.4.0
       postgres:
         specifier: ^4.2.0
         version: 4.2.0
@@ -364,6 +361,9 @@ importers:
       web-push:
         specifier: ^4.0.0
         version: 4.0.0
+      ws:
+        specifier: ^8.23.2
+        version: 8.23.2
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -395,9 +395,6 @@ importers:
       vitest:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.8)(@vitest/coverage-v8@5.1.2)(jsdom@31.0.1(@noble/hashes@1.8.0))(msw@3.0.10(@types/node@22.20.8)(graphql@16.13.2)(typescript@7.0.2)(vite@8.4.3(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1)))(vite@8.4.3(@types/node@22.20.8)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.4)(tsx@4.23.16)(yaml@2.9.1))
-      ws:
-        specifier: ^8.23.2
-        version: 8.23.2
 
   services/landing:
     dependencies:

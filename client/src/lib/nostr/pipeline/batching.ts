@@ -130,9 +130,8 @@ export function createBatching(ctx: PipelineContext) {
   }
 
   // ── Entity-store soft cap (B2) ───────────────────────────────────────────────
-  // The Redux event entity store is otherwise unbounded — it grows all session and
-  // the adapter's sortComparer pays an insertion-sort on every upsert. sweepEvents
-  // trims the OLDEST UNREFERENCED entities back under a soft cap. "Unreferenced" =
+  // The Redux event entity store is otherwise unbounded — it grows all session.
+  // sweepEvents trims the OLDEST UNREFERENCED entities back under a soft cap. "Unreferenced" =
   // no secondary index points at the id, so chat (chatMessages is uncapped) and any
   // open feed are protected by construction. Evicted ids are UNMARKED from the
   // dedup LRU so a later re-delivery / re-REQ can bring them back — without that the
@@ -149,7 +148,8 @@ export function createBatching(ctx: PipelineContext) {
       events.notesByAuthor, events.spaceFeeds, events.musicTracks, events.musicAlbums,
       events.replies, events.reposts, events.repostsByAuthor, events.quotes,
     ];
-    const evict = computeSweep(events.ids, indices, events.editedMessages, softCap, target);
+    const evict = computeSweep(events.ids, indices, events.editedMessages, softCap, target,
+      (id) => events.entities[id].created_at);
     if (evict.length === 0) return;
     dispatch(removeManyEvents(evict));
     // CRITICAL: unmark from the dedup LRU so a re-delivery / re-REQ can bring the

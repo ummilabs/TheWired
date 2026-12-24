@@ -71,6 +71,22 @@ function offenders(matches: (spec: string) => boolean, allowed: (rel: string) =>
   return out;
 }
 
+/** The files the entry reaches by static imports: what the startup bundle holds. */
+function startupFiles(): Set<string> {
+  const texts = new Map(FILES.map((f) => [f.rel, f.text]));
+  const reached = new Set(["main.tsx"]);
+  // A Set hands out what is added while it is walked.
+  for (const rel of reached) {
+    for (const { spec } of staticValueImports(texts.get(rel) ?? "")) {
+      if (!/^(@\/|\.)/.test(spec)) continue;
+      const path = new URL(spec.replace(/^@\//, "/"), `file:///${rel}`).pathname.slice(1);
+      const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((f) => texts.has(f));
+      if (file) reached.add(file);
+    }
+  }
+  return reached;
+}
+
 describe("the import scanner itself", () => {
   it("tells value imports from type-only and dynamic ones", () => {
     const sample = [
@@ -265,6 +281,30 @@ describe("block markdown for messages stays out of the startup bundle", () => {
   });
 });
 
+describe("the print of a NIP-05 address stays out of the startup bundle", () => {
+  // The mention list, the profile card and the search in the top bar show one.
+  // They hold only the lazy wrapper, `Nip05Handle`.
+  const isView = (s: string) => /(^|\/)Nip05HandleView$/.test(s);
+
+  it("its component is loaded in one place: the wrapper", () => {
+    expect(offenders(isView, () => false)).toEqual([]);
+    expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
+  });
+
+  it("what is known about addresses is not reached from the entry", () => {
+    const reached = startupFiles();
+    // The profile card and the AI's tools are startup code, and "Ask AI" about
+    // a person reads it.
+    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/tools/readTools.ts"]) {
+      expect(reached.has(rel), rel).toBe(true);
+    }
+    for (const rel of ["features/ai/context/profileContext.ts", "lib/nip05State.ts", "lib/nip05Utils.ts"]) {
+      expect(FILES.some((f) => f.rel === rel), rel).toBe(true);
+      expect(reached.has(rel), rel).toBe(false);
+    }
+  });
+});
+
 describe("the logout question stays out of the startup bundle", () => {
   // The profile menu is in the startup bundle and holds only `useLogoutPrompt`,
   // which loads the dialog with lazyModal the first time it has to ask.
@@ -347,6 +387,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 

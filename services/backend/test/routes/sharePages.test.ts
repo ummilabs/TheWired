@@ -14,6 +14,7 @@ import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { db } from "../../src/db/connection.js";
+import { nip05Checks } from "../../src/db/schema/nip05.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
@@ -104,6 +105,9 @@ beforeEach(async () => {
     { pubkey: KAI, name: "kai", displayName: "kai.wav", nip05: "_@ridgest.net", picture: "https://cdn.example.com/kai.jpg", fetchedAt: Date.now() },
     { pubkey: LUNAR, name: "lunar", nip05: "lunar@halfdub.org", fetchedAt: Date.now() },
   ]);
+  await db.insert(nip05Checks).values({
+    pubkey: KAI, nip05: "_@ridgest.net", domain: "ridgest.net", state: "confirmed", confirmedAt: new Date(),
+  });
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
   suspensionService.invalidate();
 });
@@ -343,8 +347,16 @@ describe("profiles", () => {
     for (const ent of [nip19.npubEncode(LUNAR), nip19.nprofileEncode({ pubkey: LUNAR, relays: ["wss://r.example"] })]) {
       const html = (await get(`/e/${ent}`)).payload;
       expect(html).toContain("<title>lunar</title>");
-      expect(html).toContain("halfdub.org");
     }
+  });
+
+  it("names the domain of an address only once the domain has confirmed it", async () => {
+    const page = `/e/${nip19.npubEncode(LUNAR)}`;
+    for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).not.toContain("halfdub.org");
+    await db.insert(nip05Checks).values({
+      pubkey: LUNAR, nip05: "lunar@halfdub.org", domain: "halfdub.org", state: "confirmed", confirmedAt: new Date(),
+    });
+    for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).toContain("halfdub.org");
   });
 });
 
