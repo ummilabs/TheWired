@@ -30,8 +30,11 @@ vi.mock("../loginFlow", () => ({
 const MUTES = 10000;
 /** A kind the indexers serve. */
 const FOLLOWS = 3;
+/** What a relay is given that wants to know who is asking (NIP-42). */
+const SIGN_IN = 22242;
 const OWN = "wss://own.example";
 const ALSO_OWN = "wss://also-own.example";
+const ELSEWHERE = "wss://elsewhere.example";
 const [INDEXER] = INDEXER_RELAYS;
 
 let world: RelayWorld;
@@ -168,6 +171,7 @@ describe("reading a list", () => {
     away.thinksFor = 1_000;
     const saving = over(add("cy"));
     await pass(500);
+    away.lag = 800; // it takes its time to come back
     away.cut();
     await saving;
     expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
@@ -205,6 +209,29 @@ describe("reading a list", () => {
     const { ms } = await over(add("cy"));
     expect(ms).toBeLessThan(1_000);
     expect(world.relay(ALSO_OWN).received).toEqual([]);
+  });
+
+  it("signs in to a relay that wants that first, also when it is new to the app", async () => {
+    world.relay(OWN).hold(list(200, "ann"));
+    const inbox = world.relay(ELSEWHERE).hold(list(100, "ann", "bob"));
+    inbox.wantsSignIn = true;
+    await over(add("cy", { alsoOn: [ELSEWHERE] }));
+    expect(asked.map((event) => event.kind)).toEqual([SIGN_IN, MUTES]);
+    for (const url of [OWN, ELSEWHERE]) expect(namesOn(url)).toEqual(["ann", "bob", "cy"]);
+  });
+
+  it("does not take a relay that keeps the list back for an empty one", async () => {
+    world.relay(ELSEWHERE).hold(list(100, "ann")).wantsSignIn = true;
+    h.signer = {
+      signEvent: async (event) => {
+        if (event.kind === SIGN_IN) throw new Error("declined");
+        asked.push(event);
+        return me.sign(event);
+      },
+    };
+    const { error } = await over(add("cy", { alsoOn: [ELSEWHERE] }));
+    expect(error?.message).toContain("No answer from elsewhere.example");
+    expect(asked).toEqual([]);
   });
 
   it("needs an answer from one of the person's own relays, if the list says so", async () => {

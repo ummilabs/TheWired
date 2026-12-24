@@ -38,6 +38,8 @@ export class WorldRelay {
   busyFor = 0;
   /** Closes every request with this text instead of answering it. */
   closesRequests: string | null = null;
+  /** Wants a sign-in (NIP-42) before it answers a request. */
+  wantsSignIn = false;
   /** False: keeps events without confirming them. */
   confirms = true;
   /** Runs when an event has arrived, before it is kept. A connection cut here
@@ -90,7 +92,10 @@ export class WorldRelay {
 
   hear(socket: WorldSocket, [type, ...rest]: unknown[]): void {
     if (this.mood === "silent") return;
-    if (type === "CLOSE") socket.requests.delete(rest[0] as string);
+    if (type === "AUTH") {
+      socket.isSignedIn = true;
+      this.answer(socket, () => socket.say(["OK", (rest[0] as NostrEvent).id, true, ""]));
+    } else if (type === "CLOSE") socket.requests.delete(rest[0] as string);
     else if (type === "REQ") this.asked(socket, rest as [string, ...NostrFilter[]]);
     else if (type === "EVENT") this.given(socket, rest[0] as NostrEvent);
   }
@@ -99,6 +104,10 @@ export class WorldRelay {
     this.requests++;
     this.answer(socket, () => {
       if (this.closesRequests !== null) return socket.say(["CLOSED", id, this.closesRequests]);
+      if (this.wantsSignIn && !socket.isSignedIn) {
+        socket.say(["AUTH", "a challenge"]);
+        return socket.say(["CLOSED", id, "auth-required: sign in first"]);
+      }
       socket.requests.set(id, filters);
       for (const event of this.kept) {
         if (filters.some((filter) => matches(event, filter))) socket.say(["EVENT", id, event]);
@@ -148,6 +157,7 @@ class WorldSocket {
   static CLOSING = 2;
   static CLOSED = 3;
   readyState = WorldSocket.CONNECTING;
+  isSignedIn = false;
   readonly requests = new Map<string, NostrFilter[]>();
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;

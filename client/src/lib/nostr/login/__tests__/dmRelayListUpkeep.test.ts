@@ -18,6 +18,8 @@ import { stopListeners } from "../state";
 
 const h = vi.hoisted(() => ({
   signer: null as null | { signEvent(event: UnsignedEvent): Promise<NostrEvent> },
+  /** Runs when the app takes a list in. */
+  onTaken: null as null | (() => void),
 }));
 
 vi.mock("@/store", async () => ({
@@ -29,8 +31,10 @@ vi.mock("../../loginFlow", () => ({
   // The entry file itself would load the whole login.
   takeRelayList: async (pubkey: string, event: NostrEvent) =>
     (await import("../relayBootstrap")).takeRelayList(pubkey, event),
-  takeDMRelayList: async (pubkey: string, event: NostrEvent) =>
-    (await import("../relayBootstrap")).takeDMRelayList(pubkey, event),
+  takeDMRelayList: async (pubkey: string, event: NostrEvent) => {
+    h.onTaken?.();
+    await (await import("../relayBootstrap")).takeDMRelayList(pubkey, event);
+  },
 }));
 vi.mock("../userData", () => ({ subscribeUserData: vi.fn() }));
 
@@ -89,6 +93,7 @@ beforeEach(() => {
   world = relayWorld();
   me = person();
   asked = [];
+  h.onTaken = null;
 });
 
 afterEach(async () => {
@@ -194,6 +199,15 @@ describe("a list chosen on another device", () => {
     expect(namesOn(OWN)).toHaveLength(2);
   });
 
+  it("does not wait for a relay that is gone", async () => {
+    useRelays(OWN, ALSO_OWN);
+    world.relay(OWN).hold(dmList(5000, CHOSEN));
+    world.relay(ALSO_OWN).mood = "down";
+    signIn(me);
+    await pass(30_000);
+    expect(namesOn(OWN)).toHaveLength(2);
+  });
+
   it("does not wait for ever", async () => {
     useRelays(OWN, ALSO_OWN);
     world.relay(OWN).hold(dmList(5000, CHOSEN));
@@ -204,6 +218,17 @@ describe("a list chosen on another device", () => {
     await pass(2 * LOOK_AGAIN_MS);
     expect(namesOn(OWN)).toHaveLength(2);
     expect(world.relay(ALSO_OWN).received).toEqual([]);
+  });
+
+  it("is taken in once, however many relays send it", async () => {
+    const theirs = dmList(1000, CHOSEN, APP_RELAY);
+    for (const url of BOOTSTRAP_RELAYS) world.relay(url).hold(theirs);
+    const lists = new Set<string[]>();
+    const stop = store.subscribe(() => void lists.add(shown()));
+    signIn(me);
+    await pass(4_000);
+    stop();
+    expect([...lists].filter((list) => list.length > 0)).toHaveLength(1);
   });
 
   it("is left alone when it names the platform relay: no relay is asked again", async () => {
@@ -238,10 +263,28 @@ describe("when it does not work out", () => {
     world.relay(OWN).hold(dmList(1000, CHOSEN));
     h.signer = null;
     signIn(me);
-    h.signer = { signEvent: () => Promise.reject(new Error("rejected")) };
+    const signEvent = vi.fn(() => Promise.reject(new Error("rejected")));
+    h.signer = { signEvent };
     await pass(60_000 + 3 * LOOK_AGAIN_MS);
+    expect(signEvent).toHaveBeenCalledOnce();
     expect(await stored(DM_RELAY_APP_RELAY_RECORD_KEY)).toBeUndefined();
     expect(shown()).toEqual([CHOSEN]);
+  });
+
+  it("leaves nothing behind for the account they switch to right after it", async () => {
+    useRelays(OWN);
+    signIn(me);
+    const next = person();
+    h.onTaken = () => {
+      if (asked.length === 0) return;
+      h.onTaken = null;
+      leave();
+      signIn(next, "nip46");
+    };
+    await pass(30_000);
+    expect(namesOn(OWN)).toEqual(DEFAULTS);
+    expect(store.getState().identity.pubkey).toBe(next.pubkey);
+    expect(await stored(DM_RELAY_APP_RELAY_RECORD_KEY)).toBeUndefined();
   });
 
   it("ends with the account", async () => {

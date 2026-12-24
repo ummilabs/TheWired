@@ -136,6 +136,21 @@ describe("saving the relay list", () => {
     expect(modeOf(NEW)).toBe("write");
   });
 
+  it("is a first one also when a relay that is new on it never answers", async () => {
+    world.relay(NEW).mood = "silent";
+    await signIn();
+    expect(await save((rows) => [...rows, ...relays(NEW)])).toBeNull();
+    expect(tagsOn(INDEXER)).toHaveLength(BOOTSTRAP_RELAYS.length + 1);
+  });
+
+  it("is not sent to a relay that is new on it and only for reading", async () => {
+    await signIn();
+    expect(await save((rows) => [...rows, { url: NEW, mode: "read" }])).toBeNull();
+    expect(tagsOn(INDEXER)).toContainEqual(["r", NEW, "read"]);
+    expect(world.relay(NEW).received).toEqual([]);
+    expect(modeOf(NEW)).toBe("read");
+  });
+
   it("tells a relay that is taken off before it hangs up", async () => {
     world.relay(INDEXER).hold(relayList(900, ["r", OWN], ["r", ALSO_OWN]));
     await signIn();
@@ -143,6 +158,14 @@ describe("saving the relay list", () => {
     expect(await save((rows) => rows.filter((relay) => relay.url !== ALSO_OWN))).toBeNull();
     expect(tagsOn(ALSO_OWN)).toEqual([["r", OWN]]);
     expect(modeOf(ALSO_OWN)).toBeUndefined();
+  });
+
+  it("is used here also when nobody but one of their own relays took it", async () => {
+    world.relay(INDEXER).hold(relayList(900, ["r", OWN]));
+    for (const url of [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS]) world.relay(url).refuses = "blocked: not here";
+    await signIn();
+    expect(await save((rows) => [...rows, { url: NEW, mode: "read" }])).toBeNull();
+    expect(shown().map((relay) => relay.url)).toEqual([OWN, NEW]);
   });
 
   it("works for somebody whose own relays are all gone", async () => {
@@ -193,6 +216,11 @@ describe("unsaved edits, once the list has changed elsewhere", () => {
     expect(applyRelayEdits(newest, seen, wanted)).toEqual(expected);
   });
 
+  it("take the place of every tag that names the relay", () => {
+    const newest = [...relays(OWN), { url: OWN, mode: "write" as const }, ...relays(ALSO_OWN)];
+    expect(applyRelayEdits(newest, seen, [read(OWN), ...relays(ALSO_OWN)])).toEqual([read(OWN), ...relays(ALSO_OWN)]);
+  });
+
   it("are the same again on the list that has them", () => {
     const wanted = [read(OWN), ...relays(NEW)];
     expect(applyRelayEdits(wanted, seen, wanted)).toEqual(wanted);
@@ -214,14 +242,21 @@ describe("a relay that is turned on again", () => {
     store.dispatch(login({ pubkey: me.pubkey, signerType: "nip07" }));
     store.dispatch(setRelayList({ entries: [...entries], createdAt: 5 }));
     void saveUserState(DISABLED_KEY, []);
+    const kept = async () => {
+      const reading = getUserState<string[]>(DISABLED_KEY);
+      await pass(50);
+      return reading;
+    };
     void setRelayDisabled(url, true);
     await pass(50);
     expect(store.getState().relays.disabledRelays).toEqual([url]);
+    expect(await kept()).toEqual([url]);
     expect(modeOf(url)).toBeUndefined();
 
     void setRelayDisabled(url, false);
     await pass(50);
     expect(store.getState().relays.disabledRelays).toEqual([]);
+    expect(await kept()).toEqual([]);
     expect(modeOf(url)).toBe(mode);
   });
 });

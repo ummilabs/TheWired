@@ -176,7 +176,12 @@ class ListRequest {
     /** Asked, but not waited for. */
     others: string[] = [],
   ) {
-    for (const url of urls) this.countFromNow(url);
+    for (const url of urls) {
+      // The person or the app has chosen them, so they may be signed in to.
+      // Where that is not so, a list that is kept back reads as an empty one.
+      relayManager.pinRelay(url);
+      this.countFromNow(url);
+    }
     this.subId = relayManager.subscribe({
       filters: [{ kinds: [kind], authors: [pubkey], limit: 1 }],
       relayUrls: [...urls, ...others],
@@ -240,7 +245,7 @@ class ListRequest {
       for (const url of this.urls) {
         const conn = connectionOf(url);
         if (!conn) {
-          relayManager.connect(url, "read", { transient: true });
+          relayManager.connect(url, "read");
           this.failedBefore.set(url, 0);
         } else if (this.isUnreachable(url)) conn.kick();
         else conn.kick(REDIAL_MS);
