@@ -12,7 +12,8 @@ async fn slow_statement_is_cancelled_and_the_connection_survives() {
     let pool = match create_pool_with(&common::test_db_url(), &settings).await {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("⚠ skipping statement-timeout test (DB unreachable): {e}");
+            let reason = common::skip_reason(format!("DB unreachable: {e}"));
+            eprintln!("⚠ skipping statement-timeout test: {reason}");
             return;
         }
     };
@@ -39,7 +40,8 @@ async fn zero_disables_the_cap() {
     let pool = match create_pool_with(&common::test_db_url(), &settings).await {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("⚠ skipping statement-timeout test (DB unreachable): {e}");
+            let reason = common::skip_reason(format!("DB unreachable: {e}"));
+            eprintln!("⚠ skipping statement-timeout test: {reason}");
             return;
         }
     };

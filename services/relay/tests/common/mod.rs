@@ -55,12 +55,23 @@ pub fn test_db_url() -> String {
     std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| DEFAULT_TEST_DB.to_string())
 }
 
-/// Connect to the test DB. Returns Err with a message if Postgres isn't reachable —
-/// callers should `?` and convert to a `skip` (we use a `Result<…, &str>` wrapper).
+/// The reason a database test is skipped, for the caller to print. A database
+/// named through `TEST_DATABASE_URL` is required, so with that set there is no
+/// skipping: this panics instead. Every test that can end early for want of a
+/// database goes through here.
+pub fn skip_reason(reason: String) -> String {
+    if std::env::var_os("TEST_DATABASE_URL").is_some() {
+        panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {reason}");
+    }
+    reason
+}
+
+/// Connect to the test DB. An `Err` (see [`skip_reason`]) says why it can't be
+/// reached, and the caller skips its test.
 pub async fn try_connect_pool() -> Result<PgPool, String> {
     PgPool::connect(&test_db_url())
         .await
-        .map_err(|e| format!("failed to connect to {}: {e}", test_db_url()))
+        .map_err(|e| skip_reason(format!("failed to connect to {}: {e}", test_db_url())))
 }
 
 /// A store nothing can reach: the pool never connects and every acquire
@@ -90,16 +101,10 @@ pub async fn unreachable_pool() -> PgPool {
 /// share it with backend tests so a stale schema from an older relay version
 /// can't poison runs.
 ///
-/// An `Err` makes the caller skip its test. With `TEST_DATABASE_URL` set there
-/// is no skipping: an unreachable database or a migration that does not apply
-/// panics here.
+/// An `Err` (see [`skip_reason`]) makes the caller skip its test: the database
+/// is unreachable or a migration does not apply.
 pub async fn setup_test_pool() -> Result<PgPool, String> {
-    match prepare_test_pool().await {
-        Err(e) if std::env::var_os("TEST_DATABASE_URL").is_some() => {
-            panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {e}")
-        }
-        prepared => prepared,
-    }
+    prepare_test_pool().await.map_err(skip_reason)
 }
 
 async fn prepare_test_pool() -> Result<PgPool, String> {
