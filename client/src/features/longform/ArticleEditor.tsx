@@ -14,6 +14,7 @@ import { ArticleVisibilityPicker } from "./ArticleVisibilityPicker";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
 import { CoverImageField } from "./CoverImageField";
 import { TagsInput } from "./TagsInput";
+import { assertArticleFits } from "./articleLimit";
 import { useArticleDraftAutosave } from "./useArticleDraft";
 import { deleteDraft, getDraft } from "@/lib/db/articleDraftStore";
 import type {
@@ -297,6 +298,7 @@ export function ArticleEditor({
         spaceId: spaceTag,
         channelId: channelTag,
       });
+      assertArticleFits(unsigned);
       const signed = await signAndPublish(unsigned, targetRelays);
       if (ownsDraft) void deleteDraft(activeDraftId);
       const d = signed.tags.find((t) => t[0] === "d")?.[1] ?? "";

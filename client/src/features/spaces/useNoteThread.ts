@@ -34,6 +34,7 @@ export function useNoteThread(eventId: string, expanded: boolean) {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [1], "#e": [eventId], limit: 50 }],
       relayUrls,
+      priority: "view",
     });
 
     return () => {

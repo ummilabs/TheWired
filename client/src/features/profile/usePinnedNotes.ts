@@ -62,6 +62,7 @@ export function usePinnedNotes(pubkey: string) {
         { kinds: [EVENT_KINDS.PINNED_NOTES], authors: [pubkey], limit: 1 },
       ],
       relayUrls,
+      priority: "lookup",
       onEvent: (event: NostrEvent) => {
         // Signed by the author and not dated far ahead: a forged future copy
         // from any relay the author lists would otherwise hide the real one.
@@ -102,6 +103,7 @@ export function usePinnedNotes(pubkey: string) {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: missingIds }],
       relayUrls,
+      priority: "lookup",
     });
 
     return () => {

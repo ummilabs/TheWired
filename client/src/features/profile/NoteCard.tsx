@@ -485,6 +485,7 @@ function InlineReplies({ noteId }: { noteId: string }) {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [EVENT_KINDS.SHORT_TEXT], "#e": [noteId], limit: 100 }],
       relayUrls: PROFILE_RELAYS,
+      priority: "view",
     });
     return () => subscriptionManager.close(subId);
   }, [noteId]);
@@ -517,6 +518,7 @@ function ThreadContext({ parentId }: { parentId: string }) {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [parentId] }],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
     });
 
     return () => {

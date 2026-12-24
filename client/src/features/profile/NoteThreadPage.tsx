@@ -70,6 +70,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [noteId] }],
       relayUrls,
+      priority: "view",
       onEOSE: () => setFetching(false),
     });
     return () => { subscriptionManager.close(subId); };
@@ -85,6 +86,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [1], "#e": [noteId], limit: 100 }],
       relayUrls: PROFILE_RELAYS,
+      priority: "view",
     });
     return () => { subscriptionManager.close(subId); };
   }, [noteId]);

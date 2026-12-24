@@ -149,7 +149,7 @@ export function SpaceMusicView() {
       const [kind, author] = key.split(":");
       return { kinds: [parseInt(kind, 10)], authors: [author], "#d": dTags };
     });
-    void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay] });
+    void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay], priority: "view" });
   }, [shelf, activeSpace?.hostRelay]);
 
   // ── Derived lists ────────────────────────────────────────────────────

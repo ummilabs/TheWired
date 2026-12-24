@@ -5,6 +5,8 @@ import type { NostrEvent } from "../../../types/nostr";
 
 /** kind:10050 lists the mocked bootstrap relays hold, by author. */
 const lists = new Map<string, string[]>();
+/** Relays that refused a wrap earlier in the session. */
+const refusing = new Set<string>();
 
 vi.mock("../relayManager", () => ({
   relayManager: {
@@ -27,6 +29,7 @@ vi.mock("../relayManager", () => ({
     closeSubscription: vi.fn(),
     connect: vi.fn(),
     connectPeer: vi.fn(),
+    refusesWraps: vi.fn((url: string) => refusing.has(url)),
     waitForConnection: vi.fn(async () => true),
     getWriteRelays: vi.fn(() => [{ url: "wss://write.example" }]),
   },
@@ -59,12 +62,32 @@ async function recipientTargets(to: string): Promise<string[]> {
 describe("getDMRelaysForPublish — recipient wraps always reach the platform relay", () => {
   beforeEach(() => {
     lists.clear();
+    refusing.clear();
     clearDMRelayCache();
     vi.clearAllMocks();
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("leaves out an inbox relay that refuses wraps, and does not dial it", async () => {
+    lists.set(PEER, ["wss://inbox.example", "wss://wants-auth.example"]);
+    refusing.add("wss://wants-auth.example");
+    expect(await recipientTargets(PEER)).toEqual(["wss://inbox.example", APP]);
+    expect(connectPeerMock).not.toHaveBeenCalledWith("wss://wants-auth.example");
+  });
+
+  it("never leaves out the platform relay", async () => {
+    lists.set(PEER, ["wss://inbox.example", APP]);
+    refusing.add(APP);
+    expect(await recipientTargets(PEER)).toContain(APP);
+  });
+
+  it("keeps the recipient's relays when every one of them refuses, so the send can fail visibly", async () => {
+    lists.set(PEER, ["wss://wants-auth.example"]);
+    refusing.add("wss://wants-auth.example");
+    expect(await recipientTargets(PEER)).toEqual(["wss://wants-auth.example", APP]);
   });
 
   it("adds APP_RELAY when the recipient's kind:10050 omits it", async () => {

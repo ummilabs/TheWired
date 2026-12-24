@@ -156,12 +156,14 @@ export function useProfileFeed(pubkey: string) {
     const feedSubId = subscriptionManager.subscribe({
       filters: [{ kinds: [1, 6], authors: [pubkey], limit: 50 }],
       relayUrls: targetRelays,
+      priority: "view",
       onEOSE: () => setEoseReceived(true),
     });
 
     const articlesSubId = subscriptionManager.subscribe({
       filters: [{ kinds: [30023], authors: [pubkey], limit: 20 }],
       relayUrls: targetRelays,
+      priority: "view",
       onEOSE: () => setArticlesEose(true),
     });
 
@@ -331,6 +333,7 @@ export function useProfileFeed(pubkey: string) {
         limit: 50,
       }],
       relayUrls: targetRelays,
+      priority: "page",
       onEOSE: () => {
         setFetchingMore(false);
         subscriptionManager.close(subId);

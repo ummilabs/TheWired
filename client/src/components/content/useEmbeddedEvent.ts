@@ -117,6 +117,7 @@ export function useEmbeddedEvent(ref: EventRef): UseEmbeddedEventResult {
     const subId = subscriptionManager.subscribe({
       filters: [resolved.filter],
       relayUrls: resolved.relays,
+      priority: "lookup",
       onEOSE: () => setEose(true),
     });
     return () => subscriptionManager.close(subId);

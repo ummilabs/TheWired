@@ -85,6 +85,7 @@ export function useArticle(idParam: string): UseArticleResult {
     const subId = subscriptionManager.subscribe({
       filters: [resolved.filter],
       relayUrls: resolved.relays,
+      priority: "view",
       onEOSE: () => setEose(true),
     });
     return () => subscriptionManager.close(subId);
