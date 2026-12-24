@@ -264,6 +264,13 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   sets (`lib/nostr/gatedTargets.ts`); `features/music/spacePublish.ts` falls
   back to the app relay, never the default write relays, for a space the client
   no longer knows. soot applies the same rule (app relay + host fan-out).
+- **A deletion goes to our server first, then to the relays that have the
+  release** (`features/music/useDeleteMusic.ts`). The server finds the files of
+  a release through the relay's copy of it, which the kind 5 removes. When the
+  server fails, nothing is sent and the panel says so. A release's address is
+  made from its title, so the kind 5 of a private or space release goes to its
+  own relays only, and to the write relays as well when the server answers that
+  an earlier version was public (`wasPublic`).
 - **Republish paths thread the whole visibility set through**: `spaceIds`,
   `channelId`, `sharingDisabled`, `inCatalog`, and for private events the
   NIP-44 builder with the existing `collaborators`. Replace-audio, project edit

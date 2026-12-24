@@ -130,7 +130,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   const tracksByAlbum = useAppSelector((s) => s.music.tracksByAlbum[album.addressableId]);
   const { playQueue } = useAudioPlayer();
   const { saveAlbum, unsaveAlbum, isAlbumSaved, favoriteAlbum, unfavoriteAlbum, isAlbumFavorited } = useLibrary();
-  const { deleteAlbum, deleting } = useDeleteMusic();
+  const { deleteAlbum, deleting, deleteError } = useDeleteMusic();
   const { addItem: addShowcaseItem, removeItem: removeShowcaseItem, isInShowcase } = useProfileShowcase(pubkey ?? null);
 
   const resolvedArtist = useResolvedArtist(album.artist, album.artistPubkeys);
@@ -269,9 +269,9 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleDelete = async (withTracks: boolean) => {
-    onClose();
+    if (!(await deleteAlbum(album, withTracks))) return;
     setConfirmDelete(false);
-    await deleteAlbum(album, withTracks);
+    onClose();
   };
 
   const confirmIcon = <CheckCircle2 size={14} />;
@@ -523,6 +523,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
                           onClick={() => setConfirmDelete(true)}
                         />
                       )}
+                      {deleteError && <p role="alert" className="col-span-2 px-3 pb-1 text-xs text-red-400">{deleteError}</p>}
                     </>
                   )}
                 </div>
