@@ -23,7 +23,7 @@ vi.mock("@/lib/nostr/subscriptionManager", () => ({
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: new Proxy({}, { get: () => () => undefined }) }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: { warmPubkeys: () => {}, searchCached: () => [] } }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null, loading: false }) }));
-vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(), resetWalletManager: vi.fn() }));
+vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(async () => {}), resetWalletManager: vi.fn() }));
 vi.mock("@/features/chat/ChatInput", () => ({ ChatInput: () => null }));
 vi.mock("@/features/spaces/usePermissions", () => ({ usePermissions: () => ({ can: () => true, permissions: [] }) }));
 
