@@ -12,6 +12,8 @@
  *   - the template documents a setting the compose file never uses,
  *   - the compose file uses a setting the template doesn't document,
  *   - a service reads a setting its stack has, but its container doesn't get it,
+ *   - a service's own template (services/<name>/.env.example) documents a
+ *     setting that its production container doesn't get,
  *   - a setting has a comment on its line: compose takes the comment for the
  *     value when there is none.
  */
@@ -41,6 +43,13 @@ const PASSED_AS: Partial<Record<Service, Record<string, string>>> = {
   relay: { PUBLIC_RELAY_URL: "RELAY_URL" },
 };
 
+/** Documented for a service, and left out of the production stack on purpose. */
+const NOT_IN_PRODUCTION: Partial<Record<Service, string[]>> = {
+  // A listener needs an address of its own per service, see docs/METRICS.md.
+  backend: ["METRICS_ADDR"],
+  gateway: ["METRICS_ADDR"],
+};
+
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 
 const allMatches = (text: string, pattern: RegExp) =>
@@ -66,6 +75,9 @@ function keysReadBy(service: Service): Set<string> {
   return new Set(files.flatMap((file) => [...allMatches(read(join(dir, file)), reads)]));
 }
 
+/** `KEY=` lines, commented out (`# KEY=`) or not. */
+const documentedIn = (template: string) => allMatches(template, /^(?:# ?)?([A-Z][A-Z0-9_]*)=/gm);
+
 const services = (Object.keys(SERVICES) as Service[]).map((name) => ({ name, reads: keysReadBy(name) }));
 
 const problems: string[] = [];
@@ -73,8 +85,7 @@ const problems: string[] = [];
 for (const { template, composeFile } of STACKS) {
   const text = read(template);
   const compose = read(composeFile);
-  // `KEY=` lines, commented out (`# KEY=`) or not.
-  const documented = allMatches(text, /^(?:# ?)?([A-Z][A-Z0-9_]*)=/gm);
+  const documented = documentedIn(text);
   const used = allMatches(compose, /\$\{([A-Z][A-Z0-9_]*)/g);
 
   for (const key of documented) {
@@ -92,6 +103,17 @@ for (const { template, composeFile } of STACKS) {
   }
   for (const key of allMatches(text, /^([A-Z][A-Z0-9_]*)=.*#/gm)) {
     problems.push(`${template}: ${key} has a comment on its line, move it above`);
+  }
+}
+
+const PRODUCTION = "docker-compose.prod.yml";
+for (const { name, reads } of services) {
+  const template = `services/${name}/.env.example`;
+  const passed = containerKeys(PRODUCTION, read(PRODUCTION), name);
+  for (const key of documentedIn(read(template))) {
+    if (!reads.has(key) || passed.has(key) || passed.has(PASSED_AS[name]?.[key] ?? "")) continue;
+    if (NOT_IN_PRODUCTION[name]?.includes(key)) continue;
+    problems.push(`${template}: ${key} can't be set in production, ${PRODUCTION} doesn't pass it to the ${name}`);
   }
 }
 

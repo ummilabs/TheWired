@@ -345,12 +345,14 @@ jobs:
         continue-on-error: true
         run: |
           cargo install cargo-audit --locked
-          echo "::group::services/relay"
-          (cd services/relay && cargo audit)
-          echo "::endgroup::"
-          echo "::group::client/src-tauri"
-          (cd client/src-tauri && cargo audit)
-          echo "::endgroup::"
+          # Both reports, also when the first one has findings.
+          status=0
+          for crate in services/relay client/src-tauri; do
+            echo "::group::$crate"
+            (cd "$crate" && cargo audit) || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
