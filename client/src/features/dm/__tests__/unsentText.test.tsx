@@ -20,6 +20,8 @@ const dm = vi.hoisted(() => ({
   log: [] as string[],
   /** Names of calls that fail, in order. */
   fail: [] as string[],
+  /** What happens while the next one is on its way. */
+  meanwhile: null as null | (() => void),
 }));
 vi.mock("../dmService", () => {
   const step = async (what: string) => {
@@ -28,6 +30,8 @@ vi.mock("../dmService", () => {
       throw new Error("No write relays connected.");
     }
     dm.log.push(what);
+    dm.meanwhile?.();
+    dm.meanwhile = null;
   };
   return {
     sendDM: (_to: string, text: string, replyTo?: { wrapId: string }) => step(`text ${text}${replyTo ? ` → ${replyTo.wrapId}` : ""}`),
@@ -70,6 +74,7 @@ import { DMConversationContextMenu } from "../DMConversationContextMenu";
 const ME = "a".repeat(64);
 const ALICE = "b".repeat(64);
 const BOB = "c".repeat(64);
+const MY_OTHER_ACCOUNT = "d".repeat(64);
 const message: DMMessageType = { id: "1", senderPubkey: ME, content: "the original", createdAt: 1, wrapId: "w1", rumorId: "r1" };
 
 let store: TestStore;
@@ -97,6 +102,7 @@ async function attach(name: string) {
 beforeEach(() => {
   dm.log = [];
   dm.fail = [];
+  dm.meanwhile = null;
   forgetDrafts();
   resetRetainedStateForTests();
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -206,6 +212,40 @@ describe("a private message that could not be sent", () => {
     press("Enter");
     await settled();
     expect(dm.log.slice(2)).toEqual(["file two.pdf", "file three.pdf"]);
+  });
+});
+
+// A message with files is several events. If the rest went out from the account
+// that is open by then, its reader would learn that both are the same person.
+describe("another account is opened while a private message goes out", () => {
+  const openAccount = (pubkey: string) => store.dispatch(login({ pubkey, signerType: "nip07" }));
+
+  it("the text does not follow the file from there, and waits for the account it was written in", async () => {
+    render(view(ALICE));
+    await attach("contract.pdf");
+    type("as discussed");
+    dm.meanwhile = () => openAccount(MY_OTHER_ACCOUNT);
+    press("Enter");
+    await settled();
+    expect(dm.log).toEqual(["file contract.pdf"]);
+    expect(box()).toHaveValue("");
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => void openAccount(ME));
+    expect(box()).toHaveValue("as discussed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Another account was opened.");
+    press("Enter");
+    await settled();
+    expect(dm.log).toEqual(["file contract.pdf", "text as discussed"]);
+  });
+
+  it("nor do the files that are left", async () => {
+    render(view(ALICE));
+    await attach("one.pdf");
+    await attach("two.pdf");
+    dm.meanwhile = () => openAccount(MY_OTHER_ACCOUNT);
+    press("Enter");
+    await settled();
+    expect(dm.log).toEqual(["file one.pdf"]);
   });
 });
 

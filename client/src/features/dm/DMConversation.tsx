@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
+import { useStore } from "react-redux";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
@@ -19,6 +20,7 @@ import { expireTyping } from "@/store/slices/dmSlice";
 import { Users } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { useRetainedState } from "@/hooks/useRetainedState";
+import type { RootState } from "@/store";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
@@ -261,8 +263,15 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   // The divider's row unmounts when scrolled away, so the list keeps its clock.
   const dividerRemainingMs = useUnreadDividerFade(dividerWrapId !== null, partnerPubkey, handleDividerFaded);
 
+  const store = useStore<RootState>();
   const handleSend = useCallback(
     async (content: string, emojiTags?: string[][], encrypted: UploadedAttachment[] = []) => {
+      // Every part goes out from the account that wrote the message. The rest
+      // from another one would tell its reader that both are the same person.
+      const send = <T,>(part: () => Promise<T>) => {
+        if (store.getState().identity.pubkey !== myPubkey) throw new Error("Another account was opened.");
+        return part();
+      };
       // Reply anchor = the target's rumorId (shared by both parties); wrapId
       // only for legacy rows that never stored one.
       const reply = replyTo ? { wrapId: replyTo.wrapId, rumorId: replyTo.rumorId } : undefined;
@@ -272,12 +281,12 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       let text = content;
       let files = encrypted;
       try {
-        if (files.length === 0) await sendDM(partnerPubkey, text, reply, emojiTags);
+        if (files.length === 0) await send(() => sendDM(partnerPubkey, text, reply, emojiTags));
         // kind-15 file messages; the text (if any) goes as a reply to the first one.
         while (files.length > 0) {
-          const file = await sendDMFile(partnerPubkey, files[0].dmFile!, { replyTo: reply });
+          const file = await send(() => sendDMFile(partnerPubkey, files[0].dmFile!, { replyTo: reply }));
           files = files.slice(1);
-          if (text) await sendDM(partnerPubkey, text, file, emojiTags);
+          if (text) await send(() => sendDM(partnerPubkey, text, file, emojiTags));
           text = "";
         }
         // Scroll to bottom after sending
@@ -292,7 +301,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         if (text) throw err;
       }
     },
-    [partnerPubkey, replyTo, setReplyTo, setSendError, restoreAttachments],
+    [store, myPubkey, partnerPubkey, replyTo, setReplyTo, setSendError, restoreAttachments],
   );
 
   const handleEditSubmit = useCallback(
