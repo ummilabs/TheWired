@@ -1309,7 +1309,7 @@ describe("gift wraps", () => {
         "unwrapGiftWrap("event:#9001", {"now":1767225540})",
         "dispatch dm/addDMMessage {"partnerPubkey":"#beef","myPubkey":"#a11","message":{"id":"#9001","senderPubkey":"#beef","content":"hello","createdAt":1767225540,"wrapId":"#9001","rumorId":"#18001","kind":14,"wrapCreatedAt":1767222000}}",
         "queueDeliveredReceipt("#beef", "#18001")",
-        "dispatch notifications/addNotification {"id":"dm-#beef-1767225600000","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000,"createdAt":1767225540}",
+        "dispatch notifications/addNotification {"id":"dm-#18001","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000,"createdAt":1767225540}",
       ]
     `);
   });
