@@ -65,11 +65,19 @@ export function useNotificationPreferences(): NotificationPreferences {
 }
 
 /** What the bell lists and counts. An account muted after its entries came in
- *  takes them along: a new one is not raised in the first place. */
+ *  takes them along: a new one is not raised in the first place. An entry that
+ *  has others in it stays. Its words and the note it opens are those of the
+ *  newest: when that is the muted account, it shows no words and opens the note
+ *  that all of them answered. */
 const selectBell = createSelector(
   [(s: RootState) => s.notifications.notifications, (s: RootState) => selectMuteRules(s).accounts],
   (entries, muted) =>
-    entries.filter(({ actorPubkey = "", actors = [actorPubkey] }) => !actors.length || actors.some((a) => !muted.has(a))),
+    entries.flatMap((n) => {
+      if (!muted.has(n.actorPubkey ?? "")) return n;
+      const others = n.actors?.filter((a) => !muted.has(a)) ?? [];
+      if (others.length === 0) return [];
+      return { ...n, actorPubkey: others[0], actors: others, body: "", noteId: n.noteId && n.groupKey?.split(":")[1] };
+    }),
 );
 
 /** In-app notification list */

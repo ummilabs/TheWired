@@ -32,10 +32,12 @@ function reactionWord(detail: string | undefined): string {
 /** `name` is the newest actor's display name (see `nameOrKey`). */
 export function describeNotification(n: InAppNotification, name: string): NotificationText {
   const count = n.count ?? 1;
+  // In an entry of several, whose words are shown. There may be none.
+  const said = n.body && `${name}: ${n.body}`;
   switch (n.type) {
     case "reply":
       return count > 1
-        ? { title: `${count} replies to your note`, body: `${name}: ${n.body}` }
+        ? { title: `${count} replies to your note`, body: said }
         : { title: `${name} replied to you`, body: n.body };
     case "reaction":
       return count > 1
@@ -53,7 +55,7 @@ export function describeNotification(n: InAppNotification, name: string): Notifi
         : { title: `${name} released a new ${n.detail === "project" ? "project" : "track"}`, body: n.body };
     case "thread_reply":
       return count > 1
-        ? { title: `${count} new replies in a thread you follow`, body: `${name}: ${n.body}` }
+        ? { title: `${count} new replies in a thread you follow`, body: said }
         : { title: `${name} replied in a thread you follow`, body: n.body };
     case "zap":
       // A received zap carries its sats; the zap-sent confirmation does not.
@@ -64,11 +66,11 @@ export function describeNotification(n: InAppNotification, name: string): Notifi
       return { title: n.title, body: n.body };
     case "space_post":
       return count > 1
-        ? { title: `${count} new posts${n.detail ? ` in ${n.detail}` : ""}`, body: `${name}: ${n.body}` }
+        ? { title: `${count} new posts${n.detail ? ` in ${n.detail}` : ""}`, body: said }
         : { title: `${name} posted${n.detail ? ` in ${n.detail}` : ""}`, body: n.body };
     case "chat":
       if (n.groupKey && count > 1) {
-        return { title: `${count} new messages${n.detail ? ` in ${n.detail}` : ""}`, body: `${name}: ${n.body}` };
+        return { title: `${count} new messages${n.detail ? ` in ${n.detail}` : ""}`, body: said };
       }
       if (n.groupKey) return { title: `${name}${n.detail ? ` in ${n.detail}` : ""}`, body: n.body };
       return { title: n.title, body: n.body };
