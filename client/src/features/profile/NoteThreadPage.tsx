@@ -30,6 +30,7 @@ import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
 import { useReplyFold } from "@/components/content/ReplyFold";
+import { formatAgo } from "@/hooks/useRelativeTime";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -40,15 +41,6 @@ function formatTime(unixSeconds: number): string {
     hour: "numeric",
     minute: "2-digit",
   });
-}
-
-function formatRelativeTime(unixSeconds: number): string {
-  const diff = Math.floor(Date.now() / 1000) - unixSeconds;
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 2592000) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(unixSeconds * 1000).toLocaleDateString();
 }
 
 interface NoteThreadPageProps {
@@ -309,7 +301,7 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         >
           {displayName}
         </button>
-        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
+        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatAgo} /></span>
       </div>
 
       <ContentWarning event={event}>

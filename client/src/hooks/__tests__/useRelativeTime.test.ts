@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { formatRelativeVerbose } from "../useRelativeTime";
+import { formatAgo, formatRelativeVerbose } from "../useRelativeTime";
 
 const NOW = 1_760_000_000;
 const MINUTE = 60;
@@ -36,5 +36,22 @@ describe("formatRelativeVerbose", () => {
   ])("a time that is %s is just now", (_what, at) => {
     vi.useFakeTimers({ now: NOW * 1000 });
     expect(formatRelativeVerbose(at)).toBe("just now");
+  });
+});
+
+describe("formatAgo", () => {
+  it.each([
+    [0, "just now"],
+    [59, "just now"],
+    [MINUTE, "1m ago"],
+    [59 * MINUTE + 59, "59m ago"],
+    [HOUR, "1h ago"],
+    [DAY - 1, "23h ago"],
+    [DAY, "1d ago"],
+    [30 * DAY - 1, "29d ago"],
+    [30 * DAY, new Date((NOW - 30 * DAY) * 1000).toLocaleDateString()],
+  ])("%i seconds is %s", (age, text) => {
+    vi.useFakeTimers({ now: NOW * 1000 });
+    expect(formatAgo(NOW - age)).toBe(text);
   });
 });

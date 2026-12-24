@@ -40,15 +40,7 @@ import type { ProfileFeedItem } from "./useProfileNotes";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
 import { useReplyFold } from "@/components/content/ReplyFold";
-
-function formatRelativeTime(unixSeconds: number): string {
-  const diff = Math.floor(Date.now() / 1000) - unixSeconds;
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 2592000) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(unixSeconds * 1000).toLocaleDateString();
-}
+import { formatAgo } from "@/hooks/useRelativeTime";
 
 interface NoteCardProps {
   item: ProfileFeedItem;
@@ -271,7 +263,7 @@ function NoteCardInner({
             className="ml-2 text-xs text-muted"
             title={new Date(event.created_at * 1000).toLocaleString()}
           >
-            <TimeAgo at={event.created_at} format={formatRelativeTime} />
+            <TimeAgo at={event.created_at} format={formatAgo} />
           </span>
         </div>
 
@@ -584,7 +576,7 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
         <div className="flex items-center gap-1.5">
           <Avatar src={profile?.picture} alt={name} size="xs" />
           <span className="text-xs font-medium text-heading">{name}</span>
-          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
+          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatAgo} /></span>
         </div>
         <button
           onClick={onCollapse}

@@ -15,6 +15,18 @@ function formatRelative(unixSeconds: number): string {
   return `${days}d`;
 }
 
+/**
+ * Format a unix-seconds timestamp as a short string with "ago": "just now",
+ * "5m ago", "2h ago", "3d ago", and the date from 30 days on.
+ */
+export function formatAgo(unixSeconds: number): string {
+  const short = formatRelative(unixSeconds);
+  if (short === "now") return "just now";
+  return Date.now() / 1000 - unixSeconds < 30 * 86_400
+    ? `${short} ago`
+    : new Date(unixSeconds * 1000).toLocaleDateString();
+}
+
 const LARGER_UNITS = [[60, "hour"], [24, "day"], [30, "month"], [12, "year"]] as const;
 
 /**
