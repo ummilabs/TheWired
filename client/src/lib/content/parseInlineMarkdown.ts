@@ -40,8 +40,9 @@ const INLINE_MARKERS: MarkerDef[] = [
   { pattern: /\*\*\*(.+?)\*\*\*|___(.+?)___/g, type: "bold-italic" },
   // Bold: **text** or __text__
   { pattern: /\*\*(.+?)\*\*|__(.+?)__/g, type: "bold" },
-  // Italic: *text* or _text_ (underscore requires word boundaries to avoid snake_case)
-  { pattern: /\*(.+?)\*|(?<=^|\s|[^\w])_(.+?)_(?=$|\s|[^\w])/g, type: "italic" },
+  // Italic: *text* or _text_ (underscore requires word boundaries to avoid snake_case).
+  // Bounded: in " _a _a _a…" no underscore closes, and each would be followed to the end.
+  { pattern: /\*(.+?)\*|(?<=^|\s|[^\w])_(.{1,1000}?)_(?=$|\s|[^\w])/g, type: "italic" },
   // Strikethrough: ~~text~~
   { pattern: /~~(.+?)~~/g, type: "strikethrough" },
   // Spoiler: ||text||
@@ -66,6 +67,14 @@ export function parseInlineMarkdown(text: string): InlineToken[] {
   if (!text) return [];
 
   const spans: Span[] = [];
+  // Which characters a span has taken. Asking the spans themselves would make
+  // a message of ten thousand bold words slow to draw.
+  const taken = new Uint8Array(text.length);
+  const isTaken = (start: number, end: number) => taken.subarray(start, end).includes(1);
+  const claim = (span: Span) => {
+    spans.push(span);
+    taken.fill(1, span.start, span.end);
+  };
 
   // --- Phase 1: Extract code blocks (highest priority, suppresses all inner formatting) ---
   CODE_BLOCK_RE.lastIndex = 0;
@@ -75,7 +84,7 @@ export function parseInlineMarkdown(text: string): InlineToken[] {
     if (match.index > 0 && text[match.index - 1] === "\\") continue;
     const lang = match[1] || undefined;
     const content = match[2] ?? match[3] ?? "";
-    spans.push({
+    claim({
       start: match.index,
       end: match.index + match[0].length,
       type: "code-block",
@@ -88,8 +97,8 @@ export function parseInlineMarkdown(text: string): InlineToken[] {
   INLINE_CODE_RE.lastIndex = 0;
   while ((match = INLINE_CODE_RE.exec(text)) !== null) {
     if (match.index > 0 && text[match.index - 1] === "\\") continue;
-    if (overlapsAny(spans, match.index, match.index + match[0].length)) continue;
-    spans.push({
+    if (isTaken(match.index, match.index + match[0].length)) continue;
+    claim({
       start: match.index,
       end: match.index + match[0].length,
       type: "code",
@@ -104,11 +113,11 @@ export function parseInlineMarkdown(text: string): InlineToken[] {
       // Check for escape character
       if (match.index > 0 && text[match.index - 1] === "\\") continue;
       // Skip if overlaps with an already-claimed span
-      if (overlapsAny(spans, match.index, match.index + match[0].length)) continue;
+      if (isTaken(match.index, match.index + match[0].length)) continue;
       // Capture groups: first non-undefined group is the content
       const content = match[1] ?? match[2] ?? "";
       if (!content) continue;
-      spans.push({
+      claim({
         start: match.index,
         end: match.index + match[0].length,
         type: marker.type,
@@ -151,11 +160,6 @@ export function parseInlineMarkdown(text: string): InlineToken[] {
   }
 
   return tokens;
-}
-
-/** Check if a range [start, end) overlaps any existing span */
-function overlapsAny(spans: Span[], start: number, end: number): boolean {
-  return spans.some((s) => start < s.end && end > s.start);
 }
 
 /** Remove escape backslashes before markdown markers */

@@ -29,6 +29,7 @@ export function AppLink(props: AppLinkProps) {
     <a
       href={props.url}
       title={props.children ? props.url : undefined}
+      dir={props.children ? undefined : "ltr"}
       target="_blank"
       rel="noopener noreferrer"
       className={LINK_CLASS}
@@ -54,6 +55,8 @@ function RoutedAppLink({ url, path, children }: AppLinkProps) {
     <a
       href={url}
       title={children ? url : undefined}
+      // An address is set apart from the text around it, as in `RichContent`.
+      dir={children ? undefined : "ltr"}
       onClick={onClick}
       rel="noopener noreferrer"
       className={LINK_CLASS}
