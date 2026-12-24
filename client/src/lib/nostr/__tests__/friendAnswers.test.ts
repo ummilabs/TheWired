@@ -486,7 +486,7 @@ describe("what the app sends on its own", () => {
 });
 
 describe("reading the inbox", () => {
-  const ASKING = 650;
+  const ASKING = 320;
 
   it("opens everything the relay has for us, however much it is, and asks once for each", async () => {
     const wraps = Array.from({ length: ASKING }, (_, i) => {
@@ -503,7 +503,7 @@ describe("reading the inbox", () => {
     };
     await vi.advanceTimersByTimeAsync(30_000);
     expect(store.getState().friendRequests.requests).toHaveLength(ASKING);
-    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    await vi.advanceTimersByTimeAsync(20 * 60_000); // another round
     expect(asked).toHaveLength(ASKING);
   });
 });

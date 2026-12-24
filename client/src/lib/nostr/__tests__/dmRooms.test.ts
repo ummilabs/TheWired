@@ -13,6 +13,8 @@ const h = vi.hoisted(() => ({
   secret: null as Uint8Array | null,
   opened: new Map<string, unknown>(),
   open: null as null | (() => Promise<void>),
+  sign: null as null | (() => Promise<unknown>),
+  relayAnswers: Promise.resolve(),
   published: [] as NostrEvent[],
   saved: new Map<string, string>(),
 }));
@@ -26,8 +28,10 @@ vi.mock("@/lib/nostr/giftWrap", async (original) => ({
 }));
 vi.mock("@/lib/nostr/loginFlow", () => ({
   getSigner: () => ({
-    signEvent: async (unsigned: UnsignedEvent) =>
-      finalizeEvent(unsigned as Parameters<typeof finalizeEvent>[0], h.secret!) as unknown as NostrEvent,
+    signEvent: async (unsigned: UnsignedEvent) => {
+      await h.sign?.();
+      return finalizeEvent(unsigned as Parameters<typeof finalizeEvent>[0], h.secret!) as unknown as NostrEvent;
+    },
   }),
 }));
 vi.mock("@/lib/nostr/relayManager", () => {
@@ -35,7 +39,7 @@ vi.mock("@/lib/nostr/relayManager", () => {
     publish: (event: NostrEvent) => h.published.push(event) && 1,
     publishTracked: (event: NostrEvent) => ({
       sent: h.published.push(event) && 1,
-      accepted: Promise.resolve("ws://localhost:7777"),
+      accepted: h.relayAnswers.then(() => "ws://localhost:7777"),
       outcome: Promise.resolve({ acceptedBy: "ws://localhost:7777", byRelay: { "ws://localhost:7777": "accepted" } }),
     }),
     getWriteRelays: () => [{ url: "wss://w" }],
@@ -68,7 +72,7 @@ import {
   type DMContact,
   type DMMessage,
 } from "@/store/slices/dmSlice";
-import { createRoom, sendDM, sendDMFile } from "@/features/dm/dmService";
+import { createRoom, editDM, reactToDM, sendDM, sendDMFile } from "@/features/dm/dmService";
 import { flushPendingSave, loadDMState } from "@/features/dm/dmPersistence";
 import { flushPendingSave as saveFriends, loadFriendRequestState } from "../friendRequestPersistence";
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
@@ -196,6 +200,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   h.opened.clear();
   h.open = null;
+  h.sign = null;
+  h.relayAnswers = Promise.resolve();
   h.published.length = 0;
   h.saved.clear();
   h.secret = me.sk;
@@ -343,6 +349,67 @@ describe("a room whose id turns out to be somebody's key", () => {
     expect(is(LUNA)).toEqual([false, false, false, 0]);
     expect(dm().activeConversation).toBe(GROUP);
     expect(bell().map((n) => [n.body, n.contextId])).toEqual([["one", GROUP], ["two", GROUP], ["hey", LUNA]]);
+  });
+
+  describe("while something of mine is on its way", () => {
+    const hey = () => arrive({ from: LUNA, to: [ME], text: "hey" });
+    const lunaAlone = () => {
+      expect(texts(LUNA)).toEqual(["hey"]);
+      expect(row(LUNA)?.isRoom).toBeFalsy();
+    };
+    /** They write to me just as my signer is asked. */
+    const whenSigning = () => {
+      h.sign = async () => {
+        h.sign = null;
+        await hey();
+      };
+    };
+
+    it("a message goes along", async () => {
+      await openRoom();
+      whenSigning();
+      await sendDM(LUNA, "mine");
+      await settled();
+      expect(texts(GROUP)).toEqual(["one", "two", "mine"]);
+      expect(peopleIn(GROUP)).toEqual([MARCUS, ZARA].sort());
+      lunaAlone();
+    });
+
+    it("a file and its caption go along", async () => {
+      await openRoom();
+      whenSigning();
+      const file = { url: "https://b/x", fileType: "image/png", key: "1".repeat(64), nonce: "2".repeat(24), x: "3".repeat(64), ox: "4".repeat(64) };
+      await sendDMFile(LUNA, file, { caption: "look" });
+      await settled();
+      expect(dm().messages[GROUP].slice(2)).toMatchObject([{ kind: 15, attachment: file }, { content: "look" }]);
+      lunaAlone();
+    });
+
+    it("a reaction and an edit go along", async () => {
+      await openRoom();
+      await sendDM(LUNA, "mine");
+      const [one, , mine] = dm().messages[LUNA].map((m) => m.rumorId!);
+      whenSigning();
+      await reactToDM(LUNA, one, "🔥");
+      await editDM(GROUP, mine, "mine, changed", now());
+      await settled();
+      expect(dm().messages[GROUP]).toMatchObject([{ reactions: { "🔥": [ME] } }, {}, { editedContent: "mine, changed" }]);
+      expect(dm().messages[GROUP].flatMap((m) => m.unsent ?? [])).toEqual([]);
+      lunaAlone();
+    });
+
+    it("a relay's answer finds the message", async () => {
+      await openRoom();
+      let answers = () => {};
+      h.relayAnswers = new Promise((resolve) => (answers = resolve));
+      await sendDM(LUNA, "mine");
+      await hey();
+      expect(dm().messages[GROUP][2]).toMatchObject({ content: "mine", status: "pending" });
+      answers();
+      await settled();
+      expect(dm().messages[GROUP][2].status).toBe("sent");
+      lunaAlone();
+    });
   });
 });
 

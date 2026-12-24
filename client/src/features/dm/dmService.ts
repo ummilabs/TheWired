@@ -39,6 +39,7 @@ import { createGiftWrappedDM, createSelfWrap, buildRumor } from "@/lib/nostr/gif
 import { createGroupMessageWraps } from "@/lib/nostr/nip17Room";
 import { relayManager, type PublishOutcome } from "@/lib/nostr/relayManager";
 import { recipientTargets, selfWrapTargets, APP_RELAY_URL } from "@/lib/nostr/dmRelayList";
+import { placeOf } from "@/lib/nostr/dmPlacement";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { buildMuteListEvent } from "@/lib/nostr/eventBuilder";
@@ -69,7 +70,7 @@ export { DM_EDIT_WINDOW_SECONDS };
 
 /** Resolve an npub or hex string to a 64-char hex pubkey. */
 function resolveHexPubkey(input: string): string {
-  if (/^[0-9a-f]{64}$/i.test(input)) return input;
+  if (/^[0-9a-f]{64}$/i.test(input)) return input.toLowerCase();
   try {
     const decoded = nip19.decode(input);
     if (decoded.type === "npub") return decoded.data;
@@ -91,6 +92,12 @@ function roomOf(conversationId: string): DMContact | undefined {
 /** The message a change points at, if it is still here. */
 function messageOf(conversationId: string, rumorId: string): DMMessage | undefined {
   return store.getState().dm.messages[conversationId]?.find((m) => (m.rumorId ?? m.wrapId) === rumorId);
+}
+
+/** The conversation a message is in. Its room can get another id while a change
+ *  to it is signed, or while a relay is still to answer. */
+function whereIs(rumorId: string): string | undefined {
+  return Object.keys(store.getState().dm.messages).find((id) => messageOf(id, rumorId));
 }
 
 /** A "friend" for typing/receipt purposes: accepted request + followed. */
@@ -290,16 +297,17 @@ async function publishRumor(
  *    re-publishes it on reconnect and next launch, and its OK clears the
  *    warning (`wireSelfWrapOutboxAcks`, also after a relaunch).
  */
-function trackSend(partnerPubkey: string, r: PublishResult): void {
+function trackSend(r: PublishResult): void {
+  const wrapId = r.selfWrapId;
   void r.accepted?.then((relay) => {
-    store.dispatch(dmSendResolved({ partnerPubkey, wrapId: r.selfWrapId, ok: relay !== null, relay: relay ?? undefined }));
+    store.dispatch(dmSendResolved({ wrapId, ok: relay !== null, relay: relay ?? undefined }));
   });
   void r.outcomes?.then((outcomes) => {
-    if (pushMissed(outcomes)) store.dispatch(markDMPushMissed({ partnerPubkey, wrapId: r.selfWrapId }));
+    if (pushMissed(outcomes)) store.dispatch(markDMPushMissed(wrapId));
   });
   void r.selfAccepted?.then((relay) => {
     if (relay !== null) return;
-    store.dispatch(markDMSyncWarning({ partnerPubkey, wrapId: r.selfWrapId, warning: true }));
+    store.dispatch(markDMSyncWarning({ wrapId, warning: true }));
     if (r.selfWrap) publishOutbox.record(r.selfWrap.event, [APP_RELAY_URL]);
   });
 }
@@ -326,7 +334,7 @@ async function sendChange(
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-  const anchor = { partnerPubkey: target, rumorId };
+  const anchor = () => ({ partnerPubkey: whereIs(rumorId) ?? target, rumorId });
   const createdAt = rumor.createdAt ?? nowSec();
   // It expires with the message it changes, not by the conversation's timer:
   // later, an edit would keep text on the relays that has disappeared; sooner,
@@ -344,13 +352,13 @@ async function sendChange(
   if (store.getState().identity.pubkey !== myPubkey) return;
 
   const wrapId = r?.selfWrapId;
-  apply({ ...anchor, wrapId, expiresAt }, myPubkey, createdAt);
+  apply({ ...anchor(), wrapId, expiresAt }, myPubkey, createdAt);
   // Handed to no relay of the other side, it has failed already: no answer
   // will come, and our own copy was kept back (publishRumor).
   const out = r?.sent ? r : undefined;
-  store.dispatch(dmChangeStarted({ ...anchor, change: out ? { ...change, wrapId } : { ...change, failed: true } }));
+  store.dispatch(dmChangeStarted({ ...anchor(), change: out ? { ...change, wrapId } : { ...change, failed: true } }));
   void out?.accepted?.then((relay) => {
-    store.dispatch(dmChangeSettled({ ...anchor, wrapId: out.selfWrapId, ok: relay !== null }));
+    store.dispatch(dmChangeSettled({ ...anchor(), wrapId: out.selfWrapId, ok: relay !== null }));
   });
   void out?.selfAccepted?.then((relay) => {
     if (relay === null && out.selfWrap) publishOutbox.record(out.selfWrap.event, [APP_RELAY_URL]);
@@ -363,54 +371,71 @@ function messageExpiration(conversationId: string, createdAt: number): number | 
   return defaultExpirationFor("message", createdAt, conversationExpireAfter(store.getState().dm.flags, conversationId));
 }
 
-/**
- * Send a text DM (kind 14). Replies carry the target's RUMOR id in an `e` tag
- * (spec form); `q` is only written for a true quote.
- */
-export async function sendDM(
+/** Send a message and keep it here, as pending until a relay answers. Resolves
+ *  to the conversation it is in, or to nothing when the account was switched. */
+async function sendMessage(
   conversationId: string,
-  content: string,
-  /** The message being replied to. Its rumorId is the anchor; wrapId only
-   *  when a legacy row never stored one. */
-  replyTo?: { wrapId: string; rumorId?: string },
-  emojiTags?: string[][],
-): Promise<void> {
+  rumor: { content: string; tags: string[][]; kind?: number },
+  row: Partial<DMMessage>,
+): Promise<{ conversationId: string; wrapId: string; rumorId: string } | undefined> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const room = roomOf(conversationId);
   const target = room ? conversationId : resolveHexPubkey(conversationId);
-
-  const replyAnchor = replyTo ? (replyTo.rumorId ?? replyTo.wrapId) : undefined;
-  const extraTags = textRumorTags({ replyTo: replyAnchor, emojiTags });
   const createdAt = nowSec();
   const expiresAt = messageExpiration(target, createdAt);
-  const r = await publishRumor(target, content, extraTags, { createdAt, expiration: expiresAt, track: true });
+  const r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, expiration: expiresAt, track: true });
   if (r.sent === 0) throw new Error("Failed to publish DM: no write relays available.");
   // Signing can take a while, and the account may have been switched meanwhile:
   // this store is then another account's.
   if (store.getState().identity.pubkey !== myPubkey) return;
 
+  // Or the room has got another id. So it is filed like any message, by the
+  // people it went to.
+  const names = room?.participants ?? [target];
+  const place = placeOf({ sender: myPubkey, createdAt, tags: [["g", target], ...names.map((key) => ["p", key])] }, myPubkey);
+  const { selfWrapId: wrapId, rumorId } = r;
   store.dispatch(
     addDMMessage({
-      partnerPubkey: target,
+      partnerPubkey: place.id,
       myPubkey,
       message: {
-        id: r.selfWrapId,
+        content: "",
+        ...row,
+        id: wrapId,
         senderPubkey: myPubkey,
-        content,
         createdAt: r.createdAt,
-        wrapId: r.selfWrapId,
-        rumorId: r.rumorId,
-        replyToWrapId: replyAnchor,
-        emojiTags: emojiTags && emojiTags.length > 0 ? emojiTags : undefined,
+        wrapId,
+        rumorId,
         expiresAt,
         syncWarning: r.selfSent === 0 ? true : undefined,
         status: "pending",
       },
-      room: room ? { names: room.participants ?? [], subject: room.subject } : undefined,
+      room: place.kind === "room" ? { names: place.names, subject: room?.subject } : undefined,
     }),
   );
-  trackSend(target, r);
+  trackSend(r);
+  return { conversationId: place.id, wrapId, rumorId };
+}
+
+/** The message being replied to. Its rumorId is the anchor; wrapId only when a
+ *  legacy row never stored one. */
+interface DMReplyTarget {
+  wrapId: string;
+  rumorId?: string;
+}
+
+/**
+ * Send a text DM (kind 14). Replies carry the target's RUMOR id in an `e` tag
+ * (spec form); `q` is only written for a true quote.
+ */
+export async function sendDM(conversationId: string, content: string, replyTo?: DMReplyTarget, emojiTags?: string[][]): Promise<void> {
+  const replyToWrapId = replyTo && (replyTo.rumorId ?? replyTo.wrapId);
+  await sendMessage(
+    conversationId,
+    { content, tags: textRumorTags({ replyTo: replyToWrapId, emojiTags }) },
+    { content, replyToWrapId, emojiTags: emojiTags?.length ? emojiTags : undefined },
+  );
 }
 
 /**
@@ -421,52 +446,17 @@ export async function sendDM(
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
-  opts: { caption?: string; replyTo?: { wrapId: string; rumorId?: string } } = {},
+  opts: { caption?: string; replyTo?: DMReplyTarget } = {},
 ): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const room = roomOf(conversationId);
-  const target = room ? conversationId : resolveHexPubkey(conversationId);
-  const replyAnchor = opts.replyTo ? (opts.replyTo.rumorId ?? opts.replyTo.wrapId) : undefined;
+  const replyToWrapId = opts.replyTo && (opts.replyTo.rumorId ?? opts.replyTo.wrapId);
   const { url, ...rest } = meta;
-  const createdAt = nowSec();
-  const expiresAt = messageExpiration(target, createdAt);
-  const r = await publishRumor(target, url, fileRumorTags(rest, { replyTo: replyAnchor }), {
-    kind: KIND_DM_FILE,
-    createdAt,
-    expiration: expiresAt,
-    track: true,
-  });
-  if (r.sent === 0) throw new Error("Failed to publish file: no write relays available.");
-  // As in sendDM. The caption would go out in the other account's name.
-  if (store.getState().identity.pubkey !== myPubkey) return;
-
-  store.dispatch(
-    addDMMessage({
-      partnerPubkey: target,
-      myPubkey,
-      message: {
-        id: r.selfWrapId,
-        senderPubkey: myPubkey,
-        content: "",
-        createdAt: r.createdAt,
-        wrapId: r.selfWrapId,
-        rumorId: r.rumorId,
-        replyToWrapId: replyAnchor,
-        kind: KIND_DM_FILE,
-        attachment: meta,
-        expiresAt,
-        syncWarning: r.selfSent === 0 ? true : undefined,
-        status: "pending",
-      },
-      room: room ? { names: room.participants ?? [], subject: room.subject } : undefined,
-    }),
+  const file = await sendMessage(
+    conversationId,
+    { content: url, tags: fileRumorTags(rest, { replyTo: replyToWrapId }), kind: KIND_DM_FILE },
+    { replyToWrapId, kind: KIND_DM_FILE, attachment: meta },
   );
-  trackSend(target, r);
-
-  if (opts.caption && opts.caption.trim()) {
-    await sendDM(target, opts.caption.trim(), { wrapId: r.selfWrapId, rumorId: r.rumorId });
-  }
+  const caption = opts.caption?.trim();
+  if (file && caption) await sendDM(file.conversationId, caption, file);
 }
 
 /**
@@ -483,7 +473,7 @@ export async function resendDM(conversationId: string, wrapId: string): Promise<
   } else {
     await sendDM(conversationId, msg.editedContent ?? msg.content, replyTo, msg.emojiTags);
   }
-  store.dispatch(deleteDMMessage({ partnerPubkey: conversationId, wrapId }));
+  store.dispatch(deleteDMMessage({ partnerPubkey: whereIs(msg.rumorId ?? wrapId) ?? conversationId, wrapId }));
 }
 
 /**

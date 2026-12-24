@@ -88,9 +88,9 @@ describe("dmSlice — wire v1 additions", () => {
   it("sync warning toggles per message and expired messages are pruned", () => {
     const store = createTestStore();
     seed(store);
-    store.dispatch(markDMSyncWarning({ partnerPubkey: PEER, wrapId: "wa", warning: true }));
+    store.dispatch(markDMSyncWarning({ wrapId: "wa", warning: true }));
     expect(store.getState().dm.messages[PEER][0].syncWarning).toBe(true);
-    store.dispatch(markDMSyncWarning({ partnerPubkey: PEER, wrapId: "wa", warning: false }));
+    store.dispatch(markDMSyncWarning({ wrapId: "wa", warning: false }));
     expect(store.getState().dm.messages[PEER][0].syncWarning).toBeUndefined();
 
     store.dispatch(pruneExpiredDMs({ now: 499, myPubkey: ME }));

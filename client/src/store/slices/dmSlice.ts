@@ -165,6 +165,11 @@ function recordToFlags(rec: DMReadStateRecordV2): DMFlags {
   return { pinned: rec.pinned, archived: rec.archived, muted: rec.muted, expireAfter: rec.expireAfter, updatedAt: rec.updatedAt };
 }
 
+/** What a room is called. Its list holds everybody but me. */
+export function roomTitle({ subject, participants = [] }: Pick<DMContact, "subject" | "participants">): string {
+  return subject || `Room · ${participants.length + 1} people`;
+}
+
 /** Is a conversation currently pinned / archived / muted? */
 export function isConversationFlagged(
   flags: DMFlags,
@@ -236,6 +241,15 @@ function truncatePreview(text: string, max = 50): string {
 function findAnchor(state: DMState, partnerPubkey: string, anchor: string): DMMessage | undefined {
   const msgs = state.messages[partnerPubkey];
   return msgs?.find((m) => m.rumorId === anchor) ?? msgs?.find((m) => m.wrapId === anchor);
+}
+
+/** A message by its wrap, in whatever conversation it is by now. */
+function findByWrap(state: DMState, wrapId: string): DMMessage | undefined {
+  // Looked for in the plain data: a draft of every message would be slow.
+  for (const [id, msgs] of Object.entries(original(state)!.messages)) {
+    const at = msgs.findIndex((m) => m.wrapId === wrapId);
+    if (at >= 0) return state.messages[id][at];
+  }
 }
 
 /** Is this somebody else's message, newer than the read cursor? */
@@ -445,13 +459,14 @@ function byDate(a: DMMessage, b: DMMessage): number {
   return a.createdAt - b.createdAt || (a.sentAt ?? a.createdAt) - (b.sentAt ?? b.createdAt);
 }
 
-/** Insert a message where its date puts it, via binary search */
+/** Insert a message where its date puts it, via binary search. Those of one
+ *  second stay in the order they came: a caption follows its file. */
 function insertSorted(arr: DMMessage[], msg: DMMessage): void {
   let lo = 0;
   let hi = arr.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (byDate(arr[mid], msg) < 0) lo = mid + 1;
+    if (byDate(arr[mid], msg) <= 0) lo = mid + 1;
     else hi = mid;
   }
   arr.splice(lo, 0, msg);
@@ -836,9 +851,9 @@ export const dmSlice = createSlice({
 
     /** A relay answered (or none did in time) for an own message's recipient
      *  wrap. Only a pending row moves; an echo may have settled it first. */
-    dmSendResolved(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string; ok: boolean; relay?: string }>) {
-      const { partnerPubkey, wrapId, ok, relay } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    dmSendResolved(state, action: PayloadAction<{ wrapId: string; ok: boolean; relay?: string }>) {
+      const { wrapId, ok, relay } = action.payload;
+      const msg = findByWrap(state, wrapId);
       if (!msg || msg.status !== "pending") return;
       msg.status = ok ? "sent" : "failed";
       if (ok && relay) msg.sentVia = relay;
@@ -864,18 +879,17 @@ export const dmSlice = createSlice({
 
     /** The recipient wrap was accepted by an inbox relay but not by the
      *  platform relay: no push will follow (see DMMessage.pushMissed). */
-    markDMPushMissed(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string }>) {
-      const { partnerPubkey, wrapId } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    markDMPushMissed(state, action: PayloadAction<string>) {
+      const msg = findByWrap(state, action.payload);
       if (!msg || msg.pushMissed) return;
       msg.pushMissed = true;
       state.mutationCounter += 1;
     },
 
     /** Flag (or clear) a message whose self-wrap did not publish. */
-    markDMSyncWarning(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string; warning: boolean }>) {
-      const { partnerPubkey, wrapId, warning } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    markDMSyncWarning(state, action: PayloadAction<{ wrapId: string; warning: boolean }>) {
+      const { wrapId, warning } = action.payload;
+      const msg = findByWrap(state, wrapId);
       if (!msg) return;
       if (warning) msg.syncWarning = true;
       else delete msg.syncWarning;
@@ -886,16 +900,10 @@ export const dmSlice = createSlice({
      *  session, or replayed after a relaunch): clear that message's sync
      *  warning, in whichever conversation it is. */
     clearDMSyncWarning(state, action: PayloadAction<string>) {
-      const wrapId = action.payload;
-      for (const msgs of Object.values(state.messages)) {
-        const msg = msgs.find((m) => m.wrapId === wrapId);
-        if (!msg) continue;
-        if (msg.syncWarning) {
-          delete msg.syncWarning;
-          state.mutationCounter += 1;
-        }
-        return;
-      }
+      const msg = findByWrap(state, action.payload);
+      if (!msg?.syncWarning) return;
+      delete msg.syncWarning;
+      state.mutationCounter += 1;
     },
 
     /** Disappearing messages whose time is up (docs/DM_WIRE_CONTRACT.md §5) go,

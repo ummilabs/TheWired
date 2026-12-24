@@ -32,18 +32,18 @@ function sendPending() {
 describe("dmSlice — own-message send status", () => {
   it("a relay OK moves pending to sent; no OK moves it to failed", () => {
     const a = sendPending();
-    a.store.dispatch(dmSendResolved({ partnerPubkey: PEER, wrapId: "w-self", ok: true }));
+    a.store.dispatch(dmSendResolved({ wrapId: "w-self", ok: true }));
     expect(a.row().status).toBe("sent");
 
     const b = sendPending();
-    b.store.dispatch(dmSendResolved({ partnerPubkey: PEER, wrapId: "w-self", ok: false }));
+    b.store.dispatch(dmSendResolved({ wrapId: "w-self", ok: false }));
     expect(b.row().status).toBe("failed");
   });
 
   it("only a pending row moves (a late answer cannot overturn a settled one)", () => {
     const { store, row } = sendPending();
-    store.dispatch(dmSendResolved({ partnerPubkey: PEER, wrapId: "w-self", ok: true }));
-    store.dispatch(dmSendResolved({ partnerPubkey: PEER, wrapId: "w-self", ok: false }));
+    store.dispatch(dmSendResolved({ wrapId: "w-self", ok: true }));
+    store.dispatch(dmSendResolved({ wrapId: "w-self", ok: false }));
     expect(row().status).toBe("sent");
   });
 
@@ -54,7 +54,7 @@ describe("dmSlice — own-message send status", () => {
     expect(a.store.getState().dm.messages[PEER]).toHaveLength(1);
 
     const b = sendPending();
-    b.store.dispatch(dmSendResolved({ partnerPubkey: PEER, wrapId: "w-self", ok: false }));
+    b.store.dispatch(dmSendResolved({ wrapId: "w-self", ok: false }));
     b.store.dispatch(addDMMessage({ partnerPubkey: PEER, myPubkey: ME, message: own() }));
     expect(b.row().status).toBe("sent");
   });
