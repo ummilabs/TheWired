@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type RefObject } from "react";
 import { Bookmark, Loader2 } from "lucide-react";
 import { PopoverMenuItem } from "@/components/ui/PopoverMenu";
 import { cn } from "@/lib/utils";
@@ -23,17 +23,31 @@ export function SaveIcon({ saved, change, size }: Pick<SaveToggle, "saved" | "ch
   );
 }
 
-/** "Save note" in a menu. `label` is what it says while the note is not saved. */
-export function SaveMenuItem({ event, label, open }: { event: NostrEvent; label: string; open: boolean }) {
-  const key = savableKey(event);
-  return key && <MenuToggle key={key} savedKey={key} label={label} open={open} />;
+interface MenuItemProps {
+  /** What it says while the note is not saved. */
+  label: string;
+  /** The menu is open. */
+  open: boolean;
+  /** Clicked already, while this file was loading. */
+  clicked: RefObject<boolean>;
 }
 
-function MenuToggle({ savedKey, label, open }: { savedKey: SavedKey; label: string; open: boolean }) {
+/** "Save note" in a menu. */
+export function SaveMenuItem({ event, ...rest }: MenuItemProps & { event: NostrEvent }) {
+  const key = savableKey(event);
+  return key && <MenuToggle key={key} savedKey={key} {...rest} />;
+}
+
+function MenuToggle({ savedKey, label, open, clicked }: MenuItemProps & { savedKey: SavedKey }) {
   const { saved, isPublic, change, reason, toggle } = useSaveToggle(savedKey, open);
   useEffect(() => {
     if (open) peekSaved();
   }, [open]);
+  useEffect(() => {
+    // It said "Save note" then, so it never takes the note off.
+    if (clicked.current && !saved) void toggle();
+    clicked.current = false;
+  }, []);
 
   const action = saved ? "Remove from saved" : label;
   const hint = isPublic

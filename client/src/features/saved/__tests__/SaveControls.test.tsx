@@ -82,7 +82,7 @@ afterEach(() => {
 describe("in a note's menu", () => {
   it("loads when the menu is opened, holds nothing back, and can be tried again when it could not load", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const { setOpen } = openMenu(undefined, false);
+    const { event, setOpen } = openMenu(undefined, false);
     expect(screen.queryByText("Save note")).toBeNull();
     expect(loaded.times).toBe(0);
 
@@ -95,7 +95,10 @@ describe("in a note's menu", () => {
 
     setLazyImportsFailingForTests(false);
     fireEvent.click(failed);
-    expect(await menuItem(/Save note.*Only you can see it/)).toBeTruthy();
+    // A click on the line that holds its place is not lost.
+    fireEvent.click(screen.getByRole("menuitem", { name: "Save note" }));
+    expect(await menuItem(/Remove from saved/)).toBeTruthy();
+    expect(listed()).toEqual([["e", event.id]]);
     expect(loaded.times).toBe(1);
   });
 
@@ -161,6 +164,23 @@ describe("in a note's menu", () => {
     fake.relays[OWN] = { list: makeList([["e", event.id]]) };
     openMenu(event);
     expect(await menuItem(/Remove from saved/)).toBeTruthy();
+    expect(fake.signs).toBe(0);
+  });
+
+  it("takes a click that came before it had loaded for saving that one note, never for removing it", async () => {
+    signOut();
+    signIn("tauri_keystore");
+    const event = makeEvent();
+    fake.relays[OWN] = { list: makeList([["e", event.id]]) };
+    openMenu(event);
+    await menuItem(/Remove from saved/); // the list is known
+
+    const { SaveMenuItem } = await import("../SaveControls");
+    const clicked = { current: true };
+    const item = (e: NostrEvent) => <SaveMenuItem event={e} label="Save note" open clicked={clicked} />;
+    const view = renderWithProviders(item(event), { store: testStore });
+    view.rerender(item(makeEvent()));
+    await act(async () => {});
     expect(fake.signs).toBe(0);
   });
 

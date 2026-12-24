@@ -1,4 +1,4 @@
-import { Suspense, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 import { PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
@@ -23,6 +23,8 @@ const Button = lazyWithRetry(() => load().then((m) => ({ default: m.SaveButton }
 export function LazySaveMenuItem({ event, open }: { event: NostrEvent; open: boolean }) {
   const [wasOpen, setWasOpen] = useState(open);
   if (open && !wasOpen) setWasOpen(true);
+  // A click that came before the item had loaded, for the item to act on.
+  const clicked = useRef(false);
   // Nothing said in an encrypted space is saved outside of it.
   if (!wasOpen || namesEncryptedSpace(event.tags)) return null;
 
@@ -35,9 +37,17 @@ export function LazySaveMenuItem({ event, open }: { event: NostrEvent; open: boo
         fallback={({ retry }) => <PopoverMenuItem label={`${label}: not loaded. Try again.`} onClick={retry} />}
       >
         <Suspense
-          fallback={<PopoverMenuItem icon={<span className="w-3.5" />} label={label} onClick={() => {}} />}
+          fallback={
+            <PopoverMenuItem
+              icon={<span className="w-3.5" />}
+              label={label}
+              onClick={() => {
+                clicked.current = true;
+              }}
+            />
+          }
         >
-          <Item event={event} label={label} open={open} />
+          <Item event={event} label={label} open={open} clicked={clicked} />
         </Suspense>
       </ErrorBoundary>
     </>
