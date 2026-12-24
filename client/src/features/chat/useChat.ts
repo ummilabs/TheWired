@@ -140,7 +140,8 @@ export function useChat() {
         }
       } catch (err) {
         console.error("[chat] sendMessage failed", err);
-        setReplyTo((now) => now ?? replyTo);
+        // One text cannot answer two messages: then it answers none.
+        setReplyTo((now) => (now && replyTo && now.eventId !== replyTo.eventId ? null : (now ?? replyTo)));
         throw err;
       } finally {
         setPendingMessages((prev) =>

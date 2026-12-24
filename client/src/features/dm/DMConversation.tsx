@@ -297,7 +297,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         console.error("Failed to send DM:", err);
         const what = files.length < encrypted.length ? "Only a part was sent. The rest" : "Message not sent. It";
         setSendError(`${what} is back in the message box. ${err instanceof Error ? err.message : ""}`);
-        setReplyTo((now) => now ?? replyTo);
+        // One text cannot answer two messages: then it answers none.
+        setReplyTo((now) => (now && replyTo && now.wrapId !== replyTo.wrapId ? null : (now ?? replyTo)));
         restoreAttachments(files);
         if (text) throw err;
       }

@@ -211,6 +211,20 @@ describe("one composer, several conversations", () => {
     expect(result.current.attachments[0].previewUrl).not.toBe(sent[0].previewUrl);
   });
 
+  it("files of several messages come back in the order they were added", async () => {
+    const { result } = renderHook(() => useFileUpload({ context: { kind: "dm" }, scope: "alice" }), { wrapper });
+    const sent: (typeof result.current.attachments)[] = [];
+    for (const message of [["1.png", "2.png"], ["3.png"], ["4.png"]]) {
+      act(() => result.current.addFiles(message.map((name) => png(name))));
+      await waitFor(() => expect(result.current.isUploading).toBe(false));
+      sent.push(result.current.attachments);
+      if (sent.length < 3) act(() => result.current.clearAttachments());
+    }
+    act(() => result.current.restoreAttachments(sent[0]));
+    act(() => result.current.restoreAttachments(sent[1]));
+    expect(names(result.current)).toEqual(["1.png", "2.png", "3.png", "4.png"]);
+  });
+
   describe("after the composer was left and opened again", () => {
     const open = (scope = "alice", context: UploadContext = { kind: "dm" }) =>
       renderHook(() => useFileUpload({ context, scope }), { wrapper });

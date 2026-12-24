@@ -17,13 +17,16 @@ export interface MessageDraft {
   /** Shortcode → address of the custom emojis in it. */
   emojis: ReadonlyMap<string, string>;
   gif: GifItem | null;
+  /** The messages that came back, as they were put at the start of the text. */
+  back?: readonly { no: number; text: string }[];
 }
 
 const EMPTY: MessageDraft = { text: "", mentions: new Map(), emojis: new Map(), gif: null };
 
 const drafts = new Map<string, MessageDraft>();
-/** Handed over to be sent, and not known to be out yet. */
-const leaving = new Set<{ key: string; draft: MessageDraft }>();
+/** Handed over to be sent, in the order of `no`, and not known to be out yet. */
+const leaving = new Set<{ key: string; no: number; draft: MessageDraft }>();
+let handedOver = 0;
 const listeners = new Set<(key: string) => void>();
 
 /** Also the key of the draft's row in `user_state`, which a logout clears. */
@@ -32,17 +35,30 @@ export const draftKey = (account: string | null, conversation: string) => `${acc
 export const draftAt = (key: string): MessageDraft => drafts.get(key) ?? EMPTY;
 export const isEmptyDraft = (draft: MessageDraft): boolean => !draft.text && !draft.gif;
 
-const joined = (first: MessageDraft, then: MessageDraft): MessageDraft => ({
-  text: [first.text, then.text].filter(Boolean).join("\n"),
-  mentions: new Map([...first.mentions, ...then.mentions]),
-  emojis: new Map([...first.emojis, ...then.emojis]),
-  gif: then.gif ?? first.gif,
-});
+const lines = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join("\n");
 
-/** The draft with the messages still leaving in front of it: what is lost if
- *  the app ends now, and so what the disk has to hold. */
+/** `now` with an older message back in it: in front of what was typed since,
+ *  but behind the ones written before it that are back already. */
+function withBack(now: MessageDraft, { no, draft }: { no: number; draft: MessageDraft }): MessageDraft {
+  const earlier = (now.back ?? []).filter((m) => m.no < no);
+  const head = lines(...earlier.map((m) => m.text));
+  // One of those was changed meanwhile: then it goes behind all there is.
+  const at = !head || `${now.text}\n`.startsWith(`${head}\n`) ? head.length : now.text.length;
+  // There is room for one GIF. Another one is sent by its address, as in any message.
+  const text = lines(draft.text, now.gif && draft.gif?.url);
+  return {
+    text: lines(now.text.slice(0, at), text, now.text.slice(at && at + 1)),
+    mentions: new Map([...draft.mentions, ...now.mentions]),
+    emojis: new Map([...draft.emojis, ...now.emojis]),
+    gif: now.gif ?? draft.gif,
+    back: [...earlier, { no, text }, ...(now.back ?? []).filter((m) => m.no > no)],
+  };
+}
+
+/** The draft with the messages still leaving back in it: what is lost if the
+ *  app ends now, and so what the disk has to hold. */
 export const unsentAt = (key: string): MessageDraft =>
-  [...leaving].filter((m) => m.key === key).reduceRight((rest, m) => joined(m.draft, rest), draftAt(key));
+  [...leaving].filter((m) => m.key === key).reduce(withBack, draftAt(key));
 
 export function putDraft(key: string, draft: MessageDraft): void {
   // A text that was deleted can be brought back by undo, and then still names
@@ -53,7 +69,8 @@ export function putDraft(key: string, draft: MessageDraft): void {
 }
 
 /** Bring back an older draft, in front of whatever was typed in the meantime. */
-export const putDraftInFront = (key: string, older: MessageDraft) => putDraft(key, joined(older, draftAt(key)));
+export const putDraftInFront = (key: string, older: MessageDraft, no = 0) =>
+  putDraft(key, withBack(draftAt(key), { no, draft: older }));
 
 export function onDraftChange(listener: (key: string) => void): () => void {
   listeners.add(listener);
@@ -100,12 +117,12 @@ export function useComposer(
     /** The draft is on its way, so the composer starts over. It comes back if
      *  `sent` rejects, whether or not the composer is still there by then. */
     handOver(sent: Promise<unknown>) {
-      const message = { key, draft };
+      const message = { key, draft, no: ++handedOver };
       leaving.add(message);
       putDraft(key, EMPTY);
       void sent.then(
         () => leaving.delete(message) && putDraft(key, draftAt(key)),
-        () => leaving.delete(message) && putDraftInFront(key, draft),
+        () => leaving.delete(message) && putDraftInFront(key, draft, message.no),
       );
     },
   };

@@ -49,8 +49,9 @@ export function flushDrafts(): void {
 async function write(rows: { key: string; draft: MessageDraft }[]): Promise<void> {
   const tx = (await getDB()).transaction("user_state", "readwrite");
   for (const { key, draft } of rows) {
+    const { text, mentions, emojis, gif } = draft;
     if (isEmptyDraft(draft)) void tx.store.delete(key);
-    else void tx.store.put({ key, data: draft, _cachedAt: Date.now() });
+    else void tx.store.put({ key, data: { text, mentions, emojis, gif }, _cachedAt: Date.now() });
   }
   await tx.done;
 }

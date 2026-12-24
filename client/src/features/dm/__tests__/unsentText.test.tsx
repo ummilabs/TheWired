@@ -202,6 +202,22 @@ describe("a private message that could not be sent", () => {
     expect(dm.log).toEqual(["file one.pdf", "text see page 2 → wrap of one.pdf"]);
   });
 
+  it.each([["w2", ""], ["w1", " → w1"]])("does not become an answer to another message: with a reply to %s begun it goes out as%s", async (begun, target) => {
+    store.dispatch(dmSlice.actions.restoreDMState({ messages: { [ALICE]: [message, { ...message, id: "2", wrapId: "w2", rumorId: "r2" }] } }));
+    dm.fail = ["text to the first → w1"];
+    render(view(ALICE));
+    fireEvent.click(await screen.findByText("reply to w1"));
+    type("to the first");
+    press("Enter");
+    fireEvent.click(screen.getByText(`reply to ${begun}`));
+    type("begun since");
+    await settled();
+    expect(box()).toHaveValue("to the first\nbegun since");
+    press("Enter");
+    await settled();
+    expect(dm.log).toEqual([`text to the first\nbegun since${target}`]);
+  });
+
   it("gives back only the text when its file did go out", async () => {
     render(view(ALICE));
     await attach("one.pdf");

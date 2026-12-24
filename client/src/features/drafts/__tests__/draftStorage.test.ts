@@ -70,7 +70,7 @@ describe("unsent messages across restarts", () => {
     const second = await start(ME);
     second.startDraftStorage();
     await rows();
-    expect(second.draftAt(second.at("chat:space:general"))).toEqual({
+    expect(second.draftAt(second.at("chat:space:general"))).toMatchObject({
       text: "hi @Ana :wave:",
       mentions: new Map([["Ana", OTHER]]),
       emojis: new Map([["wave", "https://emoji.test/wave"]]),
@@ -217,6 +217,82 @@ describe("a message on its way out", () => {
     await aMoment();
     expect(app.read("chat:space")).toBe("second\nthird");
     expect(await texts()).toEqual({ "me:draft:chat:space": "second\nthird" });
+  });
+
+  it.each([[[0, 1, 2]], [[0, 2, 1]], [[1, 0, 2]], [[1, 2, 0]], [[2, 0, 1]], [[2, 1, 0]]])(
+    "comes back to its place among the others, when they fail in the order %j",
+    async (order) => {
+      const app = await start(ME);
+      app.startDraftStorage();
+      const ends = [];
+      for (const text of ["one", "two\nlines", "three"]) {
+        app.write("chat:space", text);
+        ends.push(await send(app, "chat:space"));
+      }
+      app.write("chat:space", "and now");
+      const all = ["one", "two\nlines", "three", "and now"];
+      const back = new Set([3]);
+      for (const i of order) {
+        await aMoment();
+        expect(await texts()).toEqual({ "me:draft:chat:space": all.join("\n") });
+        ends[i].fail();
+        await rows();
+        back.add(i);
+        expect(app.read("chat:space")).toBe(all.filter((_, n) => back.has(n)).join("\n"));
+      }
+      await aMoment();
+      expect(await texts()).toEqual({ "me:draft:chat:space": all.join("\n") });
+    },
+  );
+
+  it.each([
+    ["was changed", "one!", "one!\ntwo"],
+    ["was written on", "one more thing", "one more thing\ntwo"],
+    ["was deleted", "", "two"],
+    ["is as it was, and something new below it", "one\nnew", "one\ntwo\nnew"],
+  ])("does not land in the middle of a line when the one before it %s", async (_, text, then) => {
+    const app = await start(ME);
+    app.write("chat:space", "one");
+    const first = await send(app, "chat:space");
+    app.write("chat:space", "two");
+    const second = await send(app, "chat:space");
+    first.fail();
+    await rows();
+    const at = app.at("chat:space");
+    app.putDraft(at, { ...app.draftAt(at), text });
+    second.fail();
+    await rows();
+    expect(app.read("chat:space")).toBe(then);
+  });
+
+  it("keeps its GIF as an address when the box already has one", async () => {
+    const gif = (id: string) => ({ id, title: "", url: `https://gif.test/${id}`, previewUrl: "", width: 1, height: 1 });
+    const app = await start(ME);
+    app.startDraftStorage();
+    const at = app.at("chat:space");
+    app.putDraft(at, { ...app.draftAt(""), text: "one", gif: gif("a") });
+    const first = await send(app, "chat:space");
+    app.putDraft(at, { ...app.draftAt(""), text: "two", gif: gif("b") });
+    const second = await send(app, "chat:space");
+    second.fail();
+    await rows();
+    first.fail();
+    await rows();
+    expect(app.draftAt(at)).toMatchObject({ text: "one\nhttps://gif.test/a\ntwo", gif: gif("b") });
+  });
+
+  it("leaves nothing on the disk that was deleted from the box", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "regretted");
+    const end = await send(app, "chat:space");
+    end.fail();
+    await rows();
+    const at = app.at("chat:space");
+    app.putDraft(at, { ...app.draftAt(at), text: "something else" });
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "something else" });
+    expect(JSON.stringify(await rows())).not.toContain("regretted");
   });
 
   it("is off the disk as soon as it is out, so quitting then does not bring it back", async () => {

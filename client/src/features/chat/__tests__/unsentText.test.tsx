@@ -201,6 +201,27 @@ describe("a message that could not be sent", () => {
     expect(signer.sent[0].tags.some((t) => t.includes("m1"))).toBe(true);
   });
 
+  it.each([["m2", false], ["m1", true]])("does not become an answer to another message: with a reply to %s begun, it answers m1: %s", async (begun, stays) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    ownMessage("m1");
+    ownMessage("m2");
+    show();
+    fireEvent.click(await screen.findByText("reply to m1"));
+    type("to the first");
+    const refuse = heldSigner();
+    press("Enter");
+    fireEvent.click(screen.getByText(`reply to ${begun}`));
+    type("begun since");
+    await refuse();
+    expect(box()).toHaveValue("to the first\nbegun since");
+    expect(screen.queryByText(/Replying to/) !== null).toBe(stays);
+    signer.answer = null;
+    press("Enter");
+    await settled();
+    const named = JSON.stringify(signer.sent[0].tags);
+    expect([named.includes("m1"), named.includes("m2")]).toEqual([stays, false]);
+  });
+
   it("goes back to the channel it was written in, not to the one that is open", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     show();

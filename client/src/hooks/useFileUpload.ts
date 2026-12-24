@@ -35,11 +35,14 @@ export interface UploadedAttachment {
   /** `uploadContextKey` of the context this was uploaded under. An attachment
    *  is only ever sent under that same context (docs/MEDIA_STORAGE.md §1). */
   contextKey: string;
+  /** Counts up, in the order the files were added. */
+  no: number;
   /** Which upload this is about: the result of one that was given up is ignored. */
   attempt: number;
 }
 
 const NO_FILES: UploadedAttachment[] = [];
+let added = 0;
 let attempts = 0;
 
 /** Encrypt (AES-256-GCM, docs/DM_WIRE_CONTRACT.md §3.4) and upload as an opaque blob. */
@@ -230,6 +233,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
           status: "uploading",
           previewUrl: URL.createObjectURL(file),
           contextKey: uploadContextKey(at.context),
+          no: ++added,
           attempt: 0,
         };
         at.setAttachments((prev) => [...prev, attachment]);
@@ -412,7 +416,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   const restoreAttachments = useCallback(
     (gone: UploadedAttachment[]) => {
       const back = gone.map((a) => ({ ...a, previewUrl: URL.createObjectURL(a.file) }));
-      setAttachments((prev) => [...back, ...prev]);
+      setAttachments((prev) => [...back, ...prev].sort((a, b) => a.no - b.no));
     },
     [setAttachments],
   );
