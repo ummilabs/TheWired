@@ -12,7 +12,7 @@ import type { AddressInfo } from "node:net";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { config } from "../../src/config.js";
-import { __clearRelayFetchCache } from "../../src/services/share/relayFetch.js";
+import { __clearRelayFetchCache, relaysFor } from "../../src/services/share/relayFetch.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
 import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
 
@@ -114,6 +114,37 @@ afterAll(async () => {
 
 const page = (url: string) => server.inject({ method: "GET", url, headers: { "user-agent": "iPhone" } });
 const missing = async () => (await page(`/e/${nip19.neventEncode({ id: "0".repeat(64) })}`)).payload;
+
+describe("relaysFor", () => {
+  const list = ["wss://one.example", "wss://two.example/", "wss://three.example", "wss://four.example"];
+  const withList = <T>(fn: () => T): T => {
+    const before = cfg.shareFetchRelays;
+    cfg.shareFetchRelays = list;
+    try {
+      return fn();
+    } finally {
+      cfg.shareFetchRelays = before;
+    }
+  };
+
+  it("puts hinted relays first, and only ones on the allowlist", () => {
+    withList(() => {
+      expect(relaysFor(["wss://four.example"])).toEqual(["wss://four.example", "wss://one.example", "wss://two.example"]);
+      // Written another way, it is still the same relay.
+      expect(relaysFor([" WSS://Four.Example// "])[0]).toBe("wss://four.example");
+      expect(relaysFor(["wss://elsewhere.example"])).toEqual(relaysFor([]));
+    });
+  });
+
+  it("reads a hint in linear time, and ignores one too long to be a relay", () => {
+    withList(() => {
+      const started = performance.now();
+      expect(relaysFor([`wss://a${"/".repeat(100_000)}a`])).toEqual(relaysFor([]));
+      expect(performance.now() - started).toBeLessThan(1_500);
+      expect(relaysFor([`wss://four.example${"/".repeat(100_000)}`])).toEqual(relaysFor([]));
+    });
+  });
+});
 
 describe("fetch-on-miss", () => {
   it("renders a public note found on an allowlisted relay, and caches it", async () => {

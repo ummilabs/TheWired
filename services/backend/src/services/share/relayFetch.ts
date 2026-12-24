@@ -31,6 +31,7 @@ import { config } from "../../config.js";
 import { checkDialTarget } from "../../lib/relayUrlGuard.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
 import { createSingleFlight } from "../../lib/singleFlight.js";
+import { trimTrailing } from "../../lib/trimTrailing.js";
 import { passesCodeGate, type PublicEvent } from "../publicEvents.js";
 import { suspensionService } from "../suspensionService.js";
 
@@ -43,6 +44,9 @@ const BUDGET_MS = 2000;
  *  author's deletions, from every relay) always has some of the budget. */
 const FIND_MS = 1300;
 const MAX_RELAYS = 3;
+/** The longest relay hint read. A hint can come from an event's tags, which
+ *  set no limit of their own. */
+const MAX_HINT_CHARS = 200;
 const MAX_MESSAGE_CHARS = 256 * 1024;
 const MAX_EVENTS_PER_RELAY = 20;
 const HIT_TTL_MS = 10 * 60_000;
@@ -78,14 +82,17 @@ function remember(key: string, event: PublicEvent | null): void {
 }
 
 function normalizeRelay(url: string): string {
-  return url.trim().replace(/\/+$/, "").toLowerCase();
+  return trimTrailing(url.trim(), "/").toLowerCase();
 }
 
 /** The relays to ask: hints that are on the allowlist first, then the rest. */
 export function relaysFor(hints: string[] = []): string[] {
   const allow = config.shareFetchRelays.map(normalizeRelay);
   const allowed = new Set(allow);
-  const hinted = hints.map(normalizeRelay).filter((h) => allowed.has(h));
+  const hinted = hints
+    .filter((h) => h.length <= MAX_HINT_CHARS)
+    .map(normalizeRelay)
+    .filter((h) => allowed.has(h));
   const ordered = [...new Set([...hinted, ...allow])];
   return ordered
     .filter((u) => (config.isProduction ? u.startsWith("wss://") : /^wss?:\/\//.test(u)))
