@@ -71,6 +71,9 @@ export default defineConfig({
     },
     minify: 'terser',
     terserOptions: {
+      // On by default in Vite: ways around bugs of Safari 10. The oldest one
+      // in `target` is 16.
+      safari10: false,
       compress: {
         // The second pass removes what the first one uncovers, about 1% of
         // every chunk, for a few seconds of build time.
