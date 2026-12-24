@@ -369,9 +369,9 @@ describe("the print of a NIP-05 address stays out of the startup bundle", () => 
 
   it("what is known about addresses is not reached from the entry", () => {
     const reached = startupFiles();
-    // The profile card and the AI's tools are startup code, and "Ask AI" about
-    // a person reads it.
-    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/tools/readTools.ts"]) {
+    // The profile card and what "Ask AI" collects are startup code. The part
+    // about a person is not.
+    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/context/aiContext.ts"]) {
       expect(reached.has(rel), rel).toBe(true);
     }
     for (const rel of ["features/ai/context/profileContext.ts", "lib/nip05State.ts", "lib/nip05Utils.ts"]) {
