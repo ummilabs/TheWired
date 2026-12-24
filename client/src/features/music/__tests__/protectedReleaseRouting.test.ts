@@ -76,7 +76,7 @@ import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
 import { groupByRelays, relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { Space } from "@/types/space";
 import { deleteEvent, getEventsByKind, putEvents } from "@/lib/db/eventStore";
-import { getLocalEventIds } from "@/lib/db/musicStore";
+import { getLocalEventIds, removeLocalEventId } from "@/lib/db/musicStore";
 import { clearAllUserState } from "@/lib/db/userStateStore";
 import { deleteNote, postNote, releaseNoteScope, setNotePinned } from "../annotationActions";
 import { parseAnnotationEvent } from "../annotationParser";
@@ -101,6 +101,7 @@ const tags = (event: NostrEvent, name: string) => event.tags.filter((t) => t[0] 
 
 beforeEach(async () => {
   await clearAllUserState();
+  for (const id of await getLocalEventIds()) await removeLocalEventId(id);
   for (const event of await getEventsByKind(31683)) await deleteEvent(event.id);
   h.sent = [];
   h.asked = [];

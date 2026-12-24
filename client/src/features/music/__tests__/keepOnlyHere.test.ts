@@ -27,7 +27,7 @@ import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addFavoritedTrack } from "@/store/slices/musicSlice";
 import { deleteEvent, getEventsByKind } from "@/lib/db/eventStore";
-import { getLocalEventIds } from "@/lib/db/musicStore";
+import { getLocalEventIds, removeLocalEventId } from "@/lib/db/musicStore";
 import { clearAllUserState } from "@/lib/db/userStateStore";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { resetEventPipelineCaches } from "@/lib/nostr/eventPipeline";
@@ -67,6 +67,7 @@ const drafts = async () => [...(await getLocalEventIds())].sort();
 
 beforeEach(async () => {
   await clearAllUserState();
+  for (const id of await getLocalEventIds()) await removeLocalEventId(id);
   for (const kind of [5, 31683, 33123]) for (const event of await getEventsByKind(kind)) await deleteEvent(event.id);
   store.dispatch(resetAll());
   resetEventPipelineCaches();
