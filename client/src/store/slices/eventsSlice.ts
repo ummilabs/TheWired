@@ -440,6 +440,15 @@ export const eventsSlice = createSlice({
       if (keys.length >= PENDING_DELETION_CAP) delete state.pendingDeletions[keys[0]];
       state.pendingDeletions[eventId] = [deleter];
     },
+    /** Bulk version for the deletions saved by earlier sessions, at startup.
+     *  In order of rising worth: over the cap, the first ones go. */
+    restorePendingDeletions(state, action: PayloadAction<Record<string, string[]>>) {
+      const all = { ...action.payload };
+      for (const [id, deleters] of Object.entries(state.pendingDeletions)) {
+        all[id] = [...new Set([...(all[id] ?? []), ...deleters])];
+      }
+      state.pendingDeletions = Object.fromEntries(Object.entries(all).slice(-PENDING_DELETION_CAP));
+    },
     clearPendingDeletion(state, action: PayloadAction<string>) {
       delete state.pendingDeletions[action.payload];
     },
@@ -496,5 +505,6 @@ export const {
   trackDeletedAddr,
   restoreDeletedAddrIds,
   trackPendingDeletion,
+  restorePendingDeletions,
   clearPendingDeletion,
 } = eventsSlice.actions;

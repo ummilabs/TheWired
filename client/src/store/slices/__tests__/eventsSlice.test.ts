@@ -24,6 +24,8 @@ const {
   indexEditedMessage,
   trackDeletedNote,
   trackDeletedAddr,
+  trackPendingDeletion,
+  restorePendingDeletions,
   clearSpaceFeed,
   indexNotes,
   indexReplies,
@@ -188,6 +190,20 @@ describe("eventsSlice", () => {
     // Lower timestamp does not overwrite
     store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 50 }));
     expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(200);
+  });
+
+  it("restores saved deletions next to one that has already arrived, and drops the first ones over the cap", () => {
+    const store = createTestStore();
+    store.dispatch(trackPendingDeletion({ eventId: "both", deleter: "live" }));
+    store.dispatch(trackPendingDeletion({ eventId: "live-only", deleter: "live" }));
+    const saved = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [`e${i}`, ["pk"]]));
+    store.dispatch(restorePendingDeletions({ ...saved, both: ["pk", "live"] }));
+    const pending = store.getState().events.pendingDeletions;
+    expect(Object.keys(pending)).toHaveLength(2000);
+    expect(pending.both).toEqual(["pk", "live"]);
+    expect(pending["live-only"]).toEqual(["live"]);
+    expect(pending.e1).toBeUndefined();
+    expect(pending.e2).toEqual(["pk"]);
   });
 
   // ─── removeChatMessage ─────────────────────────

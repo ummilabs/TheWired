@@ -123,11 +123,12 @@ export async function signAndSaveLocally(
 ): Promise<NostrEvent> {
   const signed = await signWith(unsigned, opts);
 
+  // Track as a local-only event. Before the event itself, so there is never a
+  // moment when the cache upkeep could take it for one that relays have too.
+  await addLocalEventId(signed.id);
+
   // Persist to IndexedDB
   await putEvent(signed);
-
-  // Track as a local-only event
-  await addLocalEventId(signed.id);
 
   // Process through the pipeline so it shows up in Redux immediately
   processIncomingEvent(signed, "local");

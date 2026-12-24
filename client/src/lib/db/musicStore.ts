@@ -1,10 +1,11 @@
 import type { MusicFolderDocs, MusicLibraryRecord } from "@ishtarservices/core";
-import { saveUserState, getUserState, getUserStateWithTime } from "./userStateStore";
+import { saveUserState, getUserState, getUserStateWithTime, updateUserState, LOCAL_ONLY_KEY } from "./userStateStore";
+import { getEvent } from "./eventStore";
+import type { NostrEvent } from "@/types/nostr";
 import type { RootState } from "@/store";
 
 const LIBRARY_KEY = "music_library";
 const FOLDERS_KEY = "music_folders";
-const LOCAL_IDS_KEY = "music_local_ids";
 
 export interface MusicLibraryState {
   savedTrackIds: string[];
@@ -80,20 +81,22 @@ export async function persistMusicFoldersFrom(state: RootState): Promise<void> {
 
 /** Get the set of locally-stored event IDs (not published to relays) */
 export async function getLocalEventIds(): Promise<Set<string>> {
-  const ids = await getUserState<string[]>(LOCAL_IDS_KEY);
+  const ids = await getUserState<string[]>(LOCAL_ONLY_KEY);
   return new Set(ids ?? []);
 }
 
+/** The events behind those ids. */
+export async function getLocalEvents(): Promise<NostrEvent[]> {
+  const events = await Promise.all([...(await getLocalEventIds())].map(getEvent));
+  return events.filter((e) => e !== undefined);
+}
+
 /** Add an event ID to the local-only set */
-export async function addLocalEventId(id: string): Promise<void> {
-  const ids = await getLocalEventIds();
-  ids.add(id);
-  await saveUserState(LOCAL_IDS_KEY, [...ids]);
+export function addLocalEventId(id: string): Promise<void> {
+  return updateUserState<string[]>(LOCAL_ONLY_KEY, (ids = []) => [...new Set([...ids, id])]);
 }
 
 /** Remove an event ID from the local-only set (e.g. after publishing) */
-export async function removeLocalEventId(id: string): Promise<void> {
-  const ids = await getLocalEventIds();
-  ids.delete(id);
-  await saveUserState(LOCAL_IDS_KEY, [...ids]);
+export function removeLocalEventId(id: string): Promise<void> {
+  return updateUserState<string[]>(LOCAL_ONLY_KEY, (ids = []) => ids.filter((i) => i !== id));
 }

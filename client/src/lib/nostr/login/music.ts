@@ -1,12 +1,12 @@
 import { store } from "../../../store";
 import { subscriptionManager } from "../subscriptionManager";
-import { EVENT_KINDS } from "../../../types/nostr";
-import { loadMusicLibraryWithTime, loadMusicFolders, type MusicFoldersRow, type MusicLibraryState } from "../../db/musicStore";
+import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
+import { getLocalEvents, loadMusicLibraryWithTime, loadMusicFolders, type MusicFoldersRow, type MusicLibraryState } from "../../db/musicStore";
 import { parseFolderDocs, parseLibraryRecord } from "@ishtarservices/core";
 import { fetchMissingLibraryItems } from "../../../features/music/libraryFill";
 import { syncSavedVersions, watchSavedItemsForUpdates } from "../../../features/music/savedVersionSync";
-import { getEventsByKind } from "../../db/eventStore";
-import { trackPendingDeletion, restoreDeletedAddrIds } from "../../../store/slices/eventsSlice";
+import { getEventsByKind, KEPT_DELETIONS } from "../../db/eventStore";
+import { restorePendingDeletions, restoreDeletedAddrIds } from "../../../store/slices/eventsSlice";
 import {
   addTracks,
   addAlbums,
@@ -36,13 +36,26 @@ import { loginState } from "./state";
 export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // Step 7c: Load music events from IndexedDB, filtering out any that have
   // been deleted (kind:5 events referencing them via "a" tags)
-  const [trackEvents, albumEvents, playlistEvents, annotationEvents, deletionEvents] = await Promise.all([
+  const [trackEvents, albumEvents, playlistEvents, annotationEvents, deletionEvents, localOnly] = await Promise.all([
     getEventsByKind(EVENT_KINDS.MUSIC_TRACK, 500),
     getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200),
     getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200),
     getEventsByKind(EVENT_KINDS.MUSIC_TRACK_NOTES, 500),
-    getEventsByKind(EVENT_KINDS.DELETION, 500),
+    // Twice what the upkeep leaves, for what arrives between two of its runs.
+    getEventsByKind(EVENT_KINDS.DELETION, 4 * KEPT_DELETIONS),
+    getLocalEvents(),
   ]);
+  // Those are the newest of each kind. What exists only on this computer comes
+  // along whatever its age: no relay would fill it in.
+  const loaded: Record<number, NostrEvent[]> = {
+    [EVENT_KINDS.MUSIC_TRACK]: trackEvents,
+    [EVENT_KINDS.MUSIC_ALBUM]: albumEvents,
+    [EVENT_KINDS.MUSIC_PLAYLIST]: playlistEvents,
+    [EVENT_KINDS.MUSIC_TRACK_NOTES]: annotationEvents,
+  };
+  for (const event of localOnly) {
+    if (loaded[event.kind]?.every((e) => e.id !== event.id)) loaded[event.kind].push(event);
+  }
 
   // Build deletion lookups from persisted deletion events.
   // For addressable IDs ("a" tags), track the deletion timestamp so that
@@ -53,7 +66,10 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // point), so these are seeded as PENDING and resolved with an author check when
   // the target arrives over the wire (#21) — never as a blanket suppression.
   const eDeletions = new Map<string, Set<string>>();
-  for (const delEvt of deletionEvents) {
+  // Oldest first, and this account's own after everybody else's: only so many
+  // stay pending, and the first ones are dropped.
+  const rising = deletionEvents.reverse().sort((a, b) => Number(a.pubkey === pubkey) - Number(b.pubkey === pubkey));
+  for (const delEvt of rising) {
     for (const tag of delEvt.tags) {
       if (tag[0] === "a" && tag[1]) {
         // Only honor deletions from the content author
@@ -64,7 +80,9 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
         }
       }
       if (tag[0] === "e" && tag[1]) {
-        (eDeletions.get(tag[1]) ?? eDeletions.set(tag[1], new Set()).get(tag[1])!).add(delEvt.pubkey);
+        const deleters = eDeletions.get(tag[1]) ?? new Set();
+        eDeletions.delete(tag[1]);
+        eDeletions.set(tag[1], deleters.add(delEvt.pubkey));
       }
     }
   }
@@ -86,10 +104,8 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
   // Seed pending deletions: applied (with an author check) only when each target
   // event arrives. A forged kind:5 for an id its publisher doesn't own therefore
   // never suppresses the real note.
-  for (const [eventId, deleters] of eDeletions) {
-    for (const deleter of deleters) {
-      store.dispatch(trackPendingDeletion({ eventId, deleter }));
-    }
+  if (eDeletions.size > 0) {
+    store.dispatch(restorePendingDeletions(Object.fromEntries([...eDeletions].map(([id, by]) => [id, [...by]]))));
   }
   if (deletedAddrTimestamps.size > 0) {
     store.dispatch(restoreDeletedAddrIds(Object.fromEntries(deletedAddrTimestamps)));
@@ -107,7 +123,7 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
     store.dispatch(recordMovedRelease({ from, to: movedTo, at: e.created_at }));
   }
   if (stubAt.size > 0) retireMovedProjectKeys().catch(() => {});
-  const supersededByStub = (e: import("../../../types/nostr").NostrEvent) => {
+  const supersededByStub = (e: NostrEvent) => {
     const at = stubAt.get(addressOf(e));
     return at !== undefined && e.created_at <= at;
   };

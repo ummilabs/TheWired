@@ -75,6 +75,29 @@ describe("eventStore", () => {
     expect(results).toHaveLength(5);
   });
 
+  // It used to answer with the lowest ids: past the limit, which deletions a
+  // person's app knew about came down to chance.
+  it("getEventsByKind answers with the newest when there are more than the limit", async () => {
+    for (let i = 0; i < 10; i++) {
+      // The lowest ids are the oldest here.
+      await putEvent(makeEvent({ id: `e-${i}`, kind: 5, created_at: 100 + i }));
+    }
+    await putEvent(makeEvent({ id: "other", kind: 4, created_at: 999 }));
+    await putEvent(makeEvent({ id: "other2", kind: 6, created_at: 999 }));
+
+    const results = await getEventsByKind(5, 3);
+    expect(results.map((e) => e.created_at)).toEqual([109, 108, 107]);
+  });
+
+  it("getEventsByKind keeps to the limit when many events share one second", async () => {
+    for (let i = 0; i < 6; i++) await putEvent(makeEvent({ id: `same-${i}`, kind: 5, created_at: 100 }));
+    await putEvent(makeEvent({ id: "z-newest", kind: 5, created_at: 101 }));
+
+    const results = await getEventsByKind(5, 3);
+    expect(results).toHaveLength(3);
+    expect(results[0].id).toBe("z-newest");
+  });
+
   it("getEventsByGroup returns events for a group, sorted by created_at", async () => {
     await putEvent(
       makeEvent({ id: "e1", kind: 9, tags: [["h", "g1"]], created_at: 200 }),

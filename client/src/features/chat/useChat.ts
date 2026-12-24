@@ -10,7 +10,7 @@ import { relayManager } from "../../lib/nostr/relayManager";
 import { deleteEvent, putEvent } from "../../lib/db/eventStore";
 import { hostVerdict, modDeleteRefusal } from "./modDelete";
 import { removePoll } from "../../store/slices/pollsSlice";
-import { saveUserState, getUserState } from "../../lib/db/userStateStore";
+import { updateUserState } from "../../lib/db/userStateStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { PollDraft } from "../polls/PollComposer";
 import { selectIsEncryptedSpace } from "../../store/slices/spaceE2eeSlice";
@@ -193,9 +193,7 @@ export function useChat() {
     async (eventId: string) => {
       dispatch(hideMessage(eventId));
       // Persist to IndexedDB
-      const existing = await getUserState<Record<string, true>>("deletedMessageIds") ?? {};
-      existing[eventId] = true;
-      await saveUserState("deletedMessageIds", existing);
+      await updateUserState<Record<string, true>>("deletedMessageIds", (ids) => ({ ...ids, [eventId]: true }));
     },
     [dispatch],
   );

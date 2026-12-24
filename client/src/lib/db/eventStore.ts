@@ -3,12 +3,10 @@ import { getDB, type TheWiredDB } from "./database";
 
 type StoredEvent = TheWiredDB["events"]["value"];
 
-const REGULAR_TTL = 7 * 24 * 60 * 60 * 1000; // 7 days
-const ADDRESSABLE_TTL = 30 * 24 * 60 * 60 * 1000; // 30 days
-
-function isAddressable(kind: number): boolean {
-  return kind >= 30000 && kind < 40000;
-}
+/** The saved kind:5 events are how this app remembers a deletion after a
+ *  restart. The upkeep (`eviction.ts`) keeps the newest that name this many
+ *  events, once for the accounts of this computer and once for everybody else. */
+export const KEPT_DELETIONS = 2000;
 
 function toStored(event: NostrEvent): StoredEvent {
   const groupId = event.tags.find((t) => t[0] === "h")?.[1];
@@ -78,13 +76,23 @@ export async function deleteAddressableEvent(
   return deleted;
 }
 
+/** The newest `limit` cached events of a kind, newest first. */
 export async function getEventsByKind(
   kind: number,
   limit = 50,
 ): Promise<NostrEvent[]> {
   const db = await getDB();
-  const results = await db.getAllFromIndex("events", "by_kind", kind, limit);
-  return results.map(stripMeta);
+  const index = db.transaction("events").store.index("by_kind_time");
+  // Every [kind, created_at]: a shorter array sorts first, an array after any number.
+  let range = IDBKeyRange.bound([kind], [kind, []]);
+  const skip = (await index.count(range)) - limit;
+  if (skip > 0) {
+    // Step over the older ones without reading them.
+    const oldestWanted = await (await index.openKeyCursor(range))?.advance(skip);
+    if (oldestWanted) range = IDBKeyRange.bound(oldestWanted.key, [kind, []]);
+  }
+  // The slice is for events of one second on both sides of that step.
+  return (await index.getAll(range)).slice(-limit).reverse().map(stripMeta);
 }
 
 export async function getEventsByGroup(
@@ -99,28 +107,6 @@ export async function getEventsByGroup(
     .sort((a, b) => a.created_at - b.created_at)
     .slice(-limit)
     .map(stripMeta);
-}
-
-export async function deleteExpiredEvents(): Promise<number> {
-  const db = await getDB();
-  const tx = db.transaction("events", "readwrite");
-  const now = Date.now();
-  let deleted = 0;
-
-  let cursor = await tx.store.index("by_cached_at").openCursor();
-  while (cursor) {
-    const ttl = isAddressable(cursor.value.kind)
-      ? ADDRESSABLE_TTL
-      : REGULAR_TTL;
-    if (now - cursor.value._cachedAt > ttl) {
-      await cursor.delete();
-      deleted++;
-    }
-    cursor = await cursor.continue();
-  }
-
-  await tx.done;
-  return deleted;
 }
 
 export async function getEventCount(): Promise<number> {
