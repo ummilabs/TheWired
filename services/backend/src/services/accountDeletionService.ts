@@ -525,9 +525,19 @@ export const accountDeletionService = {
 
   /** Boot-time: finish any deletion a crash or a failed step left pending. */
   async resumePending(): Promise<number> {
-    const pending = await db.select().from(accountDeletions).where(eq(accountDeletions.status, "pending"));
-    for (const row of pending) await this.run(row);
-    return pending.length;
+    const pending = await db
+      .select({ pubkey: accountDeletions.pubkey })
+      .from(accountDeletions)
+      .where(eq(accountDeletions.status, "pending"));
+    let n = 0;
+    for (const { pubkey } of pending) {
+      // A purge can take minutes: go by the request as it is when its turn comes.
+      const row = await this.get(pubkey);
+      if (row?.status !== "pending") continue;
+      await this.run(row);
+      n += 1;
+    }
+    return n;
   },
 
   /** Forget the cached deleted-accounts map. */

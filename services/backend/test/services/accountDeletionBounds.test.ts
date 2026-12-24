@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { eq, sql, type SQL } from "drizzle-orm";
+import { eq, ne, sql, type SQL } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { sha256Hex } from "../helpers/media.js";
@@ -30,6 +30,7 @@ import { relayTunnels } from "../../src/db/schema/relays.js";
 import { accountDeletions, type OwnedSpacesMode } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
+import { cloudflareTunnelService } from "../../src/services/cloudflareTunnelService.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 
 const pk = MARCUS.pubkey;
@@ -83,6 +84,20 @@ async function pendingRequest(ownedSpaces: OwnedSpacesMode | null = null, pubkey
     vanishEvent: event as unknown as Record<string, unknown>, requestedAt: new Date(at * 1000), ownedSpaces,
   });
   return event;
+}
+
+/** Runs `then` in the middle of the next purge: the account has a relay address
+ *  from before the request, and the purge gives it back. */
+async function duringPurge(then: (pubkey: string) => Promise<unknown>, ...pubkeys: string[]) {
+  const updatedAt = new Date(sec("before") * 1000);
+  await db.insert(relayTunnels).values(
+    pubkeys.map((ownerPubkey) => ({ ownerPubkey, tunnelId: ownerPubkey, hostname: `${ownerPubkey}.relay.test`, updatedAt })),
+  );
+  const step = vi.spyOn(cloudflareTunnelService, "deprovision").mockImplementation(async (pubkey) => {
+    step.mockRestore();
+    await then(pubkey);
+    return 0;
+  });
 }
 
 async function purge() {
@@ -548,5 +563,48 @@ describe("the choice for the spaces the account created", () => {
     expect(row).toMatchObject({ vanishEventId: second.id, ownedSpaces: "orphan", status: "complete" });
     expect(row.requestedAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
     expect(await keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey IS NULL`)).toEqual(["since"]);
+  });
+});
+
+describe("a request that changes while purges run", () => {
+  const nameOf = (pubkey: string) => ({ username: pubkey.slice(0, 8), pubkey, createdAt: new Date(sec("before") * 1000) });
+
+  it("is not purged again when it is through by the time its turn comes", async () => {
+    await pendingRequest();
+    await pendingRequest(null, SAGE.pubkey);
+    await db.insert(nip05Identities).values([nameOf(pk), nameOf(SAGE.pubkey)]);
+    let first = "";
+    await duringPurge((pubkey) => {
+      first = pubkey;
+      return db.update(accountDeletions).set({ status: "complete" }).where(ne(accountDeletions.pubkey, pubkey));
+    }, pk, SAGE.pubkey);
+
+    expect(await accountDeletionService.resumePending()).toBe(1);
+    const left = first === pk ? SAGE.pubkey : pk;
+    expect(await keys(sql`SELECT pubkey FROM app.nip05_identities`)).toEqual([left]);
+  });
+
+  it("is purged with the choice for the spaces that is on record at that moment", async () => {
+    await pendingRequest();
+    await db.insert(spaces).values({
+      id: "own", name: "own", hostRelay: "wss://relay.test", creatorPubkey: pk, createdAt: sec("before") * 1000,
+    });
+    await duringPurge(() => db.update(accountDeletions).set({ ownedSpaces: "delete" }), pk);
+    await purge();
+    expect(await keys(sql`SELECT id FROM app.spaces WHERE id = 'own'`)).toEqual([]);
+  });
+
+  it("stays pending when a newer request came in meanwhile, which has a purge of its own", async () => {
+    await pendingRequest();
+    const newer = vanish();
+    await duringPurge(
+      () => db.update(accountDeletions).set({ vanishEventId: newer.id, vanishCreatedAt: newer.created_at, requestedAt: new Date() }),
+      pk,
+    );
+    await insertRelayEvent(note("before"));
+    await accountDeletionService.resumePending();
+    expect(await accountDeletionService.get(pk)).toMatchObject({ status: "pending", vanishEventId: newer.id, completedAt: null });
+    expect(await accountDeletionService.resumePending()).toBe(1);
+    expect(await accountDeletionService.get(pk)).toMatchObject({ status: "complete" });
   });
 });
