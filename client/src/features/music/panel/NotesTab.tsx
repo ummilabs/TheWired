@@ -453,8 +453,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
               setContent(e.target.value);
               updateEmojiAutocomplete(e.target.value, e.target.selectionStart);
             }}
-            onKeyUp={(e) => updateEmojiAutocomplete(content, e.currentTarget.selectionStart)}
-            onClick={(e) => updateEmojiAutocomplete(content, e.currentTarget.selectionStart)}
+            onSelect={(e) => updateEmojiAutocomplete(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={handlePaste}
             rows={2}
             className="w-full rounded-xl border border-border/50 bg-transparent px-3 py-2 text-sm text-heading placeholder-muted/50 outline-none transition-colors focus:border-primary/30 resize-none leading-relaxed"

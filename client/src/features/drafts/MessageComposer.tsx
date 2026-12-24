@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useRef,
   useState,
   type ChangeEvent,
@@ -18,6 +16,7 @@ import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
 import { FormattingToolbar } from "@/components/content/FormattingToolbar";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { GifPreview } from "@/components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker, LazyPollComposer } from "@/components/chat/lazyPickers";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
@@ -25,16 +24,6 @@ import { registerGifShare } from "@/lib/api/gif";
 import type { UploadedAttachment } from "@/hooks/useFileUpload";
 import type { GifItem } from "@/types/emoji";
 import { useComposer, type MessageDraft } from "./messageDrafts";
-
-const LazyGifPicker = lazy(() =>
-  import("@/components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("@/components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
-const LazyPollComposer = lazy(() =>
-  import("@/features/polls/PollComposer").then((m) => ({ default: m.PollComposer })),
-);
 
 /** What space chat and DMs pass on as they get it. */
 export interface ComposerBoxProps {
@@ -206,13 +195,6 @@ export function MessageComposer({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    // Let autocompletes handle navigation keys when open
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
-
     if (e.key === "Escape" && editing) {
       e.preventDefault();
       onEditCancel?.();
@@ -288,12 +270,7 @@ export function MessageComposer({
         onClose={() => setPicker(null)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[360px] h-[420px] max-h-(--popover-max-h,420px) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyGifPicker
-            onSelect={handleGifSelect}
-            onClose={() => setPicker(null)}
-          />
-        </Suspense>
+        <LazyGifPicker onSelect={handleGifSelect} onClose={() => setPicker(null)} />
       </AnchoredPopover>
 
       {/* Poll Composer */}
@@ -303,15 +280,13 @@ export function MessageComposer({
         onClose={() => setPicker(null)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[min(460px,calc(100vw-24px))] h-[320px] max-h-(--popover-max-h,90vh) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyPollComposer
-            onSubmit={(poll) => {
-              onCreatePoll?.(poll);
-              setPicker(null);
-            }}
-            onClose={() => setPicker(null)}
-          />
-        </Suspense>
+        <LazyPollComposer
+          onSubmit={(poll) => {
+            onCreatePoll?.(poll);
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
+        />
       </AnchoredPopover>
 
       {/* Emoji Picker */}
@@ -321,18 +296,16 @@ export function MessageComposer({
         onClose={() => setPicker(null)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[352px] h-[435px] max-h-(--popover-max-h,435px) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyEmojiPicker
-            spaceId={spaceId}
-            onEmojiSelect={({ isCustom, shortcode, src, native }) => {
-              if (isCustom && shortcode && src) insert(`:${shortcode}: `, usedEmoji(shortcode, src));
-              else if (native) insert(`${native} `, {});
-              else return;
-              setPicker(null);
-            }}
-            onClose={() => setPicker(null)}
-          />
-        </Suspense>
+        <LazyEmojiPicker
+          spaceId={spaceId}
+          onEmojiSelect={({ isCustom, shortcode, src, native }) => {
+            if (isCustom && shortcode && src) insert(`:${shortcode}: `, usedEmoji(shortcode, src));
+            else if (native) insert(`${native} `, {});
+            else return;
+            setPicker(null);
+          }}
+          onClose={() => setPicker(null)}
+        />
       </AnchoredPopover>
 
       {/* Attachment previews */}
@@ -416,12 +389,9 @@ export function MessageComposer({
               updateAutocompleteState(e.target.value, e.target.selectionStart);
             }}
             onKeyDown={handleKeyDown}
-            onKeyUp={(e) => {
-              updateAutocompleteState(value, e.currentTarget.selectionStart);
-            }}
-            onClick={(e) => {
-              updateAutocompleteState(value, e.currentTarget.selectionStart);
-            }}
+            // The cursor moved. Not on every key or click: the release of the
+            // Escape that closed a list would open it again.
+            onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={handlePaste}
             placeholder={editing ? "Edit message..." : "Send a message..."}
             disabled={disabled}

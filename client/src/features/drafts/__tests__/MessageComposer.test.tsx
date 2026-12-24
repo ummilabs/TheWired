@@ -5,9 +5,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { npubEncode } from "nostr-tools/nip19";
+import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 import type { UploadedAttachment } from "@/hooks/useFileUpload";
+import { setUserEmojis } from "@/store/slices/emojiSlice";
 import { forgetDrafts } from "../messageDrafts";
 
 const ALICE = "a".repeat(64);
@@ -15,20 +17,15 @@ const BOB = "b".repeat(64);
 const PARROT = "https://emoji.test/parrot.gif";
 const GIF = { id: "g1", title: "wave", url: "https://gif.test/wave.gif", previewUrl: "https://gif.test/small.gif", width: 320.4, height: 200 };
 
-type Pick<T extends unknown[]> = { query: string; onSelect: (...picked: T) => void };
-vi.mock("@/components/content/MentionAutocomplete", () => ({
-  MentionAutocomplete: ({ query, onSelect }: Pick<[string, string]>) => (
-    <>
-      <button onClick={() => onSelect("a".repeat(64), "Alice")}>{`@${query}: Alice`}</button>
-      <button onClick={() => onSelect("b".repeat(64), "Bob")}>{`@${query}: Bob`}</button>
-    </>
-  ),
-}));
-vi.mock("@/components/content/EmojiAutocomplete", () => ({
-  EmojiAutocomplete: ({ query, onSelect }: Pick<[string, string]>) => (
-    <button onClick={() => onSelect("parrot", "https://emoji.test/parrot.gif")}>{`:${query}: parrot`}</button>
-  ),
-}));
+vi.mock("@/lib/nostr/profileCache", () => {
+  const people = [
+    { pubkey: "a".repeat(64), profile: { name: "Alice" } },
+    { pubkey: "b".repeat(64), profile: { name: "Bob" } },
+  ];
+  return {
+    profileCache: { searchCached: (query: string) => people.filter((p) => p.profile.name.toLowerCase().startsWith(query)) },
+  };
+});
 vi.mock("@/components/chat/EmojiPicker", () => ({
   EmojiPicker: ({ onEmojiSelect }: { onEmojiSelect: (emoji: object) => void }) => (
     <>
@@ -65,6 +62,11 @@ const done = (name: string, more: object = {}) =>
     result: { url: `https://media.test/${name}`, mimeType: "image/png", sha256: "f".repeat(64), size: 7 }, ...more,
   }) as unknown as UploadedAttachment;
 
+function show(composer: React.ReactElement) {
+  const store = createTestStore();
+  store.dispatch(setUserEmojis([{ shortcode: "parrot", url: PARROT }]));
+  return renderWithProviders(composer, { store });
+}
 const box = () => screen.getByRole<HTMLTextAreaElement>("textbox");
 /** Type a text; the cursor ends up where `|` is. */
 function type(text: string) {
@@ -74,7 +76,13 @@ function type(text: string) {
 /** The text with `|` at the cursor. */
 const typed = () => `${box().value.slice(0, box().selectionStart)}|${box().value.slice(box().selectionStart)}`;
 const press = (key: string, more: object = {}) => fireEvent.keyDown(box(), { key, ...more });
-const pick = async (name: string) => fireEvent.click(await screen.findByText(name));
+/** Pick in an open picker, or in the list under a half-typed name. */
+const pick = async (name: string) => {
+  const item = await screen.findByText(name);
+  fireEvent.mouseDown(item);
+  fireEvent.mouseUp(document.body);
+  fireEvent.click(item);
+};
 
 beforeEach(() => {
   forgetDrafts();
@@ -84,7 +92,7 @@ beforeEach(() => {
 
 const chat = {
   where: "a space channel",
-  show: (more: object = {}) => renderWithProviders(<ChatInput {...props} {...more} />),
+  show: (more: object = {}) => show(<ChatInput {...props} {...more} />),
   message: { event: { id: "m1" }, displayContent: "as it was" },
   edited: { id: "m1" },
   sent: () => {
@@ -94,7 +102,7 @@ const chat = {
 };
 const dm = {
   where: "a DM",
-  show: (more: object = {}) => renderWithProviders(<DMInput {...props} {...more} />),
+  show: (more: object = {}) => show(<DMInput {...props} {...more} />),
   message: { wrapId: "m1", content: "as it was" },
   edited: { wrapId: "m1", content: "as it was" },
   sent: () => {
@@ -107,10 +115,10 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
   it("names the people picked for an @, and not one who was taken out again", async () => {
     show();
     type("hi @al| and more");
-    await pick("@al: Alice");
+    await pick("Alice");
     await waitFor(() => expect(typed()).toBe("hi @Alice | and more"));
-    type(`${box().value} @|`);
-    await pick("@: Bob");
+    type(`${box().value} @bo|`);
+    await pick("Bob");
     expect(box()).toHaveValue("hi @Alice  and more @Bob ");
     type("hi @Alice and more");
     press("Enter");
@@ -122,7 +130,7 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
   it("sends the address of a custom emoji with it, completed or from the picker", async () => {
     show();
     type("so :pa|!");
-    await pick(":pa: parrot");
+    await pick(":parrot:");
     await waitFor(() => expect(typed()).toBe("so :parrot: |!"));
     press("Enter");
     expect(sent()).toMatchObject({ content: "so :parrot: !", emojiTags: [["emoji", "parrot", PARROT]] });
@@ -175,18 +183,54 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
     expect(screen.queryByText("a balloon")).toBeNull();
   });
 
-  it("leaves the keys to the list of names while it is open", async () => {
-    show();
-    type("hi @al");
-    press("Enter");
+  it.each([
+    ["@al", "@ali", "Alice", "@Alice "],
+    [":pa", ":par", ":parrot:", ":parrot: "],
+  ])("leaves the keys to the list under %s while it shows one", async (half, more, item, whole) => {
+    show({ editingMessage: message });
+    act(() => box().focus());
+    type(half);
+    await screen.findByText(item);
+    fireEvent.keyUp(box(), { key: "a" });
     press("Escape");
-    expect(onSend).not.toHaveBeenCalled();
-    type("hi @al ");
-    expect(screen.queryByText("@al: Alice")).toBeNull();
-    press("Enter", { shiftKey: true });
-    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyUp(box(), { key: "Escape" });
+    expect(screen.queryByText(item)).toBeNull();
+    expect(calls.onEditCancel).not.toHaveBeenCalled();
+    type(more);
+    await screen.findByText(item);
     press("Enter");
-    expect(sent().content).toBe("hi @al");
+    expect(box()).toHaveValue(whole);
+    expect(calls.onEditSubmit).not.toHaveBeenCalled();
+    press("Escape");
+    expect(calls.onEditCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["hi @al and more", 6, "Alice"], ["so :pa and more", 6, ":parrot:"]])(
+    "shows the list again when the cursor goes back into %s",
+    (text, at, item) => {
+      show();
+      act(() => box().focus());
+      type(text);
+      expect(screen.queryByText(item)).toBeNull();
+      box().setSelectionRange(at, at);
+      fireEvent.keyUp(box(), { key: "ArrowLeft" });
+      expect(screen.getByText(item)).toBeInTheDocument();
+      box().setSelectionRange(text.length, text.length);
+      fireEvent.mouseUp(box());
+      expect(screen.queryByText(item)).toBeNull();
+    },
+  );
+
+  it("sends with Enter what only looks like a name or an emoji, and not with Shift", () => {
+    show();
+    for (const text of ["meet me @noon", "so :what", "plain"]) {
+      onSend.mockClear();
+      type(text);
+      expect(press("Enter", { shiftKey: true })).toBe(true);
+      expect(onSend).not.toHaveBeenCalled();
+      press("Enter");
+      expect(sent().content).toBe(text);
+    }
   });
 
   it("sends nothing when there is nothing, not yet or not here", () => {
@@ -271,7 +315,7 @@ it("a message that is refused comes back with the people, emojis and GIF in it",
   fireEvent.click(screen.getByTitle("Search GIFs"));
   await pick("a GIF");
   type("@al");
-  await pick("@al: Alice");
+  await pick("Alice");
   press("Enter");
   expect(box()).toHaveValue("");
   await act(async () => {});
