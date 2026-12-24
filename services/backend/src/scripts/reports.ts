@@ -20,7 +20,7 @@
  * else "cli".
  */
 import { config } from "../config.js";
-import { REPORT_ACTIONS, reportService, serializeReport, type ReportAction } from "../services/reportService.js";
+import { REPORT_ACTIONS, reportService, serializeReports, type ReportAction } from "../services/reportService.js";
 import { liftSuspension, restoreEvent, suspendPubkey } from "../services/platformModeration.js";
 import { voiceModeration } from "../services/voiceModeration.js";
 
@@ -49,9 +49,9 @@ async function list(status: string): Promise<void> {
   do {
     const page = await reportService.list({ status, cursor, limit: 100 });
     if (!page) break;
-    for (const r of page.reports.map(serializeReport)) {
+    for (const r of await serializeReports(page.reports)) {
       total++;
-      const target = r.targetEventId ?? r.targetCoordinate ?? r.targetPubkey;
+      const target = r.targetEventId ?? r.targetCoordinate ?? r.space?.name ?? r.targetPubkey;
       console.log(
         `${r.id}  ${r.createdAt.slice(0, 16)}  ${r.category.padEnd(13)} ${r.targetType.padEnd(6)} ${short(target)}` +
           `  by ${r.reporterPubkey ? short(r.reporterPubkey, 8) : r.source === "http" ? "guest" : "-"}` +
@@ -79,7 +79,8 @@ async function main(): Promise<void> {
       if (!id || !REPORT_ACTIONS.includes(action as ReportAction)) throw new Error(USAGE);
       const result = await reportService.resolve(id, action as ReportAction, actor, note.join(" ") || null);
       if (!result.ok) throw new Error(`${result.code}: ${result.error}`);
-      console.log(JSON.stringify({ report: serializeReport(result.report), closedSiblings: result.siblings, ...result.detail }, null, 2));
+      const [report] = await serializeReports([result.report]);
+      console.log(JSON.stringify({ report, closedSiblings: result.siblings, ...result.detail }, null, 2));
       return;
     }
     case "suspend":

@@ -32,6 +32,7 @@ import { nip05Identities } from "../../src/db/schema/nip05.js";
 import { pushDevices } from "../../src/db/schema/notifications.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
 import { moderationAuditLog } from "../../src/db/schema/moderation.js";
 import { config } from "../../src/config.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
@@ -249,6 +250,71 @@ describe("GET /admin/reports/:id", () => {
   });
 });
 
+describe("where a report happened", () => {
+  const SPACE = "report-place";
+  beforeEach(async () => {
+    await db.insert(spaces).values({
+      id: SPACE,
+      hostRelay: "wss://relay.test",
+      name: "Night Bus",
+      picture: "https://media.test/bus.png",
+      creatorPubkey: MARCUS.pubkey,
+      createdAt: 1,
+    });
+    await db.insert(spaceMembers).values([MARCUS, SAGE].map((p) => ({ spaceId: SPACE, pubkey: p.pubkey })));
+    await db.insert(spaceChannels).values({ id: "late", spaceId: SPACE, type: "voice", label: "#late", position: 0 });
+  });
+  const row = { id: SPACE, name: "Night Bus", picture: "https://media.test/bus.png" };
+  const place = { ...row, creatorPubkey: MARCUS.pubkey, members: 2 };
+  const voice = { targetType: "voice" as const, targetKind: null };
+
+  async function read(over: Partial<ReportInput>) {
+    const r = await file(over);
+    const detail = (await server.inject({ method: "GET", url: `/admin/reports/${r.id}`, headers: asAdmin })).json().data;
+    const list = (await server.inject({ method: "GET", url: "/admin/reports", headers: asAdmin })).json().data.reports;
+    return { detail, listed: list.find((x: { id: string }) => x.id === r.id) };
+  }
+
+  it("a reported space comes with its name, and is about whoever runs it, not whoever the reporter named", async () => {
+    for (const targetPubkey of [null, SAGE.pubkey]) {
+      const reporterPubkey = targetPubkey ? LUNA.pubkey : SAGE.pubkey;
+      const { detail, listed } = await read({ ...voice, reporterPubkey, targetPubkey, targetContext: { spaceId: SPACE } });
+      expect(listed).toMatchObject({ targetPubkey: MARCUS.pubkey, space: row });
+      expect(detail.report).toMatchObject({ targetPubkey: MARCUS.pubkey, space: row });
+      expect(detail.target.space).toEqual(place);
+    }
+  });
+
+  it("a voice room comes with its own name too, and stays about the person reported", async () => {
+    for (const [i, roomId] of ["late", `${SPACE}:late`].entries()) {
+      const { detail } = await read({ ...voice, targetPubkey: [SAGE, LUNA][i].pubkey, reporterPubkey: DECKARD.pubkey, targetContext: { spaceId: SPACE, roomId } });
+      expect(detail.report.targetPubkey).toBe([SAGE, LUNA][i].pubkey);
+      expect(detail.target.space).toEqual({ ...place, room: "#late" });
+    }
+    // A room this space doesn't have is not given a name.
+    const { detail } = await read({ ...voice, targetPubkey: MARCUS.pubkey, targetContext: { spaceId: SPACE, roomId: "unknown" } });
+    expect(detail.target.space).toEqual(place);
+  });
+
+  it("a message says which space it was sent in; a post sent nowhere says nothing", async () => {
+    const at = Math.floor(Date.now() / 1000);
+    const sent = finalizeEvent({ kind: 9, created_at: at, tags: [["h", SPACE], ["channel", "general"]], content: "go home" }, MARCUS.secretKey);
+    const loose = note("nowhere");
+    for (const ev of [sent, loose]) await insertRelayEvent(ev);
+    expect((await read({ targetEventId: sent.id, targetKind: 9 })).detail.target.space).toEqual(place);
+    const { detail, listed } = await read({ targetEventId: loose.id });
+    expect(detail.target).not.toHaveProperty("space");
+    expect(listed).not.toHaveProperty("space");
+  });
+
+  it("a space this server doesn't hold keeps its id and the account the reporter named", async () => {
+    const { detail, listed } = await read({ ...voice, targetPubkey: SAGE.pubkey, targetContext: { spaceId: "elsewhere" } });
+    expect(listed).toMatchObject({ targetPubkey: SAGE.pubkey, targetContext: { spaceId: "elsewhere" } });
+    expect(listed).not.toHaveProperty("space");
+    expect(detail.target).not.toHaveProperty("space");
+  });
+});
+
 describe("GET /admin/reports/:id — reporter", () => {
   async function detailOf(id: string) {
     const res = await server.inject({ method: "GET", url: `/admin/reports/${id}`, headers: asAdmin });
@@ -387,7 +453,12 @@ describe("POST /admin/reports/:id/resolve", () => {
     const r = await file({ targetType: "user", targetKind: null });
     const res = await resolve(r.id, "dismiss", "not spam");
     expect(res.statusCode).toBe(200);
-    expect(res.json().data.report).toMatchObject({ status: "dismissed", resolution: "dismiss", resolutionNote: "not spam" });
+    expect(res.json().data.report).toMatchObject({
+      status: "dismissed",
+      resolution: "dismiss",
+      resolutionNote: "not spam",
+      resolvedBy: DECKARD.pubkey,
+    });
     const again = await resolve(r.id, "suspend_pubkey");
     expect(again.statusCode).toBe(409);
     expect(again.json().code).toBe("REPORT_DISMISSED");
@@ -493,6 +564,14 @@ describe("POST /admin/reports/:id/resolve", () => {
     expect(all.json().data).toMatchObject({ report: { status: "dismissed" }, closedSiblings: 1 });
     expect(await statusOf(post)).toBe("dismissed");
     expect(await statusOf(someoneElse)).toBe("open");
+
+    // On record as one decision each, with how many reports it answered.
+    const log = await server.inject({ method: "GET", url: `/admin/audit-log?action=report_dismiss&target=${MARCUS.pubkey}`, headers: asAdmin });
+    const entries = log.json().data.entries as Array<{ details: Record<string, unknown> }>;
+    expect(entries.map((e) => [e.details.reportId, e.details.closedReports])).toEqual([
+      [two, 1],
+      [one, undefined],
+    ]);
   });
 
   it("a suspension answers every other open report about the account or its posts, and no other", async () => {

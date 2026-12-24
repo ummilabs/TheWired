@@ -18,6 +18,7 @@ import {
   type RelayEventRow,
 } from "./platformModeration.js";
 import { notifyNewReport } from "./reportNotifier.js";
+import { nameSpaceOwner, reportPlace, reportSpaces, type ReportSpaceDTO } from "./reportPlace.js";
 import { suspensionService } from "./suspensionService.js";
 import { accountFootprint, alreadyAnswered, classifyOrigin, isAppUser, reporterFootprint } from "./reportFootprint.js";
 import {
@@ -73,6 +74,8 @@ export interface ReportDTO {
   targetPubkey?: string;
   targetKind?: number;
   targetContext?: Record<string, string>;
+  /** The space `targetContext` names, when this server holds it. */
+  space?: ReportSpaceDTO;
   category: ReportRow["category"];
   note?: string;
   status: ReportStatus;
@@ -80,6 +83,8 @@ export interface ReportDTO {
   resolutionNote?: string;
   createdAt: string;
   resolvedAt?: string;
+  /** Who closed it: an operator's pubkey, `cli:<user>` or `system`. */
+  resolvedBy?: string;
   triage?: Record<string, unknown>;
 }
 
@@ -144,7 +149,7 @@ async function reporterContext(pubkey: string): Promise<ReporterDTO> {
   };
 }
 
-export function serializeReport(r: ReportRow): ReportDTO {
+function serializeReport(r: ReportRow, spaces: ReadonlyMap<string, ReportSpaceDTO>): ReportDTO {
   const out: ReportDTO = {
     id: r.id,
     source: r.source,
@@ -160,13 +165,22 @@ export function serializeReport(r: ReportRow): ReportDTO {
   if (r.targetKind !== null && r.targetKind !== undefined) out.targetKind = r.targetKind;
   if (r.targetContext && Object.keys(r.targetContext).length > 0) {
     out.targetContext = r.targetContext as Record<string, string>;
+    const space = r.targetContext.spaceId ? spaces.get(r.targetContext.spaceId) : undefined;
+    if (space) out.space = space;
   }
   if (r.note) out.note = r.note;
   if (r.resolution) out.resolution = r.resolution;
   if (r.resolutionNote) out.resolutionNote = r.resolutionNote;
   if (r.resolvedAt) out.resolvedAt = r.resolvedAt.toISOString();
+  if (r.resolvedBy) out.resolvedBy = r.resolvedBy;
   if (r.triage) out.triage = r.triage;
   return out;
+}
+
+/** The wire shape with the spaces they name looked up (one query a page). */
+export async function serializeReports(rows: readonly ReportRow[]): Promise<ReportDTO[]> {
+  const spaces = await reportSpaces(rows);
+  return rows.map((row) => serializeReport(row, spaces));
 }
 
 /** Keyed hash of a guest reporter's IP — stable for flood detection, never reversible. */
@@ -252,7 +266,8 @@ export const reportService = {
    * File a report. Deduped on (reporter, target) while open — a repeat (or a
    * re-ingested kind 1984) returns the existing row and notifies nobody.
    */
-  async file(input: ReportInput, opts: FileOptions = {}, attempt = 0): Promise<FileResult> {
+  async file(filed: ReportInput, opts: FileOptions = {}, attempt = 0): Promise<FileResult> {
+    const input = await nameSpaceOwner(filed);
     const foreign = opts.origin?.origin === "foreign";
     if (foreign) {
       // An open report by the same reporter on the same target was judged
@@ -485,10 +500,10 @@ export const reportService = {
       target.suspended = mode !== null;
       target.suspensionMode = mode;
     }
-    const out: { report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO } = {
-      report: serializeReport(row),
-      target,
-    };
+    const place = await reportPlace(row, event);
+    if (place) target.space = place;
+    const [report] = await serializeReports([row]);
+    const out: { report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO } = { report, target };
     if (row.reporterPubkey) out.reporter = await reporterContext(row.reporterPubkey);
     return out;
   },
@@ -531,13 +546,6 @@ export const reportService = {
     switch (action) {
       case "dismiss":
       case "escalate":
-        await logPlatformAudit(actor, `report_${action}`, row.targetPubkey, {
-          reportId: row.id,
-          category: row.category,
-          targetType: row.targetType,
-          targetEventId: row.targetEventId ?? undefined,
-          note: note ?? undefined,
-        });
         if (opts.all && action === "dismiss") {
           siblingScope = row.targetPubkey
             ? sql`target_pubkey = ${row.targetPubkey}`
@@ -605,6 +613,17 @@ export const reportService = {
             RETURNING id`,
       )) as unknown as unknown[];
       siblings = closed.length;
+    }
+    // The actions that change something write their own entry where they do it.
+    if (action === "dismiss" || action === "escalate") {
+      await logPlatformAudit(actor, `report_${action}`, row.targetPubkey, {
+        reportId: row.id,
+        category: row.category,
+        targetType: row.targetType,
+        targetEventId: row.targetEventId ?? undefined,
+        note: note ?? undefined,
+        closedReports: siblings > 0 ? siblings : undefined,
+      });
     }
     return { ok: true, report: updated, siblings, detail };
   },

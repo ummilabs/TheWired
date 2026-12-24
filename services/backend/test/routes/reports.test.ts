@@ -334,6 +334,24 @@ describe("operator notification", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("says what was reported: a space is not a voice room, and a message is not a post", async () => {
+    mutableConfig.adminPubkeys = [DECKARD.pubkey];
+    const targets = [
+      [{ target: "voice", spaceId: "s1" }, "a space"],
+      [{ target: "voice", spaceId: "s1", roomId: "r1", pubkey: MARCUS.pubkey }, "a voice room"],
+      [{ target: "event", eventId: EVENT_ID, eventKind: 9, pubkey: MARCUS.pubkey }, "a message in a space"],
+      [{ target: "event", eventId: "e2".repeat(32), eventKind: 1, pubkey: MARCUS.pubkey }, "a post"],
+      [{ target: "dm", wrapId: "e3".repeat(32), pubkey: MARCUS.pubkey }, "a private message"],
+    ] as const;
+    for (const [target, noun] of targets) {
+      const { id } = (await post({ ...target, category: "illegal" })).json().data;
+      await vi.waitFor(async () => {
+        const [sent] = await db.select().from(notificationQueue).where(eq(notificationQueue.url, `soot://admin/reports/${id}`));
+        expect(sent?.body).toBe(`illegal · ${noun}`);
+      });
+    }
+  });
+
   it("still pushes when the webhook fails, and skips the webhook when unset", async () => {
     mutableConfig.adminPubkeys = [DECKARD.pubkey];
     mutableConfig.reportWebhookUrl = "https://hooks.example.test/down";

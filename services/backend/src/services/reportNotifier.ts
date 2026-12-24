@@ -4,6 +4,7 @@ import type { ReportRow } from "../db/schema/reports.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "./notificationEnqueue.js";
+import { isSpaceReport } from "./reportPlace.js";
 
 /**
  * Operator notification for every new report — the terms promise a look
@@ -27,11 +28,20 @@ const WEBHOOK_TIMEOUT_MS = 5000;
 const TARGET_NOUN: Record<ReportRow["targetType"], string> = {
   event: "a post",
   user: "an account",
-  dm: "a message",
+  dm: "a private message",
   voice: "a voice room",
   track: "a track",
   album: "an album",
 };
+
+const KIND_CHAT_MESSAGE = 9;
+
+/** What was reported, as the notification names it. */
+function targetNoun(row: ReportRow): string {
+  if (isSpaceReport(row)) return "a space";
+  if (row.targetType === "event" && row.targetKind === KIND_CHAT_MESSAGE) return "a message in a space";
+  return TARGET_NOUN[row.targetType];
+}
 
 /** Deep link soot's admin inbox opens. */
 export function reportDeepLink(id: string): string {
@@ -52,7 +62,7 @@ async function openCount(row: ReportRow): Promise<number> {
 
 /** The webhook text: what was reported and where to look, nothing personal. */
 export async function webhookMessage(row: ReportRow): Promise<string> {
-  const lines = [`**new report** \`${row.id}\` — ${row.category} · ${TARGET_NOUN[row.targetType]} (${row.source})`];
+  const lines = [`**new report** \`${row.id}\` — ${row.category} · ${targetNoun(row)} (${row.source})`];
   if (row.targetEventId && row.targetType !== "dm") lines.push(`event: \`${row.targetEventId}\``);
   if (row.targetType === "dm" && row.targetEventId) lines.push(`gift wrap: \`${row.targetEventId}\` (unreadable — judge the pattern)`);
   // The coordinate's `d` part is the reporter's text: no backticks or line
@@ -112,7 +122,7 @@ async function pushAdmins(row: ReportRow): Promise<void> {
       pubkey: admin,
       type: "report",
       title: "new report",
-      body: `${row.category} · ${TARGET_NOUN[row.targetType]}`,
+      body: `${row.category} · ${targetNoun(row)}`,
       url: reportDeepLink(row.id),
       collapseKey: "report",
       data: { reportId: row.id, recipient: admin },

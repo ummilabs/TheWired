@@ -174,7 +174,13 @@ For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
 - `target.presence`: `here`, `removed` (by an admin), `deleted` (by its author or
   a moderator) or `absent` (never seen here);
 - `target.account` and `reporter`: whether they use the platform, since when, how
-  many spaces and posts they have here, and the reporter's record.
+  many spaces and posts they have here, and the reporter's record;
+- `target.space`: the space a report names, or the one the reported message was
+  sent in, with who runs it, how many members it has and the voice room's label.
+  Rows of the queue carry its name as `space`.
+
+A space is reported by its id, and the account such a report names is always the
+creator on record here, whoever the reporter's app named.
 
 `pnpm reports triage` lists the open reports today's rules would not keep;
 `--apply` closes them.

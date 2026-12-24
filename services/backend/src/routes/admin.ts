@@ -6,7 +6,7 @@ import {
   REPORT_ACTIONS,
   REPORT_ID_PATTERN,
   reportService,
-  serializeReport,
+  serializeReports,
 } from "../services/reportService.js";
 import { liftSuspension, restoreEvent } from "../services/platformModeration.js";
 import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } from "../services/platformLedger.js";
@@ -20,7 +20,7 @@ import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } fro
  *        → { data: { reports: Report[], nextCursor: string | null } }
  *   GET  /admin/reports/:id
  *        → { data: { report, reporter?, target: { priorReports, distinctReporters, event?, presence?, removed?,
- *                    profile?, account?, suspended?, suspensionMode? } } }
+ *                    profile?, account?, space?, suspended?, suspensionMode? } } }
  *   POST /admin/reports/:id/resolve  { action, note?, all? } → { data: { report, closedSiblings } }
  *   GET  /admin/suspensions?mode=suspended|shadowed   (who is suspended or shadowed now)
  *   POST /admin/suspensions/:pubkey/lift  { note? }   (reverses suspend_pubkey / shadow_pubkey)
@@ -70,7 +70,7 @@ export const adminRoutes: FastifyPluginAsync = async (server) => {
     if (!q) return;
     const page = await reportService.list({ status: q.status, target: q.target, cursor: q.cursor, limit: q.limit });
     if (!page) return reply.status(400).send({ error: "Invalid cursor", code: "INVALID_CURSOR" });
-    return { data: { reports: page.reports.map(serializeReport), nextCursor: page.nextCursor } };
+    return { data: { reports: await serializeReports(page.reports), nextCursor: page.nextCursor } };
   });
 
   server.get("/reports/:id", async (request, reply) => {
@@ -92,7 +92,8 @@ export const adminRoutes: FastifyPluginAsync = async (server) => {
     const note = body.note?.trim() || null;
     const result = await reportService.resolve(params.id, body.action, admin, note, { all: body.all });
     if (!result.ok) return reply.status(result.status).send({ error: result.error, code: result.code });
-    return { data: { report: serializeReport(result.report), closedSiblings: result.siblings } };
+    const [report] = await serializeReports([result.report]);
+    return { data: { report, closedSiblings: result.siblings } };
   });
 
   server.get("/suspensions", async (request, reply) => {
