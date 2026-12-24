@@ -16,7 +16,7 @@ func clearEnv(t *testing.T) {
 func TestLoad_Dev_TrustedProxiesDefaultToPrivateRanges(t *testing.T) {
 	clearEnv(t)
 	cfg := Load()
-	want := []string{"172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8"}
+	want := []string{"172.16.0.0/12", "10.0.0.0/8", "192.168.0.0/16", "127.0.0.0/8", "::1/128"}
 	if !reflect.DeepEqual(cfg.TrustedProxies, want) {
 		t.Fatalf("TrustedProxies = %v, want %v", cfg.TrustedProxies, want)
 	}

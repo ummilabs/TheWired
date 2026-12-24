@@ -12,9 +12,10 @@ import type { MuteEntry } from "../../../store/slices/identitySlice";
 import type { RelayListEntry } from "../../../types/relay";
 import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
-import { EVENT_KINDS } from "../../../types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
-import { notePinListSeen } from "../../../features/profile/pinListWrite";
+import { ownListKey, takeOwnList } from "../ownLists";
+import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
 import { pinnedIdsFromTags } from "../../../features/profile/pinList";
 import { profileCache } from "../profileCache";
 import { parseProfile } from "../../../features/profile/profileParser";
@@ -26,18 +27,10 @@ import { loginState } from "./state";
 
 const idLog = createLogger("identity");
 
-/** Mute tag name → MuteEntry type */
-const MUTE_TAG_MAP: Record<string, "pubkey" | "tag" | "word" | "event"> = {
-  p: "pubkey",
-  t: "tag",
-  word: "word",
-  e: "event",
-};
-
 /** Ingest the logged-in user's own kind:0 from any subscription: parse it (which
  *  preserves fields we don't model, e.g. lud06), reconcile through the freshness
  *  guard, and keep the shared profile cache in sync. */
-export function ingestOwnProfileEvent(event: import("../../../types/nostr").NostrEvent, pubkey: string): void {
+export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
   if (event.pubkey !== pubkey || event.kind !== EVENT_KINDS.METADATA) return;
   const profile = parseProfile(event);
   if (!profile) {
@@ -50,6 +43,18 @@ export function ingestOwnProfileEvent(event: import("../../../types/nostr").Nost
   );
   store.dispatch(setProfile({ profile, createdAt: event.created_at }));
   profileCache.handleProfileEvent(event);
+}
+
+/** Take in a copy of the person's mute or pin list and show the newest one. It
+ *  is verified, and remembered as the base of the next change (ownLists), so a
+ *  change whose own read misses this copy still builds on it. */
+function showNewestList(copy: NostrEvent, pubkey: string): void {
+  const list = takeOwnList(copy, pubkey);
+  if (!list) return;
+  if (list.kind === EVENT_KINDS.MUTE_LIST) return adoptMuteList(list);
+  const noteIds = pinnedIdsFromTags(list.tags);
+  store.dispatch(setPinnedNotes({ noteIds, createdAt: list.created_at }));
+  saveUserState("pinned_notes", noteIds);
 }
 
 /** Subscribe for user metadata (profile, follows, mutes) on given relays */
@@ -82,26 +87,10 @@ export function subscribeUserData(
           saveUserState("follow_list", follows);
           break;
         }
-        case EVENT_KINDS.MUTE_LIST: {
-          const mutes = event.tags
-            .filter((t) => t[0] in MUTE_TAG_MAP && t[1])
-            .map((t) => ({
-              type: MUTE_TAG_MAP[t[0]],
-              value: t[1],
-            }));
-          store.dispatch(setMuteList({ mutes, createdAt: event.created_at }));
-          saveUserState("mute_list", mutes);
+        case EVENT_KINDS.MUTE_LIST:
+        case EVENT_KINDS.PINNED_NOTES:
+          showNewestList(event, pubkey);
           break;
-        }
-        case EVENT_KINDS.PINNED_NOTES: {
-          // Verified and remembered as a base for pin writes (pinListWrite):
-          // a write whose own read misses this copy still builds on it.
-          if (!notePinListSeen(event, pubkey)) break;
-          const noteIds = pinnedIdsFromTags(event.tags);
-          store.dispatch(setPinnedNotes({ noteIds, createdAt: event.created_at }));
-          saveUserState("pinned_notes", noteIds);
-          break;
-        }
       }
     },
     onEOSE: () => {
@@ -121,7 +110,7 @@ export function subscribeUserData(
 }
 
 /** performLogin step 5: the account's cached lists, from IndexedDB, for instant UI. */
-export async function hydrateCachedUserLists(): Promise<void> {
+export async function hydrateCachedUserLists(pubkey: string): Promise<void> {
   // Step 5: Load cached user data from IndexedDB for instant UI
   // Disabled relays first, so the cached-list connect below never dials them.
   await loadAndApplyDisabledRelays();
@@ -159,13 +148,17 @@ export async function hydrateCachedUserLists(): Promise<void> {
     store.dispatch(setPinnedNotes({ noteIds: cachedPinnedNotes, createdAt: 0 }));
   }
 
-  // Step 5e: Load cached mute list from IndexedDB
-  // Same wipe-guard rationale as the follow list (5c): without this, muteList
-  // starts as [] after login/reset, and an early mute or muted-word edit would
-  // publish a kind:10000 missing every previously muted entry.
-  // createdAt: 0 so the relay copy always wins.
+  // Step 5e: Load cached mute list from IndexedDB, so mutes hold before the
+  // first relay answers. createdAt: 0 so the relay copy always wins.
   const cachedMuteList = await getUserState<MuteEntry[]>("mute_list");
   if (cachedMuteList?.length) {
     store.dispatch(setMuteList({ mutes: cachedMuteList, createdAt: 0 }));
+  }
+
+  // Step 5f: the newest signed copies of both, before the first relay answers.
+  // That relay may be behind, and its older list must not take their place.
+  for (const kind of [EVENT_KINDS.PINNED_NOTES, EVENT_KINDS.MUTE_LIST]) {
+    const kept = await getUserState<NostrEvent>(ownListKey(kind));
+    if (kept?.kind === kind) showNewestList(kept, pubkey);
   }
 }

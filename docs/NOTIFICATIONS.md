@@ -40,6 +40,9 @@ and sounds. The bell and the icon still count what arrives.
 - **Addressed to me** (`activity/`): replies, mentions, reactions, reposts
   and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
   in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
+  A note that tags more than 20 accounts is no mention of anyone (`tagsCrowd`):
+  every answer to one names all of them again. An answer to my own note is a
+  reply however many it tags.
 - **People I subscribe to**: top-level public notes, and new tracks and
   projects (private and unlisted ones are never announced, nor audio kept off
   the catalogue with `["catalog","none"]`, such as a clip attached to a note:
@@ -205,6 +208,31 @@ one every two seconds.
 `activity/`, `subscriptions/` and `osNotify.ts` are lazy chunks;
 `bundleHygiene.test.ts` fails on a static import that would pull them into
 startup.
+
+## Server pushes
+
+What the backend sends to a phone or a closed browser is planned in
+`services/backend` (`planNotifications.ts`, `notificationDispatcher.ts`), apart
+from everything above.
+
+- **Mute list.** A push is not queued for someone whose NIP-51 mute list (kind
+  10000) names the person who acted (`p`), a note it points at (`e`), one of
+  its hashtags (`t`) or a word in its text or a zap's comment (`word`). Only the
+  public tags of a list published to our relay count: the server cannot read
+  the encrypted part.
+  A DM is never held back by it, because the server does not know who wrote it.
+  If the lookup fails, the push goes out.
+- **Retries.** A failed push is tried five times at most (30 s, then 1, 2 and 4
+  minutes apart; a DM starts at 3 s), and only for the devices that missed it.
+  A request that timed out may have arrived, so it is tried once more and no
+  further.
+- **Reposts** have their own preference, `reposts`. Nothing is pushed until a
+  client sends it as `true`, because an app may have a switch for them the
+  server was never told about. Until one sends it, the server answers `null`,
+  not `false`: nobody chose it, so a client that adopts the server's
+  preferences keeps its own.
+- **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
+- **Devices.** `POST /push/devices` takes Expo tokens only.
 
 ## Known gaps
 

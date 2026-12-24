@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Music, Upload, Search, LayoutGrid, List, RefreshCw, Play } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
+import { useEventsByIds } from "@/store/eventSelectors";
+import { selectMuteRules } from "@/lib/content/muted";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { TrackCard } from "./TrackCard";
 import { TrackRow } from "./TrackRow";
@@ -39,7 +41,6 @@ type Tab = "all" | "tracks" | "albums" | "links";
 type ViewMode = "grid" | "list";
 
 const EMPTY_IDS: string[] = [];
-const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Album sort for the mixed "All" view follows the track sort where the keys overlap. */
 function albumKeyFor(trackKey: TrackSortKey): AlbumSortKey {
@@ -61,7 +62,7 @@ export function SpaceMusicView() {
     return id ? s.spaces.list.find((sp) => sp.id === id) : undefined;
   });
   const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const muteList = useAppSelector((s) => s.identity.muteList);
+  const muted = useAppSelector(selectMuteRules);
   const allChannels = useAppSelector((s) => activeSpace ? s.spaces.channels[activeSpace.id] : undefined);
   const activeChannelIdPart = activeChannelId ? parseChannelIdPart(activeChannelId) : undefined;
   const activeChannel = allChannels?.find((c) => c.id === activeChannelIdPart);
@@ -75,7 +76,8 @@ export function SpaceMusicView() {
     (s) => (activeChannelId ? s.events.chatMessages[activeChannelId] : undefined) ?? EMPTY_IDS,
   );
   const deletedMessageIds = useAppSelector((s) => s.events.deletedMessageIds);
-  const eventEntities = useAppSelector((s) => s.events.entities);
+  const feedEvents = useEventsByIds(feedEventIds);
+  const postEvents = useEventsByIds(postEventIds);
   const tracks = useAppSelector((s) => s.music.tracks);
   const albums = useAppSelector((s) => s.music.albums);
   const { playQueue } = useAudioPlayer();
@@ -90,19 +92,11 @@ export function SpaceMusicView() {
   const [inlineAlbumId, setInlineAlbumId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  const mutedSet = useMemo<ReadonlySet<string>>(() => {
-    const s = new Set<string>();
-    for (const m of muteList) if (m.type === "pubkey") s.add(m.value);
-    return s.size ? s : EMPTY_SET;
-  }, [muteList]);
-
   // ── Shelf ────────────────────────────────────────────────────────────
   const shelf = useMemo<ShelfItem[]>(() => {
     const feedTracks = [];
     const feedAlbums = [];
-    for (const eventId of feedEventIds) {
-      const event = eventEntities[eventId];
-      if (!event) continue;
+    for (const event of feedEvents) {
       const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
       if (event.kind === EVENT_KINDS.MUSIC_TRACK) {
         const t = tracks[`31683:${event.pubkey}:${dTag}`];
@@ -115,10 +109,8 @@ export function SpaceMusicView() {
       }
     }
     const posts = [];
-    for (const id of postEventIds) {
-      if (deletedMessageIds[id]) continue;
-      const ev = eventEntities[id];
-      if (ev && ev.kind === EVENT_KINDS.CHAT_MESSAGE) posts.push(ev);
+    for (const ev of postEvents) {
+      if (ev.kind === EVENT_KINDS.CHAT_MESSAGE && !deletedMessageIds[ev.id]) posts.push(ev);
     }
     return sortShelfNewest(
       buildShelf({
@@ -127,11 +119,11 @@ export function SpaceMusicView() {
         posts,
         resolvedTracks: tracks,
         resolvedAlbums: albums,
-        muted: mutedSet,
+        muted,
         spaceId: activeSpace?.id,
       }),
     );
-  }, [feedEventIds, postEventIds, deletedMessageIds, eventEntities, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
+  }, [feedEvents, postEvents, deletedMessageIds, tracks, albums, muted, activeSpace?.id, activeChannelIdPart]);
 
   // Posted refs the catalog hasn't seen: ask the host relay once per ref.
   const requestedRefs = useRef(new Set<string>());
@@ -151,7 +143,7 @@ export function SpaceMusicView() {
       const [kind, author] = key.split(":");
       return { kinds: [parseInt(kind, 10)], authors: [author], "#d": dTags };
     });
-    void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay] });
+    void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay], priority: "view" });
   }, [shelf, activeSpace?.hostRelay]);
 
   // ── Derived lists ────────────────────────────────────────────────────

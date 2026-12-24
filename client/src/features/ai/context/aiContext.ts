@@ -7,6 +7,10 @@
  * (see docs/AI_ENGINE.md §Phase 1 + the master plan §10).
  */
 import { store } from "@/store";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { asWritten } from "@/features/dm/dmUtils";
+import { coveredText } from "@/lib/content/contentWarning";
+import { mutedBy, selectMuteRules, type Written } from "@/lib/content/muted";
 import { isEncryptedSpaceId, namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { NostrEvent } from "@/types/nostr";
@@ -56,10 +60,14 @@ function previewSnippet(text: string, max = 90): string {
   return clamp(collapsed, max);
 }
 
-/** Set of pubkeys the active user has muted (so snapshots can drop them). */
-function mutedPubkeys(): Set<string> {
-  const mutes = store.getState().identity.muteList;
-  return new Set(mutes.filter((m) => m.type === "pubkey").map((m) => m.value));
+/** The preview is on screen: it says a content warning instead of the words. */
+function eventPreview(event: NostrEvent): string {
+  return coveredText(event, loadSettings().alwaysShowSensitive) ?? previewSnippet(event.content);
+}
+
+/** Snapshots leave out what the person muted. */
+export function notMuted(event: Written): boolean {
+  return !mutedBy(event, selectMuteRules(store.getState()));
 }
 
 /** Render one event as a single attributed line: `@name: body`. */
@@ -124,23 +132,22 @@ export function buildNoteContext(eventId: string): AIContext | null {
   return makeContext({
     kind: "note",
     label: `Note by ${displayName(event.pubkey)}`,
-    preview: previewSnippet(event.content),
+    preview: eventPreview(event),
     parts: [renderEventLine(event)],
     refs: { eventIds: [eventId], pubkeys: [event.pubkey] },
     defaultInstruction: "Summarize this note and the key points.",
   });
 }
 
-/** A root note plus its loaded replies (muted authors dropped). */
+/** A root note plus its loaded replies. */
 export function buildThreadContext(rootEventId: string): AIContext | null {
   const state = store.getState();
   const root = state.events.entities[rootEventId];
   if (!root || isEncryptedSpaceContent(root)) return null;
-  const muted = mutedPubkeys();
   const replyIds = state.events.replies[rootEventId] ?? [];
   const replies = replyIds
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey) && !isEncryptedSpaceContent(e))
+    .filter((e): e is NostrEvent => !!e && notMuted(e) && !isEncryptedSpaceContent(e))
     .sort((a, b) => a.created_at - b.created_at)
     .slice(0, MAX_EVENTS);
 
@@ -148,7 +155,7 @@ export function buildThreadContext(rootEventId: string): AIContext | null {
   return makeContext({
     kind: "thread",
     label: `Thread by ${displayName(root.pubkey)}`,
-    preview: previewSnippet(root.content),
+    preview: eventPreview(root),
     parts: [
       `Root:\n${renderEventLine(root)}`,
       replies.length ? `\nReplies (${replies.length}):` : "",
@@ -166,11 +173,10 @@ export function buildThreadContext(rootEventId: string): AIContext | null {
 export function buildProfileContext(pubkey: string): AIContext {
   const state = store.getState();
   const profile = profileCache.getCached(pubkey);
-  const muted = mutedPubkeys();
   const noteIds = (state.events.notesByAuthor[pubkey] ?? []).slice(0, 12);
   const notes = noteIds
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
+    .filter((e): e is NostrEvent => !!e && notMuted(e))
     .sort((a, b) => b.created_at - a.created_at)
     .slice(0, 12);
 
@@ -198,17 +204,17 @@ export function buildProfileContext(pubkey: string): AIContext {
 export function buildDMConversationContext(partnerPubkey: string): AIContext | null {
   const state = store.getState();
   const me = state.identity.pubkey;
-  const messages = state.dm.messages[partnerPubkey];
-  if (!messages || messages.length === 0) return null;
-  const window = messages.slice(-MAX_EVENTS);
-  const lines = window.map((m) => {
-    const who = m.senderPubkey === me ? "Me" : displayName(partnerPubkey);
-    return `${who}: ${clamp(m.content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS)}`;
+  const messages = state.dm.messages[partnerPubkey] ?? [];
+  const window = messages.map(asWritten).filter(notMuted).slice(-MAX_EVENTS);
+  if (window.length === 0) return null;
+  const lines = window.map(({ pubkey, content }) => {
+    const who = pubkey === me ? "Me" : displayName(partnerPubkey);
+    return `${who}: ${clamp(content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS)}`;
   });
   return makeContext({
     kind: "dmConversation",
     label: `DM · ${displayName(partnerPubkey)}`,
-    preview: previewSnippet(window[window.length - 1]?.content ?? ""),
+    preview: previewSnippet(window[window.length - 1].content),
     parts: [`Direct messages with ${displayName(partnerPubkey)}:`, ...lines],
     refs: { pubkeys: [partnerPubkey] },
     defaultInstruction: "Summarize this conversation and anything that needs a reply.",
@@ -225,12 +231,13 @@ export function buildDMMessageContext(
   const messages = state.dm.messages[partnerPubkey] ?? [];
   const msg = messages.find((m) => m.wrapId === wrapId);
   if (!msg) return null;
-  const who = msg.senderPubkey === me ? "Me" : displayName(partnerPubkey);
+  const { pubkey, content } = asWritten(msg);
+  const who = pubkey === me ? "Me" : displayName(partnerPubkey);
   return makeContext({
     kind: "dm",
     label: `Message · ${displayName(partnerPubkey)}`,
-    preview: previewSnippet(msg.content),
-    parts: [`${who}: ${clamp(msg.content.replace(/\s+/g, " ").trim(), MAX_CONTEXT_CHARS)}`],
+    preview: previewSnippet(content),
+    parts: [`${who}: ${clamp(content.replace(/\s+/g, " ").trim(), MAX_CONTEXT_CHARS)}`],
     refs: { pubkeys: [partnerPubkey] },
     defaultInstruction: "Help me reply to this message.",
   });
@@ -241,11 +248,10 @@ export function buildSpaceContext(spaceId: string): AIContext | null {
   const state = store.getState();
   const space = state.spaces.list.find((s) => s.id === spaceId);
   if (!space || isEncryptedSpaceContent(spaceId)) return null;
-  const muted = mutedPubkeys();
   const ids = (state.events.chatMessages[spaceId] ?? []).slice(-MAX_EVENTS);
   const events = ids
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
+    .filter((e): e is NostrEvent => !!e && notMuted(e))
     .sort((a, b) => a.created_at - b.created_at);
   return makeContext({
     kind: "space",
@@ -274,7 +280,6 @@ export function buildChannelContext(
   const space = state.spaces.list.find((s) => s.id === spaceId);
   const channel = (state.spaces.channels[spaceId] ?? []).find((c) => c.id === channelId);
   if (!space || !channel || isEncryptedSpaceContent(spaceId)) return null;
-  const muted = mutedPubkeys();
   // Chat channels key kind:9 by groupId (with a `channel` tag); feed channels use spaceFeeds.
   const chatIds = (state.events.chatMessages[spaceId] ?? [])
     .map((id) => state.events.entities[id])
@@ -287,7 +292,7 @@ export function buildChannelContext(
     .map((id) => state.events.entities[id])
     .filter((e): e is NostrEvent => !!e);
   const events = [...chatIds, ...feedIds]
-    .filter((e) => !muted.has(e.pubkey))
+    .filter(notMuted)
     .sort((a, b) => a.created_at - b.created_at)
     .slice(-MAX_EVENTS);
   return makeContext({

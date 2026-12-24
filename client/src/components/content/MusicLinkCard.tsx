@@ -1,4 +1,5 @@
 import { ExternalLink } from "lucide-react";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { providerLabel, type ExternalMediaItem } from "@/lib/content/musicEmbeds";
 
 const PROVIDER_DOT: Record<ExternalMediaItem["provider"], string> = {
@@ -29,6 +30,7 @@ function titleFromUrl(media: ExternalMediaItem): string {
  * way soot draws them. Single YouTube videos and Spotify keep their players.
  */
 export function MusicLinkCard({ media }: { media: ExternalMediaItem }) {
+  const autoLoad = useAppSetting("autoLoadMedia");
   const label = providerLabel(media.provider);
   const caption = [label, media.subtype && media.subtype !== "video" ? media.subtype : ""].filter(Boolean).join(" · ");
   return (
@@ -40,7 +42,7 @@ export function MusicLinkCard({ media }: { media: ExternalMediaItem }) {
       className="mt-2 flex w-full max-w-md items-center gap-3 rounded-xl border border-border card-glass px-3 py-2.5 transition-colors hover:border-faint"
       title={`Open on ${label}`}
     >
-      {media.thumb ? (
+      {media.thumb && autoLoad ? (
         <img src={media.thumb} alt="" loading="lazy" className="h-12 w-20 shrink-0 rounded-lg object-cover" />
       ) : (
         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-card">

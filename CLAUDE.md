@@ -92,7 +92,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 │   │   └── src/               # nostr/, protocol/, db/, music/
 │   ├── landing/               # Astro marketing site
 │   └── proxy/                 # Caddy production proxy config
-├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`)
+├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`, check-env.ts → `pnpm check:env`)
 ├── config/livekit.yaml        # LiveKit SFU config
 ├── docs/                      # Design notes, plans, roadmaps (AI_ENGINE, DECENTRALIZED_SPACES, …)
 ├── docker-compose.yml
@@ -155,8 +155,9 @@ cd client/src-tauri && cargo build   # Build Rust binary
 
 ## Gateway Structure (`services/gateway/internal/`)
 
-- `auth/` -- NIP-98 (kind:27235) verification + middleware
-- `ratelimit/` -- Redis sliding-window per-pubkey rate limiting
+- `auth/` -- NIP-98 (kind:27235) verification + middleware; kind-24242 (Blossom) tokens go through untouched and carry no identity (the backend verifies them on upload and delete)
+- `requrl/` -- what "the URL of this request" is: the NIP-98 `u` check and the proxy both use it, so the signed path is the forwarded path. Never forward a path taken from `r.URL` directly
+- `ratelimit/` -- Redis sliding-window per-pubkey limits, plus in-process per-IP limits (IPv6 by /64) that run before signature verification
 - `proxy/` -- Reverse proxy to backend (strips `/api` prefix)
 - `cors/` -- CORS middleware
 - `logging/` -- Request logging middleware
@@ -164,9 +165,13 @@ cd client/src-tauri && cargo build   # Build Rust binary
 ## Relay Structure (`services/relay/src/`)
 
 - `nostr/` -- Event types, filter matching, schnorr verification, NIP-29 handlers
-- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50
+- `protocol/` -- WebSocket message routing (REQ/EVENT/CLOSE/AUTH), subscription management, NIP-42, NIP-50, connection and publish limits
+  - Every frame to a client goes through `WsOut` (`connection.rs`), which bounds each write by a timeout: never write to the socket directly. A REQ's answer is streamed (`stored.rs`), never collected. Live events go out as `LiveEvent::shared(event)`; on the publish path use `accept_live` (`handler.rs`), which also charges the key's event budget.
 - `db/` -- **Two backends behind a `Db` enum**: PostgreSQL (`event_store.rs`, `group_store.rs`) and embedded SQLite (`sqlite.rs`, `sqlite_groups.rs`, `embedded` Cargo feature). `membership_source.rs` abstracts membership authority (relay-native vs backend). Parity-tested in `tests/db_parity.rs`.
   - `relay.events` mirrors every `["h", id]` tag into `h_tags TEXT[]` (GIN) and keeps the scalar `h_tag = h_tags[1]`; invariant `h_tag IS NULL ⇔ h_tags = '{}'`. Backend "is it public?" checks read `h_tag IS NULL`; any-of membership reads `h_tags && …`. Multi-h events: read = member of ANY listed space, publish = member of EVERY resolved space (`nostr/membership_gate.rs`, max 16). See `docs/MUSIC_VISIBILITY.md`.
+  - **Migrations** (`migrations/*.sql`, `db/migrations.rs`): `relay.schema_migrations` records each file, which then never runs again. Append a new numbered file and never edit one that shipped. A `Transaction` file runs before the relay serves; index builds go in a `Concurrent` file (`CREATE INDEX CONCURRENTLY`), which runs beside the serving relay, so no query may need its index to be correct. SQLite has its own ladder in `sqlite.rs` (`user_version`): change both.
+  - Single-letter tag filters without a column of their own (`#t`, `#a`, …) use the GIN index on `tags` through one jsonpath condition (`tag_path` in `event_store.rs`); do not add a second condition for the same tag, the planner then misjudges it.
+- `nostr/vanish.rs` -- NIP-62 (kind 62): deletes the account's events up to the request and the gift wraps addressed to it, and keeps them out (`relay.vanished`). A request has its own path past the space membership gate, so one with an `h` tag is refused: keep that. Requests stored before the relay acted on them are honoured at start. Relay events only: the backend's own tables are cleared by `DELETE /account`.
 - `music/` -- Custom music event kind handling
 
 ## Key Architecture Patterns
@@ -204,7 +209,7 @@ Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (
 Spaces run in three modes side-by-side, gated by one client predicate (`features/spaces/spaceType.ts` → `isBackendBacked`): **Platform** (backend `app.*`), **Decentralized A-lite** (Platform space on a creator-chosen `hostRelay`), **NIP-29-native** (relay-only, no backend). `space.id` IS a NIP-29 group id and chat targets an arbitrary `hostRelay`. See `docs/DECENTRALIZED_SPACES.md`.
 
 ### Encrypted Spaces (provisional, default-off feature)
-A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts`, the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
+A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.md`): chat travels as kind **4290** sealed events under a per-epoch space key handed out in kind **4291** key grants; the codec is `packages/core/src/crypto/spaceKeys.ts` (imported only as `@ishtarservices/core/space-keys`; never re-export it from the package index, which puts it in the startup chunk), the contract constants `packages/shared-types/src/spaceE2ee.ts`. Load-bearing rules:
 - **Epoch keys NEVER touch Redux or IndexedDB** — only the keyring's memory + the keychain (`secretStore`). `spaceE2eeSlice` holds non-secret state only.
 - **Never publish plaintext content with an encrypted space's `h` tag.** `publish.ts` refuses to sign it; send through `sealForSpace`. The pipeline ignores plaintext kind 9 received there.
 - **The key reconcile acts on the authority's roster fetched at that moment** (`freshRoster.ts`), never the cached `memberPubkeys`, and on the key holders the relay serves (`freshHolders.ts`), never a local note.
@@ -226,6 +231,19 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **New modal** → export it through `withModalBoundary(Inner, "label")` (`components/ui/withModalBoundary.tsx`); its fallback is a dismissible dialog.
 - **Crash log** (`lib/crash/`): a bounded, redacted ring buffer in `localStorage["wired:crashlog"]`, fed by boundaries and by global `error` / `unhandledrejection` handlers, surfaced only through "Copy diagnostics" (fallback UI + Settings → App) and `wiredDebug.crashes()`. It stays on the device. Records are built from an `Error`'s name, message and stack only and pass through `redact.ts`; never add props, state or event data to a record, and `label` must be a constant.
 - **Dev fault injection**: `wiredDebug.crash("<scope>:<label>", { id })` makes that boundary's content throw; `wiredDebug.crash()` disarms. Compiled out of production builds.
+
+### Untrusted Media and Embeds (Client)
+- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. The cover must not hide who posted: where the covered part is what names the author, pass that as `whileCovered`. A warning is the tag or its `L`/`l` label form (`contentWarningOf`), and a chat message is flagged when it or its edit is (`withEditTags`). Add a new view to `contentWarningSites.test.tsx`.
+- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`. Give it every URL the children may load (`url` plus `also`: other pictures, poster, fallback copies): the button names their hosts, and the click counts for those URLs only. With the setting off, `useMediaFallback` skips the author's own server list, which no button named. Pictures a post brings along (custom emoji, music, invite and link covers) show their placeholder instead; add new ones to `postCovers.test.tsx`.
+- **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
+- **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
+
+### Mutes, Reports and the Person's Own Lists (Client)
+- **One check decides what a mute hides**: `mutedBy` in `lib/content/muted.ts` (accounts, threads, hashtags, words; never the person's own posts). Never hide something by comparing against `identity.muteList` yourself. A feed, a search, a notification and an AI context leave out what it names; the space feeds get that from `spaceSelectors.ts`. A conversation (chat, DMs, threads, quotes, a profile) wraps the event in `<Muted event={event}>` (`components/content/Muted.tsx`), outside its `ContentWarning`: a line with "Show" takes its place, so the answers to it stay reachable. A track, album or playlist that is named by its address goes in `<MutedRelease address={…}>`, a list of them judges `writtenRelease(…)`, and what was written with a zap comes from `useZaps`. Add a new view to `mutedSites.test.tsx`.
+- **A list of replies goes through `useReplyFold`** (`components/content/ReplyFold.tsx`): replies of people the reader does not follow wait behind a button. What answers the reader, what somebody the reader knows has answered, and what the members of a space say there is always shown. The rule is `foldReplies` in `lib/content/replies.ts`; it knows nothing of mutes, so a muted reply still gets its line. Ask relays for the replies with `replyFilters` (same file): in the middle of a conversation, an answer names the root and not the note that is open.
+- **A mute is changed only through `setMuted`** (`features/mutes/`). It shows the change at once, saves it, and takes it back with a word to the person when it could not be saved.
+- **A list that other clients write too is changed, never rebuilt** (kinds 10000 and 10001, through `changeOwnList` in `lib/nostr/ownListWrite.ts`): it reads the newest signed copy from the relays, changes the one entry, keeps everything else as it is (unknown tags, relay hints, the encrypted half), runs one change at a time, and publishes nothing when the read failed. A list that was not found while one of its relays was silent is unknown, not empty: none is started over then (`refuseIfUnknown`). The newest copy is kept on the device, never replaced there by an older one, and taken in at login before a relay is asked (`takeOwnList` in `lib/nostr/ownLists.ts`). An entry of the encrypted half never moves to the public tags. Everything that writes such a list is one lazy chunk, `lib/nostr/ownListWriters.ts`: name a new writer `<list>ListWrite.ts` and export it there.
+- **A report (kind 1984) goes to the app relay and nowhere else.** It says who reported whom, and that relay shows it to its author and the moderators only. `useReport()` opens the dialog, and only `sendReport` (`features/reports/`) sends one: ids, never the reported text, and no `h` tag. Never give one to `signAndPublish` or to the default relays.
 
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
@@ -290,11 +308,13 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - **Labelled links in articles and AI answers** follow the same rule through `lib/content/remarkRealHost.ts`: a label that reads as another site's address gets the real host printed after it. A new markdown view needs the plugin too. An embed card (`lib/content/embedPatterns.ts`) is made only for a URL whose own host is the platform's.
 - **LiveKit**: feature code imports from `lib/webrtc/livekit.ts`, never from `livekitClient.ts`. The facade answers "no room" until something connects and loads the SDK on the first `connectToRoom`. Room listeners live in `lib/webrtc/roomEvents.ts`; the sync E2EE capability check is `lib/webrtc/e2ee/support.ts` (a test keeps it equal to the SDK's).
 - **Playback** is driven by `AudioEngine` in `app/Layout.tsx`, not by the (lazy) playback bar, so a track never waits for the bar's chunk.
-- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown.
+- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown, except the icons that several of them share (`icons`).
 
 ### State Management (Client)
 - Redux is the single source of truth for all UI state
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
+- **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
+- **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
@@ -331,9 +351,11 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 ## Nostr Protocol Notes
 
 - Use the `mcp__nostrbook` tools to look up NIP specs, event kinds, and tag definitions
-- Event kinds used: 0, 1, 3, 7, 9, 20, 22, 34235/34236, 30023, 30311, 1311, 1059/13/14 (NIP-17), 9734/9735 (NIP-57 zaps), 13194/23194/23195/23196/23197 (NIP-47 NWC), 24133 (NIP-46), 10000, 10002, 10009, 10063, 22242, 24242, 27235, 30078 (NIP-78 — also decentralized-space layout/relay-set overlays), 31683/33123/30119 (music), 39000-39002 + 9000-9022 (NIP-29), 4290/4291 (encrypted spaces, provisional). Full table in README/ARCHITECTURE.
+- Event kinds used: 0, 1, 3, 7, 9, 20, 22, 34235/34236, 30023, 30311, 1311, 1059/13/14 (NIP-17), 1984 (NIP-56 reports), 9734/9735 (NIP-57 zaps), 13194/23194/23195/23196/23197 (NIP-47 NWC), 24133 (NIP-46), 10000, 10002, 10009, 10063, 22242, 24242, 27235, 30078 (NIP-78 — also decentralized-space layout/relay-set overlays), 31683/33123/30119 (music), 39000-39002 + 9000-9022 (NIP-29), 4290/4291 (encrypted spaces, provisional). Full table in README/ARCHITECTURE.
 - Adding a new kind has many touch-points (`EVENT_KINDS`, routes, filterBuilder, the `indexEvent` switch in `lib/nostr/pipeline/indexEvent.ts`, slices, render components) — load the `nostr-kind-rendering` skill; a missed step means the event silently never appears.
 - Bootstrap relays: `wss://relay.damus.io`, `wss://nos.lol`
+- **A note or repost also goes to the people it names.** When a kind 1, 6 or 16 goes to the default relays, `signAndPublish` hands it to `lib/nostr/inboxRelays.ts` (lazy), which brings a copy to relays those people read from (their kind 10002). Nobody waits for that and nobody is told if it fails. Each copy gets a short connection of its own, never one from `relayManager.connectPeer`: those carry gift wraps, and nothing on them may name the sender. An event for named relays or a space, or a private one, is never brought anywhere. A deletion passes the tags of what it deletes as `notify`, so that it reaches the same relays.
+- **A repost is for public notes.** It has the whole original inside, so `publish.ts` signs a kind 6 or 16 only when the original has no valued `h` or `visibility` tag, or when the repost carries the same ones itself. Offer no Repost where the original has one: the note-action hooks give no `repost` there, and `NoteActionBar` then shows no button.
 - Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`
 
 ## Dependencies of Note

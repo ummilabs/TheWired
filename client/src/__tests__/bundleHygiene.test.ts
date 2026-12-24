@@ -243,6 +243,47 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   });
 });
 
+describe("the report dialog stays out of the startup bundle", () => {
+  it("is loaded in one place, on demand", () => {
+    const isDialog = (s: string) => s.endsWith("/ReportDialog");
+    const provider = "features/reports/ReportProvider.tsx";
+    expect(offenders(isDialog, () => false)).toEqual([]);
+    expect(dynamicOffenders(isDialog, (rel) => rel === provider)).toEqual([]);
+    const file = FILES.find((f) => f.rel === provider);
+    expect(file && dynamicImports(file.text)).toContain("./ReportDialog");
+  });
+
+  it("is the only one that sends a report", () => {
+    const isSender = (s: string) => s.endsWith("/sendReport");
+    expect(offenders(isSender, (rel) => rel === "features/reports/ReportDialog.tsx")).toEqual([]);
+    expect(dynamicOffenders(isSender, () => false)).toEqual([]);
+  });
+});
+
+describe("what writes the person's own lists stays out of the startup bundle", () => {
+  // `ownListWriters` is loaded with the first change, or for the encrypted half
+  // of a list. A writer is named for its list: muteListWrite, pinListWrite.
+  const isWriter = (s: string) => /(^|\/)(\w+ListWrite|ownListWriters|privateHalf)$/.test(s);
+  const inChunk = (rel: string) => rel === "lib/nostr/ownListWriters.ts" || rel.endsWith("ListWrite.ts");
+
+  it("the scanner sees them", () => {
+    expect(offenders(isWriter, () => false).length).toBeGreaterThan(3);
+    expect(dynamicOffenders(isWriter, () => false).length).toBeGreaterThan(1);
+  });
+
+  it("only they import each other: everything else loads them on demand", () => {
+    expect(offenders(isWriter, inChunk)).toEqual([]);
+  });
+});
+
+describe("bringing a note to the people it names stays out of the startup bundle", () => {
+  it("publish.ts loads it on demand, and nothing else does", () => {
+    const isInbox = (s: string) => /(^|\/)inboxRelays$/.test(s);
+    expect(offenders(isInbox, () => false)).toEqual([]);
+    expect(dynamicOffenders(isInbox, (rel) => rel === "lib/nostr/publish.ts")).toEqual([]);
+  });
+});
+
 describe("block markdown for messages stays out of the startup bundle", () => {
   // Chat is the landing view and most messages have no heading, list, quote
   // or masked link. RichContent tests a message for those marks and loads the
@@ -347,6 +388,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 

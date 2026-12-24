@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -49,9 +50,10 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   }, [pubkey]);
 
   const openZap = useCallback((t: ZapTarget) => setTarget(t), []);
+  const value = useMemo(() => ({ openZap }), [openZap]);
 
   return (
-    <ZapContext.Provider value={{ openZap }}>
+    <ZapContext.Provider value={value}>
       {children}
       {target && (
         <ZapModal target={target} onClose={() => setTarget(null)} />

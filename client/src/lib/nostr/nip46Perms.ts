@@ -65,6 +65,7 @@ const KIND_LABELS: Record<number, string> = {
   0: "a profile update",
   3: "a change to who you follow",
   5: "a deletion",
+  1984: "a report",
   10000: "a change to your mute list",
   10002: "a change to your relay list",
   10050: "a change to your DM relays",

@@ -1,11 +1,12 @@
 use axum::{
     extract::{connect_info::ConnectInfo, FromRequest, Request, State, WebSocketUpgrade},
-    http::{header, Method},
+    http::{header, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Json, Router,
 };
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -16,14 +17,17 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::config::Config;
 use crate::connection;
 use crate::db::Db;
-use crate::nostr::event::Event;
+use crate::protocol::conn_slots::ConnSlot;
+use crate::protocol::live::LiveSender;
+use crate::protocol::runtime::Runtime;
 use crate::relay_identity::RelayIdentity;
 
 pub struct AppState {
     pub pool: Db,
     pub config: Config,
-    pub broadcast_tx: broadcast::Sender<Event>,
+    pub broadcast_tx: LiveSender,
     pub relay_identity: RelayIdentity,
+    /// Open sockets (`protocol::conn_slots`), capped by `RELAY_MAX_CONNECTIONS`.
     pub active_connections: AtomicUsize,
     /// The relay's canonical WebSocket URL (logs, NIP-11).
     pub relay_url: String,
@@ -43,9 +47,10 @@ pub struct AppState {
     pub hosted_only: bool,
     /// In `hosted_only` mode, the only pubkey allowed to create groups (9007).
     pub owner_pubkey: Option<String>,
-    /// Live connections per client IP (per-IP cap, `RELAY_MAX_CONNS_PER_IP`).
+    /// Live connections per client address (`conn_slots::client_key`: IPv6 by
+    /// the /64), capped by `RELAY_MAX_CONNS_PER_IP`.
     pub ip_conns: std::sync::Mutex<HashMap<IpAddr, usize>>,
-    /// Last connect time per client IP, for the rate limiter's cold-start
+    /// Last connect time per client address, for the rate limiter's cold-start
     /// allowance: granted only to the first connection an IP opens within a
     /// rate window, so a reconnect loop cannot mint a fresh allowance per
     /// socket. Entries older than a window are pruned on every connect.
@@ -67,6 +72,8 @@ pub struct AppState {
     /// [`COMMUNITY_REFRESH_INTERVAL`] while the policy is `community`,
     /// primed at boot; a failed refresh keeps the previous set.
     pub community: std::sync::RwLock<Option<std::collections::HashSet<String>>>,
+    /// Per-pubkey budgets and the stop signal.
+    pub runtime: Runtime,
 }
 
 impl AppState {
@@ -97,7 +104,7 @@ impl AppState {
 
     /// Every address this relay answers to, for recognising itself in a
     /// stored relay list: the NIP-42 allow-set plus `PUBLIC_RELAY_URL`.
-    fn own_relay_urls(&self) -> Vec<String> {
+    pub(crate) fn own_relay_urls(&self) -> Vec<String> {
         let mut urls = self.auth_relay_urls.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(public) = &self.config.public_relay_url {
             urls.push(public.clone());
@@ -172,6 +179,14 @@ pub struct Metrics {
     pub wrap_gate_would_deny_reqs: AtomicU64,
     /// Events from clients refused because their kind is in `RELAY_BLOCKED_KINDS`.
     pub blocked_kind_refused: AtomicU64,
+    /// Events refused because their key was over `RELAY_PUBKEY_RATE_MAX_EVENTS`.
+    pub pubkey_rate_limited: AtomicU64,
+    /// Upgrades refused because the relay holds `RELAY_MAX_CONNECTIONS` sockets.
+    pub connections_refused: AtomicU64,
+    /// Sockets refused because their address holds `RELAY_MAX_CONNS_PER_IP`.
+    pub ip_connections_refused: AtomicU64,
+    /// Connections dropped because the client stopped reading.
+    pub send_timeouts: AtomicU64,
 }
 
 /// NIP-40 sweep cadence.
@@ -211,6 +226,7 @@ pub fn spawn_shadow_refresh(state: Arc<AppState>) -> tokio::task::JoinHandle<()>
 /// sweep runs at boot.
 pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        crate::nostr::vanish::honour_stored(&state).await;
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         loop {
             interval.tick().await;
@@ -232,10 +248,96 @@ pub fn spawn_sweeper(state: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
+/// Resolves when the process is asked to stop: SIGTERM (what an orchestrator
+/// sends before it kills) or Ctrl-C.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            // No handler could be installed: this one never fires.
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let term = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "Cannot listen for SIGTERM; it will end the relay without a graceful stop");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = term => {}
+    }
+}
+
+/// How long a stop waits for the database pool after the sockets are gone.
+const POOL_CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// How often a stop looks whether the last connection has ended.
+const DRAIN_POLL: Duration = Duration::from_millis(20);
+
+/// Serve `listener` until `shutdown` resolves, then stop: no new connections,
+/// a close frame on every open socket, and at most `deadline` for all of it.
+/// axum's own graceful shutdown does not know upgraded sockets, so those are
+/// told through [`Runtime::stopping`] and waited for by count.
+async fn serve_until(
+    state: Arc<AppState>,
+    listener: tokio::net::TcpListener,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+    deadline: Duration,
+) -> std::io::Result<()> {
+    let stopping = state.runtime.stopping.clone();
+    let mut stopped = stopping.subscribe();
+    let service = build_app(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let server = axum::serve(listener, service).with_graceful_shutdown(async move {
+        shutdown.await;
+        stopping.send_replace(true);
+    });
+    let served = async {
+        server.await?;
+        while state.active_connections.load(Ordering::Relaxed) > 0 {
+            tokio::time::sleep(DRAIN_POLL).await;
+        }
+        Ok(())
+    };
+    let out_of_time = async {
+        let _ = stopped.wait_for(|s| *s).await;
+        tokio::time::sleep(deadline).await;
+    };
+    tokio::select! {
+        result = served => result,
+        _ = out_of_time => {
+            tracing::warn!(
+                connections = state.active_connections.load(Ordering::Relaxed),
+                "Shutdown deadline reached with connections still open"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// Run the relay until the process ends.
 pub async fn run(config: Config, pool: Db) -> anyhow::Result<()> {
+    run_until(config, pool, std::future::pending()).await
+}
+
+/// Run the relay until `shutdown` resolves, then stop within
+/// `RELAY_SHUTDOWN_TIMEOUT_SECS`.
+pub async fn run_until(
+    config: Config,
+    pool: Db,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
     let port = config.port;
 
-    let (broadcast_tx, _) = broadcast::channel::<Event>(config.broadcast_capacity.max(1));
+    let (broadcast_tx, _) = broadcast::channel(config.broadcast_capacity.max(1));
 
     let relay_identity = RelayIdentity::new(config.relay_secret_key.clone(), &config.rust_env);
 
@@ -297,28 +399,36 @@ pub async fn run(config: Config, pool: Db) -> anyhow::Result<()> {
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
         community: std::sync::RwLock::new(None),
+        runtime: Runtime::default(),
     });
 
-    let _sweeper = spawn_sweeper(state.clone());
-    let _shadow_refresh = spawn_shadow_refresh(state.clone());
+    let mut background = vec![spawn_sweeper(state.clone()), spawn_shadow_refresh(state.clone())];
     tracing::info!(policy = ?state.config.firehose_policy, "Firehose policy");
-    let _community_refresh = if state.config.firehose_policy == crate::nostr::firehose::FirehosePolicy::Community {
+    if state.config.firehose_policy == crate::nostr::firehose::FirehosePolicy::Community {
         // Primed before the first REQ so the firehose is never empty for
         // want of a set; the table keeps the previous run's set across a
         // restart either way.
         state.refresh_community().await;
-        Some(spawn_community_refresh(state.clone()))
-    } else {
-        None
-    };
+        background.push(spawn_community_refresh(state.clone()));
+    }
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{}", port)).await?;
     tracing::info!("Relay listening on 0.0.0.0:{}", port);
-    axum::serve(
-        listener,
-        build_app(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await?;
+    let deadline = Duration::from_secs(state.config.shutdown_timeout_secs);
+    let served = serve_until(state.clone(), listener, shutdown, deadline).await;
+    for task in background {
+        task.abort();
+    }
+    match &state.pool {
+        // Let running statements finish, so the server sees a clean goodbye.
+        Db::Pg(pool) => {
+            let _ = tokio::time::timeout(POOL_CLOSE_TIMEOUT, pool.close()).await;
+        }
+        #[cfg(feature = "embedded")]
+        Db::Sqlite(_) => {}
+    }
+    served?;
+    tracing::info!("Relay stopped");
     Ok(())
 }
 
@@ -401,7 +511,8 @@ impl EmbeddedRelay {
         format!("ws://{}", std::net::SocketAddr::new(ip, self.addr.port()))
     }
 
-    /// Signal graceful shutdown and await the server task.
+    /// Close every open socket and await the server task
+    /// ([`EMBEDDED_SHUTDOWN_TIMEOUT`] at most).
     pub async fn stop(mut self) {
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
@@ -410,6 +521,11 @@ impl EmbeddedRelay {
         let _ = self.join.await;
     }
 }
+
+/// How long [`EmbeddedRelay::stop`] waits for open sockets: the app is
+/// closing, or the person pressed Stop.
+#[cfg(feature = "embedded")]
+const EMBEDDED_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Start an embedded relay bound to **loopback only** (`127.0.0.1`), backed by
 /// `db` (a `Db::Sqlite`). `port = 0` lets the OS choose a free port — read it
@@ -428,7 +544,7 @@ pub async fn run_embedded(
     owner_pubkey: Option<String>,
     bind_lan: bool,
 ) -> anyhow::Result<EmbeddedRelay> {
-    let (broadcast_tx, _) = broadcast::channel::<Event>(Config::default().broadcast_capacity);
+    let (broadcast_tx, _) = broadcast::channel(Config::default().broadcast_capacity);
     let relay_identity = RelayIdentity::new(relay_secret_key, "development");
     let pubkey = relay_identity.pubkey.clone();
 
@@ -490,20 +606,17 @@ pub async fn run_embedded(
         metrics: Metrics::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
         community: std::sync::RwLock::new(None),
+        runtime: Runtime::default(),
     });
 
     let sweeper = spawn_sweeper(state.clone());
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
     let server_state = state.clone();
     let join = tokio::spawn(async move {
-        let server = axum::serve(
-            listener,
-            build_app(server_state).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
+        let stop = async move {
             let _ = shutdown_rx.await;
-        });
-        if let Err(e) = server.await {
+        };
+        if let Err(e) = serve_until(server_state, listener, stop, EMBEDDED_SHUTDOWN_TIMEOUT).await {
             tracing::error!(error = %e, "Embedded relay server error");
         }
     });
@@ -651,7 +764,11 @@ async fn root_handler(
     // Otherwise, attempt WebSocket upgrade
     match WebSocketUpgrade::from_request(req, &*state).await {
         Ok(ws) => {
-            let broadcast_rx = state.broadcast_tx.subscribe();
+            // The relay-wide cap, before the upgrade: a refusal costs one HTTP
+            // answer and no socket.
+            let Some(slot) = ConnSlot::reserve(&state, client_ip) else {
+                return at_capacity(&state);
+            };
             tracing::debug!(remote = %addr, "WebSocket upgrade");
             let resp: Response = ws
                 // Cap what tungstenite will buffer for one message / one frame
@@ -661,14 +778,26 @@ async fn root_handler(
                 // memory (security audit 2026-10).
                 .max_message_size(connection::MAX_MESSAGE_SIZE)
                 .max_frame_size(connection::MAX_MESSAGE_SIZE)
+                // Allocated per socket up front (the default is 128 KiB), and
+                // most frames from a client are a few hundred bytes.
+                .read_buffer_size(16 * 1024)
                 .on_upgrade(move |socket| {
-                    connection::handle_connection(socket, state, broadcast_rx, addr, client_ip, client)
+                    connection::handle_connection(socket, state, slot, addr, client_ip, client)
                 })
                 .into_response();
             resp
         }
         Err(_) => nip11_response(&state).into_response(),
     }
+}
+
+/// The answer to an upgrade when every place is taken (`RELAY_MAX_CONNECTIONS`).
+fn at_capacity(state: &AppState) -> Response {
+    state.metrics.connections_refused.fetch_add(1, Ordering::Relaxed);
+    if state.runtime.should_log_refusal(std::time::Instant::now()) {
+        tracing::warn!(max = state.config.max_connections, "Connection limit reached; refusing new connections");
+    }
+    (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "30")], "relay is at capacity\n").into_response()
 }
 
 /// Resolve the client IP: the peer address, or the first `X-Forwarded-For`
@@ -698,11 +827,12 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
         "pubkey": state.relay_identity.pubkey,
         // 17/44/59: NIP-17 DMs with the kind-1059 recipient gate (§7.1);
         // 40: expiration honoured + swept; 77: negentropy reconciliation.
-        "supported_nips": [1, 2, 9, 11, 17, 29, 40, 42, 44, 50, 59, 77],
+        "supported_nips": [1, 2, 9, 11, 17, 29, 40, 42, 44, 50, 59, 62, 77],
         "software": "thewired-relay",
         "version": env!("CARGO_PKG_VERSION"),
         "limitation": {
             "max_subscriptions": 100,
+            "max_subid_length": crate::protocol::handler::MAX_SUB_ID_LEN,
             // Must match the enforced cap in handler.rs (MAX_FILTERS) so clients
             // that respect NIP-11 don't build REQs the relay then rejects.
             "max_filters": 16,
@@ -737,7 +867,7 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
     // Community size: 0 while no set is loaded (policy `all`, or not yet primed).
     let community = state.community.read().map(|c| c.as_ref().map_or(0, |s| s.len())).unwrap_or(0);
     format!(
-        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\n",
+        "relay_connections_active {}\nrelay_broadcast_lagged_connections_total {}\nrelay_broadcast_skipped_events_total {}\nrelay_rate_limited_frames_total {}\nrelay_wrap_intake_refused_total {}\nrelay_wrap_intake_would_refuse_total {}\nrelay_community_authors {}\nrelay_wrap_gate_would_deny_total {}\nrelay_wrap_gate_would_deny_reqs_total {}\nrelay_blocked_kind_refused_total {}\nrelay_pubkey_rate_limited_total {}\nrelay_connections_refused_total {}\nrelay_ip_connections_refused_total {}\nrelay_send_timeouts_total {}\n",
         state.active_connections.load(Ordering::Relaxed),
         m.broadcast_lagged_connections.load(Ordering::Relaxed),
         m.broadcast_skipped_events.load(Ordering::Relaxed),
@@ -748,5 +878,9 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         m.wrap_gate_would_deny.load(Ordering::Relaxed),
         m.wrap_gate_would_deny_reqs.load(Ordering::Relaxed),
         m.blocked_kind_refused.load(Ordering::Relaxed),
+        m.pubkey_rate_limited.load(Ordering::Relaxed),
+        m.connections_refused.load(Ordering::Relaxed),
+        m.ip_connections_refused.load(Ordering::Relaxed),
+        m.send_timeouts.load(Ordering::Relaxed),
     )
 }

@@ -9,11 +9,11 @@ mod common;
 use common::{make_app_state, setup_test_pool, sign_event, TestIdentity};
 use std::collections::HashSet;
 use std::sync::Arc;
-use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -24,7 +24,7 @@ fn now() -> i64 {
 
 async fn send(
     state: &Arc<AppState>,
-    tx: &broadcast::Sender<Event>,
+    tx: &LiveSender,
     subs: &Arc<Mutex<SubscriptionManager>>,
     msg: &str,
 ) -> Vec<serde_json::Value> {

@@ -21,7 +21,7 @@ import {
   generateSpaceIdSalt,
   type GrantVerdict,
   type OpenedGrant,
-} from "@ishtarservices/core";
+} from "@ishtarservices/core/space-keys";
 import type { SpaceEpochInfo, SpaceHistoryPolicy } from "@ishtarservices/shared-types";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils";
 import { store } from "@/store";

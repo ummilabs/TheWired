@@ -1,6 +1,7 @@
 import { useState, useCallback } from "react";
 import { Lock, Trash2, Pin, Link2, Check, Repeat2, Quote, Zap } from "lucide-react";
 import type { MusicAnnotation } from "@/types/music";
+import { ClickToLoad } from "@/components/media/ClickToLoad";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
 import { useZap } from "@/features/wallet/WalletProvider";
@@ -43,26 +44,18 @@ function AnnotationContent({ content }: { content: string }) {
       )}
       {mediaUrls.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
-          {mediaUrls.map((url) =>
-            IMAGE_EXTS.test(url) ? (
-              <img
-                key={url}
-                src={url}
-                alt=""
-                className="max-h-48 rounded-lg object-contain"
-                loading="lazy"
-              />
-            ) : (
-              <video
-                key={url}
-                src={url}
-                controls
-                playsInline
-                preload="metadata"
-                className="max-h-48 rounded-lg bg-black"
-              />
-            ),
-          )}
+          {mediaUrls.map((url) => {
+            const isImage = IMAGE_EXTS.test(url);
+            return (
+              <ClickToLoad key={url} url={url} what={isImage ? "image" : "video"}>
+                {isImage ? (
+                  <img src={url} alt="" className="max-h-48 rounded-lg object-contain" loading="lazy" />
+                ) : (
+                  <video src={url} controls playsInline preload="metadata" className="max-h-48 rounded-lg bg-black" />
+                )}
+              </ClickToLoad>
+            );
+          })}
         </div>
       )}
     </div>
