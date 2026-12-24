@@ -23,6 +23,10 @@ system notification. Two more flags shape delivery: `silent` (listed only: no
 toast, no system notification) and `ephemeral` (feedback on the person's own
 action; never saved, removed when not shown).
 
+A toast that runs out or is closed was not read: only the toast goes, and the
+entry stays unread in the bell until it is opened. The one exception is an
+`ephemeral` entry, which the bell never lists.
+
 **Grouping.** An entry with a `groupKey` folds into the unread entry with the
 same key: one "Ada and 3 others reacted to your note", one "4 new replies in a
 thread you follow". The folded entry keeps a count, the newest actors and the
@@ -84,7 +88,19 @@ and sounds. The bell and the icon still count what arrives.
   keep `published_at` across edits (never believed later than the version). A subscribed author's track is announced as their
   release instead. The host relay is asked for h-tagged articles on the same
   background subscription that carries the space's chat and music.
-- DMs, friend requests, music updates of saved items: unchanged.
+- **DMs**: one entry per message, filed under its conversation (a room's
+  messages under the room). None for a muted conversation, nor for the one
+  open in front of the person. A conversation left open while the window is
+  hidden or another app is in front is not being looked at, so its messages
+  are announced and count as unread; both clear when the person is back and
+  the list is at its end. An entry that shows the text of a disappearing
+  message carries its `expiresAt` and leaves the bell with it.
+- **Friend requests and their answers**: one id per request or answer (its
+  rumor id), so a relay that sends one again brings nothing back and the next
+  one is announced. Someone who asks again while the first is unread keeps one
+  entry. An answer more than two days older than the app's start (a new device
+  reading the history) is listed as read.
+- Music updates of saved items: unchanged.
 
 `notificationEvaluator.ts` (startup bundle) only decides whether an event may
 concern the person and forwards it; the judging code is a lazy chunk.
@@ -111,7 +127,8 @@ and a relay given up on this session never answer.
 
 A zap receipt counts only when its embedded request is validly signed by the
 zapper, the amounts agree, and the receipt is signed by the provider behind
-my own Lightning address. While only a saved copy of my profile is known
+my own Lightning address (`lib/lightning/verifiedZap.ts`, the check behind the
+zap numbers too). While only a saved copy of my profile is known
 (the relays have not answered for it yet), an unclear receipt is held, for at
 most ten minutes, rather than dropped.
 
@@ -205,6 +222,31 @@ one every two seconds.
 `activity/`, `subscriptions/` and `osNotify.ts` are lazy chunks;
 `bundleHygiene.test.ts` fails on a static import that would pull them into
 startup.
+
+## Server pushes
+
+What the backend sends to a phone or a closed browser is planned in
+`services/backend` (`planNotifications.ts`, `notificationDispatcher.ts`), apart
+from everything above.
+
+- **Mute list.** A push is not queued for someone whose NIP-51 mute list (kind
+  10000) names the person who acted (`p`), a note it points at (`e`), one of
+  its hashtags (`t`) or a word in its text or a zap's comment (`word`). Only the
+  public tags of a list published to our relay count: the server cannot read
+  the encrypted part.
+  A DM is never held back by it, because the server does not know who wrote it.
+  If the lookup fails, the push goes out.
+- **Retries.** A failed push is tried five times at most (30 s, then 1, 2 and 4
+  minutes apart; a DM starts at 3 s), and only for the devices that missed it.
+  A request that timed out may have arrived, so it is tried once more and no
+  further.
+- **Reposts** have their own preference, `reposts`. Nothing is pushed until a
+  client sends it as `true`, because an app may have a switch for them the
+  server was never told about. Until one sends it, the server answers `null`,
+  not `false`: nobody chose it, so a client that adopts the server's
+  preferences keeps its own.
+- **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
+- **Devices.** `POST /push/devices` takes Expo tokens only.
 
 ## Known gaps
 

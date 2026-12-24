@@ -6,6 +6,7 @@
  *
  * Needs Postgres `thewired_test`; Redis and Meilisearch are the setup mocks.
  */
+import type { IngestSocket } from "../../src/workers/relayConnectionManager.js";
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { randomUUID } from "node:crypto";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
@@ -128,7 +129,6 @@ describe("relay connection manager metrics", () => {
 
   beforeEach(() => {
     MockWebSocket.instances = [];
-    vi.stubGlobal("WebSocket", MockWebSocket);
     process.env.INGEST_REFRESH_MS = "40";
     process.env.INGEST_RECONNECT_MS = "30";
     for (const m of [
@@ -151,7 +151,10 @@ describe("relay connection manager metrics", () => {
 
   async function start() {
     const { startRelayIngester } = await import("../../src/workers/relayConnectionManager.js");
-    const handle = startRelayIngester({ dialGuard: async (url) => ({ ok: true, url }) });
+    const handle = startRelayIngester({
+      dialGuard: async (url) => ({ ok: true, url }),
+      openSocket: (url) => new MockWebSocket(url) as unknown as IngestSocket,
+    });
     stop = handle.stop;
   }
   const sockets = (url: string) => MockWebSocket.instances.filter((w) => w.url === url);

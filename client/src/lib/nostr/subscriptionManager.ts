@@ -4,6 +4,7 @@ import { relayManager, isIndexerSafe, INDEXER_URL_SET } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { processIncomingEvent } from "./eventPipeline";
 import { SUBSCRIPTION } from "./constants";
+import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
 const log = createLogger("sub");
@@ -70,8 +71,8 @@ class SubscriptionManagerImpl {
     /** EOSE backstop timeout (ms). Defaults to EOSE_TIMEOUT_MS; pagination passes
      *  a longer value so a slow relay doesn't falsely report "done". */
     timeoutMs?: number;
-    /** A request the user is waiting on (see SubscribeOptions.priority). */
-    priority?: boolean;
+    /** Who gets a slot first on a full relay (see SubClass). */
+    priority?: SubClass;
   }): string {
     const id = nanoid(SUBSCRIPTION.MAX_SUB_ID_LENGTH);
     // Normalize so the EOSE quorum keys match relayManager's connection keys —
@@ -189,7 +190,7 @@ class SubscriptionManagerImpl {
     filters: NostrFilter[];
     relayUrls?: string[];
     timeoutMs?: number;
-    priority?: boolean;
+    priority?: SubClass;
   }): Promise<EoseInfo> {
     return new Promise((resolve) => {
       // onEOSE can run before subscribe() has returned the id (a relay that

@@ -312,19 +312,23 @@ jobs:
           mapfile -d '' files < <(find "$BUNDLE_DIR" \
             -path "$BUNDLE_DIR/appimage/tools" -prune -o \
             -type f \( \
-              -name "*.AppImage" -o -name "*.deb" -o \
+              -name "*.AppImage" -o -name "*.deb" -o -name "*.rpm" -o \
               -name "*.AppImage.tar.gz" -o -name "*.sig" \
             \) -print0)
 
-          appimages=0
-          for f in "${files[@]}"; do
-            case "$f" in *.AppImage) appimages=$((appimages + 1)) ;; esac
+          # One of each. Releases up to 0.8.3 went out with the .rpm's signature
+          # and without the .rpm.
+          for ext in AppImage deb rpm; do
+            found=0
+            for f in "${files[@]}"; do
+              case "$f" in *."$ext") found=$((found + 1)) ;; esac
+            done
+            if [ "$found" -ne 1 ]; then
+              echo "::error::expected exactly one .$ext to upload, found $found"
+              printf '  %s\n' "${files[@]}"
+              exit 1
+            fi
           done
-          if [ "$appimages" -ne 1 ]; then
-            echo "::error::expected exactly one .AppImage to upload, found $appimages"
-            printf '  %s\n' "${files[@]}"
-            exit 1
-          fi
 
           echo "=== Uploading ==="
           for f in "${files[@]}"; do

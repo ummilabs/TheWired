@@ -11,10 +11,12 @@ pub struct RelayIdentity {
 }
 
 impl RelayIdentity {
-    /// Create a relay identity from an optional hex-encoded secret key.
+    /// Create a relay identity from an optional hex-encoded secret key. An empty
+    /// one counts as none: compose passes an unset key on as "".
     /// In production (env == "production"), panics if no key is provided.
     /// In development, generates a random ephemeral key (without logging the secret).
     pub fn new(secret_key_hex: Option<String>, env: &str) -> Self {
+        let secret_key_hex = secret_key_hex.filter(|key| !key.trim().is_empty());
         let secret_key = if let Some(hex_str) = secret_key_hex {
             let bytes: [u8; 32] = hex::decode(hex_str.trim())
                 .expect("RELAY_SECRET_KEY must be valid hex")
@@ -90,5 +92,23 @@ impl RelayIdentity {
             content: content.to_string(),
             sig: sig_hex,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_key_counts_as_none() {
+        let first = RelayIdentity::new(Some(String::new()), "development");
+        let second = RelayIdentity::new(Some(" ".into()), "development");
+        assert_ne!(first.pubkey, second.pubkey, "each start generates its own key");
+    }
+
+    #[test]
+    #[should_panic(expected = "RELAY_SECRET_KEY is required in production")]
+    fn an_empty_key_is_refused_in_production() {
+        RelayIdentity::new(Some(String::new()), "production");
     }
 }

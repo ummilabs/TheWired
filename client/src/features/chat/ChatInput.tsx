@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
+import { useState, useRef, useCallback, useEffect, type FormEvent, type KeyboardEvent } from "react";
 import { Send, Paperclip, Check, Smile, BarChart3 } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Button } from "../../components/ui/Button";
@@ -8,6 +8,7 @@ import { AnchoredPopover } from "../../components/ui/AnchoredPopover";
 import { FormattingToolbar } from "../../components/content/FormattingToolbar";
 import { AttachmentPreview } from "../../components/chat/AttachmentPreview";
 import { GifPreview } from "../../components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker, LazyPollComposer } from "../../components/chat/lazyPickers";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { useMarkdownShortcuts } from "../../hooks/useMarkdownShortcuts";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
@@ -17,16 +18,6 @@ import { gifAttachment, type AttachmentMeta } from "../../lib/nostr/eventBuilder
 import type { NostrEvent } from "../../types/nostr";
 import type { GifItem } from "../../types/emoji";
 import type { EmojiSelectResult } from "../../components/chat/EmojiPicker";
-
-const LazyGifPicker = lazy(() =>
-  import("../../components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("../../components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
-const LazyPollComposer = lazy(() =>
-  import("../polls/PollComposer").then((m) => ({ default: m.PollComposer })),
-);
 
 interface ChatInputProps {
   onSend: (content: string, mentionPubkeys: string[], attachments?: AttachmentMeta[], emojiTags?: string[][]) => void;
@@ -398,12 +389,10 @@ export function ChatInput({
         onClose={() => setShowGifPicker(false)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[360px] h-[420px] max-h-(--popover-max-h,420px) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyGifPicker
-            onSelect={handleGifSelect}
-            onClose={() => setShowGifPicker(false)}
-          />
-        </Suspense>
+        <LazyGifPicker
+          onSelect={handleGifSelect}
+          onClose={() => setShowGifPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Poll Composer */}
@@ -413,15 +402,13 @@ export function ChatInput({
         onClose={() => setShowPollComposer(false)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[min(460px,calc(100vw-24px))] h-[320px] max-h-(--popover-max-h,90vh) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyPollComposer
-            onSubmit={(draft) => {
-              onCreatePoll?.(draft);
-              setShowPollComposer(false);
-            }}
-            onClose={() => setShowPollComposer(false)}
-          />
-        </Suspense>
+        <LazyPollComposer
+          onSubmit={(draft) => {
+            onCreatePoll?.(draft);
+            setShowPollComposer(false);
+          }}
+          onClose={() => setShowPollComposer(false)}
+        />
       </AnchoredPopover>
 
       {/* Emoji Picker */}
@@ -431,13 +418,11 @@ export function ChatInput({
         onClose={() => setShowEmojiPicker(false)}
         preferredSide="above"
       >
-        <Suspense fallback={<div className="w-[352px] h-[435px] max-h-(--popover-max-h,435px) rounded-xl border border-border bg-panel flex items-center justify-center"><div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" /></div>}>
-          <LazyEmojiPicker
-            spaceId={spaceId}
-            onEmojiSelect={handleEmojiPickerSelect}
-            onClose={() => setShowEmojiPicker(false)}
-          />
-        </Suspense>
+        <LazyEmojiPicker
+          spaceId={spaceId}
+          onEmojiSelect={handleEmojiPickerSelect}
+          onClose={() => setShowEmojiPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Attachment previews */}

@@ -33,7 +33,7 @@ import { loadOnboardingState } from "../../../features/onboarding/onboardingPers
 import { createLogger, shortKey } from "../../debug/logger";
 import { hydrateMediaPrefs, fetchMediaPrefs } from "../../media/mediaPrefs";
 import { ensureMediaGrant } from "../../media/mediaGrant";
-import { loginState } from "./state";
+import { loginState, startListener } from "./state";
 import { createSessionSigner, saveNip46Connection, type Nip46Connection } from "./signerSession";
 import { wireRelayStatusBridge } from "./relayBridge";
 import { ingestOwnProfileEvent, subscribeUserData, hydrateCachedUserLists } from "./userData";
@@ -170,7 +170,7 @@ export async function performLogin(
   // re-delivered events (which trigger evaluateCollaboratorNotification)
   // find existing notifications and skip them via addNotification dedup.
   await loadNotificationState();
-  loginState.cleanupNotificationPersistence = startNotificationPersistence();
+  startListener("notifications", startNotificationPersistence);
 
   // Step 7e: music subscriptions (own, tagged, shared-project) and library refills
   subscribeMusic(pubkey);
@@ -189,23 +189,22 @@ export async function performLogin(
   // This populates processedWrapIds so relay echoes are deduped and
   // messages keep their original display timestamps.
   await loadDMState();
-  loginState.cleanupDMPersistence = startDMPersistence();
+  startListener("dm", startDMPersistence);
 
   // Step 7f-a: Fetch relay-synced DM read state (NIP-78).
   // This populates lastReadTimestamps so re-fetched DMs after a cache clear
   // are correctly marked as already-read.
   loadDMReadState();
-  loginState.cleanupDMReadState = startDMReadStateSync();
+  startListener("dmReadState", startDMReadStateSync);
 
   // Step 7f-a2: Music library + folders sync with the account's other
   // devices (encrypted kind-30078 docs). After the DM bootstrap so a remote
   // signer serves DM unwraps first.
-  loginState.cleanupMusicLibrarySync?.();
-  loginState.cleanupMusicLibrarySync = startMusicLibrarySync(pubkey);
+  startListener("musicLibrary", () => startMusicLibrarySync(pubkey));
 
   // Step 7f-b: Load persisted friend requests from IndexedDB
   await loadFriendRequestState();
-  loginState.cleanupFriendRequestPersistence = startFriendRequestPersistence();
+  startListener("friendRequests", startFriendRequestPersistence);
 
   // Step 7f-c: Notification state already loaded in step 7d-b (before relay subs).
 
@@ -222,7 +221,7 @@ export async function performLogin(
   // Persist active space changes to IndexedDB for restore on next login/switch
   {
     let lastSpaceId = store.getState().spaces.activeSpaceId;
-    loginState.cleanupActiveSpacePersistence = store.subscribe(() => {
+    startListener("activeSpace", () => store.subscribe(() => {
       const current = store.getState().spaces.activeSpaceId;
       if (current !== lastSpaceId) {
         lastSpaceId = current;
@@ -230,7 +229,7 @@ export async function performLogin(
           saveUserState("active_space", current).catch(() => {});
         }
       }
-    });
+    }));
   }
 
   // Step 7g: gift-wrapped DMs (kind:1059)
@@ -244,8 +243,7 @@ export async function performLogin(
   try {
     const feed = await import("../../../features/notifications/activity/notificationFeed");
     if (store.getState().identity.pubkey === pubkey) {
-      loginState.cleanupNotificationFeed?.();
-      loginState.cleanupNotificationFeed = feed.startNotificationFeed(pubkey);
+      startListener("notificationFeed", () => feed.startNotificationFeed(pubkey));
     }
   } catch {
     // The chunk failed to load: the bell still gets everything else.
@@ -260,4 +258,10 @@ export async function performLogin(
   if (!onboardingState?.profileWizardCompleted) {
     store.dispatch(setShowProfileWizard(true));
   }
+
+  // Step 10: some time from now, take back what versions up to 0.8.3 left
+  // public about voice channels. Its own chunk.
+  void import("../../../features/voice/clearOldPresence")
+    .then((m) => m.clearOldPresenceLater(pubkey))
+    .catch(() => {});
 }

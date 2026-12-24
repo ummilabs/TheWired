@@ -8,6 +8,7 @@ import { createE2EEWorker } from "./e2eeWorker";
 import { installCallKeys } from "./callKeys";
 import { ChannelKeyManager } from "./channelKeys";
 import { registerMediaKeyReceiver } from "./mediaKeyInbox";
+import { voiceIdentity } from "@ishtarservices/core";
 import { sendMediaKey } from "./mediaKeySender";
 import { createLogger } from "@/lib/debug/logger";
 
@@ -43,7 +44,7 @@ export interface E2EESessionDeps {
   /** Channels: a participant's sender key was accepted and handed to the
    *  cryptor. The room uses it to retire a "could not decrypt" banner that
    *  the late key has just made untrue. */
-  onRemoteKeyInstalled?: (sender: string) => void;
+  onRemoteKeyInstalled?: (identity: string) => void;
 }
 
 export function createE2EESession(
@@ -106,8 +107,8 @@ export function createE2EESession(
   // its key right away; the manager installs remote keys before `start()`.
   let unregister: (() => void) | null = registerMediaKeyReceiver((sender, env) => {
     const outcome = manager.onRemoteKey(sender, env);
-    if (outcome === "installed") deps.onRemoteKeyInstalled?.(sender);
-    else log.warn(`media key from ${sender.slice(0, 8)} dropped: ${outcome}`);
+    if (outcome === "installed") deps.onRemoteKeyInstalled?.(voiceIdentity(sender, env.device));
+    else if (outcome !== "own") log.warn(`media key from ${sender.slice(0, 8)} dropped: ${outcome}`);
   });
 
   return {

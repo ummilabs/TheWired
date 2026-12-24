@@ -1,11 +1,11 @@
-import { parseThreadRef } from "@ishtarservices/core";
+import { parseThreadRef, repostTargetId } from "@ishtarservices/core";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { NostrEvent } from "@/types/nostr";
 
 /**
  * What an event that tags me means to me. Pure: the caller supplies what it
  * knows about the note being answered. Zap receipts are not decided here;
- * they need the checks in `zapGate.ts` before anyone is named.
+ * they need the checks in `lib/lightning/verifiedZap.ts` before anyone is named.
  */
 export type ActivityKind = "reply" | "mention" | "reaction" | "repost";
 
@@ -107,7 +107,7 @@ export function classifyActivity(
     }
     case 6:
     case 16: {
-      const target = firstTagValue(event, "e");
+      const target = repostTargetId(event);
       if (!target || !HEX64.test(target)) return null;
       if (!targetIsMine(event, me, target, authorOf, embeddedAuthor(event))) return null;
       return { kind: "repost", noteId: target, targetId: target };

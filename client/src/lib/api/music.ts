@@ -179,15 +179,16 @@ export async function getMusicAccess(addressableId: string): Promise<MusicAccess
  */
 export async function reportPlay(addressableId: string): Promise<void> {
   const url = `${getApiBaseUrl()}/music/play`;
+  const body = JSON.stringify({ trackId: addressableId });
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
+  Object.assign(headers, await buildAuthHeaders(url, "POST", { body }));
 
   fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ trackId: addressableId }),
+    body,
   }).catch(() => {
     // fire-and-forget, don't block playback
   });
@@ -342,19 +343,6 @@ export async function deleteMusic(
   if (!res.ok && res.status !== 404) {
     throw new Error(`Delete failed: ${res.statusText}`);
   }
-}
-
-/**
- * Rebuild genre/tag counts from scratch (fixes stale Redis counters).
- */
-export async function rebuildMusicCounts(): Promise<{ data: { genres: number; tags: number; tracksAndAlbums: number } }> {
-  const url = `${getApiBaseUrl()}/music/rebuild-counts`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
-
-  const res = await fetch(url, { method: "POST", headers });
-  if (!res.ok) throw new Error(`Rebuild failed: ${res.statusText}`);
-  return res.json();
 }
 
 export async function searchMusic(

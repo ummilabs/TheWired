@@ -1,6 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Modal, ModalTitle } from "./Modal";
 import { Button } from "./Button";
+import { withModalBoundary } from "./withModalBoundary";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -13,8 +14,7 @@ interface ConfirmDialogProps {
   onClose: () => void;
 }
 
-/** A small yes/no dialog. Shows the action's error inline instead of closing. */
-export function ConfirmDialog({ open, title, body, confirmLabel, danger, onConfirm, onClose }: ConfirmDialogProps) {
+function ConfirmDialogInner({ open, title, body, confirmLabel, danger, onConfirm, onClose }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bodyId = useId();
@@ -65,3 +65,6 @@ export function ConfirmDialog({ open, title, body, confirmLabel, danger, onConfi
     </Modal>
   );
 }
+
+/** A small yes/no dialog. Shows the action's error inline instead of closing. */
+export const ConfirmDialog = withModalBoundary(ConfirmDialogInner, "confirm");

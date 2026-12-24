@@ -28,6 +28,7 @@ export function useAnnotations(
 
     const subId = subscriptionManager.subscribe({
       filters: [buildAnnotationFilter(targetRef)],
+      priority: "view",
       onEOSE: () => setLoading(false),
     });
 
