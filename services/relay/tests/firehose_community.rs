@@ -18,9 +18,10 @@ use thewired_relay::nostr::filter::Filter;
 use thewired_relay::nostr::firehose::FirehosePolicy;
 use thewired_relay::nostr::wrap_gate::ReadCtx;
 use thewired_relay::protocol::handler::{handle_message, read_ctx};
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 fn now() -> i64 {
     std::time::SystemTime::now()
@@ -44,7 +45,7 @@ impl Conn {
         }
     }
 
-    async fn send(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<serde_json::Value> {
+    async fn send(&mut self, state: &Arc<AppState>, tx: &LiveSender, msg: &str) -> Vec<serde_json::Value> {
         handle_message(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx)
             .await
             .into_iter()
@@ -53,7 +54,7 @@ impl Conn {
     }
 
     /// The ids a REQ with this filter JSON returns, as a set.
-    async fn req(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, filter: &str) -> HashSet<String> {
+    async fn req(&mut self, state: &Arc<AppState>, tx: &LiveSender, filter: &str) -> HashSet<String> {
         let frames = self.send(state, tx, &format!(r#"["REQ","s",{filter}]"#)).await;
         assert!(
             frames.iter().any(|f| f[0] == "EOSE"),
@@ -67,14 +68,14 @@ impl Conn {
     }
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, ev: &Event) {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, ev: &Event) {
     let mut conn = Conn::new(None);
     let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
     let ok = conn.send(state, tx, &msg).await.into_iter().next().expect("OK frame");
     assert_eq!(ok[2], true, "{ok}");
 }
 
-fn community_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>) {
+fn community_state(pool: PgPool) -> (Arc<AppState>, LiveSender) {
     make_app_state_with(pool, |c: &mut Config| c.firehose_policy = FirehosePolicy::Community)
 }
 

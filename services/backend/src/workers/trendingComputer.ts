@@ -124,11 +124,14 @@ export async function computeTrendingPeriod(
   const eventIds = events.map((e) => e.id);
   const idList = sql.join(eventIds.map((id) => sql`${id}`), sql`, `);
 
-  // 2. Batch reaction counts (1 query instead of N)
+  // 2. Batch reaction counts (1 query instead of N). People, not events: a
+  // person may react to a note with several emoji, and that is one person
+  // engaging. A NIP-25 "-" is a downvote and never lifts a note.
   const reactionRows = (await db.execute(
-    sql`SELECT elem->>1 as event_id, COUNT(*)::int as count
+    sql`SELECT elem->>1 as event_id, COUNT(DISTINCT pubkey)::int as count
         FROM relay.events, jsonb_array_elements(tags) as elem
         WHERE kind = 7
+          AND content <> '-'
           AND elem->>0 = 'e'
           AND elem->>1 IN (${idList})
         GROUP BY elem->>1`,

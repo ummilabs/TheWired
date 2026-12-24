@@ -1,8 +1,7 @@
 /**
  * GET /music/proposals/:pubkey/:slug is gated by the TARGET PROJECT's
- * visibility, with the same 404 shapes as GET /music/resolve/album: a missing
- * project is "Album not found", and a project the viewer may not see is the
- * generic "Not found" from checkEventVisibility. Without this, a private
+ * visibility, with the same 404 as GET /music/resolve/album for a project that
+ * is missing and for one the viewer may not see. Without this, a private
  * project's proposal titles and track refs leaked to anyone holding the slug.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
@@ -13,6 +12,7 @@ import { musicProposals } from "../../src/db/schema/proposals.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { nanoid } from "../../src/lib/id.js";
+import { proposalService } from "../../src/services/proposalService.js";
 import {
   ensureRelayEventsTable,
   insertMusicEvent,
@@ -130,6 +130,69 @@ describe("GET /music/proposals/:pubkey/:slug on a private project", () => {
   });
 });
 
+describe("GET /music/proposals/outgoing", () => {
+  const outgoing = (viewer: string | null) =>
+    server.inject({
+      method: "GET",
+      url: "/music/proposals/outgoing",
+      headers: viewer ? { "x-auth-pubkey": viewer } : {},
+    });
+
+  it("lists the caller's own proposals with their answers, newest first", async () => {
+    await db.insert(musicProposals).values({
+      id: "declined-one",
+      proposalId: "req-declined",
+      addressableId: `31685:${MARCUS.pubkey}:req-declined`,
+      targetAlbum: target(PRIV),
+      proposerPubkey: MARCUS.pubkey,
+      ownerPubkey: LUNA.pubkey,
+      title: "listen request",
+      changes: [{ type: "grant_access", role: "viewer" }],
+      status: "rejected",
+      eventId: nanoid(16),
+      createdAt: Math.floor(Date.now() / 1000) + 5,
+      resolvedAt: 1_800_000_000,
+    });
+
+    const res = await outgoing(MARCUS.pubkey);
+    expect(res.statusCode).toBe(200);
+    const rows = res.json().data as { title: string; status: string; resolvedAt: number | null; proposerPubkey: string }[];
+    expect(rows[0]).toMatchObject({ title: "listen request", status: "rejected", resolvedAt: 1_800_000_000 });
+    expect(rows.map((r) => r.title).sort()).toEqual(["listen request", "public-one", "space-one"]);
+    expect(new Set(rows.map((r) => r.proposerPubkey))).toEqual(new Set([MARCUS.pubkey]));
+  });
+
+  it("lists a listen request once it is answered, and reads the same before that for any release", async () => {
+    const ask = (slug: string) =>
+      proposalService.indexProposal({
+        id: nanoid(16),
+        pubkey: ZARA.pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 31685,
+        tags: [["d", `req-${slug}`], ["a", target(slug)], ["p", LUNA.pubkey]],
+        content: JSON.stringify({ title: "listen request", changes: [{ type: "grant_access", role: "viewer" }] }),
+        sig: "0".repeat(128),
+      });
+    const nothingAsked = (await outgoing(ZARA.pubkey)).json();
+    await ask(`${SLUG}-missing`);
+    expect((await outgoing(ZARA.pubkey)).json()).toEqual(nothingAsked);
+    await ask(PRIV);
+    expect((await outgoing(ZARA.pubkey)).json()).toEqual(nothingAsked);
+
+    // The second one did reach the artist.
+    const inbox = await proposalService.getIncomingProposals(LUNA.pubkey);
+    const requests = inbox.filter((p) => p.proposerPubkey === ZARA.pubkey);
+    expect(requests.map((p) => p.targetAlbum)).toEqual([target(PRIV)]);
+    await proposalService.resolveProposal(requests[0].id, "rejected", LUNA.pubkey);
+    expect((await outgoing(ZARA.pubkey)).json().data).toMatchObject([{ targetAlbum: target(PRIV), status: "rejected" }]);
+  });
+
+  it("is empty for the owner, who only received them, and 401 without a login", async () => {
+    expect((await outgoing(LUNA.pubkey)).json()).toEqual({ data: [] });
+    expect((await outgoing(null)).statusCode).toBe(401);
+  });
+});
+
 describe("GET /music/proposals/:pubkey/:slug on a space-scoped project", () => {
   it("lists for a member, 404s for a non-member and anon", async () => {
     expect((await list(SPACED, MARCUS.pubkey)).statusCode).toBe(200);
@@ -146,7 +209,7 @@ describe("GET /music/proposals/:pubkey/:slug on an unknown project", () => {
     for (const viewer of [LUNA.pubkey, MARCUS.pubkey, null]) {
       const res = await list(`${SLUG}-missing`, viewer);
       expect(res.statusCode).toBe(404);
-      expect(res.json()).toEqual({ error: "Album not found", code: "NOT_FOUND" });
+      expect(res.json()).toEqual({ error: "Not found", code: "NOT_FOUND" });
     }
   });
 });

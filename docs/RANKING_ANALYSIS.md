@@ -152,15 +152,10 @@ rather than X's. We already collect the exact input:
   (`services/musicService.ts:532`). **Read by nothing.**
 - `app.music_play_listeners` — a full user×track matrix. **Read by no ranker.**
 
-And we have three dead output surfaces waiting for it:
-
-- `routes/music.ts:314-322` — `/music/underground` and `/music/recommended` both `return { data: [] }`
-  with `TODO: Phase 4` / `Phase 5`; the client wrappers (`client/src/lib/api/music.ts:303-311`) are
-  stubs too.
-- `musicSlice.discovery.undergroundTrackIds` / `recommendedTrackIds` — setters and cleanup, **no
-  readers**.
-- `newReleaseIds` — **readers but no writer**, so MusicHome's second rail silently degrades to the
-  user's own library (`MusicHome.tsx:102`).
+And one output surface is waiting for it: `newReleaseIds` has **readers but no writer**, so
+MusicHome's second rail silently degrades to the user's own library (`MusicHome.tsx:102`). The
+`/music/underground` and `/music/recommended` routes, which only ever answered an empty list, are
+gone with their client stubs; a new route comes with the list it returns.
 
 Item-item co-listen CF is a small, well-understood batch job in the existing worker style. The
 corpus problem does not apply: **we host the music.**
@@ -250,7 +245,7 @@ These outrank every algorithm change above.
 | 7 | Kind:6 reposts and kind:1 replies are counted by nothing — only NIP-22 kind:1111 comments are. | `workers/trendingComputer.ts:132-141` |
 | 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
 | 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | `store/slices/eventsSlice.ts:99-101` |
-| 10 | Dead surfaces: `/feeds/*` (no client callers), `app.reputation`, `app.spam_reports`, `app.space_feed_sources`, and the three `musicSlice.discovery` id lists. Wire or delete. | various |
+| 10 | Dead surfaces: `/feeds/*` (no client callers), `app.reputation`, `app.spam_reports`, `app.space_feed_sources`, and `musicSlice.discovery.newReleaseIds`. Wire or delete. | various |
 
 ---
 
@@ -259,8 +254,8 @@ These outrank every algorithm change above.
 1. **Correctness** — #1 through #4 above, then #5–#7. No ranking behaviour changes.
 2. **Decide the dead surfaces** — for each item in #10: wire it or delete it.
 3. **Music recommendation** — item-item co-listen CF over `music_play_listeners` / `listening_history`,
-   filling `/music/underground`, `/music/recommended`, and the New Releases rail. Author/artist
-   diversity decay on the result.
+   filling a new recommendations route and the New Releases rail. Author/artist diversity decay on
+   the result.
 4. **Small ranking improvements where we own the corpus** — author diversity decay in
    `trendingComputer`; decay instead of the step bonus in the discovery score; space bans excluded
    from space-scoped ranking; constants to named params.

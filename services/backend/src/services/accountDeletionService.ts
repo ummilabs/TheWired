@@ -1,17 +1,14 @@
-import { resolve, join } from "node:path";
-import { rm, unlink } from "node:fs/promises";
 import { eq, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
-import { blobs, blobOwners } from "../db/schema/blobs.js";
+import { blobOwners } from "../db/schema/blobs.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
-import { removeCoverVariants } from "../lib/coverVariants.js";
 import { musicService } from "./musicService.js";
-import { invalidateBlobScope } from "./blobReadAccess.js";
+import { releaseBlob } from "./blobStore.js";
 import { cloudflareTunnelService } from "./cloudflareTunnelService.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
 
@@ -39,8 +36,6 @@ export const KIND_VANISH = 62;
 export const ALL_RELAYS = "ALL_RELAYS";
 /** How far the signed kind 62 may be from now. */
 export const VANISH_MAX_SKEW_SEC = 600;
-
-const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
 export interface VanishEvent {
   id: string;
@@ -211,7 +206,8 @@ const STEPS: Array<[string, StepFn]> = [
             WHERE pubkey = ${pk} AND kind IN (31683, 33123) AND d_tag IS NOT NULL`,
       )) as unknown as Array<{ kind: number; d_tag: string }>;
       for (const m of owned) {
-        if (await musicService.deleteMusic(m.kind, pk, m.d_tag)) n += 1;
+        // Their files are left to step 7, the one place that decides about files.
+        if (await musicService.deleteMusic(m.kind, pk, m.d_tag, { keep: "all" })) n += 1;
       }
       n += await affected(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND kind IN (30119, 31685)`);
       n += await affected(sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk}`);
@@ -221,29 +217,24 @@ const STEPS: Array<[string, StepFn]> = [
         sql`DELETE FROM app.music_proposals WHERE proposer_pubkey = ${pk} OR owner_pubkey = ${pk}`,
       );
       n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk}`);
-      n += await getRedis().del(`listening_history:${pk}`, `personalized:${pk}:feed`);
+      n += await getRedis().del(
+        `listening_history:${pk}`,
+        `plays_today:${pk}`,
+        `listen_request_waits:${pk}`,
+        `personalized:${pk}:feed`,
+      );
       return n;
     },
   ],
   // 7. Blobs — ownership (its blob_scopes rows cascade), then any blob nobody
   //    else owns (file, HLS, cover variants, row). A blob other owners keep is
-  //    gated by THEIR states from now on (docs/MEDIA_STORAGE.md §6).
+  //    gated by THEIR states from now on (docs/MEDIA_STORAGE.md §6). One by
+  //    one: a run that breaks off leaves the rest for the next.
   [
     "blobs",
     async (pk) => {
-      const owned = await db
-        .delete(blobOwners)
-        .where(eq(blobOwners.pubkey, pk))
-        .returning({ sha256: blobOwners.sha256 });
-      for (const { sha256 } of owned) {
-        invalidateBlobScope(sha256);
-        const [other] = await db.select().from(blobOwners).where(eq(blobOwners.sha256, sha256)).limit(1);
-        if (other) continue;
-        await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-        await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-        await removeCoverVariants(BLOB_DIR, sha256);
-        await db.delete(blobs).where(eq(blobs.sha256, sha256));
-      }
+      const owned = await db.select({ sha256: blobOwners.sha256 }).from(blobOwners).where(eq(blobOwners.pubkey, pk));
+      for (const { sha256 } of owned) await releaseBlob(sha256, pk);
       return owned.length;
     },
   ],

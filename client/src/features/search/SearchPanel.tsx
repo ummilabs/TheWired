@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { Avatar } from "@/components/ui/Avatar";
+import { TimeAgo } from "@/components/ui/TimeAgo";
 import { Spinner } from "@/components/ui/Spinner";
 import { useProfile } from "@/features/profile/useProfile";
 import {
@@ -107,7 +108,7 @@ function ResultItem({
             </>
           )}
           <span className="ml-auto shrink-0 text-faint">
-            {formatTimestamp(result.timestamp)}
+            <TimeAgo at={result.timestamp} format={formatTimestamp} />
           </span>
         </div>
         <p className="mt-0.5 text-xs text-soft leading-relaxed line-clamp-2">

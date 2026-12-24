@@ -57,7 +57,8 @@ function assertSealedForEncryptedSpace(unsigned: UnsignedEvent): void {
   }
 }
 
-async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
+/** Sign with the logged-in account or with `opts.signer`; nothing is sent. */
+export async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
   assertSealedForEncryptedSpace(unsigned);
   if (opts?.signer) return opts.signer.signEvent(unsigned);
   const signer = getSigner();
@@ -88,7 +89,12 @@ export async function signAndPublish(
   targetRelays?: string[],
   opts?: SignOptions,
 ): Promise<NostrEvent> {
-  const signed = await signWith(unsigned, opts);
+  return publishSigned(await signWith(unsigned, opts), targetRelays);
+}
+
+/** The second half of signAndPublish, for when something has to happen between
+ *  signing an event and sending it. */
+export async function publishSigned(signed: NostrEvent, targetRelays?: string[]): Promise<NostrEvent> {
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
   const sentTo = relayManager.publish(signed, targets);
 

@@ -4,29 +4,10 @@ import type { RelayMode, RelayStatus } from "../../types/relay";
 import type { RelayEOSECallback, RelayOKCallback, RelayStatusCallback } from "./types";
 import { computeBackoff, isStruckOut, StormDetector, type RelayTier } from "./reconnect";
 import { RECONNECT } from "./constants";
+import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
 const log = createLogger("relay");
-
-/** Compact filter description for logs: "kinds=[0] authors=42 #p=1". */
-function summarizeFilters(filters: NostrFilter[]): string {
-  return filters
-    .map((f) => {
-      const parts: string[] = [];
-      if (f.kinds) parts.push(`kinds=[${f.kinds.join(",")}]`);
-      if (f.authors) parts.push(`authors=${f.authors.length}`);
-      for (const key of Object.keys(f)) {
-        if (key.startsWith("#")) {
-          const v = (f as Record<string, unknown>)[key];
-          if (Array.isArray(v)) parts.push(`${key}=${v.length}`);
-        }
-      }
-      if (f.limit != null) parts.push(`limit=${f.limit}`);
-      if (f.since != null) parts.push(`since=${f.since}`);
-      return parts.join(" ");
-    })
-    .join(" | ");
-}
 
 /** Internal callback that includes the subscription ID for routing */
 type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string) => void;
@@ -37,19 +18,28 @@ type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string
  *  comfortable headroom; per-relay NIP-11 can still narrow this. */
 const DEFAULT_MAX_SUBS = 100;
 
-/** How many standing subs may be parked (temporarily CLOSEd) at once to make
- *  room for priority requests on a full relay. */
-const MAX_PARKED_SUBS = 2;
+/** How many standing subs may have lent their slot at once to "load more"
+ *  requests and lookups on a full relay. */
+const MAX_LENT_SLOTS = 2;
+/** Slots a class at the bottom keeps on a full relay, so that it is slow there
+ *  but never stuck (see victimFor). */
+const RESERVED_SLOTS = 2;
+/** A lookup may borrow from an ALERT sub (only when there is nothing else to
+ *  borrow from) at most this often: restoring it replays its history. */
+const ALERT_LEND_INTERVAL_MS = 10_000;
+/** The classes by rank, most urgent first. */
+const CLASSES: SubClass[] = ["page", "view", "alert", "background", "lookup"];
+const PAGE = 0;
+const VIEW = 1;
+const ALERT = 2;
+const BACKGROUND = 3;
+const LOOKUP = 4;
+/** Rank of a lookup this relay has already answered: behind every class. */
+const ANSWERED_LOOKUP = 5;
 /** Our relay answers a client CLOSE with `CLOSED <id> ""`. For this long after
  *  parking a sub, that acknowledgement is ignored instead of being read as the
  *  relay dropping the sub. */
 const PARK_ACK_WINDOW_MS = 10_000;
-
-interface DeferredSub {
-  subId: string;
-  filters: NostrFilter[];
-  priority: boolean;
-}
 
 /** Wedge-safety: if a challenged relay never completes AUTH (signer offline),
  *  release held REQs after this long so subscriptions don't hang forever. */
@@ -99,29 +89,37 @@ export class RelayConnection {
   private latencyMs = 0;
   private pingStart = 0;
   private eventCount = 0;
+  /** When this connection was last asked for by name: dialed, targeted by a
+   *  subscription, or sent an event. Drives the idle sweep in relayManager. */
+  lastUsedAt = Date.now();
 
   /** Per-relay subscription cap (from NIP-11 or default). */
   private maxSubscriptions = DEFAULT_MAX_SUBS;
-  /** Overflow queue: subs that couldn't be sent because we're at the cap. */
-  private deferredSubs: DeferredSub[] = [];
-  /** User-initiated subs ("load more"): may borrow a standing sub's slot on a
-   *  full relay and jump the deferred queue. */
-  private prioritySubs = new Set<string>();
+  /** The cap this socket has shown, when it is lower than the advertised one:
+   *  how many subs were live when the relay said "too many subscriptions". */
+  private learnedCap = Infinity;
+  /** Overflow queue: subs without a slot, by rank, then first come first served. */
+  private waiting: string[] = [];
+  /** Class of each tracked sub, as its rank. */
+  private classes = new Map<string, number>();
   /** Subs whose REQ has been written to a socket at least once. Lets callers
    *  tell "asked and got nothing" from "never left the client". */
   private reqSent = new Set<string>();
   /** Subs this relay has answered with EOSE at least once (kept across
    *  reconnects, cleared when the sub closes). */
   private eoseReceived = new Set<string>();
-  /** Subs whose REQ is live on the CURRENT socket (cleared when it closes). */
-  private onWire = new Set<string>();
-  /** Standing subs temporarily CLOSEd so a priority request fits on a full
-   *  relay. They sit at the head of the standing deferred queue and are
-   *  re-sent as soon as a slot frees. */
+  /** Subs whose REQ is live on the CURRENT socket (cleared when it closes) →
+   *  how many were live, this one included, when it was sent. */
+  private onWire = new Map<string, number>();
+  /** Waiting subs that had a slot and gave it up (already CLOSEd on the wire).
+   *  They wait at the head of their rank and are re-sent when a slot frees. */
   private parked = new Set<string>();
-  /** subId → when the CLOSE that parked it went out, until the relay's
-   *  acknowledgement (`CLOSED <id> ""`) arrives or the window passes. */
-  private parkAcks = new Map<string, number>();
+  /** Parked subs whose slot was lent for a moment (see MAX_LENT_SLOTS). */
+  private lent = new Set<string>();
+  private lastAlertLentAt = 0;
+  /** subId → acknowledgements (`CLOSED <id> ""`) still expected for the CLOSEs
+   *  that parked it, and when the last one went out. */
+  private parkAcks = new Map<string, { n: number; at: number }>();
   /** Warn once per connection lifetime when the cap is first hit. Silent
    *  deferral was the failure mode that hid the original NIP-29 chat bug —
    *  surface it so future regressions don't quietly queue forever. */
@@ -164,6 +162,10 @@ export class RelayConnection {
   private heldReqs = new Map<string, NostrFilter[]>();
   private everChallenged = false;
   private authWedgeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The challenge the signer is working on, and whether it was asked for
+   *  again meanwhile (see tryAuth). */
+  private signingChallenge: string | null = null;
+  private authAskedAgain = false;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
 
@@ -268,6 +270,7 @@ export class RelayConnection {
         this.reconnectAttempts = 0;
       }, RECONNECT.STABLE_AFTER);
       // Hold REQs until AUTH if this relay is known to require it (see reqGate).
+      this.learnedCap = Infinity;
       this.maybeBeginAuthHold();
       this.flushQueue();
       // Re-send our own subs BEFORE announcing "connected": the status callback
@@ -389,12 +392,13 @@ export class RelayConnection {
     this.subscriptions.clear();
     this.pendingEOSE.clear();
     this.messageQueue = [];
-    this.deferredSubs = [];
-    this.prioritySubs.clear();
+    this.waiting = [];
+    this.classes.clear();
     this.reqSent.clear();
     this.eoseReceived.clear();
     this.onWire.clear();
     this.parked.clear();
+    this.lent.clear();
     this.parkAcks.clear();
     this.closedRetries.clear();
     for (const t of this.reqRetryTimers.values()) clearTimeout(t);
@@ -438,10 +442,10 @@ export class RelayConnection {
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      log.debug(`${this.shortUrl} REQ ${subId} ${summarizeFilters(filters)}`);
+      log.debug(`${this.shortUrl} REQ ${subId}`, filters);
       this.ws.send(JSON.stringify(["REQ", subId, ...filters]));
       this.reqSent.add(subId);
-      this.onWire.add(subId);
+      this.onWire.set(subId, this.onWire.size + (this.onWire.has(subId) ? 0 : 1));
     }
   }
 
@@ -453,6 +457,10 @@ export class RelayConnection {
       this.reqGate = "open";
       return;
     }
+    this.holdReqs();
+  }
+
+  private holdReqs(): void {
     this.reqGate = "holding";
     if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
     this.authWedgeTimer = setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
@@ -472,17 +480,34 @@ export class RelayConnection {
       // A sub may have been closed while held.
       if (this.subscriptions.has(subId)) this.sendReq(subId, filters);
     }
+    this.settle();
+  }
+
+  /** This relay has asked for AUTH before (on an earlier connection): hold the
+   *  first REQs of a new one for it, as a reconnect does. */
+  expectAuth(): void {
+    this.everChallenged = true;
   }
 
   /** Attempt to answer the cached AUTH challenge. Safe to call multiple times.
    *  Used both at challenge-receipt time and after login, to handle the case
-   *  where the relay connected before the user's signer was ready. */
+   *  where the relay connected before the user's signer was ready.
+   *
+   *  One signature per challenge at a time: a bunker or an extension can take
+   *  a minute, and every read the relay refuses until then ends up here. A
+   *  call made meanwhile counts only if that signature never comes. */
   tryAuth(): void {
     const challenge = this.pendingAuthChallenge;
     const wsOpen = this.ws?.readyState === WebSocket.OPEN;
     // No challenge cached, callback not wired, or WS not open: caller will
     // retry on the next replay. Silent — `replayAuth` already logs a summary.
     if (!challenge || !this.onAuth || !wsOpen) return;
+    if (this.signingChallenge === challenge) {
+      this.authAskedAgain = true;
+      return;
+    }
+    this.signingChallenge = challenge;
+    this.authAskedAgain = false;
 
     this.onAuth(challenge, this.url).then((signedEvent) => {
       if (!signedEvent) {
@@ -505,6 +530,11 @@ export class RelayConnection {
       this.lastAuthEventId = signedEvent.id;
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
+    }).finally(() => {
+      if (this.signingChallenge !== challenge) return; // a newer one took over
+      this.signingChallenge = null;
+      // Does nothing once the challenge was answered.
+      if (this.authAskedAgain) this.tryAuth();
     });
   }
 
@@ -566,85 +596,153 @@ export class RelayConnection {
   /** Update the subscription cap (called after fetching NIP-11). */
   setMaxSubscriptions(max: number): void {
     this.maxSubscriptions = max;
+    this.settle();
+  }
+
+  private cap(): number {
+    return Math.min(this.maxSubscriptions, this.learnedCap);
   }
 
   /** Subs counted against the relay's cap: sent, or to be sent on connect. */
-  private sentCount(): number {
-    return this.subscriptions.size - this.deferredSubs.length;
+  private slotsUsed(): number {
+    return this.subscriptions.size - this.waiting.length;
+  }
+
+  /** Order on a full relay: the sub's class, with a lookup this relay has
+   *  already answered behind everything else. */
+  private rank(subId: string): number {
+    const cls = this.classes.get(subId) ?? BACKGROUND;
+    return cls === LOOKUP && this.eoseReceived.has(subId) ? ANSWERED_LOOKUP : cls;
+  }
+
+  /** Queue a sub without a slot behind (or, `first`, ahead of) its own rank. */
+  private enqueue(subId: string, first = false): void {
+    if (this.waiting.includes(subId)) return;
+    const r = this.rank(subId);
+    const at = this.waiting.findIndex((id) => (first ? this.rank(id) >= r : this.rank(id) > r));
+    this.waiting.splice(at === -1 ? this.waiting.length : at, 0, subId);
   }
 
   /**
-   * Make room for a priority request on a full relay: CLOSE one standing sub
-   * and queue it to be re-sent the moment a slot frees (normally when the
-   * priority one-shot closes, under a second later). The most recently opened
-   * standing sub is picked — the long-lived ones an account opens at login
-   * (DMs, background chat) come first in the map. Nothing is parked for good:
-   * the sub stays tracked and keeps its place at the head of the queue.
-   * Returns false when nothing can be parked (socket not open, limit reached,
-   * no standing sub on the wire).
+   * On a full relay: which sub gives its slot to a waiting sub of rank `r`, or
+   * undefined when that one has to wait. `active` lists the subs holding a slot
+   * by rank, oldest first.
+   *
+   * A lookup the relay has answered goes first: its caller has its result.
+   * After that, a sub on screen and a "load more" take what they need from
+   * below; the others leave the last RESERVED_SLOTS of a class below them
+   * alone. Lookups borrow up to that many slots back, so names and counts keep
+   * coming however busy the relay is, and return them once answered. VIEW subs
+   * never give up a slot, and an ALERT sub only for a moment.
    */
-  private parkOne(): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    if (this.reqGate === "holding") return false;
-    if (this.parked.size >= MAX_PARKED_SUBS) return false;
-    const waiting = new Set(this.deferredSubs.map((d) => d.subId));
-    const ids = [...this.subscriptions.keys()];
-    for (let i = ids.length - 1; i >= 0; i--) {
-      const subId = ids[i];
-      if (this.prioritySubs.has(subId) || waiting.has(subId) || !this.onWire.has(subId)) continue;
-      this.ws.send(JSON.stringify(["CLOSE", subId]));
-      this.onWire.delete(subId);
-      this.parked.add(subId);
-      this.parkAcks.set(subId, Date.now());
-      this.pendingEOSE.delete(subId);
-      this.clearReqRetry(subId);
-      const firstStanding = this.deferredSubs.findIndex((d) => !d.priority);
-      this.deferredSubs.splice(firstStanding === -1 ? this.deferredSubs.length : firstStanding, 0, {
-        subId,
-        filters: this.subscriptions.get(subId)!,
-        priority: false,
-      });
-      return true;
+  private victimFor(r: number, active: string[][]): string | undefined {
+    const newest = (rank: number): string | undefined => active[rank][active[rank].length - 1];
+    const answered = active[ANSWERED_LOOKUP][0];
+    const lookups = active[LOOKUP].length + active[ANSWERED_LOOKUP].length;
+    const spareLookup = active[LOOKUP].length > RESERVED_SLOTS ? newest(LOOKUP) : undefined;
+    const canBorrow = this.lent.size < MAX_LENT_SLOTS;
+    // What a lookup may borrow: not from a sub still waiting for its own answer.
+    const settled = (rank: number): string | undefined => active[rank].filter((id) => this.eoseReceived.has(id)).pop();
+    switch (r) {
+      case PAGE:
+        return answered ?? spareLookup ?? (canBorrow ? newest(BACKGROUND) ?? newest(ALERT) : undefined) ?? newest(LOOKUP);
+      case VIEW:
+        return answered ?? spareLookup ?? newest(BACKGROUND) ?? newest(LOOKUP);
+      case ALERT:
+        return answered ?? spareLookup ?? (active[BACKGROUND].length > RESERVED_SLOTS ? newest(BACKGROUND) : undefined);
+      case BACKGROUND:
+        // While lookups still wait, the reserved slots pass from one to the next
+        // instead of going back and forth with a sub that replays its history.
+        return lookups > RESERVED_SLOTS || !this.waiting.some((id) => this.rank(id) === LOOKUP)
+          ? answered ?? spareLookup
+          : undefined;
+      case LOOKUP:
+        if (answered || !canBorrow || lookups >= RESERVED_SLOTS) return answered;
+        return (
+          settled(BACKGROUND) ??
+          (lookups === 0 && Date.now() - this.lastAlertLentAt >= ALERT_LEND_INTERVAL_MS ? settled(ALERT) : undefined)
+        );
+      default:
+        return undefined;
     }
-    return false;
   }
 
-  /** Queue a sub that cannot be sent yet. Priority subs go ahead of every
-   *  standing sub (and behind earlier priority ones). */
-  private defer(sub: DeferredSub): void {
-    if (this.deferredSubs.some((d) => d.subId === sub.subId)) return;
-    if (!sub.priority) {
-      this.deferredSubs.push(sub);
-    } else {
-      const firstNormal = this.deferredSubs.findIndex((d) => !d.priority);
-      this.deferredSubs.splice(firstNormal === -1 ? this.deferredSubs.length : firstNormal, 0, sub);
+  /** Take the slot of `subId`: CLOSE it (if its REQ is out) and queue it to be
+   *  re-sent. It stays tracked, so nothing is lost for good. */
+  private park(subId: string, forRank: number): void {
+    const r = this.rank(subId);
+    if (r < LOOKUP && (forRank === PAGE || forRank === LOOKUP)) {
+      this.lent.add(subId);
+      if (r === ALERT) this.lastAlertLentAt = Date.now();
     }
-    this.warnIfFirstDeferral();
+    if (this.onWire.delete(subId)) {
+      this.ws!.send(JSON.stringify(["CLOSE", subId]));
+      this.parkAcks.set(subId, { n: (this.parkAcks.get(subId)?.n ?? 0) + 1, at: Date.now() });
+    }
+    this.parked.add(subId);
+    this.pendingEOSE.delete(subId);
+    this.clearReqRetry(subId);
+    this.enqueue(subId, true);
+  }
+
+  /** Hand out slots: free ones in queue order, then the ones a waiting sub may
+   *  take from another (victimFor). Called whenever a slot may have changed. */
+  private settle(): void {
+    if (this.waiting.length === 0 || this.reqGate === "holding") return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    for (;;) {
+      let next: string | undefined = this.waiting[0];
+      if (next === undefined) return;
+      const held = new Set(this.waiting);
+      const active: string[][] = [[], [], [], [], [], []];
+      for (const id of this.subscriptions.keys()) if (!held.has(id)) active[this.rank(id)].push(id);
+      if (this.slotsUsed() < this.cap()) {
+        // A lookup that closed passes its reserved slot to the next one. Giving it
+        // back to a background sub that the next lookup then borrows from again
+        // would replay that sub's history once per lookup.
+        if (this.rank(next) === BACKGROUND && active[LOOKUP].length + active[ANSWERED_LOOKUP].length < RESERVED_SLOTS) {
+          next = this.waiting.find((id) => this.rank(id) === LOOKUP) ?? next;
+        }
+      } else {
+        let victim: string | undefined;
+        let tried = -1;
+        next = this.waiting.find((id) => {
+          const r = this.rank(id);
+          if (r === tried) return false; // same rank, same answer
+          tried = r;
+          victim = this.victimFor(r, active);
+          return victim !== undefined;
+        });
+        if (next === undefined || victim === undefined) return;
+        this.park(victim, tried);
+      }
+      this.waiting.splice(this.waiting.indexOf(next), 1);
+      this.parked.delete(next);
+      this.lent.delete(next);
+      this.pendingEOSE.add(next);
+      this.sendReq(next, this.subscriptions.get(next)!);
+    }
   }
 
   /**
-   * Track a subscription and send its REQ when the relay's cap allows.
-   * `priority` marks a request the user is waiting on (pagination). On a full
-   * relay it borrows a slot from a standing sub (see parkOne); if that is not
-   * possible it goes to the front of the deferred queue. Standing subs always
-   * get the relay's full cap.
+   * Track a subscription and send its REQ when the relay's cap allows. On a
+   * full relay its class decides whether it takes another sub's slot now or
+   * waits for one (see victimFor). Standing subs always get the relay's full
+   * cap when nothing else asks for it.
    */
-  subscribe(subId: string, filters: NostrFilter[], opts: { priority?: boolean } = {}): void {
-    const priority = opts.priority === true;
+  subscribe(subId: string, filters: NostrFilter[], opts: { priority?: SubClass } = {}): void {
     this.subscriptions.set(subId, filters);
     this.pendingEOSE.add(subId);
-    if (priority) this.prioritySubs.add(subId);
-    else this.prioritySubs.delete(subId);
+    this.classes.set(subId, CLASSES.indexOf(opts.priority ?? "background"));
 
-    // Enforce per-relay subscription cap — defer if sending this one would exceed it.
-    // sentCount() is post-set (it already includes this sub).
-    if (this.sentCount() > this.maxSubscriptions) {
-      this.defer({ subId, filters, priority });
-      // The deferred sub no longer counts as sent; a priority one may still
-      // go out now by borrowing a standing sub's slot.
-      if (priority && this.parkOne()) this.drainDeferred();
+    // slotsUsed() already includes this sub.
+    if (this.slotsUsed() > this.cap()) {
+      this.enqueue(subId);
+      this.warnIfFirstDeferral();
+      this.settle();
       return;
     }
+    if (this.waiting.includes(subId)) return; // its new filters go out with it
 
     // Send REQ if connected (held by the AUTH gate if engaged); otherwise
     // resubscribe() handles it on connect. Do NOT queue REQs — that causes
@@ -663,60 +761,44 @@ export class RelayConnection {
   }
 
   closeSubscription(subId: string): void {
-    this.subscriptions.delete(subId);
-    this.pendingEOSE.delete(subId);
-    this.prioritySubs.delete(subId);
-    this.reqSent.delete(subId);
-    this.eoseReceived.delete(subId);
-    this.closedRetries.delete(subId);
+    // Only a REQ this socket has needs a CLOSE. Never queued for the next one:
+    // that starts from nothing, and an unsent frame keeps the socket wanted.
+    if (this.onWire.has(subId) && this.ws?.readyState === WebSocket.OPEN) this.send(["CLOSE", subId]);
+    this.forget(subId);
+  }
+
+  /** Drop every trace of a sub and hand its slot on. */
+  private forget(subId: string): void {
+    for (const tracked of [
+      this.subscriptions, this.pendingEOSE, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
+      this.onWire, this.parkAcks, this.parked, this.lent,
+      this.heldReqs, // so that opening the AUTH gate does not resurrect it
+    ]) tracked.delete(subId);
     this.clearReqRetry(subId);
-    this.onWire.delete(subId);
-    this.parkAcks.delete(subId);
-    // A parked sub was already CLOSEd on the wire.
-    const wasParked = this.parked.delete(subId);
-    // Remove from deferred queue if it was never sent
-    this.deferredSubs = this.deferredSubs.filter((d) => d.subId !== subId);
-    // Drop it from the AUTH hold queue too (so release doesn't resurrect it).
-    this.heldReqs.delete(subId);
-    if (!wasParked) this.send(["CLOSE", subId]);
-    // A slot opened — drain the next deferred sub
-    this.drainDeferred();
+    this.waiting = this.waiting.filter((id) => id !== subId);
+    this.settle();
   }
 
   /** Warn once per connection lifetime when the subscription cap is hit.
    *  The original NIP-29 chat bug presented as "messages don't show up" because
-   *  the channel REQ silently sat in `deferredSubs` after the cap was reached.
+   *  the channel REQ silently waited for a slot after the cap was reached.
    *  Surfacing this makes that class of failure self-diagnosing in console. */
   private warnIfFirstDeferral(): void {
     if (this.hasWarnedDeferral) return;
     this.hasWarnedDeferral = true;
     console.warn(
-      `[relay] ${this.shortUrl} subscription cap (${this.maxSubscriptions}) reached — new subs deferred until a slot opens`,
+      `[relay] ${this.shortUrl} subscription cap (${this.cap()}) reached — new subs deferred until a slot opens`,
     );
   }
 
-  /** Send the next deferred subscription if a slot is available. The queue
-   *  holds priority subs first, so they are also the first to drain. */
-  private drainDeferred(): void {
-    if (this.deferredSubs.length === 0) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-
-    const next = this.deferredSubs[0];
-    // The sub may have been closed while deferred
-    if (!this.subscriptions.has(next.subId)) {
-      this.deferredSubs.shift();
-      this.drainDeferred(); // try next
-      return;
-    }
-    if (this.sentCount() >= this.maxSubscriptions) return;
-
-    this.deferredSubs.shift();
-    if (this.parked.delete(next.subId)) this.pendingEOSE.add(next.subId);
-    this.sendReq(next.subId, next.filters);
+  publish(event: NostrEvent): void {
+    this.lastUsedAt = Date.now();
+    this.send(["EVENT", event]);
   }
 
-  publish(event: NostrEvent): void {
-    this.send(["EVENT", event]);
+  /** Something written while the socket was down still waits to go out. */
+  hasUnsent(): boolean {
+    return this.messageQueue.length > 0;
   }
 
   getStatus(): RelayStatus {
@@ -747,6 +829,8 @@ export class RelayConnection {
         if (this.subscriptions.has(msg[1])) this.eoseReceived.add(msg[1]);
         this.closedRetries.delete(msg[1]); // succeeded — reset any retry counter
         this.onEOSE?.(msg[1], this.url);
+        // An answered lookup may hand its slot on.
+        this.settle();
         break;
       }
       case "OK": {
@@ -754,7 +838,17 @@ export class RelayConnection {
         // REQs we held waiting for it.
         if (msg[1] === this.lastAuthEventId) {
           this.lastAuthEventId = null;
-          if (msg[2] === true) this.releaseReqGate();
+          if (msg[2] === true) {
+            const beforeAuth = [...this.onWire.keys()];
+            this.releaseReqGate();
+            // A REQ for a space that went out before the relay knew who asks
+            // came back empty (it hides what it would not serve instead of
+            // refusing). Ask again: the same id replaces the old REQ.
+            for (const subId of beforeAuth) {
+              const filters = this.subscriptions.get(subId);
+              if (filters?.some((f) => "#h" in f) && this.onWire.has(subId)) this.sendReq(subId, filters);
+            }
+          }
         }
         this.onOK?.(msg[1], msg[2], msg[3], this.url);
         break;
@@ -804,21 +898,25 @@ export class RelayConnection {
         if (reason) {
           console.warn(`[relay] ${this.shortUrl} CLOSED ${subId}: ${reason}`);
         } else {
-          // The relay acknowledging the CLOSE that parked this sub (it is
+          // The relay acknowledging a CLOSE that parked this sub (it is
           // still tracked, and re-sent or about to be): not the relay
           // dropping it.
-          const parkedAt = this.parkAcks.get(subId);
-          this.parkAcks.delete(subId);
-          if (parkedAt !== undefined && Date.now() - parkedAt < PARK_ACK_WINDOW_MS) break;
+          const ack = this.parkAcks.get(subId);
+          if (ack && --ack.n <= 0) this.parkAcks.delete(subId);
+          if (ack && Date.now() - ack.at < PARK_ACK_WINDOW_MS) break;
         }
+        // About a REQ we have closed ourselves since: it is asked again anyway.
+        if (this.parked.has(subId)) break;
+        const liveThen = this.onWire.get(subId) ?? Infinity;
         this.onWire.delete(subId);
         // "too many subscriptions" is recoverable — the relay is momentarily full.
         // Re-defer the sub (bounded) so it's re-sent when a local slot frees,
         // instead of silently dropping it and letting the 5 s EOSE backstop mask
         // an empty result (the original NIP-29 "messages don't show up" signature).
-        // drainDeferred only fires on a real closeSubscription(), so this can't
-        // busy-loop; MAX_CLOSED_RETRIES bounds it even if a relay's real cap is
-        // below ours. Safe because the client cap is kept in lockstep with relays.
+        // What was live when the REQ went out, without it, is the relay's real
+        // cap (some may have been closed since): remember it for this socket, so
+        // the retry waits for a slot that exists.
+        // MAX_CLOSED_RETRIES bounds it all the same.
         // NIP-42 `auth-required:` (e.g. a kind-1059 REQ sent before AUTH
         // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked,
         // hold it until the AUTH OK (or the wedge timeout) and re-send it.
@@ -826,11 +924,7 @@ export class RelayConnection {
           this.everChallenged = true;
           this.pendingEOSE.delete(subId);
           this.heldReqs.set(subId, this.subscriptions.get(subId)!);
-          if (this.reqGate !== "holding") {
-            this.reqGate = "holding";
-            if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
-            this.authWedgeTimer = setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
-          }
+          if (this.reqGate !== "holding") this.holdReqs();
           this.tryAuth();
           break;
         }
@@ -839,12 +933,15 @@ export class RelayConnection {
           if (tries <= MAX_CLOSED_RETRIES) {
             this.closedRetries.set(subId, tries);
             this.pendingEOSE.delete(subId);
-            this.defer({
-              subId,
-              filters: this.subscriptions.get(subId)!,
-              priority: this.prioritySubs.has(subId),
-            });
-            break; // keep it tracked; a future drainDeferred re-sends it
+            this.learnedCap = Math.max(1, Math.min(this.cap(), liveThen - 1));
+            this.enqueue(subId);
+            this.warnIfFirstDeferral();
+            // It may take a slot from another of our subs now. Not while more
+            // refusals are on their way (we count more than the relay holds).
+            // With slots to spare by our count, the relay gets a moment first.
+            if (this.slotsUsed() === this.cap()) this.settle();
+            else if (this.slotsUsed() < this.cap()) setTimeout(() => this.settle(), RETRYABLE_CLOSED_BASE_MS);
+            break; // keep it tracked; settle() re-sends it
           }
           // out of retries → fall through and drop it
         }
@@ -869,15 +966,7 @@ export class RelayConnection {
           }
           // out of retries → fall through and drop it
         }
-        this.subscriptions.delete(subId);
-        this.pendingEOSE.delete(subId);
-        this.prioritySubs.delete(subId);
-        this.reqSent.delete(subId);
-        this.eoseReceived.delete(subId);
-        this.closedRetries.delete(subId);
-        if (this.parked.delete(subId)) {
-          this.deferredSubs = this.deferredSubs.filter((d) => d.subId !== subId);
-        }
+        this.forget(subId);
         break;
       }
       case "AUTH": {
@@ -926,60 +1015,37 @@ export class RelayConnection {
    *  subscription cap so the server doesn't reject overflow with CLOSED
    *  (which would permanently delete those subs from this connection). */
   private resubscribe(): void {
-    const all = [...this.subscriptions.entries()];
-    if (all.length === 0) return;
-    // Priority (user-initiated) subs first, then the rest in insertion order.
-    const entries = [
-      ...all.filter(([subId]) => this.prioritySubs.has(subId)),
-      ...all.filter(([subId]) => !this.prioritySubs.has(subId)),
-    ];
-
-    // Server state is fresh after reconnect — re-decide what's deferred from scratch.
-    this.deferredSubs = [];
-
+    if (this.subscriptions.size === 0) return;
+    // By rank, then in the order they were opened (the sort is stable). The
+    // server's state is fresh after a reconnect: decide who waits from scratch.
+    const ids = [...this.subscriptions.keys()].sort((x, y) => this.rank(x) - this.rank(y));
+    this.waiting = ids.splice(this.cap());
     this.parked.clear();
+    this.lent.clear();
     this.parkAcks.clear();
-
-    const toSend: Array<[string, NostrFilter[]]> = [];
-    for (const entry of entries) {
-      if (toSend.length < this.maxSubscriptions) {
-        toSend.push(entry);
-      } else {
-        this.deferredSubs.push({
-          subId: entry[0],
-          filters: entry[1],
-          priority: this.prioritySubs.has(entry[0]),
-        });
-      }
-    }
-    if (this.deferredSubs.length > 0) {
-      this.warnIfFirstDeferral();
-    }
+    if (this.waiting.length > 0) this.warnIfFirstDeferral();
 
     const BATCH_SIZE = 5;
     const BATCH_DELAY_MS = 150;
 
-    for (let i = 0; i < toSend.length; i += BATCH_SIZE) {
-      const batch = toSend.slice(i, i + BATCH_SIZE);
-      const delay = (i / BATCH_SIZE) * BATCH_DELAY_MS;
-
-      if (delay === 0) {
-        for (const [subId, filters] of batch) {
-          this.pendingEOSE.add(subId);
-          this.sendReq(subId, filters);
-        }
-      } else {
-        setTimeout(() => {
-          if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            for (const [subId, filters] of batch) {
-              if (!this.subscriptions.has(subId)) continue;
-              this.pendingEOSE.add(subId);
-              this.sendReq(subId, filters);
-            }
-          }
-        }, delay);
+    const ws = this.ws;
+    const sendBatch = (batch: string[]) => {
+      if (this.ws !== ws || ws?.readyState !== WebSocket.OPEN) return;
+      for (const subId of batch) {
+        const filters = this.subscriptions.get(subId);
+        // Closed, sent or out of its slot since the batches were laid out.
+        if (!filters || this.onWire.has(subId) || this.waiting.includes(subId)) continue;
+        this.pendingEOSE.add(subId);
+        this.sendReq(subId, filters);
       }
+    };
+    for (let i = 0; i < ids.length; i += BATCH_SIZE) {
+      const batch = ids.slice(i, i + BATCH_SIZE);
+      if (i === 0) sendBatch(batch);
+      else setTimeout(() => sendBatch(batch), (i / BATCH_SIZE) * BATCH_DELAY_MS);
     }
+    // Lookups take their reserved slots now if everything above them filled up.
+    this.settle();
   }
 
   private scheduleReconnect(): void {

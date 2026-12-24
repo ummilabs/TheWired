@@ -6,8 +6,8 @@ import {
   selectSpaceMediaEvents,
   selectSpaceArticles,
   isRootNote,
-  stableArray,
 } from "../spaces/spaceSelectors";
+import { stableArray } from "@/store/eventSelectors";
 import {
   selectHiddenPubkeySet,
   selectShowReplies,

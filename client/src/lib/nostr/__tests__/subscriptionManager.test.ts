@@ -348,8 +348,8 @@ describe("subscriptionManager — dead relays and delivery", () => {
   });
 
   it("passes priority through to relayManager (and defaults to none)", () => {
-    subscriptionManager.subscribeOnce({ filters: [{ kinds: [1] }], relayUrls: [LOCAL], priority: true });
-    expect(lastSubOpts().priority).toBe(true);
+    subscriptionManager.subscribeOnce({ filters: [{ kinds: [1] }], relayUrls: [LOCAL], priority: "page" });
+    expect(lastSubOpts().priority).toBe("page");
     subscriptionManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [LOCAL] });
     expect(lastSubOpts().priority).toBeUndefined();
   });

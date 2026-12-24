@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { FastifyReply } from "fastify";
+import { config } from "../config.js";
 
 /** Parse input with a Zod schema, sending 400 on failure. Returns parsed data or null. */
 export function validate<S extends z.ZodTypeAny>(schema: S, data: unknown, reply: FastifyReply): z.output<S> | null {
@@ -34,6 +35,14 @@ export const nonNegativeInt = z.coerce.number().int().min(0);
 
 /** Non-empty trimmed string */
 export const nonEmptyString = z.string().trim().min(1);
+
+/** An image that every member's app loads: https, or a file stored on this
+ *  server, whose address on a development machine is plain http. */
+export const sharedImageUrl = z
+  .string()
+  .max(2048)
+  .url()
+  .refine((u) => u.startsWith("https://") || u.startsWith(`${config.publicUrl}/`), "Must be an https URL");
 
 /** Optional bounded limit with default */
 export const limitParam = (def: number, max: number) =>
