@@ -89,11 +89,16 @@ beforeEach(() => {
   process.env.INGEST_RECONNECT_MS = "30";
 });
 
+/** Relays to close after a test, once the manager has let go of them. */
+const running: { close: () => Promise<void> }[] = [];
+
 afterEach(async () => {
   await stopFn?.();
   stopFn = null;
+  for (const relay of running.splice(0)) await relay.close();
   delete process.env.INGEST_REFRESH_MS;
   delete process.env.INGEST_RECONNECT_MS;
+  delete process.env.INGEST_BREAKER_FAILURES;
 });
 
 type Options = Parameters<typeof startRelayIngester>[0];
@@ -308,57 +313,81 @@ describe("oversized frames from an external relay", () => {
     }
   });
 
-  it("then asks for the member lists one by one, and leaves out only the one that is too long", async () => {
+  type Filter = { kinds: number[]; "#h"?: string[]; "#d"?: string[]; since?: number };
+  const end = (socket: WsConn, subId: string) => socket.send(JSON.stringify(["EOSE", subId]));
+  const overCap = (socket: WsConn) => socket.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
+  /** Asks for the list of a group whose name starts with "huge"? */
+  const wantsHuge = (filter: Filter) => filter.kinds.includes(39002) && filter["#d"]!.some((id) => id.startsWith("huge"));
+
+  /** A relay with these groups, which answers each request through `answer`.
+   *  `asked` is what each of its connections asked for, in order. */
+  async function groupRelay(groups: string[], answer: (socket: WsConn, subId: string, filter: Filter) => void) {
     process.env.INGEST_RECONNECT_MS = "20";
-    /** What each connection asked for after its chat, in order. */
     const asked: string[][] = [];
-    let live: WsConn | undefined;
+    const sockets: WsConn[] = [];
     const relay = await localRelay(
       (_req, res) => res.end("{}"),
       (socket) => {
-        live = socket;
         const mine: string[] = [];
         asked.push(mine);
+        sockets.push(socket);
         socket.on("message", (raw) => {
-          const [, subId, filter] = JSON.parse(String(raw));
-          if (subId === "ext-chat") return;
-          mine.push(`${filter.kinds.join("+")} ${filter["#d"].sort().join(",")}`);
-          if (filter.kinds.includes(39002) && filter["#d"].includes("huge")) {
-            socket.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
-          } else {
-            socket.send(JSON.stringify(["EOSE", subId]));
-          }
+          const [, subId, filter] = JSON.parse(String(raw)) as [string, string, Filter];
+          mine.push(`${filter.kinds.join("+")} ${(filter["#d"] ?? filter["#h"])!.sort().join(",")}`);
+          answer(socket, subId, filter);
         });
       },
     );
-    /** The lists of a normal size together: asked for last, and kept open. */
-    const settled = () => waitUntil(() => asked.at(-1)?.at(-1) === "39002 a,z", 5000);
-    try {
-      const url = `ws://127.0.0.1:${relay.port}`;
-      for (const id of ["a", "huge", "z"]) await registerRelay(id, url);
-      startReal({ dialGuard: allowAll });
-      expect(await settled()).toBe(true);
-      await tick(100); // and it stays connected
+    running.push(relay);
+    const url = `ws://127.0.0.1:${relay.port}`;
+    for (const id of groups) await registerRelay(id, url);
+    startReal({ dialGuard: allowAll });
+    /** Has the newest connection asked for this last? */
+    const settledOn = (request: string) => waitUntil(() => asked.at(-1)?.at(-1) === request, 5000);
+    return { url, asked, sockets, settledOn };
+  }
 
-      const [first, ...after] = asked;
-      expect(first).toEqual(["39000+39002 a,huge,z"]);
-      expect(after).toHaveLength(2); // cut off once more, by the long list
-      expect(after.map((c) => c[0])).toEqual(["39000 a,huge,z", "39000 a,huge,z"]);
-      const lists = after.flatMap((c) => c.slice(1));
-      expect(lists.slice(0, -1).sort()).toEqual(["39002 a", "39002 huge", "39002 z"]);
+  it("then asks for the member lists one by one, and leaves out only the one that is too long", async () => {
+    const { asked, sockets, settledOn } = await groupRelay(["a", "huge", "z"], (socket, subId, filter) =>
+      wantsHuge(filter) ? overCap(socket) : end(socket, subId),
+    );
+    // The lists of a normal size together: asked for last, and kept open.
+    expect(await settledOn("39002 a,z")).toBe(true);
+    await tick(100); // and it stays connected
 
-      // Another list grows too long: the same again, without the one it knows.
-      asked.length = 0;
-      live!.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
-      expect(await settled()).toBe(true);
-      expect(asked.map(([meta, ...rest]) => [meta, ...rest.sort()])).toEqual([
-        ["39000 a,huge,z", "39002 a", "39002 a,z", "39002 z"],
-      ]);
-    } finally {
-      await stopFn?.();
-      stopFn = null;
-      await relay.close();
-    }
+    const [first, ...after] = asked;
+    expect(first).toEqual(["9+7 a,huge,z", "39000+39002 a,huge,z"]);
+    expect(after).toHaveLength(2); // cut off once more, by the long list
+    const lists = after.flatMap((c) => c.filter((r) => r.startsWith("39002 ")));
+    expect(lists.slice(0, -1).sort()).toEqual(["39002 a", "39002 huge", "39002 z"]);
+
+    // Another list grows too long: the same again, without the one it knows.
+    asked.length = 0;
+    overCap(sockets.at(-1)!);
+    expect(await settledOn("39002 a,z")).toBe(true);
+    expect(asked.map((c) => c.filter((r) => r.startsWith("39002 ")).sort())).toEqual([["39002 a", "39002 a,z", "39002 z"]]);
+  });
+
+  it("does not hold long member lists against the relay, however many there are", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "3";
+    const huge = ["huge1", "huge2", "huge3", "huge4"];
+    const { url, asked, settledOn } = await groupRelay(["a", ...huge, "z"], (socket, subId, filter) =>
+      wantsHuge(filter) ? overCap(socket) : end(socket, subId),
+    );
+    expect(await settledOn("39002 a,z")).toBe(true);
+    // The first frame, before anybody knew what it was, then one per list.
+    expect(asked).toHaveLength(1 + huge.length + 1);
+    await vi.waitFor(async () => expect((await relayRow(url)).lastError).toMatch(/^member list of huge\d is over the size cap$/));
+  });
+
+  it("still pauses a relay that sends nothing but frames over the cap", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "3";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { asked } = await groupRelay(["a", "b"], (socket) => overCap(socket));
+    expect(await waitUntil(() => warn.mock.calls.some(([line]) => /pausing relay .* 3 failed/.test(String(line))), 5000)).toBe(true);
+    warn.mockRestore();
+    // Each group's list was let off once, and nothing after that.
+    expect(asked).toHaveLength(3 + 2);
   });
 
   it("pings, so a proxy does not take a quiet relay for a dead one", async () => {

@@ -516,14 +516,18 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     const current = () => !stopped && connections.get(url) === conn && conn.ws === ws;
     let pinger: ReturnType<typeof setInterval> | undefined;
     let dropped = false;
-    /** Cut off a relay that broke a limit. Not close(): that waits for the
-     *  other side while it goes on sending. */
-    const drop = (reason: string) => {
+    /** End this socket at once. Not close(): that waits for the other side
+     *  while it goes on sending. */
+    const cut = (reason: string) => {
       dropped = true;
-      conn.misbehaved = true;
       track(recordRelayError(url, reason));
       if (ws.terminate) ws.terminate();
       else ws.close();
+    };
+    /** Cut off a relay that broke a limit. */
+    const drop = (reason: string) => {
+      conn.misbehaved = true;
+      cut(reason);
     };
 
     const onOpen = async () => {
@@ -652,12 +656,17 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     ws.addEventListener("error", (ev) => {
       if ((ev?.error as { code?: string } | undefined)?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" && current()) {
         if (conn.lists?.asking) {
+          // Asked for by us, and a large group is not the relay's fault: on to
+          // the next list, as when we subscribe again. Each group is let off
+          // once, so a relay that only sends such frames still ends up paused.
           conn.lists.tooLong.add(conn.lists.asking);
+          conn.resubscribing = true;
+          cut(`member list of ${conn.lists.asking} is over the size cap`);
         } else {
           const tooLong = conn.lists?.tooLong ?? new Set<string>();
           conn.lists = { tooLong, waiting: [...conn.spaceIds].filter((id) => !tooLong.has(id)) };
+          drop("frame over size cap");
         }
-        drop("frame over size cap");
       }
       reconnect();
     });
