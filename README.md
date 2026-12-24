@@ -20,7 +20,7 @@ Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows
 | LiveKit | - | 7880 | WebRTC SFU for voice/video channels |
 | Embedded Relay | Rust (in-client) | 7787 | Optional self-hosted NIP-29 relay running in-process (SQLite), exposed via Cloudflare tunnel |
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design document. Feature deep-dives: [docs/AI_ENGINE.md](./docs/AI_ENGINE.md), [docs/DECENTRALIZED_SPACES.md](./docs/DECENTRALIZED_SPACES.md), [docs/NIP17_GROUP_ROOMS.md](./docs/NIP17_GROUP_ROOMS.md), [docs/DM_WIRE_CONTRACT.md](./docs/DM_WIRE_CONTRACT.md), [docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md), [docs/E2EE_CALLS.md](./docs/E2EE_CALLS.md), [docs/MEDIA_STORAGE.md](./docs/MEDIA_STORAGE.md), [docs/MUSIC_VISIBILITY.md](./docs/MUSIC_VISIBILITY.md), [docs/MUSIC_LIBRARY_SYNC.md](./docs/MUSIC_LIBRARY_SYNC.md).
 
 ## Requirements
 
@@ -461,8 +461,7 @@ TheWiredV1/
 | 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
-| 1311 | NIP-53 | Live chat (used in voice/video channels) |
-| 30312 / 10312 | NIP-53 | Interactive room metadata / room presence (voice channels) |
+| 1311 | NIP-53 | Live chat (voice/video channels subscribe to it; nothing shows or sends it yet) |
 | 1059 | NIP-17 | Gift wraps (encrypted DMs, friend requests, call invites, group rooms) |
 | 13 | NIP-17 | Seals (intermediate encryption layer) |
 | 14 / 15 | NIP-17 | Rumors: DM message / encrypted file message |
@@ -661,7 +660,8 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 
 **Backend:**
 - `livekitService`: token generation, room management
-- `/voice` routes: `POST /voice/token` (room join), `GET /voice/rooms/:id/participants`, presence helpers
+- `/voice` routes: tokens for channels and calls, who is in a channel (`GET /voice/rooms/:spaceId`), kick and mute ([docs/VOICE_CONTRACT.md](./docs/VOICE_CONTRACT.md))
+- `temporaryChannelSweep` worker: removes a temporary channel after ten minutes without anybody in it
 - LiveKit service added to `docker-compose.yml` (port 7880, TURN on 7881/7882)
 - `config/livekit.yaml` for SFU configuration
 
@@ -841,7 +841,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
 - **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
-- **NIP-53:** live chat runs inside voice/video channels; there's no live-stream channel or player UI
+- **NIP-53:** voice/video channels subscribe to live chat, but there's no UI for it; no live-stream channel or player UI either
 
 **Not started**
 - **Meilisearch spaces index:** space search still uses SQL `ILIKE`
