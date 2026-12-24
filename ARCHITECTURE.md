@@ -390,7 +390,9 @@ ObjectStore: "events"
   TTL: 7 days regular events, 30 days addressable
   Max: 50,000 rows and 200 million characters, the longest cached go first
   Kept at any age: releases that exist only on this computer, own addressable
-  events, saved / filed / downloaded music, the newest kind:5 deletions
+  events and those of shared music projects, saved / filed / downloaded music,
+  kind:5 deletions (naming 2,000 events by the accounts here, 2,000 by others)
+  Not kept: messages of a space that no account on this computer is in any more
   Upkeep: `lib/db/eviction.ts`, in small steps while the app is idle
 
 ObjectStore: "profiles"
@@ -692,7 +694,7 @@ DMs use NIP-17 triple-layer encryption: **Gift Wrap (kind:1059) → Seal (kind:1
 - `features/dm/dmPersistence.ts` -- IndexedDB persistence (200 msgs/conversation, 3000 processedWrapIds cap)
 - `features/dm/dmService.ts` -- Send DM with optimistic local dispatch
 - `features/drafts/MessageComposer.tsx` -- The message box of DMs and space chat (`DMInput` and `ChatInput` wrap it and say how a message is sent)
-- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation, in memory and across restarts
+- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation, in memory, across restarts and between browser tabs
 
 **Self-wraps:** Every sent DM publishes two gift wraps (one to recipient, one to self) so sent messages survive app reload.
 
