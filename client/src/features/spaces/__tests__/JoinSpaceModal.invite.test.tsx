@@ -15,6 +15,8 @@ vi.mock("../useSpace", () => ({ useSpace: () => ({ joinSpace: api.join }) }));
 
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
+import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { relayManager } from "@/lib/nostr/relayManager";
 import { JoinSpaceModal } from "../JoinSpaceModal";
 
 const ME = "a".repeat(64);
@@ -90,5 +92,22 @@ describe("JoinSpaceModal: the invite names its space", () => {
     open("Ab3dEf9h");
     fireEvent.click(await screen.findByRole("button", { name: /join/i }));
     await waitFor(() => expect(api.join).toHaveBeenCalled());
+  });
+});
+
+describe("JoinSpaceModal: the relay of the space", () => {
+  it.each([
+    ["wss://host.example", "wss://host.example"],
+    [undefined, BOOTSTRAP_RELAYS[0]], // an older server does not name it
+  ])("joins on the relay that the server names (%s), and asks to sign in to it again", async (named, host) => {
+    const signIn = vi.spyOn(relayManager, "signIn").mockImplementation(() => {});
+    api.preview.mockResolvedValue(preview("a1b2c3d4e5f6"));
+    api.redeem.mockResolvedValue({ data: { spaceId: "a1b2c3d4e5f6", space: { name: "Plain", hostRelay: named } } });
+    open("Ab3dEf9h");
+    fireEvent.click(await screen.findByRole("button", { name: /join/i }));
+    await waitFor(() => expect(api.join).toHaveBeenCalled());
+    expect(api.join.mock.calls[0][0]).toMatchObject({ hostRelay: host });
+    expect(signIn.mock.calls).toEqual([[host]]);
+    signIn.mockRestore();
   });
 });

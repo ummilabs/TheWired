@@ -920,6 +920,8 @@ describe("performLogin — the bootstrap order", () => {
         "fetchMediaPrefs()",
         "ensureMediaGrant()",
         "loadSpaces()",
+        "relayManager.pinRelay("ws://localhost:7777")",
+        "relayManager.pinRelay("ws://localhost:7777")",
         "dispatch spaces/setSpaces [{"id":"plat1","hostRelay":"ws://localhost:7777","name":"plat1","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"spaceType":"platform","channelSource":"backend"},{"id":"native1","…",
         "loadAllMembers()",
         "dispatch spaceConfig/setMembers {"spaceId":"plat1","members":[{"pubkey":"#a11"},{"pubkey":"#c4f"}]}",
@@ -996,6 +998,18 @@ describe("performLogin — the bootstrap order", () => {
     `);
   });
 
+  it("counts the host and the mirrors of the joined spaces as the person's relays before anything can use them", async () => {
+    h.cfg.spaces = [spaceRow("s1", { hostRelay: "wss://host.example", relayUrls: ["wss://host.example", "wss://mirror.example"] })];
+    await performLogin("nip07");
+    await settle();
+    const lines = take();
+    const shown = lines.findIndex((l) => l.startsWith("dispatch spaces/setSpaces"));
+    expect(lines.slice(0, shown).filter((l) => l.startsWith("relayManager.pinRelay"))).toEqual([
+      'relayManager.pinRelay("wss://host.example")',
+      'relayManager.pinRelay("wss://mirror.example")',
+    ]);
+  });
+
   it("recovers the space list from the backend when the local cache is empty", async () => {
     h.cfg.mySpaces = [mySpaceEntry("s1"), mySpaceEntry("s2", { channels: [] })];
     await performLogin("nip07");
@@ -1009,6 +1023,8 @@ describe("performLogin — the bootstrap order", () => {
         "fetchMySpaces()",
         "saveSpaces(["s1","s2"])",
         "dispatch thunk/hydrateChannelLayout {"spaceId":"s1","channels":1,"revision":3}",
+        "relayManager.pinRelay("ws://localhost:7777")",
+        "relayManager.pinRelay("ws://localhost:7777")",
         "dispatch spaces/setSpaces [{"id":"s1","hostRelay":"ws://localhost:7777","name":"s1","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"listed":true,"spaceType":"platform","channelSource":"backend"},{"id":"s2…",
         "loadAllMembers()",
         "dispatch thunk/syncSpaceMembers "s1"",
