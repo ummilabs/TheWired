@@ -38,6 +38,7 @@ import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { ProfileFeedItem } from "./useProfileNotes";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { Muted } from "@/components/content/Muted";
 
 function formatRelativeTime(unixSeconds: number): string {
   const diff = Math.floor(Date.now() / 1000) - unixSeconds;
@@ -129,10 +130,12 @@ export const ProfileNoteCard = memo(function ProfileNoteCard({
       className={animate ? "animate-fade-in-up" : undefined}
       style={animate && animationDelay ? { animationDelay: `${animationDelay}ms` } : undefined}
     >
-      <NoteCardInner
-        event={item.event}
-        showThreadContext={showThreadContext}
-      />
+      <Muted event={item.event}>
+        <NoteCardInner
+          event={item.event}
+          showThreadContext={showThreadContext}
+        />
+      </Muted>
     </div>
   );
 });
@@ -149,6 +152,14 @@ function RepostedNoteInner({ repostEvent }: { repostEvent: NostrEvent }) {
     );
   }
 
+  return (
+    <Muted event={originalEvent}>
+      <RepostedCard originalEvent={originalEvent} />
+    </Muted>
+  );
+}
+
+function RepostedCard({ originalEvent }: { originalEvent: NostrEvent }) {
   // Music event reposts: render as MusicEmbedCard instead of NoteCardInner
   if (
     originalEvent.kind === EVENT_KINDS.MUSIC_TRACK ||
@@ -552,7 +563,9 @@ function ThreadContext({ parentId }: { parentId: string }) {
   }
 
   return (
-    <ParentNotePreview event={parentEvent} onCollapse={() => setExpanded(false)} />
+    <Muted event={parentEvent} className="mb-3">
+      <ParentNotePreview event={parentEvent} onCollapse={() => setExpanded(false)} />
+    </Muted>
   );
 }
 

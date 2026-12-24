@@ -2,10 +2,8 @@ import { memo, useRef } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { Avatar } from "../../../components/ui/Avatar";
 import { RichContent } from "../../../components/content/RichContent";
-import { BlockedMessage } from "../../../components/ui/BlockedMessage";
+import { Muted } from "../../../components/content/Muted";
 import { useProfile } from "../../profile/useProfile";
-import { useIsBlocked } from "../../../hooks/useIsBlocked";
-import { useUnblock } from "../../../hooks/useUnblock";
 import { useUserPopover } from "../../profile/UserPopoverContext";
 import { useNoteThread } from "../useNoteThread";
 import { ReplyIndicator } from "./ReplyIndicator";
@@ -21,7 +19,6 @@ interface ThreadViewProps {
 
 const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrEvent; rootId: string }) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const { openUserPopover } = useUserPopover();
   const avatarRef = useRef<HTMLButtonElement>(null);
   const name = profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
@@ -35,12 +32,6 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
 
   const threadRef = parseThreadRef(event);
   const isNestedReply = threadRef.replyId !== null && threadRef.replyId !== rootId;
-
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return <BlockedMessage variant="reply" onUnblock={unblock}><div /></BlockedMessage>;
-  }
 
   return (
     <div className="border-l-2 border-border pl-4 py-2.5">
@@ -96,7 +87,9 @@ export const ThreadView = memo(function ThreadView({
       {expanded && replies.length > 0 && (
         <div className="mt-2.5 space-y-1">
           {replies.map((reply) => (
-            <ThreadReply key={reply.id} event={reply} rootId={eventId} />
+            <Muted key={reply.id} event={reply} variant="reply">
+              <ThreadReply event={reply} rootId={eventId} />
+            </Muted>
           ))}
         </div>
       )}

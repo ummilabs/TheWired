@@ -25,6 +25,7 @@ import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { hasSpaceTag, imetaByUrl, imetaFor, tokenizeEventMediaUrl } from "../../lib/media/eventMedia";
 import { useMediaGrant } from "../../lib/media/mediaGrant";
 import { ContentWarning } from "./ContentWarning";
+import { Muted } from "./Muted";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 
 interface EmbeddedNoteProps {
@@ -92,6 +93,14 @@ function EmbeddedNoteResolver({
   if (loading) return <EmbedSkeleton />;
   if (notFound || !event) return <EmbedUnavailable />;
 
+  return (
+    <Muted event={event} className="mt-2">
+      <EmbeddedEvent event={event} depth={depth} />
+    </Muted>
+  );
+}
+
+function EmbeddedEvent({ event, depth }: { event: NostrEvent; depth: number }) {
   if (event.kind === EVENT_KINDS.LONG_FORM) {
     return (
       <div className="mt-2">

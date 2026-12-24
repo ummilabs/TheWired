@@ -51,6 +51,7 @@ import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { ProfileNoteCard } from "./NoteCard";
 import { ArticleCard } from "../longform/ArticleCard";
 import { DraftsList } from "../longform/DraftsList";
+import { MutedProfile } from "./MutedProfile";
 import { NoteComposer } from "./NoteComposer";
 import { PinnedNotesSection } from "./PinnedNotesSection";
 import { ProfileMusicTab } from "./ProfileMusicTab";
@@ -764,7 +765,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       )}
 
       {/* Tab content — only active tab renders */}
-      <div className="flex-1 px-6 py-4">
+      <MutedProfile pubkey={pubkey} className="flex-1 px-6 py-4">
         {activeTab === "notes" && (
           <>
             <PinnedNotesSection pubkey={pubkey} />
@@ -850,7 +851,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
         )}
         {activeTab === "music" && <ProfileMusicTab pubkey={pubkey} />}
         {activeTab === "showcase" && <ProfileShowcaseTab pubkey={pubkey} />}
-      </div>
+      </MutedProfile>
     </div>
   );
 }

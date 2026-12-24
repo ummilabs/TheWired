@@ -8,7 +8,9 @@
  */
 import { store } from "@/store";
 import { loadSettings } from "@/features/settings/appSettingsStore";
+import { asWritten } from "@/features/dm/dmUtils";
 import { coveredText } from "@/lib/content/contentWarning";
+import { mutedBy, selectMuteRules, type Written } from "@/lib/content/muted";
 import { isEncryptedSpaceId, namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { NostrEvent } from "@/types/nostr";
@@ -63,10 +65,9 @@ function eventPreview(event: NostrEvent): string {
   return coveredText(event, loadSettings().alwaysShowSensitive) ?? previewSnippet(event.content);
 }
 
-/** Set of pubkeys the active user has muted (so snapshots can drop them). */
-function mutedPubkeys(): Set<string> {
-  const mutes = store.getState().identity.muteList;
-  return new Set(mutes.filter((m) => m.type === "pubkey").map((m) => m.value));
+/** Snapshots leave out what the person muted. */
+export function notMuted(event: Written): boolean {
+  return !mutedBy(event, selectMuteRules(store.getState()));
 }
 
 /** Render one event as a single attributed line: `@name: body`. */
@@ -138,16 +139,15 @@ export function buildNoteContext(eventId: string): AIContext | null {
   });
 }
 
-/** A root note plus its loaded replies (muted authors dropped). */
+/** A root note plus its loaded replies. */
 export function buildThreadContext(rootEventId: string): AIContext | null {
   const state = store.getState();
   const root = state.events.entities[rootEventId];
   if (!root || isEncryptedSpaceContent(root)) return null;
-  const muted = mutedPubkeys();
   const replyIds = state.events.replies[rootEventId] ?? [];
   const replies = replyIds
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey) && !isEncryptedSpaceContent(e))
+    .filter((e): e is NostrEvent => !!e && notMuted(e) && !isEncryptedSpaceContent(e))
     .sort((a, b) => a.created_at - b.created_at)
     .slice(0, MAX_EVENTS);
 
@@ -173,11 +173,10 @@ export function buildThreadContext(rootEventId: string): AIContext | null {
 export function buildProfileContext(pubkey: string): AIContext {
   const state = store.getState();
   const profile = profileCache.getCached(pubkey);
-  const muted = mutedPubkeys();
   const noteIds = (state.events.notesByAuthor[pubkey] ?? []).slice(0, 12);
   const notes = noteIds
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
+    .filter((e): e is NostrEvent => !!e && notMuted(e))
     .sort((a, b) => b.created_at - a.created_at)
     .slice(0, 12);
 
@@ -205,9 +204,9 @@ export function buildProfileContext(pubkey: string): AIContext {
 export function buildDMConversationContext(partnerPubkey: string): AIContext | null {
   const state = store.getState();
   const me = state.identity.pubkey;
-  const messages = state.dm.messages[partnerPubkey];
-  if (!messages || messages.length === 0) return null;
-  const window = messages.slice(-MAX_EVENTS);
+  const messages = state.dm.messages[partnerPubkey] ?? [];
+  const window = messages.filter((m) => notMuted(asWritten(m))).slice(-MAX_EVENTS);
+  if (window.length === 0) return null;
   const lines = window.map((m) => {
     const who = m.senderPubkey === me ? "Me" : displayName(partnerPubkey);
     return `${who}: ${clamp(m.content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS)}`;
@@ -248,11 +247,10 @@ export function buildSpaceContext(spaceId: string): AIContext | null {
   const state = store.getState();
   const space = state.spaces.list.find((s) => s.id === spaceId);
   if (!space || isEncryptedSpaceContent(spaceId)) return null;
-  const muted = mutedPubkeys();
   const ids = (state.events.chatMessages[spaceId] ?? []).slice(-MAX_EVENTS);
   const events = ids
     .map((id) => state.events.entities[id])
-    .filter((e): e is NostrEvent => !!e && !muted.has(e.pubkey))
+    .filter((e): e is NostrEvent => !!e && notMuted(e))
     .sort((a, b) => a.created_at - b.created_at);
   return makeContext({
     kind: "space",
@@ -281,7 +279,6 @@ export function buildChannelContext(
   const space = state.spaces.list.find((s) => s.id === spaceId);
   const channel = (state.spaces.channels[spaceId] ?? []).find((c) => c.id === channelId);
   if (!space || !channel || isEncryptedSpaceContent(spaceId)) return null;
-  const muted = mutedPubkeys();
   // Chat channels key kind:9 by groupId (with a `channel` tag); feed channels use spaceFeeds.
   const chatIds = (state.events.chatMessages[spaceId] ?? [])
     .map((id) => state.events.entities[id])
@@ -294,7 +291,7 @@ export function buildChannelContext(
     .map((id) => state.events.entities[id])
     .filter((e): e is NostrEvent => !!e);
   const events = [...chatIds, ...feedIds]
-    .filter((e) => !muted.has(e.pubkey))
+    .filter(notMuted)
     .sort((a, b) => a.created_at - b.created_at)
     .slice(-MAX_EVENTS);
   return makeContext({

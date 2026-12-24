@@ -28,6 +28,7 @@ import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
 import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { Muted } from "@/components/content/Muted";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
@@ -131,7 +132,9 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
       {/* Main note — expanded view */}
       <div className="px-6 py-5 border-b border-border">
         <ItemBoundary id={event.id} label="thread-root" noun="note">
-          <RootNoteExpanded event={event} />
+          <Muted event={event}>
+            <RootNoteExpanded event={event} />
+          </Muted>
         </ItemBoundary>
       </div>
 
@@ -145,11 +148,13 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
         <div className="flex flex-col gap-3">
           {replies.map((reply, i) => (
             <ItemBoundary key={reply.id} id={reply.id} label="thread-reply" noun="reply">
-              <ReplyCard
-                event={reply}
-                index={i + 1}
-                animationDelay={i < 15 ? i * 40 : undefined}
-              />
+              <Muted event={reply} variant="reply">
+                <ReplyCard
+                  event={reply}
+                  index={i + 1}
+                  animationDelay={i < 15 ? i * 40 : undefined}
+                />
+              </Muted>
             </ItemBoundary>
           ))}
         </div>

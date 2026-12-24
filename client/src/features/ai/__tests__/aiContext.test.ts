@@ -80,22 +80,24 @@ describe("buildNoteContext", () => {
 });
 
 describe("buildThreadContext", () => {
-  it("includes replies but drops muted authors", () => {
+  it("includes replies but drops muted authors and words", () => {
     h.state = baseState({
-      identity: { pubkey: "me", muteList: [{ type: "pubkey", value: "mallory" }] },
+      identity: { pubkey: "me", muteList: [{ type: "pubkey", value: "mallory" }, { type: "word", value: "giveaway" }] },
       events: {
         entities: {
           r1: ev("r1", "alice", "root"),
           c1: ev("c1", "bob", "good reply", 2),
           c2: ev("c2", "mallory", "spam", 3),
+          c3: ev("c3", "bob", "a GIVEAWAY", 4),
         },
-        replies: { r1: ["c1", "c2"] },
+        replies: { r1: ["c1", "c2", "c3"] },
         notesByAuthor: {},
       },
     });
     const ctx = buildThreadContext("r1")!;
     expect(ctx.refs.eventIds).toContain("c1");
     expect(ctx.refs.eventIds).not.toContain("c2");
+    expect(ctx.refs.eventIds).not.toContain("c3");
     expect(ctx.text).toContain("good reply");
     expect(ctx.text).not.toContain("spam");
     expect(ctx.preview).toBe("root");
@@ -137,6 +139,20 @@ describe("buildDMConversationContext", () => {
     const ctx = buildDMConversationContext("partner")!;
     expect(ctx.preview).toBe("latest reply");
     expect(ctx.refs.pubkeys).toEqual(["partner"]);
+  });
+
+  it("leaves out messages with a muted word, but not my own", () => {
+    const message = (senderPubkey: string, content: string, n: number) => ({ senderPubkey, content, createdAt: n, wrapId: `w${n}` });
+    const muted = { pubkey: "me", muteList: [{ type: "word", value: "giveaway" }] };
+    h.state = baseState({
+      identity: muted,
+      dm: { messages: { partner: [message("partner", "a giveaway!", 1), message("me", "no giveaway for me", 2)] } },
+    });
+    const text = buildDMConversationContext("partner")!.text;
+    expect(text).not.toContain("a giveaway!");
+    expect(text).toContain("no giveaway for me");
+    h.state = baseState({ identity: muted, dm: { messages: { partner: [message("partner", "a giveaway!", 1)] } } });
+    expect(buildDMConversationContext("partner")).toBeNull();
   });
 });
 

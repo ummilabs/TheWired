@@ -1,6 +1,5 @@
 import { createSelector } from "@reduxjs/toolkit";
-import type { RootState } from "@/store";
-import { EVENT_KINDS } from "@/types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import {
   selectSpaceNotes,
   selectSpaceMediaEvents,
@@ -13,49 +12,31 @@ import {
   selectShowReplies,
   selectShowReposts,
 } from "@/store/slices/feedPrefsSlice";
-import { isEventVisibleInFeed } from "./feedVisibility";
 
 /**
- * Feed-only selectors: compose DOWNSTREAM of the stableArray-stabilized space
- * selectors so the mute/word filtering only runs when the feed contents, prefs,
- * or mute lists actually change — never on unrelated entity-map ticks.
- * Filtering happens here (not in the event pipeline) so unmute/unhide is
+ * Feed-only selectors: compose DOWNSTREAM of the space selectors, which leave
+ * out what the person muted. What is left to do here is the Feed's own: the
+ * accounts hidden from it on this device, and its reply/repost settings.
+ * Filtering happens here (not in the event pipeline) so an unhide is
  * instantly reactive: events stay indexed, only display is gated.
  */
-
-const selectMuteList = (state: RootState) => state.identity.muteList;
-
-/** Memoized Set of NIP-51 muted pubkeys. */
-export const selectMutedPubkeySet = createSelector(
-  [selectMuteList],
-  (list) =>
-    new Set(list.filter((m) => m.type === "pubkey").map((m) => m.value)),
-);
-
-/** Memoized lowercased NIP-51 muted words. */
-export const selectMutedWordList = createSelector(
-  [selectMuteList],
-  (list) =>
-    list.filter((m) => m.type === "word").map((m) => m.value.toLowerCase()),
-);
+const withoutHidden = (events: NostrEvent[], hidden: ReadonlySet<string>) =>
+  events.filter((e) => !hidden.has(e.pubkey));
 
 /**
  * Feed notes channel: root notes always; replies only when showReplies;
- * reposts (kind:6) only when showReposts. Everything passes the mute/hidden/
- * word visibility gate. (For kind:6 the gate applies to the reposter — the
- * original author is re-checked at render once the reposted event resolves.)
+ * reposts (kind:6) only when showReposts. (Of a kind:6 only the reposter is
+ * known here; the original is checked at render once it resolves.)
  */
 export const selectFriendsFeedNotes = createSelector(
   [
     selectSpaceNotes,
     selectShowReplies,
     selectShowReposts,
-    selectMutedPubkeySet,
     selectHiddenPubkeySet,
-    selectMutedWordList,
   ],
-  (notes, showReplies, showReposts, muted, hidden, words) =>
-    notes.filter((e) => {
+  (notes, showReplies, showReposts, hidden) =>
+    withoutHidden(notes, hidden).filter((e) => {
       if (e.kind === EVENT_KINDS.REPOST) {
         if (!showReposts) return false;
       } else if (e.kind === EVENT_KINDS.SHORT_TEXT) {
@@ -63,7 +44,7 @@ export const selectFriendsFeedNotes = createSelector(
       } else if (e.kind !== EVENT_KINDS.POLL) {
         return false;
       }
-      return isEventVisibleInFeed(e, muted, hidden, words);
+      return true;
     }),
   stableArray,
 );
@@ -80,28 +61,16 @@ export const selectFriendsFeedNoteIds = createSelector(
   stableArray,
 );
 
-/** Feed media channel with mute/hidden/word filtering (unsorted — caller sorts). */
+/** Feed media channel (unsorted — caller sorts). */
 export const selectFriendsFeedMediaEvents = createSelector(
-  [
-    selectSpaceMediaEvents,
-    selectMutedPubkeySet,
-    selectHiddenPubkeySet,
-    selectMutedWordList,
-  ],
-  (events, muted, hidden, words) =>
-    events.filter((e) => isEventVisibleInFeed(e, muted, hidden, words)),
+  [selectSpaceMediaEvents, selectHiddenPubkeySet],
+  withoutHidden,
   stableArray,
 );
 
-/** Feed articles channel with mute/hidden/word filtering. */
+/** Feed articles channel. */
 export const selectFriendsFeedArticles = createSelector(
-  [
-    selectSpaceArticles,
-    selectMutedPubkeySet,
-    selectHiddenPubkeySet,
-    selectMutedWordList,
-  ],
-  (events, muted, hidden, words) =>
-    events.filter((e) => isEventVisibleInFeed(e, muted, hidden, words)),
+  [selectSpaceArticles, selectHiddenPubkeySet],
+  withoutHidden,
   stableArray,
 );

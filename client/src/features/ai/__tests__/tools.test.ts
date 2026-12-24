@@ -80,6 +80,33 @@ describe("runTool — errors never throw", () => {
   });
 });
 
+describe("search_notes", () => {
+  it("leaves out muted authors, words and hashtags", async () => {
+    const note = (id: string, pubkey: string, content: string) => ({ id, pubkey, content, created_at: 1, kind: 1, tags: [], sig: "" });
+    const notes = [
+      note("n1", "alice", "bitcoin meetup on friday"),
+      note("n2", "mallory", "bitcoin from mallory"),
+      note("n3", "bob", "bitcoin giveaway"),
+      note("n4", "bob", "bitcoin #ads"),
+    ];
+    h.state = baseState({
+      identity: {
+        pubkey: "me",
+        signerType: "nip07",
+        muteList: [
+          { type: "pubkey", value: "mallory" },
+          { type: "word", value: "giveaway" },
+          { type: "tag", value: "ads" },
+        ],
+      },
+      events: { entities: Object.fromEntries(notes.map((n) => [n.id, n])), replies: {}, notesByAuthor: {} },
+    });
+    const { output } = await runTool("search_notes", JSON.stringify({ query: "bitcoin" }), CTX);
+    expect(output).toContain("meetup on friday");
+    for (const hidden of ["from mallory", "giveaway", "#ads"]) expect(output).not.toContain(hidden);
+  });
+});
+
 describe("write tools register a gated PendingWrite (never auto-publish)", () => {
   it("publish_note registers a pending write with an internal id (provider id kept as a field)", async () => {
     const r = await runTool("publish_note", JSON.stringify({ content: "gm nostr" }), CTX);

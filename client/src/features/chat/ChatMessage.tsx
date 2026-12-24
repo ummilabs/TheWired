@@ -4,13 +4,12 @@ import { SmilePlus, Zap } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
 import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
-import { BlockedMessage } from "../../components/ui/BlockedMessage";
+import { Muted } from "../../components/content/Muted";
 import { ReactionPicker } from "../../components/chat/ReactionPicker";
 import { ReactionPills } from "../../components/chat/ReactionPills";
 import { ChatMessageContextMenu } from "./ChatMessageContextMenu";
 import { useProfile } from "../profile/useProfile";
-import { useIsBlocked } from "../../hooks/useIsBlocked";
-import { useUnblock } from "../../hooks/useUnblock";
+import { useMutedBy } from "../../hooks/useMutedBy";
 import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { aggregateReactions } from "../../store/slices/reactionsSlice";
@@ -21,6 +20,7 @@ import { PollCard } from "../polls/PollCard";
 import { useAppSetting } from "../settings/useAppSetting";
 import { ContentWarning } from "../../components/content/ContentWarning";
 import { coveredText, withEditTags } from "../../lib/content/contentWarning";
+import { MUTED_LABEL } from "../../lib/content/muted";
 
 const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
@@ -45,7 +45,16 @@ interface ChatMessageProps {
   onJumpToMessage?: (eventId: string) => void;
 }
 
-export function ChatMessage({
+/** One message of a channel, or the line in the place of a muted one. */
+export function ChatMessage(props: ChatMessageProps) {
+  return (
+    <Muted event={withEditTags(props.event, props.editTags)} text={props.displayContent} variant="chat">
+      <MessageRow {...props} />
+    </Muted>
+  );
+}
+
+function MessageRow({
   event,
   displayContent,
   editTags,
@@ -63,7 +72,6 @@ export function ChatMessage({
   onJumpToMessage,
 }: ChatMessageProps) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const flagged = withEditTags(event, editTags);
   const avatarRef = useRef<HTMLButtonElement>(null);
   const reactionBtnRef = useRef<HTMLButtonElement>(null);
@@ -120,39 +128,6 @@ export function ChatMessage({
 
   // Extract reply context from q-tag
   const replyEventId = event.tags.find((t) => t[0] === "q")?.[1];
-
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return (
-      <BlockedMessage variant="chat" onUnblock={unblock}>
-        <div className="group flex gap-3 px-5 py-1.5">
-          <button
-            ref={avatarRef}
-            type="button"
-            onClick={() => {
-              if (onMentionClick && avatarRef.current)
-                onMentionClick(event.pubkey, avatarRef.current);
-            }}
-            className="mt-0.5 shrink-0 cursor-pointer self-start"
-          >
-            <Avatar src={profile?.picture} alt={displayName} size="sm" />
-          </button>
-          <div className="min-w-0 flex-1">
-            <div className="flex items-baseline gap-2">
-              <span className="text-[13px] font-semibold text-heading">{displayName}</span>
-              <span className="text-[11px] text-muted">{timeAgo}</span>
-            </div>
-            <ContentWarning event={flagged}>
-              <div className="text-sm text-body break-words">
-                <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
-              </div>
-            </ContentWarning>
-          </div>
-        </div>
-      </BlockedMessage>
-    );
-  }
 
   return (
     <div
@@ -257,7 +232,7 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
   const replyEvent = useAppSelector((s) => eventsSelectors.selectById(s.events, eventId));
   const editTags = useAppSelector((s) => s.events.entities[s.events.editedMessages[eventId]]?.tags);
   const { profile } = useProfile(replyEvent?.pubkey);
-  const isBlocked = useIsBlocked(replyEvent?.pubkey ?? "");
+  const mutedBy = useMutedBy(replyEvent);
   const alwaysShow = useAppSetting("alwaysShowSensitive");
 
   if (!replyEvent) {
@@ -269,11 +244,11 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
     );
   }
 
-  if (isBlocked) {
+  if (mutedBy) {
     return (
       <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted overflow-hidden">
         <div className="h-3 w-0.5 shrink-0 rounded-full bg-border-light" />
-        <span className="italic">Blocked message</span>
+        <span className="italic">{MUTED_LABEL[mutedBy]}</span>
       </div>
     );
   }

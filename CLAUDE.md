@@ -238,6 +238,11 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
 - **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
 
+### Mutes and the Person's Own Lists (Client)
+- **One check decides what a mute hides**: `mutedBy` in `lib/content/muted.ts` (accounts, threads, hashtags, words; never the person's own posts). Do not compare against `identity.muteList` in a view. A feed, a search, a notification and an AI context leave out what it names; the space feeds get that from `spaceSelectors.ts`. A conversation (chat, DMs, threads, quotes, a profile) wraps the event in `<Muted event={event}>` (`components/content/Muted.tsx`), outside its `ContentWarning`: a line with "Show" takes its place, so the answers to it stay reachable. Add a new view to `mutedSites.test.tsx`.
+- **A mute is changed only through `setMuted`** (`features/mutes/`). It shows the change at once, saves it, and takes it back with a word to the person when it could not be saved.
+- **A list that other clients write too is changed, never rebuilt** (kinds 10000 and 10001, through `changeOwnList` in `lib/nostr/ownListWrite.ts`): it reads the newest signed copy from the relays, changes the one entry, keeps everything else as it is (unknown tags, relay hints, the encrypted half), runs one change at a time, and publishes nothing when the read failed. An entry of the encrypted half never moves to the public tags.
+
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
 - **`osNotify.ts` is the only file that talks to the OS**: `tauri-plugin-notification` in the desktop app (the webview's own `Notification` is refused without a prompt on macOS), the web `Notification` API in a browser. `osNotifyMiddleware.test.ts` fails on a second caller.

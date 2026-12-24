@@ -9,7 +9,7 @@ const profiles = vi.hoisted(() => ({ getCached: vi.fn() }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: profiles }));
 
 import { store, resetAll } from "@/store";
-import { login, markProfileChecked, setMuteList, setProfile } from "@/store/slices/identitySlice";
+import { login, markProfileChecked, setMuteList, setProfile, type MuteEntry } from "@/store/slices/identitySlice";
 import { addEvent } from "@/store/slices/eventsSlice";
 import { markReleasesSeen, setPreferences, setThreadFollow, watchPubkey } from "@/store/slices/notificationSlice";
 import { evaluateNotification } from "@/lib/nostr/notificationEvaluator";
@@ -192,11 +192,24 @@ describe("activity through the notification evaluator", () => {
     expect(bell()).toHaveLength(0);
   });
 
-  it("a muted author raises nothing", async () => {
-    store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
-    evaluateNotification(signed(ADA_SK, 1, [["p", ME]], "hi"));
+  it("a muted author raises nothing, nor does a muted word, hashtag or thread", async () => {
+    const thread = "7".repeat(64);
+    const mutes: MuteEntry[] = [
+      { type: "pubkey", value: ADA },
+      { type: "word", value: "giveaway" },
+      { type: "tag", value: "ads" },
+      { type: "event", value: thread },
+    ];
+    for (const [i, mute] of mutes.entries()) {
+      store.dispatch(setMuteList({ mutes: [mute], createdAt: i + 1 }));
+      evaluateNotification(signed(ADA_SK, 1, [["e", thread, "", "root"], ["p", ME]], `a Giveaway! #ads ${i}`));
+      await settled();
+      expect(bell(), mute.type).toHaveLength(0);
+    }
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "something else" }], createdAt: 9 }));
+    evaluateNotification(signed(ADA_SK, 1, [["e", thread, "", "root"], ["p", ME]], "a Giveaway! #ads"));
     await settled();
-    expect(bell()).toHaveLength(0);
+    expect(bell()).toHaveLength(1);
   });
 
   it("an event that does not tag me never loads the activity chunk's decision", async () => {
@@ -348,9 +361,14 @@ describe("zaps", () => {
     expect(bell()).toHaveLength(0);
   });
 
-  it("a muted person's zap raises nothing", async () => {
+  it("a muted person's zap raises nothing, nor does one whose comment has a muted word", async () => {
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
     evaluateActivityEvent(zapReceipt());
+    await settled();
+    expect(bell()).toHaveLength(0);
+
+    store.dispatch(setMuteList({ mutes: [{ type: "word", value: "the note" }], createdAt: 2 }));
+    evaluateActivityEvent(zapReceipt({ amountMsat: 1_000_000 }));
     await settled();
     expect(bell()).toHaveLength(0);
   });

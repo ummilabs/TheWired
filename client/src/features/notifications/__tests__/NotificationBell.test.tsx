@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { NotificationBell } from "../NotificationBell";
+import { setMuteList } from "@/store/slices/identitySlice";
 import { notificationSlice, type InAppNotification } from "@/store/slices/notificationSlice";
 
 const entry: InAppNotification = {
@@ -33,6 +34,24 @@ describe("NotificationBell", () => {
 
     fireEvent.click(screen.getByTitle("Notifications"));
     expect(screen.queryByText("hello from the list")).toBeNull();
+  });
+
+  it("an account muted later takes its entries along, and an unmute brings them back", async () => {
+    const from = (id: string, actorPubkey: string | undefined, over = {}) => ({ ...entry, id, body: `from ${id}`, actorPubkey, ...over });
+    const { store } = renderBell([
+      from("ada", "ada"),
+      from("bob", "bob"),
+      from("both", "ada", { actors: ["ada", "bob"] }),
+      from("nobody", undefined, { actors: [] }),
+    ]);
+    const listed = () => screen.queryAllByText(/^from /).map((el) => el.textContent);
+    fireEvent.click(screen.getByTitle("Notifications"));
+    await screen.findByText("from ada");
+    act(() => void store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: "ada" }], createdAt: 1 })));
+    expect(listed()).toEqual(["from nobody", "from both", "from bob"]);
+    expect(screen.getByTitle("Notifications")).toHaveTextContent("3");
+    act(() => void store.dispatch(setMuteList({ mutes: [], createdAt: 2 })));
+    expect(listed()).toHaveLength(4);
   });
 
   it("says so when there is nothing to list", async () => {
