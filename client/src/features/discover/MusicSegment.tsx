@@ -157,7 +157,8 @@ export function MusicSegment({ query }: { query: string }) {
       if (cancelled) return;
 
       // The server ends a short trending list with the newest releases: those
-      // are not trending. One that does not say how many trend sends no others.
+      // are not trending. An older server sends no count, and all of its list
+      // is taken as trending.
       const trending = trend.status === "fulfilled" ? trend.value.data : { tracks: [], engaged: 0 };
       const trendRaw = trending.tracks.slice(0, trending.engaged);
       const recentRaw = recent.status === "fulfilled" ? recent.value.data.tracks : [];
