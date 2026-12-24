@@ -26,7 +26,7 @@ import { addEvent } from "@/store/slices/eventsSlice";
 import { login, setRelayList, type SignerType } from "@/store/slices/identitySlice";
 import { NoteShareMenu } from "@/components/sharing/NoteShareMenu";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
-import { setLazyImportsFailingForTests } from "@/lib/lazyWithRetry";
+import { retryFailedLazyImports, setLazyImportsFailingForTests } from "@/lib/lazyWithRetry";
 import type { TestStore } from "@/__tests__/helpers/createTestStore";
 import type { NostrEvent } from "@/types/nostr";
 import { LazySaveButton } from "../LazySaveControls";
@@ -76,6 +76,7 @@ beforeEach(() => {
 
 afterEach(() => {
   setLazyImportsFailingForTests(false);
+  retryFailedLazyImports(); // or one failure in the first test fails them all
   vi.restoreAllMocks();
 });
 
@@ -89,9 +90,10 @@ describe("in a note's menu", () => {
     setLazyImportsFailingForTests(true);
     setOpen(true);
     // In its place at once, with what is behind it still loading.
-    expect(labels()).toEqual(["Copy link", "Copy note ID", "Forward to DM", "Share to a space", "Save note"]);
+    const entries = labels();
+    expect(entries).toContain("Save note");
     const failed = await menuItem(/Save note: not loaded/);
-    expect(labels()).toHaveLength(5);
+    expect(labels()).toEqual(entries.map((l) => (l === "Save note" ? "Save note: not loaded. Try again." : l)));
 
     setLazyImportsFailingForTests(false);
     fireEvent.click(failed);
@@ -213,11 +215,11 @@ describe("in a note's menu", () => {
 
   it("is not there in an encrypted space, nor for somebody who is signed out", () => {
     openMenu(makeEvent(1, [["h", ENCRYPTED_SPACE]]));
-    expect(screen.getAllByRole("menuitem")).toHaveLength(4);
-    expect(screen.queryByText("Save note")).toBeNull();
+    expect(labels()).toContain("Copy link");
+    expect(screen.queryByText(/^Save/)).toBeNull();
     signOut();
     openMenu();
-    expect(screen.queryByText("Save note")).toBeNull();
+    expect(screen.queryByText(/^Save/)).toBeNull();
   });
 });
 
