@@ -53,7 +53,8 @@ export function pinnedGet(
           if (total > opts.maxBytes) return giveUp();
           chunks.push(chunk);
         });
-        res.on("end", () => resolve({ status, body: Buffer.concat(chunks).toString("utf8") }));
+        // The decoder drops a byte order mark, which JSON.parse does not take.
+        res.on("end", () => resolve({ status, body: new TextDecoder().decode(Buffer.concat(chunks)) }));
       },
     );
     req.on("error", reject);

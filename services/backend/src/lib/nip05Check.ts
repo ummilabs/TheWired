@@ -21,11 +21,12 @@ export interface Nip05Handle {
 export type Nip05Outcome =
   /** The domain names this key. */
   | "match"
-  /** It answered, and does not: another key, no such name, or no list of names
-   *  at all (nothing there, a redirect, a web page). */
+  /** It answered, and does not: another key, no such name, a name two people
+   *  have, or nothing at that place (404, a redirect). */
   | "denied"
   /** No answer that says anything: no address, no connection, no time, a
-   *  server error, turned away, or longer than is read. */
+   *  server error, turned away, or something else than a list of names (the
+   *  page of a site that is being worked on). */
   | "unreachable";
 
 /** Longer than any address that can exist. */
@@ -108,17 +109,29 @@ export async function checkNip05(
   const { status, body } = answer;
   if (status >= 500 || TURNED_AWAY.has(status)) return "unreachable";
   if (status < 200 || status > 299) return "denied";
-  if (body === null) return "unreachable";
-  return namesKey(body, local, pubkey) ? "match" : "denied";
+  const names = body === null ? null : namesIn(body);
+  if (!names) return "unreachable";
+  return namesKey(names, local, pubkey) ? "match" : "denied";
 }
 
-function namesKey(body: string, local: string, pubkey: string): boolean {
-  let names: unknown;
+/** Null when the body is no list of names. PHP writes an empty one as `[]`. */
+function namesIn(body: string): Map<string, unknown> | null {
   try {
-    names = (JSON.parse(body) as { names?: unknown } | null)?.names;
+    const names = (JSON.parse(body) as { names?: unknown } | null)?.names;
+    return typeof names === "object" && names ? new Map(Object.entries(names)) : null;
   } catch {
-    return false;
+    return null;
   }
-  if (typeof names !== "object" || names === null) return false;
-  return Object.entries(names).some(([name, key]) => name.toLowerCase() === local && key === pubkey);
+}
+
+/**
+ * Case does not count in a name, but a list can hold `Bob` and `bob` for two
+ * people. The entry in lower case is the one the address stands for, since
+ * that is how it is printed. Without one, a name that two people have is
+ * nobody's.
+ */
+function namesKey(names: Map<string, unknown>, local: string, pubkey: string): boolean {
+  if (names.has(local)) return names.get(local) === pubkey;
+  const same = [...names].filter(([name]) => name.toLowerCase() === local);
+  return same.length > 0 && same.every(([, key]) => key === pubkey);
 }

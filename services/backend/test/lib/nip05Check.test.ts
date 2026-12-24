@@ -9,6 +9,7 @@ import { describe, it, expect, vi } from "vitest";
 import { Resolver } from "node:dns/promises";
 import { createSocket } from "node:dgram";
 import { createServer, type RequestListener } from "node:http";
+import { gzipSync } from "node:zlib";
 import { checkNip05, MAX_NOSTR_JSON_BYTES, parseNip05, resolveHost, type Nip05Network } from "../../src/lib/nip05Check.js";
 import { pinnedGet } from "../../src/lib/pinnedGet.js";
 import { LUNA, MARCUS } from "../helpers/testUsers.js";
@@ -95,11 +96,16 @@ describe("parseNip05", () => {
     "an IPv4 address in hex": "bob@0x7f.1",
     "an IPv4 address as a number": "bob@2130706433",
     "an IPv6 address": "bob@[::1]",
-    "more than an address can hold": `bob@${"a.".repeat(200)}com`,
+    "a domain longer than one can be": `bob@${"a.".repeat(130)}com`,
+    "more than an address can hold": `${"a".repeat(309)}@example.com`,
   };
   for (const [what, claim] of Object.entries(impossible)) {
     it(`refuses ${what}`, () => expect(parseNip05(claim)).toBeNull());
   }
+
+  it("takes one that is as long as an address can be", () => {
+    expect(parseNip05(`${"a".repeat(308)}@example.com`)?.domain).toBe("example.com");
+  });
 });
 
 describe("what the domain answers", () => {
@@ -112,23 +118,57 @@ describe("what the domain answers", () => {
     expect(await outcomeOf({ names: { bob: MARCUS.pubkey } })).toBe("denied");
     expect(await outcomeOf({ names: { alice: LUNA.pubkey } })).toBe("denied");
     expect(await outcomeOf({ names: {} })).toBe("denied");
+    // The same, as PHP writes it.
+    expect(await outcomeOf({ names: [] })).toBe("denied");
     // Hex only, as NIP-05 has it.
     expect(await outcomeOf({ names: { bob: `npub${LUNA.pubkey}` } })).toBe("denied");
   });
 
-  it("denies when it keeps no list of names", async () => {
-    for (const body of ["<!DOCTYPE html>", "", "null", "[]", { names: null }, { names: [LUNA.pubkey] }, { error: "?" }]) {
-      expect(await outcomeOf(body), JSON.stringify(body)).toBe("denied");
-    }
+  it("denies when there is nothing where the list should be", async () => {
     expect(await outcomeOf("not found", 404)).toBe("denied");
     expect(await outcomeOf({ names: { bob: LUNA.pubkey } }, 404)).toBe("denied");
   });
 
+  /** What a list says about a name, for each of two people. */
+  const inList = (names: unknown, local = "bob") =>
+    Promise.all(
+      [LUNA, MARCUS].map(({ pubkey }) =>
+        checkNip05({ local, domain: HOST }, pubkey, {
+          resolve: async () => PUBLIC,
+          get: async () => ({ status: 200, body: JSON.stringify({ names }) }),
+        }),
+      ),
+    );
+
+  it("gives an address to one person, when two have the name in another case", async () => {
+    const [luna, marcus] = [LUNA.pubkey, MARCUS.pubkey];
+    // The entry in lower case decides, wherever it stands and whoever it names.
+    expect(await inList({ Bob: luna, bob: marcus })).toEqual(["denied", "match"]);
+    expect(await inList({ bob: marcus, Bob: luna })).toEqual(["denied", "match"]);
+    expect(await inList({ Bob: luna, bob: null })).toEqual(["denied", "denied"]);
+    // Without one, it is neither's.
+    expect(await inList({ Bob: luna, BOB: marcus })).toEqual(["denied", "denied"]);
+    expect(await inList({ Bob: luna, BOB: luna })).toEqual(["match", "denied"]);
+  });
+
   it("does not find a name that only every object has", async () => {
     for (const local of ["constructor", "__proto__", "tostring"]) {
-      const get = async () => ({ status: 200, body: '{"names":{}}' });
-      expect(await checkNip05({ local, domain: HOST }, LUNA.pubkey, { resolve: async () => PUBLIC, get })).toBe("denied");
+      expect(await inList({}, local), local).toEqual(["denied", "denied"]);
     }
+  });
+
+  it("says nothing with something else than a list of names", async () => {
+    for (const body of ["<!DOCTYPE html>", "", "null", "[]", "{}", { names: null }, { names: "bob" }, { error: "?" }]) {
+      expect(await outcomeOf(body), JSON.stringify(body)).toBe("unreachable");
+    }
+    // Packed, though nobody asked for that.
+    const packed = gzipSync(JSON.stringify({ names: { bob: MARCUS.pubkey } }));
+    const { outcome } = await ask((_req, res) => void res.setHeader("content-encoding", "gzip").end(packed));
+    expect(outcome).toBe("unreachable");
+  });
+
+  it("is read when it starts with a byte order mark", async () => {
+    expect(await outcomeOf(cp(0xfeff) + JSON.stringify({ names: { bob: LUNA.pubkey } }))).toBe("match");
   });
 
   it("says nothing when it is in trouble or turns us away", async () => {
@@ -196,6 +236,22 @@ describe("the request", () => {
     expect(body.length).toBeGreaterThan(MAX_NOSTR_JSON_BYTES / 2);
     expect(body.length).toBeLessThan(MAX_NOSTR_JSON_BYTES);
     expect(await outcomeOf(body)).toBe("match");
+  });
+
+  it("has a connection of its own: a kept one leads where another check was allowed to go", async () => {
+    const sockets = new Set<unknown>();
+    const listen: RequestListener = (req, res) => {
+      sockets.add(req.socket);
+      res.end("{}");
+    };
+    await withServer(listen, async (port) => {
+      const opts = { accept: "application/json", signal: AbortSignal.timeout(2_000), maxBytes: 100 };
+      for (let i = 0; i < 3; i++) {
+        await pinnedGet(new URL(`http://${HOST}:${port}/`), LOOPBACK, opts);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+    expect(sockets.size).toBe(3);
   });
 
   it("does not talk plain http", async () => {
