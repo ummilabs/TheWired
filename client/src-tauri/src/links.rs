@@ -67,7 +67,8 @@ fn keep(app: &AppHandle, link: String) {
 }
 
 /// The link this copy of the app was started with. Called from `setup`, which
-/// shows the window anyway.
+/// shows the window anyway. A restart after an update passes the arguments on,
+/// so the link can come a second time. It only navigates, so that does no harm.
 pub fn on_start(app: &AppHandle) {
     let arguments = std::env::args_os().map(|argument| argument.to_string_lossy().into_owned());
     if let Some(link) = link_in(arguments) {
@@ -99,7 +100,7 @@ pub fn on_run_event(app: &AppHandle, event: &tauri::RunEvent) {
     let _ = (app, event);
 }
 
-/// Hands the waiting link to the page, once.
+/// Hands the waiting link to the page and forgets it.
 #[tauri::command]
 pub fn link_take(waiting: State<'_, WaitingLink>) -> Option<String> {
     waiting.slot().take()
@@ -159,7 +160,7 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_link_waits_and_is_handed_over_once() {
+    fn the_latest_link_waits_and_is_forgotten_once_it_is_taken() {
         let waiting = WaitingLink::default();
         assert_eq!(waiting.slot().take(), None);
         *waiting.slot() = Some("nostr:npub1a".into());

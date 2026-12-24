@@ -14,9 +14,7 @@ import { publicWebUrl } from "@/lib/publicLinks";
  * So it leads only to things to look at: never to the settings, the editor or
  * a conversation, and an invite opens the question whether to join.
  *
- * Its relay hints are dropped. The app would connect to the relay they name
- * and sign the login that relay asks for, and whoever wrote the link would
- * learn who opened it.
+ * Relays named in a link are not used.
  */
 export function routeForLink(link: string): string | null {
   const path = /^(?:nostr|thewired):\/*(.+)$/i.exec(link)?.[1];
