@@ -199,7 +199,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(album.addressableId));
+    copyToClipboard(buildMusicLink(album.addressableId, album.eventId));
     triggerLink();
   };
 

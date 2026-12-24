@@ -342,7 +342,7 @@ async function sendChange(
   const wrapId = r?.selfWrapId;
   apply({ ...anchor, wrapId, expiresAt }, myPubkey, createdAt);
   // Handed to no relay of the other side, it has failed already: no answer
-  // will come, and our other devices should not be told of it either.
+  // will come, and our own copy was kept back (publishRumor).
   const out = r?.sent ? r : undefined;
   store.dispatch(dmChangeStarted({ ...anchor, change: out ? { ...change, wrapId } : { ...change, failed: true } }));
   void out?.accepted?.then((relay) => {
@@ -379,10 +379,8 @@ export async function sendDM(
   const replyAnchor = replyTo ? (replyTo.rumorId ?? replyTo.wrapId) : undefined;
   const extraTags = textRumorTags({ replyTo: replyAnchor, emojiTags });
   const createdAt = nowSec();
-  const r = await publishRumor(target, content, extraTags, {
-    expiration: messageExpiration(target, createdAt),
-    track: true,
-  });
+  const expiresAt = messageExpiration(target, createdAt);
+  const r = await publishRumor(target, content, extraTags, { createdAt, expiration: expiresAt, track: true });
   if (r.sent === 0) throw new Error("Failed to publish DM: no write relays available.");
 
   store.dispatch(
@@ -398,7 +396,7 @@ export async function sendDM(
         rumorId: r.rumorId,
         replyToWrapId: replyAnchor,
         emojiTags: emojiTags && emojiTags.length > 0 ? emojiTags : undefined,
-        expiresAt: messageExpiration(target, r.createdAt),
+        expiresAt,
         syncWarning: r.selfSent === 0 ? true : undefined,
         status: "pending",
       },
@@ -425,9 +423,11 @@ export async function sendDMFile(
   const replyAnchor = opts.replyTo ? (opts.replyTo.rumorId ?? opts.replyTo.wrapId) : undefined;
   const { url, ...rest } = meta;
   const createdAt = nowSec();
+  const expiresAt = messageExpiration(target, createdAt);
   const r = await publishRumor(target, url, fileRumorTags(rest, { replyTo: replyAnchor }), {
     kind: KIND_DM_FILE,
-    expiration: messageExpiration(target, createdAt),
+    createdAt,
+    expiration: expiresAt,
     track: true,
   });
   if (r.sent === 0) throw new Error("Failed to publish file: no write relays available.");
@@ -446,7 +446,7 @@ export async function sendDMFile(
         replyToWrapId: replyAnchor,
         kind: KIND_DM_FILE,
         attachment: meta,
-        expiresAt: messageExpiration(target, r.createdAt),
+        expiresAt,
         syncWarning: r.selfSent === 0 ? true : undefined,
         status: "pending",
       },

@@ -96,6 +96,16 @@ const tagsOf = (spy: ReturnType<typeof vi.fn>) => (lastCall(spy)[3] as string[][
 const optsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { kind?: number } | undefined;
 const wrapOptsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { expiration?: number } | undefined;
 
+const FILE = {
+  url: "https://blossom/x.bin",
+  fileType: "image/png",
+  key: "1".repeat(64),
+  nonce: "2".repeat(24),
+  x: "3".repeat(64),
+  ox: "4".repeat(64),
+  size: 10,
+};
+
 /** An own message that is already there, for the changes made to one. */
 const addTarget = (over: Partial<DMMessage> = {}) =>
   store.dispatch(
@@ -181,7 +191,24 @@ describe("dmService — wire v1 write shapes", () => {
     const exp = wrapOptsOf(wrapSpy)?.expiration ?? 0;
     expect(Math.abs(exp - (now + 3600))).toBeLessThanOrEqual(5);
     expect(wrapOptsOf(selfWrapSpy)?.expiration).toBe(exp);
-    expect(store.getState().dm.messages[PEER][0].expiresAt).toBe(1_700_000_000 + 3600);
+    expect(store.getState().dm.messages[PEER][0].expiresAt).toBe(exp);
+  });
+
+  it.each([
+    ["a text", () => sendDM(PEER, "vanish")],
+    ["a file", () => sendDMFile(PEER, FILE)],
+  ])("%s disappears here when its wraps expire, whatever happens to the timer while it is signed", async (_what, send) => {
+    store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 3600, now: 1 }));
+    wrapSpy.mockImplementationOnce(() => {
+      store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 0, now: 2 }));
+    });
+    await send();
+    const expiration = wrapOptsOf(wrapSpy)?.expiration;
+    expect(expiration).toBeGreaterThan(Math.floor(Date.now() / 1000) + 3000);
+    const { createdAt, expiresAt } = store.getState().dm.messages[PEER][0];
+    expect(expiresAt).toBe(expiration);
+    // The timer runs from the time the message carries.
+    expect(expiresAt).toBe(createdAt + 3600);
   });
 
   it("edits stay typed and honour the 24h window", async () => {
@@ -400,6 +427,14 @@ describe("dmService — changes to a message are tracked", () => {
     expect(unsent()).toMatchObject([{ type, failed: true }]);
   });
 
+  it.each(each)("%s: nothing goes out when the signer gives up on our own copy", async (type, change) => {
+    selfWrapSpy.mockImplementationOnce(() => { throw new Error("signer went away"); });
+    vi.spyOn(console, "error").mockImplementationOnce(() => {});
+    await change.run();
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(unsent()).toMatchObject([{ type, failed: true }]);
+  });
+
   it("one that was handed to no relay is marked at once, and our other devices are not told", async () => {
     publishSpy.mockReturnValue(0);
     selfAnswer = async () => null;
@@ -409,6 +444,7 @@ describe("dmService — changes to a message are tracked", () => {
     await reactToDM(PEER, TARGET, "🔥");
     await settle();
     publishSpy.mockReturnValue(1);
+    expect(publishSpy.mock.calls.map(([event]) => (event as { id: string }).id)).not.toContain(selfWrapId);
     expect(unsent()).toMatchObject([{ type: "edit", failed: true }, { type: "react", failed: true }]);
     expect(outboxSpy).not.toHaveBeenCalled();
   });

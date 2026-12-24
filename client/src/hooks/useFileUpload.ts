@@ -25,6 +25,9 @@ export interface UploadedAttachment {
   result: BlossomUploadResult | null;
   status: "uploading" | "done" | "error";
   error?: string;
+  /** A dropped file that could not be read. `file` has only its name, and is
+   *  never uploaded. */
+  unreadable?: boolean;
   /** Local object URL for preview */
   previewUrl: string;
   /** Set when uploaded encrypted (DMs): the kind-15 metadata to send.
@@ -67,6 +70,8 @@ async function uploadEncrypted(
   };
   return { result, dmFile };
 }
+
+const newId = () => `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 
@@ -151,6 +156,11 @@ interface Place extends Pick<UseFileUploadOptions, "scope" | "context" | "divert
   setAttachments: Dispatch<SetStateAction<UploadedAttachment[]>>;
 }
 
+/** A dropped file has to be read first, and another conversation can be open by
+ *  then. In the same one, what holds there now counts: its audience may have
+ *  changed. */
+const placeFor = (now: Place, dropped = now) => (dropped.scope === now.scope ? now : dropped);
+
 export function useFileUpload(opts: UseFileUploadOptions) {
   const encrypt = !!opts.encrypt;
   const policy = opts.onContextChange ?? "drop";
@@ -208,13 +218,9 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     [encrypt],
   );
 
-  /** `dropped`: the place a drop was made on, when its files had to be read first. */
   const addFiles = useCallback(
     (files: FileList | File[], dropped?: Place) => {
-      // Another conversation can be open by now. In the same one, what holds
-      // there now counts: its audience may have changed.
-      const now = placeRef.current;
-      const at = dropped && dropped.scope !== now.scope ? dropped : now;
+      const at = placeFor(placeRef.current, dropped);
       for (const file of Array.from(files)) {
         if (!isAcceptedType(file)) {
           console.warn(`[Upload] Rejected file type: ${file.type || file.name}`);
@@ -227,7 +233,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
         if (at.divert?.(file)) continue;
 
         const attachment: UploadedAttachment = {
-          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          id: newId(),
           file,
           result: null,
           status: "uploading",
@@ -242,6 +248,28 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     },
     [startUpload],
   );
+
+  /** Show a dropped file that could not be read among the others, with the reason. */
+  const addUnreadable = useCallback((file: File, error: string, dropped: Place) => {
+    const at = placeFor(placeRef.current, dropped);
+    if (at.divert?.(file)) return;
+    const contextKey = uploadContextKey(at.context);
+    at.setAttachments((prev) => [
+      ...prev,
+      {
+        id: newId(),
+        file,
+        result: null,
+        status: "error",
+        error,
+        unreadable: true,
+        previewUrl: "",
+        contextKey,
+        no: ++added,
+        attempt: 0,
+      },
+    ]);
+  }, []);
 
   const removeWhere = useCallback(
     (goes: (a: UploadedAttachment) => boolean) =>
@@ -260,14 +288,14 @@ export function useFileUpload(opts: UseFileUploadOptions) {
 
   /** Upload stale attachments again under the current context. */
   const reuploadStaleAttachments = useCallback(() => {
-    for (const a of attachmentsRef.current) if (a.contextKey !== contextKey) startUpload(a);
+    for (const a of attachmentsRef.current) if (a.contextKey !== contextKey && !a.unreadable) startUpload(a);
   }, [startUpload, contextKey]);
 
   /** Retry a failed upload (under the current context). */
   const retryAttachment = useCallback(
     (id: string) => {
       const a = attachmentsRef.current.find((x) => x.id === id);
-      if (a && a.status !== "uploading") startUpload(a);
+      if (a && a.status !== "uploading" && !a.unreadable) startUpload(a);
     },
     [startUpload],
   );
@@ -320,17 +348,16 @@ export function useFileUpload(opts: UseFileUploadOptions) {
               const name = path.split(/[\\/]/).pop() || "file";
               const ext = name.split(".").pop()?.toLowerCase() ?? "";
               if (!(ext in EXT_TO_MIME)) continue;
+              const type = EXT_TO_MIME[ext];
 
               try {
-                // Reads only what was just dropped, once (dropped_files.rs).
+                // Reads only what was dropped, once (dropped_files.rs).
                 // The bytes come as a list where the webview cannot pass a buffer.
                 const data = await invoke<ArrayBuffer | number[]>("dropped_file_read", { path });
-                files.push(
-                  new File([Array.isArray(data) ? Uint8Array.from(data) : data], name, { type: EXT_TO_MIME[ext] }),
-                );
-              } catch (err) {
+                files.push(new File([Array.isArray(data) ? Uint8Array.from(data) : data], name, { type }));
+              } catch (reason) {
                 // One unreadable file does not cost the person the others.
-                console.error("[Upload] Dropped file not read:", err);
+                if (!cancelled) addUnreadable(new File([], name, { type }), String(reason), droppedOn);
               }
             }
             if (files.length && !cancelled) addFiles(files, droppedOn);
@@ -350,7 +377,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
       cancelled = true;
       unlisten?.();
     };
-  }, [addFiles]);
+  }, [addFiles, addUnreadable]);
 
   // ---- HTML5 drag-and-drop ----
   useEffect(() => {

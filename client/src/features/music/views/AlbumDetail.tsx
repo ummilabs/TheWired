@@ -415,7 +415,7 @@ export function AlbumDetail() {
                 {album.visibility !== "local" && (
                   <button
                     onClick={async () => {
-                      const link = buildMusicLink(album.addressableId);
+                      const link = buildMusicLink(album.addressableId, album.eventId);
                       const ok = await copyToClipboard(link);
                       if (ok) {
                         setCopied(true);

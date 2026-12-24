@@ -4,6 +4,7 @@ import type { RelayMode, RelayStatus } from "../../types/relay";
 import type { RelayEOSECallback, RelayOKCallback, RelayStatusCallback } from "./types";
 import { computeBackoff, isStruckOut, StormDetector, type RelayTier } from "./reconnect";
 import { RECONNECT } from "./constants";
+import { NIP46_APPROVAL_TIMEOUT_MS } from "./nip46Perms";
 import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
@@ -48,6 +49,12 @@ const AUTH_WEDGE_MS = 3000;
 /** The signer could not be reached, so nobody was asked to sign in: when to
  *  try the same challenge again. */
 const AUTH_RETRY_MS = 30_000;
+/** A relay that wants yet another AUTH after this many on one connection is not
+ *  going to be content with the next. */
+const MAX_AUTHS_PER_SOCKET = 3;
+/** A question to the signer that is older than this will not be answered: every
+ *  signer with a time limit of its own has given up by then. */
+const AUTH_QUESTION_MS = NIP46_APPROVAL_TIMEOUT_MS + 20_000;
 
 /** Max times a sub is re-deferred after a server CLOSED "too many subscriptions"
  *  before we give up — bounds the retry even if a relay's real cap is below ours. */
@@ -140,6 +147,12 @@ export class RelayConnection {
   private onStatusChange: RelayStatusCallback | null = null;
   /** NIP-42 AUTH callback: receives (challenge, relayUrl) and should return a signed kind:22242 event */
   private onAuth: ((challenge: string, relayUrl: string) => Promise<NostrEvent | null>) | null = null;
+  /** Whether `onAuth` may be asked now. False: no AUTH is coming, so nothing
+   *  waits for one. */
+  private mayAuth = () => true;
+  /** Whether we do not sign in here because the relay is nobody's choice (see
+   *  relayManager.isForeign): what it keeps back for that counts as empty. */
+  private isForeign = () => false;
   /** Last AUTH challenge from this relay that hasn't been answered successfully yet.
    *  Cached so we can replay AUTH after the user's signer becomes available
    *  (when the relay connects before login completes). */
@@ -168,14 +181,14 @@ export class RelayConnection {
   private everChallenged = false;
   private authWedgeTimer: ReturnType<typeof setTimeout> | null = null;
   private authRetryTimer?: ReturnType<typeof setTimeout>;
-  /** The challenge the signer is working on, and whether it was asked for
-   *  again meanwhile (see tryAuth). */
-  private signingChallenge: string | null = null;
+  /** The question the signer is working on (for which connection, since when),
+   *  and whether an AUTH was wanted again meanwhile (see tryAuth). */
+  asking: { ws: WebSocket; at: number } | null = null;
   private authAskedAgain = false;
+  /** How often the signer said yes on this connection. */
+  private authsGiven = 0;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
-  /** The last socket to open got an AUTH from us. */
-  signedIn = false;
 
   // ── NIP-77 negentropy sessions (docs/DM_WIRE_CONTRACT.md §7.5) ──
   private negSessions = new Map<string, NegSession>();
@@ -200,6 +213,8 @@ export class RelayConnection {
     onOK?: RelayOKCallback;
     onStatusChange?: RelayStatusCallback;
     onAuth?: (challenge: string, relayUrl: string) => Promise<NostrEvent | null>;
+    mayAuth?: () => boolean;
+    isForeign?: () => boolean;
     getTier?: () => RelayTier;
     onStrikeOut?: () => boolean;
   }) {
@@ -208,6 +223,8 @@ export class RelayConnection {
     if (cbs.onOK) this.onOK = cbs.onOK;
     if (cbs.onStatusChange) this.onStatusChange = cbs.onStatusChange;
     if (cbs.onAuth) this.onAuth = cbs.onAuth;
+    if (cbs.mayAuth) this.mayAuth = cbs.mayAuth;
+    if (cbs.isForeign) this.isForeign = cbs.isForeign;
     if (cbs.getTier) this.getTier = cbs.getTier;
     if (cbs.onStrikeOut) this.onStrikeOut = cbs.onStrikeOut;
   }
@@ -279,7 +296,7 @@ export class RelayConnection {
       }, RECONNECT.STABLE_AFTER);
       // Hold REQs until AUTH if this relay is known to require it (see reqGate).
       this.learnedCap = Infinity;
-      this.signedIn = false;
+      this.authsGiven = 0;
       this.maybeBeginAuthHold();
       this.flushQueue();
       // Re-send our own subs BEFORE announcing "connected": the status callback
@@ -460,9 +477,9 @@ export class RelayConnection {
 
   /** On (re)connect, hold REQs if this relay is known to require AUTH. */
   private maybeBeginAuthHold(): void {
-    // No signer wired, or the relay has never challenged us → no point holding
-    // (sending REQs immediately is correct for non-AUTH relays).
-    if (!this.onAuth || !this.everChallenged) {
+    // No signer wired, the relay has never challenged us, or it would get no
+    // answer → no point holding (sending REQs immediately is correct then).
+    if (!this.onAuth || !this.everChallenged || !this.mayAuth()) {
       this.reqGate = "open";
       return;
     }
@@ -497,56 +514,68 @@ export class RelayConnection {
    *  Used both at challenge-receipt time and after login, to handle the case
    *  where the relay connected before the user's signer was ready.
    *
-   *  One signature per challenge at a time: a bunker or an extension can take
-   *  a minute, and every read the relay refuses until then ends up here. A
-   *  call made meanwhile counts only if that signature never comes. Whether
-   *  the person may be asked again is for `onAuth` to decide (relayManager). */
-  tryAuth(): void {
+   *  One question at a time, whatever the challenge: a bunker or an extension
+   *  can take a minute, and every read the relay refuses until then ends up
+   *  here. A call made meanwhile is looked at once that question is answered:
+   *  a no settles it, a yes to a challenge that is no longer the current one
+   *  does not. `wanted`: the person asks for it, so earlier answers on this
+   *  connection do not count. */
+  tryAuth(wanted = false): void {
+    if (wanted) this.authsGiven = 0;
     const challenge = this.pendingAuthChallenge;
-    const wsOpen = this.ws?.readyState === WebSocket.OPEN;
+    const ws = this.ws;
     // No challenge cached, callback not wired, or WS not open: caller will
     // retry on the next replay. Silent — `replayAuth` already logs a summary.
-    if (!challenge || !this.onAuth || !wsOpen) return;
-    if (this.signingChallenge === challenge) {
-      this.authAskedAgain = true;
-      return;
+    if (!challenge || !this.onAuth || ws?.readyState !== WebSocket.OPEN) return;
+    if (!this.mayAuth() || this.authsGiven >= MAX_AUTHS_PER_SOCKET) return this.noAuth();
+    if (this.asking) {
+      const left = this.asking.at + AUTH_QUESTION_MS - Date.now();
+      const sameSocket = this.asking.ws === ws;
+      if (left > 0 || (sameSocket && !wanted)) {
+        this.authAskedAgain = true;
+        // An extension may never answer. The next connection must not wait for it.
+        if (!sameSocket) this.retryAuth(left);
+        return;
+      }
     }
-    this.signingChallenge = challenge;
+    const question = (this.asking = { ws, at: Date.now() });
     this.authAskedAgain = false;
 
     this.onAuth(challenge, this.url).then((signedEvent) => {
-      if (!signedEvent) {
-        // Common during cold-start: relay challenged before signer is ready.
-        // Subsequent replayAuth call (post-login) will succeed. Or the person
-        // declined. No AUTH is coming either way, so nothing waits for it.
-        if (this.reqGate === "holding") this.releaseReqGate();
-        return;
-      }
-      if (this.ws?.readyState !== WebSocket.OPEN) {
-        console.warn(`[auth] ${this.shortUrl} WS closed between sign and send, dropping AUTH`);
-        return;
-      }
-      // Verify challenge hasn't been superseded between the await and now.
-      if (this.pendingAuthChallenge !== challenge) {
+      // Common during cold-start: relay challenged before signer is ready.
+      // Subsequent replayAuth call (post-login) will succeed. Or the person
+      // declined.
+      if (!signedEvent) return this.noAuth();
+      this.authsGiven++;
+      // The signature is for one challenge on one connection.
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.pendingAuthChallenge !== challenge) {
         console.warn(`[auth] ${this.shortUrl} challenge superseded mid-sign, dropping`);
         return;
       }
-      this.ws.send(JSON.stringify(["AUTH", signedEvent]));
+      ws.send(JSON.stringify(["AUTH", signedEvent]));
       this.pendingAuthChallenge = null;
-      this.signedIn = true;
       // Remember the AUTH event id so the matching OK releases the REQ gate.
       this.lastAuthEventId = signedEvent.id;
       this.startAuthWedge(); // not every relay sends that OK
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
-      clearTimeout(this.authRetryTimer);
-      this.authRetryTimer = setTimeout(() => this.tryAuth(), AUTH_RETRY_MS);
+      this.retryAuth(AUTH_RETRY_MS);
     }).finally(() => {
-      if (this.signingChallenge !== challenge) return; // a newer one took over
-      this.signingChallenge = null;
+      if (this.asking !== question) return; // given up on: a newer one took over
+      this.asking = null;
       // Does nothing once the challenge was answered.
       if (this.authAskedAgain) this.tryAuth();
     });
+  }
+
+  private retryAuth(delay: number): void {
+    clearTimeout(this.authRetryTimer);
+    this.authRetryTimer = setTimeout(() => this.tryAuth(), delay);
+  }
+
+  /** No AUTH is coming: nothing waits for it. */
+  private noAuth(): void {
+    if (this.reqGate === "holding") this.releaseReqGate();
   }
 
   /**
@@ -930,10 +959,15 @@ export class RelayConnection {
         // NIP-42 `auth-required:` (e.g. a kind-1059 REQ sent before AUTH
         // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked and
         // re-send it after the AUTH OK. Until somebody signs, which may be
-        // never, the relay would only refuse it again.
+        // never, the relay would only refuse it again. Where we do not sign
+        // in at all, that is the end of the read for whoever waits for it.
         if (/^auth-required/i.test(reason) && this.subscriptions.has(subId)) {
           this.everChallenged = true;
           this.heldReqs.add(subId);
+          if (this.isForeign()) {
+            this.handleMessage(["EOSE", subId]);
+            break;
+          }
           if (this.pendingAuthChallenge) {
             this.tryAuth();
             break;

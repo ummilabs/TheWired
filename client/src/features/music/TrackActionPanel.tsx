@@ -216,7 +216,7 @@ export function TrackActionPanel({
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(track.addressableId));
+    copyToClipboard(buildMusicLink(track.addressableId, track.eventId));
   };
 
   const handleSendToDM = async (recipientPubkey: string) => {

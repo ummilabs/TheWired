@@ -83,6 +83,29 @@ describe("useAuthorWriteRelays (outbox routing)", () => {
     expect(fetchRelayListMock).not.toHaveBeenCalled();
   });
 
+  it("asks others of the list on a later visit when the ones it asked are dead", () => {
+    let cb: ((e: RelayListEntry[]) => void) | undefined;
+    fetchRelayListMock.mockImplementation((_pk, onResult) => {
+      cb = onResult;
+      return "sub-rl";
+    });
+    const named = [0, 1, 2, 3, 4, 5, 6].map((i) => `wss://d${i}`);
+    const first = renderHook(() => useAuthorWriteRelays("author-dead"));
+    act(() => cb!(named.map((url) => ({ url, mode: "write" }))));
+    expect(first.result.current).toEqual(named.slice(0, 6));
+    first.unmount();
+
+    const dropped = vi.spyOn(relayManager, "isSessionDropped").mockImplementation((url) => url !== "wss://d6");
+    fetchRelayListMock.mockClear();
+    const second = renderHook(() => useAuthorWriteRelays("author-dead"));
+    expect(second.result.current[0]).toBe("wss://d6");
+    const picked = second.result.current;
+    second.rerender();
+    expect(second.result.current).toBe(picked); // one pick per visit: another one would open the feed again
+    expect(fetchRelayListMock).not.toHaveBeenCalled();
+    dropped.mockRestore();
+  });
+
   it("closes the relay-list subscription on unmount", () => {
     fetchRelayListMock.mockReturnValue("sub-xyz");
     const { unmount } = renderHook(() => useAuthorWriteRelays("author-ccc"));

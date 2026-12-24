@@ -26,7 +26,7 @@ interface NoteShareMenuProps {
 
 /**
  * Share affordances for a note: copy a web link that opens anywhere
- * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
+ * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a note the share
  * page doesn't show), copy its `nostr:` id, forward it to a DM,
  * or post it into a space chat channel (where it renders as an embed card).
  * Reused across the spaces feed, profile notes, and inline embeds.
@@ -56,9 +56,9 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   // platform's. A `nostr:` ref also keeps the space's host relay as given.
   const seenOn = () => [seenOnRelay(event.id), ...(relays ?? [])];
 
-  // A kind the share page doesn't draw is copied as its `nostr:` ref, which
-  // is then all "Copy note ID" would copy too: that item is left out.
-  const webPage = hasWebPage(event.kind);
+  // What the share page doesn't show is copied as its `nostr:` ref, which is
+  // then all "Copy note ID" would copy too: that item is left out.
+  const webPage = hasWebPage(event);
 
   const handleCopyLink = () => {
     copyToClipboard(eventShareLink(event, seenOn(), relays));

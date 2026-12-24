@@ -25,11 +25,12 @@ vi.mock("@tauri-apps/api/webview", () => ({
 }));
 
 import { useFileUpload, type UseFileUploadOptions } from "../useFileUpload";
+import { resetRetainedStateForTests } from "../useRetainedState";
 
 const space = (spaceId: string): UploadContext => ({ kind: "space", spaceId, gateable: true });
 const refuses = vi.fn(() => true);
 
-/** A composer that a file is dropped on; `read()` lets the reading end. */
+/** A composer that a file is dropped on; `read()` or `fail()` lets the reading end. */
 async function dropped(where: UseFileUploadOptions) {
   const zone = document.createElement("div");
   zone.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 }) as DOMRect;
@@ -41,13 +42,24 @@ async function dropped(where: UseFileUploadOptions) {
   view.result.current.dropZoneRef.current = zone;
   await waitFor(() => expect(app.drop).not.toBeNull());
   let read!: () => void;
-  vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve) => { read = () => resolve([1, 2, 3]); }));
+  let fail!: () => void;
+  vi.mocked(invoke).mockReturnValueOnce(new Promise((resolve, reject) => {
+    read = () => resolve([1, 2, 3]);
+    fail = () => reject("the file could not be read");
+  }));
   const taken = (app.drop as DropHandler)({ payload: { type: "drop", paths: ["/tmp/photo.png"], position: { x: 5, y: 5 } } });
   await waitFor(() => expect(invoke).toHaveBeenCalled());
-  return { ...view, names: () => view.result.current.attachments.map((a) => a.file.name), read: () => act(async () => { read(); await taken; }) };
+  const end = (how: () => void) => act(async () => { how(); await taken; });
+  return {
+    ...view,
+    names: () => view.result.current.attachments.map((a) => a.file.name),
+    read: () => end(read),
+    fail: () => end(fail),
+  };
 }
 
 beforeEach(() => {
+  resetRetainedStateForTests();
   app.uploads = [];
   app.drop = null;
   refuses.mockClear();
@@ -94,4 +106,23 @@ it("follows the audience of the same note when that changes meanwhile", async ()
   await read();
   expect(app.uploads).toHaveLength(1);
   expect(result.current.attachments[0].contextKey).toBe("private");
+});
+
+it("that cannot be read is shown where it was dropped", async () => {
+  const { fail, rerender, names, result } = await dropped({ scope: "a", context: space("a") });
+  rerender({ scope: "b", context: space("b") });
+  await fail();
+  expect(names()).toEqual([]);
+  rerender({ scope: "a", context: space("a") });
+  expect(names()).toEqual(["photo.png"]);
+  expect(result.current.attachments[0]).toMatchObject({ unreadable: true, contextKey: "space:g:a" });
+});
+
+it("that cannot be read is refused like any other where files cannot be sent", async () => {
+  const { fail, rerender, names } = await dropped({ scope: "a", context: space("a"), divert: refuses });
+  rerender({ scope: "b", context: space("b"), divert: () => false });
+  await fail();
+  expect(refuses).toHaveBeenCalledTimes(1);
+  rerender({ scope: "a", context: space("a"), divert: refuses });
+  expect(names()).toEqual([]);
 });

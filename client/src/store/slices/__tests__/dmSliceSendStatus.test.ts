@@ -6,7 +6,8 @@ import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
 // Own-message send state follows the mobile app: pending → sent on a relay OK,
 // failed when none came; a relay echo of our own wrap rescues a pending or
 // failed row; a pending row restored after a relaunch can never resolve.
-const { addDMMessage, dmSendResolved, dmChangeStarted, dmChangeSettled, editDMMessage, remoteDeleteDMMessage, restoreDMState } = dmSlice.actions;
+const { addDMMessage, dmSendResolved, dmChangeStarted, dmChangeSettled, editDMMessage, reactDMMessage, remoteDeleteDMMessage, removeDMReaction, restoreDMState } =
+  dmSlice.actions;
 
 const ME = lunaVega.pubkey;
 const PEER = riverChen.pubkey;
@@ -116,6 +117,38 @@ describe("dmSlice — changes that have not reached the other side", () => {
     store.dispatch(dmChangeStarted({ ...anchor, change: failed }));
     store.dispatch(remoteDeleteDMMessage({ ...anchor, senderPubkey: ME, wrapId: "w-other-2" }));
     expect(row().unsent).toBeUndefined();
+  });
+
+  const by = { ...anchor, wrapId: "w1" };
+  const changes = {
+    "an edit": { change: { type: "edit" }, apply: editDMMessage({ ...by, newContent: "newer", editedAt: 2000, senderPubkey: ME }) },
+    "a delete": { change: { type: "delete" }, apply: remoteDeleteDMMessage({ ...by, senderPubkey: ME }) },
+    "a reaction": { change: { type: "react", emoji: "🔥" }, apply: reactDMMessage({ ...by, emoji: "🔥", reactorPubkey: ME }) },
+    "a removed reaction": { change: { type: "unreact", emoji: "🔥" }, apply: removeDMReaction({ ...by, emoji: "🔥", reactorPubkey: ME }) },
+  } as const;
+
+  it.each(
+    (Object.keys(changes) as (keyof typeof changes)[]).flatMap((type) => [[type, "while the app runs"] as const, [type, "after a relaunch"] as const]),
+  )("our own copy of %s that comes back from a relay clears its mark, %s", (type, when) => {
+    let { store } = withMessage();
+    store.dispatch(changes[type].apply);
+    store.dispatch(dmChangeStarted({ ...anchor, change: { ...changes[type].change, wrapId: "w1" } }));
+    store.dispatch(dmChangeStarted({ ...anchor, change: { type: "react", emoji: "👍", failed: true } }));
+    store.dispatch(dmChangeSettled({ ...anchor, wrapId: "w1", ok: false }));
+    if (when === "after a relaunch") {
+      const { messages, contacts, processedWrapIds } = store.getState().dm;
+      store = createTestStore();
+      store.dispatch(restoreDMState({ messages, contacts, processedWrapIds }));
+    }
+    const row = () => store.getState().dm.messages[PEER][0];
+    expect(row().unsent).toHaveLength(2);
+    const saved = store.getState().dm.mutationCounter;
+
+    store.dispatch(changes[type].apply);
+
+    // Only the one that came back: but nothing outlives a delete.
+    expect(row().unsent).toEqual(type === "a delete" ? undefined : [{ type: "react", emoji: "👍", failed: true }]);
+    expect(store.getState().dm.mutationCounter).toBeGreaterThan(saved);
   });
 
   it("a change still waiting when the app was closed is marked after a relaunch", () => {
