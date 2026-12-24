@@ -20,7 +20,9 @@ jobs:
     name: Arch Linux launch (${{ matrix.scenario }})
     runs-on: ubuntu-latest
     container:
-      image: archlinux:latest
+      # The project's own copy on GitHub's registry: Docker Hub refuses some
+      # anonymous pulls from shared runners.
+      image: ghcr.io/archlinux/archlinux:latest
     strategy:
       fail-fast: false
       matrix:
