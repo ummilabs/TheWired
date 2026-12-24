@@ -7,7 +7,6 @@ import {
   setMediaError,
 } from "@/store/slices/voiceSlice";
 import { fetchVoiceToken } from "@/lib/api/voice";
-import { api } from "@/lib/api/client";
 import {
   connectToRoom,
   disconnectFromRoom,
@@ -161,9 +160,6 @@ export async function leaveVoiceChannel(): Promise<void> {
 
   // Update Redux state
   store.dispatch(disconnectRoom());
-
-  // Trigger temporary channel cleanup (non-blocking)
-  api("/voice/cleanup-temporary", { method: "POST" }).catch(() => {});
 }
 
 /**

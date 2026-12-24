@@ -5,10 +5,8 @@ import { trackMatchesSource } from "../lib/trackSource.js";
 import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
 import { VIEW_CHANNEL, can, loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
-import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { db } from "../db/connection.js";
 import { spaceMembers } from "../db/schema/members.js";
-import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and } from "drizzle-orm";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
@@ -404,57 +402,5 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
         roomName,
       },
     };
-  });
-
-  /**
-   * POST /cleanup-temporary — Clean up temporary channels whose rooms are empty.
-   * Called periodically or when a participant leaves.
-   */
-  server.post("/cleanup-temporary", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey || !config.adminPubkeys.includes(pubkey)) {
-      return reply.status(403).send({ error: "Admin access required", code: "FORBIDDEN", statusCode: 403 });
-    }
-
-    try {
-      // Find all temporary voice/video channels
-      const tempChannels = await db
-        .select()
-        .from(spaceChannels)
-        .where(eq(spaceChannels.temporary, true));
-
-      if (tempChannels.length === 0) {
-        return { data: { deleted: 0 } };
-      }
-
-      let deleted = 0;
-      const activeRooms = await livekitService.listRooms().catch(() => []);
-      const activeRoomNames = new Set((activeRooms as any[]).map((r) => r.name));
-
-      for (const ch of tempChannels) {
-        const roomName = `${ch.spaceId}:${ch.id}`;
-        const room = activeRoomNames.has(roomName)
-          ? activeRooms.find((r: any) => r.name === roomName)
-          : null;
-
-        // Delete if room doesn't exist or has 0 participants
-        const participantCount = (room as any)?.numParticipants ?? 0;
-        if (participantCount === 0) {
-          // Through the service: space lock, layout revision, default promotion,
-          // and its overrides cascade. Members' clients refetch on the nudge.
-          try {
-            await channelService.deleteChannel(ch.spaceId, ch.id);
-            deleted++;
-            notifySpaceChanged(ch.spaceId, "channels");
-          } catch {
-            // Already gone (deleted concurrently) — nothing to count.
-          }
-        }
-      }
-
-      return { data: { deleted } };
-    } catch (err: any) {
-      return reply.status(500).send({ error: err.message, code: "INTERNAL_ERROR" });
-    }
   });
 };
