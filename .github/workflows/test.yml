@@ -289,6 +289,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
 
+      # A documented setting has to reach the container that reads it.
+      - run: pnpm check:env
+
   # ── Supply-chain audit ─────────────────────────
   # Blocking: workflow hygiene + critical npm advisories in production deps.
   # Informational (continue-on-error): the full npm report, cargo audit for

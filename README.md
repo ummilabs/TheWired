@@ -47,7 +47,8 @@ See [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for full
 ```bash
 git clone https://github.com/ummilabs/TheWired.git
 cd TheWired
-cp .env.example .env   # Edit .env with your credentials
+cp .env.example .env                                     # Docker stack: set LIVEKIT_API_SECRET
+cp services/backend/.env.example services/backend/.env   # the backend, which runs outside Docker
 pnpm install
 ```
 
