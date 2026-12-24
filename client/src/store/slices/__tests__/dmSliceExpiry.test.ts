@@ -1,12 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { dmSlice, type DMMessage } from "../dmSlice";
+import { login } from "../identitySlice";
 import { addNotification } from "../notificationSlice";
+import { emptyDMReadState } from "@ishtarservices/core";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
 
 // Disappearing messages (docs/DM_WIRE_CONTRACT.md §5): when the time of one is
 // up it leaves this device, with every copy of its text.
-const { addDMMessage, deleteDMMessage, editDMMessage, pruneExpiredDMs, remoteDeleteDMMessage, restoreDMState } = dmSlice.actions;
+const { addDMMessage, applyReadStateRecord, deleteDMMessage, editDMMessage, pruneExpiredDMs, remoteDeleteDMMessage, restoreDMState } = dmSlice.actions;
 
 const ME = lunaVega.pubkey;
 const PEER = riverChen.pubkey;
@@ -51,6 +53,21 @@ describe("dmSlice — disappearing messages", () => {
     expect(row(store)).toMatchObject({ unreadCount: 2, lastMessagePreview: "first, edited" });
     // The saved copy is rewritten when this moves.
     expect(store.getState().dm.mutationCounter).toBeGreaterThan(mutationCounter);
+  });
+
+  it.each([
+    ["a newer message has disappeared since", () => storeWith(at(100), at(200), at(400, { expiresAt: 500 }))],
+    ["the last word was mine", () => storeWith(at(100), at(200), at(400, { senderPubkey: ME }))],
+  ])("what was read on another device is read here too, when %s", (_when, filled) => {
+    const store = filled();
+    store.dispatch(login({ pubkey: ME, signerType: null }));
+    prune(store, 500);
+    expect(row(store)?.unreadCount).toBe(2);
+    const read = (at: number) => store.dispatch(applyReadStateRecord({ ...emptyDMReadState(), lastRead: { [PEER]: at } }));
+    read(100);
+    expect(row(store)?.unreadCount).toBe(1);
+    read(200);
+    expect(row(store)?.unreadCount).toBe(0);
   });
 
   it("counts only what is still there and unread: neither what was read, nor our own", () => {
