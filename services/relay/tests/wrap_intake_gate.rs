@@ -471,12 +471,30 @@ async fn recipient_pubkey_in_a_non_p_tag_does_not_admit() {
             vec!["e".into(), bob.pubkey.clone()],
             vec!["P".into(), bob.pubkey.clone()],
             vec!["recipient".into(), bob.pubkey.clone()],
-            vec!["p".into()],
-            vec!["p".into(), String::new()],
         ],
     );
     assert_blocked(&publish(&state, &tx, &mut anon, &wrap).await, IntakeRefuse::NoListHere);
     assert!(!stored(&state, &wrap.id).await);
+}
+
+/// A `p` tag that names nobody is refused before the gate looks at the
+/// recipients, even next to a recipient the gate would admit.
+#[tokio::test]
+async fn malformed_p_tag_is_refused_beside_an_admitted_recipient() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool, enforce);
+    let bob = TestIdentity::from_seed(2);
+    publish_list(&state, &tx, &bob, KIND_DM_RELAY_LIST, &[RELAY], now()).await;
+    let mut anon = Conn::new(None);
+    for (seed, tag) in [(231, vec!["p".to_string()]), (232, vec!["p".into(), String::new()])] {
+        let wrap = wrap_for(&bob.pubkey, seed, now(), vec![tag]);
+        let ok = publish(&state, &tx, &mut anon, &wrap).await;
+        assert_eq!(ok[2], false, "{ok}");
+        assert!(ok[3].as_str().unwrap().starts_with("invalid: p tag"), "{ok}");
+        assert!(!stored(&state, &wrap.id).await);
+    }
+    let wrap = wrap_for(&bob.pubkey, 233, now(), vec![]);
+    assert_eq!(publish(&state, &tx, &mut anon, &wrap).await[2], true);
 }
 
 #[tokio::test]

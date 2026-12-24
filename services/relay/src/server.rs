@@ -418,9 +418,13 @@ pub async fn run_until(
     for task in background {
         task.abort();
     }
-    if let Db::Pg(pool) = &state.pool {
+    match &state.pool {
         // Let running statements finish, so the server sees a clean goodbye.
-        let _ = tokio::time::timeout(POOL_CLOSE_TIMEOUT, pool.close()).await;
+        Db::Pg(pool) => {
+            let _ = tokio::time::timeout(POOL_CLOSE_TIMEOUT, pool.close()).await;
+        }
+        #[cfg(feature = "embedded")]
+        Db::Sqlite(_) => {}
     }
     served?;
     tracing::info!("Relay stopped");
