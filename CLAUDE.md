@@ -193,6 +193,8 @@ All signers serialize through the **signing queue** (so concurrent publishes don
 
 **A relay's sign-in (NIP-42) is asked for once.** `relayManager` remembers a declined one for the session and answers no further challenge from that relay, whatever it refuses. A relay has one question open at a time, however many challenges it sends, and gets three signatures at most on one connection. Only something the person does lifts that, through `relayManager.signIn(url)` (Settings → Relays, creating or joining a space there); no answer in time counts until the next connection. Never sign a kind 22242 around it.
 
+**A relay that only somebody else's data names is not signed in to at all** (`relayManager.isForeign`: an author's write relays, a hint in a post, a poll's relays, a message inbox). It would learn who is reading. The person is not asked, and a read it keeps back for that ends at once, empty. `pinRelay` and a plain `connect()` say that the person or the app chose the relay, so use them for those only (own lists, a space's host and mirrors), and `connectPeer` to send something to one that nobody here chose.
+
 **Of the relays that somebody else's data names, use a few.** A list (an author's write relays, a poll's, a message inbox) goes through `isSafeRelayUrl` and `pickNamedRelays`: six, picked again on each use. Relay hints for one event go through `withHints`: three, and six for the whole text of a post (`parseContent`). What loads by itself (embeds, poll votes) shares twelve connections to such relays; what the person opens subscribes with the class `view` and is not held to that.
 
 ### Identity Key Storage (Desktop — do not weaken)

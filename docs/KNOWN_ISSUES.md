@@ -260,9 +260,18 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
   Subscriptions that go to every read relay ride along on such a socket but do
   not keep it open, and neither do lookups once they are over. Nothing unsent is thrown away, the relay is not marked
   dropped (it is dialed again when something names it), and no other tier is
-  ever closed for being idle. A transient relay we AUTH to is not closed
-  either: each new connection to it costs a signature, and a browser extension
-  asks the person for every one.
+  ever closed for being idle. The search relay is not closed either once we AUTH
+  to it: each new connection costs a signature, and a browser extension asks the
+  person for every one.
+- **No sign-in where nobody chose the relay.** A transient relay, the search relay
+  aside, gets no answer to its AUTH challenge, and the person is not asked
+  (`relayManager.isForeign`): it would learn who is reading. A read that it keeps
+  back for that (`auth-required:`) ends at once, empty. It is signed in to from the
+  moment it becomes a relay of the person's own: one in their relay list or
+  message inbox, the host or a mirror of a space they are in (`pinRelay`, at login
+  and when an admin adds one), the relay of a group they import. What it kept back
+  is asked for again then. A vote reaches a poll's relays as a wrap reaches an
+  inbox (`connectPeer`): nothing else of the person's goes there.
 - **A relay that asked for AUTH is remembered** for the session. Its next
   connection holds the REQs until the AUTH is answered, so the first one is not
   spent on a relay that hides what we may read. A space's REQ (`#h`) that did

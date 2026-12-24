@@ -150,6 +150,9 @@ export class RelayConnection {
   /** Whether `onAuth` may be asked now. False: no AUTH is coming, so nothing
    *  waits for one. */
   private mayAuth = () => true;
+  /** Whether we do not sign in here because the relay is nobody's choice (see
+   *  relayManager.isForeign): what it keeps back for that counts as empty. */
+  private isForeign = () => false;
   /** Last AUTH challenge from this relay that hasn't been answered successfully yet.
    *  Cached so we can replay AUTH after the user's signer becomes available
    *  (when the relay connects before login completes). */
@@ -211,6 +214,7 @@ export class RelayConnection {
     onStatusChange?: RelayStatusCallback;
     onAuth?: (challenge: string, relayUrl: string) => Promise<NostrEvent | null>;
     mayAuth?: () => boolean;
+    isForeign?: () => boolean;
     getTier?: () => RelayTier;
     onStrikeOut?: () => boolean;
   }) {
@@ -220,6 +224,7 @@ export class RelayConnection {
     if (cbs.onStatusChange) this.onStatusChange = cbs.onStatusChange;
     if (cbs.onAuth) this.onAuth = cbs.onAuth;
     if (cbs.mayAuth) this.mayAuth = cbs.mayAuth;
+    if (cbs.isForeign) this.isForeign = cbs.isForeign;
     if (cbs.getTier) this.getTier = cbs.getTier;
     if (cbs.onStrikeOut) this.onStrikeOut = cbs.onStrikeOut;
   }
@@ -954,10 +959,15 @@ export class RelayConnection {
         // NIP-42 `auth-required:` (e.g. a kind-1059 REQ sent before AUTH
         // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked and
         // re-send it after the AUTH OK. Until somebody signs, which may be
-        // never, the relay would only refuse it again.
+        // never, the relay would only refuse it again. Where we do not sign
+        // in at all, that is the end of the read for whoever waits for it.
         if (/^auth-required/i.test(reason) && this.subscriptions.has(subId)) {
           this.everChallenged = true;
           this.heldReqs.add(subId);
+          if (this.isForeign()) {
+            this.handleMessage(["EOSE", subId]);
+            break;
+          }
           if (this.pendingAuthChallenge) {
             this.tryAuth();
             break;

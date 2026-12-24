@@ -2,11 +2,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { nip19 } from "nostr-tools";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { SEARCH_RELAY } from "@/lib/nostr/constants";
 import type { Kind0Profile } from "@/types/profile";
-
-// relay.nostr.band: free, full-network NIP-50 index. nostr.wine was paywalled
-// and was rejecting all our search subs with "auth-required: private notes only".
-const SEARCH_RELAY = "wss://relay.nostr.band";
 
 export interface UserSearchResult {
   pubkey: string;

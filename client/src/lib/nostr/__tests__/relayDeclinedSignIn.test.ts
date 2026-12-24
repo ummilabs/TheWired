@@ -16,7 +16,7 @@ import { nameFailure } from "../nip46Signer";
 import { relayManager } from "../relayManager";
 import { RelayConnection } from "../relayConnection";
 import { StormDetector } from "../reconnect";
-import { RECONNECT } from "../constants";
+import { RECONNECT, SEARCH_RELAY } from "../constants";
 
 /** A relay that keeps some reads back until we sign in, and a person who does
  *  not want to: they are asked once, and not again until they say so. */
@@ -244,21 +244,20 @@ describe("a sign-in the person declined", () => {
     expect(signEvent).toHaveBeenCalledTimes(3);
   });
 
-  it("lets a relay nobody chose close when it is idle", async () => {
-    const outbox = "wss://outbox.example";
+  it("lets the search relay close when it is idle", async () => {
     signEvent.mockRejectedValue(new Error("User rejected"));
-    const sub = relayManager.subscribe({ filters: NOTES, relayUrls: [outbox], onEvent: noop });
-    last(outbox).open();
-    last(outbox).receive(["AUTH", "c1"]);
+    const sub = relayManager.subscribe({ filters: NOTES, relayUrls: [SEARCH_RELAY], onEvent: noop });
+    last(SEARCH_RELAY).open();
+    last(SEARCH_RELAY).receive(["AUTH", "c1"]);
     await settle();
     relayManager.closeSubscription(sub);
     await pass(RECONNECT.IDLE_CLOSE_AFTER + 2 * RECONNECT.IDLE_SWEEP_EVERY);
-    expect(relayManager.getAllConnections().has(outbox)).toBe(false);
+    expect(relayManager.getAllConnections().has(SEARCH_RELAY)).toBe(false);
 
-    // Looking at that profile again is not a wish to sign in.
-    relayManager.subscribe({ filters: NOTES, relayUrls: [outbox], onEvent: noop });
-    last(outbox).open();
-    last(outbox).receive(["AUTH", "c2"]);
+    // The next search is not a wish to sign in.
+    relayManager.subscribe({ filters: NOTES, relayUrls: [SEARCH_RELAY], onEvent: noop });
+    last(SEARCH_RELAY).open();
+    last(SEARCH_RELAY).receive(["AUTH", "c2"]);
     await settle();
     expect(signEvent).toHaveBeenCalledTimes(1);
   });

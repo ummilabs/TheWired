@@ -29,6 +29,11 @@ export const PROFILE_RELAYS = [
   "wss://relay.damus.io",
 ];
 
+/** Where a search for people is sent: a free, full-network NIP-50 index.
+ *  nostr.wine was paywalled and was rejecting all our search subs with
+ *  "auth-required: private notes only". */
+export const SEARCH_RELAY = "wss://relay.nostr.band";
+
 /** How many relays are used of a list that somebody else wrote (see
  *  pickNamedRelays), or as a space's mirrors. NIP-65 asks people to name two to
  *  four write relays, NIP-17 one to three for messages. */

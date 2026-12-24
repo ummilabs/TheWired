@@ -104,6 +104,13 @@ function backfillSpaceMusic(host: string): void {
   });
 }
 
+/** The host and the mirrors of a joined space are relays of the person's own,
+ *  not fan-out targets: never dropped, and signed in to. Known from the login
+ *  on, so that a post that names one first makes no difference. */
+export function pinSpaceRelays(space: Space): void {
+  for (const url of resolveRelaySet(space)) relayManager.pinRelay(url);
+}
+
 /** Recent-only window for the always-on sub (full history loads on entering). */
 function defaultSince(): number {
   return Math.floor(Date.now() / 1000) - 60;
@@ -489,8 +496,7 @@ export function switchSpaceChannel(
   // going offline; the pipeline dedups by event id. Feed channels (notes,
   // media, articles) use all read relays — members publish to their own relays.
   const chatRelays = route.filterMode === "htag" ? resolveRelaySet(space) : undefined;
-  // The host and its mirrors are the space's relays, not fan-out targets.
-  for (const url of chatRelays ?? []) relayManager.pinRelay(url);
+  if (chatRelays) pinSpaceRelays(space);
   openChannelSubs(subKey, requests, chatRelays); // undefined = all read relays
 }
 

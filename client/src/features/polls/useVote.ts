@@ -9,6 +9,13 @@ import { resolveRelaySet } from "../spaces/relaySet";
 import { isSafeRelayUrl } from "../../lib/security/ssrfGuard";
 import type { ParsedPoll } from "./pollParser";
 
+/** The space a poll was asked in, if the person is in it. */
+function usePollSpace(poll: ParsedPoll) {
+  return useAppSelector((s) =>
+    poll.spaceId ? s.spaces.list.find((sp) => sp.id === poll.spaceId) : undefined,
+  );
+}
+
 /**
  * Relay targets for a poll's votes: a space poll uses the space's relay set
  * (authority + mirrors); otherwise the poll's own relay tags — untrusted
@@ -16,9 +23,7 @@ import type { ParsedPoll } from "./pollParser";
  * result = caller falls back to the user's default relays.
  */
 export function usePollRelays(poll: ParsedPoll): string[] {
-  const space = useAppSelector((s) =>
-    poll.spaceId ? s.spaces.list.find((sp) => sp.id === poll.spaceId) : undefined,
-  );
+  const space = usePollSpace(poll);
 
   return useMemo(() => {
     if (space?.hostRelay) {
@@ -48,6 +53,7 @@ export function useVote(poll: ParsedPoll): {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const myVote = useAppSelector((s) => selectMyVote(s, poll.id, pubkey));
   const relayTargets = usePollRelays(poll);
+  const inSpace = !!usePollSpace(poll)?.hostRelay;
   const [isVoting, setIsVoting] = useState(false);
 
   const ended = poll.endsAt !== undefined && Math.floor(Date.now() / 1000) > poll.endsAt;
@@ -63,9 +69,11 @@ export function useVote(poll: ParsedPoll): {
         const unsigned = buildPollVote(pubkey, poll.id, optionIds, {
           spaceId: poll.spaceId,
         });
-        // relayManager.publish silently drops targets that aren't connected
+        // relayManager.publish silently drops targets that aren't connected.
+        // A relay that only the poll names gets the vote and nothing else.
         for (const url of relayTargets) {
-          relayManager.connect(url, "read+write");
+          if (inSpace) relayManager.connect(url, "read+write");
+          else relayManager.connectPeer(url);
         }
         await signAndPublish(
           unsigned,
@@ -75,7 +83,7 @@ export function useVote(poll: ParsedPoll): {
         setIsVoting(false);
       }
     },
-    [pubkey, poll.id, poll.spaceId, poll.endsAt, relayTargets, isVoting],
+    [pubkey, poll.id, poll.spaceId, poll.endsAt, relayTargets, inSpace, isVoting],
   );
 
   return { myVote, castVote, isVoting, canVote };

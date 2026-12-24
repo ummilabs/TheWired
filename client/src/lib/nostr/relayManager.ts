@@ -3,7 +3,7 @@ import type { RelayMode } from "../../types/relay";
 import type { RelayEventCallback, RelayEOSECallback, RelayOKCallback, RelayStatusCallback, SubscribeOptions, RelayConfig } from "./types";
 import { RelayConnection } from "./relayConnection";
 import { StormDetector, type RelayTier } from "./reconnect";
-import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT } from "./constants";
+import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT, SEARCH_RELAY } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
 import type { SubClass } from "./subClass";
 import { createLogger, shortRelay } from "../debug/logger";
@@ -151,10 +151,11 @@ class RelayManagerImpl {
    *  (AUTH-privacy, docs/DM_WIRE_CONTRACT.md §1). The wrap is signed by an
    *  ephemeral key, so a kind 22242 signed by the identity key would be the one
    *  frame on that socket naming the sender — to a relay the *recipient* chose.
-   *  Never answer AUTH there, and keep the socket out of the read/write pools
-   *  so no broadcast REQ (`authors=[me]`) and no untargeted publish reaches it
-   *  either. A later plain connect() for the same URL (user relay list, space
-   *  host, group import) lifts the restriction: the user chose it after all. */
+   *  Never answer AUTH there (isForeign), and keep the socket out of the
+   *  read/write pools so no broadcast REQ (`authors=[me]`) and no untargeted
+   *  publish reaches it either. A later pinRelay() or plain connect() for the
+   *  same URL (user relay list, space host, group import) lifts the
+   *  restriction: the user chose it after all. */
   private peerOnly = new Set<string>();
 
   /** Relays that asked for NIP-42 AUTH this session. A new connection to one
@@ -219,16 +220,10 @@ class RelayManagerImpl {
    *  after RECONNECT.STRIKE_LIMIT failed connects it is dropped for the session. */
   connect(url: string, mode: RelayMode = "read+write", opts: { transient?: boolean } = {}): RelayConnection {
     const k = this.key(url);
-    if (!opts.transient) {
-      this.pinned.add(k);
-      this.sessionDropped.delete(k);
-    }
+    if (!opts.transient) this.pinRelay(k);
     const existing = this.connections.get(k);
     if (existing) {
       existing.lastUsedAt = Date.now();
-      // A relay first dialed for a peer's inbox is now wanted for the user's
-      // own reasons: allow AUTH and answer any challenge it already sent.
-      if (!opts.transient && this.peerOnly.delete(k)) existing.tryAuth();
       if (existing.isIdle()) {
         this.enqueueDial(existing);
       } else if (!opts.transient) {
@@ -278,9 +273,10 @@ class RelayManagerImpl {
       getTier: () => this.tierOf(k),
       onStrikeOut: () => this.handleStrikeOut(k),
       // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
-      // opted into (e.g. one we dialed just to preview a group for import), or
-      // have refused to sign in to.
-      mayAuth: () => !this.authSuppressed.has(k) && !this.peerOnly.has(k) && !this.signInRefused.has(k),
+      // opted into (somebody else's data names it, or we dialed it just to
+      // preview a group for import), or have refused to sign in to.
+      mayAuth: () => !this.authSuppressed.has(k) && !this.isForeign(k) && !this.signInRefused.has(k),
+      isForeign: () => !this.authSuppressed.has(k) && this.isForeign(k),
       onAuth: async (challenge: string, relayUrl: string): Promise<NostrEvent | null> => {
         this.authRelays.add(relayUrl);
         // Lazy imports to avoid circular dependency
@@ -335,11 +331,24 @@ class RelayManagerImpl {
   /** Mark a relay as chosen without dialing it or changing its mode: a space
    *  host (or mirror) the app subscribes to is the user's choice, so it must
    *  keep being retried and never be dropped as a dead fan-out target. Lifts a
-   *  session drop. */
+   *  session drop. If only somebody else's data named it until now, a challenge
+   *  it already sent is answered. */
   pinRelay(url: string): void {
     const k = this.key(url);
+    const wasForeign = this.isForeign(k);
     this.pinned.add(k);
     this.sessionDropped.delete(k);
+    this.peerOnly.delete(k);
+    if (wasForeign) this.connections.get(k)?.tryAuth();
+  }
+
+  /** Only somebody else's data names this relay: an author's write relays, a
+   *  hint in a post, a poll's relays, a recipient's inbox. We do not sign in
+   *  there, which would tell the relay who is reading, and nobody is asked. A
+   *  read that it keeps back for that ends at once, and empty. A relay that was
+   *  the person's own stays so for the session (see disconnect). */
+  private isForeign(k: string): boolean {
+    return this.peerOnly.has(k) || (this.tierOf(k) === "transient" && k !== SEARCH_RELAY);
   }
 
   /** True while `url` is a struck-out fan-out relay that will not be dialed
@@ -472,8 +481,9 @@ class RelayManagerImpl {
    *  touched, and one still holding an unsent event is left to the strike-out.
    *  With `only`, that relay alone, and without the wait.
    *
-   *  A relay we AUTH to stays open too: every new connection to it costs a
-   *  signature, which a browser extension asks the person for each time.
+   *  The search relay stays open too once we have signed in to it: every new
+   *  connection costs a signature, which a browser extension asks the person
+   *  for each time.
    *
    *  A subscription that goes to every read relay does not keep one open: it
    *  rides along on whatever is connected. Nor does a lookup once it is over
@@ -522,9 +532,9 @@ class RelayManagerImpl {
     const to = this.wrapRecipients.get(eventId);
     if (!to) return;
     if (/^rate-limited\s*:/i.test(message)) this.wrapRefusals.set(k, Date.now() + PEER_RATE_LIMITED_MS);
-    // Only on a relay that is theirs alone: on one of ours, `auth-required`
+    // Only on a relay we do not sign in to: on one of ours, `auth-required`
     // means the AUTH is still under way.
-    else if (this.peerOnly.has(k) && /^(auth-required|blocked|restricted|pow)\s*:/i.test(message)) this.wrapRefusals.set(`${k} ${to}`, Infinity);
+    else if (this.isForeign(k) && /^(auth-required|blocked|restricted|pow)\s*:/i.test(message)) this.wrapRefusals.set(`${k} ${to}`, Infinity);
   }
 
   /** True while there is no point in sending `recipient`'s gift wraps to this
@@ -600,14 +610,15 @@ class RelayManagerImpl {
   }
 
   /** Dial a relay only because a DM recipient's kind-10050 list names it
-   *  (docs/DM_WIRE_CONTRACT.md §1). Unlike connect(), the socket never answers
-   *  NIP-42 AUTH as the user and joins neither the read nor the write pool:
-   *  only explicitly targeted frames (the wrap) go there. Relays the user or
-   *  the app already chose — an existing connection, the platform relay (it
-   *  needs AUTH for self-wrap detection, §7.3), bootstrap and NIP-65 relays —
-   *  are dialed like connect(), since they carry the user's signed events
-   *  anyway. Callers that know further user-chosen relays (the own 10050 list)
-   *  route those through connect() themselves. */
+   *  (docs/DM_WIRE_CONTRACT.md §1), or a poll for its votes. Unlike connect(),
+   *  the socket never answers NIP-42 AUTH as the user and joins neither the
+   *  read nor the write pool: only explicitly targeted frames (the wrap, the
+   *  vote) go there. Relays the user or the app already chose — an existing
+   *  connection, the platform relay (it needs AUTH for self-wrap detection,
+   *  §7.3), bootstrap and NIP-65 relays — are dialed like connect(), since they
+   *  carry the user's signed events anyway. Callers that know further
+   *  user-chosen relays (the own 10050 list, a space's) route those through
+   *  connect() themselves. */
   connectPeer(url: string): RelayConnection {
     const k = this.key(url);
     const existing = this.connections.get(k);
@@ -891,12 +902,15 @@ class RelayManagerImpl {
     this.authSuppressed.delete(this.key(url));
   }
 
-  /** The person wants to be signed in to this relay: ask their signer, now or
-   *  at the relay's next challenge, even if they declined before. */
+  /** The person wants to be signed in to this relay, which makes it one of
+   *  theirs: ask their signer, now or at the relay's next challenge, even if
+   *  they declined before. */
   signIn(url: string): void {
-    this.allowAuth(url);
-    this.signInRefused.delete(this.key(url));
-    this.connections.get(this.key(url))?.tryAuth(true);
+    const k = this.key(url);
+    this.allowAuth(k);
+    this.signInRefused.delete(k);
+    this.pinRelay(k);
+    this.connections.get(k)?.tryAuth(true);
   }
 
   /** True while the person has declined, or not answered, this relay's sign-in. */
