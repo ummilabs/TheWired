@@ -456,6 +456,28 @@ describe("project notices stay out of the startup bundle", () => {
   });
 });
 
+describe("the wallet and zap code stays out of the startup bundle", () => {
+  // The provider in the shell loads the connections (WalletSession) and the
+  // dialog (ZapModal), the event pipeline loads the receipt check with the first
+  // receipt. The settings tab is itself a lazy route.
+  const isWalletCode = (s: string) =>
+    /(^|\/)(lightning\/\w+|WalletSession|ZapModal|walletManager|zapPayments|useWallet)$/.test(s);
+  const LAZY = (rel: string) =>
+    isWalletCode(rel.replace(/\.tsx?$/, "")) ||
+    rel.startsWith("features/notifications/activity/") ||
+    rel === "features/settings/WalletSettingsTab.tsx";
+
+  it("nothing outside the lazy pieces imports it statically", () => {
+    expect(offenders(isWalletCode, LAZY)).toEqual([]);
+  });
+
+  it("it is loaded by the wallet provider and the event pipeline only", () => {
+    const loaders = new Set(["features/wallet/WalletProvider.tsx", "lib/nostr/pipeline/indexEvent.ts"]);
+    expect(dynamicOffenders(isWalletCode, (rel) => loaders.has(rel))).toEqual([]);
+    expect(dynamicOffenders(isWalletCode, () => false).length).toBeGreaterThan(0);
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [
