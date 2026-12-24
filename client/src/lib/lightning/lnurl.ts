@@ -27,6 +27,7 @@ const MAX_BYTES = 512 * 1024;
 const ZAP_COMMENT_MAX = 500;
 
 const INVALID = "Invalid LNURL-pay response.";
+const UNREADABLE = "This user's Lightning address can't be read.";
 
 const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -143,18 +144,21 @@ export function decodeLnurl(lnurl: string): string {
   const data = bech32Bytes(code.slice("lnurl1".length, -6)); // the last six are a checksum
   // Only an intact code comes out the same again: prefix, alphabet, padding, checksum.
   if (encodeBytes("lnurl", data) !== code) {
-    throw new Error("This user's Lightning address can't be read.");
+    throw new Error(UNREADABLE);
   }
   return new TextDecoder().decode(data);
 }
 
-/** Convert a lud16 (`name@domain`) to its LNURL-pay GET URL. */
+/**
+ * Convert a lud16 (`name@domain`) to its LNURL-pay GET URL; null when it is none. The
+ * address is a stranger's, and everybody who sees a zap of theirs fetches the URL. So it
+ * names a host and an account there and nothing else: a port, a path, a query or a user
+ * would let them pick the whole request. LUD-16 has these characters for a name.
+ */
 export function lud16ToUrl(lud16: string): string | null {
-  const at = lud16.indexOf("@");
-  if (at <= 0) return null;
-  const name = lud16.slice(0, at).trim();
-  const domain = lud16.slice(at + 1).trim();
-  if (!name || !domain) return null;
+  const [, name, domain] =
+    /^(?!\.\.?@)([\w.+-]+)@([a-z\d-]+(?:\.[a-z\d-]+)+)$/.exec(lud16.trim().toLowerCase()) ?? [];
+  if (!domain) return null;
   const scheme = domain.endsWith(".onion") ? "http" : "https";
   return `${scheme}://${domain}/.well-known/lnurlp/${name}`;
 }
@@ -184,7 +188,7 @@ export async function resolveZapEndpoint(opts: {
     }
   }
 
-  if (!url) throw new Error("This user has no Lightning address.");
+  if (!url) throw new Error(opts.lud16 ? UNREADABLE : "This user has no Lightning address.");
 
   const data = await lnurlGet(url, "Couldn't reach the recipient's Lightning provider.");
   if (data.tag !== "payRequest" || typeof data.callback !== "string") {

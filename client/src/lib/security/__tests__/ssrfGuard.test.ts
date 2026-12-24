@@ -34,6 +34,21 @@ describe("isUnsafeIp", () => {
     "64:ff9b::a9fe:a9fe", // 169.254.169.254 through NAT64
     "2002:7f00:1::1", // 127.0.0.1 through 6to4
     "2002:a00::", // 10.0.0.0 through 6to4
+    "2002::1", // 0.0.0.0 through 6to4
+    "192.0.0.8", // IETF protocol assignments
+    "192.0.2.1", // documentation
+    "198.18.0.1", // benchmarking
+    "198.19.255.255",
+    "198.51.100.7", // documentation
+    "203.0.113.7", // documentation
+    "fe80::1",
+    "febf::1",
+    "fec0::1", // site-local
+    "ff02::1", // multicast
+    "2001:db8::1", // documentation
+    "100::1", // discard
+    "64:ff9b:1::1", // NAT64 inside a network
+    "4000::1", // not handed out
   ];
   it.each(unsafe)("flags %s as unsafe", (ip) => expect(isUnsafeIp(ip)).toBe(true));
 
@@ -47,19 +62,51 @@ describe("isUnsafeIp", () => {
     "::ffff:808:808", // 8.8.8.8, mapped
     "64:ff9b::808:808", // 8.8.8.8 through NAT64
     "2002:808:808::1", // 8.8.8.8 through 6to4
+    "192.0.1.1", // just outside the ranges above
+    "192.0.3.1",
+    "198.17.255.255",
+    "198.20.0.1",
+    "198.51.101.1",
+    "203.0.112.1",
+    "223.255.255.255",
+    "2001:db9::1",
+    "2a00:1450:4001:80b::200e",
   ];
   it.each(safe)("allows public %s", (ip) => expect(isUnsafeIp(ip)).toBe(false));
 });
 
 describe("isUnsafeHost", () => {
-  it.each(["localhost", "ip6-localhost", "foo.local", "svc.internal", "localhost.", "foo.local.", "x.localhost"])(
-    "flags %s",
-    (h) => expect(isUnsafeHost(h)).toBe(true),
-  );
-  it.each(["example.com", "example.com.", "walletofsatoshi.com", "abcdef.onion", "notlocalhost.com"])(
-    "allows %s",
-    (h) => expect(isUnsafeHost(h)).toBe(false),
-  );
+  it.each([
+    "localhost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "broadcasthost",
+    "localhost.",
+    "x.localhost",
+    "a.b.localhost",
+    "foo.local",
+    "foo.local.",
+    "foo.local..",
+    "svc.internal",
+    "nas.home.arpa",
+    "nas.lan",
+    "wiki.intranet",
+    "wiki.corp",
+    "NAS.LAN",
+    "router", // no dot: only the network's own search domain knows it
+    ".",
+    "",
+  ])("flags %j", (h) => expect(isUnsafeHost(h)).toBe(true));
+  it.each([
+    "example.com",
+    "example.com.",
+    "walletofsatoshi.com",
+    "abcdef.onion",
+    "notlocalhost.com",
+    "local.example.com",
+    "atlan.example",
+    "corp.com",
+  ])("allows %s", (h) => expect(isUnsafeHost(h)).toBe(false));
 });
 
 describe("assertSafeFetchUrl", () => {
@@ -114,6 +161,11 @@ describe("isSafeRelayUrl", () => {
   it.each([
     "ws://127.0.0.1:7787", // the embedded relay address — must be dropped from event data
     "ws://localhost:7787",
+    "ws://a.localhost:7787", // browsers take every *.localhost for this computer
+    "ws://[::ffff:127.0.0.1]:7787", // URL rewrites it to [::ffff:7f00:1]
+    "ws://[::ffff:7f00:1]:7787",
+    "ws://[0:0:0:0:0:ffff:127.0.0.1]:7787",
+    "ws://2130706433:7787",
     "wss://192.168.1.1",
     "ws://[::1]",
     "https://example.com", // wrong scheme
