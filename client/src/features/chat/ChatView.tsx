@@ -108,11 +108,6 @@ export function ChatView() {
     canEdit,
   } = useChat();
   const [actionError, setActionError] = useRetainedState<string | null>(`error:${conversation}`, null);
-  useEffect(() => {
-    if (!actionError) return;
-    const t = setTimeout(() => setActionError(null), 6000);
-    return () => clearTimeout(t);
-  }, [actionError, setActionError]);
 
   // File upload — owned here so dropZoneRef covers the entire chat view.
   // ChannelPanel keeps one ChatView alive across channels and spaces: files
@@ -127,6 +122,19 @@ export function ChatView() {
       return !mayAttach;
     },
   });
+  const { dropZoneRef } = upload;
+
+  // Six seconds to read it, counted while it can be seen: behind Music, AI or
+  // a channel of another kind this view goes on, hidden.
+  useEffect(() => {
+    if (!actionError) return;
+    let left = 6;
+    const clock = setInterval(() => {
+      const seen = !document.hidden && dropZoneRef.current?.checkVisibility?.() !== false;
+      if (seen && --left === 0) setActionError(null);
+    }, 1000);
+    return () => clearInterval(clock);
+  }, [actionError, setActionError, dropZoneRef]);
 
   // A message still sending renders its own just-uploaded space media.
   const pendingMediaContext = useMemo(
@@ -306,7 +314,7 @@ export function ChatView() {
   );
 
   return (
-    <div ref={upload.dropZoneRef} className="relative flex flex-1 flex-col overflow-hidden">
+    <div ref={dropZoneRef} className="relative flex flex-1 flex-col overflow-hidden">
       {/* Drag overlay — covers the entire chat view */}
       {upload.dragOver && mayAttach && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-primary/40 bg-primary/[0.06] backdrop-blur-[1px]">

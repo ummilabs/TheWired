@@ -233,6 +233,35 @@ describe("a message that could not be sent", () => {
     expect(screen.getByText(/Replying to/)).toBeInTheDocument();
     expect(screen.getByRole("alert")).toBeInTheDocument();
   });
+
+  it("says why for six seconds in which the chat can be seen", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    // Behind Music, or a channel of another kind, the chat goes on hidden.
+    let hidden = true;
+    Element.prototype.checkVisibility = () => !hidden;
+    vi.useFakeTimers();
+    try {
+      show();
+      type("important");
+      const refuse = heldSigner();
+      press("Enter");
+      await refuse();
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      hidden = false;
+      const window = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      window.mockRestore();
+      act(() => void vi.advanceTimersByTime(5_000));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      act(() => void vi.advanceTimersByTime(1_000));
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      delete (Element.prototype as { checkVisibility?: unknown }).checkVisibility;
+    }
+  });
 });
 
 describe("editing a message", () => {
