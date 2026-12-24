@@ -25,6 +25,27 @@ describe("lnurl bech32 encoding", () => {
       "lnurl1dp68gurn8ghj7um5v93kketj9ehx2amn9uh8wetvdskkkmn0wahz7mrww4excup0dajx2mrv92x9xp";
     expect(decodeLnurl(lnurl).startsWith("https://")).toBe(true);
   });
+
+  it("reads and writes the example of the LNURL specification", () => {
+    const url = "https://service.com/api?q=3fc3645b439ce8e7f2553a69e5267081d96dcd340693afabe04be7b0ccd178df";
+    const code =
+      "LNURL1DP68GURN8GHJ7UM9WFMXJCM99E3K7MF0V9CXJ0M385EKVCENXC6R2C35XVUKXEFCV5MKVV34X5EKZD3EV56NYD3HXQURZEPEXEJXXEPNXSCRVWFNV9NXZCN9XQ6XYEFHVGCXXCMYXYMNSERXFQ5FNS";
+    expect(decodeLnurl(code)).toBe(url);
+    expect(encodeLnurl(url)).toBe(code);
+  });
+
+  it.each([
+    ["one character changed", (c: string) => c.replace("dp68", "dp69")],
+    ["two characters swapped", (c: string) => c.replace("dp68", "d6p8")],
+    ["a character that bech32 has not", (c: string) => c.replace("dp68", "dpb8")],
+    ["the end cut off", (c: string) => c.slice(0, -3)],
+    ["another prefix", (c: string) => c.replace("lnurl1", "lnurx1")],
+    ["nothing in it", () => "lnurl1"],
+  ])("refuses a code with %s, in words for the person who zaps", (_name, damage) => {
+    const code = encodeLnurl("https://wallet.example/.well-known/lnurlp/alice").toLowerCase();
+    expect(damage(code)).not.toBe(code);
+    expect(() => decodeLnurl(damage(code))).toThrow("This user's Lightning address can't be read.");
+  });
 });
 
 describe("lud16ToUrl", () => {

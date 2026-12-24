@@ -133,7 +133,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
   - `secretStore.ts` -- transport-secret helpers (bunker URIs, NWC config, LLM keys) over the OS keychain
   - `giftWrap.ts` / `nip44.ts` / `nip17Room.ts` -- NIP-17 gift-wrap crypto (DMs, friend reqs, call signaling, group rooms)
   - `nip65.ts`, `filterBuilder.ts`, `channelRoutes.ts`, `publish.ts`
-- `lib/lightning/` -- `zap.ts`, `lnurl.ts` (NIP-57), `verifiedZap.ts` (is a zap receipt true?), `zapTotals.ts` (the zap numbers), `nwcClient.ts` (NIP-47 NWC)
+- `lib/lightning/` -- `zap.ts`, `lnurl.ts` (NIP-57), `bolt11.ts` (what an invoice asks for), `verifiedZap.ts` (is a zap receipt true?), `zapTotals.ts` (the zap numbers), `nwcClient.ts` (NIP-47 NWC)
 - `lib/relay/embeddedRelay.ts` -- Control surface for the in-process Tauri SQLite relay
 - `lib/db/` -- IndexedDB persistence (idb wrapper):
   - `database.ts` -- Schema definition, DB open/upgrade (versioned; one `thewired_v1` DB — per-account user-state rows are keyed by a `<pubkey>:` prefix in `userStateStore.ts`)

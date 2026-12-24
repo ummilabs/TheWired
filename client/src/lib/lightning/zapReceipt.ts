@@ -3,9 +3,9 @@
  * that anything was paid: anyone can publish a receipt that agrees with itself. Whether
  * to believe one is decided in `verifiedZap.ts`, the only place that may use this.
  */
-import { getSatoshisAmountFromBolt11 } from "nostr-tools/nip57";
 import type { NostrEvent } from "../../types/nostr";
 import { isValidEventStructure } from "../nostr/validation";
+import { invoiceMsat } from "./bolt11";
 
 export interface ZapClaim {
   msat: number;
@@ -29,9 +29,8 @@ const tagValue = (tags: string[][], name: string) => tags.find((t) => t[0] === n
 export function readZapReceipt(receipt: NostrEvent, recipient: string): ZapClaim | null {
   if (receipt.kind !== 9735 || tagValue(receipt.tags, "p") !== recipient) return null;
 
-  const bolt11 = tagValue(receipt.tags, "bolt11");
-  const msat = Math.round(getSatoshisAmountFromBolt11(bolt11 ?? "") * 1000);
-  if (!(msat > 0)) return null;
+  const msat = invoiceMsat(tagValue(receipt.tags, "bolt11") ?? "");
+  if (!msat) return null;
 
   let request: unknown;
   try {

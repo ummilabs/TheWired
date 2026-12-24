@@ -5,18 +5,15 @@
  *
  * Amounts are handled internally in **millisats**; the UI works in sats (× 1000).
  */
-import { makeZapRequest, getSatoshisAmountFromBolt11 } from "nostr-tools/nip57";
-import {
-  generateSecretKey,
-  finalizeEvent,
-  type Event as NostrToolsEvent,
-} from "nostr-tools/pure";
+import { generateSecretKey, finalizeEvent } from "nostr-tools/pure";
 import type { NostrEvent } from "../../types/nostr";
 import { getSigner, getSignerTimeoutMs } from "../nostr/loginFlow";
 import { signingQueue } from "../nostr/signingQueue";
 import { relayManager } from "../nostr/relayManager";
 import { fetchRelayList } from "../nostr/nip65";
 import { BOOTSTRAP_RELAYS } from "../nostr/constants";
+import { isReplaceable } from "../nostr/replaceable";
+import { invoiceMsat } from "./bolt11";
 import {
   commentLimit,
   commentTooLong,
@@ -66,22 +63,26 @@ export async function buildAndSignZapRequest(opts: {
   lnurlBech32: string;
   anonymous?: boolean;
 }): Promise<NostrEvent> {
-  const base = opts.event
-    ? makeZapRequest({
-        event: opts.event as unknown as NostrToolsEvent,
-        amount: opts.amountMsat,
-        comment: opts.comment,
-        relays: opts.relays,
-      })
-    : makeZapRequest({
-        pubkey: opts.recipientPubkey,
-        amount: opts.amountMsat,
-        comment: opts.comment,
-        relays: opts.relays,
-      });
-
-  // makeZapRequest omits the (recommended) lnurl tag — add it.
-  const template = { ...base, tags: [...base.tags, ["lnurl", opts.lnurlBech32]] };
+  const { event } = opts;
+  const tags = [
+    ["p", opts.recipientPubkey],
+    ["amount", String(opts.amountMsat)],
+    ["relays", ...opts.relays],
+    ["lnurl", opts.lnurlBech32],
+  ];
+  if (event) {
+    tags.push(["e", event.id], ["k", String(event.kind)]);
+    if (isReplaceable(event.kind)) {
+      const d = event.kind >= 30000 ? event.tags.find((t) => t[0] === "d")?.[1] : "";
+      tags.push(["a", `${event.kind}:${event.pubkey}:${d ?? ""}`]);
+    }
+  }
+  const template = {
+    kind: 9734,
+    created_at: Math.floor(Date.now() / 1000),
+    content: opts.comment ?? "",
+    tags,
+  };
 
   if (opts.anonymous) {
     const sk = generateSecretKey();
@@ -159,14 +160,14 @@ export async function prepareZap(
   // whatever amount is encoded in the invoice, so a malicious/compromised provider
   // could return an invoice for ANY amount. Verify the invoice encodes exactly what
   // we asked for, and reject zero-amount invoices, BEFORE paying.
-  const invoiceSats = getSatoshisAmountFromBolt11(invoice);
-  if (!invoiceSats || invoiceSats <= 0) {
+  const invoiced = invoiceMsat(invoice);
+  if (!invoiced) {
     throw new Error("The Lightning provider returned a zero-amount invoice. Zap cancelled — nothing was paid.");
   }
-  if (Math.round(invoiceSats * 1000) !== amountMsat) {
-    const requestedSats = Math.round(amountMsat / 1000);
+  if (invoiced !== amountMsat) {
+    const sats = (msat: number) => (msat / 1000).toLocaleString();
     throw new Error(
-      `Invoice amount mismatch: requested ${requestedSats.toLocaleString()} sats but the provider's invoice is for ${invoiceSats.toLocaleString()} sats. Zap cancelled — nothing was paid.`,
+      `Invoice amount mismatch: requested ${sats(amountMsat)} sats but the provider's invoice is for ${sats(invoiced)} sats. Zap cancelled — nothing was paid.`,
     );
   }
   return { invoice, amountMsat };

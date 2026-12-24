@@ -17,6 +17,8 @@ vi.mock("../../nostr/nip65", () => ({
   fetchRelayList: (_pk: string, cb: (entries: unknown[]) => void) => { cb([]); return "sub"; },
 }));
 
+import { makeZapRequest } from "nostr-tools/nip57";
+import type { Event } from "nostr-tools/pure";
 import { buildAndSignZapRequest, prepareZap } from "../zap";
 import type { NostrEvent } from "../../../types/nostr";
 
@@ -63,10 +65,39 @@ describe("buildAndSignZapRequest (anonymous)", () => {
     expect(ev.tags.find((t) => t[0] === "e")?.[1]).toBe(target.id);
     expect(ev.tags.find((t) => t[0] === "k")?.[1]).toBe("1");
   });
+
+  it.each([
+    ["a note", 1, []],
+    ["an article", 30023, [["d", "my-article"], ["title", "Mine"]]],
+    ["a list there is one of", 10003, [["d", "ignored"]]],
+  ])("asks for the same as nostr-tools for %s", async (_name, kind, tags) => {
+    const event: NostrEvent = {
+      id: "f".repeat(64),
+      pubkey: "b".repeat(64),
+      created_at: 1,
+      kind,
+      tags,
+      content: "zap me",
+      sig: "s",
+    };
+    const relays = ["wss://r1.example", "wss://r2.example"];
+    const ev = await buildAndSignZapRequest({
+      recipientPubkey: event.pubkey,
+      amountMsat: 21_000,
+      relays,
+      comment: "gm",
+      event,
+      lnurlBech32: "LNURL1ABC",
+      anonymous: true,
+    });
+    const theirs = makeZapRequest({ event: event as unknown as Event, amount: 21_000, relays, comment: "gm" });
+    expect(ev).toMatchObject({ kind: theirs.kind, content: theirs.content });
+    expect([...ev.tags].sort()).toEqual([...theirs.tags, ["lnurl", "LNURL1ABC"]].sort());
+  });
 });
 
 describe("prepareZap: comments", () => {
-  // 10 micro-BTC = 1000 sats; padded past the 50-char HRP window the parser reads.
+  // 10 micro-BTC = 1000 sats.
   const INVOICE = "lnbc10u1p3unwfusp5t9r3yymhpfqculx78u027lxspgxcr2n2987";
   let asked: URL[];
 
