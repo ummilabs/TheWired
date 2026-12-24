@@ -147,7 +147,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
               partnerPubkey: w.conversationId,
               rumorId: w.targetRumorId,
               newContent: w.content,
-              editedAt: nowSec,
+              editedAt: dm.createdAt,
               senderPubkey: dm.sender,
               wrapId: dm.wrapId,
             }),

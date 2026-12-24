@@ -155,7 +155,8 @@ export interface GiftWrapResult {
 export interface BuildRumorOptions {
   /** Rumor kind; defaults to 14. */
   kind?: number;
-  /** Override created_at (tests / replays). */
+  /** Override created_at (tests / replays; an edit dated after the one it
+   *  replaces). */
   createdAt?: number;
 }
 

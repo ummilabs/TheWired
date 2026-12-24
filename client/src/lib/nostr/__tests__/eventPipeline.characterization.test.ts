@@ -1332,6 +1332,18 @@ describe("gift wraps", () => {
     expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
   });
 
+  it("an edit is passed on with the time it was written, not the time it arrived", async () => {
+    const log = await open(harness(), {
+      kind: 14, content: "fixed", tags: [["p", ME], ["type", "dm_edit"], ["e", hex64(0xf00d)]], ageSec: 7200,
+    });
+    expect(log).toMatchInlineSnapshot(`
+      [
+        "unwrapGiftWrap("event:#9001", {"now":1767225540})",
+        "dispatch dm/editDMMessage {"partnerPubkey":"#beef","rumorId":"#f00d","newContent":"fixed","editedAt":1767218400,"senderPubkey":"#beef","wrapId":"#9001"}",
+      ]
+    `);
+  });
+
   it("our own echo and a garbage sender raise nothing; a muted sender is dropped", async () => {
     const hs = harness();
     const own = await open(hs, { kind: 14, sender: ME, content: "mine", tags: [["p", PARTNER]] });

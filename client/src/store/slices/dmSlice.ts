@@ -87,10 +87,14 @@ const MAX_PENDING_DM_REACTION_TARGETS = 500;
 const CLOCK_SKEW_SEC = 60;
 /** Anchors with a parked edit/delete at once (oldest evicted). Exported for tests. */
 export const MAX_PENDING_DM_CONTROL_TARGETS = 500;
+/** People with a parked entry under one anchor: a room's size (oldest evicted).
+ *  Only the author's applies, and nobody knows the author yet. */
+export const MAX_PENDING_DM_CONTROL_SENDERS = 10;
 
 /** An edit or delete whose anchor message has not arrived yet (the wrap
  *  backlog is served in random order). Replayed by addDMMessage, persisted
- *  with the slice — unlike a reaction, a lost edit or delete is visible. */
+ *  with the slice — unlike a reaction, a lost edit or delete is visible.
+ *  `editedAt` is the time the edit was written (its rumor's created_at). */
 export type PendingDMControl =
   | { type: "edit"; content: string; editedAt: number; sender: string }
   | { type: "delete"; sender: string };
@@ -260,10 +264,22 @@ function bufferPendingReaction(state: DMState, rumorId: string, r: PendingDMReac
   }
 }
 
+/** Add to an anchor's parked list what matters of it: one entry per person,
+ *  the delete if there is one, else the newest edit. */
+function parkControl(list: PendingDMControl[], c: PendingDMControl): void {
+  const i = list.findIndex((p) => p.sender === c.sender);
+  const have = list[i];
+  if (!have) {
+    list.push(c);
+    if (list.length > MAX_PENDING_DM_CONTROL_SENDERS) list.shift();
+  } else if (have.type === "edit" && (c.type === "delete" || c.editedAt >= have.editedAt)) {
+    list[i] = c;
+  }
+}
+
 /** Park an edit/delete for a rumor we haven't seen yet (bounded, oldest anchor evicted). */
 function bufferPendingControl(state: DMState, rumorId: string, c: PendingDMControl): void {
-  const list = state.pendingControl[rumorId] ?? (state.pendingControl[rumorId] = []);
-  list.push(c);
+  parkControl(state.pendingControl[rumorId] ?? (state.pendingControl[rumorId] = []), c);
   const keys = Object.keys(state.pendingControl);
   if (keys.length > MAX_PENDING_DM_CONTROL_TARGETS) {
     for (const k of keys.slice(0, keys.length - MAX_PENDING_DM_CONTROL_TARGETS)) {
@@ -274,10 +290,13 @@ function bufferPendingControl(state: DMState, rumorId: string, c: PendingDMContr
 }
 
 /** Apply one edit/delete to its anchor. Ownership-gated (#23/#32): only the
- *  original author may edit or delete-for-everyone. Returns whether it applied. */
+ *  original author may edit or delete-for-everyone. Wraps arrive in any order,
+ *  so the newest edit stands and no edit follows a delete. Returns whether it
+ *  applied. */
 function applyDMControl(msg: DMMessage, c: PendingDMControl): boolean {
-  if (msg.senderPubkey !== c.sender) return false;
+  if (msg.senderPubkey !== c.sender || msg.isDeleted) return false;
   if (c.type === "edit") {
+    if (msg.editedAt !== undefined && c.editedAt < msg.editedAt) return false;
     msg.editedContent = c.content;
     msg.editedAt = c.editedAt;
   } else {
@@ -411,8 +430,8 @@ export const dmSlice = createSlice({
         }
         delete state.pendingReactions[message.rumorId];
       }
-      // Replay edits / deletes that arrived ahead of this message, in arrival
-      // order. Anchors are rumor ids; legacy senders anchored on the wrap id.
+      // Replay edits / deletes that arrived ahead of this message. Anchors are
+      // rumor ids; legacy senders anchored on the wrap id.
       for (const anchor of message.rumorId ? [message.rumorId, message.wrapId] : [message.wrapId]) {
         const parked = state.pendingControl[anchor];
         if (!parked) continue;
@@ -916,8 +935,9 @@ export const dmSlice = createSlice({
       if (pendingControl) {
         for (const [rumorId, list] of Object.entries(pendingControl)) {
           if (!Array.isArray(list) || list.length === 0) continue;
-          const have = state.pendingControl[rumorId];
-          state.pendingControl[rumorId] = have ? [...list, ...have] : [...list];
+          const merged: PendingDMControl[] = [];
+          for (const c of [...list, ...(state.pendingControl[rumorId] ?? [])]) parkControl(merged, c);
+          state.pendingControl[rumorId] = merged;
         }
       }
 

@@ -12,8 +12,8 @@ let selfWrapId = "w2".padEnd(64, "0");
 vi.mock("@/lib/nostr/giftWrap", () => ({
   buildRumor: async (...a: unknown[]) => {
     buildRumorSpy(...a);
-    const [pubkey, recipient, content, extraTags, opts] = a as [string, string, string, string[][] | undefined, { kind?: number } | undefined];
-    return { id: "r".repeat(64), pubkey, created_at: 1_700_000_000, kind: opts?.kind ?? 14, tags: [["p", recipient], ...(extraTags ?? [])], content };
+    const [pubkey, recipient, content, extraTags, opts] = a as [string, string, string, string[][] | undefined, { kind?: number; createdAt?: number } | undefined];
+    return { id: "r".repeat(64), pubkey, created_at: opts?.createdAt ?? 1_700_000_000, kind: opts?.kind ?? 14, tags: [["p", recipient], ...(extraTags ?? [])], content };
   },
   createGiftWrappedDM: async (...a: unknown[]) => {
     wrapSpy(...a);
@@ -73,7 +73,7 @@ import { APP_RELAY } from "@/lib/nostr/constants";
 import { store, resetAll } from "@/store";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { addFriendRequest } from "@/store/slices/friendRequestSlice";
-import { setConversationExpireAfter } from "@/store/slices/dmSlice";
+import { addDMMessage, setConversationExpireAfter, type DMMessage } from "@/store/slices/dmSlice";
 import { sendDM, sendDMFile, resendDM, reactToDM, removeDMReaction, sendTyping, sendReceipt, editDM } from "../dmService";
 import { setDMPrefs, __resetDMPrefsForTest } from "../dmPrefs";
 
@@ -85,6 +85,17 @@ const lastCall = (spy: ReturnType<typeof vi.fn>) => spy.mock.calls[spy.mock.call
 const tagsOf = (spy: ReturnType<typeof vi.fn>) => (lastCall(spy)[3] as string[][] | undefined) ?? [];
 const optsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { kind?: number } | undefined;
 const wrapOptsOf = (spy: ReturnType<typeof vi.fn>) => lastCall(spy)[4] as { expiration?: number } | undefined;
+
+/** An own message that is already there, for the changes made to one. */
+const addTarget = (over: Partial<DMMessage> = {}) =>
+  store.dispatch(
+    addDMMessage({
+      partnerPubkey: PEER,
+      myPubkey: ME,
+      message: { id: "w-target", senderPubkey: ME, content: "original", createdAt: 1_700_000_000, wrapId: "w-target", rumorId: TARGET, ...over },
+    }),
+  );
+const target = () => store.getState().dm.messages[PEER].find((m) => m.rumorId === TARGET)!;
 
 beforeEach(() => {
   store.dispatch(resetAll());
@@ -164,6 +175,23 @@ describe("dmService — wire v1 write shapes", () => {
     await editDM(PEER, TARGET, "fixed", Math.floor(Date.now() / 1000) - 3600);
     expect(tagsOf(buildRumorSpy)).toEqual([["type", "dm_edit"], ["e", TARGET]]);
     await expect(editDM(PEER, TARGET, "late", Math.floor(Date.now() / 1000) - 25 * 3600)).rejects.toThrow(/window/);
+  });
+
+  it("an edit is kept under the time it carries on the wire", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    addTarget({ createdAt: now - 60 });
+    await editDM(PEER, TARGET, "fixed", now - 60);
+    const { createdAt } = lastCall(buildRumorSpy)[4] as { createdAt: number };
+    expect(createdAt).toBeGreaterThanOrEqual(now);
+    expect(target()).toMatchObject({ editedContent: "fixed", editedAt: createdAt });
+  });
+
+  it("an edit is dated after the edit it replaces, also when that one came from a device whose clock runs ahead", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    addTarget({ createdAt: now - 60, editedContent: "from the fast clock", editedAt: now + 300 });
+    await editDM(PEER, TARGET, "newest", now - 60);
+    expect((lastCall(buildRumorSpy)[4] as { createdAt?: number }).createdAt).toBe(now + 301);
+    expect(target()).toMatchObject({ editedContent: "newest", editedAt: now + 301 });
   });
 
   it("typing / receipts go only to friends, without a self-wrap, with an expiring wrap", async () => {

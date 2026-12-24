@@ -159,7 +159,7 @@ async function publishRumor(
   conversationId: string,
   content: string,
   extraTags: string[][],
-  opts: { kind?: number; expiration?: number; noSelfWrap?: boolean; track?: boolean } = {},
+  opts: { kind?: number; createdAt?: number; expiration?: number; noSelfWrap?: boolean; track?: boolean } = {},
 ): Promise<PublishResult> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
@@ -176,6 +176,7 @@ async function publishRumor(
       subject: room.subject,
       extraTags,
       kind: opts.kind,
+      createdAt: opts.createdAt,
       expiration: opts.expiration,
       noSelfWrap: opts.noSelfWrap,
     });
@@ -207,7 +208,7 @@ async function publishRumor(
     }
     return {
       rumorId: result.rumorId,
-      createdAt: nowSec(),
+      createdAt: result.createdAt,
       selfWrapId,
       sent,
       selfSent,
@@ -220,6 +221,7 @@ async function publishRumor(
   const peer = resolveHexPubkey(conversationId);
   const sharedRumor = await buildRumor(myPubkey, peer, content, extraTags.length > 0 ? extraTags : undefined, {
     kind: opts.kind ?? KIND_DM_MESSAGE,
+    createdAt: opts.createdAt,
   });
   const { wrap: recipientWrap } = await createGiftWrappedDM(content, peer, extraTags, sharedRumor, wrapOpts);
   const { targets, countAs } = await recipientTargets(peer);
@@ -419,13 +421,18 @@ export async function editDM(
   if (nowSec() - originalCreatedAt > DM_EDIT_WINDOW_SECONDS) throw new Error("Edit window has expired");
   const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
 
-  const r = await publishRumor(target, newContent, controlRumorTags("dm_edit", { targetRumorId: originalRumorId }));
+  // The newest edit stands everywhere, so this one is dated after the one it
+  // replaces, whatever the clock of the device that one came from says.
+  const current = store.getState().dm.messages[target]?.find((m) => (m.rumorId ?? m.wrapId) === originalRumorId);
+  const r = await publishRumor(target, newContent, controlRumorTags("dm_edit", { targetRumorId: originalRumorId }), {
+    createdAt: Math.max(nowSec(), (current?.editedAt ?? 0) + 1),
+  });
   store.dispatch(
     editDMMessage({
       partnerPubkey: target,
       rumorId: originalRumorId,
       newContent,
-      editedAt: nowSec(),
+      editedAt: r.createdAt,
       senderPubkey: myPubkey,
       wrapId: r.selfWrapId,
     }),
