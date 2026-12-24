@@ -199,13 +199,20 @@ export const proposalService = {
       .limit(INCOMING_LIMIT);
   },
 
-  /** What this account proposed or asked for, answered or not. This is the
-   *  only place a requester can learn that a request was declined. */
+  /** What this account proposed, and the listen requests it got an answer to:
+   *  the only place to learn of a decline. One still open is left out. Only a
+   *  request that was admitted has a row (admitAccessTarget), and until the
+   *  artist answers, the list has to read the same for one that was not. */
   async getOutgoingProposals(proposerPubkey: string) {
     return db
       .select()
       .from(musicProposals)
-      .where(eq(musicProposals.proposerPubkey, proposerPubkey))
+      .where(
+        and(
+          eq(musicProposals.proposerPubkey, proposerPubkey),
+          sql`NOT (${isGrantAccessRow} AND ${musicProposals.status} = 'open')`,
+        ),
+      )
       .orderBy(desc(musicProposals.createdAt))
       .limit(OUTGOING_LIMIT);
   },

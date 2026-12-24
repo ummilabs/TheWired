@@ -13,6 +13,7 @@ import { musicProposals } from "../../src/db/schema/proposals.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { nanoid } from "../../src/lib/id.js";
+import { proposalService } from "../../src/services/proposalService.js";
 import {
   ensureRelayEventsTable,
   insertMusicEvent,
@@ -160,6 +161,31 @@ describe("GET /music/proposals/outgoing", () => {
     expect(rows[0]).toMatchObject({ title: "listen request", status: "rejected", resolvedAt: 1_800_000_000 });
     expect(rows.map((r) => r.title).sort()).toEqual(["listen request", "public-one", "space-one"]);
     expect(new Set(rows.map((r) => r.proposerPubkey))).toEqual(new Set([MARCUS.pubkey]));
+  });
+
+  it("lists a listen request once it is answered, and reads the same before that for any release", async () => {
+    const ask = (slug: string) =>
+      proposalService.indexProposal({
+        id: nanoid(16),
+        pubkey: ZARA.pubkey,
+        created_at: Math.floor(Date.now() / 1000),
+        kind: 31685,
+        tags: [["d", `req-${slug}`], ["a", target(slug)], ["p", LUNA.pubkey]],
+        content: JSON.stringify({ title: "listen request", changes: [{ type: "grant_access", role: "viewer" }] }),
+        sig: "0".repeat(128),
+      });
+    const nothingAsked = (await outgoing(ZARA.pubkey)).json();
+    await ask(`${SLUG}-missing`);
+    expect((await outgoing(ZARA.pubkey)).json()).toEqual(nothingAsked);
+    await ask(PRIV);
+    expect((await outgoing(ZARA.pubkey)).json()).toEqual(nothingAsked);
+
+    // The second one did reach the artist.
+    const inbox = await proposalService.getIncomingProposals(LUNA.pubkey);
+    const requests = inbox.filter((p) => p.proposerPubkey === ZARA.pubkey);
+    expect(requests.map((p) => p.targetAlbum)).toEqual([target(PRIV)]);
+    await proposalService.resolveProposal(requests[0].id, "rejected", LUNA.pubkey);
+    expect((await outgoing(ZARA.pubkey)).json().data).toMatchObject([{ targetAlbum: target(PRIV), status: "rejected" }]);
   });
 
   it("is empty for the owner, who only received them, and 401 without a login", async () => {

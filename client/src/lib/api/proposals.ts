@@ -14,7 +14,7 @@ export async function fetchIncomingProposals(): Promise<MusicProposal[]> {
   return parseProposalRows(res);
 }
 
-/** What the signed-in user proposed or asked for, with the answers (NIP-98 GET). */
+/** What the signed-in user proposed, and the answers to their listen requests (NIP-98 GET). */
 export async function fetchOutgoingProposals(): Promise<MusicProposal[]> {
   const res = await api<unknown>("/music/proposals/outgoing", { priority: "low" });
   return parseProposalRows(res);

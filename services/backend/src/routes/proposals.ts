@@ -55,8 +55,8 @@ export const proposalRoutes: FastifyPluginAsync = async (server) => {
     return { data: proposals };
   });
 
-  // GET /music/proposals/outgoing -- what the current user proposed or asked
-  // for, with the answer. The caller's own rows only.
+  // GET /music/proposals/outgoing -- what the current user proposed, and the
+  // listen requests that were answered. The caller's own rows only.
   server.get("/proposals/outgoing", async (request, reply) => {
     const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
     if (!pubkey) {
