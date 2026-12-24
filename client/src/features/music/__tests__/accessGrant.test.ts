@@ -173,8 +173,8 @@ describe("planGrant", () => {
 
 describe("the members of a project", () => {
   const tagsOf = (plan: { tags: string[][] }[], d: string) => plan.find((e) => e.tags.some((t) => t[0] === "d" && t[1] === d))?.tags;
-  /** What an edit used to drop: a second space, the sharing flag, a note about
-   *  the version, and a tag this app has never heard of. */
+  /** What an edit has to carry over: a second space, the sharing flag, a note
+   *  about the version, and a tag this app has never heard of. */
   const RARE = [
     ["h", "space1"],
     ["h", "space2"],

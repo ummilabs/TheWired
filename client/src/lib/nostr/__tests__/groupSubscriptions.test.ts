@@ -689,7 +689,7 @@ describe("groupSubscriptions — what is posted for the space only", () => {
     expect(close.mock.calls.map((c) => c[0]).sort()).toEqual(["sub-1", "sub-2"]);
   });
 
-  it.each(["notes", "media"])("%s: asked of the members only, as before", (type) => {
+  it.each(["notes", "media"])("%s: asked of the members only", (type) => {
     switchSpaceChannel(sp(), type, "x");
     expect(opened()).toHaveLength(1);
     expect(aboutMembers(opened())).toHaveLength(1);
