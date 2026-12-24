@@ -1,5 +1,5 @@
 /**
- * Migration 0046 against data written before it: people banned twice, roles
+ * Migration 0051 against data written before it: people banned twice, roles
  * added under the default one, two roles in one place, roles left behind by a
  * kick. The file is applied to the live schema again, so it also has to be safe
  * to repeat.
@@ -15,7 +15,7 @@ import { spaceRoles } from "../../src/db/schema/permissions.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { LUNA, MARCUS, ZARA } from "../helpers/testUsers.js";
 
-const file = readFileSync(resolve(process.cwd(), "src/db/migrations/0046_space_moderation.sql"), "utf-8");
+const file = readFileSync(resolve(process.cwd(), "src/db/migrations/0051_space_moderation.sql"), "utf-8");
 const apply = () => db.execute(sql.raw(file));
 
 beforeEach(async () => {
@@ -24,7 +24,7 @@ beforeEach(async () => {
   );
 });
 
-describe("0046_space_moderation.sql", () => {
+describe("0051_space_moderation.sql", () => {
   it("keeps the strictest of someone's bans, per space", async () => {
     await db.execute(sql`DROP INDEX app.bans_space_pubkey_key`);
     const row = (id: string, spaceId: string, pubkey: string, expiresAt: number | null) => ({ id, spaceId, pubkey, bannedBy: LUNA.pubkey, expiresAt });
