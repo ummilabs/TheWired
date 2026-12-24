@@ -41,7 +41,7 @@ vi.mock("@/lib/nostr/relayManager", () => ({
 vi.mock("@/lib/nostr/dmRelayList", () => ({
   APP_RELAY_URL: "wss://app.test",
   getDMRelaysForPublish: () => h.inbox(),
-  fallbackDMRelays: vi.fn(() => ["wss://fallback.test"]),
+  fallbackDMRelays: vi.fn(() => ["wss://write.test", "wss://host.test", "wss://app.test/"]),
 }));
 
 import { sendMediaKey } from "../mediaKeySender";
@@ -155,11 +155,19 @@ describe("sendMediaKey", () => {
     expect(h.publish).not.toHaveBeenCalled();
   });
 
-  it("a recipient without a relay list, or a failing lookup, does not throw anywhere", async () => {
+  it("asks our write relays for a recipient without a relay list, not the ones already asked", async () => {
+    h.accepted = null;
+    h.inbox.mockResolvedValueOnce(undefined);
+    store.dispatch(login({ pubkey: A, signerType: "nip07" }));
+    store.dispatch(addSpace({ id: "space-1", hostRelay: "wss://host.test/", name: "s" } as Space));
+    await sendMediaKey(PEER, ENV, A);
+    await settle();
+    expect(h.publish).toHaveBeenCalledWith({ id: "w" }, ["wss://write.test"]);
+  });
+
+  it("a failing lookup does not throw anywhere", async () => {
     h.accepted = null;
     store.dispatch(login({ pubkey: A, signerType: "nip07" }));
-    h.inbox.mockResolvedValueOnce(undefined);
-    await sendMediaKey(PEER, ENV, A);
     h.inbox.mockRejectedValueOnce(new Error("offline"));
     await sendMediaKey(PEER, ENV, A);
     await settle();

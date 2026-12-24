@@ -3,8 +3,9 @@
 // to our LiveKit identity), published to APP_RELAY, where every client reads
 // its wraps, and to the space's host relay. Not to the recipient's inbox
 // relays: a room sends one wrap per member and repeats it, and public relays
-// answer that with rate limits and bans. Those are only asked when APP_RELAY
-// did not take the key, because a lost key is silence. No self-wrap: our own
+// answer that with rate limits and bans. Those (our write relays, for someone
+// without a relay list) are only asked when APP_RELAY did not take the key,
+// because a lost key is silence. No self-wrap: our own
 // keys never need to reach our other devices. Wrap + seal expire 45 s after they are
 // built (`ttl`, stamped after any wait for the signer): under the backend's
 // 60 s signal line, so a key wrap is never pushed as a "new message" — a
@@ -14,7 +15,7 @@ import type { DMMediaKeyEnvelope } from "@ishtarservices/shared-types";
 import { KIND_DM_MEDIA_KEY, mediaKeyRumorTags, signalTtlFor } from "@ishtarservices/core";
 import { buildRumor, createGiftWrappedDM } from "@/lib/nostr/giftWrap";
 import { relayManager } from "@/lib/nostr/relayManager";
-import { APP_RELAY_URL, getDMRelaysForPublish } from "@/lib/nostr/dmRelayList";
+import { APP_RELAY_URL, fallbackDMRelays, getDMRelaysForPublish } from "@/lib/nostr/dmRelayList";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { store } from "@/store";
 import { createLogger } from "@/lib/debug/logger";
@@ -25,8 +26,8 @@ const log = createLogger("e2ee");
  *  (USE_KEY_DELAY_MS), and finding and dialing an inbox takes part of that. */
 const APP_RELAY_WAIT_MS = 1_500;
 /** How long the publish itself stays open. Longer than that wait: after a
- *  `rate-limited:` APP_RELAY is asked again 1.5 s and 4.5 s later, and for a
- *  recipient without a relay list it is the only way in. */
+ *  `rate-limited:` APP_RELAY is asked again 1.5 s and 4.5 s later, and it is
+ *  the relay every client reads. */
 const PUBLISH_WINDOW_MS = 6_000;
 
 /**
@@ -73,10 +74,11 @@ export async function sendMediaKey(
   void Promise.race([accepted, waited])
     .then(async (relay) => {
       if (relay || !sameAccount()) return;
-      const inbox = (await getDMRelaysForPublish(to))?.filter((url) => url !== APP_RELAY_URL) ?? [];
+      const inbox = ((await getDMRelaysForPublish(to)) ?? fallbackDMRelays())
+        .filter((url) => !targets.includes(normalizeRelayUrl(url) ?? url));
       if (!sameAccount()) return;
       if (inbox.length > 0) relayManager.publish(wrap, inbox);
-      log.warn(`the app relay did not take a media key; ${inbox.length} inbox relay(s) asked instead`);
+      log.warn(`the app relay did not take a media key; ${inbox.length} other relay(s) asked`);
     })
     .catch((err) => log.warn("could not re-send a media key", err));
 }
