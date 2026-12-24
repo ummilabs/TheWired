@@ -260,11 +260,15 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
   Subscriptions that go to every read relay ride along on such a socket but do
   not keep it open, and neither do lookups once they are over. Nothing unsent is thrown away, the relay is not marked
   dropped (it is dialed again when something names it), and no other tier is
-  ever closed for being idle.
+  ever closed for being idle. A transient relay we AUTH to is not closed
+  either: each new connection to it costs a signature, and a browser extension
+  asks the person for every one.
 - **A relay that asked for AUTH is remembered** for the session. Its next
   connection holds the REQs until the AUTH is answered, so the first one is not
   spent on a relay that hides what we may read. A space's REQ (`#h`) that did
-  go out before the AUTH is sent again after it.
+  go out before the AUTH is sent again after it. The signer is asked once per
+  challenge at a time, however many reads the relay refuses meanwhile, and
+  again only if no signature came.
 - A group-import preview dials its relay as transient and hangs up when the
   dialog closes without a join (`relayManager.release`).
 

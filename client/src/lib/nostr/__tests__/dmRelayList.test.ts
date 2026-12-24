@@ -7,6 +7,8 @@ import type { NostrEvent } from "../../../types/nostr";
 const lists = new Map<string, string[]>();
 /** Relays that refused a wrap earlier in the session. */
 const refusing = new Set<string>();
+/** Relays that cannot be reached. */
+const dead = new Set<string>();
 
 vi.mock("../relayManager", () => ({
   relayManager: {
@@ -30,7 +32,7 @@ vi.mock("../relayManager", () => ({
     connect: vi.fn(),
     connectPeer: vi.fn(),
     refusesWraps: vi.fn((url: string) => refusing.has(url)),
-    waitForConnection: vi.fn(async () => true),
+    waitForConnection: vi.fn(async (url: string) => !dead.has(url)),
     getWriteRelays: vi.fn(() => [{ url: "wss://write.example" }]),
   },
 }));
@@ -63,6 +65,7 @@ describe("getDMRelaysForPublish — recipient wraps always reach the platform re
   beforeEach(() => {
     lists.clear();
     refusing.clear();
+    dead.clear();
     clearDMRelayCache();
     vi.clearAllMocks();
   });
@@ -76,6 +79,16 @@ describe("getDMRelaysForPublish — recipient wraps always reach the platform re
     refusing.add("wss://wants-auth.example");
     expect(await recipientTargets(PEER)).toEqual(["wss://inbox.example", APP]);
     expect(connectPeerMock).not.toHaveBeenCalledWith("wss://wants-auth.example");
+  });
+
+  it("asks a refusing relay again when the rest of the recipient's list cannot be reached", async () => {
+    lists.set(PEER, ["wss://busy.example", "wss://dead.example"]);
+    refusing.add("wss://busy.example");
+    dead.add("wss://dead.example");
+    // The platform relay being up does not count: their list does not name it.
+    expect(await recipientTargets(PEER)).toEqual(["wss://busy.example", "wss://dead.example", APP]);
+    expect(connectPeerMock).toHaveBeenCalledWith("wss://busy.example");
+    expect(relayManager.waitForConnection).toHaveBeenCalledWith("wss://busy.example", 3000);
   });
 
   it("never leaves out the platform relay", async () => {
