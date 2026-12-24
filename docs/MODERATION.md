@@ -148,6 +148,18 @@ An account in `ADMIN_PUBKEYS` can't be suspended or shadowed (409
 `TARGET_IS_ADMIN`). Acting on an account closes every other open report about it
 or its posts.
 
+### Take down and put back
+
+A takedown deletes the event, refuses its id from then on (`relay.tombstones`) and
+keeps a copy of the event. The files its author uploaded here with it are deleted
+and refused for good, and removed music loses its audio.
+
+Putting it back publishes that copy again. The relay takes it whatever has become
+of its author since: muted, banned from the space, no longer in it, suspended. That
+holds for this one id, for a minute after the restore (`put_back` in
+`nostr/moderation_gate.rs`), and never past a deletion. Nobody is pushed about it a
+second time.
+
 ### Reports
 
 Reports arrive two ways: through the apps (`POST /reports`), and as kind 1984

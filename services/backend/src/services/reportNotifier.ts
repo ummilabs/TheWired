@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
-import type { ReportRow } from "../db/schema/reports.js";
+import type { ReportCategory, ReportRow } from "../db/schema/reports.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { enqueueNotification } from "./notificationEnqueue.js";
@@ -32,6 +32,18 @@ const TARGET_NOUN: Record<ReportRow["targetType"], string> = {
   voice: "a voice room",
   track: "a track",
   album: "an album",
+};
+
+/** The reason as the report form words it; nothing for "something else". */
+const REASON: Record<ReportCategory, string | null> = {
+  spam: "spam",
+  harassment: "harassment or hate",
+  nudity: "nudity or sexual content",
+  illegal: "violence or illegal content",
+  impersonation: "impersonation",
+  malware: "malware or scam",
+  copyright: "copyright",
+  other: null,
 };
 
 const KIND_CHAT_MESSAGE = 9;
@@ -122,7 +134,7 @@ async function pushAdmins(row: ReportRow): Promise<void> {
       pubkey: admin,
       type: "report",
       title: "new report",
-      body: `${row.category} · ${targetNoun(row)}`,
+      body: [REASON[row.category], targetNoun(row)].filter(Boolean).join(" · "),
       url: reportDeepLink(row.id),
       collapseKey: "report",
       data: { reportId: row.id, recipient: admin },

@@ -789,6 +789,10 @@ describe("restoring a removed event", () => {
       expect(res.json().data).toEqual({ restored: true });
       expect(received).toEqual([expect.objectContaining({ id: ev.id, content: "wrongly removed" })]);
       expect(await restoredBy(ev.id)).toBe(DECKARD.pubkey);
+      const [entry] = (await db.execute(
+        sql`SELECT target_pubkey, details::jsonb AS details FROM app.moderation_audit_log WHERE action = 'event_restore'`,
+      )) as unknown as Array<{ target_pubkey: string; details: Record<string, unknown> }>;
+      expect(entry).toMatchObject({ target_pubkey: ev.pubkey, details: { eventId: ev.id, kind: ev.kind } });
       const twice = await server.inject({ method: "POST", url: `/admin/tombstones/${ev.id}/restore`, headers: asAdmin });
       expect(twice.statusCode).toBe(404);
     } finally {

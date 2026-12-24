@@ -115,6 +115,27 @@ describe("kind 1 through processEvent (own relay)", () => {
   });
 });
 
+describe("a post an operator took down and put back", () => {
+  it("isn't announced a second time", async () => {
+    await ensureRelayEventsTable();
+    const mention = signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "you should hear this" });
+    await processEvent(mention, own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+
+    // Removed, then restored: the relay serves the same event to the ingester again.
+    await db.execute(
+      sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, event, removed_by, restored_at)
+          VALUES (${mention.id}, ${mention.pubkey}, 1, ${JSON.stringify(mention)}::jsonb, 'admin', NOW())`,
+    );
+    try {
+      await processEvent(mention, own);
+      expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+    } finally {
+      await db.execute(sql`DELETE FROM relay.tombstones WHERE event_id = ${mention.id}`);
+    }
+  });
+});
+
 describe("kind 7 preview gate (own relay)", () => {
   it("previews a PUBLIC target for its author, but never an h-tagged one", async () => {
     const publicId = await seedRelayRow({ pubkey: LUNA.pubkey, content: "public words" });

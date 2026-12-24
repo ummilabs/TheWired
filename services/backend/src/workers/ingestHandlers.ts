@@ -513,6 +513,20 @@ async function viewableSpaceIntents<I extends { recipient: string; data?: Record
   return out;
 }
 
+/** Did an operator take this event down and put it back? The relay refuses a
+ *  removed id, so one that arrives with a tombstone was restored: it is
+ *  published again, and was announced when it was new. */
+async function wasPutBack(id: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.tombstones WHERE event_id = ${id} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    return false; // relay schema unavailable → a second push beats none
+  }
+}
+
 /** Plan + enqueue pushes for one ingested event. Never throws into ingest. */
 export async function emitNotifications(event: NostrEvent, ctx: IngestContext): Promise<void> {
   if (!ctx.isOwnRelay || !NOTIFYING_KINDS.has(event.kind)) return;
@@ -530,6 +544,7 @@ export async function emitNotifications(event: NostrEvent, ctx: IngestContext): 
     }
     const deps = await collectPlanDeps(event);
     const intents = await viewableSpaceIntents(event, planNotifications(event, ctx, deps));
+    if (intents.length === 0 || (await wasPutBack(event.id))) return;
     for (const intent of intents) {
       await enqueueNotification({
         pubkey: intent.recipient,

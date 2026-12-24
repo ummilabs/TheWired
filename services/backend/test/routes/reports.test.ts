@@ -343,13 +343,17 @@ describe("operator notification", () => {
       [{ target: "event", eventId: "e2".repeat(32), eventKind: 1, pubkey: MARCUS.pubkey }, "a post"],
       [{ target: "dm", wrapId: "e3".repeat(32), pubkey: MARCUS.pubkey }, "a private message"],
     ] as const;
-    for (const [target, noun] of targets) {
-      const { id } = (await post({ ...target, category: "illegal" })).json().data;
+    const pushedFor = async (body: object, said: string) => {
+      const { id } = (await post(body)).json().data;
       await vi.waitFor(async () => {
         const [sent] = await db.select().from(notificationQueue).where(eq(notificationQueue.url, `soot://admin/reports/${id}`));
-        expect(sent?.body).toBe(`illegal · ${noun}`);
+        expect(sent?.body).toBe(said);
       });
+    };
+    for (const [target, noun] of targets) {
+      await pushedFor({ ...target, category: "illegal" }, `violence or illegal content · ${noun}`);
     }
+    await pushedFor({ target: "user", pubkey: MARCUS.pubkey, category: "other" }, "an account");
   });
 
   it("still pushes when the webhook fails, and skips the webhook when unset", async () => {

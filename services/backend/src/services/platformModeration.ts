@@ -372,7 +372,9 @@ export type RestoreResult =
  * relay (the ingester re-indexes it like any new event). The tombstone has to
  * be cleared first — the relay refuses a tombstoned id — and is put back if
  * the relay does not take the event, so a failed restore leaves the removal in
- * force rather than an event that is neither removed nor back. Deleted audio
+ * force rather than an event that is neither removed nor back. The relay lets
+ * the copy in whatever has become of its author since (muted, banned from the
+ * space, suspended), as long as it comes right after this. Deleted audio
  * blobs are not recoverable — a restored track needs its owner to re-upload —
  * and neither are the denylisted blobs a removed event took with it.
  */
@@ -390,6 +392,6 @@ export async function restoreEvent(eventId: string, actor: string, note?: string
     );
     return { ok: false, code: "RELAY_REFUSED", message: published.message };
   }
-  await logPlatformAudit(actor, "event_restore", tomb.event.pubkey, { eventId, note: note ?? undefined });
+  await logPlatformAudit(actor, "event_restore", tomb.event.pubkey, { eventId, kind: tomb.event.kind, note: note ?? undefined });
   return { ok: true };
 }
