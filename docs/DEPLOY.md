@@ -33,6 +33,19 @@ That validates the compose file, pulls the new images and recreates changed
 containers. Wait for the `build-images` run on `main` to finish first, or you
 pull the previous build.
 
+## Going back to an earlier build
+
+Every image is also tagged with the short id of the commit it was built from;
+the tags are on the image's package page on GitHub. To run an older build, name
+it in `.env` and deploy again:
+
+```bash
+BACKEND_IMAGE_TAG=1a2b3c4   # also GATEWAY_, RELAY_, LANDING_ and PROXY_IMAGE_TAG
+```
+
+Set it back to `latest` to follow `main` again. Only the code goes back: a
+database migration that ran since then stays, so read what it changed first.
+
 ## When `docker-compose.prod.yml` or `.env` changes
 
 Compose forwards only the variables named under each service's
@@ -40,7 +53,9 @@ Compose forwards only the variables named under each service's
 variable added to the compose file, and a value in `.env`. Because the file
 on the host is edited in place, the flow is:
 
-1. Make the change in the repo (this file is the reference copy).
+1. Make the change in the repo (this file is the reference copy), with a line
+   in `.env.production.example`. `pnpm check:env` fails when the two, or the
+   code, disagree.
 2. Apply the same edit on the host — copy the file over or edit it there.
 3. Add any new values to `.env` on the host.
 4. `docker compose -f docker-compose.prod.yml config > /dev/null` — a missing
@@ -109,13 +124,15 @@ Compose refuses to start without these (`${VAR:?}`):
 | `POSTGRES_PASSWORD` | `openssl rand -base64 32` |
 | `MEILI_MASTER_KEY` | `openssl rand -base64 32` |
 | `RELAY_SECRET_KEY` | `openssl rand -hex 32` |
+| `PUBLIC_RELAY_URL` | the relay's public `wss://` address — clients sign it when they log in to the relay |
+| `TRUSTED_PROXIES` | the proxy's Docker subnet (`docker network inspect thewired_frontend`) — whose `X-Forwarded-For` the gateway believes |
 | `MEDIA_TOKEN_SECRET` | `openssl rand -hex 32` — signs protected-music playback tokens; the backend will not mint without it |
 | `LIVEKIT_NODE_IP` | the host's public IP — advertised to WebRTC clients; a loopback or container IP breaks every call |
 | `LIVEKIT_API_KEY` | any name (e.g. `thewired`) — the token-signing key id, shared by the backend and LiveKit |
 | `LIVEKIT_API_SECRET` | `openssl rand -base64 32` — the LiveKit signaling endpoint is public, so this is what stops strangers minting room tokens |
 
-Everything else has a default in the compose file; `.env.example` lists them
-all with notes. Nothing secret has a default.
+Everything else has a default in the compose file; `.env.production.example`
+lists every setting with notes. Nothing secret has a default.
 
 ## Host firewall
 

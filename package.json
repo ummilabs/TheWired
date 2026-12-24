@@ -20,6 +20,7 @@
     "lint": "pnpm --filter @thewired/client lint",
     "size:client": "pnpm --filter @thewired/client size",
     "notices": "tsx tools/project-notices.ts",
+    "check:env": "tsx tools/check-env.ts",
     "seed:demo": "tsx --env-file=services/backend/.env scripts/seed-demo.ts",
     "seed:reset": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --reset",
     "seed:clean": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --clean",

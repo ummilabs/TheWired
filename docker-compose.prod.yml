@@ -73,7 +73,9 @@ services:
     volumes:
       - meilidata:/meili_data
     healthcheck:
-      test: ["CMD", "wget", "--spider", "-q", "http://localhost:7700/health"]
+      # Not "localhost": in this image that is ::1 first, and Meilisearch
+      # listens on IPv4 only.
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:7700/health"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -86,7 +88,7 @@ services:
           memory: 1g
 
   relay:
-    image: ghcr.io/ummilabs/thewired-relay:latest
+    image: ghcr.io/ummilabs/thewired-relay:${RELAY_IMAGE_TAG:-latest}
     logging: *logging
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-thewired}:${POSTGRES_PASSWORD:?err}@postgres:5432/${POSTGRES_DB:-thewired}
@@ -159,7 +161,7 @@ services:
           memory: 512m
 
   backend:
-    image: ghcr.io/ummilabs/thewired-backend:latest
+    image: ghcr.io/ummilabs/thewired-backend:${BACKEND_IMAGE_TAG:-latest}
     logging: *logging
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-thewired}:${POSTGRES_PASSWORD:?err}@postgres:5432/${POSTGRES_DB:-thewired}
@@ -176,7 +178,7 @@ services:
       NIP05_DOMAINS: ${NIP05_DOMAINS:-thewired.app,soot.win}
       PORT: 3002
       NODE_ENV: production
-      LOG_LEVEL: info
+      LOG_LEVEL: ${LOG_LEVEL:-info}
       # http://localhost is the packaged desktop app's origin (tauri-plugin-localhost).
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://thewired.app,tauri://localhost,http://localhost}
       PUBLIC_URL: ${PUBLIC_URL:-https://api.thewired.app}
@@ -195,6 +197,8 @@ services:
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?Set LIVEKIT_API_SECRET in .env (openssl rand -base64 32)}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      # Who the browsers' push services can contact: a mailto: or https: URL.
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@thewired.app}
       GIF_API_KEY: ${GIF_API_KEY:-}
       # Blob storage. The image's working directory is /app/services/backend
       # and the backend defaults to "blobs" relative to it — the volume below
@@ -243,6 +247,19 @@ services:
       VOICE_REQUIRE_E2EE: ${VOICE_REQUIRE_E2EE:-true}
       # Optional Expo push access token for the mobile app's notifications.
       EXPO_ACCESS_TOKEN: ${EXPO_ACCESS_TOKEN:-}
+      # Named tunnels for self-hosted spaces (<id>.<TUNNEL_HOSTNAME_ZONE>). With
+      # one of the CLOUDFLARE_ values empty the route answers 503 and clients
+      # fall back to quick tunnels.
+      CLOUDFLARE_API_TOKEN: ${CLOUDFLARE_API_TOKEN:-}
+      CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
+      CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
+      TUNNEL_HOSTNAME_ZONE: ${TUNNEL_HOSTNAME_ZONE:-relay.thewired.app}
+      # The gateway signs the identity headers it forwards with this secret.
+      # What the backend does with the signature: off | warn | enforce.
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-}
+      GATEWAY_AUTH_MODE: ${GATEWAY_AUTH_MODE:-off}
+      # Hops that may set X-Forwarded-For. Empty = loopback and private ranges.
+      TRUST_PROXY: ${TRUST_PROXY:-}
     volumes:
       - blobdata:/app/services/backend/blobs
     depends_on:
@@ -268,7 +285,7 @@ services:
           memory: 1536m
 
   gateway:
-    image: ghcr.io/ummilabs/thewired-gateway:latest
+    image: ghcr.io/ummilabs/thewired-gateway:${GATEWAY_IMAGE_TAG:-latest}
     logging: *logging
     environment:
       GATEWAY_PORT: 9080
@@ -292,6 +309,14 @@ services:
       # Required: compose refuses to start without it rather than run a gateway
       # that answers every signed-in request with 401.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:?set TRUSTED_PROXIES to the reverse proxy's Docker subnet}
+      # The same value as the backend's. Empty = the headers go unsigned.
+      GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-}
+      # NIP-98 `payload` tag on requests with a body: off | warn | enforce.
+      NIP98_REQUIRE_PAYLOAD: ${NIP98_REQUIRE_PAYLOAD:-off}
+      # While Redis is down: open lets requests through, closed answers 503.
+      RATE_LIMIT_FAIL_MODE: ${RATE_LIMIT_FAIL_MODE:-open}
+      # Body cap in bytes on /api routes that are not uploads.
+      MAX_API_BODY_BYTES: ${MAX_API_BODY_BYTES:-2097152}
     depends_on:
       backend:
         condition: service_started
@@ -312,7 +337,7 @@ services:
           memory: 256m
 
   livekit:
-    image: livekit/livekit-server:latest
+    image: livekit/livekit-server:v1.14.1
     logging: *logging
     # The whole config is passed inline so compose interpolates the secrets
     # (a mounted config/livekit.yaml would NOT be interpolated). Networking
@@ -361,7 +386,7 @@ services:
           memory: 1G
 
   landing:
-    image: ghcr.io/ummilabs/thewired-landing:latest
+    image: ghcr.io/ummilabs/thewired-landing:${LANDING_IMAGE_TAG:-latest}
     logging: *logging
     # The soot.win page reads these at request time (Caddy templates): each
     # store button appears once its URL is set. IOS_APP_ID is the numeric App
@@ -384,7 +409,7 @@ services:
           memory: 64m
 
   proxy:
-    image: ghcr.io/ummilabs/thewired-proxy:latest
+    image: ghcr.io/ummilabs/thewired-proxy:${PROXY_IMAGE_TAG:-latest}
     logging: *logging
     ports:
       - "80:80"
