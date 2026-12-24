@@ -48,12 +48,13 @@ const RECONNECT_MAX_MS = 60_000;
 /** WebSocket.OPEN */
 const WS_OPEN = 1;
 
-/** Largest frame accepted from an EXTERNAL relay. Enforced by the socket from
- *  the length in the frame header, before the payload is buffered: it closes
- *  with 1009. Nostr events are a few KB; the largest thing asked of these
- *  relays is a member list (39002), about 1,700 members at this size. The own
- *  relay is exempt, like the rate cap. */
-export const MAX_EXTERNAL_FRAME_BYTES = 128 * 1024;
+/** Largest frame accepted from an EXTERNAL relay: 128 KiB, the largest message
+ *  our own relay software takes in, plus room for the subscription id it adds
+ *  when it passes an event on. Without that room, an event a relay just barely
+ *  accepted would cut the ingester off. Enforced by the socket from the length
+ *  in the frame header, before the payload is buffered. The own relay is
+ *  exempt, like the rate cap. */
+export const MAX_EXTERNAL_FRAME_BYTES = 128 * 1024 + 256;
 
 /** Largest NIP-11 document read from an external relay. */
 export const MAX_NIP11_BYTES = 1024 * 1024;
@@ -69,6 +70,7 @@ export interface IngestSocket {
   send(data: string): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
+  ping?(): void;
   addEventListener(type: "open" | "close", cb: () => void): void;
   addEventListener(type: "message", cb: (ev: { data: unknown }) => void): void;
   addEventListener(type: "error", cb: (ev: { error?: unknown }) => void): void;
@@ -144,6 +146,9 @@ function readNip11(url: URL, addresses: readonly VettedAddress[]): Promise<strin
       },
     );
     req.on("error", reject);
+    // Some endings are neither a response nor an error (a 101 answer to this
+    // plain GET). After one of those two, this does nothing.
+    req.on("close", () => resolve(undefined));
     req.end();
   });
 }
@@ -234,6 +239,9 @@ function tunables() {
      *  With the backoff above, 8 failures take about 4 minutes. */
     breakerFailures: Number(process.env.INGEST_BREAKER_FAILURES) || 8,
     breakerMs: Number(process.env.INGEST_BREAKER_MS) || 30 * 60_000,
+    /** External sockets are pinged this often, so a proxy in front of a quiet
+     *  relay does not close them as idle (which would count as failures). */
+    pingMs: Number(process.env.INGEST_PING_MS) || 25_000,
   };
 }
 
@@ -261,6 +269,10 @@ interface Conn {
   openedAt: number;
   /** Connections in a row that were refused, short-lived or misbehaving. */
   failures: number;
+  /** A frame was over the size cap. Usually that is the member list of a very
+   *  large group, which the relay sends on every subscribe: from then on member
+   *  lists are not asked for, so the chat of every space there still arrives. */
+  withoutMemberLists: boolean;
   /** The current socket is being closed for something the relay did. */
   misbehaved: boolean;
   /** The current socket is being closed by us, to subscribe again. */
@@ -361,6 +373,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       backoffMs: cfg.reconnectBaseMs,
       openedAt: 0,
       failures: 0,
+      withoutMemberLists: false,
       misbehaved: false,
       resubscribing: false,
       dialSeq: 0,
@@ -402,7 +415,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     if (stopped || connections.get(url) !== conn || conn.ws !== ws || conn.reconnectTimer) return;
     const lasted = conn.openedAt > 0 && Date.now() - conn.openedAt >= cfg.stableMs;
     let wait: number;
-    if (conn.resubscribing) {
+    if (conn.resubscribing && !conn.misbehaved) {
       wait = cfg.reconnectBaseMs;
     } else {
       if (lasted && !conn.misbehaved) {
@@ -481,6 +494,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     /** Still the socket this relay is served by? Not after stop(), a removed
      *  registration or a redial, when late callbacks must do nothing. */
     const current = () => !stopped && connections.get(url) === conn && conn.ws === ws;
+    let pinger: ReturnType<typeof setInterval> | undefined;
     let dropped = false;
     /** Cut off a relay that broke a limit. Not close(): that waits for the
      *  other side while it goes on sending. */
@@ -497,6 +511,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       conn.windowStart = Date.now();
       conn.windowCount = 0;
       conn.authed = false;
+      if (external) pinger = setInterval(() => ws.ping?.(), cfg.pingMs);
       ingestRelayConnects.inc({ scope: scopeOf(url) });
       publishConnectionGauges();
       conn.pendingAuthId = undefined;
@@ -557,7 +572,8 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       const ids = [...conn.spaceIds];
       if (ids.length === 0) return;
       ws.send(JSON.stringify(["REQ", "ext-chat", { kinds: [9, 7], "#h": ids, since }]));
-      ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: [39000, 39002], "#d": ids }]));
+      const metaKinds = conn.withoutMemberLists ? [39000] : [39000, 39002];
+      ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: metaKinds, "#d": ids }]));
     };
 
     ws.addEventListener("open", () => {
@@ -612,12 +628,14 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     // retry lands while the relay is down. The guard in scheduleReconnect
     // makes the pair idempotent when a socket errors and then closes.
     const reconnect = () => {
+      clearInterval(pinger);
       publishConnectionGauges();
       scheduleReconnect(conn, url, ws);
     };
     ws.addEventListener("close", reconnect);
     ws.addEventListener("error", (ev) => {
       if ((ev?.error as { code?: string } | undefined)?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" && current()) {
+        conn.withoutMemberLists = true;
         drop("frame over size cap");
       }
       reconnect();

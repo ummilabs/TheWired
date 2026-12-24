@@ -634,6 +634,26 @@ describe("relay manager — backoff, pause and limits", () => {
     expect(waits).toEqual([30, 30, 30, 30]);
   });
 
+  it("does not forgive a flood because the socket was being closed to subscribe again", async () => {
+    process.env.INGEST_BREAKER_FAILURES = "100";
+    await insertSpaceWithRelay("spaceA", EXT);
+    const waits = reconnectWaits();
+    await startManager();
+    (await nth(1)).simulateRefused();
+    const ws = await nth(2);
+    ws.simulateOpen();
+    await tick();
+    // The far side takes its time to close, and floods meanwhile.
+    const finish = ws.close.bind(ws);
+    const asked = vi.spyOn(ws, "close").mockImplementationOnce(() => {});
+    await insertSpaceWithRelay("spaceB", EXT);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    ws.close = finish;
+    for (let i = 0; i < 6; i++) ws.simulateMessage(["NOTICE", "spam"]);
+    await nth(3);
+    expect(waits).toEqual([30, 60]);
+  });
+
   it("counts every frame, not only events, and ignores what a cut-off relay still sends", async () => {
     await insertSpaceWithRelay("spaceA", EXT);
     await startManager();

@@ -1,13 +1,14 @@
 /**
  * One ingester per platform relay: the lease, its loss and the takeover.
- * ioredis-mock runs the Lua. The lease is short so nothing waits long.
+ * ioredis-mock runs the Lua. Time is faked, so a slow machine cannot let a
+ * lease lapse; vi.waitFor moves it on between its checks.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { ingesterLockKey, startSingleIngester } from "../../src/workers/ingesterLock.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { ingestLockHeld } from "../../src/lib/metrics/index.js";
 
-const LEASE = 600;
+const LEASE = 6000;
 const redis = getRedis();
 const handles: { stop: () => Promise<void> }[] = [];
 /** Everything running at once, over all fake backends. */
@@ -38,28 +39,34 @@ function backend(over: { stopMs?: number; scope?: string; start?: () => { stop: 
   handles.push(handle);
   return Object.assign(state, { stop: handle.stop });
 }
-const until = (check: () => void, timeout = 3000) => vi.waitFor(check, { timeout, interval: 5 });
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = (check: () => void, timeout = LEASE * 3) => vi.waitFor(check, { timeout, interval: 50 });
+const sleep = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   await redis.flushall();
   running = peak = 0;
   for (const level of ["log", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation(() => {});
 });
 afterEach(async () => {
   vi.restoreAllMocks();
-  await Promise.all(handles.splice(0).map((h) => h.stop()));
+  const stopping = Promise.all(handles.splice(0).map((h) => h.stop()));
+  await vi.advanceTimersByTimeAsync(LEASE * 2);
+  await stopping;
+  vi.useRealTimers();
 });
 
 describe("startSingleIngester", () => {
   it("lets one backend ingest, past the length of the lease, and the other takes over when it stops", async () => {
-    const a = backend({ stopMs: 50 });
+    const a = backend({ stopMs: 500 });
     await until(() => expect(a.active).toBe(true));
     const b = backend();
     await sleep(LEASE * 1.5);
     expect([a.active, b.starts]).toEqual([true, 0]);
 
-    await a.stop();
+    const stopping = a.stop();
+    await sleep(500);
+    await stopping;
     await until(() => expect(b.active).toBe(true), LEASE / 2);
     expect(peak).toBe(1); // a had closed its sockets before b opened any
   });
@@ -74,7 +81,7 @@ describe("startSingleIngester", () => {
 
     // Its stop() must not take the other's lock away.
     const c = backend();
-    await sleep(50);
+    await sleep(500);
     await c.stop();
     expect(await redis.get(ingesterLockKey("wss://own"))).toBe("someone else");
 

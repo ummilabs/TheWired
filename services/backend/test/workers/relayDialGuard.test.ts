@@ -252,6 +252,22 @@ describe("NIP-11 fetch", () => {
     expect(await read((_req, res) => res.end(JSON.stringify({ pubkey: 5 })))).toBeUndefined();
   });
 
+  it("does not wait for good on a server that switches protocols", async () => {
+    const http = createServer();
+    http.on("upgrade", (_req, socket) => socket.destroy());
+    http.on("connection", (socket) =>
+      socket.once("data", () => socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: x\r\nConnection: Upgrade\r\n\r\n")),
+    );
+    await new Promise<void>((r) => http.listen(0, "127.0.0.1", () => r()));
+    try {
+      const { port } = http.address() as { port: number };
+      expect(await fetchRelayPubkey(`ws://${HOST}:${port}`, LOOPBACK)).toBeUndefined();
+    } finally {
+      http.closeAllConnections();
+      await new Promise<void>((r) => http.close(() => r()));
+    }
+  });
+
   it("gives up on a document over the byte cap", async () => {
     const big = JSON.stringify({ pubkey: "k".repeat(64), padding: "x".repeat(MAX_NIP11_BYTES) });
     expect(await read((_req, res) => res.end(big))).toBeUndefined();
@@ -289,6 +305,48 @@ describe("oversized frames from an external relay", () => {
       await stopFn?.();
       stopFn = null;
       await r.relay.close();
+    }
+  });
+
+  it("then asks for no member lists, so one huge group does not silence the relay", async () => {
+    process.env.INGEST_RECONNECT_MS = "20";
+    const metaKinds: number[][] = [];
+    const relay = await localRelay(
+      (_req, res) => res.end("{}"),
+      (socket) =>
+        socket.on("message", (raw) => {
+          const [, subId, filter] = JSON.parse(String(raw));
+          if (subId !== "ext-meta") return;
+          metaKinds.push(filter.kinds);
+          if (filter.kinds.includes(39002)) socket.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
+        }),
+    );
+    try {
+      await registerRelay("spaceA", `ws://127.0.0.1:${relay.port}`);
+      startReal({ dialGuard: allowAll });
+      expect(await waitUntil(() => metaKinds.length >= 2, 5000)).toBe(true);
+      await tick(100);
+      expect(metaKinds).toEqual([[39000, 39002], [39000]]); // and it stayed connected
+    } finally {
+      await stopFn?.();
+      stopFn = null;
+      await relay.close();
+    }
+  });
+
+  it("pings, so a proxy does not take a quiet relay for a dead one", async () => {
+    process.env.INGEST_PING_MS = "20";
+    let pings = 0;
+    const relay = await localRelay((_req, res) => res.end("{}"), (socket) => socket.on("ping", () => pings++));
+    try {
+      await registerRelay("spaceA", `ws://127.0.0.1:${relay.port}`);
+      startReal({ dialGuard: allowAll });
+      expect(await waitUntil(() => pings >= 2, 5000)).toBe(true);
+    } finally {
+      delete process.env.INGEST_PING_MS;
+      await stopFn?.();
+      stopFn = null;
+      await relay.close();
     }
   });
 

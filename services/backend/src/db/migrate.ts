@@ -19,8 +19,9 @@ const LOCK_WAIT_MS = 10 * 60_000;
 /**
  * A file with this line runs outside a transaction, for statements Postgres
  * refuses inside one (CREATE INDEX CONCURRENTLY, VACUUM). Such a file must be
- * ONE statement (several sent together are one implicit transaction) and safe
- * to run again, since it can stop half way.
+ * ONE statement (several sent together are one implicit transaction). It can
+ * stop half way: a concurrent index build that does leaves an INVALID index,
+ * which IF NOT EXISTS then skips, so drop that index before starting again.
  */
 export const NO_TRANSACTION_MARKER = /^--\s*migrate:no-transaction\s*$/m;
 
