@@ -116,13 +116,15 @@ export const moderationService = {
     return ban;
   },
 
-  /** Lift a ban. They are not put back: they join again like anyone. */
+  /** Lift a ban; false when there was none. They are not put back: they join
+   *  again like anyone. Who may lift it is the route's question. */
   async unbanMember(spaceId: string, pubkey: string, actorPubkey: string): Promise<boolean> {
-    const lifted = await db
+    const [lifted] = await db
       .delete(bans)
       .where(and(eq(bans.spaceId, spaceId), eq(bans.pubkey, pubkey)))
-      .returning({ id: bans.id });
-    if (lifted.length === 0) return false;
+      .returning({ expiresAt: bans.expiresAt });
+    // One that had already run out is gone either way; lifting it is no action.
+    if (!lifted || (lifted.expiresAt !== null && lifted.expiresAt <= nowSeconds())) return false;
     await logSpaceAudit({ spaceId, actor: actorPubkey, action: "unban", target: pubkey });
     return true;
   },

@@ -29,7 +29,8 @@ still in), a **kick** (out, free to return), a **timed ban** (out for a while), 
 for the platform a **shadow** (posting to nobody).
 
 A second ban on the same person replaces the first, so a ban can be made shorter
-or longer. The same goes for a mute in the same place.
+or longer. The same goes for a mute in the same place. Not by someone below the
+person who made the first one, though (see [Who may act](#who-may-act)).
 
 ## Space moderation
 
@@ -44,9 +45,14 @@ Two conditions, both checked by the server on every request:
    role. Nobody acts on the creator, on an equal, or on themselves. The creator
    acts on everyone. Lifting a mute counts as acting on someone.
 
-Two actions go by the permission alone. Deleting a message is about the message,
-whoever wrote it. Lifting a ban has no rank to compare: someone who is banned
-holds no role, so whoever may ban may also lift a ban, whoever made it.
+**What someone above you decided stays.** A ban or a mute is lifted or replaced
+only by the person who made it, by an equal of theirs or by someone above them.
+The rank of the target can't settle this, because someone who is banned holds no
+role. It goes by the roles of today: whoever left the space or lost their role
+stands above nobody. The refusal is `403 DECIDED_ABOVE`.
+
+One action goes by the permission alone: deleting a message is about the message,
+whoever wrote it.
 
 Roles are ordered by `position` (0 is the top). The default Member role is always
 last, and a new role is placed directly above it: a role below Member would
