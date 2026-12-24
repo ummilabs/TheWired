@@ -113,6 +113,8 @@ const h = vi.hoisted(() => {
     reconnectHandlers: [] as Array<() => void>,
     projectKeyListener: null as null | ((pk: string) => void),
     authUrlHandler: null as null | ((url: string) => void),
+    /** What the DM flush writes. The real one writes the whole DM state. */
+    writeDMState: null as null | (() => void),
   };
   return { log, fmt, call, io, starter, spyOn, cfg };
 });
@@ -436,7 +438,10 @@ vi.mock("@/features/dm/dmPersistence", async (orig) => ({
   },
   startDMPersistence: h.starter("startDMPersistence"),
   cancelPendingSave: () => h.call("dm.cancelPendingSave"),
-  flushPendingSave: () => h.call("dm.flushPendingSave"),
+  flushPendingSave: () => {
+    h.call("dm.flushPendingSave");
+    h.cfg.writeDMState?.();
+  },
   wireSelfWrapOutboxAcks: () => h.call("wireSelfWrapOutboxAcks"),
 }));
 vi.mock("@/features/dm/dmReadState", async (orig) => ({
@@ -604,6 +609,7 @@ import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccou
 import { store, resetAll } from "@/store";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
+import { getDB } from "@/lib/db/database";
 import { nip46SecretKey } from "../secretStore";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -683,7 +689,7 @@ beforeEach(async () => {
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
     secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
-    projectKeyListener: null, authUrlHandler: null,
+    projectKeyListener: null, authUrlHandler: null, writeDMState: null,
   });
   delete win.nostr;
   delete win.__TAURI_INTERNALS__;
@@ -1993,6 +1999,7 @@ describe("account switching", () => {
         "clearAccountState("#a17")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
+        "clearAccountState("#a17")",
         "TauriSigner.logOut("#a17")",
       ]
     `);
@@ -2022,6 +2029,21 @@ describe("account switching", () => {
     `);
     expect(store.getState().identity.pubkey).toBe(ALT);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
+  });
+
+  // Switching away saves the account that is being left. For a removed one
+  // that put its decrypted messages back on the disk after they were cleared.
+  it("removeAccount: nothing of the removed account is left on disk once the other one is active", async () => {
+    await twoAccounts();
+    setActivePubkey(ALT);
+    await saveUserState("dm_state", { messages: "of the other account" });
+    setActivePubkey(ME);
+    h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
+    await removeAccount(ME);
+    await settle();
+    const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
+    expect(rows.filter((key) => key.startsWith(`${ME}:`))).toEqual([]);
+    expect(rows).toContain(`${ALT}:dm_state`);
   });
 
   // The key stays stored, so the keystore has to drop its in-memory copy, or

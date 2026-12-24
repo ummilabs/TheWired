@@ -227,6 +227,9 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
       store.dispatch(setAccounts(remaining));
     }
   } finally {
+    // Leaving the account saved its state on the way out, so what was cleared
+    // above is back on the disk, decrypted messages included.
+    await clearAccountState(pubkeyToRemove).catch(() => {});
     await forgetKey();
   }
 }
