@@ -1,5 +1,5 @@
 import { existsSync } from "fs";
-import { mkdir, unlink, rename, rm } from "fs/promises";
+import { mkdir, unlink, rename } from "fs/promises";
 import { join, resolve } from "path";
 import type { Readable } from "stream";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
@@ -18,11 +18,11 @@ import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 import { revisionService } from "./revisionService.js";
 import { savedVersionService } from "./savedVersionService.js";
-import { isDenylisted, recordBlobOwner } from "./blobStore.js";
+import { isDenylisted, recordBlobOwner, releaseBlob } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
-import { MAX_COVER_BYTES, ensureCoverVariants, removeCoverVariants } from "../lib/coverVariants.js";
+import { MAX_COVER_BYTES, ensureCoverVariants } from "../lib/coverVariants.js";
 import { spoolUpload, type SpooledUpload } from "../lib/spoolUpload.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -63,6 +63,77 @@ export class UploadQuotaError extends UploadRejectedError {
     super("Daily upload quota exceeded", 429, "UPLOAD_QUOTA_EXCEEDED");
     this.name = "UploadQuotaError";
   }
+}
+
+/** The sha a stored file's URL ends in: `/<sha>`, or the older `/<sha>.<ext>`. */
+const SHA_IN_URL = /\/([0-9a-f]{64})(?:\.[A-Za-z0-9]+)?(?:[?#].*)?$/;
+
+/**
+ * The files these events name, by sha, each with the image URLs that name it.
+ * Audio is named by the `x` hash of its imeta tag or only by the hash in its
+ * URL, as in a duplicated track.
+ */
+function storedFilesOf(events: { tags: string[][] }[]): Map<string, Set<string>> {
+  const files = new Map<string, Set<string>>();
+  const add = (sha: string | undefined, imageUrl?: string) => {
+    if (!sha || !/^[0-9a-f]{64}$/.test(sha)) return;
+    const urls = files.get(sha) ?? new Set();
+    if (imageUrl) urls.add(imageUrl);
+    files.set(sha, urls);
+  };
+  for (const [name, ...values] of events.flatMap((e) => e.tags)) {
+    if (name === "imeta") {
+      for (const field of values) {
+        if (field.startsWith("x ")) add(field.slice(2));
+        else if (field.startsWith("url ")) add(SHA_IN_URL.exec(field)?.[1]);
+      }
+    } else if ((name === "image" || name === "thumb") && values[0]) {
+      add(SHA_IN_URL.exec(values[0])?.[1], values[0]);
+    }
+  }
+  return files;
+}
+
+/** Which of these files does `pubkey` own or have an upload row for? */
+async function claimedFiles(pubkey: string, shas: string[]): Promise<string[]> {
+  if (shas.length === 0) return [];
+  const [owned, uploaded] = await Promise.all([
+    db
+      .select({ sha256: blobOwners.sha256 })
+      .from(blobOwners)
+      .where(and(eq(blobOwners.pubkey, pubkey), inArray(blobOwners.sha256, shas))),
+    db
+      .select({ sha256: musicUploads.sha256 })
+      .from(musicUploads)
+      .where(and(eq(musicUploads.pubkey, pubkey), inArray(musicUploads.sha256, shas))),
+  ]);
+  return [...new Set([...owned, ...uploaded].map((r) => r.sha256))];
+}
+
+/**
+ * Does something else still use a file? The same bytes are stored once, so a
+ * cover can also be the artist's avatar, a picture in one of their notes or
+ * a space's image, and another release can share the recording: any event of
+ * this account that names the sha keeps it. So does anybody's event that shows
+ * one of these image URLs, like a collaborator's track with the project cover.
+ */
+async function isStillNamed(pubkey: string, sha256: string, imageUrls: Set<string>): Promise<boolean> {
+  const mention = `%${sha256}%`;
+  const own = (await db.execute(
+    sql`SELECT 1 FROM relay.events
+        WHERE pubkey = ${pubkey} AND (tags::text LIKE ${mention} OR content LIKE ${mention})
+        UNION ALL
+        SELECT 1 FROM app.spaces WHERE picture LIKE ${mention}
+        LIMIT 1`,
+  )) as unknown[];
+  if (own.length > 0) return true;
+  for (const url of imageUrls) {
+    const shown = (await db.execute(
+      sql`SELECT 1 FROM relay.events WHERE tags @> ${JSON.stringify([["image", url]])}::jsonb LIMIT 1`,
+    )) as unknown[];
+    if (shown.length > 0) return true;
+  }
+  return false;
 }
 
 async function ensureDir(dir: string) {
@@ -955,18 +1026,24 @@ export const musicService = {
   },
 
   /**
-   * Delete a release and everything the backend keeps for it. False when there
-   * is no such release; whatever is left under its address goes all the same.
+   * Delete a release and everything the backend keeps for it, with its files.
+   * `keep` names files the caller still uses where the server cannot see it: a
+   * draft on their computer, an encrypted private release. Null when there is
+   * no such release; whatever is left under its address goes all the same.
    */
   async deleteMusic(
     kind: number,
     pubkey: string,
     slug: string,
-  ) {
+    keep: string[] = [],
+  ): Promise<{ wasPublic: boolean } | null> {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
     const { getRedis } = await import("../lib/redis.js");
 
     const addressableId = `${kind}:${pubkey}:${slug}`;
+    // Only public versions are kept as revisions. A copy of one can still be
+    // on other relays, also when the release has been private since.
+    const wasPublic = await revisionService.hasRevisions(addressableId);
 
     // Delete from relay.events and get the deleted rows
     const result = await db.execute(
@@ -978,7 +1055,7 @@ export const musicService = {
     );
     const deleted = result as unknown as { id: string; tags: string[][] }[];
     await musicService.forgetRelease(addressableId);
-    if (deleted.length === 0) return false;
+    if (deleted.length === 0) return null;
 
     // Clean up Meilisearch and Redis for each deleted event
     const ms = getMeilisearchClient();
@@ -1008,101 +1085,18 @@ export const musicService = {
       console.error("[music] Failed to undo genre and tag counts:", (err as Error).message);
     }
 
-    // Clean up uploaded files from disk + music_uploads table.
-    // Extract sha256 hashes and cover URLs from the deleted event tags.
-    const audioHashes = new Set<string>();
-    const coverUrls = new Set<string>();
-    for (const row of deleted) {
-      for (const tag of row.tags) {
-        if (tag[0] === "imeta") {
-          for (let i = 1; i < tag.length; i++) {
-            if (tag[i].startsWith("x ")) audioHashes.add(tag[i].slice(2));
-          }
-        }
-        if ((tag[0] === "image" || tag[0] === "thumb") && tag[1]) {
-          coverUrls.add(tag[1]);
-        }
-      }
-    }
-
-    // Delete audio files tracked in music_uploads -- look up by sha256 (not URL)
-    for (const sha256 of audioHashes) {
+    // The files go too, except those something else still names.
+    const files = storedFilesOf(deleted);
+    for (const sha256 of await claimedFiles(pubkey, [...files.keys()])) {
+      if (keep.includes(sha256)) continue;
       try {
-        // Another of the owner's events (a second track, a release that
-        // shares the recording) may still carry this hash in its imeta; then
-        // the upload, the ownership and the bytes stay. Covers already do this.
-        const stillReferenced = (await db.execute(
-          sql`SELECT 1 FROM relay.events
-              WHERE pubkey = ${pubkey}
-                AND tags @> ${JSON.stringify([["imeta", `x ${sha256}`]])}::jsonb
-              LIMIT 1`,
-        )) as unknown[];
-        if (stillReferenced.length > 0) continue;
-
-        // Remove music_uploads rows for this pubkey + hash
-        const uploads = await db.select().from(musicUploads)
-          .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, pubkey)));
-        for (const upload of uploads) {
-          await db.delete(musicUploads).where(eq(musicUploads.id, upload.id));
-        }
-
-        // Remove blob ownership (its blob_scopes rows cascade)
-        await db.delete(blobOwners)
-          .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)));
-        invalidateBlobScope(sha256);
-
-        // If no owners remain, purge blob from disk and DB
-        const remaining = await db.select().from(blobOwners)
-          .where(eq(blobOwners.sha256, sha256)).limit(1);
-        if (remaining.length === 0) {
-          const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-          if (blob) {
-            await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-            // Purge derived HLS output too — other owners' events can't reference
-            // derivatives once the source blob is gone.
-            await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-            await removeCoverVariants(BLOB_DIR, sha256);
-            await db.delete(blobs).where(eq(blobs.sha256, sha256));
-          }
-        }
+        if (!(await isStillNamed(pubkey, sha256, files.get(sha256)!))) await releaseBlob(sha256, pubkey);
       } catch (err) {
-        console.error("[music] Failed to clean up audio blob:", sha256, (err as Error).message);
+        console.error("[music] Failed to clean up a release's file:", sha256, (err as Error).message);
       }
     }
 
-    // Delete cover blobs if no other events still reference them
-    for (const url of coverUrls) {
-      try {
-        const refs = (await db.execute(
-          sql`SELECT 1 FROM relay.events
-              WHERE tags @> ${JSON.stringify([["image", url]])}::jsonb
-              LIMIT 1`,
-        )) as unknown[];
-        if (refs.length === 0) {
-          // Extract sha256 from the URL (accepts bare `/<sha>` and legacy `/<sha>.<ext>`)
-          const urlPath = new URL(url, "http://localhost").pathname;
-          const filename = urlPath.split("/").pop() ?? "";
-          const sha256Match = filename.match(/^([0-9a-f]{64})(?:\.[A-Za-z0-9]+)?$/);
-          if (sha256Match) {
-            const sha256 = sha256Match[1];
-            await db.delete(blobOwners)
-              .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)));
-            invalidateBlobScope(sha256);
-            const remaining = await db.select().from(blobOwners)
-              .where(eq(blobOwners.sha256, sha256)).limit(1);
-            if (remaining.length === 0) {
-              await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-              await removeCoverVariants(BLOB_DIR, sha256);
-              await db.delete(blobs).where(eq(blobs.sha256, sha256));
-            }
-          }
-        }
-      } catch (err) {
-        console.error("[music] Failed to clean up cover blob:", url, (err as Error).message);
-      }
-    }
-
-    return true;
+    return { wasPublic };
   },
 
   async listUploads(

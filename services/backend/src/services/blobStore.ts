@@ -4,9 +4,10 @@
  */
 import { join, resolve } from "node:path";
 import { rm, unlink } from "node:fs/promises";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
-import { blobDenylist, blobs, blobScopes } from "../db/schema/blobs.js";
+import { blobDenylist, blobOwners, blobs, blobScopes } from "../db/schema/blobs.js";
+import { musicUploads } from "../db/schema/music.js";
 import { config } from "../config.js";
 import { removeCoverVariants } from "../lib/coverVariants.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
@@ -48,6 +49,43 @@ export async function recordBlobOwner(sha256: string, pubkey: string, upload: Ow
     }
   });
   invalidateBlobScope(sha256);
+}
+
+/**
+ * `pubkey` gives up a stored file. Its ownership goes (blob_scopes rows
+ * cascade) and so do its upload rows, which have no such key and would keep
+ * counting it as an owner in the read gate (services/blobAccess.ts). The bytes
+ * go with the last owner. False when it had no claim on the file: then nothing
+ * is removed, whoever else has one.
+ */
+export async function releaseBlob(sha256: string, pubkey: string): Promise<boolean> {
+  const owned = await db
+    .delete(blobOwners)
+    .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)))
+    .returning({ sha256: blobOwners.sha256 });
+  const uploaded = await db
+    .delete(musicUploads)
+    .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, pubkey)))
+    .returning({ id: musicUploads.id });
+  if (owned.length + uploaded.length === 0) return false;
+  invalidateBlobScope(sha256);
+  clearBlobAccessCache();
+
+  const [owner] = await db
+    .select({ pubkey: blobOwners.pubkey })
+    .from(blobOwners)
+    .where(eq(blobOwners.sha256, sha256))
+    .limit(1);
+  if (!owner) {
+    await unlink(join(BLOB_DIR, sha256)).catch(() => {});
+    // The ladder made from an audio upload is the same recording: without
+    // this it keeps playing, and with no owner left the read gate would take
+    // it for public.
+    await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
+    await removeCoverVariants(BLOB_DIR, sha256);
+    await db.delete(blobs).where(eq(blobs.sha256, sha256));
+  }
+  return true;
 }
 
 /** Has a moderator removed this sha? */

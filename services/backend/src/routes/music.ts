@@ -61,6 +61,10 @@ const pubkeySlugParams = z.object({
   slug: nonEmptyString,
 });
 
+const deleteReleaseQuery = z.object({
+  keep: z.string().regex(/^[0-9a-f]{64}(,[0-9a-f]{64}){0,19}$/).optional(),
+});
+
 const uploadsQuery = z.object({
   limit: limitParam(20, 100).optional(),
   offset: offsetParam.optional(),
@@ -447,51 +451,35 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     return { data: { recorded } };
   });
 
-  // DELETE /music/track/:pubkey/:slug -- Delete a track (owner only)
-  server.delete<{ Params: { pubkey: string; slug: string } }>(
-    "/track/:pubkey/:slug",
-    async (request, reply) => {
-      const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-      if (!authPubkey) {
-        return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-      }
-      const params = validate(pubkeySlugParams, request.params, reply);
-      if (!params) return;
+  // DELETE /music/{track,album}/:pubkey/:slug -- Delete a release (owner only).
+  // `?keep=<sha256>,…` names files to leave: ones the caller still uses in a
+  // draft or an encrypted private release, which the server cannot see.
+  // `wasPublic` tells whether other relays may hold a public version of it.
+  for (const [type, kind] of [["track", 31683], ["album", 33123]] as const) {
+    server.delete<{ Params: { pubkey: string; slug: string } }>(
+      `/${type}/:pubkey/:slug`,
+      async (request, reply) => {
+        const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
+        if (!authPubkey) {
+          return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+        }
+        const params = validate(pubkeySlugParams, request.params, reply);
+        if (!params) return;
+        const query = validate(deleteReleaseQuery, request.query, reply);
+        if (!query) return;
 
-      const { pubkey, slug } = params;
-      if (authPubkey !== pubkey) {
-        return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
-      }
-      const deleted = await musicService.deleteMusic(31683, pubkey, slug);
-      if (!deleted) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
-      }
-      return { data: { deleted: true } };
-    },
-  );
-
-  // DELETE /music/album/:pubkey/:slug -- Delete an album (owner only)
-  server.delete<{ Params: { pubkey: string; slug: string } }>(
-    "/album/:pubkey/:slug",
-    async (request, reply) => {
-      const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-      if (!authPubkey) {
-        return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-      }
-      const params = validate(pubkeySlugParams, request.params, reply);
-      if (!params) return;
-
-      const { pubkey, slug } = params;
-      if (authPubkey !== pubkey) {
-        return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
-      }
-      const deleted = await musicService.deleteMusic(33123, pubkey, slug);
-      if (!deleted) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
-      }
-      return { data: { deleted: true } };
-    },
-  );
+        const { pubkey, slug } = params;
+        if (authPubkey !== pubkey) {
+          return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
+        }
+        const deleted = await musicService.deleteMusic(kind, pubkey, slug, query.keep?.split(","));
+        if (!deleted) {
+          return reply.status(404).send({ error: `No such ${type}`, code: "NOT_FOUND" });
+        }
+        return { data: { deleted: true, wasPublic: deleted.wasPublic } };
+      },
+    );
+  }
 
   // ── Saved versions ───────────────────────────────────────────────────────
   // A fan records the version of a track/project they have; the ingester flags
