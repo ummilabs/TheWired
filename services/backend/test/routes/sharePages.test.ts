@@ -8,7 +8,7 @@
  * the public JSON API and the pages' own assets. A request with no Host here
  * is The Wired's.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19, nip44 } from "nostr-tools";
@@ -23,6 +23,7 @@ import { config } from "../../src/config.js";
 import { SHARE_ASSET_FILES } from "../../src/services/share/assets.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
+import { withFailingQuery } from "../helpers/failingQuery.js";
 import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
 
 let server: FastifyInstance;
@@ -975,6 +976,14 @@ describe("preview cards for every kind of link", () => {
     }
   });
 
+  it("a profile nobody here knows gets the brand card, not one per key", async () => {
+    const b = await brand();
+    for (const pk of ["1".repeat(64), "ab".repeat(32)]) {
+      expect((await png(`/og/page.png?path=${encodeURIComponent(`/profile/${pk}`)}`)).equals(b)).toBe(true);
+      expect((await get(`/profile/${pk}`)).payload).toContain(nip19.npubEncode(pk).slice(0, 9));
+    }
+  });
+
   it("an unknown or garbled card path gets the brand card", async () => {
     const b = await brand();
     for (const url of ["/og/page.png", "/og/page.png?path=nope", "/og/page.png?path=%2Fnope%2Fx", `/og/page.png?path=${encodeURIComponent(`/profile/${"0".repeat(63)}`)}`]) {
@@ -1195,6 +1204,78 @@ describe("share assets", () => {
       const named = [...page.matchAll(/\/_share\/v1\/([a-z0-9/._-]+)/g)].map((m) => m[1]);
       expect(named.length).toBeGreaterThan(1);
       for (const name of named) expect(Object.keys(SHARE_ASSET_FILES), name).toContain(name);
+    }
+  });
+});
+
+describe("how long an answer may be cached", () => {
+  const surfaces = (ev: PublicEvent) => ({
+    page: `/e/${nevent(ev)}`,
+    embed: `/embed/${nevent(ev)}`,
+    oembed: `/oembed?url=${encodeURIComponent(`https://soot.win/${nevent(ev)}`)}`,
+    json: `/public/events/${nevent(ev)}`,
+    card: `/og/${nevent(ev)}.png`,
+  });
+  const cachedFor = async (url: string) => (await get(url)).headers["cache-control"];
+
+  it("five minutes, one when there is nothing to show, and an hour for a card either way", async () => {
+    const note = await put(mk(1, [], "how long is this kept"));
+    const priv = await put(mk(1, [["visibility", "private"]], "x"));
+    for (const [ev, pageTime] of [[note, 300], [priv, 60], [mk(1, [], "never stored"), 60]] as Array<[PublicEvent, number]>) {
+      for (const [surface, url] of Object.entries(surfaces(ev))) {
+        expect(await cachedFor(url), surface).toBe(`public, max-age=${surface === "card" ? 3600 : pageTime}`);
+      }
+      expect((await get(surfaces(ev).oembed)).json().cache_age).toBe(pageTime);
+    }
+  });
+
+  it("not at all when the database couldn't be asked, and the answer doesn't say so", async () => {
+    const note = await put(mk(1, [], "still here in a moment"));
+    const urls = Object.entries(surfaces(note));
+    vi.spyOn(db, "execute").mockRejectedValue(new Error("database is away"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      for (const [surface, url] of urls) expect(await cachedFor(url), surface).toBe("no-store");
+      expect((await get(surfaces(note).oembed)).json().cache_age).toBe(0);
+      expect((await get(surfaces(note).page)).payload).toBe(await missingPage());
+    } finally {
+      vi.restoreAllMocks();
+    }
+    for (const [surface, url] of urls) expect(await cachedFor(url), surface).toMatch(/^public, max-age=/);
+    expect((await get(surfaces(note).page)).payload).toContain("still here in a moment");
+  });
+
+  it("not at all when any one of the reads behind it failed", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await db.insert(spaces).values({ id: "sp-reads", name: "reads", hostRelay: "wss://r.test", listed: true, createdAt: Date.now() });
+    await db.insert(spaceChannels).values({ id: "ch-reads", spaceId: "sp-reads", type: "chat", label: "reads" });
+    await db.insert(invites).values({ code: "INV-READS", spaceId: "sp-reads", createdBy: KAI });
+    await put(mk(31683, [["d", "reads-one"], ["title", "One"]]));
+    const elsewhere = mk(1, [], "a note this server doesn't hold", LUNAR_SK);
+    const urls = [
+      `/e/${nevent(await richNote())}`,
+      `/e/${nevent(await put(mk(6, [["e", elsewhere.id]], JSON.stringify(elsewhere))))}`,
+      `/e/${naddr(await put(mk(33123, [["d", "reads"], ["title", "Reads"], ["a", `31683:${KAI}:reads-one`]])))}`,
+      `/profile/${KAI}?section=music`,
+      "/space/sp-reads/channel/ch-reads",
+      "/invite/INV-READS",
+    ];
+    try {
+      for (const url of urls) {
+        // Read every 30 seconds, by a service with its own rule for a failure.
+        await suspensionService.suspendedSet();
+        await cachedFor(url); // whatever a first look writes down
+        const { result: usual, queries } = await withFailingQuery(0, () => cachedFor(url));
+        expect(usual, url).toBe("public, max-age=300");
+        expect(queries, url).toBeGreaterThan(1);
+        for (let nth = 1; nth <= queries; nth += 1) {
+          const { result } = await withFailingQuery(nth, () => cachedFor(url));
+          expect(result, `${url}, read ${nth} of ${queries}`).toBe("no-store");
+        }
+        expect(await cachedFor(url), url).toBe(usual);
+      }
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 });

@@ -21,10 +21,12 @@
  * Callers apply the same gate to everything a page pulls in (quotes, reply
  * parents, a repost's embedded original, mention cards, an album's tracks).
  * A denial never says why: missing, private, encrypted, deleted, expired and
- * suspended all come back as `null`.
+ * suspended all come back as `null`. So does a failed read, which is also
+ * counted (lib/stopgap.ts) so that no page is cached for it.
  */
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
+import { noteStopgap } from "../lib/stopgap.js";
 import { suspensionService } from "./suspensionService.js";
 
 /** Kinds an anonymous reader may see. Order matches the plan's list. */
@@ -174,6 +176,7 @@ async function gatedRows(query: SQL): Promise<PublicEvent[]> {
       console.warn("[publicEvents] gated read failed, denying:", (err as Error).message);
       warned = true;
     }
+    noteStopgap();
     return [];
   }
 }
@@ -311,6 +314,7 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
 }
@@ -355,6 +359,7 @@ export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
 }
@@ -371,6 +376,7 @@ export async function hasLocalAddressTrace(kind: number, pubkey: string, d: stri
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
 }
@@ -395,6 +401,7 @@ export async function countPublicReplies(id: string, cap = 999): Promise<number>
     )) as unknown as Array<{ n: number }>;
     return Math.min(Number(row?.n ?? 0), cap + 1);
   } catch {
+    noteStopgap();
     return 0;
   }
 }

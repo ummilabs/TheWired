@@ -34,6 +34,7 @@ import {
   type PublicEvent,
 } from "../publicEvents.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
+import { stopgap } from "../../lib/stopgap.js";
 import { fetchPublicFromRelays } from "./relayFetch.js";
 import { naddrFor, neventFor, npubFor, type ShareRef } from "./entity.js";
 import {
@@ -281,7 +282,8 @@ function nip05Domain(nip05: string | null | undefined): string | null {
   return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) ? domain : null;
 }
 
-function shortNpub(npub: string): string {
+/** What a key is called that nobody here has a name for. */
+export function shortNpub(npub: string): string {
   return `${npub.slice(0, 9)}…${npub.slice(-4)}`;
 }
 
@@ -304,7 +306,7 @@ async function authorViews(pubkeys: Array<string | null | undefined>): Promise<M
   const out = new Map<string, AuthorView>();
   if (wanted.length === 0) return out;
   const [rows, suspended] = await Promise.all([
-    profileCacheService.getBatchProfiles(wanted).catch(() => []),
+    profileCacheService.getBatchProfiles(wanted).catch(stopgap([])),
     suspensionService.suspendedSet(),
   ]);
   const byPk = new Map(rows.map((r) => [r.pubkey, r]));
@@ -727,7 +729,7 @@ async function musicPage(ev: PublicEvent, repost: PublicEvent | null): Promise<M
 
 async function profilePage(pubkey: string, section: "music" | null, path: string): Promise<Page> {
   if (!HEX64.test(pubkey) || (await suspensionService.isSuspended(pubkey))) return UNAVAILABLE;
-  const [views, row] = await Promise.all([authorViews([pubkey]), profileCacheService.getProfile(pubkey).catch(() => null)]);
+  const [views, row] = await Promise.all([authorViews([pubkey]), profileCacheService.getProfile(pubkey).catch(stopgap(null))]);
   const author = authorOf(views, pubkey);
   const about = segmentText(row?.about ?? "", { names: new Map(), keepImages: true, maxChars: 400 });
   let catalog: CatalogEntry[] | null = null;

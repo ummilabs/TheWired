@@ -5,7 +5,7 @@
  * deletion on the relay wins, and nothing this server keeps private or
  * deleted is ever looked up elsewhere.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { WebSocketServer } from "ws";
 import type { AddressInfo } from "node:net";
@@ -14,7 +14,10 @@ import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from "nostr-too
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
-import { __clearRelayFetchCache, relaysFor } from "../../src/services/share/relayFetch.js";
+import { stopgapsGiven } from "../../src/lib/stopgap.js";
+import { CACHE_BYTES, __clearRelayFetchCache, fetchPublicFromRelays, relaysFor } from "../../src/services/share/relayFetch.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
+import { withFailingQuery } from "../helpers/failingQuery.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
 import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
 
@@ -334,5 +337,100 @@ describe("fetch-on-miss", () => {
     expect(Date.now() - started).toBeLessThan(3500);
     relay.silent = false;
     expect(html).toBe(await missing());
+  });
+
+  it("no answer is cached while lookups are being turned away", async () => {
+    const generic = await missing();
+    const ev = mk(1, [], "there all along");
+    const stored = mk(1, [], "stored here");
+    const held = mk(1, [["visibility", "private"]], "kept private here");
+    await insertRelayEvent(stored);
+    await insertRelayEvent(held);
+    relay.events.push(ev);
+    const link = `/e/${nip19.noteEncode(ev.id)}`;
+
+    // As many lookups as may run at once, on a relay that doesn't answer.
+    relay.silent = true;
+    relay.reqs = 0;
+    const waiting = Array.from({ length: 16 }, (_, i) => page(`/e/${nip19.noteEncode(String(i + 10).repeat(32))}`));
+    while (relay.reqs < 16) await new Promise((r) => setTimeout(r, 10));
+
+    // One more isn't looked up. It reads like any note that isn't there, and
+    // so does a private one, header included.
+    for (const url of [link, `/e/${nip19.noteEncode(held.id)}`, `/music/track/${PK}/no-such-track`]) {
+      const res = await page(url);
+      expect(res.payload, url).toBe(generic);
+      expect(res.headers["cache-control"], url).toBe("no-store");
+    }
+    expect(relay.reqs).toBe(16);
+    // Counted, for a page that is still being built once lookups are free again.
+    const before = stopgapsGiven();
+    expect(await fetchPublicFromRelays({ type: "event", id: ev.id })).toBeNull();
+    expect(stopgapsGiven()).toBe(before + 1);
+    const kept = await page(`/e/${nip19.noteEncode(stored.id)}`);
+    expect(kept.payload).toContain("stored here");
+    expect(kept.headers["cache-control"]).toBe("no-store");
+
+    relay.silent = false;
+    await Promise.all(waiting);
+    // Nothing remembers the note as missing.
+    const res = await page(link);
+    expect(res.payload).toContain("there all along");
+    expect(res.headers["cache-control"]).toBe("public, max-age=300");
+  });
+
+  it("no answer is cached when a read here failed on the way to a relay's copy", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const note = mk(1, [], "on a relay only");
+    const article = mk(30023, [["d", "reads-elsewhere"], ["title", "On a relay only"]], "Words.");
+    relay.events.push(note, article);
+    const address = nip19.naddrEncode({ kind: 30023, pubkey: PK, identifier: "reads-elsewhere" });
+    try {
+      for (const url of [`/e/${nip19.noteEncode(note.id)}`, `/e/${address}`]) {
+        await suspensionService.suspendedSet();
+        const cachedFor = async () => (await page(url)).headers["cache-control"];
+        const { result: usual, queries } = await withFailingQuery(0, cachedFor);
+        expect(usual, url).toBe("public, max-age=300");
+        for (let nth = 1; nth <= queries; nth += 1) {
+          expect((await withFailingQuery(nth, cachedFor)).result, `${url}, read ${nth} of ${queries}`).toBe("no-store");
+        }
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("a note already looked up is gone once its author is suspended", async () => {
+    const sk = generateSecretKey();
+    const ev = mk(1, [], "seen before the suspension", sk);
+    relay.events.push(ev);
+    const link = `/e/${nip19.noteEncode(ev.id)}`;
+    expect((await page(link)).payload).toContain("seen before the suspension");
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${ev.pubkey}, 'op')`);
+    suspensionService.invalidate();
+    try {
+      expect((await page(link)).payload).toBe(await missing());
+    } finally {
+      await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey = ${ev.pubkey}`);
+      suspensionService.invalidate();
+    }
+  });
+
+  it("remembers what it found by size: large events push the oldest ones out", async () => {
+    const find = (ev: PublicEvent) => fetchPublicFromRelays({ type: "event", id: ev.id, author: PK });
+    const chars = 200_000;
+    // Two bytes a character: one more than fit.
+    const large = Array.from({ length: Math.floor(CACHE_BYTES / (chars * 2)) + 1 }, (_, i) => mk(1, [], `${i} `.padEnd(chars, "word ")));
+    for (const ev of large) {
+      relay.events = [ev];
+      expect((await find(ev))?.id).toBe(ev.id);
+    }
+    relay.events = [];
+    relay.reqs = 0;
+    const latest = large[large.length - 1];
+    expect((await find(latest))?.content).toBe(latest.content);
+    expect(relay.reqs).toBe(0);
+    expect(await find(large[0])).toBeNull();
+    expect(relay.reqs).toBeGreaterThan(0);
   });
 });

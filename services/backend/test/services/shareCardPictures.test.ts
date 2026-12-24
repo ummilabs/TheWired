@@ -8,7 +8,7 @@
  *  - the stored bytes never reach the renderer: a picture that would cost too
  *    much to decode is refused whatever its file size, and the rest are
  *    re-encoded no larger than the box they are drawn in;
- *  - a rendered card is reused for minutes, not for good.
+ *  - a rendered card is reused only while its picture is still public.
  *
  * Harness TRUNCATEs app.* between tests; relay.events and blob files persist,
  * so this file uses its own slug prefix and removes what it writes.
@@ -17,22 +17,40 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
+import satori from "satori";
 import sharp from "sharp";
 import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { blobOwners, blobScopes, blobs, type BlobUploadState } from "../../src/db/schema/blobs.js";
+import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { config } from "../../src/config.js";
 import { MAX_JPEG_SCANS } from "../../src/lib/rasterGuard.js";
 import { clearBlobAccessCache } from "../../src/services/blobAccess.js";
 import { clearBlobReadAccessCaches } from "../../src/services/blobReadAccess.js";
-import { MAX_ASPECT, MAX_DECODE_BYTES, MAX_INPUT_PIXELS, localImage, ownBlobSha } from "../../src/services/share/localImage.js";
-import { renderOgImage } from "../../src/services/share/ogImage.js";
+import {
+  MAX_ASPECT,
+  MAX_DECODE_BYTES,
+  MAX_INPUT_PIXELS,
+  drawPicture,
+  ownBlobSha,
+  publicPicture,
+  type PictureBox,
+} from "../../src/services/share/localImage.js";
+import { genericOgImage, renderOgImage } from "../../src/services/share/ogImage.js";
 import type { Page } from "../../src/services/share/model.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
 import { sha256Hex } from "../helpers/media.js";
+import { withFailingQuery } from "../helpers/failingQuery.js";
 import { greyPng, sparsePng, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
 import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertMusicEvent } from "../helpers/relayEvents.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
+
+// The real layout engine, in a wrapper a test can make fail once.
+vi.mock("satori", async (importOriginal) => {
+  const real = await importOriginal<typeof import("satori")>();
+  return { ...real, default: vi.fn(real.default) };
+});
 
 let server: FastifyInstance;
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
@@ -44,6 +62,12 @@ const savedGate = config.spaceMediaGate;
 const written = new Set<string>();
 
 const urlOf = (sha: string, ext = "") => `https://localhost/${sha}${ext}`;
+
+/** What a card embeds for `url`: the two steps renderOgImage takes. */
+async function localImage(url: string | null | undefined, box: PictureBox): Promise<string | null> {
+  const sha = await publicPicture(url);
+  return sha && drawPicture(sha, box);
+}
 
 function flat(width: number, height: number, color: string) {
   return sharp({ create: { width, height, channels: 3, background: color } });
@@ -428,23 +452,30 @@ describe("the card", () => {
     expect(second).toBe(first);
   });
 
-  it("stops reusing a rendered card after ten minutes", async () => {
-    const sha = await seed(await flat(300, 300, "#2040c0").png().toBuffer());
+  it("leaves out a picture from the first request after it stops being public", async () => {
+    const data = await flat(300, 300, "#2040c0").png().toBuffer();
+    const sha = await seed(data);
     const page = profile(urlOf(sha), "card pic kept");
     const plain = await renderOgImage(profile(null, "card pic kept"), "wired");
     const drawnCard = await renderOgImage(page, "wired");
     expect(drawnCard.equals(plain)).toBe(false);
+    // Asked again, it is the card already rendered.
+    expect(await renderOgImage(page, "wired")).toBe(drawnCard);
 
-    // The picture is taken down. The card already rendered is still handed out…
+    const now = async () => {
+      clearBlobReadAccessCaches();
+      clearBlobAccessCache();
+      return renderOgImage(page, "wired");
+    };
+    await db.update(blobOwners).set({ uploadState: "scoped" }).where(eq(blobOwners.sha256, sha));
+    expect((await now()).equals(plain)).toBe(true);
+    await db.update(blobOwners).set({ uploadState: "public" }).where(eq(blobOwners.sha256, sha));
+    expect(await now()).toBe(drawnCard);
     await db.delete(blobs).where(eq(blobs.sha256, sha));
-    clearBlobReadAccessCaches();
-    clearBlobAccessCache();
-    expect((await renderOgImage(page, "wired")).equals(drawnCard)).toBe(true);
-
-    // …but not past its ten minutes.
-    const later = Date.now() + 10 * 60_000 + 1;
-    vi.spyOn(Date, "now").mockReturnValue(later);
-    expect((await renderOgImage(page, "wired")).equals(plain)).toBe(true);
+    expect((await now()).equals(plain)).toBe(true);
+    await seed(data);
+    await rm(join(BLOB_DIR, sha));
+    expect((await now()).equals(plain)).toBe(true);
   });
 
   it("goes without a picture it couldn't check, and isn't kept that way", async () => {
@@ -461,5 +492,50 @@ describe("the card", () => {
 
     // The database is back: the very next request draws the picture.
     expect((await renderOgImage(page, "wired")).equals(plain)).toBe(false);
+  });
+
+  it("asks whether its picture is public without waiting for other cards to render", async () => {
+    // Both render slots are taken, and more cards wait for one.
+    const others = Array.from({ length: 6 }, (_, i) => renderOgImage(profile(null, `card pic ahead ${i}`), "soot"));
+    const asked = vi.spyOn(db, "select");
+    const card = renderOgImage(profile(urlOf("ab".repeat(32)), "card pic behind"), "soot");
+    expect(asked).toHaveBeenCalled();
+    await Promise.all([...others, card]);
+  });
+
+  it("is the brand card for a request whose card couldn't be drawn, and only for that one", async () => {
+    await db.insert(cachedProfiles).values({ pubkey: LUNA.pubkey, name: "luna undrawn", fetchedAt: Date.now() });
+    await suspensionService.suspendedSet();
+    const brandCard = await genericOgImage("wired");
+    const ask = async () => {
+      const path = encodeURIComponent(`/profile/${LUNA.pubkey}`);
+      const res = await server.inject({ method: "GET", url: `/og/page.png?path=${path}` });
+      return { brand: res.rawPayload.equals(brandCard), cache: res.headers["cache-control"] };
+    };
+
+    vi.mocked(satori).mockRejectedValueOnce(new Error("no layout"));
+    expect(await ask()).toEqual({ brand: true, cache: "no-store" });
+    expect(await ask()).toEqual({ brand: false, cache: "public, max-age=3600" });
+  });
+
+  it("no cache may keep one when a read behind it failed, the picture's included", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const picture = urlOf(await seed(await flat(300, 300, "#40c0c0").png().toBuffer()));
+    await db.insert(cachedProfiles).values({ pubkey: LUNA.pubkey, name: "luna", picture, fetchedAt: Date.now() });
+    await suspensionService.suspendedSet();
+    const cachedFor = async () => {
+      clearBlobReadAccessCaches();
+      clearBlobAccessCache();
+      const path = encodeURIComponent(`/profile/${LUNA.pubkey}`);
+      return (await server.inject({ method: "GET", url: `/og/page.png?path=${path}` })).headers["cache-control"];
+    };
+    const { result: usual, queries } = await withFailingQuery(0, cachedFor);
+    expect(usual).toBe("public, max-age=3600");
+    // The profile's own reads, then the blob's row and who may read it.
+    expect(queries).toBeGreaterThan(4);
+    for (let nth = 1; nth <= queries; nth += 1) {
+      expect((await withFailingQuery(nth, cachedFor)).result, `read ${nth} of ${queries}`).toBe("no-store");
+    }
+    expect(await cachedFor()).toBe(usual);
   });
 });

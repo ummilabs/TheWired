@@ -23,14 +23,18 @@
  *  - Callers only fetch when the database holds no trace of the event
  *    (`hasLocalTrace`), so a copy elsewhere never undoes a deletion here.
  *  - Results are cached in memory: hits for 10 minutes, misses for 1 minute,
- *    and concurrent lookups for the same thing share one fetch.
+ *    8 MB in all, and concurrent lookups for the same thing share one fetch.
+ *    What can change here within that time (expiry, a suspended author) is
+ *    checked on every use.
  *
  * Fetched events are never written to the relay's tables.
  */
 import { config } from "../../config.js";
+import { createByteCache } from "../../lib/byteCache.js";
 import { checkDialTarget } from "../../lib/relayUrlGuard.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
 import { createSingleFlight } from "../../lib/singleFlight.js";
+import { noteStopgap } from "../../lib/stopgap.js";
 import { trimTrailing } from "../../lib/trimTrailing.js";
 import { passesCodeGate, type PublicEvent } from "../publicEvents.js";
 import { suspensionService } from "../suspensionService.js";
@@ -51,7 +55,8 @@ const MAX_MESSAGE_CHARS = 256 * 1024;
 const MAX_EVENTS_PER_RELAY = 20;
 const HIT_TTL_MS = 10 * 60_000;
 const MISS_TTL_MS = 60_000;
-const CACHE_MAX = 500;
+/** An event can be 256 K characters, so the cache is bounded by size. */
+export const CACHE_BYTES = 8 * 1024 * 1024;
 /** Lookups running at once, across all requests. Past it a miss is answered
  *  as not found (and not cached), so a flood of share links for unknown ids
  *  can't make this server hold open thousands of relay sockets. */
@@ -59,26 +64,23 @@ const MAX_LOOKUPS = 16;
 let lookups = 0;
 const BUSY = new Error("share fetch-on-miss: too many lookups");
 
-interface CacheEntry {
-  event: PublicEvent | null;
-  at: number;
-}
-
-const cache = new Map<string, CacheEntry>();
+/** What was found, as JSON (its size is known, a parsed event's isn't), or
+ *  null for a miss. */
+const cache = createByteCache<string | null>(CACHE_BYTES);
 const flight = createSingleFlight<string>();
+
+/** Whether a lookup started now would be turned away. */
+export function relaysBusy(): boolean {
+  return config.shareFetchOnMiss && lookups >= MAX_LOOKUPS;
+}
 
 function keyOf(t: FetchTarget): string {
   return t.type === "event" ? `e:${t.id}` : `a:${t.kind}:${t.pubkey}:${t.d}`;
 }
 
 function remember(key: string, event: PublicEvent | null): void {
-  cache.delete(key);
-  cache.set(key, { event, at: Date.now() });
-  while (cache.size > CACHE_MAX) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
+  const json = event && JSON.stringify(event);
+  cache.set(key, json, json ? json.length * 2 : 0, json ? HIT_TTL_MS : MISS_TTL_MS);
 }
 
 function normalizeRelay(url: string): string {
@@ -298,21 +300,24 @@ async function lookup(t: FetchTarget): Promise<PublicEvent | null> {
   );
   if (deletionAnswers.some((a) => !a.complete)) return null;
   if (deletionAnswers.some((a) => a.events.some((d) => deletes(t, target, d)))) return null;
-  if (await suspensionService.isSuspended(target.pubkey)) return null;
   return { ...target, created_at: Number(target.created_at) };
 }
 
 /** A public event from the allowlisted relays, or null. Never throws. */
 export async function fetchPublicFromRelays(t: FetchTarget): Promise<PublicEvent | null> {
   if (!config.shareFetchOnMiss) return null;
+  const event = await cachedLookup(t);
+  if (!event || !passesCodeGate(event) || (await suspensionService.isSuspended(event.pubkey))) return null;
+  return event;
+}
+
+async function cachedLookup(t: FetchTarget): Promise<PublicEvent | null> {
   const key = keyOf(t);
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < (hit.event ? HIT_TTL_MS : MISS_TTL_MS)) {
-    return hit.event && passesCodeGate(hit.event) ? hit.event : null;
-  }
+  if (hit !== undefined) return hit === null ? null : (JSON.parse(hit) as PublicEvent);
   try {
     const event = await flight.run(key, async () => {
-      if (lookups >= MAX_LOOKUPS) throw BUSY;
+      if (relaysBusy()) throw BUSY;
       lookups += 1;
       try {
         return await lookup(t);
@@ -323,7 +328,8 @@ export async function fetchPublicFromRelays(t: FetchTarget): Promise<PublicEvent
     remember(key, event);
     return event;
   } catch (err) {
-    if (err !== BUSY) remember(key, null);
+    if (err === BUSY) noteStopgap();
+    else remember(key, null);
     return null;
   }
 }

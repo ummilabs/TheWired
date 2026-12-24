@@ -13,6 +13,8 @@ import {
 } from "../services/share/html.js";
 import { siteFor, siteForUrl, sootSite, type ShareSite } from "../services/share/site.js";
 import { renderOgImage } from "../services/share/ogImage.js";
+import { relaysBusy } from "../services/share/relayFetch.js";
+import { noteStopgap, stopgapsGiven } from "../lib/stopgap.js";
 
 export { platformFromUserAgent, SHARE_PAGE_CSP };
 
@@ -31,8 +33,13 @@ export { platformFromUserAgent, SHARE_PAGE_CSP };
  */
 
 const MUSIC_TYPES = new Set<MusicType>(["track", "album", "playlist"]);
-/** The preview image's cache policy, for a card and a denial alike. */
-export const OG_CACHE_CONTROL = "public, max-age=3600";
+/** How long browsers and link previews may keep an answer, in seconds. */
+const PAGE_MAX_AGE = 300;
+/** One that says "not available": as long as a relay lookup that found nothing
+ *  is remembered, so a link opened too early works a minute later. */
+const UNAVAILABLE_MAX_AGE = 60;
+/** The preview image, a card and a denial alike. */
+const OG_MAX_AGE = 3600;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -61,19 +68,37 @@ async function pageFor(request: FastifyRequest, target: ShareTarget | null): Pro
     return await buildPage(target);
   } catch (err) {
     request.log.warn({ err }, "share page lookup failed");
+    noteStopgap();
     return UNAVAILABLE;
   }
 }
 
+/**
+ * Call before an answer is built. The function it returns gives the seconds the
+ * answer may be cached for: `seconds`, or 0 when something had to be left out
+ * because it couldn't be looked up (lib/stopgap.ts). Also 0 while relay lookups
+ * are being turned away, whether or not this answer needed one: a page refused
+ * without a lookup must not stand out by its header.
+ */
+function cacheTime(): (seconds: number) => number {
+  const before = stopgapsGiven();
+  const busy = relaysBusy();
+  return (seconds) => (busy || relaysBusy() || stopgapsGiven() !== before ? 0 : seconds);
+}
+
+const cacheControl = (seconds: number): string => (seconds > 0 ? `public, max-age=${seconds}` : "no-store");
+const maxAgeOf = (page: Page): number => (page.type === "unavailable" ? UNAVAILABLE_MAX_AGE : PAGE_MAX_AGE);
+
 async function sendPage(request: FastifyRequest, reply: FastifyReply, target: ShareTarget | null) {
   const site = siteFor(request);
   const platform = platformFromUserAgent(request.headers["user-agent"]);
+  const cacheFor = cacheTime();
   const page = await pageFor(request, target);
   const html = page.type === "unavailable" ? renderUnavailable(site, platform) : renderPage(page, site, platform);
   return reply
     .header("Content-Type", "text/html; charset=utf-8")
     .header("Content-Security-Policy", SHARE_PAGE_CSP)
-    .header("Cache-Control", "public, max-age=300")
+    .header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))))
     .header("Vary", "User-Agent")
     .send(html);
 }
@@ -265,11 +290,12 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     } else if (name) {
       target = entityTarget(name, `/${name}`);
     }
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
     const png = await renderOgImage(page, siteFor(request).brand);
     return reply
       .header("Content-Type", "image/png")
-      .header("Cache-Control", OG_CACHE_CONTROL)
+      .header("Cache-Control", cacheControl(cacheFor(OG_MAX_AGE)))
       .header("Content-Security-Policy", "default-src 'none'")
       .send(png);
   });
@@ -280,12 +306,13 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     const site = siteFor(request);
     const raw = oneSegment(request.params["*"]);
     const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
     reply.removeHeader("X-Frame-Options");
     return reply
       .header("Content-Type", "text/html; charset=utf-8")
       .header("Content-Security-Policy", SHARE_EMBED_CSP)
-      .header("Cache-Control", "public, max-age=300")
+      .header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))))
       .send(renderEmbed(page, site));
   });
 
@@ -310,7 +337,9 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
       if (!site || !target || (target.type !== "entity" && target.type !== "music" && target.type !== "profile")) {
         return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
+      const cacheFor = cacheTime();
       const page = await pageFor(request, target);
+      const maxAge = cacheFor(maxAgeOf(page));
       const entity = page.type === "unavailable" ? embedEntityOf(target) : (page as { entity: string | null }).entity;
       if (!entity) return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       const maxwidth = Number(request.query.maxwidth);
@@ -324,7 +353,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
           : page.type === "profile"
             ? page.author
             : (page as { author: { name: string; pubkey: string } }).author;
-      return reply.header("Cache-Control", "public, max-age=300").send({
+      return reply.header("Cache-Control", cacheControl(maxAge)).send({
         version: "1.0",
         type: "rich",
         provider_name: site.name,
@@ -334,7 +363,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
         html: `<iframe src="${src}" width="${width}" height="${height}" style="border:0;max-width:100%" loading="lazy" title="${title.replace(/[&<>"']/g, "")}"></iframe>`,
         width,
         height,
-        cache_age: 300,
+        cache_age: maxAge,
       });
     },
   );
@@ -344,11 +373,11 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { "*": string } }>("/public/events/*", limited, async (request, reply) => {
     const raw = oneSegment(request.params["*"]);
     const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
-    if (page.type === "unavailable") {
-      return reply.status(404).header("Cache-Control", "public, max-age=60").send({ error: "Not found", code: "NOT_FOUND" });
-    }
-    return reply.header("Cache-Control", "public, max-age=300").send({ data: pageJson(page, sootSite()) });
+    reply.header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))));
+    if (page.type === "unavailable") return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
+    return reply.send({ data: pageJson(page, sootSite()) });
   });
 };
 
