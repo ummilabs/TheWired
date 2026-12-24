@@ -1,6 +1,7 @@
 /** The three lists of replies, with those of strangers behind a button. */
+import type { ReactElement } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
@@ -20,7 +21,9 @@ vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: (
 
 import { NoteCard } from "@/features/profile/NoteCard";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
+import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
+import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { addEvent, indexReply } from "@/store/slices/eventsSlice";
 import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { addSpace, setActiveSpace } from "@/store/slices/spacesSlice";
@@ -80,7 +83,7 @@ function expectFold() {
 }
 
 const threadView = (root: NostrEvent) => (
-  <ThreadView eventId={root.id} author={root.pubkey} expanded onToggle={() => {}} />
+  <ThreadView note={root} expanded onToggle={() => {}} />
 );
 
 beforeEach(() => {
@@ -135,6 +138,69 @@ describe("replies from strangers wait behind a button", () => {
     first.unmount();
     renderWithProviders(threadView(root), { store });
     expect(screen.getByText("buy my coin")).toBeTruthy();
+  });
+});
+
+describe("on a note that is a reply itself", () => {
+  const START = "99".repeat(32);
+
+  /** AUTHOR answered the note START; strangers answer that, and one of them has an answer in turn. */
+  function middle() {
+    const store = createTestStore();
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(setFollowList({ follows: [FRIEND], createdAt: 1 }));
+    // Filed as it is on arrival: under the root, and under the note it answers.
+    const answer = (to: string, pubkey: string, content: string) => {
+      const reply = note(pubkey, content, { tags: [["e", START, "", "root"], ...(to === START ? [] : [["e", to, "", "reply"]])] });
+      store.dispatch(addEvent(reply));
+      for (const parentEventId of new Set([START, to])) store.dispatch(indexReply({ parentEventId, eventId: reply.id }));
+      return reply;
+    };
+    const answered = answer(START, AUTHOR, "the note");
+    const question = answer(answered.id, STRANGER, "when is the show?");
+    answer(answered.id, STRANGER, "buy my coin");
+    answer(answered.id, FRIEND, "well said");
+    const more = answer(question.id, STRANGER, "and where?");
+    answer(more.id, ME, "at nine, in the park");
+    return { answered, store };
+  }
+
+  const places: Array<[string, (answered: NostrEvent) => ReactElement, open?: RegExp]> = [
+    ["under a note in a feed", threadView],
+    ["on the note's page", ({ id }) => <NoteThreadPage noteId={id} />],
+    ["under a note card", (answered) => <NoteCard event={answered} />, /^View \d replies/],
+  ];
+
+  it.each(places)("%s, a stranger who was answered further down is not folded", (_place, list, open) => {
+    const { answered, store } = middle();
+    renderWithProviders(list(answered), { store });
+    if (open) fireEvent.click(screen.getByRole("button", { name: open }));
+    expect(screen.getByText("well said")).toBeTruthy();
+    expect(screen.getByText("when is the show?")).toBeTruthy();
+    expect(screen.queryByText("buy my coin")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show 1 reply from people you don't follow" })).toBeTruthy();
+  });
+
+  it.each(places)("%s, the replies to the whole conversation are asked for too", (_place, list, open) => {
+    const subscribe = vi.spyOn(subscriptionManager, "subscribe");
+    const { answered, store } = middle();
+    store.dispatch(setActiveSpace(FRIENDS_FEED_ID));
+    renderWithProviders(list(answered), { store });
+    if (open) fireEvent.click(screen.getByRole("button", { name: open }));
+    const asked = subscribe.mock.calls.flatMap(([{ filters }]) => filters).filter((f) => f.kinds?.[0] === 1 && f.limit);
+    expect(asked.map((f) => f["#e"])).toEqual([[answered.id], [START]]);
+    subscribe.mockRestore();
+  });
+
+  it("the page asks for them once it has the note", () => {
+    const subscribe = vi.spyOn(subscriptionManager, "subscribe");
+    const { answered } = middle();
+    const { store } = renderWithProviders(<NoteThreadPage noteId={answered.id} />);
+    const asked = () => subscribe.mock.calls.flatMap(([{ filters }]) => filters).filter((f) => f.limit).map((f) => f["#e"]);
+    expect(asked()).toEqual([[answered.id]]);
+    act(() => void store.dispatch(addEvent(answered)));
+    expect(asked()).toContainEqual([START]);
+    subscribe.mockRestore();
   });
 });
 

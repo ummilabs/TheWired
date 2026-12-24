@@ -86,12 +86,7 @@ export const NoteFooter = memo(function NoteFooter({ event }: { event: NostrEven
       )}
 
       {engagement.replyCount > 0 && (
-        <ThreadView
-          eventId={event.id}
-          author={event.pubkey}
-          expanded={threadExpanded}
-          onToggle={handleToggleThread}
-        />
+        <ThreadView note={event} expanded={threadExpanded} onToggle={handleToggleThread} />
       )}
 
       <NoteShareMenu

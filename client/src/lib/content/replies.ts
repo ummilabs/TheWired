@@ -1,5 +1,5 @@
 import { directParentId } from "@ishtarservices/core";
-import type { NostrEvent } from "@/types/nostr";
+import type { NostrEvent, NostrFilter } from "@/types/nostr";
 
 /** The most accounts a note may tag and still be written to them. */
 const CROWD = 20;
@@ -10,6 +10,19 @@ const CROWD = 20;
  */
 export function tagsCrowd(event: NostrEvent): boolean {
   return new Set(event.tags.filter((t) => t[0] === "p").map((t) => t[1])).size > CROWD;
+}
+
+const HEX64 = /^[0-9a-f]{64}$/;
+
+/**
+ * What to ask relays for to list the replies to a note. An answer to one of
+ * them names the root of the conversation, and need not name the note: in the
+ * middle of a conversation, ask for what names its root as well. That root is
+ * what the note says: a relay can refuse the whole request when it is no id.
+ */
+export function replyFilters(noteId: string, rootId: string | null, limit: number): NostrFilter[] {
+  const ids = rootId && HEX64.test(rootId) ? [noteId, rootId] : [noteId];
+  return ids.map((id) => ({ kinds: [1], "#e": [id], limit }));
 }
 
 export interface ReplyReader {

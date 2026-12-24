@@ -40,6 +40,7 @@ import type { ProfileFeedItem } from "./useProfileNotes";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
 import { useReplyFold } from "@/components/content/ReplyFold";
+import { replyFilters } from "@/lib/content/replies";
 import { formatAgo } from "@/hooks/useRelativeTime";
 
 interface NoteCardProps {
@@ -228,8 +229,8 @@ function NoteCardInner({
 
   // Pin detection: only show on own root notes (kind:1 with no reply)
   const isOwnNote = event.pubkey === myPubkey;
-  const isRootNote = useMemo(() => parseThreadRef(event).rootId === null, [event]);
-  const showPin = isOwnNote && isRootNote;
+  const rootId = useMemo(() => parseThreadRef(event).rootId, [event]);
+  const showPin = isOwnNote && rootId === null;
   const isPinned = pinnedNoteIds.includes(event.id);
 
   const displayName = profile?.display_name || profile?.name || event.pubkey.slice(0, 12) + "...";
@@ -446,7 +447,7 @@ function NoteCardInner({
           {engagement.replyCount === 1 ? "reply" : "replies"}
         </button>
       )}
-      {showReplies && <InlineReplies noteId={event.id} author={event.pubkey} />}
+      {showReplies && <InlineReplies noteId={event.id} rootId={rootId} author={event.pubkey} />}
 
       <NoteShareMenu
         event={event}
@@ -466,7 +467,7 @@ const EMPTY_IDS: string[] = [];
  * (kind:1 `#e`) while expanded and renders each as a (recursively expandable)
  * note card, so likes/zaps/replies and nested threads all work in place.
  */
-function InlineReplies({ noteId, author }: { noteId: string; author: string }) {
+function InlineReplies({ noteId, rootId, author }: { noteId: string; rootId: string | null; author: string }) {
   // Only this thread's events: the store gets a new entity map with every event,
   // and engagement REQs stream kind:7/6/1 constantly.
   const replyIds = useAppSelector(
@@ -482,7 +483,7 @@ function InlineReplies({ noteId, author }: { noteId: string; author: string }) {
     () => replyEvents.filter((ev) => isDirectReply(ev, noteId)).sort((a, b) => a.created_at - b.created_at),
     [replyEvents, noteId],
   );
-  const { list, button } = useReplyFold(noteId, author, direct, { thread: replyEvents });
+  const { list, button } = useReplyFold(noteId, author, direct);
   const items = useMemo(
     () => list.map((event): ProfileFeedItem => ({ event, repostedEventId: null, reposterPubkey: null })),
     [list],
@@ -491,12 +492,12 @@ function InlineReplies({ noteId, author }: { noteId: string; author: string }) {
   // Fetch the full thread + stream new replies for as long as it's open.
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
-      filters: [{ kinds: [EVENT_KINDS.SHORT_TEXT], "#e": [noteId], limit: 100 }],
+      filters: replyFilters(noteId, rootId, 100),
       relayUrls: PROFILE_RELAYS,
       priority: "view",
     });
     return () => subscriptionManager.close(subId);
-  }, [noteId]);
+  }, [noteId, rootId]);
 
   if (direct.length === 0) {
     return <p className="mt-2 pl-3 text-xs text-muted">Loading replies…</p>;

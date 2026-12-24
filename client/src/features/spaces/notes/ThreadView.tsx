@@ -13,9 +13,7 @@ import type { NostrEvent } from "../../../types/nostr";
 import { ContentWarning } from "@/components/content/ContentWarning";
 
 interface ThreadViewProps {
-  eventId: string;
-  /** Who wrote the note. */
-  author: string;
+  note: NostrEvent;
   expanded: boolean;
   onToggle: () => void;
 }
@@ -65,12 +63,11 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
 });
 
 export const ThreadView = memo(function ThreadView({
-  eventId,
-  author,
+  note,
   expanded,
   onToggle,
 }: ThreadViewProps) {
-  const { replies, replyCount, circle } = useNoteThread(eventId, expanded);
+  const { replies, replyCount, circle } = useNoteThread(note.id, expanded, parseThreadRef(note).rootId);
 
   if (replyCount === 0 && !expanded) return null;
 
@@ -88,25 +85,22 @@ export const ThreadView = memo(function ThreadView({
         </span>
       </button>
 
-      {expanded && replies.length > 0 && (
-        <Replies eventId={eventId} author={author} replies={replies} circle={circle} />
-      )}
+      {expanded && replies.length > 0 && <Replies note={note} replies={replies} circle={circle} />}
     </div>
   );
 });
 
 function Replies({
-  eventId,
-  author,
+  note,
   replies,
   circle,
-}: Pick<ThreadViewProps, "eventId" | "author"> & Pick<ReturnType<typeof useNoteThread>, "replies" | "circle">) {
-  const { list, button } = useReplyFold(eventId, author, replies, { circle });
+}: Pick<ThreadViewProps, "note"> & Pick<ReturnType<typeof useNoteThread>, "replies" | "circle">) {
+  const { list, button } = useReplyFold(note.id, note.pubkey, replies, circle);
   return (
     <div className="mt-2.5 space-y-1">
       {list.map((reply) => (
         <Muted key={reply.id} event={reply} variant="reply">
-          <ThreadReply event={reply} rootId={eventId} />
+          <ThreadReply event={reply} rootId={note.id} />
         </Muted>
       ))}
       {button}

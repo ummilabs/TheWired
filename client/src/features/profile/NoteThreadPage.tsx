@@ -30,6 +30,7 @@ import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
 import { useReplyFold } from "@/components/content/ReplyFold";
+import { replyFilters } from "@/lib/content/replies";
 import { formatAgo } from "@/hooks/useRelativeTime";
 
 function formatTime(unixSeconds: number): string {
@@ -77,15 +78,16 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
   // Fetch replies
   const replyIds = useAppSelector((s) => s.events.replies[noteId]);
   const replyEvents = useEventsByIds(replyIds);
+  const rootId = event ? parseThreadRef(event).rootId : null;
 
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
-      filters: [{ kinds: [1], "#e": [noteId], limit: 100 }],
+      filters: replyFilters(noteId, rootId, 100),
       relayUrls: PROFILE_RELAYS,
       priority: "view",
     });
     return () => { subscriptionManager.close(subId); };
-  }, [noteId]);
+  }, [noteId, rootId]);
 
   const replies = useMemo(
     () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
@@ -119,7 +121,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
         </button>
         <h2 className="text-lg font-semibold text-heading">Note</h2>
         <div className="ml-auto">
-          <FollowThreadButton rootId={parseThreadRef(event).rootId ?? event.id} />
+          <FollowThreadButton rootId={rootId ?? event.id} />
         </div>
       </div>
 

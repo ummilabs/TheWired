@@ -240,7 +240,7 @@ describe("a conversation puts a line in the place of what is muted", () => {
   it("replies under a note: the answers to a muted one stay", () => {
     const root = event(1);
     const store = thread(root, { ...troll(), tags: [["e", root.id, "", "root"]] });
-    renderWithProviders(<ThreadView eventId={root.id} author={root.pubkey} expanded onToggle={() => {}} />, { store });
+    renderWithProviders(<ThreadView note={root} expanded onToggle={() => {}} />, { store });
     expect(screen.getByText("well said")).toBeTruthy();
     expectHidden(BY_ACCOUNT);
   });

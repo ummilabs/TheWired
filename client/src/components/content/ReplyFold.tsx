@@ -2,15 +2,9 @@ import { useMemo, type ReactNode } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useRetainedState } from "@/hooks/useRetainedState";
 import { foldReplies } from "@/lib/content/replies";
+import { makeSelectAnswerIds, useEventsByIds } from "@/store/eventSelectors";
 import { useAppSelector } from "@/store/hooks";
 import type { NostrEvent } from "@/types/nostr";
-
-interface ReplyFoldOptions {
-  /** All that is known of the conversation, where `replies` is only a part. */
-  thread?: readonly NostrEvent[];
-  /** Who is no stranger here, followed or not: the members of a space. */
-  circle?: readonly string[];
-}
 
 /**
  * The replies to a note as every list of them shows them: `list` is what to
@@ -22,10 +16,12 @@ export function useReplyFold(
   noteId: string,
   author: string | undefined,
   replies: readonly NostrEvent[],
-  { thread, circle }: ReplyFoldOptions = {},
+  /** Who is no stranger here, followed or not: the members of a space. */
+  circle?: readonly string[],
 ): { list: NostrEvent[]; button: ReactNode } {
   const me = useAppSelector((s) => s.identity.pubkey);
   const follows = useAppSelector((s) => s.identity.followList);
+  const thread = useEventsByIds(useAppSelector(useMemo(() => makeSelectAnswerIds(noteId), [noteId])));
   const [open, setOpen] = useRetainedState(`strangers:${noteId}`, false);
 
   const { shown, folded } = useMemo(() => {

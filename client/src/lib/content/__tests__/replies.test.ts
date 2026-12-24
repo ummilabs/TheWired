@@ -1,7 +1,7 @@
 /** Which replies in a thread are shown at once, and which wait behind a button. */
 import { describe, it, expect } from "vitest";
 import type { NostrEvent } from "@/types/nostr";
-import { foldReplies, tagsCrowd, type ReplyReader } from "../replies";
+import { foldReplies, replyFilters, tagsCrowd, type ReplyReader } from "../replies";
 
 const ME = "me";
 const AUTHOR = "author";
@@ -65,6 +65,21 @@ describe("foldReplies", () => {
   it("knows nobody by a missing key", () => {
     const replies = [reply("a", "x")];
     expect(ids(foldReplies(replies, { me: null, author: undefined, circle: new Set(), strangers: false }))).toEqual(["", "a"]);
+  });
+});
+
+describe("replyFilters", () => {
+  const [note, root] = ["1".repeat(64), "2".repeat(64)];
+  const asked = (rootId: string | null) => replyFilters(note, rootId, 50).map((f) => f["#e"]);
+
+  it("asks for the replies to the note, and to the root it names", () => {
+    expect(replyFilters(note, root, 50)[0]).toEqual({ kinds: [1], "#e": [note], limit: 50 });
+    expect(asked(root)).toEqual([[note], [root]]);
+    expect(asked(null)).toEqual([[note]]);
+  });
+
+  it("leaves out a root that is no id", () => {
+    for (const bad of ["", "root", root.slice(1), root.toUpperCase().replace("2", "A"), `${root}0`]) expect(asked(bad)).toEqual([[note]]);
   });
 });
 
