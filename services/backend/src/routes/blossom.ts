@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { join, resolve } from "node:path";
-import { mkdir, rename, stat, unlink } from "node:fs/promises";
+import { mkdir, stat, unlink } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { eq, and, desc, lt } from "drizzle-orm";
 import { db } from "../db/connection.js";
@@ -9,7 +9,7 @@ import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
 import { verifyBlossomAuth } from "../middleware/blossomAuth.js";
 import { authorizeBlobRead } from "../services/blobReadAccess.js";
-import { isDenylisted, recordBlobOwner, releaseBlob } from "../services/blobStore.js";
+import { isDenylisted, releaseBlob, storeBlob } from "../services/blobStore.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { blobDescriptorUrl, blobServePolicy, OCTET_STREAM, sniffBlobType } from "../lib/blobMime.js";
 import { recordUploadBytes, takeUploadSlot, uploadQuota } from "../lib/uploadGuard.js";
@@ -304,38 +304,23 @@ export async function blossomRoutes(server: FastifyInstance) {
       return denylisted(reply);
     }
 
-    const finalPath = join(BLOB_DIR, sha256);
-    let [row] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-    let created = false;
-    if (row) {
-      // Dedup. The row can outlive its file (a failed write, a manual
-      // cleanup); these bytes hash to the same sha, so they restore it.
-      const onDisk = await stat(finalPath).then(() => true, () => false);
-      if (onDisk) await unlink(tempPath).catch(() => {});
-      else await rename(tempPath, finalPath);
-    } else {
-      // The stored type comes from the bytes; the client's Content-Type is
-      // only a hint for what the sniffer can't identify (lib/blobMime.ts).
-      const type = await sniffBlobType(tempPath, request.headers["content-type"]);
-      await rename(tempPath, finalPath);
-      const uploaded = Math.floor(Date.now() / 1000);
-      // DO NOTHING on conflict: an identical upload running concurrently may
-      // have inserted the row first, and both uploads succeed.
-      const inserted = await db.insert(blobs).values({ sha256, size, type, uploaded }).onConflictDoNothing().returning();
-      created = inserted.length > 0;
-      [row] = created ? inserted : await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-      row ??= { sha256, size, type, uploaded };
-    }
-
-    await recordBlobOwner(sha256, pubkey, spaceId ? { state: "scoped", spaceId } : { state: "public" });
+    // The stored type comes from the bytes; the client's Content-Type is only
+    // a hint for what the sniffer can't identify (lib/blobMime.ts).
+    const type = await sniffBlobType(tempPath, request.headers["content-type"]);
+    const { blob, created } = await storeBlob(
+      upload,
+      type,
+      pubkey,
+      spaceId ? { state: "scoped", spaceId } : { state: "public" },
+    );
     await recordUploadBytes(pubkey, size);
 
     return reply.status(created ? 201 : 200).send({
-      url: blobDescriptorUrl(sha256, row.type),
+      url: blobDescriptorUrl(sha256, blob.type),
       sha256,
-      size: row.size,
-      type: row.type ?? OCTET_STREAM,
-      uploaded: row.uploaded,
+      size: blob.size,
+      type: blob.type ?? OCTET_STREAM,
+      uploaded: blob.uploaded,
     });
   });
 

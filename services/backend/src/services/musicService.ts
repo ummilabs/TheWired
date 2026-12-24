@@ -1,12 +1,12 @@
 import { existsSync } from "fs";
-import { mkdir, unlink, rename } from "fs/promises";
+import { mkdir, unlink } from "fs/promises";
 import { join, resolve } from "path";
 import type { Readable } from "stream";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { db } from "../db/connection.js";
 import { musicUploads } from "../db/schema/music.js";
-import { blobs, blobOwners } from "../db/schema/blobs.js";
+import { blobOwners } from "../db/schema/blobs.js";
 import { nanoid } from "../lib/id.js";
 import { config } from "../config.js";
 import { enqueueTranscode } from "../lib/queue.js";
@@ -19,7 +19,7 @@ import { invalidateBlobScope } from "./blobReadAccess.js";
 import { proposalService } from "./proposalService.js";
 import { revisionService } from "./revisionService.js";
 import { savedVersionService } from "./savedVersionService.js";
-import { isDenylisted, recordBlobOwner, releaseBlob } from "./blobStore.js";
+import { isDenylisted, releaseBlob, storeBlob } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
@@ -298,7 +298,8 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    const { tempPath, sha256, size } = await receive(file.file, limits, MAX_AUDIO_SIZE, "File too large (max 100MB)");
+    const upload = await receive(file.file, limits, MAX_AUDIO_SIZE, "File too large (max 100MB)");
+    const { tempPath, sha256, size } = upload;
     const storagePath = join(BLOB_DIR, sha256);
 
     // The bytes decide the type. ffprobe/ffmpeg run on this file, and
@@ -321,25 +322,15 @@ export const musicService = {
       throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
     }
 
-    // Dedup: if blob already exists on disk, skip the rename
-    if (existsSync(storagePath)) {
-      await unlink(tempPath).catch(() => {});
-    } else {
-      await rename(tempPath, storagePath);
-    }
-
+    // Music owners are `neutral`: the music gate decides access, and an
+    // existing public/scoped row is kept.
+    await storeBlob(upload, mimeType, pubkey, { state: "neutral" });
     const url = `${config.publicUrl}/${sha256}`;
-    const uploaded = Math.floor(Date.now() / 1000);
 
     // Duration: ffprobe ground truth when it can read the file (mobile clients
     // send none — expo's native multipart carries no probed length), else the
     // client's claim. Stored and returned in whole seconds (BIGINT column).
     const duration = wholeSeconds((await probeDurationSec(storagePath, mimeType)) ?? clientDuration);
-
-    // Insert into blobs table (dedup-safe). Music owners are `neutral`: the
-    // music gate decides access, and an existing public/scoped row is kept.
-    await db.insert(blobs).values({ sha256, size, type: mimeType, uploaded }).onConflictDoNothing();
-    await recordBlobOwner(sha256, pubkey, { state: "neutral" });
 
     // The same bytes may have been transcoded for an earlier upload. That
     // ladder serves this one too, so there is nothing left to queue.
@@ -405,7 +396,8 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    const { tempPath, sha256, size } = await receive(file.file, limits, MAX_COVER_SIZE, "Image too large (max 10MB)");
+    const upload = await receive(file.file, limits, MAX_COVER_SIZE, "Image too large (max 10MB)");
+    const { tempPath, sha256, size } = upload;
     const storagePath = join(BLOB_DIR, sha256);
 
     // Stored (and served) as the image the bytes are, not the one declared.
@@ -421,18 +413,9 @@ export const musicService = {
       throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
     }
 
-    if (existsSync(storagePath)) {
-      await unlink(tempPath).catch(() => {});
-    } else {
-      await rename(tempPath, storagePath);
-    }
-
+    // A `neutral` owner, as above.
+    await storeBlob(upload, imageType, pubkey, { state: "neutral" });
     const url = `${config.publicUrl}/${sha256}`;
-    const uploaded = Math.floor(Date.now() / 1000);
-
-    // Insert into blobs table (covers now tracked in DB); a `neutral` owner, as above.
-    await db.insert(blobs).values({ sha256, size, type: imageType, uploaded }).onConflictDoNothing();
-    await recordBlobOwner(sha256, pubkey, { state: "neutral" });
 
     // Resized copies for `GET /<sha>?w=`; the original stays as uploaded. A
     // cover that gets none (a type we don't resize, a render that is refused

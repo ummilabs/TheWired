@@ -181,7 +181,8 @@ then served), `enforce`. Scope rows are recorded in every mode.
 - **Giving up a file** goes through `releaseBlob` (`services/blobStore.ts`):
   the caller's ownership and upload rows go, and with the last owner the file,
   its cover sizes and its HLS copy. It does nothing for a caller who has no
-  claim on the file.
+  claim on the file. It takes turns with `storeBlob`, which every upload ends
+  in: the same bytes can be uploaded by somebody else at that moment.
 - **Deleting a release** (`DELETE /music/track|album/:pubkey/:slug`) gives up its
   audio and cover, except a file that something still names: another event of the
   same author (the same bytes are stored once, so a cover can also be an avatar
@@ -189,8 +190,7 @@ then served), `enforce`. Scope rows are recorded in every mode.
   with the same cover URL. The server cannot see a draft on somebody's computer
   or inside an encrypted private release, so the app names those files itself
   (`?keep=<sha256>,<sha256>`).
-- **Account deletion** removes the user's ownership rows (scope rows cascade).
-  A blob is unlinked when no owner remains.
+- **Account deletion** gives up every file the user owns, in the same way.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists
   their shas (another user's media can't be taken down by quoting its URL in a

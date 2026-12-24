@@ -319,8 +319,8 @@ Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay
 
 ### Uploaded Files
 Contract: `docs/MEDIA_STORAGE.md`.
-- **An upload is written with `spoolUpload`** (`services/backend/src/lib/spoolUpload.ts`): it leaves nothing on disk when the upload breaks off or is too large.
-- **A stored file is given up with `releaseBlob`** (`services/backend/src/services/blobStore.ts`), never by unlinking it or deleting its rows: other owners keep the file, and with the last one its cover sizes and HLS copy go too.
+- **An upload is written with `spoolUpload`** (`services/backend/src/lib/spoolUpload.ts`), which leaves nothing on disk when the upload breaks off or is too large, **and stored with `storeBlob`** (`services/backend/src/services/blobStore.ts`).
+- **A stored file is given up with `releaseBlob`** (same file), never by unlinking it or deleting its rows: other owners keep the file, and with the last one its cover sizes and HLS copy go too. It and `storeBlob` take turns per file, because the same bytes can be uploaded at the moment their last owner deletes them.
 - **The client deletes a release on the server before it publishes the kind 5** (`useDeleteMusic`). The server finds the release's files through the relay's copy of the event, and the kind 5 removes that copy.
 
 ### Tauri IPC Commands
