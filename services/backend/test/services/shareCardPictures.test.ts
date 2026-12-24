@@ -29,7 +29,7 @@ import { MAX_ASPECT, MAX_DECODE_BYTES, MAX_INPUT_PIXELS, localImage, ownBlobSha 
 import { renderOgImage } from "../../src/services/share/ogImage.js";
 import type { Page } from "../../src/services/share/model.js";
 import { sha256Hex } from "../helpers/media.js";
-import { sparsePng, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
+import { greyPng, sparsePng, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
 import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertMusicEvent } from "../helpers/relayEvents.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
@@ -351,6 +351,16 @@ describe("a picture that would cost too much to draw is left out", () => {
     const progressive = await flat(200, 200, "#727272").jpeg({ progressive: true }).toBuffer();
     expect(await drawn(progressive)).toBe(true);
     expect(await drawn(withRepeatedScan(progressive, MAX_JPEG_SCANS + 1))).toBe(false);
+  });
+
+  it("a PNG whose pixel stream runs on after its last row", async () => {
+    // 600 rows of a filter byte and 600 samples.
+    const rows = 600 * 601;
+    expect(await drawn(greyPng(600, 600, Buffer.alloc(rows)))).toBe(true);
+    expect(await drawn(greyPng(600, 600, Buffer.alloc(rows + 1)))).toBe(false);
+    const long = greyPng(600, 600, Buffer.alloc(rows + 8 * 1024 * 1024));
+    expect(long.length).toBeLessThan(16 * 1024);
+    expect(await drawn(long)).toBe(false);
   });
 
   it("a strip too long or too tall for a square", async () => {

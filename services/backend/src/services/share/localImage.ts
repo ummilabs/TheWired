@@ -26,7 +26,7 @@ import { eq } from "drizzle-orm";
 import { config } from "../../config.js";
 import { db } from "../../db/connection.js";
 import { blobs } from "../../db/schema/blobs.js";
-import { decodeBytes, inspectRaster } from "../../lib/rasterGuard.js";
+import { decodeBytes, inspectRaster, pixelStreamFits } from "../../lib/rasterGuard.js";
 import { authorizeBlobRead } from "../blobReadAccess.js";
 
 const BLOB_PATH = /^\/([0-9a-f]{64})(?:\.[a-z0-9]{1,5})?$/;
@@ -105,6 +105,7 @@ async function fitted(buf: Buffer, box: PictureBox): Promise<Buffer | null> {
   if (width * height > MAX_INPUT_PIXELS) return null;
   if (Math.max(width, height) > MAX_ASPECT * Math.min(width, height)) return null;
   if (decodeBytes(info, size) > MAX_DECODE_BYTES) return null;
+  if (!(await pixelStreamFits(info))) return null;
   // rasterGuard has left the colour profile out. `ignoreIcc` is the second
   // lock: should one ever get past it, the colour engine still isn't run.
   return sharp(info.data, { limitInputPixels: MAX_INPUT_PIXELS, failOn: "error", sequentialRead: true, ignoreIcc: true })
