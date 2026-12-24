@@ -98,7 +98,7 @@ describe.each([
 });
 
 describe("the onboarding wizard", () => {
-  it("stays on the picture step, both ways, until the upload ends or is cancelled", async () => {
+  it("stays on the picture step, both ways, until every upload has ended or is cancelled", async () => {
     renderWithProviders(<ProfileWizard />, { preloadedState: signedInState() });
     fireEvent.click(button(/Set Up Your Profile/));
     type(await screen.findByPlaceholderText("username"), "alice");
@@ -113,8 +113,11 @@ describe("the onboarding wizard", () => {
     expect(button("Back")).toBeEnabled();
 
     const avatar = await startUpload("Avatar");
-    expect(button("Uploading…")).toBeDisabled();
+    const banner = await startUpload("Banner");
     await avatar.finish("https://example.test/me.png");
+    expect(button("Uploading…")).toBeDisabled();
+    expect(button("Back")).toBeDisabled();
+    await banner.finish("https://example.test/wide.png");
     expect(within(screen.getByRole("group", { name: "Avatar" })).getByAltText("Preview")).toHaveAttribute(
       "src",
       "https://example.test/me.png",
@@ -122,6 +125,9 @@ describe("the onboarding wizard", () => {
     fireEvent.click(button("Next"));
     fireEvent.click(button(/Complete Profile/));
     await waitFor(() => expect(signAndPublish).toHaveBeenCalledOnce());
-    expect(publishedProfile(signAndPublish).picture).toBe("https://example.test/me.png");
+    expect(publishedProfile(signAndPublish)).toMatchObject({
+      picture: "https://example.test/me.png",
+      banner: "https://example.test/wide.png",
+    });
   });
 });
