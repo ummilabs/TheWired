@@ -155,9 +155,11 @@ describe("which requests count", () => {
     });
 
     await runAccountDeletions();
-    // Stored by the relay some time ago, acted on (and recorded) from now on.
+    // One the relay had stored before, and records when it starts to act on
+    // them; and one it took before, with a date that is later.
     await firstLook(30 * 60);
     await relayTook(SAGE.pubkey, { dated: HOUR, taken: 20 * 60 });
+    await relayTook(pk, { dated: 25 * 60, taken: HOUR });
     await runAccountDeletions();
     expect((await names()).sort()).toEqual([pk, SAGE.pubkey, LUNA.pubkey].sort());
     expect(await deletion()).toBeNull();
@@ -253,6 +255,17 @@ describe("the order of a pass", () => {
     expect(run.mock.calls.map(([row]) => row.pubkey)).toEqual([LUNA.pubkey, SAGE.pubkey, pk]);
     run.mockRestore();
   });
+
+  it("runs the pending deletions when the relay's record cannot be read", async () => {
+    const take = vi.spyOn(relayDeletionRequests, "take").mockRejectedValue(new Error("away"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await db.insert(accountDeletions).values({ pubkey: pk, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: {} });
+    await runAccountDeletions();
+    expect(await deletion()).toMatchObject({ status: "complete" });
+    expect(error).toHaveBeenCalledWith("[account-deletion] reading the relay's requests failed:", "away");
+    take.mockRestore();
+    error.mockRestore();
+  });
 });
 
 describe("DELETE /account after a request that came through the relay", () => {
@@ -332,6 +345,27 @@ describe("spaces nobody was asked about", () => {
     expect(await spacesNow()).toEqual(["made-since*", "rdr-others", "relay-native", "with-others"].sort());
   });
 
+  it("stay for somebody who is joining at that moment", async () => {
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const joining = db.transaction(async (tx) => {
+      await tx.insert(spaceMembers).values({ spaceId: "alone", pubkey: SAGE.pubkey });
+      await held;
+    });
+    await relayTook();
+    const pass = runAccountDeletions();
+    // The purge has come to the space the other transaction holds on to.
+    await vi.waitFor(async () => {
+      const waiting = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%app.spaces%'`);
+      expect(waiting).toHaveLength(1);
+    }, 10_000);
+    letGo();
+    await joining;
+    await pass;
+    expect(await spacesNow()).toContain("alone");
+  });
+
   it("all stay when the account chose that", async () => {
     expect((await del(request(now()), "orphan")).statusCode).toBe(200);
     expect(await spacesNow()).toEqual(
@@ -354,12 +388,13 @@ describe("accounts that have nothing here", () => {
     expect(searchDeletes()).toHaveLength(4);
   });
 
-  it("get back what they have published since", async () => {
-    const note = finalizeEvent({ kind: 1, created_at: now() - 60, tags: [], content: "since" }, MARCUS.secretKey);
-    await insertRelayEvent(note);
-    await insertRelayEvent(request(now() - HOUR, SAGE.secretKey));
-    await relayTook();
-    await relayTook(SAGE.pubkey);
+  it("get back what they have published since, unless they are suspended", async () => {
+    const noteOf = (sk: Uint8Array) => finalizeEvent({ kind: 1, created_at: now() - 60, tags: [], content: "since" }, sk);
+    const note = noteOf(SAGE.secretKey);
+    for (const ev of [note, noteOf(MARCUS.secretKey), request(now() - HOUR, LUNA.secretKey)]) await insertRelayEvent(ev);
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${pk}, 'admin')`);
+    suspensionService.invalidate();
+    for (const { pubkey } of [MARCUS, SAGE, LUNA]) await relayTook(pubkey);
     await runAccountDeletions();
     const added = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls.flatMap(([docs]) => docs);
     expect(added).toMatchObject([{ id: note.id }]);
