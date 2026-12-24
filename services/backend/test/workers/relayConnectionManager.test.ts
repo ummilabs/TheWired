@@ -517,6 +517,24 @@ describe("relay manager — per-relay cursor", () => {
     // The own-relay cursor key is untouched (separate from externals).
     expect(await getRedis().get("ingester:last_seen")).not.toBe("1234567");
   });
+
+  it("never asks from a time that is still to come, nor keeps one", async () => {
+    const url = "wss://ext.ahead";
+    const key = `ingester:last_seen:${Buffer.from(url).toString("base64url")}`;
+    const now = () => Math.floor(Date.now() / 1000);
+    await getRedis().set(key, String(now() + 86_400));
+    await insertSpaceWithRelay("spaceA", url);
+    await startManager();
+    const ext = await waitForWs(url);
+    ext.simulateOpen();
+    await tick();
+    const [chat] = reqFrames(ext).filter((r) => r[1] === "ext-chat");
+    expect((chat[2] as { since: number }).since).toBeLessThanOrEqual(now());
+
+    ext.simulateMessage(["EVENT", "ext-chat", { id: "e2", pubkey: "relaykey", kind: 9, created_at: now() + 86_400, tags: [["h", "spaceA"]], content: "", sig: "s" }]);
+    await tick();
+    expect(Number(await getRedis().get(key))).toBeLessThanOrEqual(now());
+  });
 });
 
 describe("relay manager — backoff, pause and limits", () => {

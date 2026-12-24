@@ -105,6 +105,13 @@ describe("zap receipt ingest is idempotent", () => {
     const redis = getRedis();
     expect(await redis.keys("zap_*")).toEqual([]);
   });
+
+  it("counts only for an event id: the target names keys that are kept for good", async () => {
+    for (const target of ["a".repeat(63), "A".repeat(64), "x".repeat(64), `${TARGET}:more`]) {
+      await processEvent(zapReceipt({ target, sats: 5 }), ownCtx);
+    }
+    expect(await getRedis().keys("zap_*")).toEqual([]);
+  });
 });
 
 describe("recordZapReceipt", () => {

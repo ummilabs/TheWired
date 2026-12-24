@@ -105,6 +105,23 @@ describe("DELETE /account — validation", () => {
     expect(await db.select().from(accountDeletions)).toHaveLength(0);
   });
 
+  it("takes a request to vanish of a sensible size only", async () => {
+    const all = ["relay", "ALL_RELAYS"];
+    const tooBig: string[][][] = [
+      Array.from({ length: 65 }, () => all),
+      [[...all, ...Array.from({ length: 7 }, () => "x")]],
+      [all, ["relay", `wss://${"r".repeat(2048)}`]],
+    ];
+    for (const tags of tooBig) {
+      const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey, { tags }) });
+      expect(res.statusCode).toBe(400);
+    }
+    expect(await db.select().from(accountDeletions)).toHaveLength(0);
+    const tags = Array.from({ length: 64 }, () => all);
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey, { tags }) });
+    expect(res.statusCode).toBe(200);
+  });
+
   it("accepts a relay tag naming this relay instead of ALL_RELAYS", async () => {
     const res = await del(MARCUS.pubkey, {
       confirm: "delete-account",

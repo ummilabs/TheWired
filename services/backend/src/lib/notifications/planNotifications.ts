@@ -137,13 +137,10 @@ export function isSilentWrap(event: NostrEvent, nowSec: number): boolean {
   return isQuietWrap(event) || isSignalWrap(event, nowSec);
 }
 
-/** Distinct `p` recipients other than the author. */
-function mentionedPubkeys(event: NostrEvent): string[] {
-  const out: string[] = [];
-  for (const t of event.tags) {
-    if (t[0] === "p" && t[1] && t[1] !== event.pubkey && !out.includes(t[1])) out.push(t[1]);
-  }
-  return out;
+/** Distinct `p` recipients other than the author, in the order they are named.
+ *  A Set: an event may name thousands. */
+function mentionedPubkeys(event: NostrEvent): Set<string> {
+  return new Set(event.tags.filter((t) => t[0] === "p" && t[1] && t[1] !== event.pubkey).map((t) => t[1]));
 }
 
 /** More distinct `p` recipients than this and an event pushes only to the
@@ -154,8 +151,8 @@ export const MAX_PUSH_RECIPIENTS = 20;
 /** `mentionedPubkeys`, cut to `keep` alone when the list is too long. */
 function pushRecipients(event: NostrEvent, keep?: string): string[] {
   const all = mentionedPubkeys(event);
-  if (all.length <= MAX_PUSH_RECIPIENTS) return all;
-  return keep && all.includes(keep) ? [keep] : [];
+  if (all.size <= MAX_PUSH_RECIPIENTS) return [...all];
+  return keep && all.has(keep) ? [keep] : [];
 }
 
 /** One capped line of a note's content: its words, or what it carries
@@ -493,7 +490,7 @@ export function planNotifications(
       const noun = event.kind === 31683 ? "track" : "project";
       const tagged = mentionedPubkeys(event);
       for (const watcher of deps.watchersOf(event.pubkey)) {
-        if (watcher === event.pubkey || tagged.includes(watcher)) continue;
+        if (watcher === event.pubkey || tagged.has(watcher)) continue;
         out.push({
           recipient: watcher,
           type: "release",
