@@ -239,14 +239,16 @@ export async function planAddMember(
  * Everything the owner republishes to take someone off a project: their
  * credit and member tags on the project, their member tags on its owned
  * tracks, and their encrypted copies. An `artist` or `owner` tag stays, and so
- * does a credit on a single track; those are changed elsewhere.
+ * does a credit on a single track; those are changed elsewhere. An artist may
+ * still open the release, so they keep their copy.
  */
 export function planRemoveMember(params: MemberChange): UnsignedEvent[] {
   const { project, pubkey, now = Math.floor(Date.now() / 1000) } = params;
   const out: UnsignedEvent[] = [];
   for (const ev of memberEvents(params)) {
+    const isArtist = ev.tags.some((t) => t[0] === "p" && t[1] === pubkey && t[3] === "artist");
     const kept = ev.tags.filter((t) => {
-      if (t[0] === "encrypted_content") return t[2] !== pubkey;
+      if (t[0] === "encrypted_content") return t[2] !== pubkey || isArtist;
       if (t[0] !== "p" || t[1] !== pubkey) return true;
       return t[3] === "artist" || t[3] === "owner" || (t[3] === "featured" && ev !== project);
     });

@@ -355,7 +355,7 @@ Who can read it follows from the same tags as on a release:
 | For | Tags |
 | --- | --- |
 | anyone | no `visibility`, no `h`; `["p", <release author>]` when that is someone else |
-| the members of one or more groups | one `["h", <group-id>]` each; `["p", <release author>]` as above |
+| the members of one or more groups | one `["h", <group-id>]` each; `["p", <release author>]` as above; the release's `channel` tag, if it has one, so that the note stays in a channel some members can't open |
 | the people a private release is for | `["visibility", "private"]` and one `["p", <pubkey>]` for each of them, the release's author included. No `h`: a private event stays private whatever group it names |
 
 A note on a release that isn't public is never public itself. On a private

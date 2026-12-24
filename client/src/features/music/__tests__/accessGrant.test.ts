@@ -235,6 +235,12 @@ describe("the members of a project", () => {
     const project = ev({ kind: 33123, tags: [["d", "lp"], ["p", REQ, "", "artist"], ["p", REQ, "", "owner"]] });
     expect(planRemoveMember({ project, pubkey: REQ })).toEqual([]);
   });
+
+  it("leaves an artist their copy when they stop being a member", () => {
+    const artist = [["d", "lp"], ["visibility", "private"], ["p", REQ, "", "artist"], ["encrypted_content", "copy", REQ]];
+    const project = ev({ kind: 33123, tags: [...artist, ["p", REQ, "", "editor"]], content: FAKE_CIPHERTEXT });
+    expect(planRemoveMember({ project, pubkey: REQ, now: NOW }).map((e) => e.tags)).toEqual([artist]);
+  });
 });
 
 describe("accessStateFor", () => {

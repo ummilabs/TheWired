@@ -30,7 +30,7 @@ export function parseAnnotationEvent(event: NostrEvent): MusicAnnotation | null 
     isPrivate: scope === "private",
     isPinned,
     ...(scope === "private" ? { viewers: valuesOf("p") } : {}),
-    ...(scope === "space" ? { spaceIds: valuesOf("h") } : {}),
+    ...(scope === "space" ? { spaceIds: valuesOf("h"), channelId: valuesOf("channel")[0] } : {}),
     createdAt: event.created_at,
   };
 }

@@ -64,7 +64,7 @@ import { groupByRelays, relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { Space } from "@/types/space";
 import { getEventsByKind } from "@/lib/db/eventStore";
 import { getLocalEventIds } from "@/lib/db/musicStore";
-import { deleteNote, postNote, setNotePinned } from "../annotationActions";
+import { deleteNote, postNote, releaseNoteScope, setNotePinned } from "../annotationActions";
 import { parseAnnotationEvent } from "../annotationParser";
 import { buildListenRequestEvent } from "../listenRequestWire";
 import { deleteWiderCopies, publishDeletion } from "../releaseDeletion";
@@ -159,6 +159,17 @@ describe("a note on a release", () => {
     expect(to).toEqual([APP_RELAY, HOST]);
     expect(tags(event, "h")).toEqual(["space-a"]);
     expect(tags(event, "visibility")).toEqual([]);
+  });
+
+  it("stays in the release's channel, which not every member may be able to open", async () => {
+    const shared = { ...members, spaceIds: ["space-a", "space-b"], channelId: "back-room" };
+    store.dispatch(addTrack(shared));
+    await postNote(ME, { ...note, targetRef: shared.addressableId, audience: "release" });
+    await setNotePinned(ME, parseAnnotationEvent(h.sent[0].event)!, true);
+    expect(h.sent.map(({ event }) => tags(event, "channel"))).toEqual([["back-room"], ["back-room"]]);
+
+    // It is a channel of the first space: the second would hide a note that names it.
+    expect(releaseNoteScope(shared, [{ id: "space-b" }])).toMatchObject({ spaceIds: ["space-b"], channelId: undefined });
   });
 
   it("can't be public when the release isn't", async () => {

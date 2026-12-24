@@ -82,7 +82,7 @@ Implementation notes:
 - **Albums (33123) never carry it**; tracks only.
 - This is unrelated to the legacy `["visibility","unlisted"]` state, which is
   treated as *private* everywhere server-side and which desktop's
-  `parseVisibility` maps to `private`. Do not merge the two concepts: a
+  `visibilityOf` reads as `private`. Do not merge the two concepts: a
   `visibility:unlisted` track is hidden from everyone but its grantees; a
   `catalog:none` track is public to everyone, just not catalogued.
 
@@ -298,17 +298,20 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   every member with their role, and the form. A private release written with
   clear tags stays that way: the server finds its audio by the hash in those
   tags, and could not protect the file of an encrypted one. Only a release that
-  was encrypted is encrypted again, for the same people.
+  was encrypted is encrypted again, with one copy (`encrypted_content`) for each
+  artist and member, the people its `p` tags let in.
 - **A list names only what its readers may know** (`releaseListing.ts`
   `mayName`). Something public lists public releases only; something for spaces
   lists what each of those spaces may see; something private lists anything.
   That holds for a project's tracks, a track's project, a published folder and
-  the profile showcase. A project that would list something it may not is not
-  saved, and says which track is in the way. A track leaves its project out.
-- **Notes on a release (31686)** are for whoever the release is for, or for
-  the author alone (kept on the device and never sent). Only a note on a public
-  release can be public or for another space. The tags are in
-  `docs/nips/NIP-XX-Music-Events.md` "Notes on a release".
+  the profile showcase. What may not be named is left out, and the form says so.
+  A project's form also offers to give its author's tracks the visibility chosen
+  for the project.
+- **Notes on a release (31686)** are for whoever the release is for, in the
+  release's channel if it has one, or for the author alone (kept on the device
+  and never sent). Only a note on a public release can be public or for another
+  space. The tags are in `docs/nips/NIP-XX-Music-Events.md` "Notes on a
+  release".
 
 ### What leaves the audience
 

@@ -255,11 +255,15 @@ export function buildProjectProfileEvent(
   };
 }
 
-/** One encrypted copy of a private release's details for each member, who can't
- *  read the author's own copy. */
-async function memberCopies(author: string, members: MusicMember[] | undefined, plaintext: string): Promise<string[][]> {
+/** One encrypted copy of a private release's details for each artist and member:
+ *  they may open it, and can't read the author's own copy. */
+async function readerCopies(
+  author: string,
+  params: Pick<TrackEventParams, "artistPubkeys" | "members">,
+  plaintext: string,
+): Promise<string[][]> {
   const out: string[][] = [];
-  for (const pk of new Set(members?.map((m) => m.pubkey))) {
+  for (const pk of new Set([...(params.artistPubkeys ?? []), ...(params.members ?? []).map((m) => m.pubkey)])) {
     if (pk !== author) out.push(["encrypted_content", await nip44Encrypt(pk, plaintext), pk]);
   }
   return out;
@@ -312,7 +316,7 @@ export async function buildPrivateTrackEvent(
   }
 
   // The p-tags stay cleartext: the relays let the people they name read this.
-  tags.push(...peopleTags(params), ...(await memberCopies(pubkey, params.members, plaintext)));
+  tags.push(...peopleTags(params), ...(await readerCopies(pubkey, params, plaintext)));
 
   return {
     pubkey,
@@ -364,7 +368,7 @@ export async function buildPrivateAlbumEvent(
       tags.push(["a", ref]);
     }
   }
-  tags.push(...(await memberCopies(pubkey, params.members, plaintext)));
+  tags.push(...(await readerCopies(pubkey, params, plaintext)));
 
   return {
     pubkey,
@@ -425,6 +429,8 @@ export function buildAnnotationEvent(
     isPinned?: boolean;
     /** Scope the annotation to these spaces (one `h` tag each). */
     spaceIds?: readonly string[];
+    /** With `spaceIds`: only for members who can open this channel. */
+    channelId?: string;
   },
 ): UnsignedEvent {
   const tags: string[][] = [
@@ -450,6 +456,7 @@ export function buildAnnotationEvent(
     }
   } else {
     for (const id of new Set(params.spaceIds)) tags.push(["h", id]);
+    if (params.spaceIds?.length && params.channelId) tags.push(["channel", params.channelId]);
     // If annotating someone else's content, tag the owner
     const [, ownerPubkey] = params.targetRef.split(":");
     if (ownerPubkey && ownerPubkey !== pubkey) {

@@ -53,7 +53,7 @@ function makeAlbumEvent(overrides: Partial<NostrEvent> = {}): NostrEvent {
   };
 }
 
-// ─── Parser: parseVisibility ────────────────────────
+// ─── Parser: visibilityOf ────────────────────────
 
 describe("parseTrackEvent visibility", () => {
   it("parses public track (no visibility tag)", () => {

@@ -216,6 +216,8 @@ export interface MusicAnnotation {
   isPinned: boolean;
   /** The spaces a space-scoped annotation is for (its `h` tags). */
   spaceIds?: string[];
+  /** The channel it belongs to: members who can't open that one don't get it. */
+  channelId?: string;
   createdAt: number;
 }
 

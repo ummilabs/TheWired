@@ -142,6 +142,13 @@ describe("an encrypted private release", () => {
     expect(read!.variants[0]).toEqual({ url: track.audioUrl, mimeType: "audio/flac", hash: SHA, size: 1234 });
   });
 
+  it("can be read by a credited artist, before and after an edit", async () => {
+    const event = signed(await buildPrivateTrackEvent(ME, { ...track, artistPubkeys: [FRIEND], members: undefined }));
+    expect((await parsePrivateTrackEvent(event, FRIEND))?.title).toBe("Secret");
+    const after = await rebuild((await parsePrivateTrackEvent(event, ME))!, { title: "Secret II" });
+    expect((await parsePrivateTrackEvent(signed(after), FRIEND))?.title).toBe("Secret II");
+  });
+
   it("stays encrypted as a project", async () => {
     const event = signed(
       await buildPrivateAlbumEvent(ME, { title: "Secret LP", artist: "Spiral", slug: "q8", sharingDisabled: true, members: track.members }),

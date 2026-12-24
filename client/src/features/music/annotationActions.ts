@@ -20,7 +20,7 @@ import { grantedPubkeys, type ReleasePeople } from "./releaseAccess";
  */
 export type NoteAudience = "public" | "release" | "space" | "me";
 
-type Release = ReleasePeople & Pick<MusicTrack | MusicAlbum, "visibility" | "spaceIds">;
+type Release = ReleasePeople & Pick<MusicTrack | MusicAlbum, "visibility" | "spaceIds" | "channelId">;
 
 /** The audiences a note on `release` can have, the usual one first. */
 export function noteAudiences(release: Pick<Release, "visibility"> | undefined, hasSpaces: boolean): NoteAudience[] {
@@ -29,14 +29,19 @@ export function noteAudiences(release: Pick<Release, "visibility"> | undefined, 
   return hasSpaces ? ["public", "space", "me"] : ["public", "me"];
 }
 
-type NoteScope = Pick<MusicAnnotation, "isPrivate" | "viewers" | "spaceIds">;
+type NoteScope = Pick<MusicAnnotation, "isPrivate" | "viewers" | "spaceIds" | "channelId">;
 
 /** The scope of a note for whoever `release` is for. A relay takes a note for
  *  several spaces only from a member of all of them, so it names the ones I am
- *  in; without any, it is for the people named on the release. */
+ *  in; without any, it is for the people named on the release. The release's
+ *  channel goes along, since not every member may be able to open it. It is one
+ *  of the first space's, and another space would hide a note that names it. */
 export function releaseNoteScope(release: Release, mySpaces: readonly { id: string }[]): NoteScope {
   const spaceIds = (release.spaceIds ?? []).filter((id) => mySpaces.some((space) => space.id === id));
-  if (release.visibility === "space" && spaceIds.length > 0) return { isPrivate: false, spaceIds };
+  if (release.visibility === "space" && spaceIds.length > 0) {
+    const channelId = spaceIds[0] === release.spaceIds[0] ? release.channelId : undefined;
+    return { isPrivate: false, spaceIds, channelId };
+  }
   return { isPrivate: true, viewers: [release.pubkey, ...grantedPubkeys(release)] };
 }
 
@@ -86,6 +91,7 @@ export async function setNotePinned(me: string, note: MusicAnnotation, pinned: b
     isPrivate: note.isPrivate,
     viewers: note.viewers,
     spaceIds: note.spaceIds,
+    channelId: note.channelId,
     isPinned: pinned,
   });
   if (await isOnThisDeviceOnly(note)) {
