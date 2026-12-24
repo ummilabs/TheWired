@@ -37,7 +37,7 @@ export function BlockedMessage({
   if (revealed) {
     return (
       <div className="relative">
-        <div className="flex items-center gap-2 mb-1">
+        <div className={`flex items-center gap-2 mb-1 ${variant === "chat" ? "px-5" : ""}`}>
           <button
             type="button"
             onClick={() => setRevealed(false)}
