@@ -334,7 +334,9 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+    // clearOldPresence borrows the relay read, and is a lazy chunk itself (below).
+    const borrows = "features/voice/clearOldPresence.ts";
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === borrows)).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -347,6 +349,17 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("taking back old voice presence stays out of the startup bundle", () => {
+  const isIt = (s: string) => /(^|\/)clearOldPresence$/.test(s);
+
+  it("is loaded only by the sign-in flow, with import()", () => {
+    expect(offenders(isIt, () => false)).toEqual([]);
+    expect(dynamicOffenders(isIt, () => false)).toEqual([
+      'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
+    ]);
   });
 });
 
