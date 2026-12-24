@@ -232,14 +232,6 @@ const STEPS: Array<[string, StepFn]> = [
       for (const m of owned) {
         if (await musicService.deleteMusic(m.kind, pk, m.d_tag)) n += 1;
       }
-      n += await affected(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND kind IN (30119, 31685)`);
-      n += await affected(sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk}`);
-      n += await affected(sql`DELETE FROM app.music_revisions WHERE pubkey = ${pk}`);
-      n += await affected(sql`DELETE FROM app.saved_album_versions WHERE pubkey = ${pk}`);
-      n += await affected(
-        sql`DELETE FROM app.music_proposals WHERE proposer_pubkey = ${pk} OR owner_pubkey = ${pk}`,
-      );
-      n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk}`);
       // Whatever is kept per release goes by its owner's key: when the relay
       // honoured the request first, the loop above finds no release any more.
       for (const kind of [31683, 33123]) {
@@ -249,6 +241,14 @@ const STEPS: Array<[string, StepFn]> = [
         n += await affected(sql`DELETE FROM app.saved_album_versions WHERE addressable_id LIKE ${releases}`);
         n += await delRedisPattern(`*:${kind}:${pk}:*`);
       }
+      n += await affected(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND kind IN (30119, 31685)`);
+      n += await affected(sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk}`);
+      n += await affected(sql`DELETE FROM app.music_revisions WHERE pubkey = ${pk}`);
+      n += await affected(sql`DELETE FROM app.saved_album_versions WHERE pubkey = ${pk}`);
+      n += await affected(
+        sql`DELETE FROM app.music_proposals WHERE proposer_pubkey = ${pk} OR owner_pubkey = ${pk}`,
+      );
+      n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk}`);
       n += await getRedis().del(`listening_history:${pk}`, `personalized:${pk}:feed`);
       return n;
     },
