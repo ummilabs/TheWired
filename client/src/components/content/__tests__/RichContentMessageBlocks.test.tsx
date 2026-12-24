@@ -103,6 +103,24 @@ describe("block markdown in a message", () => {
     expect(body.textContent).not.toMatch(/#|\]\(|---|^>|\n>/);
   });
 
+  it("draws a label's mention as a name, not as a second button in the link", async () => {
+    renderContent(`[ask nostr:${nip19.npubEncode(PK)}](https://example.com/faq)`, "message");
+    const link = await screen.findByRole("link", { name: "ask @aaaaaaaa..." });
+    expect(within(link).queryByRole("button")).toBeNull();
+    fireEvent.click(link);
+    expect(screen.getByTestId("where").textContent).toBe("/");
+  });
+
+  it("draws a code block that holds an address and a comment as code", async () => {
+    renderContent("```sh\ncurl -O https://example.com/a.sh\n# run it\n- x\n```", "message");
+    await settle();
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("body").querySelector("pre code")?.textContent).toBe(
+      "curl -O https://example.com/a.sh\n# run it\n- x\n",
+    );
+  });
+
   it("leaves a code block whole", async () => {
     renderContent("run this:\n```\n# not a heading\n- not a row\n```", "message");
     await settle();

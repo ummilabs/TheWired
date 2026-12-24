@@ -1,8 +1,8 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { FileText } from "lucide-react";
 import { isOwnBlobUrl, stripMediaGrant, withMediaGrant } from "@ishtarservices/core";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
-import { parseContent, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
+import { contentParser, type ContentSegment, type MediaHints, type MediaSource } from "@/lib/content/parseContent";
 import { isMediaSegment, splitMessageSegments } from "@/lib/content/messageLayout";
 import type { ExtractedMedia } from "@/lib/media/mediaUrlParser";
 import { kindFromMime, type MediaEventContext } from "@/lib/media/eventMedia";
@@ -21,7 +21,6 @@ import { EmbedSurfaceContext } from "./embedSurface";
 import { MediaGallery, SmartImage, SmartVideo } from "../media";
 import { InlineAudio } from "../media/InlineAudio";
 import { ErrorBoundary, ItemBoundary } from "../ui/ErrorBoundary";
-import type { MessageBlocksProps } from "./MessageBlocks";
 
 interface RichContentProps {
   content: string;
@@ -80,19 +79,19 @@ function RichContentInner({
 }: RichContentProps) {
   // Re-parse when the media grant arrives so space media picks up its token.
   useMediaGrant();
-  const segments = parseContent(content, emojiTags, event);
+  const parse = contentParser(emojiTags, event);
 
   const body =
     layout === "message" ? (
       <MessageBody
         content={content}
-        segments={segments}
+        parse={parse}
         onMentionClick={onMentionClick}
         suppressEventIds={suppressEventIds}
       />
     ) : (
       <div className="whitespace-pre-wrap wrap-break-word">
-        {segments.map((seg, i) => (
+        {parse(content).map((seg, i) => (
           <RichSegment
             key={i}
             segment={seg}
@@ -131,35 +130,43 @@ function toGalleryMedia(seg: Extract<ContentSegment, { type: "image" | "video" |
  */
 const BLOCK_MARKS = /^ *(?:#{1,3} |> |[-*] |\d+\. |([-*_])\1\1)|\]\(/m;
 
-let Blocks: ComponentType<MessageBlocksProps> | undefined;
-let blocksLoading: Promise<void> | undefined;
+type BlockRenderer = typeof import("./MessageBlocks");
+
+let blockRenderer: BlockRenderer | undefined;
+let blocksLoading = false;
+const waitingForBlocks = new Set<() => void>();
+
+/** Ask for the block renderer, and to be told when it is in. */
+function requestBlocks(onLoad: () => void): () => void {
+  waitingForBlocks.add(onLoad);
+  if (!blockRenderer && !blocksLoading) {
+    blocksLoading = true;
+    import("./MessageBlocks").then(
+      (mod) => {
+        blockRenderer = mod;
+        for (const notify of [...waitingForBlocks]) notify();
+      },
+      () => {
+        blocksLoading = false;
+      },
+    );
+  }
+  return () => {
+    waitingForBlocks.delete(onLoad);
+  };
+}
+
+const requestNothing = () => () => {};
 
 /**
  * The block renderer (`MessageBlocks`, a chunk of its own) once it is in.
  * Until then, and if it cannot be loaded, the caller draws the message with
- * inline marks only. A failed load is tried again by the next message.
+ * inline marks only. A failed load is tried again by the next message, and
+ * every message on screen is redrawn when it succeeds.
  */
-function useMessageBlocks(wanted: boolean): typeof Blocks {
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    if (!wanted || Blocks) return;
-    let mounted = true;
-    blocksLoading ??= import("./MessageBlocks").then(
-      (mod) => {
-        Blocks = mod.MessageBlocks;
-      },
-      () => {
-        blocksLoading = undefined;
-      },
-    );
-    void blocksLoading.then(() => {
-      if (mounted) redraw(1);
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [wanted]);
-  return wanted ? Blocks : undefined;
+function useBlockRenderer(wanted: boolean): BlockRenderer | undefined {
+  const loaded = useSyncExternalStore(wanted ? requestBlocks : requestNothing, () => blockRenderer);
+  return wanted ? loaded : undefined;
 }
 
 /**
@@ -169,33 +176,35 @@ function useMessageBlocks(wanted: boolean): typeof Blocks {
  */
 function MessageBody({
   content,
-  segments,
+  parse,
   onMentionClick,
   suppressEventIds,
 }: {
   content: string;
-  segments: ContentSegment[];
+  parse: (content: string) => ContentSegment[];
   onMentionClick?: (pubkey: string, anchor: HTMLElement) => void;
   suppressEventIds?: string[];
 }) {
-  const { flow, attachments } = splitMessageSegments(segments, isMusicCardUrl);
-  const media = attachments.filter(isMediaSegment).map(toGalleryMedia);
-  const cards = attachments.filter((seg) => !isMediaSegment(seg));
-  const BlockText = useMessageBlocks(BLOCK_MARKS.test(content));
+  const renderer = useBlockRenderer(BLOCK_MARKS.test(content));
   const inline = (seg: ContentSegment, i: number) => (
     <RichSegment key={i} segment={seg} onMentionClick={onMentionClick} />
   );
+  let text: ReactNode;
+  let attachments: ContentSegment[];
+  if (renderer) {
+    const message = renderer.parseMessageBlocks(content, parse, isMusicCardUrl);
+    attachments = message.attachments;
+    if (message.blocks.length > 0) text = <renderer.MessageBlocks blocks={message.blocks} renderSegment={inline} />;
+  } else {
+    const message = splitMessageSegments(parse(content), isMusicCardUrl);
+    attachments = message.attachments;
+    if (message.flow.length > 0) text = message.flow.map(inline);
+  }
+  const media = attachments.filter(isMediaSegment).map(toGalleryMedia);
+  const cards = attachments.filter((seg) => !isMediaSegment(seg));
   return (
     <EmbedSurfaceContext.Provider value="message">
-      {flow.length > 0 && (
-        <div className="whitespace-pre-wrap wrap-break-word">
-          {BlockText ? (
-            <BlockText segments={segments} isCardUrl={isMusicCardUrl} renderSegment={inline} />
-          ) : (
-            flow.map(inline)
-          )}
-        </div>
-      )}
+      {text && <div className="whitespace-pre-wrap wrap-break-word">{text}</div>}
       {media.length > 0 && <MediaGallery media={media} density="chat" />}
       {cards.map((seg, i) => (
         <div key={i} className="max-w-full">
@@ -391,6 +400,9 @@ function RichSegment({
       return (
         <a
           href={segment.url}
+          // Set apart from the text around it: a direction override in front of
+          // an address would print it back to front, as the name of another site.
+          dir="ltr"
           target="_blank"
           rel="noopener noreferrer"
           className="text-primary hover:underline break-all"

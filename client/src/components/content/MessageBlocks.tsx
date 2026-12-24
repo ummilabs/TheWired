@@ -1,14 +1,15 @@
 import type { ReactNode } from "react";
-import { BULLET, parseMessageBlocks, type MessageBlock } from "@/lib/content/messageBlocks";
+import { useProfile } from "@/features/profile/useProfile";
+import { nameInLabel } from "@/lib/content/linkLabel";
+import { BULLET, type MessageBlock } from "@/lib/content/messageBlocks";
 import type { ContentSegment } from "@/lib/content/parseContent";
 import { AppLink } from "./AppLink";
-import { InlineMarkdown } from "./InlineMarkdown";
+
+export { parseMessageBlocks } from "@/lib/content/messageBlocks";
 
 export interface MessageBlocksProps {
-  /** Everything `parseContent` returned for the message. */
-  segments: ContentSegment[];
-  /** The caller's test for a link that is drawn as a card below the text. */
-  isCardUrl?: (url: string) => boolean;
+  /** The message's text, from `parseMessageBlocks`. */
+  blocks: MessageBlock[];
   /** Draws every segment but a `link`: the caller's own inline renderer. */
   renderSegment: (segment: ContentSegment, key: number) => ReactNode;
 }
@@ -27,10 +28,10 @@ const INDENT = ["", "pl-4", "pl-8", "pl-12"];
  *
  * `RichContent` loads this chunk the first time a message has a block mark.
  */
-export function MessageBlocks({ segments, isCardUrl, renderSegment }: MessageBlocksProps) {
+export function MessageBlocks({ blocks, renderSegment }: MessageBlocksProps) {
   return (
     <>
-      {parseMessageBlocks(segments, isCardUrl).map((block, i) => (
+      {blocks.map((block, i) => (
         <Block key={i} block={block} render={renderSegment} />
       ))}
     </>
@@ -58,7 +59,7 @@ function Block({ block, render }: { block: MessageBlock; render: Render }) {
       );
     case "list": {
       // Numbers share one column, as wide as the longest: "9." lines up with "10.".
-      const numberWidth = Math.max(0, ...block.rows.map((row) => (row.marker === BULLET ? 0 : row.marker.length)));
+      const numberWidth = Math.max(...block.rows.map((row) => (row.marker === BULLET ? 0 : row.marker.length)));
       return (
         <div role="list" className={`my-2 ${EDGES}`}>
           {block.rows.map((row, i) => (
@@ -89,7 +90,7 @@ function Block({ block, render }: { block: MessageBlock; render: Render }) {
 }
 
 function Items({ items, render }: { items: ContentSegment[]; render: Render }) {
-  return <>{items.map((item, i) => (item.type === "link" ? <MaskedLink key={i} link={item} /> : render(item, i)))}</>;
+  return <>{items.map((item, i) => (item.type === "link" ? <MaskedLink key={i} link={item} render={render} /> : render(item, i)))}</>;
 }
 
 /**
@@ -100,10 +101,12 @@ function Items({ items, render }: { items: ContentSegment[]; render: Render }) {
  * Both are `<bdi>`: a direction override character in the label, or anywhere
  * earlier in the line, would otherwise print the host back to front.
  */
-function MaskedLink({ link }: { link: Extract<ContentSegment, { type: "link" }> }) {
+function MaskedLink({ link, render }: { link: Extract<ContentSegment, { type: "link" }>; render: Render }) {
   const label = (
     <bdi>
-      <InlineMarkdown text={link.label} />
+      {link.label.map((item, i) =>
+        item.type === "mention" ? <NameInLabel key={i} pubkey={item.pubkey} host={link.host} /> : render(item, i),
+      )}
     </bdi>
   );
   // The platform's own pages open inside the app.
@@ -131,4 +134,12 @@ function MaskedLink({ link }: { link: Extract<ContentSegment, { type: "link" }> 
       </bdi>
     </>
   );
+}
+
+/** A mention inside a link's label: the name only, since a click there follows
+ *  the link. A name that reads as another site's address is not shown. */
+function NameInLabel({ pubkey, host }: { pubkey: string; host: string }) {
+  const { profile } = useProfile(pubkey);
+  const name = profile?.display_name || profile?.name;
+  return <>@{(name && nameInLabel(name, host)) || `${pubkey.slice(0, 8)}...`}</>;
 }

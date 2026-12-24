@@ -2,15 +2,19 @@
  * Block-level markdown for chat and DM messages: headings, quotes, lists,
  * rules and `[label](url)` links.
  *
- * Works on the message's segments, not on a string: mentions, links and emoji
- * are already segments by then, and a heading or a list row can hold any of
- * them. Inline marks (bold, code, spoilers) are still `parseInlineMarkdown`'s,
- * applied to each text segment when it is drawn.
+ * Links and fenced code are found in the message as typed, before anything
+ * else has read it: the NIP-27 parser runs a URL to the next white space and
+ * cuts text at every "#word", so neither can be put back together from its
+ * segments. Everything around them goes through that parser as usual, and
+ * lines are then read from the segments: a heading or a list row can hold
+ * mentions, links and emoji. Inline marks (bold, code, spoilers) are still
+ * `parseInlineMarkdown`'s, applied to each text segment when it is drawn.
  *
  * Loaded on demand with its renderer (`MessageBlocks`). The only part that
  * runs for every message is the `BLOCK_MARKS` test in `RichContent`.
  */
 import { isAttachment, splitMessageSegments } from "./messageLayout";
+import { labelText, lastWord, namesAnotherSite, seenText } from "./linkLabel";
 import type { ContentSegment } from "./parseContent";
 
 /** The marker of a row that was written with `-` or `*`. */
@@ -32,7 +36,25 @@ export type MessageBlock =
   | { type: "list"; rows: ListRow[] }
   | { type: "rule" };
 
+export interface MessageBlocksLayout {
+  /** The message's text. Empty when the body was only attachments. */
+  blocks: MessageBlock[];
+  /** What is drawn below the text, in order (see `splitMessageSegments`). */
+  attachments: ContentSegment[];
+}
+
 type CardTest = (url: string) => boolean;
+
+/** `parseContent` for the message's event: reads a piece of its content. */
+type Parse = (content: string) => ContentSegment[];
+
+/**
+ * How many links are masked, and how many lines are drawn as a block, in one
+ * message. Each costs several elements for a few characters, so a message made
+ * of nothing else could hold up the whole list. What is past them stays text.
+ */
+export const MAX_LINKS = 300;
+export const MAX_MARKED_LINES = 500;
 
 const text = (value: string): ContentSegment => ({ type: "text", text: value });
 
@@ -57,30 +79,28 @@ function restoreHashes(segments: ContentSegment[]): ContentSegment[] {
   return mergeText(segments.map((seg) => (seg.type === "hashtag" && !seg.value ? text("#") : seg)));
 }
 
-/** `…[label](` at the end of a text: the text before it, the label, and
- *  whether it was image syntax (`![alt](`). */
-function openLabel(value: string): { before: string; label: string; image: boolean } | null {
-  if (!value.endsWith("](")) return null;
-  const open = value.lastIndexOf("[", value.length - 3);
-  if (open < 0) return null;
-  const label = value.slice(open + 1, -2);
-  if (!label.trim() || /[\]\n]/.test(label)) return null;
-  const image = value[open - 1] === "!";
-  return { before: value.slice(0, image ? open - 1 : open), label, image };
+/** A fenced code block, or `[label](url` up to the next white space. The label
+ *  and the URL are bounded so that no message is slow to read; a longer link
+ *  stays as typed. */
+const LINK_OR_FENCE = /```[\s\S]*?```|(!?)\[([^[\]\n]{1,500})\]\((https?:\/\/\S{1,4096})/g;
+
+/** The URL up to the ")" that closes nothing inside it, or null without one. */
+function closeUrl(rest: string): string | null {
+  let depth = 0;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === "(") depth++;
+    else if (rest[i] === ")" && depth-- === 0) return rest.slice(0, i);
+  }
+  return null;
 }
 
-/**
- * The parser ends a URL at white space, so in "[a](https://x.y/z)?" or
- * "[a](https://x.y/z)for" it keeps the ")" and what follows. Cut the URL at
- * the first ")" that closes nothing inside it.
- */
-function closeUrl(url: string): [url: string, tail: string] {
-  let depth = 0;
-  for (let i = 0; i < url.length; i++) {
-    if (url[i] === "(") depth++;
-    else if (url[i] === ")" && depth-- === 0) return [url.slice(0, i), url.slice(i)];
-  }
-  return [url, ""];
+/** What a whole URL is (a link, a picture, a card), or null when the parser
+ *  does not read exactly that URL. */
+function readUrl(url: string, parse: Parse): ContentSegment | null {
+  // The parser drops one trailing bracket: give it one, so it keeps the URL's.
+  const [target, end, ...more] = parse(`${url})`);
+  if (!target || target.type === "text" || more.length > 0) return null;
+  return end?.type === "text" && end.text === ")" ? target : null;
 }
 
 function httpHost(url: string): string | null {
@@ -92,61 +112,87 @@ function httpHost(url: string): string | null {
   }
 }
 
-/** A label that reads as an address of its own is never used to cover another. */
-const ADDRESS_LIKE = /:\/\/|^\s*www\./i;
+/** A label as segments: words, mentions and custom emoji. Null when it holds
+ *  something that is not part of a line (a shared post). */
+function readLabel(label: string, parse: Parse): ContentSegment[] | null {
+  // An address (the link's own, or it would not have come this far) is words.
+  if (label.includes("://")) return [text(label)];
+  const items: ContentSegment[] = [];
+  for (const item of parse(label)) {
+    if (item.type === "hashtag") items.push(text(`#${item.value}`));
+    else if (item.type === "text" || item.type === "mention" || item.type === "custom-emoji") items.push(item);
+    else return null;
+  }
+  return mergeText(items);
+}
 
 /**
- * Replace `[label](` + link + `)` with one `link` segment. Around a segment
- * that is drawn below the text (a picture, a card) the brackets go and the
- * label stays as words; an image's alt text goes too, the picture stands for it.
+ * The message as segments, with each `[label](url)` as one `link` segment and
+ * each fenced code block as one text. Around a URL that is drawn below the
+ * text (a picture, a card) the brackets go and the label stays as words; an
+ * image's alt text goes too, the picture stands for it.
  *
- * Anything that does not fit is left exactly as it was written.
+ * What does not fit, and a label that names another site than the link's, is
+ * left as it was written.
  */
-export function maskLinks(segments: ContentSegment[], isCardUrl?: CardTest): ContentSegment[] {
-  const items = [...segments];
+function readMessage(content: string, parse: Parse, isCardUrl?: CardTest): ContentSegment[] {
   const out: ContentSegment[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    const prev = out[out.length - 1];
-    const next = items[i + 1];
-    const lifted = isAttachment(item, isCardUrl);
-    const linkable = item.type === "url" || item.type === "app-link";
-    const opened = (lifted || linkable) && prev?.type === "text" ? openLabel(prev.text) : null;
-    // Only a plain link's URL is re-cut: every other segment was classified
-    // from the URL the parser gave it.
-    const [url, tail] = item.type === "url" && !lifted ? closeUrl(item.url) : ["", ""];
-    const after = tail + (next?.type === "text" ? next.text : "");
-    if (!opened || !after.startsWith(")")) {
-      out.push(item);
+  /** Where the text that is not in `out` yet starts. */
+  let from = 0;
+  /** The word in front of the position `seenTo`, as it is seen. */
+  let word = "";
+  let seenTo = 0;
+  let links = 0;
+  const flush = (to: number) => {
+    if (to > from) for (const item of parse(content.slice(from, to))) out.push(item);
+  };
+
+  const tokens = new RegExp(LINK_OR_FENCE);
+  for (let match = tokens.exec(content); match; match = tokens.exec(content)) {
+    const [whole, bang, rawLabel, rest] = match;
+    if (rest === undefined) {
+      flush(match.index);
+      out.push(text(whole));
+      from = seenTo = tokens.lastIndex;
+      word = "";
+      continue;
+    }
+    if (links >= MAX_LINKS) continue;
+
+    word = lastWord(word + seenText(content.slice(seenTo, match.index)));
+    seenTo = match.index;
+    // Not a link: look again right after its "[".
+    tokens.lastIndex = match.index + bang.length + 1;
+
+    const url = closeUrl(rest);
+    const target = url && readUrl(url, parse);
+    const label = labelText(rawLabel);
+    const seen = seenText(rawLabel);
+    if (!target || !seen.trim()) continue;
+
+    let made: ContentSegment[];
+    if (isAttachment(target, isCardUrl)) {
+      made = bang ? [target] : [...parse(label), target];
+      if (!bang) word = lastWord(word + seen);
+    } else if (target.type === "url" || target.type === "app-link") {
+      const host = httpHost(target.url);
+      const items = host && !namesAnotherSite(seenText(word + seen), host) ? readLabel(label, parse) : null;
+      if (!host || !items) continue;
+      const path = target.type === "app-link" ? { path: target.path } : {};
+      made = [{ type: "link", url: target.url, label: items, host, ...path }];
+      // Its host is printed after the label, unless it opens in the app.
+      word = target.type === "app-link" ? lastWord(word + seen) : "";
+    } else {
       continue;
     }
 
-    let masked: ContentSegment;
-    let before = opened.before;
-    if (lifted) {
-      masked = item;
-      if (!opened.image) before += opened.label;
-    } else {
-      const target = item.type === "app-link" ? item.url : url;
-      const host = httpHost(target);
-      if (!host || ADDRESS_LIKE.test(opened.label)) {
-        out.push(item);
-        continue;
-      }
-      masked = {
-        type: "link",
-        url: target,
-        label: opened.label,
-        host,
-        ...(item.type === "app-link" ? { path: item.path } : {}),
-      };
-    }
-    out[out.length - 1] = text(before);
-    out.push(masked);
-    if (next?.type === "text") items[i + 1] = text(after.slice(1));
-    else out.push(text(after.slice(1)));
+    flush(match.index);
+    out.push(...made);
+    links++;
+    from = seenTo = tokens.lastIndex = match.index + whole.length - rest.length + url.length + 1;
   }
-  return mergeText(out);
+  flush(content.length);
+  return restoreHashes(out);
 }
 
 /** A fenced code block: one piece, whatever its lines start with. */
@@ -228,20 +274,21 @@ function markOf(line: ContentSegment[]): Marked | null {
 }
 
 /**
- * A message's text as blocks, from all of its segments (`parseContent`'s
- * output): links are masked first, then what is drawn below the text is set
- * aside exactly as `splitMessageSegments` does for the caller.
+ * A message as blocks of text and what is drawn below them. `parse` is
+ * `parseContent` for the message's event, `isCardUrl` the caller's test for a
+ * plain link that is drawn as a card.
  *
  * Blank lines next to a heading, quote, list or rule are dropped (those carry
  * their own spacing); blank lines between plain lines stay, as they do in a
  * message without block marks.
  */
-export function parseMessageBlocks(segments: ContentSegment[], isCardUrl?: CardTest): MessageBlock[] {
-  const { flow } = splitMessageSegments(maskLinks(restoreHashes(segments), isCardUrl), isCardUrl);
+export function parseMessageBlocks(content: string, parse: Parse, isCardUrl?: CardTest): MessageBlocksLayout {
+  const { flow, attachments } = splitMessageSegments(readMessage(content, parse, isCardUrl), isCardUrl);
   const blocks: MessageBlock[] = [];
   let plain: ContentSegment[][] = [];
   let quote: ContentSegment[][] | null = null;
   let rows: ListRow[] | null = null;
+  let marked = 0;
 
   const closeGroups = () => {
     if (quote) blocks.push({ type: "quote", items: joinLines(quote) });
@@ -259,12 +306,13 @@ export function parseMessageBlocks(segments: ContentSegment[], isCardUrl?: CardT
   };
 
   for (const line of splitLines(flow)) {
-    const mark = markOf(line);
+    const mark = marked < MAX_MARKED_LINES ? markOf(line) : null;
     if (!mark) {
       closeGroups();
       plain.push(line);
       continue;
     }
+    marked++;
     closePlain(true);
     if (mark.type === "quote") {
       if (rows) closeGroups();
@@ -279,5 +327,5 @@ export function parseMessageBlocks(segments: ContentSegment[], isCardUrl?: CardT
   }
   closeGroups();
   closePlain(false);
-  return blocks;
+  return { blocks, attachments };
 }

@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { nip19 } from "nostr-tools";
-import { parseContent, type ContentSegment } from "../parseContent";
+import { contentParser, parseContent, type ContentSegment } from "../parseContent";
 import { splitMessageSegments } from "../messageLayout";
-import { parseMessageBlocks, type MessageBlock } from "../messageBlocks";
+import { MAX_LINKS, MAX_MARKED_LINES, parseMessageBlocks, type MessageBlock } from "../messageBlocks";
 
 /**
  * Every case starts from a message as typed and goes through `parseContent`,
@@ -13,6 +13,10 @@ import { parseMessageBlocks, type MessageBlock } from "../messageBlocks";
 const PK = "a".repeat(64);
 const npub = nip19.npubEncode(PK);
 
+/** The message's blocks, and what is drawn below them. */
+const read = (content: string, isCardUrl?: (url: string) => boolean, emoji?: string[][]) =>
+  parseMessageBlocks(content, contentParser(emoji), isCardUrl);
+
 function show(items: ContentSegment[]): string {
   return items
     .map((item) => {
@@ -20,7 +24,7 @@ function show(items: ContentSegment[]): string {
         case "text":
           return item.text;
         case "link":
-          return `<${item.label}|${item.url}|${item.host}${item.path ? `|${item.path}` : ""}>`;
+          return `<${show(item.label)}|${item.url}|${item.host}${item.path ? `|${item.path}` : ""}>`;
         case "url":
           return `{${item.url}}`;
         case "hashtag":
@@ -33,8 +37,8 @@ function show(items: ContentSegment[]): string {
 }
 
 /** One line per block: its type, then what it holds. */
-function outline(content: string, isCardUrl?: (url: string) => boolean): string[] {
-  return parseMessageBlocks(parseContent(content), isCardUrl).map((block: MessageBlock) => {
+function outline(content: string, isCardUrl?: (url: string) => boolean, emoji?: string[][]): string[] {
+  return read(content, isCardUrl, emoji).blocks.map((block: MessageBlock) => {
     switch (block.type) {
       case "heading":
         return `h${block.level} ${show(block.items)}`;
@@ -53,12 +57,11 @@ function outline(content: string, isCardUrl?: (url: string) => boolean): string[
 describe("a message without block marks", () => {
   it("is one text block holding exactly the message's flow", () => {
     const content = `hello nostr:${npub}\n\nsecond **paragraph** https://example.com/a ok #tag`;
-    const segments = parseContent(content);
-    expect(parseMessageBlocks(segments)).toEqual([{ type: "text", items: splitMessageSegments(segments).flow }]);
+    expect(read(content).blocks).toEqual([{ type: "text", items: splitMessageSegments(parseContent(content)).flow }]);
   });
 
   it("is nothing at all when the message is only a picture", () => {
-    expect(parseMessageBlocks(parseContent("https://cdn.example.com/a.jpg"))).toEqual([]);
+    expect(read("https://cdn.example.com/a.jpg").blocks).toEqual([]);
   });
 });
 
@@ -163,6 +166,21 @@ describe("code blocks", () => {
     expect(outline(`before\n${code}\nafter`)).toEqual([`text before\n${code}\nafter`]);
   });
 
+  it("are left whole when they hold an address or a #word", () => {
+    const sh = "```sh\ncurl -O https://example.com/a.sh\n# run it\n- x\nbash a.sh\n```";
+    expect(outline(`# Install\n${sh}\n- done`)).toEqual(["h1 Install", `text ${sh}`, "list • done"]);
+    const c = "```c\n#include <stdio.h>\n# define X 1\n> y\n```";
+    expect(outline(c)).toEqual([`text ${c}`]);
+    // Nor is anything in them lifted out, masked or read as a mention.
+    const mixed = `\`\`\`\n- [a](https://example.com/x) https://cdn.example.com/a.jpg nostr:${npub}\n\`\`\``;
+    expect(outline(mixed)).toEqual([`text ${mixed}`]);
+    expect(read(mixed).attachments).toEqual([]);
+  });
+
+  it("only between two fences: one that is never closed is text", () => {
+    expect(outline("```\n# Title")).toEqual(["text ```", "h1 Title"]);
+  });
+
   it("do not stop a heading above them", () => {
     expect(outline("## Run\n```sh\n# comment\nls\n```")).toEqual(["h2 Run", "text ```sh\n# comment\nls\n```"]);
   });
@@ -181,6 +199,58 @@ describe("masked links", () => {
     }
   });
 
+  it("leaves the text right after a link as it was typed", () => {
+    expect(outline("see [this](https://example.com/a)\u2014it is new")).toEqual([
+      "text see <this|https://example.com/a|example.com>\u2014it is new",
+    ]);
+    expect(outline("[公式サイト](https://example.com/a)を見てください")).toEqual([
+      "text <公式サイト|https://example.com/a|example.com>を見てください",
+    ]);
+    expect(outline("[gh](https://github.com)!")).toEqual(["text <gh|https://github.com/|github.com>!"]);
+    expect(outline(`[a](https://example.com/a)#tag [b](https://example.com/b)nostr:${npub}`)).toEqual([
+      "text <a|https://example.com/a|example.com>#tag <b|https://example.com/b|example.com><mention>",
+    ]);
+  });
+
+  it("reads links with nothing between them", () => {
+    expect(outline("[Mac](https://github.com/a/b)/[Windows](https://example.com/w)")).toEqual([
+      "text <Mac|https://github.com/a/b|github.com>/<Windows|https://example.com/w|example.com>",
+    ]);
+    expect(outline("[EN](https://example.com/en)|[FR](https://example.com/fr)[DE](https://example.com/de)")).toEqual([
+      "text <EN|https://example.com/en|example.com>|<FR|https://example.com/fr|example.com><DE|https://example.com/de|example.com>",
+    ]);
+  });
+
+  it("takes a number, a hashtag, a mention and an emoji in the label", () => {
+    expect(outline("see [PR #301](https://github.com/a/b) ok")).toEqual([
+      "text see <PR #301|https://github.com/a/b|github.com> ok",
+    ]);
+    expect(outline("[about #music](https://example.com/m)")).toEqual(["text <about #music|https://example.com/m|example.com>"]);
+    expect(outline(`[ask nostr:${npub} here](https://example.com/m)`)).toEqual([
+      "text <ask <mention> here|https://example.com/m|example.com>",
+    ]);
+    const emoji = [["emoji", "wave", "https://cdn.example.com/wave.png"]];
+    expect(outline("[hi :wave:](https://example.com/m)", undefined, emoji)).toEqual([
+      "text <hi <custom-emoji>|https://example.com/m|example.com>",
+    ]);
+    // Words again, so that a mark around them still finds both of its ends.
+    expect(read("[**PR #301**](https://github.com/a/b)").blocks).toMatchObject([
+      { items: [{ label: [{ type: "text", text: "**PR #301**" }] }] },
+    ]);
+  });
+
+  it("does not put a shared post inside a link", () => {
+    const note = `nostr:${nip19.noteEncode("b".repeat(64))}`;
+    expect(outline(`[${note}](https://example.com/m)`)).toEqual(["text []({https://example.com/m})"]);
+    expect(read(`[${note}](https://example.com/m)`).attachments).toMatchObject([{ type: "event-ref" }]);
+  });
+
+  it("lifts out what the message shows below its text, once", () => {
+    const { blocks, attachments } = read("[a cat](https://cdn.example.com/a.jpg)\u2014mine, [b](https://example.com/b)");
+    expect(blocks).toMatchObject([{ items: [{ text: "a cat\u2014mine, " }, { type: "link" }] }]);
+    expect(attachments).toMatchObject([{ type: "image", url: "https://cdn.example.com/a.jpg" }]);
+  });
+
   it("keeps brackets that belong to the URL", () => {
     const wiki = "https://en.wikipedia.org/wiki/Nostr_(protocol)";
     expect(outline(`[wiki](${wiki})`)).toEqual([`text <wiki|${wiki}|en.wikipedia.org>`]);
@@ -194,11 +264,11 @@ describe("masked links", () => {
   });
 
   it("gives the host as the browser reads it", () => {
-    const [ascii] = parseMessageBlocks(parseContent("[x](https://GitHub.COM/a)"));
-    expect(ascii).toMatchObject({ items: [{ type: "link", label: "x", host: "github.com" }] });
+    const [ascii] = read("[x](https://GitHub.COM/a)").blocks;
+    expect(ascii).toMatchObject({ items: [{ type: "link", host: "github.com" }] });
     // A look-alike name is shown in its encoded form, which cannot pass for another.
-    const [idn] = parseMessageBlocks(parseContent("[x](https://bücher.example/a)"));
-    expect(idn).toMatchObject({ items: [{ type: "link", label: "x", host: "xn--bcher-kva.example" }] });
+    const [idn] = read("[x](https://bücher.example/a)").blocks;
+    expect(idn).toMatchObject({ items: [{ type: "link", host: "xn--bcher-kva.example" }] });
   });
 
   it("never covers one address with another", () => {
@@ -210,7 +280,7 @@ describe("masked links", () => {
     ]);
     // An http address in the label is read by the parser as part of one long
     // URL, as before: there is no label left to mask anything with.
-    const blocks = parseMessageBlocks(parseContent("[https://github.com/login](https://evil.example/x)"));
+    const { blocks } = read("[https://github.com/login](https://evil.example/x)");
     expect(blocks).toHaveLength(1);
     expect(JSON.stringify(blocks)).not.toContain('"link"');
   });
@@ -224,10 +294,10 @@ describe("masked links", () => {
 
   it("opens a link to the platform's own pages in the app", () => {
     const profile = `https://thewired.app/profile/${npub}`;
-    const [block] = parseMessageBlocks(parseContent(`[her profile](${profile})`));
+    const [block] = read(`[her profile](${profile})`).blocks;
     expect(block).toEqual({
       type: "text",
-      items: [{ type: "link", url: profile, label: "her profile", host: "thewired.app", path: `/profile/${PK}` }],
+      items: [{ type: "link", url: profile, label: [{ type: "text", text: "her profile" }], host: "thewired.app", path: `/profile/${PK}` }],
     });
   });
 
@@ -245,6 +315,31 @@ describe("masked links", () => {
     expect(outline(`watch [this video](${yt}) tonight`)).toEqual(["text watch this video tonight"]);
     const card = "https://music.example/album/1";
     expect(outline(`hear [the album](${card})`, (url) => url === card)).toEqual(["text hear the album"]);
+  });
+});
+
+describe("limits", () => {
+  it("masks a bounded number of links, and still reads code after them", () => {
+    const link = "[a](https://example.com/b) ";
+    const { blocks } = read(`${link.repeat(MAX_LINKS + 5)}\n\`\`\`\n# https://example.com/c\n\`\`\``);
+    expect(blocks).toHaveLength(1);
+    const items = blocks[0].type === "text" ? blocks[0].items : [];
+    expect(items.filter((item) => item.type === "link")).toHaveLength(MAX_LINKS);
+    expect(show(items).endsWith("```\n# https://example.com/c\n```")).toBe(true);
+  });
+
+  it("leaves a link with a very long label or address as typed", () => {
+    const has = (content: string) => JSON.stringify(read(content).blocks).includes('"link"');
+    expect(has(`[a](https://example.com/${"b".repeat(4000)})`)).toBe(true);
+    expect(has(`[a](https://example.com/${"b".repeat(4200)})`)).toBe(false);
+    expect(has(`[${"a".repeat(500)}](https://example.com/b)`)).toBe(true);
+    expect(has(`[${"a".repeat(501)}](https://example.com/b)`)).toBe(false);
+  });
+
+  it("draws a bounded number of lines as blocks and the rest as text", () => {
+    const { blocks } = read("- a\n".repeat(MAX_MARKED_LINES + 5));
+    expect(blocks.map((block) => block.type)).toEqual(["list", "text"]);
+    expect(blocks[0].type === "list" && blocks[0].rows).toHaveLength(MAX_MARKED_LINES);
   });
 });
 
