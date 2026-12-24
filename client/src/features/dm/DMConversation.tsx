@@ -284,12 +284,13 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
 
   const handleEditSubmit = useCallback(
     async (message: DMMessageType, newContent: string) => {
+      setEditingMessage(null);
       try {
         const rumorId = message.rumorId ?? message.wrapId;
         await editDM(partnerPubkey, rumorId, newContent, message.createdAt);
-        setEditingMessage(null);
       } catch (err) {
         console.error("Failed to edit DM:", err);
+        setEditingMessage((now) => now ?? message);
       }
     },
     [partnerPubkey],
