@@ -32,7 +32,12 @@ interface IdentityState {
   followListCreatedAt: number;
   muteListCreatedAt: number;
   pinnedNotesCreatedAt: number;
+  /** When `relayList` was signed. 0: which relays the person uses is not known;
+   *  the list is at best the one kept on this computer. 1: they have none. */
   relayListCreatedAt: number;
+  /** The relays that have answered the login's search for the relay list. While
+   *  one is missing, "not found" does not mean "there is none". */
+  relayListAnsweredBy: string[];
   dmRelayList: string[];
   dmRelayListCreatedAt: number;
   /** All stored accounts (for multi-account switching) */
@@ -56,6 +61,7 @@ const initialState: IdentityState = {
   muteListCreatedAt: 0,
   pinnedNotesCreatedAt: 0,
   relayListCreatedAt: 0,
+  relayListAnsweredBy: [],
   dmRelayList: [],
   dmRelayListCreatedAt: 0,
   accounts: [],
@@ -99,6 +105,9 @@ export const identitySlice = createSlice({
       if (action.payload.createdAt < state.relayListCreatedAt) return;
       state.relayList = action.payload.entries;
       state.relayListCreatedAt = action.payload.createdAt;
+    },
+    relayListAnswered(state, { payload: url }: PayloadAction<string>) {
+      if (!state.relayListAnsweredBy.includes(url)) state.relayListAnsweredBy.push(url);
     },
     setDMRelayList(
       state,
@@ -176,6 +185,7 @@ export const {
   setProfile,
   markProfileChecked,
   setRelayList,
+  relayListAnswered,
   setDMRelayList,
   setFollowList,
   setMuteList,

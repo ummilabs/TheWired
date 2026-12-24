@@ -216,6 +216,11 @@ vi.mock("@/lib/nostr/eventPipeline", async (orig) => ({
   processIncomingEvent: async () => {},
   flushEventPipeline: () => {},
 }));
+// The events here carry no real signature.
+vi.mock("@/lib/nostr/verifyEvent", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nostr/verifyEvent")>()),
+  verifyEventSync: () => true,
+}));
 vi.mock("@/lib/nostr/verifyWorkerBridge", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/verifyWorkerBridge")>()),
   verifyBridge: {
@@ -1335,15 +1340,17 @@ describe("relay list bootstrap (kind 10002)", () => {
     const s = relayListSub();
     const urls = s.relayUrls ?? [];
     for (const url of urls.slice(0, -1)) s.onEOSE?.("s", url);
-    expect(take()).toEqual([]);
+    vi.advanceTimersByTime(60_000); // the last one may be the one that has the list
+    await settle();
+    expect(take().filter((l) => /setRelayList|reconcileUserRelays/.test(l))).toEqual([]);
     s.onEOSE?.("s", urls[urls.length - 1]);
+    await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
+        "dispatch identity/relayListAnswered "wss://nos.lol"",
         "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
       ]
     `);
-    vi.advanceTimersByTime(10_000); // the timeout was cleared: nothing settles twice
-    expect(take().filter((l) => /setRelayList|reconcileUserRelays/.test(l))).toEqual([]);
   });
 
   it("with a cached list and no fresh event, the timeout prunes bootstrap relays that step 5 deliberately kept", async () => {
@@ -1358,7 +1365,6 @@ describe("relay list bootstrap (kind 10002)", () => {
     vi.advanceTimersByTime(1);
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setRelayList {"entries":[{"url":"wss://mine.example","mode":"read+write"}],"createdAt":1}",
         "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"}], {"pruneBootstrap":true})",
         "dispatch identity/setKnownFollowers []",
       ]
@@ -1506,7 +1512,6 @@ describe("own user data, followers and the gift-wrap subscription", () => {
       [
         "dispatch identity/setKnownFollowers ["#c4f"]",
         "dispatch identity/addKnownFollower "#a17"",
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
       ]
     `);
   });
@@ -1519,7 +1524,6 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     vi.advanceTimersByTime(10_000);
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
         "dispatch identity/setKnownFollowers ["#c4f"]",
       ]
     `);

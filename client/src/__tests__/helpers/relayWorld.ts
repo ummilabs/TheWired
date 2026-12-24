@@ -1,0 +1,236 @@
+import { vi } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
+import { relayManager } from "@/lib/nostr/relayManager";
+import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
+import { isNewerEvent, isReplaceable } from "@/lib/nostr/replaceable";
+import type { NostrEvent, NostrFilter } from "@/types/nostr";
+
+/**
+ * Relays at the other end of a fake WebSocket, for tests that run the real
+ * `relayManager`: connecting, backoff, reconnects and the send queue are the
+ * app's own. A relay keeps what it is given (of a replaceable event the newest
+ * copy, as NIP-01 says) and answers requests. How it fails is set by the test.
+ *
+ * Needs fake timers: every answer takes `lag` milliseconds.
+ */
+
+type Mood =
+  | "well"
+  /** Accepts the connection and never says anything. */
+  | "silent"
+  /** Refuses the connection. */
+  | "down"
+  /** The connection neither opens nor fails. */
+  | "hanging";
+
+const matches = (event: NostrEvent, { kinds, authors }: NostrFilter) =>
+  (!kinds || kinds.includes(event.kind)) && (!authors || authors.includes(event.pubkey));
+
+export class WorldRelay {
+  mood: Mood = "well";
+  /** How long connecting takes, and every answer. */
+  lag = 20;
+  /** How much longer the answer to a request takes. */
+  thinksFor = 0;
+  /** Answers every event with `OK false` and this text. */
+  refuses: string | null = null;
+  /** Turns this many events away with `rate-limited:` first. */
+  busyFor = 0;
+  /** Closes every request with this text instead of answering it. */
+  closesRequests: string | null = null;
+  /** False: keeps events without confirming them. */
+  confirms = true;
+  /** Runs when an event has arrived, before it is kept. A connection cut here
+   *  takes the event with it. */
+  onEvent: ((event: NostrEvent) => void) | null = null;
+  /** Everything that was sent here. */
+  readonly received: NostrEvent[] = [];
+  requests = 0;
+  dials = 0;
+  private kept: NostrEvent[] = [];
+  private readonly sockets = new Set<WorldSocket>();
+
+  constructor(readonly url: string) {}
+
+  copy(kind: number): NostrEvent | undefined {
+    return this.kept.find((event) => event.kind === kind);
+  }
+
+  /** Another device or app saves here. Open requests are told. */
+  hold(...events: NostrEvent[]): this {
+    for (const event of events) this.keep(event);
+    return this;
+  }
+
+  /** Cut every connection. */
+  cut(): void {
+    for (const socket of [...this.sockets]) socket.lost();
+  }
+
+  /** The other end has said goodbye, and the browser has not told the app yet. */
+  closing(): void {
+    for (const socket of this.sockets) socket.readyState = WorldSocket.CLOSING;
+  }
+
+  dialed(socket: WorldSocket): void {
+    this.dials++;
+    if (this.mood === "hanging") return;
+    setTimeout(() => {
+      if (socket.readyState !== WorldSocket.CONNECTING) return;
+      if (this.mood === "down") return socket.lost();
+      this.sockets.add(socket);
+      socket.readyState = WorldSocket.OPEN;
+      socket.onopen?.();
+    }, this.lag);
+  }
+
+  hungUp(socket: WorldSocket): void {
+    this.sockets.delete(socket);
+  }
+
+  hear(socket: WorldSocket, [type, ...rest]: unknown[]): void {
+    if (this.mood === "silent") return;
+    if (type === "CLOSE") socket.requests.delete(rest[0] as string);
+    else if (type === "REQ") this.asked(socket, rest as [string, ...NostrFilter[]]);
+    else if (type === "EVENT") this.given(socket, rest[0] as NostrEvent);
+  }
+
+  private asked(socket: WorldSocket, [id, ...filters]: [string, ...NostrFilter[]]): void {
+    this.requests++;
+    this.answer(socket, () => {
+      if (this.closesRequests !== null) return socket.say(["CLOSED", id, this.closesRequests]);
+      socket.requests.set(id, filters);
+      for (const event of this.kept) {
+        if (filters.some((filter) => matches(event, filter))) socket.say(["EVENT", id, event]);
+      }
+      socket.say(["EOSE", id]);
+    }, this.thinksFor);
+  }
+
+  private given(socket: WorldSocket, event: NostrEvent): void {
+    this.received.push(event);
+    this.onEvent?.(event);
+    if (!this.sockets.has(socket)) return;
+    const isBusy = this.busyFor > 0;
+    if (isBusy) this.busyFor--;
+    const reason = isBusy ? "rate-limited: slow down" : this.refuses;
+    if (reason === null) this.keep(event);
+    if (this.confirms) this.answer(socket, () => socket.say(["OK", event.id, reason === null, reason ?? ""]));
+  }
+
+  /** `say` after the lag, if the connection still stands. */
+  private answer(socket: WorldSocket, say: () => void, later = 0): void {
+    setTimeout(() => {
+      if (this.sockets.has(socket) && this.mood === "well") say();
+    }, this.lag + later);
+  }
+
+  private keep(event: NostrEvent): void {
+    const isSame = (other: NostrEvent) => other.kind === event.kind && other.pubkey === event.pubkey;
+    if (isReplaceable(event.kind)) {
+      if (this.kept.some((other) => isSame(other) && !isNewerEvent(event, other))) return;
+      this.kept = this.kept.filter((other) => !isSame(other));
+    }
+    this.kept.push(event);
+    for (const socket of this.sockets) {
+      for (const [id, filters] of socket.requests) {
+        if (filters.some((filter) => matches(event, filter))) {
+          this.answer(socket, () => socket.say(["EVENT", id, event]));
+        }
+      }
+    }
+  }
+}
+
+class WorldSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  readyState = WorldSocket.CONNECTING;
+  readonly requests = new Map<string, NostrFilter[]>();
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  constructor(private readonly relay: WorldRelay) {
+    relay.dialed(this);
+  }
+
+  send(data: string): void {
+    if (this.readyState === WorldSocket.OPEN) this.relay.hear(this, JSON.parse(data) as unknown[]);
+  }
+
+  say(frame: unknown[]): void {
+    this.onmessage?.({ data: JSON.stringify(frame) });
+  }
+
+  close(): void {
+    this.readyState = WorldSocket.CLOSED;
+    this.relay.hungUp(this);
+  }
+
+  lost(): void {
+    this.close();
+    this.onerror?.();
+    this.onclose?.();
+  }
+}
+
+export interface RelayWorld {
+  relay(url: string): WorldRelay;
+  close(): void;
+}
+
+/** From here on every WebSocket of the app ends at a WorldRelay. */
+export function relayWorld(): RelayWorld {
+  const relays = new Map<string, WorldRelay>();
+  const relay = (url: string) => {
+    const key = normalizeRelayUrl(url) ?? url;
+    let found = relays.get(key);
+    if (!found) relays.set(key, (found = new WorldRelay(key)));
+    return found;
+  };
+  // Put back by hand: `vi.unstubAllGlobals()` would also take away what the
+  // test setup has stubbed.
+  const { WebSocket, fetch } = globalThis;
+  Object.assign(globalThis, {
+    WebSocket: class extends WorldSocket {
+      constructor(url: string) {
+        super(relay(url));
+      }
+    },
+    // The relays' information documents: none.
+    fetch: () => Promise.reject(new Error("offline")),
+  });
+  // The jitter of the backoff.
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  relayManager.disconnectAll();
+  return {
+    relay,
+    close() {
+      relayManager.disconnectAll();
+      random.mockRestore();
+      Object.assign(globalThis, { WebSocket, fetch });
+    },
+  };
+}
+
+/** Let this much time go by. What the disk and the relays have to do gets done
+ *  meanwhile. */
+export const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+/** A person with a throwaway key. */
+export function person() {
+  const secret = generateSecretKey();
+  return {
+    pubkey: getPublicKey(secret),
+    /** As it comes from a relay: without the mark nostr-tools leaves on what
+     *  it has signed itself. */
+    sign: (event: { kind: number; tags?: string[][]; content?: string; created_at: number }): NostrEvent =>
+      JSON.parse(JSON.stringify(finalizeEvent({ tags: [], content: "", ...event }, secret))) as NostrEvent,
+  };
+}
+
+export type Person = ReturnType<typeof person>;

@@ -134,8 +134,9 @@ class RelayManagerImpl {
     priority?: SubClass;
   }>();
 
-  /** Per-event-id callbacks for publish confirmation (used by publishWithConfirmation) */
-  private publishOKCallbacks = new Map<string, (relayUrl: string, success: boolean, message: string) => void>();
+  /** Per-event-id callbacks for publish confirmation. More than one while the
+   *  same event goes to further relays before the first have all answered. */
+  private publishOKCallbacks = new Map<string, Set<PublishOKCallback>>();
 
   /** Relays we must NOT auto-answer NIP-42 AUTH for (AUTH-privacy). Connecting to
    *  a relay and signing its challenge reveals the user's pubkey; for relays the
@@ -246,7 +247,7 @@ class RelayManagerImpl {
       },
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
-        this.publishOKCallbacks.get(eventId)?.(relayUrl, success, message);
+        this.publishOKCallbacks.get(eventId)?.forEach((cb) => cb(relayUrl, success, message));
         if (!success) this.noteWrapRefusal(eventId, relayUrl, message);
       },
       onStatusChange: (relayUrl, status, error) => {
@@ -1003,6 +1004,16 @@ class RelayManagerImpl {
     this.userRelayUrls = new Set(newMap.keys());
   }
 
+  /** Hear the relays' answers to one event. Returns how to stop. */
+  private onPublishOK(eventId: string, cb: PublishOKCallback): () => void {
+    const callbacks = this.publishOKCallbacks.get(eventId) ?? new Set();
+    this.publishOKCallbacks.set(eventId, callbacks.add(cb));
+    return () => {
+      callbacks.delete(cb);
+      if (callbacks.size === 0 && this.publishOKCallbacks.get(eventId) === callbacks) this.publishOKCallbacks.delete(eventId);
+    };
+  }
+
   /**
    * Publish an event and wait for OK responses from relays.
    * Resolves with relay responses when all relays respond or timeout.
@@ -1031,11 +1042,11 @@ class RelayManagerImpl {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.publishOKCallbacks.delete(event.id);
+        stopListening();
         resolve(results);
       };
 
-      this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+      const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
         if (!pending.has(relayUrl)) return;
         results.push({ relayUrl, success, message });
         pending.delete(relayUrl);
@@ -1064,19 +1075,24 @@ class RelayManagerImpl {
    * `outcome` settles later — when every target answered, or at the timeout —
    * with each target's verdict, so a caller can see that the platform relay
    * refused even though another relay accepted (no push will follow).
+   *
+   * `live` is for an event that must not arrive late (ownListRelays): it is
+   * asked before every send to a relay, the ones after a rate limit included.
    */
   publishTracked(
     event: NostrEvent,
     targets?: string[],
-    opts: { timeout?: number; countAs?: string[] } = {},
+    opts: { timeout?: number; countAs?: string[]; live?: (relayUrl: string) => boolean } = {},
   ): TrackedPublish {
     this.trackWrap(event);
     const timeout = opts.timeout ?? 10_000;
-    const relays = targets
+    const { live } = opts;
+    const relays = (targets
       ? targets
           .map((url) => this.connections.get(this.key(url)))
           .filter((c): c is RelayConnection => !!c)
-      : this.getWriteRelays();
+      : this.getWriteRelays()
+    ).filter((c) => !live || live(c.url));
     if (relays.length === 0) {
       return { sent: 0, accepted: Promise.resolve(null), outcome: Promise.resolve({ acceptedBy: null, byRelay: {} }) };
     }
@@ -1109,14 +1125,14 @@ class RelayManagerImpl {
     const finishAll = () => {
       clearTimeout(timer);
       for (const t of retryTimers) clearTimeout(t);
-      this.publishOKCallbacks.delete(event.id);
+      stopListening();
       settleAccepted(null);
       resolveOutcome({ acceptedBy, byRelay: { ...byRelay } });
     };
     // No relay whose OK could count is even a target: it can never be sent.
     if (waiting.size === 0) settleAccepted(null);
 
-    this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+    const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
       if (byRelay[relayUrl] !== "silent") return; // not a target, or answered already
       if (success || message.startsWith("duplicate:")) {
         byRelay[relayUrl] = "accepted";
@@ -1127,7 +1143,7 @@ class RelayManagerImpl {
         const conn = byUrl.get(relayUrl)!;
         const t = setTimeout(() => {
           retryTimers.delete(t);
-          conn.publish(event);
+          if (!live || live(relayUrl)) conn.publish(event);
         }, PUBLISH_RATE_LIMITED_BASE_MS * 2 ** (n - 1));
         retryTimers.add(t);
         return; // still waiting on this relay
@@ -1199,6 +1215,8 @@ export interface TrackedPublish {
   accepted: Promise<string | null>;
   outcome: Promise<PublishOutcome>;
 }
+
+type PublishOKCallback = (relayUrl: string, success: boolean, message: string) => void;
 
 /** `OK false rate-limited:` re-sends inside publishTracked's window (§7.7). */
 const PUBLISH_RATE_LIMITED_RE = /^rate-limited\s*:/i;
