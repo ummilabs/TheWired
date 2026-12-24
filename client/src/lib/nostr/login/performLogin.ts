@@ -20,6 +20,7 @@ import { BOOTSTRAP_RELAYS, PROFILE_RELAYS } from "../constants";
 import { loadDMState, startDMPersistence } from "../../../features/dm/dmPersistence";
 import { loadDMReadState, startDMReadStateSync } from "../../../features/dm/dmReadState";
 import { loadFriendRequestState, startFriendRequestPersistence } from "../friendRequestPersistence";
+import { settleSavedRooms } from "../dmPlacement";
 import { loadNotificationState, startNotificationPersistence } from "../../../features/notifications/notificationPersistence";
 import { startBackgroundChatSubs } from "../groupSubscriptions";
 import { publishOutbox } from "../publishOutbox";
@@ -206,6 +207,9 @@ export async function performLogin(
   // Step 7f-b: Load persisted friend requests from IndexedDB
   await loadFriendRequestState();
   loginState.cleanupFriendRequestPersistence = startFriendRequestPersistence();
+  // Whose keys are known has been loaded: rooms that an earlier version saved
+  // are sorted by the rules now, before new messages arrive.
+  await settleSavedRooms();
 
   // Step 7f-c: Notification state already loaded in step 7d-b (before relay subs).
 

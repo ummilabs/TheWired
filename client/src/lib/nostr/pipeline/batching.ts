@@ -9,6 +9,7 @@ import { incrementEventCount, incrementCounts } from "../../../store/slices/rela
 import { trackFeedTimestamp, trackFeedTimestamps } from "../../../store/slices/feedSlice";
 import type { PipelineContext } from "./types";
 import { resetSeenOn } from "../seenOn";
+import { resetPlacement } from "../dmPlacement";
 import { computeSweep } from "./sweep";
 
 export type Batching = ReturnType<typeof createBatching>;
@@ -226,6 +227,7 @@ export function createBatching(ctx: PipelineContext) {
     dedup.clear();
     resetSeenOn();
     deps.decryptQueue.clear(); // drop queued wraps for the previous account
+    resetPlacement();
     authorSetCache.clear();
   }
 

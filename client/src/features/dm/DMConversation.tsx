@@ -290,7 +290,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         await editDM(partnerPubkey, rumorId, newContent, message.createdAt);
       } catch (err) {
         console.error("Failed to edit DM:", err);
-        setEditingMessage((now) => now ?? message);
+        // Back to the box, with what was typed.
+        setEditingMessage((now) => now ?? { ...message, editedContent: newContent });
       }
     },
     [partnerPubkey],

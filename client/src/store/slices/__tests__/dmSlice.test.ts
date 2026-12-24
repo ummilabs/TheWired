@@ -160,7 +160,7 @@ describe("dmSlice", () => {
 
   it.each([
     ["a chat", undefined],
-    ["a room", { participants: [MY_PK, PARTNER_PK, "c".repeat(64)] }],
+    ["a room", { names: [PARTNER_PK, "c".repeat(64)] }],
   ])("in %s, a message of my own says nothing about what I have seen", (_kind, room) => {
     const store = createTestStore();
     store.dispatch(login({ pubkey: MY_PK, signerType: null }));

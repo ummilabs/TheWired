@@ -100,6 +100,7 @@ import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice"
 import { setSpaces, setChannels, setActiveSpace } from "@/store/slices/spacesSlice";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
 import { setActiveConversation } from "@/store/slices/dmSlice";
+import { resetPlacement } from "../dmPlacement";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -194,6 +195,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW_MS);
   store.dispatch(resetAll());
+  resetPlacement();
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
   h.native.group = h.native.layout = h.native.relaySet = false;
   h.unwrap = async () => {
@@ -1325,8 +1327,12 @@ describe("gift wraps", () => {
   });
 
   it("a room message is announced for its room, not for the sender's own chat", async () => {
-    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", "room-1"]] });
-    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
+    const ROOM = hex64(0x700);
+    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", ROOM]] });
+    // It opens the room, so it waits until the backlog has been read.
+    expect(store.getState().notifications.notifications).toEqual([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: ROOM, actorPubkey: PARTNER }]);
   });
 
   it("an edit is passed on with the time it was written, not the time it arrived", async () => {
@@ -1343,6 +1349,7 @@ describe("gift wraps", () => {
 
   it("our own echo and a garbage sender raise nothing; a muted sender is dropped", async () => {
     const hs = harness();
+    store.dispatch(setFollowList({ follows: [PARTNER], createdAt: 5 }));
     const own = await open(hs, { kind: 14, sender: ME, content: "mine", tags: [["p", PARTNER]] });
     const garbage = await open(hs, { kind: 14, sender: "not-a-pubkey", content: "x" });
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: PARTNER }], createdAt: 5 }));

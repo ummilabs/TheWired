@@ -7,7 +7,11 @@ import {
   setDMFlag as coreSetDMFlag,
   setDMExpireAfter as coreSetDMExpireAfter,
   isDMFlagSet,
+  roomAfter,
+  sortDate,
   MUTED_FOREVER,
+  type DMRoom,
+  type DMRoomMessage,
 } from "@ishtarservices/core";
 import type {
   DMExpireAfter,
@@ -38,7 +42,14 @@ export interface DMMessage {
   id: string;
   senderPubkey: string;
   content: string;
+  /** The date it is sorted by: when it was sent, or when it arrived if its own
+   *  date was too far ahead (core's `sortDate`). */
   createdAt: number;
+  /** The date it came with, where that is not `createdAt`. */
+  sentAt?: number;
+  /** The room this message named, although nobody in there had named its
+   *  sender. It moves there when somebody does. */
+  roomClaim?: string;
   wrapId: string;
   /** The rumor ID — used to reference this message for edits/deletes */
   rumorId?: string;
@@ -125,17 +136,14 @@ interface PendingDMReaction {
 /** A conversation row. `pubkey` is the CONVERSATION ID: the peer's pubkey for
  *  1:1, the room id (`g` tag or sorted-participant key) for rooms — the field
  *  name is kept for persistence compatibility. */
-export interface DMContact {
+export interface DMContact extends Partial<DMRoom> {
   pubkey: string;
   lastMessageAt: number;
   lastMessagePreview: string;
   unreadCount: number;
-  /** NIP-17 room (3+ participants or an explicit `g` tag). */
+  /** A conversation of several people. What core's `DMRoom` holds is on the row
+   *  then, so the list of its people is saved together with its messages. */
   isRoom?: boolean;
-  /** Every participant including me (rooms only). */
-  participants?: string[];
-  /** Room title (`subject` tag; last one wins). */
-  subject?: string;
 }
 
 /** Pin / archive / mute / disappearing timers — the v2 read-state record's
@@ -431,16 +439,27 @@ function handleDMReaction(
   }
 }
 
-/** Insert a message in sorted (ascending createdAt) order via binary search */
+/** Oldest first. Messages that arrived with a date too far ahead can share one:
+ *  then the date they came with decides. */
+function byDate(a: DMMessage, b: DMMessage): number {
+  return a.createdAt - b.createdAt || (a.sentAt ?? a.createdAt) - (b.sentAt ?? b.createdAt);
+}
+
+/** Insert a message where its date puts it, via binary search */
 function insertSorted(arr: DMMessage[], msg: DMMessage): void {
   let lo = 0;
   let hi = arr.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (arr[mid].createdAt < msg.createdAt) lo = mid + 1;
+    if (byDate(arr[mid], msg) < 0) lo = mid + 1;
     else hi = mid;
   }
   arr.splice(lo, 0, msg);
+}
+
+/** Keep on a room's row what a message in it says about the room. */
+function takeRoomMessage(contact: DMContact, msg: DMRoomMessage): void {
+  Object.assign(contact, roomAfter(contact.isRoom ? (contact as DMRoom) : undefined, msg), { isRoom: true });
 }
 
 /** Insert a contact in sorted (descending lastMessageAt) order */
@@ -465,11 +484,11 @@ export const dmSlice = createSlice({
         partnerPubkey: string;
         message: DMMessage;
         myPubkey: string;
-              /** Room metadata when the rumor p-tags 3+ participants / carries `g`. */
-        room?: { participants: string[]; subject?: string };
+        /** What a message in a room says about it: whom it names, its title. */
+        room?: Pick<DMRoomMessage, "names" | "subject">;
       }>,
     ) {
-      const { partnerPubkey, message, myPubkey } = action.payload;
+      const { partnerPubkey, message, myPubkey, room } = action.payload;
       const isOwnMessage = message.senderPubkey === myPubkey;
 
       // A relay serving our own wrap back (live or on resync) proves it stored
@@ -483,18 +502,7 @@ export const dmSlice = createSlice({
         }
       }
 
-      // O(1) dedup via lookup map
-      if (state.processedWrapIdSet[message.wrapId]) return;
-      state.processedWrapIds.push(message.wrapId);
-      state.processedWrapIdSet[message.wrapId] = true;
-
-      // Keep processedWrapIds bounded
-      if (state.processedWrapIds.length > 5000) {
-        const evicted = state.processedWrapIds.splice(0, state.processedWrapIds.length - 3000);
-        for (const id of evicted) {
-          delete state.processedWrapIdSet[id];
-        }
-      }
+      if (!markWrapProcessed(state, message.wrapId)) return;
 
       // Add message (secondary dedup: skip if wrapId already in message list,
       // guards against processedWrapIds rolling over on very long histories)
@@ -522,43 +530,87 @@ export const dmSlice = createSlice({
         delete state.pendingControl[anchor];
       }
 
-      // Update contact
-      const contactIdx = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
-      const preview = truncatePreview(message.isDeleted ? "" : (message.editedContent ?? message.content));
+      // Update contact: taken out of the list, and put back where it belongs now
+      const at = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
+      const contact: DMContact =
+        at >= 0 ? state.contacts.splice(at, 1)[0] : { pubkey: partnerPubkey, lastMessageAt: 0, lastMessagePreview: "", unreadCount: 0 };
+      if (message.createdAt >= contact.lastMessageAt) {
+        contact.lastMessageAt = message.createdAt;
+        contact.lastMessagePreview = truncatePreview(message.isDeleted ? "" : (message.editedContent ?? message.content));
+      }
+      // Unread is what is newer than the read cursor, in the open conversation
+      // too: only the view knows whether the message can be seen, and it says
+      // so (markConversationRead).
+      if (isUnread(state, partnerPubkey, message, myPubkey)) contact.unreadCount += 1;
+      if (room) takeRoomMessage(contact, { me: myPubkey, by: message.senderPubkey, at: message.createdAt, ...room });
+      insertContactSorted(state.contacts, contact);
 
-      if (contactIdx >= 0) {
-        const contact = state.contacts[contactIdx];
-        if (message.createdAt >= contact.lastMessageAt) {
-          contact.lastMessageAt = message.createdAt;
-          contact.lastMessagePreview = preview;
+      state.mutationCounter += 1;
+    },
+
+    /** Messages belong in another conversation: a member of a room named the
+     *  person who wrote them, or an id turned out to be somebody's key. With
+     *  `people` it is the conversation itself that goes on as `to`, as the room
+     *  of these people or the chat with the one, and its settings go along. */
+    moveDMs(
+      state,
+      action: PayloadAction<{ from: string; to: string; messages: DMMessage[]; claim?: string; people?: string[] }>,
+    ) {
+      const { from, to, messages, claim, people } = action.payload;
+      const me = state.myPubkey;
+      const source = state.contacts.find((c) => c.pubkey === from);
+      if (!source) return;
+      let target = state.contacts.find((c) => c.pubkey === to);
+      if (!target) {
+        state.contacts.push({ pubkey: to, lastMessageAt: source.lastMessageAt, lastMessagePreview: "", unreadCount: 0 });
+        target = state.contacts[state.contacts.length - 1];
+      }
+      // What was not read there is not read here either.
+      const unread = Math.min(source.unreadCount, messages.filter((m) => isUnread(state, from, m, me)).length);
+      source.unreadCount -= unread;
+      target.unreadCount += unread;
+
+      const plain = original(state)!.messages;
+      const ids = new Set(messages.map((m) => m.wrapId));
+      const without = (id: string) => (plain[id] ?? []).filter((m) => !ids.has(m.wrapId));
+      state.messages[from] = without(from);
+      state.messages[to] = [...without(to), ...messages.map((m) => ({ ...m, roomClaim: claim }))].sort(byDate);
+
+      if (people) {
+        const { openedAt = source.lastMessageAt, subject, subjectAt = openedAt, writers } = source;
+        for (const field of ["isRoom", "participants", "subject", "subjectAt", "openedAt", "since", "writers"] as const) delete source[field];
+        // A room that is there already keeps what it has.
+        if (people.length > 1) Object.assign(target, { isRoom: true, participants: people, subject, subjectAt, openedAt, writers }, { ...target });
+        if (from !== to) {
+          const read = state.lastReadTimestamps;
+          read[to] = Math.max(read[to] ?? 0, read[from] ?? 0);
+          let rec = flagsToRecord(state.flags, {});
+          for (const field of ["pinned", "archived", "muted"] as const) {
+            if (!isDMFlagSet(rec, field, from)) continue;
+            rec = coreSetDMFlag(rec, field, to, true, { until: rec[field][from] });
+            rec = coreSetDMFlag(rec, field, from, false);
+          }
+          const timer = rec.expireAfter[from]?.s;
+          if (timer) rec = coreSetDMExpireAfter(coreSetDMExpireAfter(rec, to, timer), from, 0);
+          state.flags = recordToFlags(rec);
+          for (const map of [read, state.typing, state.unreadDividers]) delete map[from];
+          if (state.activeConversation === from) state.activeConversation = to;
         }
-        // Unread is what is newer than the read cursor, in the open conversation
-        // too: only the view knows whether the message can be seen, and it says
-        // so (markConversationRead).
-        if (isUnread(state, partnerPubkey, message, myPubkey)) contact.unreadCount += 1;
-        if (action.payload.room) {
-          contact.isRoom = true;
-          contact.participants = action.payload.room.participants;
-          if (action.payload.room.subject) contact.subject = action.payload.room.subject;
-        }
-        // Re-sort: remove and re-insert at correct position
-        state.contacts.splice(contactIdx, 1);
-        insertContactSorted(state.contacts, contact);
-      } else {
-        const newContact: DMContact = {
-          pubkey: partnerPubkey,
-          lastMessageAt: message.createdAt,
-          lastMessagePreview: preview,
-          unreadCount: isUnread(state, partnerPubkey, message, myPubkey) ? 1 : 0,
-        };
-        if (action.payload.room) {
-          newContact.isRoom = true;
-          newContact.participants = action.payload.room.participants;
-          if (action.payload.room.subject) newContact.subject = action.payload.room.subject;
-        }
-        insertContactSorted(state.contacts, newContact);
+      } else if (target.isRoom) {
+        for (const m of messages) takeRoomMessage(target, { me: me ?? "", by: m.senderPubkey, names: [m.senderPubkey], at: m.createdAt });
       }
 
+      for (const c of [source, target]) {
+        const msgs = state.messages[c.pubkey];
+        if (msgs.length) c.lastMessageAt = msgs[msgs.length - 1].createdAt;
+        refreshContactPreview(state, c.pubkey);
+        capUnread(state, c, msgs, me);
+      }
+      if (!source.isRoom && !state.messages[from].length) {
+        delete state.messages[from];
+        state.contacts = state.contacts.filter((c) => c.pubkey !== from);
+      }
+      state.contacts.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       state.mutationCounter += 1;
     },
 
@@ -872,26 +924,15 @@ export const dmSlice = createSlice({
       }
     },
 
-    /** Create (or update) a room row before its first message arrives. */
-    upsertRoom(state, action: PayloadAction<{ conversationId: string; participants: string[]; subject?: string }>) {
-      const { conversationId, participants, subject } = action.payload;
-      const existing = state.contacts.find((c) => c.pubkey === conversationId);
-      if (existing) {
-        existing.isRoom = true;
-        existing.participants = participants;
-        if (subject) existing.subject = subject;
-      } else {
-        insertContactSorted(state.contacts, {
-          pubkey: conversationId,
-          lastMessageAt: Math.floor(Date.now() / 1000),
-          lastMessagePreview: "",
-          unreadCount: 0,
-          isRoom: true,
-          participants,
-          subject,
-        });
-        state.messages[conversationId] ??= [];
-      }
+    /** A room made here, before its first message. */
+    addRoom(state, action: PayloadAction<{ conversationId: string; participants: string[]; subject?: string }>) {
+      const { conversationId, participants: names, subject } = action.payload;
+      const me = state.myPubkey ?? "";
+      const at = Math.floor(Date.now() / 1000);
+      const contact: DMContact = { pubkey: conversationId, lastMessageAt: at, lastMessagePreview: "", unreadCount: 0 };
+      takeRoomMessage(contact, { me, by: me, names, subject, at });
+      insertContactSorted(state.contacts, contact);
+      state.messages[conversationId] = [];
       state.mutationCounter += 1;
     },
 
@@ -934,12 +975,15 @@ export const dmSlice = createSlice({
         // and a body that is only an npub or a hex id is a real message
         // (docs/DM_WIRE_CONTRACT.md §1 step 9).
         const cleaned: Record<string, DMMessage[]> = {};
+        const now = Math.floor(Date.now() / 1000);
         for (const [pubkey, msgs] of Object.entries(messages)) {
           const valid = msgs
             .filter((m) => typeof m.content === "string")
-            // What still waited for an answer in the previous session gets none.
             .map((m) => ({
               ...m,
+              // Saved with a date too far ahead: see `sortDate`.
+              ...(sortDate(m.createdAt, now, []) !== m.createdAt && { createdAt: now, sentAt: m.createdAt }),
+              // What still waited for an answer in the previous session gets none.
               ...(m.status === "pending" && { status: "failed" as const }),
               ...(m.unsent && { unsent: m.unsent.map((c) => ({ ...c, failed: true })) }),
             }));
@@ -951,7 +995,14 @@ export const dmSlice = createSlice({
 
         // Rebuild contacts to match cleaned messages
         if (contacts) {
-          state.contacts = contacts.filter((c) => cleaned[c.pubkey]);
+          state.contacts = contacts
+            .filter((c) => cleaned[c.pubkey])
+            .map((c) => ({
+              ...c,
+              lastMessageAt: Math.min(c.lastMessageAt, now),
+              // Earlier versions counted me in.
+              ...(c.participants && { participants: c.participants.filter((p) => p !== state.myPubkey) }),
+            }));
         }
       } else if (contacts) {
         state.contacts = contacts;
@@ -1008,6 +1059,7 @@ export const dmSlice = createSlice({
 
 export const {
   addDMMessage,
+  moveDMs,
   dmSendResolved,
   dmChangeStarted,
   dmChangeSettled,
@@ -1032,5 +1084,5 @@ export const {
   markDMSyncWarning,
   clearDMSyncWarning,
   pruneExpiredDMs,
-  upsertRoom,
+  addRoom,
 } = dmSlice.actions;

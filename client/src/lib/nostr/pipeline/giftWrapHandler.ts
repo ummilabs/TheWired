@@ -1,8 +1,9 @@
 import type { NostrEvent } from "../../../types/nostr";
 import { addDMMessage, editDMMessage, remoteDeleteDMMessage, reactDMMessage, removeDMReaction, setTyping, applyReceipt, markDMWrapProcessed } from "../../../store/slices/dmSlice";
-import { parseDMWire } from "@ishtarservices/core";
+import { parseDMWire, sortDate, type DMPlace } from "@ishtarservices/core";
 import { DM_EXPIRATION_SECONDS } from "@ishtarservices/shared-types";
 import { queueDeliveredReceipt } from "../dmSignals";
+import { notePerson, placeOf, takeInClaimed, whenPlaced } from "../dmPlacement";
 import { unwrapGiftWrap, type UnwrappedDM } from "../giftWrap";
 import { GiftWrapRejectedError } from "@ishtarservices/core";
 import { GIFT_WRAP_ACCEPT_KINDS, KIND_DM_PROJECT_KEY, parseProjectKeyDM } from "../../../features/music/sharedKey/projectKeyDM";
@@ -102,6 +103,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       if (dm.sender !== myPubkey) {
         const muteList = getState().identity.muteList;
         if (muteList.some((m) => m.type === "pubkey" && m.value === dm.sender)) return;
+        notePerson(dm.sender);
       }
 
       // Shared-project key DM: intercepted before parseDMWire (which would drop
@@ -114,6 +116,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       // One parser for the spec form (kind 15 / kind 7 / `e` replies / typing /
       // receipts) and the legacy typed-rumor form (docs/DM_WIRE_CONTRACT.md §2).
       const w = parseDMWire(dm, myPubkey);
+      // Not `w.conversationId`: that is only what the tags say.
+      const conversationId = placeOf(dm, myPubkey).id;
       const nowSec = Math.round(Date.now() / 1000);
       switch (w.type) {
         case "unknown":
@@ -142,7 +146,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "edit":
           dispatch(
             editDMMessage({
-              partnerPubkey: w.conversationId,
+              partnerPubkey: conversationId,
               rumorId: w.targetRumorId,
               newContent: w.content,
               editedAt: dm.createdAt,
@@ -155,7 +159,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "delete":
           dispatch(
             remoteDeleteDMMessage({
-              partnerPubkey: w.conversationId,
+              partnerPubkey: conversationId,
               rumorId: w.targetRumorId,
               senderPubkey: dm.sender,
               wrapId: dm.wrapId,
@@ -165,7 +169,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "reaction":
           dispatch(
             reactDMMessage({
-              partnerPubkey: w.conversationId,
+              partnerPubkey: conversationId,
               rumorId: w.targetRumorId,
               emoji: w.emoji,
               reactorPubkey: dm.sender,
@@ -176,7 +180,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "reaction_remove":
           dispatch(
             removeDMReaction({
-              partnerPubkey: w.conversationId,
+              partnerPubkey: conversationId,
               rumorId: w.targetRumorId,
               emoji: w.emoji,
               reactorPubkey: dm.sender,
@@ -190,14 +194,14 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
           // not turn a stale typing wrap into a phantom "typing…".
           if (nowSec - dm.createdAt > DM_EXPIRATION_SECONDS.typing) return;
           if (dm.sender !== myPubkey) {
-            dispatch(setTyping({ conversationId: w.conversationId, pubkey: dm.sender, until: nowSec + 6 }));
+            dispatch(setTyping({ conversationId, pubkey: dm.sender, until: nowSec + 6 }));
           }
           return;
         case "receipt":
           if (dm.sender !== myPubkey) {
             dispatch(
               applyReceipt({
-                conversationId: w.conversationId,
+                conversationId,
                 rumorIds: w.rumorIds,
                 status: w.status,
                 from: dm.sender,
@@ -211,54 +215,51 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
           break;
       }
 
-      const isOwnMessage = dm.sender === myPubkey;
-      const partnerPubkey = w.conversationId;
+      const file = (place: DMPlace): void => {
+        const { messages, processedWrapIdSet } = getState().dm;
+        // Checked BEFORE the dispatch: a wrap that was processed already (e.g.
+        // restored from IndexedDB, and served once more) is no news.
+        const isNews = dm.sender !== myPubkey && !processedWrapIdSet[dm.wrapId];
+        // NIP-17: the rumor's created_at IS the real send time.
+        // Only the seal and gift wrap timestamps are randomized for privacy.
+        const createdAt = sortDate(dm.createdAt, nowSec, messages[place.id] ?? []);
 
-      // Reject if the 1:1 partner pubkey is invalid (corrupted decryption
-      // artifact). Room ids are a `g` value or a sorted-participant key.
-      if (!w.isRoom && (!HEX64_RE.test(partnerPubkey) || (partnerPubkey === myPubkey && !isOwnMessage))) {
-        return;
-      }
+        dispatch(
+          addDMMessage({
+            partnerPubkey: place.id,
+            myPubkey,
+            message: {
+              id: dm.wrapId,
+              senderPubkey: dm.sender,
+              content: w.type === "text" ? w.content : "",
+              createdAt,
+              sentAt: createdAt === dm.createdAt ? undefined : dm.createdAt,
+              roomClaim: place.kind === "person" ? place.claims : undefined,
+              wrapId: dm.wrapId,
+              rumorId: dm.rumorId,
+              replyToWrapId: w.replyTo,
+              emojiTags: w.type === "text" && w.emojiTags.length > 0 ? w.emojiTags : undefined,
+              kind: w.type === "file" ? 15 : 14,
+              attachment: w.type === "file" ? w.file : undefined,
+              wrapCreatedAt: event.created_at,
+              expiresAt: w.expiration,
+            },
+            room: place.kind === "room" ? { names: place.names, subject: w.subject } : undefined,
+          }),
+        );
+        if (place.kind === "room") takeInClaimed(place.id);
 
-      // Snapshot DM state BEFORE dispatch so we can gate the notification on
-      // whether this wrap was already processed (e.g. restored from IndexedDB).
-      const dmState = getState().dm;
-      const alreadyProcessed = !!dmState.processedWrapIdSet[dm.wrapId];
-
-      // NIP-17: the rumor's created_at IS the real send time.
-      // Only the seal and gift wrap timestamps are randomized for privacy.
-      const displayTimestamp = dm.createdAt;
-
-      dispatch(
-        addDMMessage({
-          partnerPubkey,
-          myPubkey,
-          message: {
-            id: dm.wrapId,
-            senderPubkey: dm.sender,
-            content: w.type === "text" ? w.content : "",
-            createdAt: displayTimestamp,
-            wrapId: dm.wrapId,
-            rumorId: dm.rumorId,
-            replyToWrapId: w.replyTo,
-            emojiTags: w.type === "text" && w.emojiTags.length > 0 ? w.emojiTags : undefined,
-            kind: w.type === "file" ? 15 : 14,
-            attachment: w.type === "file" ? w.file : undefined,
-            wrapCreatedAt: event.created_at,
-            expiresAt: w.expiration,
-          },
-          room: w.isRoom ? { participants: w.participants, subject: w.subject } : undefined,
-        }),
-      );
-
-      if (!isOwnMessage && !alreadyProcessed) {
-        // Delivered receipt (friends only, batched; docs/DM_WIRE_CONTRACT.md §2).
-        queueDeliveredReceipt(partnerPubkey, dm.rumorId);
-        // Only for genuinely new incoming messages: no spurious notifications on
-        // app reload when old wraps are re-fetched from relays.
-        const text = w.type === "text" ? w.content : "Sent an attachment";
-        evaluateDMNotification(dm.sender, text, partnerPubkey, dm.createdAt, dm.rumorId, w.expiration);
-      }
+        if (isNews) {
+          // Delivered receipt (friends only, batched; docs/DM_WIRE_CONTRACT.md §2).
+          queueDeliveredReceipt(place.id, dm.rumorId);
+          // Only for genuinely new incoming messages: no spurious notifications on
+          // app reload when old wraps are re-fetched from relays.
+          const text = w.type === "text" ? w.content : "Sent an attachment";
+          evaluateDMNotification(dm.sender, text, place.id, createdAt, dm.rumorId, w.expiration);
+        }
+      };
+      if (getState().dm.processedWrapIdSet[dm.wrapId]) file(placeOf(dm, myPubkey));
+      else whenPlaced(dm, myPubkey, file);
     } catch {
       // Routing failed on a decrypted wrap — a malformed rumor, not a transient.
     }

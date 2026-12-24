@@ -24,6 +24,8 @@ import {
   typingRumorTags,
   receiptRumorTags,
   defaultExpirationFor,
+  groupMembers,
+  MAX_ROOM_OTHERS,
   KIND_DM_MESSAGE,
   KIND_DM_FILE,
   KIND_REACTION,
@@ -55,7 +57,7 @@ import {
   removeDMReaction as removeDMReactionAction,
   markDMSyncWarning,
   conversationExpireAfter,
-  upsertRoom,
+  addRoom,
   type DMContact,
   type DMMessage,
   type DMUnsentChange,
@@ -184,8 +186,10 @@ async function publishRumor(
 
   if (room) {
     const participants = room.participants ?? [];
+    if (participants.length > MAX_ROOM_OTHERS) throw new Error("This room has too many people to write to.");
     const result = await createGroupMessageWraps(content, participants, myPubkey, {
-      roomId: room.pubkey,
+      // An id that is made of its people's keys says nothing they don't.
+      roomId: groupMembers(room.pubkey) ? undefined : room.pubkey,
       subject: room.subject,
       extraTags,
       kind: opts.kind,
@@ -382,6 +386,9 @@ export async function sendDM(
   const expiresAt = messageExpiration(target, createdAt);
   const r = await publishRumor(target, content, extraTags, { createdAt, expiration: expiresAt, track: true });
   if (r.sent === 0) throw new Error("Failed to publish DM: no write relays available.");
+  // Signing can take a while, and the account may have been switched meanwhile:
+  // this store is then another account's.
+  if (store.getState().identity.pubkey !== myPubkey) return;
 
   store.dispatch(
     addDMMessage({
@@ -400,7 +407,7 @@ export async function sendDM(
         syncWarning: r.selfSent === 0 ? true : undefined,
         status: "pending",
       },
-      room: room ? { participants: room.participants ?? [], subject: room.subject } : undefined,
+      room: room ? { names: room.participants ?? [], subject: room.subject } : undefined,
     }),
   );
   trackSend(target, r);
@@ -431,6 +438,8 @@ export async function sendDMFile(
     track: true,
   });
   if (r.sent === 0) throw new Error("Failed to publish file: no write relays available.");
+  // As in sendDM. The caption would go out in the other account's name.
+  if (store.getState().identity.pubkey !== myPubkey) return;
 
   store.dispatch(
     addDMMessage({
@@ -450,7 +459,7 @@ export async function sendDMFile(
         syncWarning: r.selfSent === 0 ? true : undefined,
         status: "pending",
       },
-      room: room ? { participants: room.participants ?? [], subject: room.subject } : undefined,
+      room: room ? { names: room.participants ?? [], subject: room.subject } : undefined,
     }),
   );
   trackSend(target, r);
@@ -569,9 +578,7 @@ const lastTypingAt = new Map<string, number>();
  *  participant must be a friend and the pref must be on. */
 function presenceAllowed(conversationId: string, pref: "typing" | "receipts"): boolean {
   if (!getDMPrefs()[pref]) return false;
-  const my = store.getState().identity.pubkey;
-  const room = roomOf(conversationId);
-  const others = room ? (room.participants ?? []).filter((p) => p !== my) : [conversationId];
+  const others = roomOf(conversationId)?.participants ?? [conversationId];
   return others.length > 0 && others.every(isFriend);
 }
 
@@ -620,13 +627,13 @@ export async function sendReceipt(
 export function createRoom(participants: string[], subject?: string): string {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
-  const members = Array.from(new Set([myPubkey, ...participants.map(resolveHexPubkey)]));
-  if (members.length < 3) throw new Error("A room needs at least two other people");
-  if (members.length > 10) throw new Error("Rooms are limited to 10 people");
+  const others = Array.from(new Set(participants.map(resolveHexPubkey))).filter((p) => p !== myPubkey);
+  if (others.length < 2) throw new Error("A room needs at least two other people");
+  if (others.length > 9) throw new Error("Rooms are limited to 10 people");
   const bytes = new Uint8Array(32);
   crypto.getRandomValues(bytes);
   const roomId = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  store.dispatch(upsertRoom({ conversationId: roomId, participants: members, subject: subject?.trim() || undefined }));
+  store.dispatch(addRoom({ conversationId: roomId, participants: others, subject: subject?.trim() || undefined }));
   return roomId;
 }
 
