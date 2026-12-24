@@ -73,9 +73,12 @@ async function addMember(pubkey: string, roleId: string, id = SPACE_ID) {
   await db.insert(memberRoles).values({ spaceId: id, pubkey, roleId }).onConflictDoNothing();
 }
 
+/** Everything announced so far, each change once: on a slow machine the signal's
+ *  window can end between two requests, and then it takes two events. How a burst
+ *  becomes one event is tested in spaceSignal.test.ts. */
 async function whats(spaceId = SPACE_ID): Promise<string[]> {
   await flushSpaceSignal(spaceId);
-  return published.flatMap((ev) => ev.tags.filter((t) => t[0] === "what").map((t) => t[1]));
+  return [...new Set(published.flatMap((ev) => ev.tags.filter((t) => t[0] === "what").map((t) => t[1])))];
 }
 
 describe("PATCH /spaces/:id", () => {
@@ -305,9 +308,7 @@ describe("moderation hierarchy with the creator at the top", () => {
       payload: { name: "crew", permissions: ["SEND_MESSAGES"] },
     });
     expect(role.statusCode).toBe(200);
-    // One coalesced event: channels + roles.
     expect(await whats()).toEqual(["channels", "roles"]);
-    expect(published).toHaveLength(1);
   });
 });
 
