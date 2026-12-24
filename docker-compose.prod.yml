@@ -94,6 +94,7 @@ services:
       DATABASE_URL: postgres://${POSTGRES_USER:-thewired}:${POSTGRES_PASSWORD:?err}@postgres:5432/${POSTGRES_DB:-thewired}
       RELAY_PORT: 7777
       RELAY_NAME: ${RELAY_NAME:-The Wired Relay}
+      RELAY_DESCRIPTION: ${RELAY_DESCRIPTION:-Custom NIP-29 relay for The Wired}
       RELAY_SECRET_KEY: ${RELAY_SECRET_KEY:?Set RELAY_SECRET_KEY in .env}
       # The PUBLIC wss:// URL clients dial — strict NIP-42 relay-tag matching
       # compares against this; unset it and every AUTH fails.
@@ -203,6 +204,10 @@ services:
       REPORT_WEBHOOK_URL: ${REPORT_WEBHOOK_URL:-}
       # HMAC key for guest reporters' IP hashes; falls back to MEDIA_TOKEN_SECRET.
       REPORT_IP_SALT: ${REPORT_IP_SALT:-}
+      # Open reports one account may have at once (0 = unlimited).
+      REPORTS_MAX_OPEN_PER_REPORTER: ${REPORTS_MAX_OPEN_PER_REPORTER:-10}
+      # Members a space needs before it can ask to be listed on Discover.
+      MIN_LISTING_MEMBERS: ${MIN_LISTING_MEMBERS:-5}
       LIVEKIT_URL: ${LIVEKIT_URL:-ws://livekit:7880}
       # No defaults: the LiveKit signaling endpoint is public, so a deployment
       # that silently kept "devkey/secret" would let anyone mint room tokens.
@@ -213,6 +218,7 @@ services:
       # Who the browsers' push services can contact: a mailto: or https: URL.
       VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:admin@thewired.app}
       GIF_API_KEY: ${GIF_API_KEY:-}
+      GIF_CLIENT_KEY: ${GIF_CLIENT_KEY:-thewired_v1}
       # Blob storage. The image's working directory is /app/services/backend
       # and the backend defaults to "blobs" relative to it — the volume below
       # MUST stay mounted at this exact path or existing uploads "vanish".
@@ -311,6 +317,13 @@ services:
       # POST /api/reports per hour: guests by IP, signed-in callers by pubkey.
       RATE_LIMIT_REPORT_ANON_PER_HOUR: ${RATE_LIMIT_REPORT_ANON_PER_HOUR:-5}
       RATE_LIMIT_REPORT_PER_HOUR: ${RATE_LIMIT_REPORT_PER_HOUR:-30}
+      # Per-pubkey limits per minute.
+      RATE_LIMIT_READ_PER_MIN: ${RATE_LIMIT_READ_PER_MIN:-100}
+      RATE_LIMIT_WRITE_PER_MIN: ${RATE_LIMIT_WRITE_PER_MIN:-30}
+      RATE_LIMIT_SEARCH_PER_MIN: ${RATE_LIMIT_SEARCH_PER_MIN:-10}
+      RATE_LIMIT_MEDIA_PER_MIN: ${RATE_LIMIT_MEDIA_PER_MIN:-300}
+      # Failed signature checks per minute and client IP.
+      RATE_LIMIT_AUTH_FAIL_PER_MIN: ${RATE_LIMIT_AUTH_FAIL_PER_MIN:-60}
       # Per-client-IP ceilings per minute (0 = off).
       RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT_IP_PER_MIN:-1200}
       RATE_LIMIT_BLOB_READ_PER_MIN: ${RATE_LIMIT_BLOB_READ_PER_MIN:-6000}

@@ -1,4 +1,4 @@
-import { useState, useRef, useMemo } from "react";
+import { useState, useRef, useMemo, useEffect } from "react";
 import { X, Upload, Music } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
@@ -17,7 +17,6 @@ import { parseFilename } from "./trackFileParser";
 import { isTagReaderLoadError } from "./tagReaderError";
 import { TagReaderNotice } from "./TagReaderNotice";
 import { useProfile } from "@/features/profile/useProfile";
-import type { EmbeddedCoverArt } from "./trackFileParser";
 import type { MusicVisibility } from "@/types/music";
 import { EVENT_KINDS } from "@/types/nostr";
 import { signerForRelease, useIsMine } from "./sharedKey/ownership";
@@ -86,7 +85,9 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
   const [tagsUnread, setTagsUnread] = useState(false);
   const [readingTags, setReadingTags] = useState(false);
   const [collaborators, setCollaborators] = useState<string[]>([]);
-  const [embeddedCover, setEmbeddedCover] = useState<EmbeddedCoverArt | null>(null);
+  /** `coverFile` came out of the audio file. */
+  const [embeddedCover, setEmbeddedCover] = useState(false);
+  const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const { profile: myProfile } = useProfile(pubkey);
   const audioInputRef = useRef<HTMLInputElement>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
@@ -115,10 +116,21 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
     setError(null);
     setTagsUnread(false);
     setCollaborators([]);
-    setEmbeddedCover(null);
+    setEmbeddedCover(false);
     if (audioInputRef.current) audioInputRef.current.value = "";
     if (coverInputRef.current) coverInputRef.current.value = "";
   };
+
+  // One preview URL per cover: the browser keeps the image until it is revoked.
+  useEffect(() => {
+    if (!coverFile) {
+      setCoverPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(coverFile);
+    setCoverPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [coverFile]);
 
   const handleAudioChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] ?? null;
@@ -162,8 +174,8 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
 
     // Extract embedded cover art
     if (meta.coverArt && !coverFile) {
-      setEmbeddedCover(meta.coverArt);
-      setCoverFile(meta.coverArt.file);
+      setEmbeddedCover(true);
+      setCoverFile(meta.coverArt);
     }
   };
 
@@ -412,19 +424,14 @@ function UploadTrackModalInner({ open, onClose, defaultAlbumRef, defaultVisibili
               accept="image/*"
               className="hidden"
               onChange={(e) => {
-                const f = e.target.files?.[0] ?? null;
-                setCoverFile(f);
-                if (f) setEmbeddedCover(null); // User picked a file, discard embedded
+                setCoverFile(e.target.files?.[0] ?? null);
+                setEmbeddedCover(false);
               }}
             />
             <div className="flex items-center gap-2">
-              {(embeddedCover || coverFile) && (
+              {coverPreview && (
                 <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-border">
-                  <img
-                    src={embeddedCover?.objectUrl ?? (coverFile ? URL.createObjectURL(coverFile) : "")}
-                    alt="Cover"
-                    className="h-full w-full object-cover"
-                  />
+                  <img src={coverPreview} alt="Cover" className="h-full w-full object-cover" />
                 </div>
               )}
               <button

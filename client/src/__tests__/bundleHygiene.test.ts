@@ -350,6 +350,15 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   });
 });
 
+describe("the listen requests stay out of the startup bundle", () => {
+  // The card of a release is in the startup bundle. It takes the button that
+  // asks the artist from LazyRequestAccessButton.
+  it("RequestAccessButton is imported statically only by the music views", () => {
+    const views = new Set(["features/music/MusicLinkResolver.tsx", "features/music/TrackRow.tsx"]);
+    expect(offenders((s) => /(^|\/)RequestAccessButton$/.test(s), (rel) => views.has(rel))).toEqual([]);
+  });
+});
+
 describe("the encrypted-space codec stays out of the startup bundle", () => {
   // Only the encrypted-space chunk uses it. While the core package's index
   // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.

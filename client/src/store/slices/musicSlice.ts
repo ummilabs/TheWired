@@ -32,6 +32,8 @@ export interface ListenRequestRecord {
   /** Unix seconds. */
   requestedAt: number;
   eventId: string;
+  /** When the artist declined it (Unix seconds). */
+  declinedAt?: number;
 }
 
 interface MusicState {
@@ -83,8 +85,6 @@ interface MusicState {
      *  played before this was recorded have no entry. */
     recentlyPlayedAt: Record<string, number>;
     newReleaseIds: string[];
-    undergroundTrackIds: string[];
-    recommendedTrackIds: string[];
   };
 
   explore: {
@@ -233,8 +233,6 @@ const initialState: MusicState = {
     recentlyPlayedIds: [],
     recentlyPlayedAt: {},
     newReleaseIds: [],
-    undergroundTrackIds: [],
-    recommendedTrackIds: [],
   },
 
   explore: {
@@ -554,8 +552,6 @@ export const musicSlice = createSlice({
       state.discovery.recentlyPlayedIds = state.discovery.recentlyPlayedIds.filter((t) => t !== id);
       delete state.discovery.recentlyPlayedAt[id];
       state.discovery.newReleaseIds = state.discovery.newReleaseIds.filter((t) => t !== id);
-      state.discovery.undergroundTrackIds = state.discovery.undergroundTrackIds.filter((t) => t !== id);
-      state.discovery.recommendedTrackIds = state.discovery.recommendedTrackIds.filter((t) => t !== id);
       state.explore.browseResults = state.explore.browseResults.filter((t) => t !== id);
       state.search.trackResults = state.search.trackResults.filter((t) => t !== id);
     },
@@ -1097,12 +1093,6 @@ export const musicSlice = createSlice({
     setNewReleaseIds(state, action: PayloadAction<string[]>) {
       state.discovery.newReleaseIds = action.payload;
     },
-    setUndergroundTrackIds(state, action: PayloadAction<string[]>) {
-      state.discovery.undergroundTrackIds = action.payload;
-    },
-    setRecommendedTrackIds(state, action: PayloadAction<string[]>) {
-      state.discovery.recommendedTrackIds = action.payload;
-    },
 
     // ── Explore ──────────────────────────────────────────
     setExploreGenres(state, action: PayloadAction<{ genre: string; count: number }[]>) {
@@ -1308,8 +1298,6 @@ export const {
   setRecentlyPlayedIds,
   addRecentlyPlayed,
   setNewReleaseIds,
-  setUndergroundTrackIds,
-  setRecommendedTrackIds,
   setExploreGenres,
   setExplorePopularTags,
   setActiveGenre,

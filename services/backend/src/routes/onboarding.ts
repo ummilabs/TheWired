@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
-import { validate, nonEmptyString } from "../lib/validation.js";
+import { validate, nonEmptyString, sharedImageUrl } from "../lib/validation.js";
 import { onboardingService, OnboardingError } from "../services/onboardingService.js";
 import { permissionService } from "../services/permissionService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
@@ -25,14 +25,7 @@ const spaceTodoIdParams = z.object({ spaceId: nonEmptyString, todoId: nonEmptySt
 const configBody = z.object({
   enabled: z.boolean().optional(),
   welcomeMessage: z.string().max(4000).nullable().optional(),
-  // Shown to every new member: an https image only (no javascript: or data:).
-  welcomeImage: z
-    .string()
-    .max(2048)
-    .url()
-    .refine((u) => u.startsWith("https://"), { message: "welcomeImage must be an https URL" })
-    .nullable()
-    .optional(),
+  welcomeImage: sharedImageUrl.nullable().optional(),
   requireCompletion: z.boolean().optional(),
 });
 

@@ -29,7 +29,7 @@ vi.mock("@/lib/api/music", () => ({
   },
 }));
 vi.mock("@/features/music/useDeleteMusic", () => ({
-  deleteTracks: async (tracks: { addressableId: string }[]) => {
+  deleteReleases: async (tracks: { addressableId: string }[]) => {
     if (h.deletion) throw h.deletion;
     h.deleted.push(...tracks.map((t) => t.addressableId));
   },
@@ -145,7 +145,7 @@ describe("cancelling a post whose track already went out", () => {
     fireEvent.click(button("Cancel"));
     fireEvent.click(await screen.findByRole("button", { name: "Delete it" }));
     const dialog = screen.getByRole("alertdialog");
-    expect(await within(dialog).findByText("The signer said no")).toBeInTheDocument();
+    expect(await within(dialog).findByText("Couldn't delete it. Try again in a moment.")).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Back" }));
     expect(screen.getByText(PUBLISHED)).toBeInTheDocument();
     expect(screen.getByDisplayValue("two")).toBeInTheDocument();

@@ -11,7 +11,7 @@ import { useResolvedMusic } from "@/features/music/useResolvedMusic";
 import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "@/features/music/useResolvedArtist";
-import { RequestAccessButton } from "@/features/music/RequestAccessButton";
+import { LazyRequestAccessButton } from "@/features/music/LazyRequestAccessButton";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 import { resolveMusic } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
@@ -231,7 +231,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
             </p>
           </div>
         </div>
-        {unavailable && type !== "playlist" && <RequestAccessButton targetRef={addressableId} className="pl-1" />}
+        {unavailable && type !== "playlist" && <LazyRequestAccessButton targetRef={addressableId} className="pl-1" />}
       </div>
     );
   }

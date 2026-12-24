@@ -21,7 +21,13 @@ import {
   type GrantCrypto,
 } from "./accessGrant";
 import { collapseListenRequests, type ListenRequestGroup } from "./listenRequestInbox";
-import { buildListenRequestEvent, parseListenTarget, type ListenTarget } from "./listenRequestWire";
+import {
+  buildListenRequestEvent,
+  canAskAgain,
+  isListenRequest,
+  parseListenTarget,
+  type ListenTarget,
+} from "./listenRequestWire";
 
 /**
  * Listen-request sequencing against the store. Pure work lives in
@@ -31,11 +37,14 @@ import { buildListenRequestEvent, parseListenTarget, type ListenTarget } from ".
  */
 
 export const LISTEN_REQUESTS_STALE_SEC = 60;
+/** How often somebody who is waiting asks for the answer. */
+export const LISTEN_ANSWERS_STALE_SEC = 10 * 60;
 
 export type Thunk<T> = (dispatch: AppDispatch, getState: () => RootState) => Promise<T>;
 
 export interface ListenRequestDeps {
   fetchIncoming(): Promise<MusicProposal[]>;
+  fetchOutgoing(): Promise<MusicProposal[]>;
   resolve(id: string, status: "accepted" | "rejected"): Promise<ResolveOutcome>;
   publish(unsigned: UnsignedEvent, relays?: string[]): Promise<NostrEvent>;
   /** Host relays for space-scoped events (undefined = default write relays). */
@@ -102,6 +111,7 @@ export function settledAccessSync(
 
 export function createListenRequestActions(deps: ListenRequestDeps) {
   let inFlight: Promise<void> | null = null;
+  let answersAsked = { by: "", at: 0 };
   const granting = new Set<string>();
 
   /** Newest version of one of MY addresses: store / IndexedDB / relays. */
@@ -265,6 +275,42 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
     };
   }
 
+  /**
+   * Requester: has the artist declined something that has no answer here yet?
+   * Looked up by target, not by event: the backend keeps one request per
+   * target, and what this device sent need not be it. Another device may have
+   * asked later, and a request inside the wait after a decline is ignored.
+   */
+  function checkListenAccessRequests(): Thunk<void> {
+    return async (dispatch, getState) => {
+      const me = getState().identity.pubkey;
+      const now = deps.now();
+      if (!me || (answersAsked.by === me && now - answersAsked.at < LISTEN_ANSWERS_STALE_SEC)) return;
+      if (!Object.values(getState().music.listenRequests.requested).some((r) => !r.declinedAt)) return;
+      answersAsked = { by: me, at: now };
+      const declines = new Map<string, number>();
+      for (const row of await deps.fetchOutgoing().catch(() => [])) {
+        if (row.status !== "rejected" || !row.resolvedAt || !isListenRequest(row)) continue;
+        declines.set(row.targetAlbum, Math.max(row.resolvedAt, declines.get(row.targetAlbum) ?? 0));
+      }
+      if (getState().identity.pubkey !== me) return;
+      const { requested } = getState().music.listenRequests;
+      const records = { ...requested };
+      let news = false;
+      for (const [ref, record] of Object.entries(requested)) {
+        const declinedAt = declines.get(ref);
+        if (record.declinedAt || !declinedAt) continue;
+        // Its wait was over when they asked: it answered an earlier request.
+        if (canAskAgain({ ...record, declinedAt }, record.requestedAt)) continue;
+        records[ref] = { ...record, declinedAt };
+        news = true;
+      }
+      if (!news) return;
+      dispatch(listenRequestsHydrated({ pubkey: me, records }));
+      deps.writeRecords(me, records);
+    };
+  }
+
   /** Requester: publish a listen request for `targetRef` and remember it. */
   function requestListenAccess(targetRef: string): Thunk<void> {
     return async (dispatch, getState) => {
@@ -274,6 +320,8 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
       const unsigned = buildListenRequestEvent(me, targetRef);
       const signed = await deps.publish(unsigned);
       if (getState().identity.pubkey !== me) return;
+      // The answer can be there already: a decline this device did not hear of.
+      answersAsked = { by: "", at: 0 };
       dispatch(listenAccessRequested({ targetRef, record: { requestedAt: deps.now(), eventId: signed.id } }));
       deps.writeRecords(me, getState().music.listenRequests.requested);
     };
@@ -296,6 +344,7 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
     grantListenRequest,
     declineListenRequest,
     hydrateListenAccessRequests,
+    checkListenAccessRequests,
     requestListenAccess,
     forgetListenAccessRequest,
   };

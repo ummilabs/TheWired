@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NostrEvent, NostrFilter, UnsignedEvent } from "@/types/nostr";
 
 const PUBLIC = "wss://public.example";
+const OTHER = "wss://other.example";
 const HOST = "wss://host.example";
 
 const h = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const h = vi.hoisted(() => ({
   asked: [] as { filters: NostrFilter[]; relayUrls?: string[] }[],
   /** What each relay answers a question with. */
   stored: {} as Record<string, NostrEvent[]>,
+  down: null as string | null,
   nextId: 0,
 }));
 
@@ -30,7 +32,14 @@ vi.mock("@/lib/nostr/relayManager", async (original) => ({
   relayManager: {
     connect: vi.fn(),
     isSessionDropped: () => false,
-    getWriteRelays: () => [{ url: PUBLIC }, { url: "wss://other.example" }],
+    isPeerOnly: () => false,
+    getAllConnections: () =>
+      new Map(
+        [PUBLIC, OTHER].map((url) => [
+          url,
+          { url, mode: "read+write", getStatus: () => (url === h.down ? "disconnected" : "connected") },
+        ]),
+      ),
     publish: (event: NostrEvent, to?: string[]) => h.sent.push({ event, to }),
     subscribe: (opts: {
       filters: NostrFilter[];
@@ -41,6 +50,7 @@ vi.mock("@/lib/nostr/relayManager", async (original) => ({
       h.asked.push({ filters: opts.filters, relayUrls: opts.relayUrls });
       queueMicrotask(() => {
         for (const url of opts.relayUrls ?? []) {
+          if (url === h.down) continue;
           for (const event of h.stored[url] ?? []) opts.onEvent(event, url);
           opts.onEOSE?.("sub", url);
         }
@@ -61,7 +71,7 @@ import { APP_RELAY, PROFILE_RELAYS } from "@/lib/nostr/constants";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
 import { groupByRelays, relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { Space } from "@/types/space";
-import { deleteEvent, getEventsByKind } from "@/lib/db/eventStore";
+import { deleteEvent, getEventsByKind, putEvents } from "@/lib/db/eventStore";
 import { getLocalEventIds } from "@/lib/db/musicStore";
 import { clearAllUserState } from "@/lib/db/userStateStore";
 import { deleteNote, postNote, releaseNoteScope, setNotePinned } from "../annotationActions";
@@ -69,7 +79,7 @@ import { parseAnnotationEvent } from "../annotationParser";
 import { publishDraft } from "../drafts";
 import { buildListenRequestEvent } from "../listenRequestWire";
 import { buildTrackEvent } from "../musicEventBuilder";
-import { deleteWiderCopies, publishDeletion } from "../releaseDeletion";
+import { deleteWiderCopies } from "../releaseDeletion";
 import { watchSavedItemsForUpdates } from "../savedVersionSync";
 import { buildTrackVersion, trackParamsFrom } from "../sharedKey/releaseEdit";
 import { parseTrackEvent } from "../trackParser";
@@ -91,6 +101,7 @@ beforeEach(async () => {
   h.sent = [];
   h.asked = [];
   h.stored = {};
+  h.down = null;
   store.dispatch(logout());
   store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
   store.dispatch(setSpaces([{ id: "space-a", hostRelay: HOST } as Space]));
@@ -259,47 +270,38 @@ describe("a question about a release", () => {
   });
 });
 
-describe("the deletion of a release", () => {
-  const oldCopy = (track: typeof secret) =>
-    ({ kind: 31683, pubkey: ME, tags: [["d", track.title]] }) as unknown as NostrEvent;
-  const settled = () => vi.waitFor(() => expect(h.asked.length).toBeGreaterThan(0)).then(() => new Promise((r) => setTimeout(r)));
-
-  it("names a protected track of a public project only to that track's relays", async () => {
-    const album = makeAlbum(ME, "album");
-    store.dispatch(addAlbum(album));
-    await publishDeletion([album, open, secret], {});
-    expect(h.sent.map(({ event, to }) => [tags(event, "a"), to])).toEqual([
-      [[album.addressableId, open.addressableId], undefined],
-      [[secret.addressableId], [APP_RELAY]],
-    ]);
-  });
-
-  it("reaches a public relay that still holds a copy, and only for that copy", async () => {
-    h.stored[PUBLIC] = [oldCopy(secret)];
-    await publishDeletion([secret, makeTrack(ME, "never-public", { visibility: "private" })].map((t) => {
-      store.dispatch(addTrack(t));
-      return t;
-    }), {});
-    await settled();
-    // The question itself names no release.
-    for (const { filters } of h.asked) expect(filters).toEqual([{ kinds: [31683], authors: [ME], limit: 500 }]);
-    const toPublic = h.sent.filter((s) => s.to?.includes(PUBLIC));
-    expect(toPublic.map((s) => tags(s.event, "a"))).toEqual([[secret.addressableId]]);
-    expect(h.sent.some((s) => s.to?.includes("wss://other.example"))).toBe(false);
-  });
-});
-
 describe("a release that is now for fewer people", () => {
-  const copy = (id: string, d: string) => ({ id, kind: 31683, pubkey: ME, tags: [["d", d]] }) as unknown as NostrEvent;
+  const copy = (id: string, d: string, ...scope: string[][]): NostrEvent => ({
+    id, kind: 31683, pubkey: ME, created_at: 1, tags: [["d", d], ...scope], content: "", sig: "0",
+  });
 
   it("is deleted by event id where the old version stays behind, and nowhere else", async () => {
     h.stored[PUBLIC] = [copy("old-open", "open"), copy("unrelated", "something-else")];
     await deleteWiderCopies([open], { visibility: "private", spaceIds: [] }, {});
 
-    expect(h.asked.flatMap((q) => q.relayUrls)).toEqual([PUBLIC, "wss://other.example"]);
+    expect(h.asked.flatMap((q) => q.relayUrls)).toEqual([PUBLIC, OTHER, HOST]);
     for (const { filters } of h.asked) expect(filters).toEqual([{ kinds: [31683], authors: [ME], limit: 500 }]);
     // Its address is still in use, and private: the request doesn't repeat it.
-    expect(h.sent.map(({ event, to }) => [event.kind, event.tags, to])).toEqual([[5, [["e", "old-open"]], [PUBLIC]]]);
+    expect(h.sent.map(({ event, to }) => [event.kind, event.tags, to])).toEqual([
+      [5, [["e", "old-open"], ["k", "31683"]], [PUBLIC]],
+    ]);
+  });
+
+  it("is deleted on a relay that is down, which has the version it was sent", async () => {
+    h.down = PUBLIC;
+    await putEvents([copy("old-open", "open"), copy("old-secret", "secret", ["visibility", "private"])]);
+    await deleteWiderCopies([open, secret], { visibility: "private", spaceIds: [] }, {});
+    // Only what was sent there: the other one was private before.
+    expect(h.sent.map(({ event, to }) => [tags(event, "e"), to])).toEqual([[["old-open"], [PUBLIC]]]);
+    expect(h.asked.flatMap((q) => q.relayUrls)).toEqual([OTHER, HOST]);
+  });
+
+  it("is deleted with its next edit where an earlier one didn't reach it", async () => {
+    h.stored[PUBLIC] = [copy("old-secret", "secret")];
+    await deleteWiderCopies([secret], secret, {});
+    expect(h.sent.map(({ event, to }) => [tags(event, "e"), tags(event, "a"), to])).toEqual([
+      [["old-secret"], [], [PUBLIC]],
+    ]);
   });
 
   it("leaves a space's relay when it leaves the space", async () => {
@@ -311,6 +313,8 @@ describe("a release that is now for fewer people", () => {
   it("asks nothing when the new version goes everywhere the old one was", async () => {
     await deleteWiderCopies([secret], { visibility: "public", spaceIds: [] }, {});
     await deleteWiderCopies([open], { visibility: "public", spaceIds: [] }, {});
+    // A new project has no earlier version.
+    await deleteWiderCopies([], { visibility: "private", spaceIds: [] }, {});
     expect(h.asked).toEqual([]);
     expect(h.sent).toEqual([]);
   });

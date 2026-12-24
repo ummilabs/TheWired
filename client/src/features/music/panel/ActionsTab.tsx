@@ -134,6 +134,7 @@ interface ActionsTabProps {
   fileError: string | null;
   publishing: boolean;
   deleting: boolean;
+  deleteError: string | null;
   confirmDelete: boolean;
   dmSentFlash: boolean;
   spaceSharedFlash: boolean;
@@ -186,6 +187,7 @@ export function ActionsTab({
   fileError,
   publishing,
   deleting,
+  deleteError,
   confirmDelete,
   dmSentFlash,
   spaceSharedFlash,
@@ -456,6 +458,7 @@ export function ActionsTab({
               onClick={onDeleteStart}
             />
           )}
+          {deleteError && <p role="alert" className="col-span-2 px-3 pb-1 text-xs text-red-400">{deleteError}</p>}
         </>
       )}
     </div>

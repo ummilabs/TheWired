@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import type { MusicTrack } from "@/types/music";
-import { deleteTracks } from "./useDeleteMusic";
+import { deleteReleases } from "./useDeleteMusic";
 
 interface PostedTracksDialogProps {
   tracks: MusicTrack[];
@@ -28,10 +28,11 @@ export function PostedTracksDialog({ tracks, onKeep, onDeleted, onClose }: Poste
     setBusy(true);
     setError(null);
     try {
-      await deleteTracks(asked);
+      await deleteReleases(asked);
       onDeleted();
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Couldn't delete ${one ? "it" : "them"}`);
+      console.error("[music] Delete failed:", err);
+      setError(`Couldn't delete ${one ? "it" : "all of them"}. Try again in a moment.`);
       setBusy(false);
     }
   }
