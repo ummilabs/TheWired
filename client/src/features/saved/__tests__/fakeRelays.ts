@@ -5,7 +5,7 @@
  * Use it with one `vi.mock` per module:
  *   vi.mock("@/lib/nostr/relayManager", async () => (await import("./fakeRelays")).relayManagerModule);
  */
-import { nip44 } from "nostr-tools";
+import * as nip44 from "nostr-tools/nip44";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent, NostrFilter, UnsignedEvent } from "@/types/nostr";
 
