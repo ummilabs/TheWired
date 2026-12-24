@@ -16,6 +16,8 @@ import {
   mediaPhrase,
   mentionedInContent,
   noteLine,
+  capLine,
+  MAX_READ_CHARS,
   summarizeNote,
   targetNoun,
   UNKNOWN_NAME,
@@ -75,6 +77,22 @@ describe("preview", () => {
 });
 
 describe("note previews (notePreview)", () => {
+  it("reads a hostile note in linear time, and only its start", () => {
+    const dots = `https://a.example/${".".repeat(200_000)}x`;
+    const started = performance.now();
+    summarizeNote(dots);
+    // Uncut input too: the scan itself must not be quadratic.
+    summarizeNote(`https://a.example/${".".repeat(MAX_READ_CHARS)}`);
+    mentionedInContent(`nostr:npub1${"q".repeat(200_000)}`);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(summarizeNote(`${"a ".repeat(MAX_READ_CHARS)}${IMG}`).media).toEqual([]);
+  });
+
+  it("a cut line never ends in half an emoji", () => {
+    expect(capLine("abc🔥def", 5)).toBe("abc…");
+    expect(capLine("abc🔥def", 6)).toBe("abc🔥…");
+  });
+
   const IMG = "https://blossom.test/aa11.jpg";
   const VID = "https://cdn.test/clip.mp4?x=1";
   const GIF = "https://media.test/party.gif";

@@ -59,7 +59,20 @@ const TOKEN_RE = new RegExp(
 );
 const ENTITY_RE = new RegExp(`(?:nostr:|@)?(?:npub|nprofile)1${BECH32}`, "gi");
 /** Punctuation that ends a sentence, not a URL. */
-const TRAILING_PUNCT_RE = /[.,!?;:)\]}'"]+$/;
+const TRAILING_PUNCT = new Set(".,!?;:)]}'\"");
+
+/** Where a URL's trailing punctuation starts. A scan from the end: the
+ *  regex form restarts at every character of a long run of dots, which is
+ *  quadratic in text a stranger wrote. */
+function urlEnd(url: string): number {
+  let end = url.length;
+  while (end > 0 && TRAILING_PUNCT.has(url[end - 1])) end -= 1;
+  return end;
+}
+
+/** A push shows about a hundred characters: only this much of a note is
+ *  read for them, however long the note is. */
+export const MAX_READ_CHARS = 8000;
 
 function mimeNoun(mime: string): MediaNoun | null {
   const m = mime.toLowerCase();
@@ -134,7 +147,8 @@ const stripPrefix = (token: string) => token.replace(/^(?:nostr:|@)/i, "");
 /** The people a note's text mentions (`nostr:npub…`, `nostr:nprofile…`,
  *  `#[n]` → a `p` tag), in order, distinct, at most `max` — the names the
  *  emitter has to look up before the body can be written. */
-export function mentionedInContent(content: string, tags: string[][] = [], max = 8): string[] {
+export function mentionedInContent(raw: string, tags: string[][] = [], max = 8): string[] {
+  const content = raw.slice(0, MAX_READ_CHARS);
   const out: string[] = [];
   const add = (pk: string | undefined) => {
     if (pk && /^[0-9a-f]{64}$/.test(pk) && !out.includes(pk) && out.length < max) out.push(pk);
@@ -157,12 +171,13 @@ export function summarizeNote(content: string, opts: SummarizeOptions = {}): Not
 
   /** `site` marks where a link's site stands in `text`, so `words` can drop it. */
   const SITE = "\u0000";
-  const marked = content.replace(
+  const marked = content.slice(0, MAX_READ_CHARS).replace(
     TOKEN_RE,
     (whole: string, url?: string, entity?: string, hrp?: string, _ref?: string, index?: string) => {
       if (url) {
-        const tail = TRAILING_PUNCT_RE.exec(url)?.[0] ?? "";
-        const clean = tail ? url.slice(0, -tail.length) : url;
+        const end = urlEnd(url);
+        const tail = url.slice(end);
+        const clean = url.slice(0, end);
         const noun = mediaNounOf(clean, mimes);
         if (noun) {
           media.push(noun);
@@ -202,7 +217,9 @@ export function summarizeNote(content: string, opts: SummarizeOptions = {}): Not
 /** Cap a line; exported for the callers' own strings (titles, comments). */
 export function capLine(text: string, max: number): string {
   const line = text.replace(/\s+/g, " ").trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  if (line.length <= max) return line;
+  // Never half an emoji: a cut inside a surrogate pair drops the pair.
+  return `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
 const SINGULAR: Record<MediaNoun, string> = { photo: "photo", video: "video", gif: "gif", audio: "audio clip" };

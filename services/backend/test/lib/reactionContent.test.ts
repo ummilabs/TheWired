@@ -22,6 +22,10 @@ describe("readReactionContent (NIP-25 content)", () => {
     expect(readReactionContent(raw)).toEqual(out);
   });
 
+  it("a joined run no one picked as an emoji is a like, not a long title", () => {
+    expect(readReactionContent(Array(60).fill("🔥").join("\u200D"))).toEqual({ kind: "like" });
+  });
+
   it("never scans a huge content (a like)", () => {
     expect(readReactionContent("x".repeat(100_000) + "🔥")).toEqual({ kind: "like" });
     expect(readReactionContent(undefined)).toEqual({ kind: "like" });

@@ -22,6 +22,10 @@ const FIRST_EMOJI_RE =
 /** Longer content is not read at all (a like): no scan of a megabyte. */
 const MAX_SCAN = 256;
 
+/** A joined sequence longer than this is not an emoji anyone picked. (The
+ *  longest real ones, a family or a subdivision flag, are under 20.) */
+const MAX_EMOJI = 32;
+
 export type ReactionContent =
   | { kind: "like" }
   | { kind: "downvote" }
@@ -35,5 +39,5 @@ export function readReactionContent(raw: string | undefined): ReactionContent {
   if (SHORTCODE_RE.test(content)) return { kind: "custom" };
   if (content.length > MAX_SCAN) return { kind: "like" };
   const emoji = FIRST_EMOJI_RE.exec(content)?.[0];
-  return emoji ? { kind: "emoji", emoji } : { kind: "like" };
+  return emoji && emoji.length <= MAX_EMOJI ? { kind: "emoji", emoji } : { kind: "like" };
 }
