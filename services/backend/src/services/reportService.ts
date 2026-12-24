@@ -382,9 +382,10 @@ export const reportService = {
   },
 
   /** Newest first, keyset-paginated. */
-  async list(opts: { status: ReportStatus; cursor?: string; limit?: number }) {
+  async list(opts: { status: ReportStatus; target?: string; cursor?: string; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 100);
     const conditions = [eq(reports.status, opts.status)];
+    if (opts.target) conditions.push(eq(reports.targetPubkey, opts.target));
     const after = opts.cursor ? decodeCursor(opts.cursor) : null;
     if (opts.cursor && !after) return null;
     if (after) {

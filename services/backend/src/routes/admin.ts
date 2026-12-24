@@ -16,7 +16,7 @@ import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } fro
  * surface for reports — soot's in-app admin inbox and the `pnpm reports:*`
  * CLI both sit on the same service functions.
  *
- *   GET  /admin/reports?status=open|actioned|dismissed&cursor=&limit=
+ *   GET  /admin/reports?status=open|actioned|dismissed&target=&cursor=&limit=
  *        → { data: { reports: Report[], nextCursor: string | null } }
  *   GET  /admin/reports/:id
  *        → { data: { report, reporter?, target: { priorReports, distinctReporters, event?, presence?, removed?,
@@ -33,6 +33,8 @@ import { LEDGER_PAGE_MAX, listPlatformAudit, listRemovals, listSuspensions } fro
 
 const listQuery = z.object({
   status: z.enum(["open", "actioned", "dismissed"]).default("open"),
+  /** Only the reports about this account, or about anything it posted. */
+  target: hexId.optional(),
   cursor: z.string().max(256).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
@@ -66,7 +68,7 @@ export const adminRoutes: FastifyPluginAsync = async (server) => {
     if (!requireAdmin(request, reply)) return;
     const q = validate(listQuery, request.query, reply);
     if (!q) return;
-    const page = await reportService.list({ status: q.status, cursor: q.cursor, limit: q.limit });
+    const page = await reportService.list({ status: q.status, target: q.target, cursor: q.cursor, limit: q.limit });
     if (!page) return reply.status(400).send({ error: "Invalid cursor", code: "INVALID_CURSOR" });
     return { data: { reports: page.reports.map(serializeReport), nextCursor: page.nextCursor } };
   });

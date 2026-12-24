@@ -148,6 +148,27 @@ describe("GET /admin/reports", () => {
     expect((await server.inject({ method: "GET", url: "/admin/reports?cursor=%25%25", headers: asAdmin })).statusCode).toBe(400);
   });
 
+  it("lists every report about one account, its posts included, and nobody else's", async () => {
+    const account = await file({ reporterPubkey: LUNA.pubkey, targetType: "user", targetKind: null });
+    const post = await file({ reporterPubkey: SAGE.pubkey, targetEventId: "ab".repeat(32) });
+    await file({ reporterPubkey: LUNA.pubkey, targetType: "user", targetKind: null, targetPubkey: SAGE.pubkey });
+    const list = async (query: string) =>
+      (await server.inject({ method: "GET", url: `/admin/reports?${query}`, headers: asAdmin })).json().data;
+
+    const all = await list(`status=open&target=${MARCUS.pubkey}`);
+    expect(all.reports.map((r: { id: string }) => r.id)).toEqual([post.id, account.id]);
+    // It pages like the queue does, and keeps to the status asked for.
+    const first = await list(`status=open&target=${MARCUS.pubkey}&limit=1`);
+    const second = await list(`status=open&target=${MARCUS.pubkey}&limit=1&cursor=${first.nextCursor}`);
+    expect(second.reports.map((r: { id: string }) => r.id)).toEqual([account.id]);
+    expect(second.nextCursor).toBeNull();
+    await resolve(post.id, "dismiss");
+    expect((await list(`status=open&target=${MARCUS.pubkey}`)).reports).toHaveLength(1);
+    expect((await list(`status=dismissed&target=${MARCUS.pubkey}`)).reports).toHaveLength(1);
+
+    expect((await server.inject({ method: "GET", url: "/admin/reports?target=marcus", headers: asAdmin })).statusCode).toBe(400);
+  });
+
   it("serialises the contract shape: optional fields omitted, never null", async () => {
     await file({ targetType: "user", targetKind: null, note: null });
     const [r] = (await server.inject({ method: "GET", url: "/admin/reports", headers: asAdmin })).json().data.reports;

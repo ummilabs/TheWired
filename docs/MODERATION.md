@@ -183,7 +183,7 @@ For whoever judges it, `GET /admin/reports/:id` adds what this server knows:
 
 | Route | |
 |---|---|
-| `GET /admin/reports?status&cursor&limit`, `GET /admin/reports/:id` | the queue, and one report |
+| `GET /admin/reports?status&target&cursor&limit`, `GET /admin/reports/:id` | the queue (`target`: only what is about one account and its posts), and one report |
 | `POST /admin/reports/:id/resolve` | `{ action, note?, all? }`: `dismiss`, `escalate`, `remove_event`, `remove_music`, `suspend_pubkey`, `shadow_pubkey`. `all` closes the other open reports on the same target the same way |
 | `GET /admin/suspensions?mode&cursor&limit`, `POST /admin/suspensions/:pubkey/lift` | who is suspended or shadowed now |
 | `GET /admin/removals?cursor&limit`, `POST /admin/tombstones/:eventId/restore` | what is taken down now |
