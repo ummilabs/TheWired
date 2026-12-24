@@ -89,7 +89,8 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   relays rate-limit. For a recipient without a kind-10050 list those are our
   own write relays. The repeat takes the same route: a listener whose APP_RELAY
   socket is down gets the stored wrap when it is back within 45 s (why not the
-  inbox relays: DM_WIRE_CONTRACT, 1.10.0). No self-wrap, the wrap
+  inbox relays: DM_WIRE_CONTRACT, 1.10.0), and after a longer gap by the rules
+  for missed keys below. No self-wrap, the wrap
   expiring 45 s after it is built (DM_WIRE_CONTRACT §5; under the backend's
   60-s push line, so a key never rings a phone). Content:
   `{ v:1, room:"<spaceId>:<channelId>", keys:[{ idx, key:<64 hex> }], ts:<sender ms> }`.
@@ -108,7 +109,7 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   Leave bursts are debounced (500 ms); a leave during a rotation queues
   another one. Long sessions also rotate every 30 min.
 - **Reconnect** → re-install our key locally and re-send it.
-- **Repeat** → every hand-over (start fan-out, join, rotation) is sent a
+- **Repeat** → every hand-over (start fan-out, join, rotation, after a gap) is sent a
   second time 3 s later with a fresh `ts` (idempotent: newest-wins, wrap-id
   dedupe), so one lost envelope on either side never leaves a participant
   undecryptable until the next rotation. During a rotation the repeat goes
@@ -117,6 +118,31 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
 - **Receive** → bound to the session's own room name, dropped when `|now − ts| > 120 s`
   or older than the newest seen from that sender's device; wrap ids are deduped so a relay
   replay never re-installs a key.
+- **Missed keys** → whoever is cut off from APP_RELAY for more than 45 s misses what
+  the others hand out meanwhile. Three rules make up for it. Every app in the room
+  follows the same ones (DM_WIRE_CONTRACT §2, 1.16.0):
+  - *A gap.* APP_RELAY is back after more than 30 s → we wait a random 0–2 s and hand
+    our key to everyone, with the repeat. `appRelayGap.ts` takes the time from the
+    connection status in the store, so it counts from when the app noticed the loss.
+    A socket that is dead without anybody noticing gives too short a gap; the third
+    rule covers that.
+  - *Their key.* A member's envelope arrives and we have not handed that person ours
+    in the last 40 s → we send it to them, once, without a repeat. This is what brings
+    somebody who was away the keys of the others. Not while a key for everyone is due
+    anyway: after a leave, or in the wait after a gap.
+  - *No working key.* A member's media can't be decrypted, or no key of theirs has
+    arrived since they joined → we hand them ours, 45 s after they last got it, then
+    every 45 s, five times at most, until a key of theirs arrives. They answer it by
+    the second rule. The SDK's worker reports a failure six times in as many seconds
+    and is then quiet for a minute, so this has a timer of its own.
+
+  An envelope proves who wrote it, not that they are in the room, so an answer goes
+  only to identities LiveKit lists at that moment.
+
+  Somebody who leaves comes back with a new key at index 0. So the key manager
+  forgets what it had of them, and their old key 0 does not count as theirs. The
+  worker cannot drop a key; it tries the old one on the new frames, sees that it does
+  not fit and reports it (`sdkDecryptErrors.test.ts` checks this on the real worker).
 
 Why Nostr and not the LiveKit data channel: with `encryption` on, data packets
 are encrypted with the sender's key — the channel cannot bootstrap its own keys.
@@ -134,10 +160,11 @@ pre-known keys (calls) → `connect()` → `session.start(roster)` (channels: fa
 livekit-client 2.26.3 the remote value is `participant.isEncrypted`, which is
 also false for a participant with no publications left; that case is read as
 unknown, not plaintext, so it never ends a call as "outdated". `EncryptionError`
-→ debounced banner (5 s per participant, suppressed 8 s after a join — the
-key-in-flight race). Data packets with `encryptionType === NONE` are ignored in an
-encrypted room. Listen Together's late-joiner re-announce waits 1.5 s after the
-key hand-over so the joiner can decrypt it.
+→ the session, which asks that member for their key (§4.1), and a debounced banner
+(5 s per participant, suppressed 8 s after a join — the key-in-flight race). Data
+packets with `encryptionType === NONE` are ignored in an encrypted room. Listen
+Together's late-joiner re-announce waits 1.5 s after the key hand-over so the joiner
+can decrypt it.
 
 ### 4.3 UI
 Lock on every `MediaTile` and in the `CallController` header; amber open lock on a
@@ -176,14 +203,16 @@ transcription or agents are **impossible** on encrypted rooms — by design.
 
 To talk to this one it must derive call keys with `deriveCallSenderKey` from
 `@ishtarservices/core`, send `caps: { e2ee: true }` on invites and decline
-invites without it, speak kind-20016 envelopes with the same rotation policy, and
-run its LiveKit SDK in per-participant mode with the raw 32 key bytes as PBKDF2
-material (§2). Everything about the rooms themselves is in docs/VOICE_CONTRACT.md.
+invites without it, speak kind-20016 envelopes with the same rotation policy and
+the same rules for missed keys (§4.1), and run its LiveKit SDK in per-participant
+mode with the raw 32 key bytes as PBKDF2 material (§2). Everything about the rooms
+themselves is in docs/VOICE_CONTRACT.md.
 
 ## 8. Verification
 
 Unit: `packages/core` (vectors, envelope parser), `client/src/lib/webrtc/e2ee/__tests__`
-(provider, call keys, rotation state machine, inbox, session), `livekitClient.test.ts`
+(provider, call keys, rotation state machine, whole rooms with lost keys and gaps,
+inbox, session, the SDK's own worker), `livekitClient.test.ts`
 (ordering, events, plaintext-packet drop), `callLifecycle.test.ts`, `voiceService.test.ts`,
 `callInviteE2EE.test.ts`, backend `voiceDmToken.test.ts` / `voiceGrants.test.ts`.
 
