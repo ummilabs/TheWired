@@ -139,6 +139,32 @@ describe("Nip46Signer.connect", () => {
     expect(params3.authTimeout ?? 300_000).toBeGreaterThanOrEqual(120_000);
   });
 
+  // relayManager decides by the name whether to ask the person again. The
+  // library's real errors are checked in relayDeclinedSignIn.test.ts.
+  it("names a failure that is not the bunker's no", async () => {
+    mocks.parseBunkerInput.mockResolvedValue({ pubkey: "remotesigner", relays: ["wss://relay"], secret: null });
+    const signEvent = vi.fn();
+    mocks.fromBunker.mockReturnValue({
+      sendRequest: vi.fn().mockResolvedValue("ack"),
+      getPublicKey: vi.fn().mockResolvedValue("userpubkey"),
+      signEvent,
+      close: vi.fn().mockResolvedValue(undefined),
+    });
+    const signer = await Nip46Signer.connect("bunker://remotesigner?relay=wss://relay", new Uint8Array(32), {
+      onAuthUrl: noop,
+    });
+    const nameOf = (failure: unknown) => {
+      signEvent.mockRejectedValueOnce(failure);
+      return signer.signEvent({ pubkey: "userpubkey", created_at: 1, kind: 1, tags: [], content: "" }).then(
+        () => "signed",
+        (err: unknown) => (err === failure ? (err as Error).name : "another error"),
+      );
+    };
+    expect(await nameOf(new Error('nostr-tools/nip46: timeout after 5ms waiting for "sign_event"'))).toBe("SignerSilent");
+    expect(await nameOf(new Error("nostr-tools/nip46: signer was closed"))).toBe("SignerUnreachable");
+    expect(await nameOf("timeout")).toBeUndefined(); // the bunker's own words are its answer
+  });
+
   it("rejects when the bunker signs with a mismatched pubkey", async () => {
     mocks.parseBunkerInput.mockResolvedValue({
       pubkey: "remote",

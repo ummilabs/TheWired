@@ -36,7 +36,7 @@ export interface IndexHandlers {
   /** kind:5 (`deletionIndex.ts`). */
   indexDeletion(event: NostrEvent): void;
   /** kind:9005 (`modDeleteIndex.ts`). */
-  indexModDelete(event: NostrEvent, relayUrl: string): void;
+  indexModDelete(event: NostrEvent): void;
 }
 
 /**
@@ -83,7 +83,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
     }
   }
 
-  async function indexEvent(event: NostrEvent, relayUrl: string): Promise<void> {
+  async function indexEvent(event: NostrEvent): Promise<void> {
     const hTag = event.tags.find((t) => t[0] === "h")?.[1];
 
     switch (event.kind) {
@@ -425,7 +425,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       }
       case EVENT_KINDS.MOD_DELETE_EVENT: {
-        indexModDelete(event, relayUrl);
+        indexModDelete(event);
         break;
       }
     }

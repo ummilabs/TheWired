@@ -126,6 +126,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
     - `ingest.ts` (validate → dedup → verify → dispatch → index → notify → flush), `batching.ts` (burst buffer, flush, entity sweep), `indexEvent.ts` (**the kind switch**), `deletionIndex.ts` / `modDeleteIndex.ts` (kind 5 / 9005 cases), `spaceFeeds.ts`, `giftWrapHandler.ts` + `friendWraps.ts` + `callWraps.ts` (kind 1059 rumors), `createEventPipeline.ts` (the factory), `evaluationOrder.ts` (import-order pin, don't reorder)
   - `loginFlow.ts` -- Entry point for the login path (`getSigner`, `performLogin`, `tryRestoreSession`, `switchAccount`, `performCleanup`, `performLogout`, …). The code lives in `login/`:
     - `performLogin.ts` (the bootstrap order), `signerSession.ts`, `restore.ts`, `accounts.ts`, `cleanup.ts` (teardown order), `state.ts` (the one shared state object), plus per-step modules (`relayBridge`, `userData`, `relayBootstrap`, `spaces`, `music`, `giftWrapSub`, `followers`, `sessionStore`) and `evaluationOrder.ts`
+    - Start a listener that outlives `performLogin` with `startListener(name, …)` (`login/state.ts`): it stops the earlier one of that name, because a login can run again with no cleanup before it, and leaving the account stops them all
     - Import both from the entry files, never from `pipeline/*` or `login/*`
   - `dedup.ts` -- LRU deduplication (100k-entry `lru-cache`, zero false positives, supports `unmarkSeen` for retry)
   - `verifyWorkerBridge.ts` -- Main-thread bridge to Web Worker
@@ -189,6 +190,8 @@ Relay message -> `relayConnection` -> `relayManager` routes to callbacks -> `sub
 - `Nip46Signer` -- delegates to a remote bunker over nostr-tools `BunkerSigner` (`nip46Signer.ts`); `connect()` requests the perms listed in `nip46Perms.ts`: `sign_event:<kind>` for every kind the app signs in the background, plus NIP-44, and never a bare `sign_event`. A background kind missing from that list makes a bunker prompt for each signature, so add new ones there. Profile, follows, deletions, mute list and relay lists are left out on purpose: the bunker asks the user each time. Signing timeout is 90s, and 180s for those; restored on restart from the keychain secret store.
 
 All signers serialize through the **signing queue** (so concurrent publishes don't interleave). A NIP-46 request the bunker asks the user about waits in a second lane (`approvalSigningQueue`), so it doesn't hold up background signing; `publish.ts` picks the lane. Use `getSigner()` from `loginFlow.ts`; use `signAndPublish()` from `publish.ts` for the common sign-and-send pattern. When adding a feature that signs, load the `nostr-publishing` skill.
+
+**A relay's sign-in (NIP-42) is asked for once.** `relayManager` remembers a declined one for the session and answers no further challenge from that relay, whatever it refuses. Only something the person does lifts that, through `relayManager.signIn(url)` (Settings → Relays, joining a group there); no answer in time counts until the next connection. Never sign a kind 22242 around it.
 
 ### Identity Key Storage (Desktop — do not weaken)
 An identity key exists nowhere but on the user's computer, so losing its stored copies ends the account. The rules in `client/src-tauri/src/keystore.rs`:
@@ -312,7 +315,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
 ### Gateway Auth Flow
-Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway verifies schnorr sig, checks created_at within 60s, validates URL/method tags -> injects `X-Auth-Pubkey` header -> proxies to backend.
+Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway verifies schnorr sig, checks created_at within 60s, validates URL/method tags -> injects `X-Auth-Pubkey` header -> proxies to backend. It accepts each signed event once, so every attempt signs its own. `api()` (`client/src/lib/api/client.ts`) repeats a request only after a `429` with a short `Retry-After`, which the server never acted on; do not repeat one after any other failure.
 
 ### Backend Database
 Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay's `relay` schema (both in same Postgres instance).

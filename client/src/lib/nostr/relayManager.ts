@@ -157,6 +157,11 @@ class RelayManagerImpl {
    *  holds its first REQs for the AUTH, which a relay we never met cannot. */
   private authRelays = new Set<string>();
 
+  /** Relays the person was asked to sign in to, without success → whether they
+   *  said no (quiet until they change their mind, see signIn) or did not answer
+   *  (quiet until the next connection). */
+  private signInRefused = new Map<string, boolean>();
+
   /** Recent gift wraps we published: event id → recipient (oldest first). */
   private wrapRecipients = new Map<string, string>();
   /** Relays that refused a gift wrap → until when they are left out. The key is
@@ -249,6 +254,7 @@ class RelayManagerImpl {
         this.globalOnStatusChange?.(relayUrl, status, error);
         for (const waiter of this.statusWaiters) waiter(relayUrl, status, error);
         if (status === "connected") {
+          if (this.signInRefused.get(relayUrl) === false) this.signInRefused.delete(relayUrl);
           const isReconnect = this.everConnected.has(relayUrl);
           this.everConnected.add(relayUrl);
           this.forwardPendingSubscriptions(relayUrl, conn);
@@ -264,8 +270,11 @@ class RelayManagerImpl {
       onStrikeOut: () => this.handleStrikeOut(k),
       onAuth: async (challenge: string, relayUrl: string): Promise<NostrEvent | null> => {
         // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
-        // opted into (e.g. one we dialed just to preview a group for import).
-        if (this.authSuppressed.has(relayUrl) || this.peerOnly.has(relayUrl)) return null;
+        // opted into (e.g. one we dialed just to preview a group for import),
+        // or have refused to sign in to.
+        if (this.authSuppressed.has(relayUrl) || this.peerOnly.has(relayUrl) || this.signInRefused.has(relayUrl)) {
+          return null;
+        }
         this.authRelays.add(relayUrl);
         // Lazy imports to avoid circular dependency
         const { getSigner } = await import("./loginFlow");
@@ -286,9 +295,21 @@ class RelayManagerImpl {
           content: "",
         };
         try {
-          return await signer.signEvent(unsigned);
+          const signed = await signer.signEvent(unsigned);
+          this.signInRefused.delete(relayUrl);
+          return signed;
         } catch (err) {
+          // Set by nip46Signer for a bunker that has not said no.
+          const why = (err as Error | undefined)?.name;
+          // Nobody was asked, so the connection tries again later.
+          if (why === "SignerUnreachable") throw err;
           console.warn(`[auth] signEvent failed for ${relayUrl}`, err);
+          // About another account, or a leftover prompt: a newer one was approved.
+          if (getSigner() !== signer || this.connections.get(relayUrl)?.signedIn) return null;
+          const declined = why !== "SignerSilent";
+          this.signInRefused.set(relayUrl, declined);
+          // A new connection costs no signature any more: may close when idle.
+          if (declined) this.authRelays.delete(relayUrl);
           return null;
         }
       },
@@ -617,6 +638,7 @@ class RelayManagerImpl {
     this.resetDialQueue();
     this.stopIdleTimer();
     this.authRelays.clear();
+    this.signInRefused.clear();
     this.wrapRecipients.clear();
     this.wrapRefusals.clear();
     this.stormDetector.reset();
@@ -829,10 +851,23 @@ class RelayManagerImpl {
     this.authSuppressed.add(this.key(url));
   }
 
-  /** Re-allow AUTH for a relay (e.g. after the user joins a group hosted there).
-   *  Pair with `replayAuth()` to answer any challenge received while suppressed. */
+  /** End a suppressAuth. If the person wants to be known there (they join the
+   *  group), use signIn. */
   allowAuth(url: string): void {
     this.authSuppressed.delete(this.key(url));
+  }
+
+  /** The person wants to be signed in to this relay: ask their signer, now or
+   *  at the relay's next challenge, even if they declined before. */
+  signIn(url: string): void {
+    this.allowAuth(url);
+    this.signInRefused.delete(this.key(url));
+    this.connections.get(this.key(url))?.tryAuth();
+  }
+
+  /** True while the person has declined, or not answered, this relay's sign-in. */
+  isSignInRefused(url: string): boolean {
+    return this.signInRefused.has(this.key(url));
   }
 
   isConnected(url: string): boolean {

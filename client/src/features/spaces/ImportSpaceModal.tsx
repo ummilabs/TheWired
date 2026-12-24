@@ -253,15 +253,13 @@ function ImportSpaceModalInner({ open, onClose, initialInput }: ImportSpaceModal
     setStep("joining");
     setError(null);
 
-    // The user has opted into this relay — allow AUTH again and answer any
-    // challenge received during preview (needed for private-group reads).
-    relayManager.allowAuth(target.relayUrl);
-
     // Best-effort: ask the relay to add us (open groups auto-admit; closed
     // groups may hold the request pending).
     try {
       relayManager.connect(target.relayUrl, "read+write");
-      relayManager.replayAuth();
+      // The user has opted into this relay — allow AUTH again and answer any
+      // challenge received during preview (needed for private-group reads).
+      relayManager.signIn(target.relayUrl);
       await signAndPublish(buildJoinRequest(myPubkey, target.groupId), [target.relayUrl]);
     } catch {
       // Non-fatal — we still add the group locally; the user can retry sending.

@@ -1043,17 +1043,10 @@ describe("indexEvent routing, kind by kind", () => {
     take();
     await pipeline.processIncomingEvent(modDelete, WS);
     pipeline.flushEventPipeline();
-    // KNOWN DEFECT ("deferred"): a kind 9005 that is deferred (or not
-    // authorized) is unmarked for a retry, but only after `events/addEvents`
-    // has already put it in the entity store and the relay count has gone up.
-    // The handler's comment says it is dropped. A fix leaves "deferred" with
-    // the verify line only.
     expect({ deferred, redelivered: take() }).toMatchInlineSnapshot(`
       {
         "deferred": [
           "verify("event:#3")",
-          "dispatch events/addEvents ["event:#3"]",
-          "dispatch relays/incrementCounts {"wss://relay.example":1}",
         ],
         "redelivered": [
           "verify("event:#3")",

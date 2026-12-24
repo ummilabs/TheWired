@@ -286,7 +286,8 @@ then silently went back to "Load more".
 **Shipped:**
 - **"Load more" is the top class** (`page`; `groupSubscriptions.ts`,
   `fetchPage`, and older notes on the profile page), so on a full relay it takes
-  a slot from a lookup or a background sub and gives it back when it closes. The
+  a slot from a lookup or a background sub and gives it back once that relay has
+  answered, however long the others take. The
   classes and who yields to whom are in #8. Refreshes (including the automatic
   first fetch of a feed) rank as the view on screen, one below, so they cannot
   crowd it out.
@@ -357,8 +358,8 @@ says otherwise:
 | `background` | everything else, live reactions and poll votes among it | takes a slot from a lookup, but leaves lookups two |
 | `lookup` | one-shot fetches: reaction history, profiles, quotes, follow lists | takes turns, see below |
 
-- **No starvation.** A lookup the relay has answered (EOSE) is the first to
-  yield, and one that closes passes its slot to the next, so lookups move
+- **No starvation.** A lookup or page the relay has answered (EOSE) is the first
+  to yield, and a lookup that closes passes its slot to the next, so lookups move
   through a slot one after the other. When higher classes
   fill the relay, up to two settled background subs lend their slots to
   lookups; if only alerts and views are live, an alert lends one, at most every
