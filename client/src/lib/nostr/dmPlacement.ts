@@ -21,7 +21,7 @@ const people = new Set<string>();
 
 /** Is this id known to be somebody's key? That another person names it in a
  *  room (`hearsay`) is enough to open no room under it. It moves no room that
- *  is there: anybody could split one that way. */
+ *  is there already. */
 function isPersonKey(id: string, hearsay = true): boolean {
   const { identity, friendRequests, dm, events } = store.getState();
   return (
