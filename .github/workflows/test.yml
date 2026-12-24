@@ -241,6 +241,14 @@ jobs:
           mkdir -p ../dist
           cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
 
+      # People run Ollama and LM Studio on Windows too, and a port where nothing
+      # listens, or a connection that is cut, behaves differently there.
+      - name: Tests of the requests to local AI engines
+        working-directory: client/src-tauri
+        shell: bash
+        run: |
+          cargo test --locked --features tauri/custom-protocol --lib llm::local::
+
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:
     name: Backend Tests
