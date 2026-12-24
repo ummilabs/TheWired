@@ -3,6 +3,7 @@ import { useAppSelector } from "../../store/hooks";
 import { selectMyVote, type PollVoteEntry } from "../../store/slices/pollsSlice";
 import { buildPollVote } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
+import { pickNamedRelays } from "../../lib/nostr/namedRelays";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { resolveRelaySet } from "../spaces/relaySet";
 import { isSafeRelayUrl } from "../../lib/security/ssrfGuard";
@@ -11,8 +12,8 @@ import type { ParsedPoll } from "./pollParser";
 /**
  * Relay targets for a poll's votes: a space poll uses the space's relay set
  * (authority + mirrors); otherwise the poll's own relay tags — untrusted
- * event data, SSRF-screened before dialing. Empty result = caller falls back
- * to the user's default relays.
+ * event data, SSRF-screened before dialing, and a few of them only. Empty
+ * result = caller falls back to the user's default relays.
  */
 export function usePollRelays(poll: ParsedPoll): string[] {
   const space = useAppSelector((s) =>
@@ -26,13 +27,7 @@ export function usePollRelays(poll: ParsedPoll): string[] {
         relayUrls: space.relayUrls ?? [],
       });
     }
-    return poll.relays.filter((u) => {
-      try {
-        return isSafeRelayUrl(u);
-      } catch {
-        return false;
-      }
-    });
+    return pickNamedRelays(poll.relays.filter((u) => isSafeRelayUrl(u)));
   }, [space?.hostRelay, space?.relayUrls, poll.relays]);
 }
 

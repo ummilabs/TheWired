@@ -29,6 +29,11 @@ export const PROFILE_RELAYS = [
   "wss://relay.damus.io",
 ];
 
+/** How many relays are used of a list that somebody else wrote (see
+ *  pickNamedRelays), or as a space's mirrors. NIP-65 asks people to name two to
+ *  four write relays, NIP-17 one to three for messages. */
+export const MAX_NAMED_RELAYS = 6;
+
 /** Curated public NIP-29 group relays offered in the Decentralized Spaces relay
  *  picker. The Wired's own relay (APP_RELAY) is always offered first; these are
  *  well-known interoperable hosts. Capability is verified live via NIP-11 probe,

@@ -270,6 +270,16 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
   per relay at a time, however many reads the relay refuses and however many
   challenges it sends meanwhile, and three at most on one connection. After a
   no nothing is asked any more, and nothing is held.
+- **Few relays per post, and for all posts together.** A post names six for what
+  it refers to, three for one reference (`parseContent`). Embeds and the votes of
+  a poll load by themselves, so all of them together keep twelve connections open
+  to such relays (`relayManager.dialNamed`): one that nothing uses any more makes
+  room, and with none the relay is not asked and nobody waits for it. What the
+  person opens (a profile, an article, a note) is always dialed.
+- **Six of a longer list.** Of an author's write relays, a poll's relays and a
+  recipient's message relays the app uses six: connected ones first, dead ones
+  last, picked again on each visit or message (`pickNamedRelays`). A space has six
+  mirrors at most.
 - A group-import preview dials its relay as transient and hangs up when the
   dialog closes without a join (`relayManager.release`).
 
