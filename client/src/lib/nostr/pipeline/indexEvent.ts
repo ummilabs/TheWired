@@ -56,10 +56,10 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
 
   /** Hand a zap receipt to the check that decides whether it counts. That code, with
    *  the provider lookup it needs, loads with the first receipt. */
-  function judgeZapReceipt(receipt: NostrEvent): void {
+  function judgeZapReceipt(receipt: NostrEvent, relayUrl: string): void {
     zapTotals ??= import("../../lightning/zapTotals");
     zapTotals
-      .then((m) => m.countZap(receipt))
+      .then((m) => m.countZap(receipt, relayUrl))
       .catch(() => {
         // The chunk failed to load: retried with the next receipt.
         zapTotals = null;
@@ -142,7 +142,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
       case EVENT_KINDS.ZAP_RECEIPT:
         // NIP-57. Anyone can publish a receipt for any note and amount, so none is
         // counted here. We don't keep the event.
-        judgeZapReceipt(event);
+        judgeZapReceipt(event, relayUrl);
         break;
       case EVENT_KINDS.CHAT_MESSAGE: {
         // Check if this is an edit event (has ["e", ..., "edit"] tag)

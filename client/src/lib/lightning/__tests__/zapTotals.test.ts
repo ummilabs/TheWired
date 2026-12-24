@@ -1,18 +1,19 @@
 /** Zap numbers, from a relay's event to the store. Real signatures, a made-up provider. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent } from "@/types/nostr";
 
 const lnurl = vi.hoisted(() => ({ resolveZapEndpoint: vi.fn() }));
 vi.mock("@/lib/lightning/lnurl", () => lnurl);
-const verify = vi.hoisted(() => ({ fails: false }));
+const verify = vi.hoisted(() => ({ fails: false, takesMs: 0, passes: new Set<string>() }));
 vi.mock("@/lib/nostr/verifyWorkerBridge", async () => {
   const { verifyEventSync } = await import("@/lib/nostr/verifyEvent");
   return {
     verifyBridge: {
       verify: async (event: NostrEvent) => {
         if (verify.fails && event.kind === 9734) throw new Error("Verification timeout");
-        return verifyEventSync(event);
+        if (verify.takesMs && event.kind === 9734) await new Promise((r) => setTimeout(r, verify.takesMs));
+        return verify.passes.has(event.id) || verifyEventSync(event);
       },
       drainPending: vi.fn(),
     },
@@ -24,6 +25,8 @@ import { login, setProfile } from "@/store/slices/identitySlice";
 import { selectZapCount, selectZapMap, selectZapMsat } from "@/store/slices/zapsSlice";
 import { processIncomingEvent, resetEventPipelineCaches } from "@/lib/nostr/eventPipeline";
 import { profileCache } from "@/lib/nostr/profileCache";
+import { relayManager } from "@/lib/nostr/relayManager";
+import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { forgetProviderKeys } from "../verifiedZap";
 
 const WS = "wss://relay.example";
@@ -72,6 +75,8 @@ const count = (who: Author) => selectZapCount(store.getState(), who.note.id);
 const provider = (sk: Uint8Array) => ({ allowsNostr: true, nostrPubkey: getPublicKey(sk) });
 
 let ada: Author;
+/** Requests for the receipts of a note, which the app makes by itself. */
+let askAgain: MockInstance<typeof subscriptionManager.subscribeOnce>;
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -82,7 +87,10 @@ beforeEach(async () => {
   profileCache.clear();
   forgetProviderKeys();
   verify.fails = false;
+  verify.takesMs = 0;
   lnurl.resolveZapEndpoint.mockReset().mockResolvedValue(provider(PROVIDER_SK));
+  askAgain = vi.spyOn(subscriptionManager, "subscribeOnce").mockResolvedValue({} as never);
+  vi.spyOn(relayManager, "isConnected").mockImplementation((url) => url !== "wss://gone.example" && url.startsWith("wss:"));
   ada = author();
   profile(ada, { name: "ada", lud16: "ada@wallet.example" });
 });
@@ -235,6 +243,127 @@ describe("while the provider's key is not known", () => {
   });
 });
 
+describe("a note that is buried in made-up receipts", () => {
+  /** Receipts for a note, as many as anybody can publish. They pass as signed (signing
+   *  thousands takes too long here), and none is true. */
+  const bury = (to: Author, howMany: number): NostrEvent[] => {
+    const one = receipt(to, { signer: FORGER_SK });
+    return Array.from({ length: howMany }, () => {
+      const id = (++counter).toString(16).padStart(64, "f");
+      verify.passes.add(id);
+      return { ...one, id };
+    });
+  };
+  /** A provider that cannot be reached, for one address. */
+  const silence = (address: string) =>
+    lnurl.resolveZapEndpoint.mockImplementation(async ({ lud16 }: { lud16: string }) => {
+      if (lud16 === address) throw new Error("offline");
+      return provider(PROVIDER_SK);
+    });
+
+  it("takes nothing away from the zaps on other notes", async () => {
+    const mallory = author();
+    profile(mallory, { lud16: "mallory@down.example" });
+    silence("mallory@down.example");
+    await deliver(mallory.note, ada.note, ...bury(mallory, 2_100));
+    await deliver(receipt(ada));
+    await pass(1_000);
+    expect(count(ada)).toBe(1);
+  });
+
+  it("gets the receipts that found no room when they can be decided, from where they came", async () => {
+    silence("ada@wallet.example");
+    await deliver(ada.note, ...bury(ada, 300));
+    await pass(500);
+    const late = [receipt(ada), receipt(ada)];
+    await deliver(...late);
+    await processIncomingEvent(late[1], "wss://other.example");
+    await pass(30_000);
+    expect(askAgain).not.toHaveBeenCalled(); // nobody could decide them now either
+
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await pass(60_000);
+    expect(count(ada)).toBe(0);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+    expect(askAgain).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filters: [{ kinds: [9735], "#e": [ada.note.id] }],
+        relayUrls: [WS, "wss://other.example"],
+      }),
+    );
+    await deliver(...late); // the relay's answer
+    await pass(1_000);
+    expect(count(ada)).toBe(2);
+    await pass(20 * 60_000);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it("is downloaded once when they can be decided, however many there are", async () => {
+    verify.takesMs = 1_000;
+    await deliver(ada.note, ...bury(ada, 700), receipt(ada));
+    await pass(500);
+    await deliver(...bury(ada, 700), receipt(ada)); // while the first true one is checked
+    await pass(5_000);
+    expect(count(ada)).toBe(2);
+    expect(askAgain).not.toHaveBeenCalled();
+  });
+
+  it("is not forgotten over receipts for notes that nobody has", async () => {
+    silence("ada@wallet.example");
+    await deliver(ada.note, receipt(ada));
+    await pass(20 * 60_000);
+    const forNobody = bury(ada, 600).map((r) => ({
+      ...r,
+      tags: r.tags.map((t) => (t[0] === "e" ? ["e", r.id] : t)),
+    }));
+    await deliver(...forNobody);
+    await pass(60_000);
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await deliver(receipt(ada));
+    await pass(1_000);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it("is asked for only at relays that are there", async () => {
+    silence("ada@wallet.example");
+    await deliver(ada.note, receipt(ada));
+    await processIncomingEvent(receipt(ada), "wss://gone.example");
+    await processIncomingEvent(receipt(ada), "embedded"); // came inside a repost
+    await pass(20 * 60_000);
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await deliver(receipt(ada));
+    await pass(1_000);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+    expect(askAgain).toHaveBeenCalledWith(expect.objectContaining({ relayUrls: [WS] }));
+  });
+
+  it("asks nobody when none of them is", async () => {
+    silence("ada@wallet.example");
+    await deliver(ada.note);
+    await processIncomingEvent(receipt(ada), "embedded");
+    await pass(20 * 60_000);
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await processIncomingEvent(receipt(ada), "embedded");
+    await pass(1_000);
+    expect(count(ada)).toBe(1);
+    expect(askAgain).not.toHaveBeenCalled();
+  });
+
+  it("gets the ones that were given up on as soon as a later one can be decided", async () => {
+    silence("ada@wallet.example");
+    const early = receipt(ada);
+    await deliver(ada.note, early);
+    await pass(20 * 60_000);
+    lnurl.resolveZapEndpoint.mockResolvedValue(provider(PROVIDER_SK));
+    await deliver(receipt(ada));
+    await pass(1_000);
+    expect(askAgain).toHaveBeenCalledTimes(1);
+    await deliver(early);
+    await pass(1_000);
+    expect(count(ada)).toBe(2);
+  });
+});
+
 describe("asking providers", () => {
   it("one request per address, whatever comes in", async () => {
     const second = signed(ada.sk, 1, [], "another note");
@@ -304,6 +433,22 @@ describe("asking providers", () => {
 });
 
 describe("my own notes", () => {
+  it("do not wait for the providers of strangers", async () => {
+    store.dispatch(login({ pubkey: ada.pubkey, signerType: "tauri_keystore" }));
+    store.dispatch(setProfile({ profile: { lud16: "ada@wallet.example" }, createdAt: NOW }));
+    lnurl.resolveZapEndpoint.mockImplementation(({ lud16 }: { lud16: string }) =>
+      lud16 === "ada@wallet.example" ? Promise.resolve(provider(PROVIDER_SK)) : new Promise(() => {}));
+    const strangers = Array.from({ length: 6 }, author);
+    strangers.forEach((s, i) => profile(s, { lud16: `s${i}@slow.example` }));
+    // One of them names my address, and gets in line for it before I do.
+    profile(strangers[5], { lud16: "ada@wallet.example" });
+    await deliver(...strangers.map((s) => s.note), ...strangers.map((s) => receipt(s)));
+    await pass(1_000);
+    await deliver(ada.note, receipt(ada));
+    await pass(1_000);
+    expect(count(ada)).toBe(1);
+  });
+
   it("wait for the relays' copy of my profile when the saved one names another provider", async () => {
     store.dispatch(login({ pubkey: ada.pubkey, signerType: "tauri_keystore" }));
     profileCache.clear();

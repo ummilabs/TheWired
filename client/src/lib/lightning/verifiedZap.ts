@@ -56,7 +56,7 @@ export async function verifyZap(receipt: NostrEvent, recipient: string): Promise
 
 const KEY_TTL_MS = 6 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 1000;
-/** Lookups at a time. A feed of zapped notes needs many keys at once. */
+/** Lookups at a time, mine not counted. A feed of zapped notes needs many keys at once. */
 const MAX_LOOKUPS = 4;
 
 interface Address {
@@ -101,30 +101,41 @@ async function providerKey(pubkey: string): Promise<string | null | undefined> {
   if (known && Date.now() - known.at < (known.key === undefined ? RETRY_MS : KEY_TTL_MS)) {
     return known.key;
   }
-  let answer = asking.get(id);
+  // Mine has its own request. A stranger's can be kept waiting by other strangers, whose
+  // providers may take their time on purpose, also when it names the same address.
+  const isMe = store.getState().identity.pubkey === pubkey;
+  const lookup = isMe ? `me ${id}` : id;
+  let answer = asking.get(lookup);
   if (!answer) {
-    answer = askProvider(address).then((key) => {
+    answer = (isMe ? askProvider(address) : inTurn(() => askProvider(address))).then((key) => {
       answers.set(id, { key, at: Date.now() });
-      asking.delete(id);
+      asking.delete(lookup);
       return key;
     });
-    asking.set(id, answer);
+    asking.set(lookup, answer);
   }
   return answer;
 }
 
-async function askProvider(address: Address): Promise<string | null | undefined> {
+/** Run when fewer than `MAX_LOOKUPS` others are. */
+async function inTurn<T>(run: () => Promise<T>): Promise<T> {
   if (lookups < MAX_LOOKUPS) lookups++;
   else await new Promise<void>((go) => queue.push(go)); // takes over a finished one's place
+  try {
+    return await run();
+  } finally {
+    const next = queue.shift();
+    if (next) next();
+    else lookups--;
+  }
+}
+
+async function askProvider(address: Address): Promise<string | null | undefined> {
   try {
     const { allowsNostr, nostrPubkey } = await resolveZapEndpoint(address);
     return (allowsNostr && nostrPubkey) || null;
   } catch {
     return undefined;
-  } finally {
-    const next = queue.shift();
-    if (next) next();
-    else lookups--;
   }
 }
 
