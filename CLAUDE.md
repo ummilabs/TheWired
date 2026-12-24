@@ -139,7 +139,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
   - `database.ts` -- Schema definition, DB open/upgrade (versioned; one `thewired_v1` DB — per-account user-state rows are keyed by a `<pubkey>:` prefix in `userStateStore.ts`)
   - `eventStore.ts`, `profileStore.ts`, `subscriptionStore.ts`, `userStateStore.ts`, `aiConversationStore.ts`
   - `eviction.ts` -- TTL + LRU cache eviction
-- `store/` -- Redux store with 20 slices (identity, relays, spaces, spaceConfig, events, feed, music, dm, friendRequest, notification, reactions, wallet, ai, features, voice, call, emoji, gif, listenTogether, ui)
+- `store/` -- Redux store, one slice per area (identity, relays, spaces, spaceConfig, spaceE2ee, events, feed, feedPrefs, music, dm, friendRequest, notification, reactions, zaps, polls, wallet, ai, features, voice, call, emoji, gif, mediaPrefs, listenTogether, ui)
 - `types/` -- Client TypeScript types (nostr, profile, space, chat, media, relay, ai, …)
 - `workers/verifyWorker.ts` -- Web Worker for SHA-256 + schnorr verification
 
@@ -149,7 +149,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 - `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, spam, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
 - `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `transcodeWorker`.
 - `db/schema/` -- Drizzle ORM table definitions (in `app` PostgreSQL schema)
-- `db/migrations/` -- SQL migrations (currently through `0039`)
+- `db/migrations/` -- SQL migrations, applied in file-name order at startup, each in a transaction (one that cannot run in a transaction starts with the line `-- migrate:no-transaction` and holds a single statement). Before you pick a number, look at the open pull requests too
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler
 - `lib/` -- Redis client, Meilisearch client, Nostr event verifier, `relayUrlGuard` (SSRF guard for BYO relays)
 
