@@ -24,6 +24,8 @@ import { normalizeRelayUrl } from "./relayUrl";
  *   answer.
  * - A relay that did not answer is not written to: its copy is unknown.
  * - Without an answer nothing is published.
+ * - A list that was not found is unknown, not empty, while a relay that may
+ *   hold it is silent.
  * - Changes to a list run one at a time, so a quick second one builds on the
  *   first.
  */
@@ -52,9 +54,9 @@ export interface ListChange {
    *  client saved. */
   needsOwnRelay?: boolean;
   /** The list as it should read, or null when there is nothing to change.
-   *  `base` is the newest copy, null when there is none; `heardAll` says that
-   *  every relay the list lives on has answered. */
-  change(base: NostrEvent | null, heardAll: boolean): ListContent | null | Promise<ListContent | null>;
+   *  `base` is the newest copy, null when none was found; `silent` names the
+   *  relays that did not answer and may hold one. */
+  change(base: NostrEvent | null, silent: string[]): ListContent | null | Promise<ListContent | null>;
   /** Show a copy in the app: the newest one, whether it was changed or not. */
   adopt(list: NostrEvent): void;
 }
@@ -162,7 +164,8 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
     }
 
     const base = newestOwnList(pubkey, kind);
-    const next = await c.change(base, relays.required.every(heard));
+    const silent = relays.required.filter((u) => !heard(u)).map((u) => u.replace(/^wss?:\/\//, ""));
+    const next = await c.change(base, silent);
     if (!next) return;
 
     const signed = await signWithAccount({

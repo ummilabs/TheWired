@@ -25,13 +25,17 @@ function isFor(entry: MuteEntry): (tag: string[]) => boolean {
   };
 }
 
-/** No relay has a list. An earlier version of the app kept the entries it had
- *  read, but not the list they came from: this change must not lose them. */
-async function keptList(pubkey: string, heardAll: boolean): Promise<ListContent> {
-  const kept = (await getUserState<MuteEntry[]>("mute_list")) ?? [];
-  if (kept.length > 0 && !heardAll) {
-    throw new ListNotSaved("Your list was not found on the relays that answered. Try again in a moment.");
+/** No list was found. A silent relay may hold it, and one started over would
+ *  unmute everybody on that list: it is unknown, not empty. */
+async function firstList(pubkey: string, silent: string[]): Promise<ListContent> {
+  if (silent.length > 0) {
+    // Short: the notice shows two lines.
+    const them = silent.length > 1 ? "them" : "it";
+    throw new ListNotSaved(`No answer from ${silent.join(", ")}. Try again later, or turn ${them} off in Settings.`);
   }
+  // An earlier version of the app kept the entries it had read, but not the
+  // list they came from: this change must not lose them.
+  const kept = (await getUserState<MuteEntry[]>("mute_list")) ?? [];
   return {
     tags: kept.filter((m) => !m.private).map(tagOf),
     content: await sealPrivateHalf(pubkey, kept.filter((m) => m.private).map(tagOf)),
@@ -67,7 +71,7 @@ export function writeMute(pubkey: string, entry: MuteEntry, on: boolean): Promis
     pubkey,
     kind: EVENT_KINDS.MUTE_LIST,
     needsOwnRelay: true,
-    change: async (base, heardAll) => changed(pubkey, base ?? (await keptList(pubkey, heardAll)), entry, on),
+    change: async (base, silent) => changed(pubkey, base ?? (await firstList(pubkey, silent)), entry, on),
     adopt: (list) => adoptMuteList(list, true),
   });
 }

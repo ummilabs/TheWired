@@ -330,25 +330,45 @@ describe("a list that could not be read is left alone, and the person is told", 
   it("a relay that did not answer is not written to", async () => {
     vi.useFakeTimers();
     ownRelays("wss://mine.test", "wss://silent.test");
+    h.relayEvents = [muteList([["p", BEN]])];
     h.relayCfg["wss://silent.test"] = { answer: false };
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(7_000);
     expect(await run).toBe(true);
+    expect(h.published[0].tags).toEqual([["p", BEN], ["p", ANA]]);
     expect(h.publishTargets).toEqual([["wss://app.test", "wss://mine.test"]]);
   });
 
-  it("entries an earlier version kept are not dropped because one relay is silent", async () => {
+  it("no list is started over while a relay that may hold one is silent", async () => {
     vi.useFakeTimers();
-    h.kept.mute_list = [{ type: "pubkey", value: BEN }];
     ownRelays("wss://mine.test", "wss://silent.test");
     h.relayCfg["wss://silent.test"] = { answer: false };
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(7_000);
     expect(await run).toBe(false);
     expect(h.published).toEqual([]);
+    expect(told()).toEqual(["No answer from silent.test. Try again later, or turn it off in Settings."]);
+
+    // Gone for good: the person turns it off, and every relay left says there is none.
+    store.dispatch(setDisabledRelays(["wss://silent.test"]));
+    const next = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await next).toBe(true);
+    expect(h.published[0].tags).toEqual([["p", ANA]]);
   });
 
-  it("and they go back on the list when every relay says there is none", async () => {
+  it("nor while it is the app relay that is silent", async () => {
+    vi.useFakeTimers();
+    ownRelays("wss://mine.test", "wss://silent.test");
+    h.relayCfg["wss://silent.test"] = h.relayCfg["wss://app.test"] = { answer: false };
+    const run = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(await run).toBe(false);
+    expect(h.published).toEqual([]);
+    expect(told()).toEqual(["No answer from app.test, silent.test. Try again later, or turn them off in Settings."]);
+  });
+
+  it("entries an earlier version kept go back on a list that no relay has", async () => {
     h.kept.mute_list = [{ type: "pubkey", value: BEN }, { type: "word", value: "gm" }];
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].tags).toEqual([["p", BEN], ["word", "gm"], ["p", ANA]]);
