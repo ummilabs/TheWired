@@ -30,12 +30,12 @@ import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
 import { reportService } from "../services/reportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
+import { contentService } from "../services/contentService.js";
+import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
 import { mayViewEvent } from "../services/channelAccess.js";
-import { contentService } from "../services/contentService.js";
-import { feedService } from "../services/feedService.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
