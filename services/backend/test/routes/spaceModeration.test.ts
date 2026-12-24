@@ -1,0 +1,487 @@
+/**
+ * What a space's moderators can do, through REST (docs/MODERATION.md): bans
+ * for good and for a time, kicks, mutes of the space and of one channel, what
+ * each leaves behind, who can see it, and the log it writes. The relay's half
+ * is services/relay/tests/space_moderation.rs.
+ *
+ * LUNA created the space, DECKARD is a moderator, MARCUS and SAGE are members,
+ * ZARA is the one being moderated.
+ */
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
+
+const lk = vi.hoisted(() => ({
+  listRooms: vi.fn(async () => [] as Array<{ name: string }>),
+  listParticipants: vi.fn(async (_room: string) => [] as unknown[]),
+  removeParticipant: vi.fn(async (_room: string, _who: string) => ({})),
+  setPermission: vi.fn(async (_room: string, _who: string, _grants: unknown) => ({})),
+  createRoom: vi.fn(async () => ({})),
+  generateToken: vi.fn(async (..._args: unknown[]) => "mock.jwt"),
+}));
+vi.mock("../../src/services/livekitService.js", () => ({
+  livekitService: { ...lk, getClientUrl: () => "wss://livekit.test" },
+}));
+
+import type { FastifyInstance } from "fastify";
+import { and, eq, sql } from "drizzle-orm";
+import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
+import { LUNA, MARCUS, SAGE, ZARA, DECKARD, JAYDEE } from "../helpers/testUsers.js";
+import { db } from "../../src/db/connection.js";
+import { memberRoles, spaceMembers } from "../../src/db/schema/members.js";
+import { bans, timedMutes, moderationAuditLog } from "../../src/db/schema/moderation.js";
+import { spaces } from "../../src/db/schema/spaces.js";
+import { KNOWN_PERMISSIONS, roleService } from "../../src/services/roleService.js";
+import { permissionService } from "../../src/services/permissionService.js";
+import { voiceModeration } from "../../src/services/voiceModeration.js";
+
+const SPACE = "space-moderation";
+const OTHER = "space-moderation-other";
+const DAY = 86_400;
+let server: FastifyInstance;
+let channelId = "";
+let voiceId = "";
+let modRole = "";
+
+const now = () => Math.floor(Date.now() / 1000);
+
+type Who = { pubkey: string };
+const call = (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, who: Who, payload?: object) =>
+  server.inject({ method, url, headers: { "x-auth-pubkey": who.pubkey }, ...(payload ? { payload } : {}) });
+const mod = (method: "GET" | "POST" | "DELETE", path: string, who: Who, payload?: object, space = SPACE) =>
+  call(method, `/spaces/${space}/moderation/${path}`, who, payload);
+
+const ban = (who: Who, body: object = {}, target: Who = ZARA) => mod("POST", "bans", who, { pubkey: target.pubkey, ...body });
+const mute = (who: Who, body: object = {}, target: Who = ZARA) =>
+  mod("POST", "mutes", who, { pubkey: target.pubkey, durationSeconds: 600, ...body });
+const standing = async (who: Who) => (await mod("GET", "me", who)).json().data;
+const log = async (query = "") => (await mod("GET", `audit-log${query}`, LUNA)).json();
+const entries = async (action: string) =>
+  ((await log(`?action=${action}`)).data as Array<{ actorPubkey: string; targetPubkey: string; details: string | null }>).map(
+    (e) => ({ actor: e.actorPubkey, target: e.targetPubkey, details: e.details ? JSON.parse(e.details) : null }),
+  );
+const isMember = async (who: Who, space = SPACE) =>
+  (await db.select().from(spaceMembers).where(and(eq(spaceMembers.spaceId, space), eq(spaceMembers.pubkey, who.pubkey))))
+    .length === 1;
+
+beforeAll(async () => {
+  server = await buildTestServer();
+});
+afterAll(async () => {
+  await db.execute(sql`DELETE FROM relay.groups WHERE group_id IN (${SPACE}, ${OTHER})`);
+  await closeTestServer();
+});
+beforeEach(async () => {
+  for (const fn of Object.values(lk)) fn.mockClear();
+  lk.listRooms.mockResolvedValue([]);
+  lk.listParticipants.mockResolvedValue([]);
+  await db.execute(sql`DELETE FROM relay.groups WHERE group_id IN (${SPACE}, ${OTHER})`);
+  for (const id of [SPACE, OTHER]) {
+    const res = await call("POST", "/spaces", LUNA, { id, name: id, hostRelay: "wss://relay.example.com" });
+    expect(res.statusCode).toBe(200);
+  }
+  await db.update(spaces).set({ listed: true }).where(eq(spaces.id, SPACE));
+  for (const u of [MARCUS, SAGE, ZARA, DECKARD]) {
+    await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: u.pubkey }).onConflictDoNothing();
+  }
+  modRole = (
+    await roleService.createRole(SPACE, {
+      name: "Mod",
+      permissions: ["BAN_MEMBERS", "MUTE_MEMBERS", "MANAGE_MEMBERS", "MANAGE_MESSAGES"],
+    })
+  ).id;
+  await roleService.assignRole(SPACE, DECKARD.pubkey, modRole);
+  const defaults = (await roleService.listRoles(SPACE)).find((r) => r.isDefault)!;
+  for (const u of [MARCUS, SAGE, ZARA, DECKARD]) await roleService.assignRole(SPACE, u.pubkey, defaults.id);
+  const channel = async (type: string, label: string) =>
+    (await call("POST", `/spaces/${SPACE}/channels`, LUNA, { type, label })).json().data.id as string;
+  channelId = await channel("chat", "Basement");
+  voiceId = await channel("voice", "Lounge");
+});
+
+describe("a ban", () => {
+  it("takes the person out, keeps them out, and says so in the log", async () => {
+    expect((await ban(DECKARD, { reason: "  spam links  " })).statusCode).toBe(200);
+    expect(await isMember(ZARA)).toBe(false);
+    const [{ memberCount }] = await db.select({ memberCount: spaces.memberCount }).from(spaces).where(eq(spaces.id, SPACE));
+    expect(memberCount).toBe(4);
+
+    const join = await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {});
+    expect([join.statusCode, join.json().code]).toEqual([403, "BANNED"]);
+    const voice = await call("POST", "/voice/token", ZARA, { spaceId: SPACE, channelId: voiceId, supportsE2EE: true });
+    expect(voice.statusCode).toBe(403);
+    expect((await call("GET", "/spaces/my-spaces", ZARA)).json().data).toEqual([]);
+
+    expect(await entries("ban")).toEqual([
+      { actor: DECKARD.pubkey, target: ZARA.pubkey, details: { reason: "spam links" } },
+    ]);
+    expect(await standing(ZARA)).toEqual({ member: false, ban: { expiresAt: null }, mutes: [] });
+  });
+
+  it("takes them out of the relay's own group of the same id too", async () => {
+    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${SPACE})`);
+    for (const table of ["group_members", "group_roles"]) {
+      await db.execute(sql`INSERT INTO ${sql.raw(`relay.${table}`)} (group_id, pubkey) VALUES (${SPACE}, ${ZARA.pubkey}), (${SPACE}, ${MARCUS.pubkey})`);
+    }
+    expect((await ban(LUNA)).statusCode).toBe(200);
+    for (const table of ["group_members", "group_roles"]) {
+      const left = (await db.execute(sql`SELECT pubkey FROM ${sql.raw(`relay.${table}`)} WHERE group_id = ${SPACE}`)) as unknown as Array<{ pubkey: string }>;
+      expect(left.map((r) => r.pubkey), table).toEqual([MARCUS.pubkey]);
+    }
+  });
+
+  it("takes their roles: they come back as anyone would, not as a moderator", async () => {
+    expect((await ban(LUNA, {}, DECKARD)).statusCode).toBe(200);
+    expect((await entries("ban"))[0].details).toEqual({ rolesRemoved: ["Mod"] });
+    expect((await mod("DELETE", `bans/${DECKARD.pubkey}`, LUNA)).statusCode).toBe(200);
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, DECKARD, {})).statusCode).toBe(200);
+    expect((await permissionService.check(SPACE, DECKARD.pubkey, "BAN_MEMBERS")).allowed).toBe(false);
+    expect((await permissionService.check(SPACE, DECKARD.pubkey, "SEND_MESSAGES")).allowed).toBe(true);
+  });
+
+  it("works on someone who already left, or never joined", async () => {
+    expect((await ban(DECKARD, {}, JAYDEE)).statusCode).toBe(200);
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, JAYDEE, {})).json().code).toBe("BANNED");
+  });
+
+  it("for a time: ends on its own, and then they can come back", async () => {
+    const before = now();
+    const res = await ban(DECKARD, { durationSeconds: 7 * DAY });
+    const { expiresAt } = res.json().data;
+    expect(expiresAt).toBeGreaterThanOrEqual(before + 7 * DAY);
+    expect(expiresAt).toBeLessThanOrEqual(now() + 7 * DAY);
+    expect((await standing(ZARA)).ban).toEqual({ expiresAt });
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).statusCode).toBe(403);
+
+    await db.update(bans).set({ expiresAt: now() - 1 }).where(eq(bans.pubkey, ZARA.pubkey));
+    expect((await standing(ZARA)).ban).toBeNull();
+    expect((await mod("GET", "bans", LUNA)).json().data).toEqual([]);
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).statusCode).toBe(200);
+    expect(await isMember(ZARA)).toBe(true);
+  });
+
+  it("a second ban replaces the first, so it can be made shorter", async () => {
+    await ban(DECKARD, { reason: "first" });
+    const res = await ban(LUNA, { durationSeconds: DAY, reason: "second" });
+    expect(res.statusCode).toBe(200);
+    const list = (await mod("GET", "bans", LUNA)).json().data;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ pubkey: ZARA.pubkey, reason: "second", bannedBy: LUNA.pubkey });
+    expect(list[0].expiresAt).toBeGreaterThan(now());
+    expect((await entries("ban"))[0].details).toMatchObject({ reason: "second", changed: true });
+    // One lift is enough.
+    await mod("DELETE", `bans/${ZARA.pubkey}`, LUNA);
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).statusCode).toBe(200);
+  });
+
+  it("refuses an end that is not a time ahead, and then removes nobody", async () => {
+    for (const expiresAt of [now() - 60, 0, -5, (now() + DAY) * 1000, now() + 3651 * DAY]) {
+      const res = await ban(LUNA, { expiresAt });
+      expect([res.statusCode, res.json().code], String(expiresAt)).toEqual([400, "INVALID_EXPIRY"]);
+    }
+    for (const body of [{ expiresAt: now() + 60.5 }, { durationSeconds: 0 }, { durationSeconds: -1 }, { durationSeconds: 1.5 }, { reason: "x".repeat(501) }]) {
+      expect((await ban(LUNA, body)).statusCode, JSON.stringify(body)).toBe(400);
+    }
+    expect(await isMember(ZARA)).toBe(true);
+    expect(await db.select().from(bans)).toEqual([]);
+    // What clients send today still works.
+    expect((await ban(LUNA, { expiresAt: now() + DAY })).statusCode).toBe(200);
+  });
+
+  it("lifting one that isn't there is no action", async () => {
+    expect((await mod("DELETE", `bans/${ZARA.pubkey}`, LUNA)).statusCode).toBe(200);
+    expect(await entries("unban")).toEqual([]);
+    await ban(LUNA);
+    await mod("DELETE", `bans/${ZARA.pubkey}`, DECKARD);
+    expect(await entries("unban")).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, details: null }]);
+  });
+
+  it("holds against a membership row a racing join left behind", async () => {
+    await ban(LUNA);
+    await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: ZARA.pubkey });
+    expect((await call("GET", "/spaces/my-spaces", ZARA)).json().data).toEqual([]);
+    const roster = (await call("GET", `/spaces/${SPACE}/members`, LUNA)).json().data as Array<{ pubkey: string }>;
+    expect(roster.map((m) => m.pubkey)).not.toContain(ZARA.pubkey);
+    expect((await call("POST", "/voice/token", ZARA, { spaceId: SPACE, channelId: voiceId, supportsE2EE: true })).statusCode).toBe(403);
+    expect((await call("GET", `/voice/rooms/${SPACE}`, ZARA)).statusCode).toBe(403);
+    expect((await standing(ZARA)).member).toBe(false);
+  });
+});
+
+describe("a kick", () => {
+  it("takes the person out, keeps the reason, and lets them back in", async () => {
+    const res = await mod("POST", `kick/${ZARA.pubkey}`, DECKARD, { reason: "cool off" });
+    expect(res.statusCode).toBe(200);
+    expect(await isMember(ZARA)).toBe(false);
+    expect(await entries("kick")).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, details: { reason: "cool off" } }]);
+    expect(await standing(ZARA)).toEqual({ member: false, ban: null, mutes: [] });
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).statusCode).toBe(200);
+  });
+
+  it("takes a moderator's roles: coming back, they are a member like any other", async () => {
+    expect((await mod("POST", `kick/${DECKARD.pubkey}`, LUNA)).statusCode).toBe(200);
+    expect(await entries("kick")).toEqual([
+      { actor: LUNA.pubkey, target: DECKARD.pubkey, details: { rolesRemoved: ["Mod"] } },
+    ]);
+    expect((await call("POST", `/spaces/${SPACE}/members/me`, DECKARD, {})).statusCode).toBe(200);
+    expect((await ban(DECKARD)).statusCode).toBe(403);
+    expect(await isMember(ZARA)).toBe(true);
+  });
+
+  it("works without a body, as the apps send it today, and logs nothing for someone who isn't in", async () => {
+    expect((await mod("POST", `kick/${ZARA.pubkey}`, DECKARD)).statusCode).toBe(200);
+    expect((await mod("POST", `kick/${ZARA.pubkey}`, DECKARD)).statusCode).toBe(200);
+    expect(await entries("kick")).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, details: null }]);
+  });
+});
+
+describe("a mute", () => {
+  const KEPT = ["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "CONNECT"];
+  const denied = async (who: Who, channel?: string) => {
+    const out: string[] = [];
+    for (const p of [...KNOWN_PERMISSIONS]) {
+      if (!(await permissionService.check(SPACE, who.pubkey, p, channel)).allowed) out.push(p);
+    }
+    return out;
+  };
+
+  it("leaves reading and listening, and nothing else, a creator-made admin included", async () => {
+    const admin = await roleService.createRole(SPACE, { name: "Boss", permissions: [], isAdmin: true });
+    await roleService.assignRole(SPACE, SAGE.pubkey, admin.id);
+    expect(await denied(SAGE)).toEqual([]);
+    expect((await mute(LUNA, {}, SAGE)).statusCode).toBe(200);
+    const all = [...KNOWN_PERMISSIONS];
+    expect((await denied(SAGE)).sort()).toEqual(all.filter((p) => !KEPT.includes(p)).sort());
+    expect((await permissionService.check(SPACE, SAGE.pubkey, "SEND_MESSAGES")).reason).toBe("Muted");
+  });
+
+  it("in one channel covers that channel only", async () => {
+    const other = (await call("POST", `/spaces/${SPACE}/channels`, LUNA, { type: "chat", label: "Attic" })).json().data.id;
+    expect((await mute(DECKARD, { channelId })).statusCode).toBe(200);
+    const can = async (c?: string) => (await permissionService.check(SPACE, ZARA.pubkey, "SEND_MESSAGES", c)).allowed;
+    expect([await can(channelId), await can(other), await can()]).toEqual([false, true, true]);
+    expect(await standing(ZARA)).toEqual({
+      member: true,
+      ban: null,
+      mutes: [{ channelId, expiresAt: expect.any(Number) }],
+    });
+    // The whole space on top: both are listed, the wider one decides.
+    await mute(DECKARD);
+    expect([await can(channelId), await can(other)]).toEqual([false, false]);
+    expect((await standing(ZARA)).mutes).toHaveLength(2);
+  });
+
+  it("needs a channel of this space that the moderator can see", async () => {
+    const foreign = (await call("POST", `/spaces/${OTHER}/channels`, LUNA, { type: "chat", label: "Elsewhere" })).json().data.id;
+    expect((await mute(LUNA, { channelId: "nope" })).statusCode).toBe(404);
+    expect((await mute(LUNA, { channelId: foreign })).statusCode).toBe(404);
+    const defaults = (await roleService.listRoles(SPACE)).find((r) => r.isDefault)!;
+    for (const roleId of [defaults.id, modRole]) {
+      const res = await call("PUT", `/spaces/${SPACE}/roles/${roleId}/overrides/${channelId}`, LUNA, { allow: [], deny: ["VIEW_CHANNEL"] });
+      expect(res.statusCode).toBe(200);
+    }
+    expect((await mute(DECKARD, { channelId })).statusCode).toBe(404);
+    expect(await db.select().from(timedMutes)).toEqual([]);
+  });
+
+  it("a second one in the same place replaces the first; lifting it is logged", async () => {
+    await mute(DECKARD, { durationSeconds: 3600, reason: "caps" });
+    const second = (await mute(DECKARD, { durationSeconds: 60, reason: "caps again" })).json().data;
+    const list = (await mod("GET", "mutes", LUNA)).json().data;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: second.id, reason: "caps again", mutedBy: DECKARD.pubkey });
+    expect((await entries("mute")).map((e) => e.details.changed)).toEqual([true, undefined]);
+
+    expect((await mod("DELETE", `mutes/${second.id}`, LUNA)).statusCode).toBe(200);
+    expect((await permissionService.check(SPACE, ZARA.pubkey, "SEND_MESSAGES")).allowed).toBe(true);
+    expect(await entries("unmute")).toEqual([{ actor: LUNA.pubkey, target: ZARA.pubkey, details: null }]);
+  });
+
+  it("a moderator can't lift their own, or act while muted", async () => {
+    // In one channel, so the space-wide permission to unmute is still theirs.
+    const own = (await mute(LUNA, { channelId }, DECKARD)).json().data;
+    const res = await mod("DELETE", `mutes/${own.id}`, DECKARD);
+    expect(res.statusCode).toBe(403);
+    expect((await mod("GET", "mutes", LUNA)).json().data).toHaveLength(1);
+
+    await mute(LUNA, {}, DECKARD);
+    expect((await ban(DECKARD)).statusCode).toBe(403);
+    expect((await mod("POST", `kick/${ZARA.pubkey}`, DECKARD)).statusCode).toBe(403);
+    expect((await mute(DECKARD)).statusCode).toBe(403);
+    expect(await isMember(ZARA)).toBe(true);
+  });
+
+  it("gives a voice token that can listen and not speak", async () => {
+    const token = () => call("POST", "/voice/token", ZARA, { spaceId: SPACE, channelId: voiceId, supportsE2EE: true });
+    expect((await token()).statusCode).toBe(200);
+    await mute(DECKARD, { channelId: voiceId });
+    expect((await token()).statusCode).toBe(200);
+    const [before, after] = lk.generateToken.mock.calls.map((c) => c[3] as { canPublish: boolean; canSubscribe: boolean });
+    expect(before.canPublish).toBe(true);
+    expect(after).toMatchObject({ canPublish: false, canSubscribe: true, canPublishSources: [] });
+  });
+
+  it("ends on its own", async () => {
+    await mute(DECKARD);
+    await db.update(timedMutes).set({ expiresAt: now() - 1 });
+    expect((await permissionService.check(SPACE, ZARA.pubkey, "SEND_MESSAGES")).allowed).toBe(true);
+    expect((await standing(ZARA)).mutes).toEqual([]);
+  });
+
+  it("can't last longer than a year", async () => {
+    expect((await mute(LUNA, { durationSeconds: 366 * DAY })).statusCode).toBe(400);
+  });
+});
+
+describe("someone in a voice room", () => {
+  beforeEach(() => {
+    lk.listRooms.mockResolvedValue([{ name: `${SPACE}:${voiceId}` }, { name: "dm:abc" }, { name: `${OTHER}:zzz` }]);
+  });
+
+  it("is taken out by a ban and by a kick, of this space's rooms only", async () => {
+    await ban(DECKARD);
+    await voiceModeration.settled();
+    expect(lk.removeParticipant.mock.calls).toEqual([[`${SPACE}:${voiceId}`, ZARA.pubkey]]);
+    lk.removeParticipant.mockClear();
+    await mod("POST", `kick/${MARCUS.pubkey}`, DECKARD);
+    await voiceModeration.settled();
+    expect(lk.removeParticipant.mock.calls).toEqual([[`${SPACE}:${voiceId}`, MARCUS.pubkey]]);
+  });
+
+  it("is silenced by a mute and given back their voice by an unmute", async () => {
+    const { id } = (await mute(DECKARD)).json().data;
+    await voiceModeration.settled();
+    expect(lk.setPermission).toHaveBeenLastCalledWith(`${SPACE}:${voiceId}`, ZARA.pubkey, expect.objectContaining({ canPublish: false, canSubscribe: true }));
+    await mod("DELETE", `mutes/${id}`, DECKARD);
+    await voiceModeration.settled();
+    expect(lk.setPermission).toHaveBeenLastCalledWith(`${SPACE}:${voiceId}`, ZARA.pubkey, expect.objectContaining({ canPublish: true }));
+  });
+
+  it("a ban still stands when LiveKit is down", async () => {
+    lk.listRooms.mockRejectedValue(new Error("connect ECONNREFUSED"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect((await ban(DECKARD)).statusCode).toBe(200);
+    await voiceModeration.settled();
+    expect(await isMember(ZARA)).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+});
+
+describe("your own standing", () => {
+  it("never says who did it or why, and an unknown space answers like any other", async () => {
+    await ban(DECKARD, { reason: "private note" });
+    const res = await mod("GET", "me", ZARA);
+    expect(res.body).not.toContain("private note");
+    expect(res.body).not.toContain(DECKARD.pubkey);
+    const out = { member: false, ban: null, mutes: [] };
+    expect(await standing(JAYDEE)).toEqual(out);
+    expect((await mod("GET", "me", JAYDEE, undefined, "no-such-space")).json().data).toEqual(out);
+    expect((await server.inject({ method: "GET", url: `/spaces/${SPACE}/moderation/me` })).statusCode).toBe(401);
+  });
+});
+
+describe("the log", () => {
+  it("records role changes with what they gave and took", async () => {
+    const created = (await call("POST", `/spaces/${SPACE}/roles`, LUNA, { name: "Helper", permissions: ["MUTE_MEMBERS"] })).json().data;
+    await call("PATCH", `/spaces/${SPACE}/roles/${created.id}`, LUNA, { name: "Helpers", permissions: ["PIN_MESSAGES"] });
+    // A colour alone changes nobody's power.
+    await call("PATCH", `/spaces/${SPACE}/roles/${created.id}`, LUNA, { color: "#ffffff" });
+    await call("POST", `/spaces/${SPACE}/members/${MARCUS.pubkey}/roles`, LUNA, { roleId: created.id });
+    await call("POST", `/spaces/${SPACE}/members/${MARCUS.pubkey}/roles`, LUNA, { roleId: created.id });
+    await call("DELETE", `/spaces/${SPACE}/members/${MARCUS.pubkey}/roles/${created.id}`, LUNA);
+    await call("DELETE", `/spaces/${SPACE}/roles/${created.id}`, LUNA);
+    const rows = (await log("?action=role_create,role_update,role_assign,role_remove,role_delete")).data as Array<{
+      action: string;
+      targetPubkey: string | null;
+      details: string;
+    }>;
+    expect(rows.map((r) => r.action)).toEqual(["role_delete", "role_remove", "role_assign", "role_update", "role_create"]);
+    expect(JSON.parse(rows[3].details)).toEqual({
+      roleId: created.id,
+      role: "Helpers",
+      previousName: "Helper",
+      granted: ["PIN_MESSAGES"],
+      revoked: ["MUTE_MEMBERS"],
+    });
+    expect(rows[2].targetPubkey).toBe(MARCUS.pubkey);
+  });
+
+  it("pages without gaps or repeats, filters, and refuses an unknown filter", async () => {
+    for (let i = 0; i < 5; i++) {
+      await db.insert(moderationAuditLog).values({
+        id: `row-${i}`,
+        spaceId: SPACE,
+        actorPubkey: i % 2 ? LUNA.pubkey : DECKARD.pubkey,
+        action: i % 2 ? "kick" : "ban",
+        targetPubkey: ZARA.pubkey,
+        createdAt: new Date(1_700_000_000_000),
+      });
+    }
+    const seen: string[] = [];
+    let cursor: string | null = "";
+    while (cursor !== null) {
+      const page = await log(`?limit=2${cursor ? `&cursor=${cursor}` : ""}`);
+      seen.push(...page.data.map((r: { id: string }) => r.id));
+      cursor = page.nextCursor;
+    }
+    expect(seen).toEqual(["row-4", "row-3", "row-2", "row-1", "row-0"]);
+    expect((await log(`?actor=${LUNA.pubkey}`)).data.map((r: { id: string }) => r.id)).toEqual(["row-3", "row-1"]);
+    expect((await log(`?action=ban&target=${ZARA.pubkey}`)).data).toHaveLength(3);
+    expect((await log(`?target=${MARCUS.pubkey}`)).data).toEqual([]);
+    expect((await mod("GET", "audit-log?action=ban,explode", LUNA)).statusCode).toBe(400);
+  });
+
+  it("is for moderators, and an entry of another space is no cursor", async () => {
+    await ban(DECKARD);
+    const { data } = await log();
+    expect((await mod("GET", "audit-log", DECKARD)).statusCode).toBe(200);
+    expect((await mod("GET", "audit-log", MARCUS)).statusCode).toBe(403);
+    const elsewhere = await mod("GET", `audit-log?cursor=${data[0].id}`, LUNA, undefined, OTHER);
+    expect(elsewhere.json()).toEqual({ data: [], nextCursor: null });
+  });
+});
+
+describe("a role made just now", () => {
+  const positions = async () =>
+    (await roleService.listRoles(SPACE)).map((r) => [r.name, r.position] as const);
+
+  it("outranks ordinary members at once, and not the roles above it", async () => {
+    const role = (await call("POST", `/spaces/${SPACE}/roles`, LUNA, { name: "New mod", permissions: ["BAN_MEMBERS", "MUTE_MEMBERS", "MANAGE_MEMBERS", "MANAGE_ROLES"] })).json().data;
+    await call("POST", `/spaces/${SPACE}/members/${SAGE.pubkey}/roles`, LUNA, { roleId: role.id });
+    expect((await mute(SAGE)).statusCode).toBe(200);
+    expect((await mod("POST", `kick/${MARCUS.pubkey}`, SAGE)).statusCode).toBe(200);
+    expect((await ban(SAGE)).statusCode).toBe(200);
+    expect((await ban(SAGE, {}, DECKARD)).statusCode).toBe(403);
+    // Nor may its holders rewrite it: it is their own rank.
+    expect((await call("PATCH", `/spaces/${SPACE}/roles/${role.id}`, SAGE, { name: "Boss" })).statusCode).toBe(403);
+  });
+
+  it("lands under every other role and above the default one, which stays last", async () => {
+    expect(await positions()).toEqual([["Admin", 0], ["Mod", 1], ["Member", 2]]);
+    const [a, b] = await Promise.all(["A", "B"].map((name) => roleService.createRole(SPACE, { name, permissions: [] })));
+    expect((await positions()).map(([, p]) => p)).toEqual([0, 1, 2, 3, 4]);
+    expect((await positions())[4][0]).toBe("Member");
+
+    // A list that forgets some and puts the default one first.
+    const all = await roleService.listRoles(SPACE);
+    const id = (name: string) => all.find((r) => r.name === name)!.id;
+    await roleService.reorderRoles(SPACE, [id("Member"), id("Admin"), b.id]);
+    const after = await positions();
+    expect(after.map(([n]) => n).slice(0, 2)).toEqual(["Admin", "B"]);
+    expect(after.map(([n]) => n).slice(2, 4).sort()).toEqual(["A", "Mod"]);
+    expect(after[4]).toEqual(["Member", 4]);
+    expect(a.name).toBe("A");
+  });
+});
+
+describe("rank", () => {
+  it("nobody moderates the creator, an equal, or themselves", async () => {
+    await roleService.assignRole(SPACE, MARCUS.pubkey, modRole);
+    for (const target of [LUNA, MARCUS, DECKARD]) {
+      expect((await ban(DECKARD, {}, target)).statusCode).toBe(403);
+      expect((await mute(DECKARD, {}, target)).statusCode).toBe(403);
+      expect((await mod("POST", `kick/${target.pubkey}`, DECKARD)).statusCode).toBe(403);
+    }
+    expect((await db.select().from(memberRoles).where(eq(memberRoles.roleId, modRole)))).toHaveLength(2);
+    expect(await db.select().from(moderationAuditLog)).toEqual([]);
+  });
+});

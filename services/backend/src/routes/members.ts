@@ -13,6 +13,7 @@ import { onboardingService } from "../services/onboardingService.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
+import { notBanned } from "../services/spaceStanding.js";
 import { leaveSpace, refreshMemberCount } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { requirePubkey, requireSpace, requireSpacePermission } from "../lib/authz.js";
@@ -41,7 +42,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
       let membersQuery = db
         .select()
         .from(spaceMembers)
-        .where(eq(spaceMembers.spaceId, id))
+        .where(and(eq(spaceMembers.spaceId, id), notBanned(id, spaceMembers.pubkey)))
         .orderBy(asc(spaceMembers.joinedAt))
         .$dynamic();
       if (query.limit !== undefined) membersQuery = membersQuery.limit(query.limit);

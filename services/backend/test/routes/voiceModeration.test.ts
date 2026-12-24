@@ -14,6 +14,7 @@ const lk = vi.hoisted(() => ({
   listRooms: vi.fn(async () => [] as Array<{ name: string; numParticipants?: number }>),
   generateToken: vi.fn(async (..._args: unknown[]) => "mock.jwt"),
   createRoom: vi.fn(async () => ({})),
+  setPermission: vi.fn(async () => ({})),
 }));
 vi.mock("../../src/services/livekitService.js", () => ({
   livekitService: { ...lk, getClientUrl: () => "wss://livekit.test" },

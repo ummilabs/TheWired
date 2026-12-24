@@ -23,6 +23,7 @@ import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from
 import { spaces } from "../db/schema/spaces.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { notBanned } from "./spaceStanding.js";
 
 export const VIEW_CHANNEL = "VIEW_CHANNEL";
 const MANAGE_CHANNELS = "MANAGE_CHANNELS";
@@ -179,7 +180,13 @@ export async function loadSpaceAccess(
       ? db
           .select({ spaceId: spaceMembers.spaceId })
           .from(spaceMembers)
-          .where(and(eq(spaceMembers.pubkey, pubkey), inArray(spaceMembers.spaceId, spaceIds)))
+          .where(
+            and(
+              eq(spaceMembers.pubkey, pubkey),
+              inArray(spaceMembers.spaceId, spaceIds),
+              notBanned(spaceMembers.spaceId, spaceMembers.pubkey),
+            ),
+          )
       : Promise.resolve([] as Array<{ spaceId: string }>),
     pubkey
       ? db

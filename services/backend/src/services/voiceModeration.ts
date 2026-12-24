@@ -1,0 +1,212 @@
+/**
+ * Moderation in voice rooms, where nothing else reaches: LiveKit checks a
+ * token when someone joins and never again. A token lasts an hour and still
+ * opens the room after its holder was removed from it, so acting once isn't
+ * enough. Two halves:
+ *
+ *  - the moment something changes (a ban, kick, mute, unmute or suspension),
+ *    apply it to the rooms the person is in;
+ *  - `sweep`, on a short interval (workers/voiceModerationSweep.ts), compares
+ *    everyone in a room with where they stand now. It catches a return on an
+ *    old token, gives people back their voice when a mute runs out, and covers
+ *    a call to LiveKit that failed.
+ *
+ * Shadowed accounts are left alone: removing them would tell them.
+ */
+import { and, eq, gt, inArray, sql } from "drizzle-orm";
+import { db } from "../db/connection.js";
+import { spaceChannels } from "../db/schema/channels.js";
+import { timedMutes } from "../db/schema/moderation.js";
+import { livekitService, type TokenGrants } from "./livekitService.js";
+import { permissionService } from "./permissionService.js";
+import { notBanned, nowSeconds } from "./spaceStanding.js";
+import { suspensionService } from "./suspensionService.js";
+
+/** The room of a voice or video channel. */
+export const channelRoom = (spaceId: string, channelId: string) => `${spaceId}:${channelId}`;
+
+/** Rooms of 1:1 calls (routes/voice.ts `/dm-token`). */
+const DM_ROOM_PREFIX = "dm:";
+
+interface ChannelRoom {
+  name: string;
+  spaceId: string;
+  channelId: string;
+}
+
+interface Participant {
+  identity: string;
+  permission?: { canPublish?: boolean };
+}
+
+/**
+ * What someone may send in a voice channel. The base role model is an
+ * allow-list, so a source is granted only when the permission is actually held
+ * and not channel-denied; a mute denies all of them. SCREEN_SHARE maps to two
+ * LiveKit sources. Everyone who may connect can listen.
+ */
+export async function voiceGrants(spaceId: string, pubkey: string, channelId: string): Promise<TokenGrants> {
+  const [speak, video, screen] = await Promise.all([
+    permissionService.check(spaceId, pubkey, "SPEAK", channelId),
+    permissionService.check(spaceId, pubkey, "VIDEO", channelId),
+    permissionService.check(spaceId, pubkey, "SCREEN_SHARE", channelId),
+  ]);
+  const canPublishSources: string[] = [];
+  if (speak.allowed) canPublishSources.push("microphone");
+  if (video.allowed) canPublishSources.push("camera");
+  if (screen.allowed) canPublishSources.push("screen_share", "screen_share_audio");
+  return {
+    canPublish: canPublishSources.length > 0,
+    canPublishData: true,
+    canSubscribe: true,
+    canPublishSources,
+  };
+}
+
+/** The live rooms that are channels, of one space or of all. */
+async function channelRooms(live: string[], spaceId?: string): Promise<ChannelRoom[]> {
+  // `<space>:<channel>`. A channel id never holds a colon; a space id may.
+  const ids = live.filter((n) => !n.startsWith(DM_ROOM_PREFIX)).map((n) => n.slice(n.lastIndexOf(":") + 1));
+  if (ids.length === 0) return [];
+  const rows = await db
+    .select({ id: spaceChannels.id, spaceId: spaceChannels.spaceId })
+    .from(spaceChannels)
+    .where(and(inArray(spaceChannels.id, ids), spaceId ? eq(spaceChannels.spaceId, spaceId) : undefined));
+  const names = new Set(live);
+  return rows
+    .map((c) => ({ name: channelRoom(c.spaceId, c.id), spaceId: c.spaceId, channelId: c.id }))
+    .filter((r) => names.has(r.name));
+}
+
+/** Which of these people are in the space (either membership world, no ban)? */
+async function membersAmong(spaceId: string, pubkeys: string[]): Promise<Set<string>> {
+  const list = sql.join(pubkeys.map((pk) => sql`${pk}`), sql`, `);
+  const rows = (await db.execute(
+    sql`SELECT m.pubkey FROM (
+          SELECT pubkey FROM app.space_members WHERE space_id = ${spaceId} AND pubkey IN (${list})
+          UNION
+          SELECT pubkey FROM relay.group_members WHERE group_id = ${spaceId} AND pubkey IN (${list})
+        ) m WHERE ${notBanned(spaceId, sql`m.pubkey`)}`,
+  )) as unknown as Array<{ pubkey: string }>;
+  return new Set(rows.map((r) => r.pubkey));
+}
+
+/** Everyone muted in a channel right now, by a mute on it or on the space. */
+async function mutedIn(room: ChannelRoom): Promise<Set<string>> {
+  const rows = await db
+    .select({ pubkey: timedMutes.pubkey, channelId: timedMutes.channelId })
+    .from(timedMutes)
+    .where(and(eq(timedMutes.spaceId, room.spaceId), gt(timedMutes.expiresAt, nowSeconds())));
+  return new Set(rows.filter((m) => m.channelId === null || m.channelId === room.channelId).map((m) => m.pubkey));
+}
+
+const liveRoomNames = async (): Promise<string[]> => (await livekitService.listRooms()).map((r) => r.name);
+
+/** LiveKit's answer for someone who isn't in the room (or a room that is gone). */
+function isNotFound(err: unknown): boolean {
+  const e = err as { code?: string; status?: number };
+  return e?.code === "not_found" || e?.status === 404;
+}
+
+async function remove(room: string, pubkey: string): Promise<boolean> {
+  try {
+    await livekitService.removeParticipant(room, pubkey);
+    return true;
+  } catch (err) {
+    if (isNotFound(err)) return false;
+    throw err;
+  }
+}
+
+async function setGrants(room: ChannelRoom, pubkey: string, grants: TokenGrants): Promise<void> {
+  try {
+    await livekitService.setPermission(room.name, pubkey, grants);
+  } catch (err) {
+    if (!isNotFound(err)) throw err;
+  }
+}
+
+/** In-flight background work, so tests (and shutdown) can wait for it. */
+const inFlight = new Set<Promise<unknown>>();
+
+/** Run in the background: the moderator's request is already decided, and the
+ *  sweep covers a failure. */
+function background(what: string, work: () => Promise<unknown>): void {
+  const run = work()
+    .catch((err) => console.warn(`[voice] ${what} failed:`, (err as Error).message))
+    .finally(() => inFlight.delete(run));
+  inFlight.add(run);
+}
+
+export interface SweepResult {
+  rooms: number;
+  removed: number;
+  updated: number;
+}
+
+export const voiceModeration = {
+  /** Take someone out of every voice room of a space. */
+  removeFromSpace(spaceId: string, pubkey: string): void {
+    background("removing from a space's rooms", async () => {
+      const rooms = await channelRooms(await liveRoomNames(), spaceId);
+      await Promise.all(rooms.map((r) => remove(r.name, pubkey)));
+    });
+  },
+
+  /** Take someone out of every room on the server, calls included. */
+  removeEverywhere(pubkey: string): void {
+    background("removing from every room", async () => {
+      await Promise.all((await liveRoomNames()).map((name) => remove(name, pubkey)));
+    });
+  },
+
+  /** Give someone exactly the voice their permissions allow now, in every room
+   *  of a space they are in. LiveKit takes down what they were sending. */
+  applySpeaking(spaceId: string, pubkey: string): void {
+    background("updating who may speak", async () => {
+      const rooms = await channelRooms(await liveRoomNames(), spaceId);
+      await Promise.all(rooms.map(async (r) => setGrants(r, pubkey, await voiceGrants(spaceId, pubkey, r.channelId))));
+    });
+  },
+
+  /** Compare everyone in a room with where they stand now, and correct it. */
+  async sweep(): Promise<SweepResult> {
+    const result: SweepResult = { rooms: 0, removed: 0, updated: 0 };
+    const live = await liveRoomNames();
+    if (live.length === 0) return result;
+    const channels = new Map((await channelRooms(live)).map((r) => [r.name, r]));
+
+    for (const name of live) {
+      const channel = channels.get(name);
+      if (!channel && !name.startsWith(DM_ROOM_PREFIX)) continue;
+      const people = (await livekitService.listParticipants(name).catch(() => [])) as unknown as Participant[];
+      if (people.length === 0) continue;
+      result.rooms++;
+
+      const members = channel ? await membersAmong(channel.spaceId, people.map((p) => p.identity)) : null;
+      const muted = channel ? await mutedIn(channel) : null;
+      for (const p of people) {
+        const out = (members && !members.has(p.identity)) || (await suspensionService.modeOf(p.identity)) === "suspended";
+        if (out) {
+          if (await remove(name, p.identity)) result.removed++;
+          continue;
+        }
+        if (!channel) continue;
+        const sending = p.permission?.canPublish ?? true;
+        // Only someone who should be silent and isn't, or is silent and
+        // perhaps shouldn't be, needs a closer look.
+        if (sending !== muted!.has(p.identity)) continue;
+        const grants = await voiceGrants(channel.spaceId, p.identity, channel.channelId);
+        if (grants.canPublish === sending) continue;
+        await setGrants(channel, p.identity, grants);
+        result.updated++;
+      }
+    }
+    return result;
+  },
+
+  /** Wait for background work already started. */
+  async settled(): Promise<void> {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
+  },
+};

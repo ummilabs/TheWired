@@ -13,6 +13,7 @@ import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/valida
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
+import { notBanned } from "../services/spaceStanding.js";
 import { checkHostRelayUrl } from "../lib/relayUrlGuard.js";
 import { config } from "../config.js";
 
@@ -106,7 +107,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // Find all spaces this pubkey belongs to
     const memberships = await db.select({ spaceId: spaceMembers.spaceId })
       .from(spaceMembers)
-      .where(eq(spaceMembers.pubkey, pubkey));
+      .where(and(eq(spaceMembers.pubkey, pubkey), notBanned(spaceMembers.spaceId, pubkey)));
 
     if (memberships.length === 0) return { data: [] };
 

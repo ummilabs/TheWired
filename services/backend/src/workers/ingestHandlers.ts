@@ -33,7 +33,9 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
-import { mayViewEvent } from "../services/channelAccess.js";
+import { memberMayView } from "../services/musicVisibility.js";
+import { activeBanOf } from "../services/spaceStanding.js";
+import { logSpaceAudit } from "../services/auditLog.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -108,6 +110,7 @@ export type IngestAction =
   | "musicAlbum"
   | "proposal"
   | "deletion"
+  | "moderatorDelete"
   | "giftWrap"
   | "report"
   | null;
@@ -117,6 +120,9 @@ export interface IngestPlan {
   /** Whether to add the event to the Meilisearch `events` index. */
   indexSearch: boolean;
 }
+
+/** NIP-29 "delete event": a moderator removing messages of a group. */
+const KIND_MODERATOR_DELETE = 9005;
 
 const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 
@@ -156,6 +162,10 @@ function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
       return ctx.isOwnRelay ? "proposal" : null;
     case 5:
       return ctx.isOwnRelay ? "deletion" : null;
+    // NIP-29 moderator delete → the space's audit log. Our relay stores one
+    // only after checking the sender's authority; nobody else's word counts.
+    case KIND_MODERATOR_DELETE:
+      return ctx.isOwnRelay ? "moderatorDelete" : null;
     // NIP-59 gift wrap: opaque content, ephemeral author — the only thing we
     // learn is who it is FOR, and the only thing we do is plan a content-free
     // dm push (emitNotifications). Own relay only; never indexed.
@@ -239,6 +249,9 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
     case "deletion":
       await processDeletion(event);
       break;
+    case "moderatorDelete":
+      await auditModeratorDelete(event);
+      break;
     case "reaction":
       await indexReaction(event);
       break;
@@ -305,6 +318,51 @@ async function indexReport(event: NostrEvent) {
   // (lib/reports/foreignReport.ts) so the queue holds only what an operator
   // can act on.
   await reportService.file(input, { origin: await classifyOrigin(input) });
+}
+
+/**
+ * Record a kind 9005 in its space's audit log, one entry per author whose
+ * messages went: who removed them, whose they were, and their ids (never the
+ * text). The authors come from the relay's own deletion record, written before
+ * the 9005 is served, so an entry says only what the relay actually did. The
+ * entry's id is derived from the event, so a replay adds nothing.
+ */
+async function auditModeratorDelete(event: NostrEvent) {
+  const spaceId = getTagValue(event, "h");
+  const targets = [...new Set(event.tags.filter((t) => t[0] === "e" && t[1]).map((t) => t[1]))].slice(0, 100);
+  if (!spaceId || targets.length === 0) return;
+  // A relay-native group has no backend space, so no log to write to.
+  const [space] = await db.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).limit(1);
+  if (!space) return;
+
+  const rows = (await db.execute(
+    sql`SELECT event_id, pubkey FROM relay.deleted_events
+        WHERE deleted_by = ${event.pubkey} AND event_id IN (${sql.join(targets.map((id) => sql`${id}`), sql`, `)})`,
+  )) as unknown as Array<{ event_id: string; pubkey: string }>;
+  const byAuthor = new Map<string, string[]>();
+  for (const r of rows) {
+    // Taking back their own message is not moderation.
+    if (r.pubkey === event.pubkey) continue;
+    byAuthor.set(r.pubkey, [...(byAuthor.get(r.pubkey) ?? []), r.event_id]);
+  }
+
+  let written = false;
+  for (const [author, eventIds] of byAuthor) {
+    const isNew = await logSpaceAudit({
+      id: `del-${event.id.slice(0, 32)}-${author.slice(0, 16)}`,
+      spaceId,
+      actor: event.pubkey,
+      action: "message_delete",
+      target: author,
+      details: { count: eventIds.length, eventIds },
+    });
+    written ||= isNew;
+  }
+  if (written) {
+    // Dynamic import: spaceSignalService → relayConnectionManager → this file.
+    const { notifySpaceChanged } = await import("../services/spaceSignalService.js");
+    notifySpaceChanged(spaceId, "moderation");
+  }
 }
 
 // ─── Push notifications ──────────────────────────────────────────────
@@ -426,9 +484,11 @@ async function channelSourceOf(
   return rows[0] ?? event;
 }
 
-/** Space pushes go only to people who may be shown the event they are about,
- *  in every space it belongs to (channelAccess.ts `mayViewEvent`, the relay's
- *  read gate). An intent names its space, or the event's `h` tags do. A
+/** Space pushes go only to people who may be shown the event they are about:
+ *  members (never someone who left, or was removed or banned, however many
+ *  messages still mention them) with its channel open to them
+ *  (musicVisibility.ts `memberMayView`, the relay's read gate). An intent
+ *  names its space, or the event's `h` tags do. A
  *  lookup that fails drops the push: a missed push beats telling someone
  *  about a channel hidden from them. */
 async function viewableSpaceIntents<I extends { recipient: string; data?: Record<string, unknown> }>(
@@ -445,14 +505,7 @@ async function viewableSpaceIntents<I extends { recipient: string; data?: Record
         typeof named === "string"
           ? [named]
           : [...new Set(source.tags.filter((t) => t[0] === "h" && typeof t[1] === "string").map((t) => t[1]))];
-      let shown = true;
-      for (const spaceId of spaceIds) {
-        if (!(await mayViewEvent(spaceId, intent.recipient, source))) {
-          shown = false;
-          break;
-        }
-      }
-      if (shown) out.push(intent);
+      if (spaceIds.length === 0 || (await memberMayView(source, spaceIds, intent.recipient))) out.push(intent);
     } catch {
       // dropped, see above
     }
@@ -645,6 +698,9 @@ async function indexJoin(event: NostrEvent) {
   // request never adds it. Spaces the backend doesn't know have nothing to
   // mirror into.
   if ((await spaceModeOf(spaceId)) !== "nip29") return;
+  // The relay refuses these from someone banned; one from before the ban may
+  // still be replayed.
+  if (await activeBanOf(spaceId, event.pubkey)) return;
 
   await db.insert(spaceMembers).values({ spaceId, pubkey: event.pubkey }).onConflictDoNothing();
 }

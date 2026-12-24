@@ -396,14 +396,15 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
 
       if (isOwn(url)) {
         // Behavior-preserving: identical to the original single-relay ingester.
-        // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
-        // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
-        // without the role this socket is a non-member and never sees them.
+        // The space-scoped kinds here (9, 7, 9005, 9021, 9022) only arrive
+        // because the relay grants the ingest role every space
+        // (ReadCtx::serve_all_spaces); without the role this socket is a
+        // non-member and never sees them.
         ws.send(
           JSON.stringify([
             "REQ",
             "ingester",
-            { kinds: [0, 1, 5, 7, 9, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000], since },
+            { kinds: [0, 1, 5, 7, 9, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9005, 9021, 9022, 39000], since },
           ]),
         );
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));

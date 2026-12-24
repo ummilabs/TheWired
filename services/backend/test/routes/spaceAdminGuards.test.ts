@@ -220,7 +220,8 @@ describe("member-role hierarchy", () => {
       .from(memberRoles)
       .where(and(eq(memberRoles.spaceId, SPACE_ID), eq(memberRoles.pubkey, ZARA.pubkey)));
     expect(left).toHaveLength(0);
-    expect(await whats()).toEqual(["members"]);
+    // Requests slower than the coalescing window send the same nudge again.
+    expect(new Set(await whats())).toEqual(new Set(["members"]));
   });
 
   it("404s a role id from another space on assign and remove (no cross-space admin grant)", async () => {
@@ -280,7 +281,8 @@ describe("moderation hierarchy with the creator at the top", () => {
       .from(spaceMembers)
       .where(and(eq(spaceMembers.spaceId, SPACE_ID), eq(spaceMembers.pubkey, ZARA.pubkey)));
     expect(left).toHaveLength(0);
-    expect(await whats()).toEqual(["members"]);
+    // The roster changed, and so did the space's moderation log.
+    expect(await whats()).toEqual(["members", "moderation"]);
   });
 
   it("channel and role writes queue their own nudges", async () => {

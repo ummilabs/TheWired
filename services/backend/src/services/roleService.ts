@@ -3,8 +3,9 @@ import { db } from "../db/connection.js";
 import { spaceRoles, rolePermissions, channelOverrides } from "../db/schema/permissions.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
-import { eq, and, asc, inArray } from "drizzle-orm";
+import { eq, and, asc, gte, inArray, sql } from "drizzle-orm";
 import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
+import type { Executor } from "./membershipService.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -37,6 +38,11 @@ const DEFAULT_MEMBER_PERMISSIONS = [
   "ADD_REACTIONS", "CONNECT", "SPEAK", "VIDEO", "SCREEN_SHARE",
   "VIEW_CHANNEL", "READ_MESSAGE_HISTORY",
 ];
+
+/** One change to a space's role order at a time, until the transaction ends. */
+async function lockRoleOrder(tx: Executor, spaceId: string): Promise<void> {
+  await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for("no key update");
+}
 
 /**
  * In-memory lock to serialize concurrent seedDefaultRoles calls for the same space.
@@ -87,34 +93,43 @@ export const roleService = {
     return roles.map((role) => ({ ...role, permissions: permsByRole.get(role.id) ?? [] }));
   },
 
-  /** Create a new role */
+  /**
+   * Create a role, ranked below every other one but above the default role,
+   * which always stays last: everyone holds that one, so a role under it would
+   * outrank nobody (permissionService.checkHierarchy) and its holders could
+   * moderate no ordinary member.
+   */
   async createRole(spaceId: string, params: CreateRoleParams) {
-    const existing = await db
-      .select()
-      .from(spaceRoles)
-      .where(eq(spaceRoles.spaceId, spaceId));
-    const nextPosition = existing.length;
-
     const id = nanoid(12);
-    const [role] = await db
-      .insert(spaceRoles)
-      .values({
-        id,
-        spaceId,
-        name: params.name,
-        position: nextPosition,
-        color: params.color,
-        isDefault: false,
-        isAdmin: params.isAdmin ?? false,
-      })
-      .returning();
-
-    // Insert permissions
-    if (params.permissions.length > 0) {
-      await db.insert(rolePermissions).values(
-        params.permissions.map((p) => ({ roleId: id, permission: p })),
-      );
-    }
+    const role = await db.transaction(async (tx) => {
+      await lockRoleOrder(tx, spaceId);
+      const existing = await tx
+        .select({ position: spaceRoles.position, isDefault: spaceRoles.isDefault })
+        .from(spaceRoles)
+        .where(eq(spaceRoles.spaceId, spaceId));
+      const position =
+        existing.find((r) => r.isDefault)?.position ?? Math.max(-1, ...existing.map((r) => r.position)) + 1;
+      await tx
+        .update(spaceRoles)
+        .set({ position: sql`${spaceRoles.position} + 1` })
+        .where(and(eq(spaceRoles.spaceId, spaceId), gte(spaceRoles.position, position)));
+      const [created] = await tx
+        .insert(spaceRoles)
+        .values({
+          id,
+          spaceId,
+          name: params.name,
+          position,
+          color: params.color,
+          isDefault: false,
+          isAdmin: params.isAdmin ?? false,
+        })
+        .returning();
+      if (params.permissions.length > 0) {
+        await tx.insert(rolePermissions).values(params.permissions.map((p) => ({ roleId: id, permission: p })));
+      }
+      return created;
+    });
 
     return { ...role, permissions: params.permissions };
   },
@@ -171,27 +186,44 @@ export const roleService = {
     await db.delete(spaceRoles).where(and(eq(spaceRoles.id, roleId), eq(spaceRoles.spaceId, spaceId)));
   },
 
-  /** Reorder roles */
+  /** Reorder roles, highest first. One left out keeps its place among those
+   *  left out, after the listed ones; the default role is last whatever the
+   *  list says (see createRole). */
   async reorderRoles(spaceId: string, orderedIds: string[]) {
-    for (let i = 0; i < orderedIds.length; i++) {
-      await db
-        .update(spaceRoles)
-        .set({ position: i })
-        .where(and(eq(spaceRoles.id, orderedIds[i]), eq(spaceRoles.spaceId, spaceId)));
-    }
+    await db.transaction(async (tx) => {
+      await lockRoleOrder(tx, spaceId);
+      const roles = await tx
+        .select({ id: spaceRoles.id, position: spaceRoles.position, isDefault: spaceRoles.isDefault })
+        .from(spaceRoles)
+        .where(eq(spaceRoles.spaceId, spaceId));
+      const place = (id: string) => {
+        const i = orderedIds.indexOf(id);
+        return i === -1 ? orderedIds.length : i;
+      };
+      roles.sort(
+        (a, b) =>
+          Number(a.isDefault) - Number(b.isDefault) || place(a.id) - place(b.id) || a.position - b.position,
+      );
+      for (const [i, role] of roles.entries()) {
+        if (role.position === i) continue;
+        await tx.update(spaceRoles).set({ position: i }).where(eq(spaceRoles.id, role.id));
+      }
+    });
   },
 
-  /** Assign a role to a member */
-  async assignRole(spaceId: string, pubkey: string, roleId: string) {
-    await db
+  /** Assign a role to a member; false when they already held it. */
+  async assignRole(spaceId: string, pubkey: string, roleId: string): Promise<boolean> {
+    const added = await db
       .insert(memberRoles)
       .values({ spaceId, pubkey, roleId })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ roleId: memberRoles.roleId });
+    return added.length > 0;
   },
 
-  /** Remove a role from a member */
-  async removeRoleFromMember(spaceId: string, pubkey: string, roleId: string) {
-    await db
+  /** Remove a role from a member; false when they didn't hold it. */
+  async removeRoleFromMember(spaceId: string, pubkey: string, roleId: string): Promise<boolean> {
+    const removed = await db
       .delete(memberRoles)
       .where(
         and(
@@ -199,7 +231,9 @@ export const roleService = {
           eq(memberRoles.pubkey, pubkey),
           eq(memberRoles.roleId, roleId),
         ),
-      );
+      )
+      .returning({ roleId: memberRoles.roleId });
+    return removed.length > 0;
   },
 
   /** Seed default roles for a new space (idempotent + serialized per space).

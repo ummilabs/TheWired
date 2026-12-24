@@ -1,12 +1,17 @@
 import { db } from "../db/connection.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
-import { bans, timedMutes } from "../db/schema/moderation.js";
 import { spaces } from "../db/schema/spaces.js";
-import { eq, and, gt, or, isNull } from "drizzle-orm";
+import { eq, and } from "drizzle-orm";
 import { can, loadOneSpaceAccess } from "./channelAccess.js";
 import { roleService } from "./roleService.js";
 import { refreshMemberCount } from "./membershipService.js";
+import { activeBanOf, activeMutesOf, covering } from "./spaceStanding.js";
+
+/** What a muted member keeps: seeing the space and listening in voice. The
+ *  rest goes, moderation powers included, or a muted moderator would lift
+ *  their own mute. */
+const KEPT_WHILE_MUTED: ReadonlySet<string> = new Set(["VIEW_CHANNEL", "READ_MESSAGE_HISTORY", "CONNECT"]);
 
 export const permissionService = {
   async check(
@@ -16,53 +21,19 @@ export const permissionService = {
     channelId?: string,
   ): Promise<{ allowed: boolean; reason?: string }> {
     // Check bans first — auto-deny ALL permissions if banned
-    const now = Math.floor(Date.now() / 1000);
-    const activeBan = await db
-      .select()
-      .from(bans)
-      .where(
-        and(
-          eq(bans.spaceId, spaceId),
-          eq(bans.pubkey, pubkey),
-          or(isNull(bans.expiresAt), gt(bans.expiresAt, now)),
-        ),
-      )
-      .limit(1);
-
-    if (activeBan.length > 0) {
+    if (await activeBanOf(spaceId, pubkey)) {
       return { allowed: false, reason: "Banned" };
     }
 
-    // Check mutes — auto-deny SEND_MESSAGES if muted
-    if (permission === "SEND_MESSAGES") {
-      const activeMute = await db
-        .select()
-        .from(timedMutes)
-        .where(
-          and(
-            eq(timedMutes.spaceId, spaceId),
-            eq(timedMutes.pubkey, pubkey),
-            gt(timedMutes.expiresAt, now),
-          ),
-        )
-        .limit(1);
-
-      if (activeMute.length > 0) {
-        // Space-wide mute (no channelId) always applies
-        if (!activeMute[0].channelId) {
-          return { allowed: false, reason: "Muted" };
-        }
-        // Channel-specific mute applies if matching
-        if (channelId && activeMute[0].channelId === channelId) {
-          return { allowed: false, reason: "Muted in channel" };
-        }
-      }
+    if (!KEPT_WHILE_MUTED.has(permission)) {
+      const mute = covering(await activeMutesOf(spaceId, pubkey), channelId);
+      if (mute) return { allowed: false, reason: mute.channelId ? "Muted in channel" : "Muted" };
     }
 
-    // Permissions require current membership. Kicked members keep their
-    // member_roles rows (so a rejoin restores them), and nothing stops a row
-    // from being planted — so roles alone must grant nothing. The creator is
-    // auto-recovered below (legacy spaces / failed registerSpace).
+    // Permissions require current membership. Being removed takes the roles
+    // too, but nothing stops a member_roles row from being planted — so roles
+    // alone must grant nothing. The creator is auto-recovered below (legacy
+    // spaces / failed registerSpace).
     const [membership] = await db
       .select({ pubkey: spaceMembers.pubkey })
       .from(spaceMembers)

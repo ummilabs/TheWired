@@ -6,6 +6,9 @@ import { permissionService } from "../services/permissionService.js";
 import { channelService } from "../services/channelService.js";
 import { VIEW_CHANNEL, can, loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { logSpaceAudit } from "../services/auditLog.js";
+import { notBanned } from "../services/spaceStanding.js";
+import { channelRoom, voiceGrants } from "../services/voiceModeration.js";
 import { db } from "../db/connection.js";
 import { spaceMembers } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
@@ -118,7 +121,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     const membership = await db
       .select()
       .from(spaceMembers)
-      .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey)))
+      .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
       .limit(1);
 
     if (membership.length === 0) {
@@ -148,24 +151,11 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(403).send({ error: connect.reason ?? "Cannot connect to this channel", code: "FORBIDDEN" });
     }
 
-    // Compute publish grants from effective (channel-scoped) permissions. The base
-    // role model is an allow-list, so a source is granted only when the permission
-    // is actually held and not channel-denied. The default Member role grants all
-    // of SPEAK/VIDEO/SCREEN_SHARE and admins bypass, so ordinary members are
-    // unaffected; only role-restricted / channel-denied users are downgraded
-    // (e.g. listen-only). SCREEN_SHARE maps to two LiveKit sources.
-    const [speak, video, screen] = await Promise.all([
-      permissionService.check(spaceId, pubkey, "SPEAK", channelId),
-      permissionService.check(spaceId, pubkey, "VIDEO", channelId),
-      permissionService.check(spaceId, pubkey, "SCREEN_SHARE", channelId),
-    ]);
-    const canPublishSources: string[] = [];
-    if (speak.allowed) canPublishSources.push("microphone");
-    if (video.allowed) canPublishSources.push("camera");
-    if (screen.allowed) canPublishSources.push("screen_share", "screen_share_audio");
-    const canPublish = canPublishSources.length > 0;
+    // Publish grants from the effective (channel-scoped) permissions: a
+    // role-restricted, channel-denied or muted member gets a listen-only token.
+    const grants = await voiceGrants(spaceId, pubkey, channelId);
 
-    const roomName = `${spaceId}:${channelId}`;
+    const roomName = channelRoom(spaceId, channelId);
 
     // Ensure room exists
     await livekitService.createRoom(roomName).catch(() => {
@@ -176,12 +166,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       pubkey,
       roomName,
       pubkey, // Display name resolved on client side
-      {
-        canPublish,
-        canPublishData: true,
-        canSubscribe: true,
-        canPublishSources,
-      },
+      grants,
       CHANNEL_TOKEN_TTL_S,
     );
 
@@ -225,9 +210,10 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     if (!(await channelInSpace(spaceId, channelId))) {
       return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
-    const roomName = `${spaceId}:${channelId}`;
+    const roomName = channelRoom(spaceId, channelId);
     try {
       await livekitService.removeParticipant(roomName, targetPubkey);
+      await logSpaceAudit({ spaceId, actor: pubkey, action: "voice_kick", target: targetPubkey, details: { channelId } });
       return { data: { success: true } };
     } catch (err: any) {
       return reply.status(400).send({ error: err.message, code: "BAD_REQUEST" });
@@ -268,7 +254,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     if (!(await channelInSpace(spaceId, channelId))) {
       return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
     }
-    const roomName = `${spaceId}:${channelId}`;
+    const roomName = channelRoom(spaceId, channelId);
     try {
       // List participants to find the track SID
       const participants = await livekitService.listParticipants(roomName);
@@ -284,6 +270,13 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       }
 
       await livekitService.muteParticipant(roomName, targetPubkey, track.sid, true);
+      await logSpaceAudit({
+        spaceId,
+        actor: pubkey,
+        action: "voice_mute",
+        target: targetPubkey,
+        details: { channelId, trackSource },
+      });
       return { data: { success: true } };
     } catch (err: any) {
       return reply.status(400).send({ error: err.message, code: "BAD_REQUEST" });
@@ -310,7 +303,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     const membership = await db
       .select()
       .from(spaceMembers)
-      .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey)))
+      .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
       .limit(1);
 
     if (membership.length === 0) {
@@ -327,7 +320,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       ]);
       // Who is in a channel is for the people who may view it.
       const channels = visibleLayout(access, allChannels, []).channels;
-      const roomNames = new Map(channels.map((c: any) => [`${spaceId}:${c.id}`, c.id as string]));
+      const roomNames = new Map(channels.map((c: any) => [channelRoom(spaceId, c.id), c.id as string]));
       const spaceRooms = rooms.filter((r: any) => typeof r.name === "string" && roomNames.has(r.name));
 
       const result = await Promise.all(

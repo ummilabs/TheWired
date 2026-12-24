@@ -1,0 +1,133 @@
+/**
+ * The pass that keeps voice rooms in line with where people stand now
+ * (services/voiceModeration.ts `sweep`). LiveKit checks a token at the door
+ * and never again, and an old token still opens the room, so this is what
+ * puts someone out who came back, and gives a voice back when a mute runs out.
+ */
+import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+
+const lk = vi.hoisted(() => ({
+  listRooms: vi.fn(async () => [] as Array<{ name: string }>),
+  listParticipants: vi.fn(async (_room: string) => [] as unknown[]),
+  removeParticipant: vi.fn(async (_room: string, _who: string) => ({})),
+  setPermission: vi.fn(async (_room: string, _who: string, _grants: { canPublish: boolean }) => ({})),
+}));
+vi.mock("../../src/services/livekitService.js", () => ({ livekitService: lk }));
+
+import { sql } from "drizzle-orm";
+import { db } from "../../src/db/connection.js";
+import { bans, timedMutes } from "../../src/db/schema/moderation.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
+import { spaceMembers } from "../../src/db/schema/members.js";
+import { spaces } from "../../src/db/schema/spaces.js";
+import { roleService } from "../../src/services/roleService.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
+import { voiceModeration } from "../../src/services/voiceModeration.js";
+import { resetRelayModeration } from "../helpers/relayEvents.js";
+import { LUNA, MARCUS, SAGE, ZARA } from "../helpers/testUsers.js";
+
+// A space id may hold a colon; a channel id never does.
+const SPACE = "sweep:space";
+const ROOM = `${SPACE}:lounge`;
+const now = () => Math.floor(Date.now() / 1000);
+const inRoom = (people: Record<string, Array<{ pubkey: string; silent?: boolean }>>) => {
+  lk.listRooms.mockResolvedValue(Object.keys(people).map((name) => ({ name })));
+  lk.listParticipants.mockImplementation(async (name: string) =>
+    (people[name] ?? []).map((p) => ({ identity: p.pubkey, permission: { canPublish: !p.silent } })),
+  );
+};
+const removed = () => lk.removeParticipant.mock.calls.map(([room, who]) => [room, who]);
+const changed = () => lk.setPermission.mock.calls.map(([, who, g]) => [who, g.canPublish]);
+
+beforeEach(async () => {
+  for (const fn of Object.values(lk)) fn.mockReset().mockResolvedValue({} as never);
+  await resetRelayModeration();
+  suspensionService.invalidate();
+  await db.insert(spaces).values({ id: SPACE, name: "s", hostRelay: "wss://relay.test", creatorPubkey: LUNA.pubkey, createdAt: 1_700_000_000 });
+  await db.insert(spaceChannels).values({ id: "lounge", spaceId: SPACE, type: "voice", label: "Lounge", position: 0 });
+  await roleService.seedDefaultRoles(SPACE);
+  const member = (await roleService.listRoles(SPACE)).find((r) => r.isDefault)!;
+  for (const u of [LUNA, MARCUS, SAGE]) {
+    // Seeding the roles already made the creator a member.
+    await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: u.pubkey }).onConflictDoNothing();
+    await roleService.assignRole(SPACE, u.pubkey, member.id);
+  }
+});
+afterAll(async () => {
+  await resetRelayModeration();
+  suspensionService.invalidate();
+});
+
+describe("sweep", () => {
+  it("leaves a room alone where everyone is as they should be", async () => {
+    inRoom({ [ROOM]: [LUNA, MARCUS, SAGE] });
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 1, removed: 0, updated: 0 });
+    expect(removed()).toEqual([]);
+    expect(changed()).toEqual([]);
+  });
+
+  it("puts out whoever is banned, no longer a member, or suspended; a shadowed account stays", async () => {
+    await db.insert(bans).values([
+      { id: "b1", spaceId: SPACE, pubkey: MARCUS.pubkey, bannedBy: LUNA.pubkey, expiresAt: now() + 600 },
+      { id: "b2", spaceId: SPACE, pubkey: SAGE.pubkey, bannedBy: LUNA.pubkey, expiresAt: now() - 1 }, // ran out
+    ]);
+    inRoom({ [ROOM]: [MARCUS, SAGE, ZARA], "dm:call": [MARCUS, LUNA] });
+    expect(await voiceModeration.sweep()).toMatchObject({ removed: 2 });
+    // ZARA never joined. A ban from a space says nothing about someone's calls.
+    expect(removed()).toEqual([[ROOM, MARCUS.pubkey], [ROOM, ZARA.pubkey]]);
+
+    lk.removeParticipant.mockClear();
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by, mode) VALUES (${LUNA.pubkey}, 'admin', 'suspended'), (${SAGE.pubkey}, 'admin', 'shadowed')`);
+    suspensionService.invalidate();
+    inRoom({ [ROOM]: [LUNA, SAGE], "dm:call": [LUNA, SAGE] });
+    await voiceModeration.sweep();
+    expect(removed()).toEqual([[ROOM, LUNA.pubkey], ["dm:call", LUNA.pubkey]]);
+  });
+
+  it("counts someone who is a member on the relay only", async () => {
+    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${SPACE}) ON CONFLICT DO NOTHING`);
+    await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES (${SPACE}, ${ZARA.pubkey})`);
+    try {
+      inRoom({ [ROOM]: [ZARA] });
+      await voiceModeration.sweep();
+      expect(removed()).toEqual([]);
+    } finally {
+      await db.execute(sql`DELETE FROM relay.groups WHERE group_id = ${SPACE}`);
+    }
+  });
+
+  it("silences whoever is muted, and gives the voice back when the mute ends", async () => {
+    await db.insert(spaceChannels).values({ id: "stage", spaceId: SPACE, type: "voice", label: "Stage", position: 1 });
+    const mute = (id: string, pubkey: string, expiresAt: number, channelId: string | null = null) => ({ id, spaceId: SPACE, pubkey, mutedBy: LUNA.pubkey, expiresAt, channelId });
+    await db.insert(timedMutes).values([
+      mute("m1", MARCUS.pubkey, now() + 600),
+      mute("m2", SAGE.pubkey, now() + 600, "stage"),
+    ]);
+    inRoom({ [ROOM]: [MARCUS, SAGE] });
+    expect(await voiceModeration.sweep()).toMatchObject({ removed: 0, updated: 1 });
+    expect(changed()).toEqual([[MARCUS.pubkey, false]]); // SAGE is muted in another room
+
+    lk.setPermission.mockClear();
+    inRoom({ [ROOM]: [{ ...MARCUS, silent: true }] });
+    await voiceModeration.sweep();
+    expect(changed()).toEqual([]);
+
+    await db.update(timedMutes).set({ expiresAt: now() - 1 });
+    await voiceModeration.sweep();
+    expect(changed()).toEqual([[MARCUS.pubkey, true]]);
+  });
+
+  it("asks LiveKit once when nobody is anywhere, and one bad room doesn't stop the rest", async () => {
+    inRoom({});
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 0, removed: 0, updated: 0 });
+    expect(lk.listParticipants).not.toHaveBeenCalled();
+
+    inRoom({ "dm:gone": [], [ROOM]: [ZARA] });
+    lk.listParticipants.mockImplementation(async (name: string) => {
+      if (name === "dm:gone") throw new Error("room does not exist");
+      return [{ identity: ZARA.pubkey }];
+    });
+    lk.removeParticipant.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "not_found", status: 404 }));
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 1, removed: 0, updated: 0 });
+  });
+});

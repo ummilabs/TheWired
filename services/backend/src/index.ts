@@ -13,6 +13,7 @@ import { startTranscodeWorker } from "./workers/transcodeWorker.js";
 import { closeTranscodeQueue } from "./lib/queue.js";
 import { musicService } from "./services/musicService.js";
 import { startAccountDeletionWorker } from "./workers/accountDeletionWorker.js";
+import { startVoiceModerationSweep } from "./workers/voiceModerationSweep.js";
 import { parseMetricsAddr, startMetricsServer } from "./metricsServer.js";
 import { startMetricsSampler } from "./workers/metricsSampler.js";
 
@@ -52,6 +53,8 @@ async function main() {
     startDiscoveryScoreComputer(),
     // Finishes account deletions a failed step or a crash left pending.
     startAccountDeletionWorker(),
+    // Keeps voice rooms in line with bans, mutes and suspensions.
+    startVoiceModerationSweep(),
   ];
 
   // Internal Prometheus listener + the sampler that keeps its pull-style
