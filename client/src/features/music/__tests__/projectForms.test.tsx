@@ -13,7 +13,12 @@ import { addAlbum, addTrack, setHeldProjectKeys } from "@/store/slices/musicSlic
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 import type { UnsignedEvent } from "@/types/nostr";
 
-const h = vi.hoisted(() => ({ published: [] as unknown[], widened: [] as unknown[][], refusedKind: null as number | null }));
+const h = vi.hoisted(() => ({
+  published: [] as unknown[],
+  widened: [] as unknown[][],
+  refusedKind: null as number | null,
+  keyMissing: false,
+}));
 vi.mock("@/store", async () => {
   const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
   return { store: createTestStore() };
@@ -30,7 +35,7 @@ vi.mock("../releaseDeletion", () => ({ deleteWiderCopies: async (...args: unknow
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
 vi.mock("../sharedKey/projectKeys", () => ({
   createProjectKey: vi.fn(),
-  getProjectSigner: async (pubkey: string) => ({ pubkey }),
+  getProjectSigner: async (pubkey: string) => (h.keyMissing ? null : { pubkey }),
 }));
 
 import { store } from "@/store";
@@ -59,6 +64,7 @@ beforeEach(() => {
   h.published = [];
   h.widened = [];
   h.refusedKind = null;
+  h.keyMissing = false;
   store.dispatch({ type: "store/RESET_ALL" });
 });
 
@@ -249,6 +255,25 @@ describe("moving a track", () => {
     expect(values(source, "a")).toEqual([]);
     expect(values(target, "a")).toEqual([secret.addressableId]);
     for (const event of [source, target]) expect(values(event, "visibility")).toEqual(["private"]);
+  });
+
+  it("isn't offered into someone else's project", () => {
+    const theirs = makeAlbum(FRIEND, "theirs", { featuredArtists: [ME] });
+    show(<MoveTrackModal track={secret} onClose={() => {}} />, { tracks: [secret], albums: [from, theirs, to] });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["None (single)", "from", "to"]);
+  });
+
+  it("changes nothing without the key of a shared project", async () => {
+    const key = "c".repeat(64);
+    const shared = makeAlbum(key, "shared");
+    const song = makeTrack(ME, "song", { variants });
+    store.dispatch(setHeldProjectKeys({ [key]: shared.addressableId }));
+    h.keyMissing = true;
+    show(<MoveTrackModal track={song} onClose={() => {}} />, { tracks: [song], albums: [shared] });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: shared.addressableId } });
+    fireEvent.click(screen.getByRole("button", { name: "Move Track" }));
+    expect(await screen.findByText("This project's key isn't on this device.")).toBeInTheDocument();
+    expect(published()).toEqual([]);
   });
 
   it("is refused into a project more people can see", () => {

@@ -12,6 +12,7 @@ import {
   buildTrackVersion,
   editAuthorFor,
   joinedMembers,
+  NO_PROJECT_KEY_MESSAGE,
   trackParamsFrom,
 } from "./sharedKey/releaseEdit";
 import { mayName, projectRefFor } from "./releaseListing";
@@ -31,15 +32,11 @@ function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
   // A shared track moves only between its own project key's projects.
   const shared = isSharedRelease(track) || (isMine(track.pubkey) && track.pubkey !== pubkey);
 
-  // Own albums (shared ones whose key I hold included) + albums where user is
-  // a featured collaborator
-  const availableAlbums = useMemo(() => {
-    if (!pubkey) return [];
-    if (shared) return Object.values(albums).filter((a) => a.pubkey === track.pubkey);
-    return Object.values(albums).filter(
-      (a) => isMine(a.pubkey) || a.featuredArtists.includes(pubkey),
-    );
-  }, [albums, pubkey, shared, track.pubkey, isMine]);
+  // Only projects I can sign for: nobody else can add to a project's list.
+  const availableAlbums = useMemo(
+    () => Object.values(albums).filter((a) => (shared ? a.pubkey === track.pubkey : isMine(a.pubkey))),
+    [albums, shared, track.pubkey, isMine],
+  );
 
   const resolvedArtist = useResolvedArtist(track.artist, track.artistPubkeys);
   const [targetAlbumId, setTargetAlbumId] = useState<string>("");
@@ -68,9 +65,7 @@ function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
       const current = trackParamsFrom(track);
       if (!current) throw new Error("Could not resolve audio URL");
       const targetAuthor = target ? await signerForRelease(target.pubkey) : null;
-      if (target?.visibility === "private" && !targetAuthor) {
-        throw new Error("Only the owner of a private project can add tracks to it.");
-      }
+      if (target && !targetAuthor) throw new Error(NO_PROJECT_KEY_MESSAGE);
 
       // 1. The track, as its own author when that's me or a shared-project key
       //    I hold. Whoever may open the project may open its tracks; an owner
@@ -91,9 +86,8 @@ function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
       if (source) await takeOffProject(source, track.addressableId);
 
       // 3. Add it to the target. A held shared project signs as its key.
-      if (target) {
-        const as = targetAuthor ?? { pubkey: target.pubkey };
-        await publishVersion(as, target, await buildAlbumVersion(as, target, {
+      if (target && targetAuthor) {
+        await publishVersion(targetAuthor, target, await buildAlbumVersion(targetAuthor, target, {
           ...albumParamsFrom(target),
           trackRefs: [...target.trackRefs.filter((r) => r !== track.addressableId), track.addressableId],
         }));
@@ -157,7 +151,6 @@ function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
               {availableAlbums.map((a) => (
                 <option key={a.addressableId} value={a.addressableId}>
                   {a.title}
-                  {!isMine(a.pubkey) ? " (collaboration)" : ""}
                 </option>
               ))}
             </select>
