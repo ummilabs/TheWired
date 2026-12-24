@@ -216,6 +216,7 @@ describe("the recipient's mute list", () => {
     await givePhone(LUNA.pubkey, SAGE.pubkey);
     const note = await seedRelayRow({ pubkey: LUNA.pubkey, content: "listening party friday" });
     await lunaMutes([["p", MARCUS.pubkey]]);
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
     const both = [["p", LUNA.pubkey], ["p", SAGE.pubkey]];
     await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: both, content: "hey you two" }), own);
     await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["e", note, "", "root"], ["p", LUNA.pubkey]], content: "hm" }), own);
@@ -263,6 +264,24 @@ describe("the recipient's mute list", () => {
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
     await processEvent(zap(SAGE), own);
     expect((await rowsFor(LUNA.pubkey)).map((r) => r.type)).toEqual(["zap"]);
+  });
+
+  it("a muted word in a zap's comment holds the zap back: the push would print it", async () => {
+    await givePhone(LUNA.pubkey);
+    const zap = (comment: string) => {
+      const request = signed(MARCUS.secretKey, {
+        kind: 9734, tags: [["p", LUNA.pubkey], ["amount", "21000"]], content: comment,
+      });
+      return signed(JAYDEE.secretKey, {
+        kind: 9735,
+        tags: [["p", LUNA.pubkey], ["bolt11", invoiceForSats(21)], ["description", JSON.stringify(request)]],
+      });
+    };
+    await lunaMutes([["word", "airdrop"]]);
+    await processEvent(zap("claim your Airdrop"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    await processEvent(zap("great set"), own);
+    expect((await rowsFor(LUNA.pubkey)).map((r) => r.body)).toEqual(["great set"]);
   });
 
   it("a dm is never held back by it: the server does not know who wrote one", async () => {
