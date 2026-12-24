@@ -33,8 +33,9 @@ export class SsrfBlockedError extends Error {
 const V4_AT_END = /^(?:::(?:ffff:)?|64:ff9b::)(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})$/;
 const V4_IN_6TO4 = /^2002:([0-9a-f]{0,4}):([0-9a-f]{0,4})/;
 
-/** Names that only ever resolve inside a private network. */
-const PRIVATE_NAME = /\.(?:local|localhost|internal|home\.arpa|lan|intranet|corp)$/;
+/** Names that only ever resolve on this computer or inside a private network. The one that
+ *  the backend does not have: some Linux systems call themselves "localhost.localdomain". */
+const PRIVATE_NAME = /\.(?:local|localhost|localdomain\d?|internal|home\.arpa|lan|intranet|corp)$/;
 
 /** Is a literal IP host, as `URL.hostname` writes it, anything but a public address? */
 export function isUnsafeIp(rawHost: string): boolean {

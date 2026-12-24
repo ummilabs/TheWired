@@ -84,6 +84,8 @@ describe("isUnsafeHost", () => {
     "localhost.",
     "x.localhost",
     "a.b.localhost",
+    "localhost.localdomain",
+    "localhost6.localdomain6",
     "foo.local",
     "foo.local.",
     "foo.local..",
@@ -131,6 +133,7 @@ describe("assertSafeFetchUrl", () => {
     "https://[::ffff:192.168.1.1]/x",
     "https://[64:ff9b::10.0.0.1]/x",
     "https://localhost./x",
+    "https://printer.local./x",
     // disallowed schemes
     "http://example.com/x", // plain http (non-onion)
     "ftp://example.com/x",
@@ -154,7 +157,7 @@ describe("assertSafeFetchUrl", () => {
 });
 
 describe("isSafeRelayUrl", () => {
-  it.each(["wss://relay.damus.io", "ws://relay.example.com/", "wss://1.2.3.4"])(
+  it.each(["wss://relay.damus.io", "wss://relay.damus.io./", "ws://relay.example.com/", "wss://1.2.3.4"])(
     "allows %s",
     (u) => expect(isSafeRelayUrl(u)).toBe(true),
   );
@@ -166,6 +169,13 @@ describe("isSafeRelayUrl", () => {
     "ws://[::ffff:7f00:1]:7787",
     "ws://[0:0:0:0:0:ffff:127.0.0.1]:7787",
     "ws://2130706433:7787",
+    "ws://localhost.:7787", // a dot at the end changes nothing about where a name leads
+    "ws://a.localhost.:7787",
+    "ws://127.0.0.1.:7787",
+    "wss://printer.local.",
+    "wss://printer.local./",
+    "wss://PRINTER.local%2E/",
+    "ws://localhost.localdomain:7787",
     "wss://192.168.1.1",
     "ws://[::1]",
     "https://example.com", // wrong scheme
