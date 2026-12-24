@@ -133,7 +133,8 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
     when the wrap arrived (`decryptQueue` notes the time), not when it was opened.
     Behind a remote signer it can wait for more than a minute, and each answer would
     then look like a new key to answer, for as long as both are in the room. A
-    hand-over of ours that still waits for the signer counts as just made.
+    hand-over of ours that still waits for the signer counts as just made, and one that
+    failed counts like any other, so a signer that refuses is not asked for each envelope.
   - *No working key.* A member's media can't be decrypted, or no key of theirs has
     arrived since they joined → we hand them ours, 45 s after they last got it, then
     every 45 s, five times at most, until a key of theirs arrives. They answer it by

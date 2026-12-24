@@ -143,7 +143,7 @@ export class ChannelKeyManager {
   /** When we last handed our key to each person, or tried to; Infinity while it
    *  waits for the signer. Per person, not per device: all their devices read the
    *  same envelope. */
-  private readonly handed = new Map<string, { at: number; failed?: boolean }>();
+  private readonly handed = new Map<string, { at: number }>();
   /** People whose key we lack: for which of their devices, and how often we have
    *  asked. */
   private readonly missing = new Map<string, MissingKeys>();
@@ -313,15 +313,15 @@ export class ChannelKeyManager {
   }
 
   private async deliver(to: string, env: DMMediaKeyEnvelope): Promise<void> {
-    const handed: { at: number; failed?: boolean } = { at: Infinity };
+    const handed = { at: Infinity };
     this.handed.set(to, handed);
     try {
       await this.deps.send(to, env);
     } catch (err) {
-      handed.failed = true;
       this.warn(`media-key send to ${to.slice(0, 8)} failed`, err);
     }
-    // A wrap lives from when it was built, and that can wait for the signer.
+    // A wrap lives from when it was built, and that can wait for the signer. A try
+    // that failed counts too: a signer that refuses may be asking the user each time.
     handed.at = this.now();
   }
 
@@ -341,8 +341,7 @@ export class ChannelKeyManager {
    *  there for them to read when theirs arrived, or everyone is about to get one. */
   private answer(identity: string, arrivedAt: number): void {
     if (!this.current || !this.members.has(identity) || this.rotateTimer || this.gapTimer) return;
-    const person = voiceIdentityPubkey(identity);
-    if (!this.handed.get(person)?.failed && arrivedAt - this.lastHanded(person) < ANSWER_AFTER_MS) return;
+    if (arrivedAt - this.lastHanded(voiceIdentityPubkey(identity)) < ANSWER_AFTER_MS) return;
     void this.sendTo([identity], this.currentKeys());
   }
 

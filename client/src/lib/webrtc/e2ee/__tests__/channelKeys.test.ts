@@ -563,14 +563,15 @@ describe("keys that were missed", () => {
       expect(h.sentTo()).toEqual([A]);
     });
 
-    it("also if we tried a moment ago and could not send it", async () => {
+    it("no sooner when our signer refused: it is not asked again for every key that comes", async () => {
       const send = vi.fn(async () => {});
       const h = await settledWith([A], { send });
-      send.mockRejectedValueOnce(new Error("no signer"));
-      h.mgr.onRemoteKey(A, keyFrom());
-      h.mgr.onRemoteKey(A, keyFrom()); // the first is still on its way
+      send.mockRejectedValue(new Error("refused"));
+      for (let s = 0; s < 40; s++) {
+        h.mgr.onRemoteKey(A, keyFrom());
+        await pass(1000);
+      }
       expect(h.sends).toHaveLength(1);
-      await pass(0);
       h.mgr.onRemoteKey(A, keyFrom());
       expect(h.sends).toHaveLength(2);
     });
