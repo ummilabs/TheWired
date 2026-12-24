@@ -137,24 +137,24 @@ export interface UseFileUploadOptions {
   divert?: (file: File) => boolean;
 }
 
+/** Where files go: which conversation, and what holds for them there. */
+type Place = Pick<UseFileUploadOptions, "scope" | "context" | "divert">;
+
 export function useFileUpload(opts: UseFileUploadOptions) {
   const encrypt = !!opts.encrypt;
   const policy = opts.onContextChange ?? "drop";
   const contextKey = uploadContextKey(opts.context);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const context = useMemo(() => opts.context, [contextKey]);
-  const contextRef = useRef(context);
-  contextRef.current = context;
 
   const prefs = useAppSelector((s) => s.mediaPrefs.prefs);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  const divertRef = useRef(opts.divert);
-  divertRef.current = opts.divert;
 
   const { scope } = opts;
-  const scopeRef = useRef(scope);
-  scopeRef.current = scope;
+  const place: Place = { scope, context, divert: opts.divert };
+  const placeRef = useRef(place);
+  placeRef.current = place;
   const [all, setAttachments] = useState<UploadedAttachment[]>([]);
   const attachments = useMemo(() => all.filter((a) => a.scope === scope), [all, scope]);
   const attachmentsRef = useRef(attachments);
@@ -166,10 +166,9 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   /** Upload attempt per attachment id: a superseded attempt's result is ignored. */
   const attemptRef = useRef(new Map<string, number>());
 
-  /** (Re)upload one attachment under the current context. */
+  /** (Re)upload one attachment, under the current context unless told otherwise. */
   const startUpload = useCallback(
-    (id: string, file: File, previewUrl: string) => {
-      const ctx = contextRef.current;
+    (id: string, file: File, previewUrl: string, ctx = placeRef.current.context) => {
       const key = uploadContextKey(ctx);
       const attempt = (attemptRef.current.get(id) ?? 0) + 1;
       attemptRef.current.set(id, attempt);
@@ -213,8 +212,13 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     [encrypt],
   );
 
+  /** `dropped`: the place a drop was made on, when its files had to be read first. */
   const addFiles = useCallback(
-    (files: FileList | File[]) => {
+    (files: FileList | File[], dropped?: Place) => {
+      // Another conversation can be open by now. In the same one, what holds
+      // there now counts: its audience may have changed.
+      const now = placeRef.current;
+      const at = dropped && dropped.scope !== now.scope ? dropped : now;
       for (const file of Array.from(files)) {
         if (!isAcceptedType(file)) {
           console.warn(`[Upload] Rejected file type: ${file.type || file.name}`);
@@ -224,7 +228,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
           console.warn(`[Upload] File too large: ${file.name} (${file.size} bytes)`);
           continue;
         }
-        if (divertRef.current?.(file)) continue;
+        if (at.divert?.(file)) continue;
 
         const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const previewUrl = URL.createObjectURL(file);
@@ -234,11 +238,11 @@ export function useFileUpload(opts: UseFileUploadOptions) {
           result: null,
           status: "uploading",
           previewUrl,
-          contextKey: uploadContextKey(contextRef.current),
-          scope: scopeRef.current,
+          contextKey: uploadContextKey(at.context),
+          scope: at.scope,
         };
         setAttachments((prev) => [...prev, attachment]);
-        startUpload(id, file, previewUrl);
+        startUpload(id, file, previewUrl, at.context);
       }
     },
     [startUpload],
@@ -260,14 +264,14 @@ export function useFileUpload(opts: UseFileUploadOptions) {
 
   /** Remove attachments uploaded under a context other than the current one. */
   const dropStaleAttachments = useCallback(() => {
-    const key = uploadContextKey(contextRef.current);
-    const here = scopeRef.current;
-    removeWhere((a) => a.scope === here && a.contextKey !== key);
+    const here = placeRef.current;
+    const key = uploadContextKey(here.context);
+    removeWhere((a) => a.scope === here.scope && a.contextKey !== key);
   }, [removeWhere]);
 
   /** Upload stale attachments again under the current context. */
   const reuploadStaleAttachments = useCallback(() => {
-    const key = uploadContextKey(contextRef.current);
+    const key = uploadContextKey(placeRef.current.context);
     for (const a of attachmentsRef.current) {
       if (a.contextKey !== key) startUpload(a.id, a.file, a.previewUrl);
     }
@@ -324,6 +328,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
             if (!dropZoneContains(dropZoneRef.current, payload.position)) return;
             const paths: string[] = payload.paths;
             if (!paths.length) return;
+            const droppedOn = placeRef.current;
 
             const { invoke } = await import("@tauri-apps/api/core");
             const files: File[] = [];
@@ -344,7 +349,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
                 console.error("[Upload] Dropped file not read:", err);
               }
             }
-            if (files.length && !cancelled) addFiles(files);
+            if (files.length && !cancelled) addFiles(files, droppedOn);
           }
         });
 
@@ -422,7 +427,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   const removeAttachment = useCallback((id: string) => removeWhere((a) => a.id === id), [removeWhere]);
 
   const clearAttachments = useCallback(() => {
-    const here = scopeRef.current;
+    const here = placeRef.current.scope;
     removeWhere((a) => a.scope === here);
   }, [removeWhere]);
 
