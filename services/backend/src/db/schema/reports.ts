@@ -72,4 +72,6 @@ export const accountDeletions = appSchema.table("account_deletions", {
   steps: jsonb("steps").$type<Record<string, number>>().notNull().default({}),
   requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
+  /** The purge waits until then; null = at once (migration 0058). */
+  runAfter: timestamp("run_after", { withTimezone: true }),
 });

@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { rm, unlink } from "node:fs/promises";
-import { eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
@@ -22,6 +22,10 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * blob store. Copies on other relays are covered only by the user's
  * ALL_RELAYS NIP-62 request to vanish, which is a request and nothing more.
  *
+ * Two ways in: DELETE /account, which runs the purge at once, and a kind 62
+ * our relay took from some other client (`recordRelayRequest`), which the
+ * worker purges a few minutes later.
+ *
  * Idempotent: `app.account_deletions` is the tombstone. Every step is a
  * delete-where, so a repeat call (or the boot-time resume) re-runs the whole
  * purge safely; step counts accumulate across runs.
@@ -39,6 +43,13 @@ export const KIND_VANISH = 62;
 export const ALL_RELAYS = "ALL_RELAYS";
 /** How far the signed kind 62 may be from now. */
 export const VANISH_MAX_SKEW_SEC = 600;
+/** A kind 62 from the relay counts only this long after its date. The purge
+ *  takes what the account has here today, and an old request that is sent
+ *  again says nothing about that. The ingester asks for as much. */
+export const VANISH_WINDOW_SEC = 2 * 24 * 60 * 60;
+/** How long its purge waits for a DELETE /account, the only one who can say
+ *  what happens to the spaces the account created. */
+const VANISH_WAIT_MS = 10 * 60 * 1000;
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
@@ -58,8 +69,19 @@ export interface Rejection {
   error: string;
 }
 
-function normalizeRelayUrl(u: string): string {
-  return trimTrailing(u.trim().toLowerCase(), "/");
+/** A relay URL the way the relay compares its own: without the scheme, a
+ *  default port and trailing slashes. */
+function relayAddress(url: string): string {
+  const rest = url.trim().toLowerCase().replace(/^[a-z]+:\/\//, "");
+  return trimTrailing(rest, "/").replace(/:(?:80|443)$/, "");
+}
+
+/** Is the request addressed to this relay, by URL or as one of all? */
+function namesUs(ev: Pick<VanishEvent, "tags">, relayUrls: string[] = [config.publicRelayUrl]): boolean {
+  const own = relayUrls.map(relayAddress);
+  return ev.tags.some(
+    ([name, url]) => name === "relay" && typeof url === "string" && (url === ALL_RELAYS || own.includes(relayAddress(url))),
+  );
 }
 
 /** Pure validation of the second proof of intent (the signed kind 62). */
@@ -75,10 +97,7 @@ export function validateVanishEvent(
   if (ev.pubkey !== authedPubkey) {
     return { status: 403, code: "FORBIDDEN", error: "vanishEvent is signed by another key" };
   }
-  const relays = (opts.relayUrls ?? [config.publicRelayUrl]).map(normalizeRelayUrl);
-  const targets = ev.tags.filter((t) => t[0] === "relay" && typeof t[1] === "string").map((t) => t[1]);
-  const namesUs = targets.some((r) => r === ALL_RELAYS || relays.includes(normalizeRelayUrl(r)));
-  if (ev.kind !== KIND_VANISH || !namesUs) {
+  if (ev.kind !== KIND_VANISH || !namesUs(ev, opts.relayUrls)) {
     return {
       status: 400,
       code: "INVALID_VANISH_TARGET",
@@ -221,6 +240,15 @@ const STEPS: Array<[string, StepFn]> = [
         sql`DELETE FROM app.music_proposals WHERE proposer_pubkey = ${pk} OR owner_pubkey = ${pk}`,
       );
       n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk}`);
+      // Whatever is kept per release goes by its owner's key: when the relay
+      // honoured the request first, the loop above finds no release any more.
+      for (const kind of [31683, 33123]) {
+        const releases = `${kind}:${pk}:%`;
+        n += await affected(sql`DELETE FROM app.music_play_daily WHERE addressable_id LIKE ${releases}`);
+        n += await affected(sql`DELETE FROM app.music_play_listeners WHERE addressable_id LIKE ${releases}`);
+        n += await affected(sql`DELETE FROM app.saved_album_versions WHERE addressable_id LIKE ${releases}`);
+        n += await delRedisPattern(`*:${kind}:${pk}:*`);
+      }
       n += await getRedis().del(`listening_history:${pk}`, `personalized:${pk}:feed`);
       return n;
     },
@@ -248,8 +276,9 @@ const STEPS: Array<[string, StepFn]> = [
     },
   ],
   // 8. Relay events, in one transaction: everything authored up to the
-  //    vanish, and every gift wrap addressed to the pubkey. Then the search
-  //    documents.
+  //    vanish, and the gift wraps addressed to the pubkey up to then (the
+  //    relay's own rule: what is sent later is not part of the request). Then
+  //    the search documents.
   [
     "relayEvents",
     async (pk, row) => {
@@ -266,7 +295,8 @@ const STEPS: Array<[string, StepFn]> = [
         // recorded by id, in the same statement, and never stored again.
         const [wraps] = (await tx.execute(
           sql`WITH gone AS (DELETE FROM relay.events
-                            WHERE kind = 1059 AND p_tags @> ARRAY[${pk}]::text[] RETURNING id, pubkey),
+                            WHERE kind = 1059 AND p_tags @> ARRAY[${pk}]::text[]
+                              AND created_at <= ${row.vanishCreatedAt} RETURNING id, pubkey),
                    recorded AS (INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by)
                                 SELECT id, pubkey, ${pk} FROM gone ON CONFLICT DO NOTHING)
               SELECT COUNT(*)::int AS n FROM gone`,
@@ -300,7 +330,9 @@ function outcome(row: DeletionRow): DeletionOutcome {
   return out;
 }
 
-const deletedCache: { map: Map<string, number>; at: number } = { map: new Map(), at: 0 };
+/** Deleted accounts: when each asked to vanish, and which of them have
+ *  registered a phone or browser for pushes since. */
+const deletedCache: { map: Map<string, number>; back: Set<string>; at: number } = { map: new Map(), back: new Set(), at: 0 };
 const DELETED_CACHE_TTL_MS = 30_000;
 
 export const accountDeletionService = {
@@ -356,6 +388,48 @@ export const accountDeletionService = {
     return outcome(await this.run(row));
   },
 
+  /**
+   * Record a kind 62 our relay took, from whatever client. From now on nothing
+   * the account published up to it is ingested again; the worker purges the
+   * rest after VANISH_WAIT_MS. Without a DELETE /account in between, spaces the
+   * account created stay for their members.
+   *
+   * False when it does not count (see VANISH_WINDOW_SEC) or says nothing new.
+   */
+  async recordRelayRequest(ev: VanishEvent): Promise<boolean> {
+    const inAGroup = ev.tags.some((t) => t[0] === "h");
+    const tooOld = ev.created_at < Math.floor(Date.now() / 1000) - VANISH_WINDOW_SEC;
+    if (ev.kind !== KIND_VANISH || inAGroup || tooOld || !namesUs(ev)) return false;
+    const recorded = await db
+      .insert(accountDeletions)
+      .values({
+        pubkey: ev.pubkey,
+        vanishEventId: ev.id,
+        vanishCreatedAt: ev.created_at,
+        vanishEvent: ev as unknown as Record<string, unknown>,
+        runAfter: new Date(Date.now() + VANISH_WAIT_MS),
+      })
+      .onConflictDoUpdate({
+        target: accountDeletions.pubkey,
+        set: {
+          vanishEventId: sql`excluded.vanish_event_id`,
+          vanishCreatedAt: sql`excluded.vanish_created_at`,
+          vanishEvent: sql`excluded.vanish_event`,
+          runAfter: sql`excluded.run_after`,
+          status: "pending",
+          completedAt: null,
+          // A choice made for a purge that is done says nothing about spaces
+          // made since.
+          ownedSpaces: sql`CASE WHEN ${accountDeletions.status} = 'pending' THEN ${accountDeletions.ownedSpaces} END`,
+        },
+        setWhere: sql`${accountDeletions.vanishCreatedAt} < excluded.vanish_created_at`,
+      })
+      .returning({ pubkey: accountDeletions.pubkey });
+    if (recorded.length === 0) return false;
+    this.invalidate();
+    return true;
+  },
+
   /** Run every step; complete only when none failed. */
   async run(row: DeletionRow): Promise<DeletionRow> {
     const steps: Record<string, number> = { ...(row.steps ?? {}) };
@@ -372,14 +446,20 @@ export const accountDeletionService = {
     const [updated] = await db
       .update(accountDeletions)
       .set(failed ? { steps } : { steps, status: "complete", completedAt: new Date() })
-      .where(eq(accountDeletions.pubkey, row.pubkey))
+      // A newer request recorded meanwhile has its own purge to come.
+      .where(and(eq(accountDeletions.pubkey, row.pubkey), eq(accountDeletions.vanishEventId, row.vanishEventId)))
       .returning();
-    return updated;
+    return updated ?? (await this.get(row.pubkey)) ?? row;
   },
 
-  /** Boot-time: finish any deletion a crash or a failed step left pending. */
+  /** Run what is pending and due: a deletion a crash or a failed step left
+   *  behind, and requests the relay took whose wait is over. */
   async resumePending(): Promise<number> {
-    const pending = await db.select().from(accountDeletions).where(eq(accountDeletions.status, "pending"));
+    const due = or(isNull(accountDeletions.runAfter), lte(accountDeletions.runAfter, new Date()));
+    const pending = await db
+      .select()
+      .from(accountDeletions)
+      .where(and(eq(accountDeletions.status, "pending"), due));
     for (const row of pending) await this.run(row);
     return pending.length;
   },
@@ -396,14 +476,27 @@ export const accountDeletionService = {
   async deletedVanishTimes(): Promise<Map<string, number>> {
     if (Date.now() - deletedCache.at < DELETED_CACHE_TTL_MS) return deletedCache.map;
     try {
-      const rows = await db
-        .select({ pubkey: accountDeletions.pubkey, at: accountDeletions.vanishCreatedAt })
-        .from(accountDeletions);
+      // Back: the purge is done, which took every phone, and there is one again.
+      const rows = (await db.execute(
+        sql`SELECT a.pubkey, a.vanish_created_at AS at,
+                   a.status = 'complete' AND (
+                     EXISTS (SELECT 1 FROM app.push_devices d WHERE d.pubkey = a.pubkey)
+                     OR EXISTS (SELECT 1 FROM app.push_subscriptions s WHERE s.pubkey = a.pubkey)) AS back
+            FROM app.account_deletions a`,
+      )) as unknown as Array<{ pubkey: string; at: string; back: boolean }>;
       deletedCache.map = new Map(rows.map((r) => [r.pubkey, Number(r.at)]));
+      deletedCache.back = new Set(rows.filter((r) => r.back).map((r) => r.pubkey));
     } catch {
       // keep the previous map
     }
     deletedCache.at = Date.now();
     return deletedCache.map;
+  },
+
+  /** Is a message to `pubkey` no longer our business? True for a deleted
+   *  account until it is back. */
+  async takesNoMessages(pubkey: string): Promise<boolean> {
+    const deleted = await this.deletedVanishTimes();
+    return deleted.has(pubkey) && !deletedCache.back.has(pubkey);
   },
 };

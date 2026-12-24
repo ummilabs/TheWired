@@ -137,6 +137,8 @@ export function kindClass(kind: number): string {
       return "video";
     case 1059:
       return "gift_wrap";
+    case 62:
+      return "vanish";
     case 1984:
       return "report";
     case 9021:

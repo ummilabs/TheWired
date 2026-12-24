@@ -458,7 +458,7 @@ TheWiredV1/
 | 30023 | NIP-23 | Long-form articles |
 | 1068 / 1018 | NIP-88 | Polls / poll responses |
 | 1111 | NIP-22 | Comments (rendered when embedded; no comment UI yet) |
-| 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
+| 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out; the backend purges what it holds about the account) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
 | 1311 | NIP-53 | Live chat (used in voice/video channels) |
