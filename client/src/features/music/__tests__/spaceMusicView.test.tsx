@@ -30,8 +30,11 @@ vi.mock("../useAudioPlayer", () => ({
   useAudioPlayer: () => ({ currentTrack: null, player: {}, playQueue: vi.fn(), togglePlay: vi.fn() }),
 }));
 
+import { relayManager } from "@/lib/nostr/relayManager";
 import { SpaceMusicView } from "../SpaceMusicView";
 import { VisibilityPicker } from "../VisibilityPicker";
+
+vi.spyOn(relayManager, "subscribe").mockReturnValue("sub");
 
 const ME = "a".repeat(64);
 const MEMBER = "b".repeat(64);
