@@ -344,6 +344,16 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 
+### Share Pages (Backend)
+`routes/linkPreview.ts` and `services/share/` answer shared links to notes, articles, profiles, spaces and music, on both hosts: the page, its preview card, the embed and the oEmbed answer. All of it is public, shows other people's words and pictures, and runs no script.
+- **Everything shown comes through the public gate** (`services/publicEvents.ts`). Private, deleted, suspended and missing content get one answer, the same in every byte and header, so nobody can tell them apart. Names and pictures are no exception: `getPublicProfiles` reads each account's current kind 0, never `app.cached_profiles`, which keeps a profile its owner has deleted. And no denial rests on `suspensionService` alone, which takes a list it can't read as empty.
+- **An addressable event has one page, its current version's.** The newest version is picked first and the gate looks at it afterwards. A visibility filter inside a `DISTINCT ON` brings back an older public version of something that is private now. A version found by its id or carried in a repost is never shown on its own word: unless this server holds one at least as new, every relay asked has to say which version it holds (`resolveEvent` in `services/share/model.ts`).
+- **An answer given because something failed on this server is not cached**: a database read, a card that could not be drawn, too many relay lookups at once. Such a `catch` calls `noteStopgap()` (`lib/stopgap.ts`), and the route answers `no-store`. A relay that stays silent is not one of these: what was asked for counts as not found for a minute, which also spares the relays.
+- **Caches are bounded by bytes** (`lib/byteCache.ts`), not by entries. Pages are not cached here, and a cached card is handed out only after the gate was asked again.
+- **An uploaded picture goes through `lib/rasterGuard.ts` before a decoder sees it**: `inspectRaster`, `decodeBytes`, `pixelStreamFits`, then sharp with `ignoreIcc`. A limit on the file size does not bound what a decode costs.
+- **A release's link is built by `musicPath`** (`services/share/model.ts`; in the app `features/music/musicLinks.ts`): the identifier as one escaped path segment, else the naddr, else the event id. The proxy answers 404 on the share hosts for an encoded slash or a dot segment, because it matches routes on the decoded path and forwards the typed one.
+- **`WEB_PAGE_KINDS` (client) and `RENDERABLE_KINDS` (backend) hold the same kinds**: `webLinks.test.ts` compares them.
+
 ### Gateway Auth Flow
 Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway verifies schnorr sig, checks created_at within 60s, validates URL/method tags -> injects `X-Auth-Pubkey` header -> proxies to backend. It accepts each signed event once, so every attempt signs its own. `api()` (`client/src/lib/api/client.ts`) repeats a request only after a `429` with a short `Retry-After`, which the server never acted on; do not repeat one after any other failure.
 
@@ -373,6 +383,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - **Components** -- Named exports, function components, hooks prefixed with `use`
 - **Feature modules** -- Each feature in `client/src/features/<name>/` is self-contained with components, hooks, selectors, and parsers
 - **No default exports** except `App.tsx` (required by React Router)
+- **Forms with a picture** -- a Save button next to an `ImageUpload` stays disabled while `onUploadingChange` reports an upload: the form holds the picture's URL only once it has ended
 - **Nostr types** -- `NostrEvent`, `UnsignedEvent`, `NostrFilter` from `client/src/types/nostr.ts` (or `@ishtarservices/shared-types`)
 - **Redux hooks** -- Always use `useAppDispatch` and `useAppSelector` from `client/src/store/hooks.ts`
 
