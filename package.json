@@ -24,6 +24,7 @@
     "seed:demo": "tsx --env-file=services/backend/.env scripts/seed-demo.ts",
     "seed:reset": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --reset",
     "seed:clean": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --clean",
+    "music:rebuild-index": "pnpm --filter @thewired/backend music:rebuild-index",
     "reports:list": "pnpm --filter @thewired/backend reports:list",
     "reports:show": "pnpm --filter @thewired/backend reports:show",
     "reports:resolve": "pnpm --filter @thewired/backend reports:resolve",

@@ -136,6 +136,7 @@ DX, so `pnpm dev` is preferred for active development.
 | `pnpm dev:down` | Stop the managed app processes (infra stays up) |
 | `pnpm dev:down:infra` | Stop Postgres + Redis + Meilisearch |
 | `pnpm reports:list` / `show` / `resolve` / `lift` / `restore` | Operator CLI for the user-report queue (same service functions as the admin routes) |
+| `pnpm music:rebuild-index` | Write the music search index, its counts and the profile ranking fields again from Postgres. Host only: maintenance has no HTTP route |
 | `pnpm build` | Build all packages |
 | `pnpm typecheck` | TypeScript check all packages |
 | `cd client && pnpm tauri build` | Production desktop app bundle |
