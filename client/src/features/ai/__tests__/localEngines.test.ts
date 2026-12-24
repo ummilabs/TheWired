@@ -95,7 +95,7 @@ beforeEach(() => {
     const { onEvent, ...request } = args as unknown as LocalRequest & { onEvent: Channel };
     asked.push(request);
     if (!ROUTES.includes(`${request.method} ${request.path}`)) {
-      throw { code: "not_allowed", message: "An engine's address must end in /v1." };
+      throw { code: "not_allowed", message: "The address of an engine is its port and /v1." };
     }
     const engine = engines[request.port];
     if (!engine) throw { code: "network", message: `Nothing answers on port ${request.port}.` };
@@ -222,7 +222,7 @@ describe("local engines in the desktop app", () => {
     });
     expect(await provider("http://localhost:11434").testConnection()).toEqual({
       ok: false,
-      error: "An engine's address must end in /v1.",
+      error: "The address of an engine is its port and /v1.",
     });
   });
 

@@ -343,7 +343,7 @@ Each of these has a test in `llm/local.rs` that fails without it. Keep that file
   `http` to another computer was never in the scope.)
 - `engine/ipcFetch.ts` makes the answer look like `fetch`'s, for this command and for `llm_request`.
   Stop takes effect on this side at once, whatever the native side is doing.
-- The address has to end in `/v1`, as in the presets; the error says so.
+- The address is the port and `/v1`, as in the presets; the error for any other path says so.
 - Settings have no field for the key of a local engine, so a server that asks for one is not supported.
 - **Web build:** there is no native side. The browser asks the engine itself, which must allow the
   page's origin.
@@ -371,7 +371,7 @@ A `Workflow` audit (`ai-harden-audit`: correctness/security/perf/UX reviewers + 
 
 ## Polish backlog (any time)
 - **Tools for models without tool calling:** they are asked without tools today; asking for JSON in the text instead is not built. `finish_reason` quirks are not normalized.
-- **Claude and tool history:** when the last round offers no tools, or tools were turned off in the middle of a chat, the request still carries earlier `tool_use` blocks but no `tools`. The API may refuse that (not verified). A way out: name the tools of the history with `tool_choice: none`.
+- **Claude and tool history:** when the last round offers no tools, or tools were turned off in the middle of a chat, the request still carries earlier `tool_use` blocks but no `tools`. The API may refuse that (not verified). Its documented way to turn tools off for one request is to keep `tools` and send `tool_choice: none`.
 - **More tools (registry is the template — `web_search` shipped):** MCP adapter (HTTP/SSE → `ToolDef`s); provider-native Anthropic `web_search`/OpenAI `file_search` toggle. _→ new thread._
 - **RAG over the user's own posts (TODO):** opt-in embeddings + vector index over notes/DMs/spaces + a `search_knowledge` tool; `search_notes` is today's keyword stub. _→ new thread._
 - **Deferred from the audit:** message-list **avatar grouping** of consecutive turns (timestamps done); artifact **versioning** (single-version per `${messageId}#${i}`). (`pendingWrites` persist/prune shipped in the 2026-06 audit remediation, Phase 5.)

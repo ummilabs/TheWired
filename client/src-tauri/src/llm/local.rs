@@ -75,7 +75,7 @@ fn question(method: &str, path: &str) -> Option<Question> {
 
 /// A chat request is one line of JSON. That also keeps the page from slipping
 /// commands to a program that is no web server and reads its input line by line
-/// (a cache, a mail server): no line of the request begins with the page's text.
+/// (a cache, a mail server): the one line that is the page's own starts with `{`.
 fn is_one_line_of_json(body: &str) -> bool {
     body.starts_with('{')
         && !body.contains(['\r', '\n'])
@@ -183,7 +183,7 @@ async fn request(
     on_event: &mut (dyn FnMut(ProxyEvent) + Send),
 ) -> Result<(), LlmError> {
     let question = question(method, path).ok_or_else(|| {
-        not_allowed("An engine's address must end in /v1, for example http://localhost:11434/v1.")
+        not_allowed("The address of an engine is its port and /v1, for example http://localhost:11434/v1.")
     })?;
     match &body {
         Some(body) if question.method == Method::POST => {
@@ -485,6 +485,26 @@ mod tests {
             assert!(events.is_empty());
         }
         assert!(reached.lock().unwrap().is_empty(), "a redirect was followed");
+    }
+
+    #[test]
+    fn a_proxy_is_not_asked() {
+        // Proxy settings come from the environment, which all tests share. So
+        // a request is made in a process of its own that has them.
+        let proxy = loopback();
+        let address = format!("http://{}", proxy.local_addr().unwrap());
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "llm::local::tests::a_model_list_is_asked_for_without_a_body"])
+            .env("http_proxy", &address)
+            .env("all_proxy", &address)
+            .env_remove("no_proxy")
+            .env_remove("NO_PROXY")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{said}");
+        proxy.set_nonblocking(true).unwrap();
+        assert!(proxy.accept().is_err(), "the proxy was asked");
     }
 
     #[tokio::test]
