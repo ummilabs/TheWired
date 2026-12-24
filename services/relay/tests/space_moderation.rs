@@ -445,6 +445,26 @@ async fn a_mention_does_not_open_a_space_message_to_an_outsider() {
     assert!(as_eve.read(&r, &by_id).await.is_empty(), "nor by asking for it by id");
 }
 
+/// The same for every other kind that can name someone, but for the few that
+/// are shared by name: a release, a space key, and the removal itself.
+#[tokio::test]
+async fn being_named_opens_a_space_event_only_where_it_is_shared_by_name() {
+    let pool = pool_or_skip!();
+    let (owner, eve) = (TestIdentity::from_seed(1), TestIdentity::from_seed(2));
+    space(&pool, &owner, &[]).await;
+    let r = relay(pool);
+    let mut as_eve = Conn::new(Some(&eve.pubkey));
+    for (kind, opens) in [
+        (31683, true), (33123, true), (30119, true), (4291, true), (9001, true),
+        (1063, false), (9000, false), (9735, false), (30311, false), (30312, false), (31686, false), (39002, false),
+    ] {
+        let event = post(&owner, kind, None, vec![p(&eve), vec!["d".into(), kind.to_string()]], "names eve");
+        assert!(r.state.pool.store_event(&event).await.unwrap());
+        let by_id = format!(r#"{{"ids":["{}"]}}"#, event.id);
+        assert_eq!(!as_eve.read(&r, &by_id).await.is_empty(), opens, "kind {kind}");
+    }
+}
+
 // ── operator tiers and direct messages ──────────────────────────────────
 
 /// A gift wrap to `to`, signed by a throwaway key.

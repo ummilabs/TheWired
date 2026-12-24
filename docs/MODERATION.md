@@ -87,9 +87,10 @@ message it answers (`Posting` in `nostr/channel_gate.rs`). In an
 [encrypted space](./E2EE_SPACES.md) the server can't tell which channel a post is
 in, so there only a voice channel can be muted by itself.
 
-A `p` tag on a chat message, note, reaction, comment, media post or article says
-who is mentioned, not who may read it (`MENTION_KINDS` in `nostr/access.rs`,
-[MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md)).
+A `p` tag in a space says who is mentioned, answered or added, not who may read
+the event. Only a few kinds are shared by name, such as a track (`SHARED_KINDS` in
+`nostr/access.rs`, [MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md)). A removal is one of
+them, so that the person removed can tell.
 
 **Voice.** LiveKit checks a token only when someone joins, and a token stays good
 for its hour even after its holder was removed. So each action is applied to the

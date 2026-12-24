@@ -429,7 +429,7 @@ async fn close_too_slow(sender: &mut WsSink) {
 ///   1. Public events (no visibility, no h-tag) → visible to everyone.
 ///   2. Unauthenticated clients → never see protected events.
 ///   3. Author always sees own events.
-///   4. Explicit p-tagged collaborators always see the event.
+///   4. People an event is shared with by name see it (`nostr::access`).
 ///   5. h-tagged (space-scoped) events: visible if the authed pubkey is a
 ///      member of ANY listed space, per the cached set populated on AUTH from
 ///      `app.space_members`. Without this, members of a space never receive
