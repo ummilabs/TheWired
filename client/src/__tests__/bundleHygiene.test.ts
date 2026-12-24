@@ -350,6 +350,24 @@ describe("the list of stored keys stays out of the startup bundle", () => {
   });
 });
 
+describe("the DM service stays out of the startup bundle", () => {
+  // Sending, editing and the crypto behind it. Note cards and the call notice
+  // are in the startup bundle and load it with import() when something is sent.
+  it("dmService is imported statically only by code that is itself loaded on demand", () => {
+    const lazy = new Set([
+      "features/ai/gate/approveWrite.ts",
+      "features/ai/publish/AIPublishMenu.tsx",
+      "features/dm/DMContactPanel.tsx",
+      "features/dm/DMConversation.tsx",
+      "features/dm/NewDMModal.tsx",
+      "features/music/AlbumActionPanel.tsx",
+      "features/music/TrackActionPanel.tsx",
+      "features/spaces/InviteGenerateModal.tsx",
+    ]);
+    expect(offenders((s) => /(^|\/)dmService$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
+  });
+});
+
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the

@@ -2,6 +2,7 @@ import { useRef, useMemo, useState, useCallback, memo } from "react";
 import { SmilePlus, Check, CheckCheck, AlertTriangle, AlertCircle, Clock, Timer } from "lucide-react";
 import { DM_EDIT_WINDOW_SECONDS } from "@ishtarservices/shared-types";
 import { DMFileAttachment } from "./DMFileAttachment";
+import { DMUnsentChanges, type RetryChange } from "./DMUnsentChanges";
 import { RichContent } from "@/components/content/RichContent";
 import { Avatar } from "@/components/ui/Avatar";
 import { ReactionPicker } from "@/components/chat/ReactionPicker";
@@ -33,6 +34,8 @@ interface DMMessageProps {
   onReact?: (message: DMMessageType, emoji: string, remove: boolean) => void;
   /** Send a failed own message again. */
   onResend?: (message: DMMessageType) => void;
+  /** Send a change to this message again (edit, delete, reaction, its removal). */
+  onRetryChange?: RetryChange;
   /** All messages in the conversation, for looking up reply targets */
   allMessages?: DMMessageType[];
   onJumpToMessage?: (wrapId: string) => void;
@@ -51,6 +54,7 @@ export const DMMessage = memo(function DMMessage({
   onReply,
   onReact,
   onResend,
+  onRetryChange,
   allMessages,
   onJumpToMessage,
   isRoom,
@@ -142,6 +146,7 @@ export const DMMessage = memo(function DMMessage({
   // Receipt / sync glyphs render even inside a grouped run (the time does not),
   // otherwise a read mark on the last message of a run is invisible.
   const hasStatusGlyph = isMe;
+  const unsentChanges = <DMUnsentChanges message={message} onRetry={onRetryChange} className={isMe ? "justify-end" : ""} />;
 
   // Deleted message placeholder
   if (message.isDeleted) {
@@ -162,6 +167,7 @@ export const DMMessage = memo(function DMMessage({
           <div className="rounded-2xl rounded-bl-md bg-surface px-3.5 py-2 text-sm italic text-faint">
             Message deleted
           </div>
+          {unsentChanges}
         </div>
       </div>
     );
@@ -306,6 +312,8 @@ export const DMMessage = memo(function DMMessage({
             )}
           </div>
         )}
+        {/* A message that failed itself is sent again whole, as it reads now. */}
+        {sendStatus !== "failed" && unsentChanges}
       </div>
       {menuMounted && (
         <DMMessageContextMenu

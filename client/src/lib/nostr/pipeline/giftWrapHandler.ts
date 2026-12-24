@@ -147,9 +147,10 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
               partnerPubkey: w.conversationId,
               rumorId: w.targetRumorId,
               newContent: w.content,
-              editedAt: nowSec,
+              editedAt: dm.createdAt,
               senderPubkey: dm.sender,
               wrapId: dm.wrapId,
+              expiresAt: w.expiration,
             }),
           );
           return;
@@ -255,12 +256,10 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       if (!isOwnMessage && !alreadyProcessed) {
         // Delivered receipt (friends only, batched; docs/DM_WIRE_CONTRACT.md §2).
         queueDeliveredReceipt(partnerPubkey, dm.rumorId);
-        // Only fire notification for genuinely new incoming messages that we're
-        // not currently viewing. Prevents spurious notifications on app reload
-        // when old wraps are re-fetched from relays.
-        if (dmState.activeConversation !== partnerPubkey) {
-          evaluateDMNotification(dm.sender, w.type === "text" ? w.content : "Sent an attachment");
-        }
+        // Only for genuinely new incoming messages: no spurious notifications on
+        // app reload when old wraps are re-fetched from relays.
+        const text = w.type === "text" ? w.content : "Sent an attachment";
+        evaluateDMNotification(dm.sender, text, partnerPubkey, dm.createdAt, dm.rumorId, w.expiration);
       }
     } catch {
       // Routing failed on a decrypted wrap — a malformed rumor, not a transient.

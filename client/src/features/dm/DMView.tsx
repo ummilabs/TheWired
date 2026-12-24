@@ -26,8 +26,8 @@ export function DMView() {
   }, [routePubkey, activeConversation, dispatch]);
 
   // Clear activeConversation when leaving the DM view entirely.
-  // Without this, the dmSlice reducer thinks we're still viewing the
-  // conversation and won't increment unreadCount for new messages.
+  // Without this, new messages from this person raise no notification: the
+  // conversation still counts as the one being viewed.
   useEffect(() => {
     return () => {
       dispatch(setActiveConversation(null));

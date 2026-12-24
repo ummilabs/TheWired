@@ -97,13 +97,6 @@ export interface PushDeviceUnregisterRequest {
   token: string;
 }
 
-/** POST /push/suppress — @deprecated no-op since DM wire contract v1: the
- *  relay flags self-published wraps itself (docs/DM_WIRE_CONTRACT.md §7.3).
- *  Clients should stop calling it; the route is removed two releases later. */
-export interface PushSuppressRequest {
-  eventIds: string[];
-}
-
 export type SpaceNotifMode = "all" | "mentions" | "nothing";
 
 /** GET/PUT /notifications/preferences — the server-side push gate. PUT is a
