@@ -110,21 +110,21 @@ pub async fn channel_limits(pool: &PgPool, pubkey: &str) -> anyhow::Result<Chann
 /// would pass.
 pub async fn live_space_view(pool: &PgPool, pubkey: &str) -> anyhow::Result<(HashSet<String>, ChannelLimits)> {
     let sql = format!(
-        "SELECT 'm:' || m.space_id AS entry, NULL::text AS space_id FROM ({}) m \
+        "SELECT 'm:' || m.space_id AS entry, NULL::text AS value FROM ({}) m \
          UNION ALL \
-         SELECT x.entry, x.space_id FROM ({}) x",
+         SELECT x.entry, x.value FROM ({}) x",
         members_of_sql(),
         channel_gate::pg_channel_limits_sql("$1", true)
     );
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(&sql).bind(pubkey).fetch_all(pool).await?;
     let mut memberships = HashSet::new();
     let mut limit_rows = Vec::with_capacity(rows.len());
-    for (entry, space) in rows {
+    for (entry, value) in rows {
         match entry.strip_prefix("m:") {
             Some(id) => {
                 memberships.insert(id.to_string());
             }
-            None => limit_rows.push((entry, space)),
+            None => limit_rows.push((entry, value)),
         }
     }
     Ok((memberships, channel_gate::limits_from_rows(limit_rows)))

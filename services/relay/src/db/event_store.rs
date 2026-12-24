@@ -3,6 +3,7 @@ use sqlx::{PgPool, Postgres};
 
 use crate::db::{community, moderation};
 use crate::nostr::access;
+use crate::nostr::channel_gate;
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::{self, FirehosePolicy};
@@ -181,10 +182,20 @@ enum BindValue {
     Str(String),
 }
 
-/// Build the WHERE conditions + ordered binds for `filter` under `ctx`.
+/// What a query over `relay.events` for one reader is made of: the CTEs its
+/// conditions look things up in (a `WITH` clause, or nothing), the conditions,
+/// and their values in order.
+struct ReadQuery {
+    with: String,
+    conditions: Vec<String>,
+    binds: Vec<BindValue>,
+}
+
+/// Build the CTEs, WHERE conditions + ordered binds for `filter` under `ctx`.
 /// Shared by the REQ query, the NIP-77 id listing and (in spirit) the search
 /// path so the visibility, gift-wrap and expiration rules can't drift.
-fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<BindValue>) {
+fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> ReadQuery {
+    let mut with = String::new();
     let mut conditions: Vec<String> = Vec::new();
     let mut param_counter: usize = 0;
     let mut binds: Vec<BindValue> = Vec::new();
@@ -314,10 +325,11 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
             let pk = format!("${auth_param}[1]");
             let members_any = access::pg_members_any(&pk, ctx.serve_all_spaces);
             conditions.push(access::pg_visible_predicate(&pk, &members_any, ""));
-            // Platform-space channels the reader may not view
-            // (nostr::channel_gate). The ingest role reads every space.
+            // Platform-space channels the reader may not view, or not read
+            // back in (nostr::channel_gate). The ingest role reads every space.
             if !ctx.serve_all_spaces {
-                conditions.push(crate::nostr::channel_gate::pg_channel_visible_predicate(&pk));
+                with = format!("WITH {} ", channel_gate::pg_channel_limits_cte(&pk));
+                conditions.push(channel_gate::pg_channel_visible_predicate());
             }
 
             if !ctx.serve_all_wraps {
@@ -354,7 +366,7 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
         binds.push(BindValue::StringVec(ctx.authed.map(|pk| vec![pk.to_string()]).unwrap_or_default()));
     }
 
-    (conditions, binds)
+    ReadQuery { with, conditions, binds }
 }
 
 fn where_clause(conditions: &[String]) -> String {
@@ -393,13 +405,13 @@ pub async fn query_events_ctx(pool: &PgPool, filter: &Filter, ctx: &ReadCtx<'_>)
     }
 
     let start = std::time::Instant::now();
-    let (conditions, binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, conditions, binds } = build_conditions(filter, ctx);
     let where_clause = where_clause(&conditions);
 
     // Clamp to [0, MAX] so a negative limit can't bypass the cap (#70).
     let limit = filter.limit.unwrap_or(MAX_QUERY_LIMIT).clamp(0, MAX_QUERY_LIMIT);
     let sql = format!(
-        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} ORDER BY created_at DESC LIMIT {limit}"
+        "{with}SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} ORDER BY created_at DESC LIMIT {limit}"
     );
 
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
@@ -443,7 +455,7 @@ pub async fn search_events_ctx(
     query: &str,
     ctx: &ReadCtx<'_>,
 ) -> anyhow::Result<Vec<Event>> {
-    let (mut conditions, mut binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, mut conditions, mut binds } = build_conditions(filter, ctx);
     binds.push(BindValue::Str(query.to_string()));
     let q_param = binds.len();
     conditions.push(format!("search_tsv @@ plainto_tsquery('english', ${q_param})"));
@@ -452,7 +464,7 @@ pub async fn search_events_ctx(
     let where_clause = where_clause(&conditions);
     let limit = filter.limit.unwrap_or(100).clamp(0, MAX_QUERY_LIMIT);
     let sql = format!(
-        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} \
+        "{with}SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events {where_clause} \
          ORDER BY ts_rank(search_tsv, plainto_tsquery('english', ${q_param})) DESC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
@@ -484,11 +496,11 @@ pub async fn query_event_ids(
     if filter.search.is_some() {
         return Ok(Vec::new());
     }
-    let (conditions, binds) = build_conditions(filter, ctx);
+    let ReadQuery { with, conditions, binds } = build_conditions(filter, ctx);
     let where_clause = where_clause(&conditions);
     let limit = max.max(0) + 1;
     let sql = format!(
-        "SELECT created_at, id FROM relay.events {where_clause} ORDER BY created_at ASC, id ASC LIMIT {limit}"
+        "{with}SELECT created_at, id FROM relay.events {where_clause} ORDER BY created_at ASC, id ASC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, (i64, String)>(&sql), binds);
     Ok(query.fetch_all(pool).await?)

@@ -38,6 +38,10 @@ use crate::nostr::post_rules::{self, Act};
 /// (`indexIntoChatChannel` in the client's pipeline): chat and polls.
 pub const UNTAGGED_CHAT_KINDS: [i32; 2] = [9, 1068];
 
+/// Chat of an encrypted space (docs/E2EE_SPACES.md § 6.1). It never says which
+/// channel it is for, so only what holds in the whole space can be applied.
+const SEALED_CHAT_KIND: i32 = 4290;
+
 /// One layer's say on one (channel, permission).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LayerVote {
@@ -141,8 +145,9 @@ impl Posting {
     }
 }
 
-/// May a reader with these limits be served this event? (In-memory twin of
-/// [`pg_channel_visible_predicate`].)
+/// May a reader with these limits be served this event, live? (In-memory twin
+/// of [`pg_channel_visible_predicate`], which also withholds what the relay had
+/// before the reader joined; a live event is never that.)
 pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
     if limits.is_empty() {
         return true;
@@ -170,30 +175,89 @@ pub fn channel_visible(event: &Event, limits: &ChannelLimits) -> bool {
     }
 }
 
-/// SQL yielding `(entry, space_id)` rows that describe what the reader `{pk}`
-/// (a SQL text expression) may see in the platform spaces they are limited in:
+/// One layer's votes on one permission, as columns `<vote>_allow` and
+/// `<vote>_deny` over the overrides `o`.
+fn pg_votes(vote: &str, permission: &str) -> String {
+    format!(
+        "bool_or(o.effect = 'allow') FILTER (WHERE o.permission = '{permission}') AS {vote}_allow, \
+         bool_or(o.effect = 'deny') FILTER (WHERE o.permission = '{permission}') AS {vote}_deny"
+    )
+}
+
+/// [`resolve_channel_permission`] in SQL, over the joined votes of @everyone
+/// (`ev`) and of the reader's other roles (`rv`).
+fn pg_resolve(vote: &str, base: &str) -> String {
+    format!(
+        "CASE WHEN rv.{vote}_allow THEN TRUE \
+              WHEN rv.{vote}_deny THEN FALSE \
+              WHEN ev.{vote}_allow THEN TRUE \
+              WHEN ev.{vote}_deny THEN FALSE \
+              ELSE {base} END"
+    )
+}
+
+/// SQL yielding `(entry, value)` rows that describe what the reader `{pk}` (a
+/// SQL text expression) may see in the platform spaces they are limited in:
 /// `l:<space>` per limited space, `h:<channel>` per channel they may not view
-/// there, `d:<space>` where the default chat channel is hidden and, with
-/// `with_channels`, `c:<channel>` (with its `space_id`) per current channel.
-/// Set-based (a few hash joins over the reader's spaces); only channels with
-/// a VIEW_CHANNEL override can be hidden, and most spaces have none.
-pub fn pg_channel_limits_sql(pk: &str, with_channels: bool) -> String {
-    let channels = if with_channels {
-        " UNION ALL SELECT 'c:' || id, space_id FROM judged"
+/// there, and `d:<space>` where the default chat channel is hidden.
+///
+/// For the in-memory check (`live`) it adds `c:<channel>`, with its space as
+/// the value, per current channel, which SQL looks up itself. For SQL it adds
+/// what a live event can't need, each with the time the reader joined as the
+/// value: `b:<channel>` per channel whose chat from before then they may not
+/// read, `e:<space>` where that is the default chat channel, and `s:<space>`
+/// where their roles don't let them in the whole space.
+///
+/// Set-based (a few hash joins over the reader's spaces); only a few channels
+/// have overrides, and most spaces none.
+pub fn pg_channel_limits_sql(pk: &str, live: bool) -> String {
+    let mut permissions = "'VIEW_CHANNEL'".to_string();
+    let mut votes = pg_votes("view", "VIEW_CHANNEL");
+    let mut judged = format!("{} AS can_view", pg_resolve("view", "TRUE"));
+    let (mut with, mut join) = (String::new(), "");
+    let mut entries = "SELECT 'l:' || space_id AS entry, NULL::text AS value FROM open_spaces \
+         UNION ALL SELECT 'h:' || id, NULL FROM judged WHERE NOT can_view \
+         UNION ALL SELECT 'd:' || dc.space_id, NULL FROM default_chat dc \
+                     JOIN judged j ON j.id = dc.id WHERE NOT j.can_view"
+        .to_string();
+    if live {
+        entries.push_str(" UNION ALL SELECT 'c:' || id, space_id FROM judged");
     } else {
-        ""
-    };
+        permissions.push_str(", 'READ_MESSAGE_HISTORY'");
+        votes = format!("{votes}, {}", pg_votes("back", "READ_MESSAGE_HISTORY"));
+        // Someone who holds no role has the default one's rights; where there
+        // is none either, nothing is missing.
+        judged = format!("{judged}, {} AS reads_back, os.joined_at", pg_resolve("back", "COALESCE(rb.granted, TRUE)"));
+        with.push_str(
+            "reads_back AS ( \
+                SELECT r.space_id, bool_or(p.role_id IS NOT NULL) AS granted \
+                  FROM (SELECT id, space_id FROM my_roles \
+                        UNION ALL \
+                        SELECT id, space_id FROM defaults WHERE space_id NOT IN (SELECT space_id FROM my_roles)) r \
+                  LEFT JOIN app.role_permissions p ON p.role_id = r.id AND p.permission = 'READ_MESSAGE_HISTORY' \
+                 GROUP BY r.space_id), ",
+        );
+        join = "LEFT JOIN reads_back rb ON rb.space_id = c.space_id";
+        entries.push_str(
+            " UNION ALL SELECT 'b:' || id, joined_at::text FROM judged WHERE NOT reads_back AND joined_at IS NOT NULL \
+              UNION ALL SELECT 'e:' || dc.space_id, j.joined_at::text FROM default_chat dc \
+                          JOIN judged j ON j.id = dc.id WHERE NOT j.reads_back AND j.joined_at IS NOT NULL \
+              UNION ALL SELECT 's:' || os.space_id, os.joined_at::text FROM open_spaces os \
+                          JOIN reads_back rb ON rb.space_id = os.space_id \
+                         WHERE NOT rb.granted AND os.joined_at IS NOT NULL",
+        );
+    }
     format!(
         "WITH open_spaces AS ( \
-            SELECT ms.space_id FROM app.space_members ms \
+            SELECT ms.space_id, ms.joined_at FROM app.space_members ms \
              WHERE ms.pubkey = {pk} \
                AND NOT EXISTS (SELECT 1 FROM app.spaces s WHERE s.id = ms.space_id AND s.creator_pubkey = {pk}) \
                AND NOT EXISTS (SELECT 1 FROM app.member_roles mr \
                                  JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
                                 WHERE mr.space_id = ms.space_id AND mr.pubkey = {pk} AND r.is_admin)), \
-         held AS ( \
-            SELECT r.id, r.space_id FROM app.member_roles mr \
-              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id AND NOT r.is_default \
+         my_roles AS ( \
+            SELECT r.id, r.space_id, r.is_default FROM app.member_roles mr \
+              JOIN app.space_roles r ON r.id = mr.role_id AND r.space_id = mr.space_id \
               JOIN open_spaces os ON os.space_id = mr.space_id \
              WHERE mr.pubkey = {pk}), \
          defaults AS ( \
@@ -201,33 +265,26 @@ pub fn pg_channel_limits_sql(pk: &str, with_channels: bool) -> String {
               JOIN open_spaces os ON os.space_id = d.space_id \
              WHERE d.is_default), \
          everyone_votes AS ( \
-            SELECT o.channel_id, d.space_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
+            SELECT o.channel_id, d.space_id, {votes} \
               FROM app.channel_overrides o JOIN defaults d ON d.id = o.role_id \
-             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id, d.space_id), \
+             WHERE o.permission IN ({permissions}) GROUP BY o.channel_id, d.space_id), \
          role_votes AS ( \
-            SELECT o.channel_id, h.space_id, bool_or(o.effect = 'allow') AS allow, bool_or(o.effect = 'deny') AS deny \
-              FROM app.channel_overrides o JOIN held h ON h.id = o.role_id \
-             WHERE o.permission = 'VIEW_CHANNEL' GROUP BY o.channel_id, h.space_id), \
-         judged AS ( \
-            SELECT c.id, c.space_id, \
-                   CASE WHEN rv.allow THEN TRUE \
-                        WHEN rv.deny THEN FALSE \
-                        WHEN ev.allow THEN TRUE \
-                        WHEN ev.deny THEN FALSE \
-                        ELSE TRUE END AS can_view \
+            SELECT o.channel_id, r.space_id, {votes} \
+              FROM app.channel_overrides o JOIN my_roles r ON r.id = o.role_id AND NOT r.is_default \
+             WHERE o.permission IN ({permissions}) GROUP BY o.channel_id, r.space_id), \
+         {with}judged AS ( \
+            SELECT c.id, c.space_id, {judged} \
               FROM app.space_channels c \
               JOIN open_spaces os ON os.space_id = c.space_id \
               LEFT JOIN everyone_votes ev ON ev.channel_id = c.id AND ev.space_id = c.space_id \
-              LEFT JOIN role_votes rv ON rv.channel_id = c.id AND rv.space_id = c.space_id), \
+              LEFT JOIN role_votes rv ON rv.channel_id = c.id AND rv.space_id = c.space_id \
+              {join}), \
          default_chat AS ( \
             SELECT DISTINCT ON (c.space_id) c.id, c.space_id FROM app.space_channels c \
               JOIN open_spaces os ON os.space_id = c.space_id \
              WHERE c.is_default AND c.type = 'chat' \
              ORDER BY c.space_id, c.position) \
-         SELECT 'l:' || space_id AS entry, NULL::text AS space_id FROM open_spaces \
-         UNION ALL SELECT 'h:' || id, space_id FROM judged WHERE NOT can_view \
-         UNION ALL SELECT 'd:' || dc.space_id, dc.space_id FROM default_chat dc \
-                     JOIN judged j ON j.id = dc.id WHERE NOT j.can_view{channels}"
+         {entries}"
     )
 }
 
@@ -237,26 +294,45 @@ pub fn pg_channel_limits_sql(pk: &str, with_channels: bool) -> String {
 /// Malformed entries (not arrays) are skipped, never an error.
 pub(crate) const PG_CHANNEL_TAG: &str = "jsonb_path_query_first(tags, 'strict $[*] ? (@[0] == \"channel\")')";
 
-/// Postgres predicate over `relay.events` (unqualified columns): the row is
-/// not withheld from the reader `{pk}` by [`channel_visible`]'s rules. Rows
-/// without an `h` tag pass before the reader's limits are looked at. The
-/// limits list does not depend on the row: Postgres computes it once per
-/// query (an InitPlan), however many rows it judges.
-pub fn pg_channel_visible_predicate(pk: &str) -> String {
+/// The reader's limits as one jsonb object, for the `WITH` of a query that
+/// uses [`pg_channel_visible_predicate`]. They don't depend on the row, so
+/// they are read once per query however many rows it judges, and not at all
+/// when none of them is a space's. (A subquery in the predicate would be
+/// planned and read again for each mention of it.)
+pub fn pg_channel_limits_cte(pk: &str) -> String {
+    format!(
+        "channel_limits AS MATERIALIZED (SELECT COALESCE(jsonb_object_agg(x.entry, x.value), '{{}}') AS o FROM ({}) x)",
+        pg_channel_limits_sql(pk, false)
+    )
+}
+
+/// Postgres predicate over `relay.events` (unqualified columns), next to
+/// [`pg_channel_limits_cte`]: the row is not withheld from the reader by
+/// [`channel_visible`]'s rules, nor as chat the relay already had when they
+/// joined, where they lack READ_MESSAGE_HISTORY. That goes by the relay's
+/// clock (`first_seen`), not the author's. Rows without an `h` tag pass before
+/// the reader's limits are looked at.
+pub fn pg_channel_visible_predicate() -> String {
     format!(
         "(h_tag IS NULL OR (SELECT CASE \
             WHEN t.ch IS NOT NULL THEN \
-                NOT ('h:' || t.ch) = ANY(lim.a) \
+                NOT lim.o ? ('h:' || t.ch) \
                 AND NOT (cardinality(h_tags) = 1 \
-                         AND ('l:' || h_tag) = ANY(lim.a) \
+                         AND lim.o ? ('l:' || h_tag) \
                          AND NOT EXISTS (SELECT 1 FROM app.space_channels sc \
                                           WHERE sc.id = t.ch AND sc.space_id = h_tag)) \
+                AND NOT (kind IN ({k0}, {k1}) \
+                         AND COALESCE(first_seen < (lim.o ->> ('b:' || t.ch))::timestamptz, FALSE)) \
+            WHEN kind = {SEALED_CHAT_KIND} THEN \
+                NOT EXISTS (SELECT 1 FROM unnest(h_tags) hh \
+                             WHERE first_seen < (lim.o ->> ('s:' || hh))::timestamptz) \
             ELSE NOT (kind IN ({k0}, {k1}) \
-                      AND EXISTS (SELECT 1 FROM unnest(h_tags) hh WHERE ('d:' || hh) = ANY(lim.a))) \
+                      AND EXISTS (SELECT 1 FROM unnest(h_tags) hh \
+                                   WHERE lim.o ? ('d:' || hh) \
+                                      OR first_seen < (lim.o ->> ('e:' || hh))::timestamptz)) \
           END \
-          FROM (SELECT ARRAY(SELECT x.entry FROM ({limits}) x) AS a) lim, \
+          FROM channel_limits lim, \
                (SELECT NULLIF({PG_CHANNEL_TAG} ->> 1, '') AS ch) t))",
-        limits = pg_channel_limits_sql(pk, false),
         k0 = UNTAGGED_CHAT_KINDS[0],
         k1 = UNTAGGED_CHAT_KINDS[1],
     )
@@ -265,23 +341,23 @@ pub fn pg_channel_visible_predicate(pk: &str) -> String {
 /// Parse [`pg_channel_limits_sql`] rows into [`ChannelLimits`].
 pub fn limits_from_rows(rows: impl IntoIterator<Item = (String, Option<String>)>) -> ChannelLimits {
     let mut limits = ChannelLimits::default();
-    for (entry, space) in rows {
-        let Some((kind, value)) = entry.split_once(':') else { continue };
-        let value = value.to_string();
+    for (entry, value) in rows {
+        let Some((kind, id)) = entry.split_once(':') else { continue };
+        let id = id.to_string();
         match kind {
             "l" => {
-                limits.limited_spaces.insert(value);
+                limits.limited_spaces.insert(id);
             }
             "c" => {
-                if let Some(space) = space {
-                    limits.channel_space.insert(value, space);
+                if let Some(space) = value {
+                    limits.channel_space.insert(id, space);
                 }
             }
             "h" => {
-                limits.hidden.insert(value);
+                limits.hidden.insert(id);
             }
             "d" => {
-                limits.hidden_default_spaces.insert(value);
+                limits.hidden_default_spaces.insert(id);
             }
             _ => {}
         }
@@ -389,8 +465,8 @@ mod tests {
         let l = limits_from_rows([
             ("l:s1".to_string(), None),
             ("c:general".to_string(), Some("s1".to_string())),
-            ("h:staff".to_string(), Some("s1".to_string())),
-            ("d:s1".to_string(), Some("s1".to_string())),
+            ("h:staff".to_string(), None),
+            ("d:s1".to_string(), None),
             ("junk".to_string(), None),
         ]);
         assert!(l.limited_spaces.contains("s1"));

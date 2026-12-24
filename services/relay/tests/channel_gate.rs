@@ -1,7 +1,8 @@
 //! DB-backed tests for the channel read gate (`nostr::channel_gate`): a member
 //! of a platform space is not served the events of a channel they may not
-//! view, by REQ (and so NIP-50 search and negentropy, which share the SQL),
-//! and the in-memory live check agrees with the SQL on every event.
+//! view, nor chat from before they joined where they may not read back, by REQ
+//! (and so NIP-50 search and negentropy, which share the SQL), and the
+//! in-memory live check agrees with the SQL on every event.
 
 mod common;
 
@@ -45,7 +46,8 @@ struct World {
 
 /// A platform space: `general` (default chat), `staff`, `random`. The default
 /// role `cg-member` grants VIEW_CHANNEL and SEND_MESSAGES; `cg-mods` grants
-/// VIEW_CHANNEL. @everyone may not view `staff`; Mods may.
+/// VIEW_CHANNEL. @everyone may not view `staff`; Mods may. Everyone is there
+/// from the start, before anything is said.
 async fn world(pool: sqlx::PgPool) -> World {
     let owner = TestIdentity::from_seed(0x61);
     let member = TestIdentity::from_seed(0x62);
@@ -259,6 +261,126 @@ async fn only_channel_overrides_hide_a_channel() {
     assert_eq!(limits.hidden, [STAFF.to_string()].into_iter().collect());
     assert!(limits.hidden_default_spaces.is_empty());
     assert!(w.db.channel_limits(&w.moderator.pubkey).await.unwrap().hidden.is_empty());
+}
+
+// ── reading back ────────────────────────────────────────────────────────
+
+/// Someone who joins now, after all that is stored already.
+async fn newcomer(w: &World, seed: u8, roles: &[&str]) -> TestIdentity {
+    let who = TestIdentity::from_seed(seed);
+    add_member(&w.pool, SPACE, &who.pubkey).await.unwrap();
+    for role in roles {
+        sqlx::query("INSERT INTO app.member_roles (space_id, pubkey, role_id) VALUES ($1, $2, $3)")
+            .bind(SPACE)
+            .bind(&who.pubkey)
+            .bind(role)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+    }
+    who
+}
+
+async fn grant_history(w: &World, role: &str) {
+    sqlx::query("INSERT INTO app.role_permissions (role_id, permission) VALUES ($1, 'READ_MESSAGE_HISTORY')")
+        .bind(role)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+}
+
+/// `cg-member` doesn't have READ_MESSAGE_HISTORY here.
+#[tokio::test]
+async fn without_the_right_to_read_back_chat_starts_when_you_joined() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    let general = store(&w, 9, Some(GENERAL), "before").await;
+    let untagged = store(&w, 9, None, "before, untagged").await;
+    let poll = store(&w, 1068, Some(RANDOM), "before, a poll").await;
+    // Not chat: an article and a reaction are not messages to read back.
+    let article = store(&w, 30023, Some(RANDOM), "an article").await;
+    let reaction = store(&w, 7, None, "+").await;
+    // An encrypted space's chat is chat; the grant of its key is not.
+    let sealed = store(&w, 4290, None, "sealed before").await;
+    let key_grant = store(&w, 4291, None, "sealed key").await;
+    let late = newcomer(&w, 0x71, &["cg-member"]).await;
+    // By the relay's clock: these carry the same old date as the ones above.
+    let after = store(&w, 9, Some(GENERAL), "after").await;
+    let after_untagged = store(&w, 9, None, "after, untagged").await;
+    let after_sealed = store(&w, 4290, None, "sealed after").await;
+
+    let theirs = [&article, &reaction, &key_grant, &after, &after_untagged, &after_sealed];
+    assert_eq!(served_to(&w, &late).await, sorted(&theirs));
+    // Every way to ask for it: by id, by search, by comparing lists of ids.
+    let ctx = ReadCtx::plain(Some(&late.pubkey));
+    for old in [&general, &untagged, &poll, &sealed] {
+        let by_id = Filter { ids: vec![old.id.clone()], ..Default::default() };
+        assert!(w.db.query_events_ctx(&by_id, &ctx).await.unwrap().is_empty());
+    }
+    let search = Filter { search: Some("before".into()), ..space_filter() };
+    assert!(w.db.query_events_ctx(&search, &ctx).await.unwrap().is_empty());
+    let mut listed: Vec<String> =
+        w.db.query_event_ids(&space_filter(), &ctx, 100).await.unwrap().into_iter().map(|(_, id)| id).collect();
+    listed.sort();
+    assert_eq!(listed, sorted(&theirs));
+    // Whoever was there before, and whoever runs the space, has it all.
+    let mut all = vec![&general, &untagged, &poll, &sealed];
+    all.extend(theirs);
+    for reader in [&w.member, &w.author, &w.owner] {
+        assert_eq!(served_to(&w, reader).await, sorted(&all));
+    }
+    // Live, nothing is from before they joined.
+    let limits = w.db.channel_limits(&late.pubkey).await.unwrap();
+    assert!(channel_visible(&after, &limits) && channel_visible(&after_untagged, &limits));
+}
+
+#[tokio::test]
+async fn reading_back_is_a_right_of_roles_and_channels() {
+    let _serial = SERIAL.lock().await;
+    let w = world(pool_or_skip!()).await;
+    let general = store(&w, 9, Some(GENERAL), "general").await;
+    let untagged = store(&w, 9, None, "untagged").await;
+    let random = store(&w, 9, Some(RANDOM), "random").await;
+    let member = newcomer(&w, 0x71, &["cg-member"]).await;
+    let roleless = newcomer(&w, 0x72, &[]).await;
+    let moderator = newcomer(&w, 0x73, &["cg-member", "cg-mods"]).await;
+    let mod_only = newcomer(&w, 0x74, &["cg-mods"]).await;
+    for who in [&member, &roleless, &moderator, &mod_only] {
+        assert!(served_to(&w, who).await.is_empty(), "no role has it yet");
+    }
+
+    grant_history(&w, "cg-member").await;
+    for who in [&member, &roleless, &moderator] {
+        assert_eq!(served_to(&w, who).await, sorted(&[&general, &untagged, &random]), "the Member role has it");
+    }
+    assert!(served_to(&w, &mod_only).await.is_empty(), "their one role doesn't");
+
+    // Closed in one channel, to all but moderators.
+    insert_override(&w.pool, "cg-member", GENERAL, "READ_MESSAGE_HISTORY", "deny").await.unwrap();
+    insert_override(&w.pool, "cg-mods", GENERAL, "READ_MESSAGE_HISTORY", "allow").await.unwrap();
+    for who in [&member, &roleless] {
+        assert_eq!(served_to(&w, who).await, sorted(&[&random]));
+    }
+    // A channel's setting says nothing about chat that names no channel to
+    // the relay: there the right in the space holds.
+    let sealed = store(&w, 4290, None, "sealed").await;
+    sqlx::query("UPDATE relay.events SET first_seen = now() - interval '1 day' WHERE id = $1")
+        .bind(&sealed.id)
+        .execute(&w.pool)
+        .await
+        .unwrap();
+    assert!(served_to(&w, &member).await.contains(&sealed.id));
+    assert!(!served_to(&w, &mod_only).await.contains(&sealed.id));
+    sqlx::query("DELETE FROM relay.events WHERE id = $1").bind(&sealed.id).execute(&w.pool).await.unwrap();
+    assert_eq!(served_to(&w, &moderator).await, sorted(&[&general, &untagged, &random]));
+    assert_eq!(served_to(&w, &mod_only).await, sorted(&[&general, &untagged]));
+
+    // An admin role reads everything; so does anyone in a space that has no
+    // roles to say otherwise.
+    insert_role(&w.pool, SPACE, "cg-admin", true, &[], &[&mod_only.pubkey]).await.unwrap();
+    assert_eq!(served_to(&w, &mod_only).await, sorted(&[&general, &untagged, &random]));
+    sqlx::query("DELETE FROM app.space_roles").execute(&w.pool).await.unwrap();
+    assert_eq!(served_to(&w, &roleless).await, sorted(&[&general, &untagged, &random]));
 }
 
 // ── live, on the production server path ──────────────────────────────────
