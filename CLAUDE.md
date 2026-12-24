@@ -227,6 +227,12 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **Crash log** (`lib/crash/`): a bounded, redacted ring buffer in `localStorage["wired:crashlog"]`, fed by boundaries and by global `error` / `unhandledrejection` handlers, surfaced only through "Copy diagnostics" (fallback UI + Settings → App) and `wiredDebug.crashes()`. It stays on the device. Records are built from an `Error`'s name, message and stack only and pass through `redact.ts`; never add props, state or event data to a record, and `label` must be a constant.
 - **Dev fault injection**: `wiredDebug.crash("<scope>:<label>", { id })` makes that boundary's content throw; `wiredDebug.crash()` disarms. Compiled out of production builds.
 
+### Untrusted Media and Embeds (Client)
+- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. Add a new view to `contentWarningSites.test.tsx`.
+- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`.
+- **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
+- **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
+
 ### OS Notifications (Client)
 A notification is raised by dispatching `addNotification` (`notificationSlice`) and by nothing else. `osNotifyMiddleware` (`features/notifications/`) turns an entry that is really new into one OS notification, when the person has system notifications on and Do Not Disturb is off. Call sites and the toast never raise one themselves. (One native exception, outside the page on purpose: the first-close hint in "Background Mode" below.)
 - **`osNotify.ts` is the only file that talks to the OS**: `tauri-plugin-notification` in the desktop app (the webview's own `Notification` is refused without a prompt on macOS), the web `Notification` API in a browser. `osNotifyMiddleware.test.ts` fails on a second caller.

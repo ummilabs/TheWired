@@ -1,6 +1,7 @@
 import Markdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
+import { ClickToLoad } from "@/components/media/ClickToLoad";
 import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
 import { remarkRealHost } from "@/lib/content/remarkRealHost";
 
@@ -36,6 +37,12 @@ const components: Components = {
     ) : (
       <span {...props}>{children}</span>
     ),
+  img: ({ src, alt, node: _node, ...props }) =>
+    typeof src === "string" && src ? (
+      <ClickToLoad url={src} what="image">
+        <img src={src} alt={alt ?? ""} loading="lazy" {...props} />
+      </ClickToLoad>
+    ) : null,
 };
 
 const remarkPlugins = [remarkGfm, remarkRealHost];

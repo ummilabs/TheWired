@@ -23,6 +23,8 @@ import {
 import { feedWindowFor, type FeedWindow } from "./feedWindow";
 import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText } from "@/lib/content/contentWarning";
 import { verifyZapToMe, type VerifiedZap } from "./zapGate";
 import {
   firstPublishedAt,
@@ -98,9 +100,10 @@ function allowed(kind: Kind, prefs: NotificationPreferences): boolean {
 }
 
 /** An event's text for an entry; none for an encrypted space's, which must
- *  not reach the saved bell or a system banner. */
+ *  not reach the saved bell or a system banner. A content warning's reason
+ *  stands in for the words it covers. */
 function textOf(event: NostrEvent, max?: number): string {
-  return namesEncryptedSpace(event.tags) ? "" : previewText(event.content, max);
+  return namesEncryptedSpace(event.tags) ? "" : (coveredText(event, loadSettings().alwaysShowSensitive) ?? previewText(event.content, max));
 }
 
 /** The text of a note of mine this device holds, for "reacted to …". */
@@ -338,6 +341,8 @@ export function spacePostNotification(
   address: string | null,
   win: FeedWindow,
 ): InAppNotification {
+  const title =
+    coveredText(event, loadSettings().alwaysShowSensitive) ?? event.tags.find((t) => t[0] === "title")?.[1] ?? "";
   return {
     ...baseEntry(event, win),
     // Known by its address: a version met again is not a second post.
@@ -348,7 +353,7 @@ export function spacePostNotification(
     // One entry per channel while unread.
     groupKey: `space:${place.channelId}`,
     detail: place.place,
-    body: place.encrypted ? "" : previewText(event.tags.find((t) => t[0] === "title")?.[1] ?? "", 80),
+    body: place.encrypted ? "" : previewText(title, 80),
   };
 }
 

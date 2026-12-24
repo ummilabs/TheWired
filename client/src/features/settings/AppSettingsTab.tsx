@@ -52,7 +52,7 @@ function Toggle({ label, description, checked, onChange }: ToggleProps) {
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
           checked ? "bg-primary" : "bg-faint"
         }`}
       >
@@ -125,6 +125,18 @@ export function AppSettingsTab() {
             description="Show the member list panel by default"
             checked={settings.memberListDefaultVisible}
             onChange={(v) => update("memberListDefaultVisible", v)}
+          />
+          <Toggle
+            label="Load media automatically"
+            description="When off, pictures, videos and embeds in posts wait for a click"
+            checked={settings.autoLoadMedia}
+            onChange={(v) => update("autoLoadMedia", v)}
+          />
+          <Toggle
+            label="Always show sensitive content"
+            description="Show posts that have a content warning without covering them"
+            checked={settings.alwaysShowSensitive}
+            onChange={(v) => update("alwaysShowSensitive", v)}
           />
           {isTauri && (
             <Toggle
