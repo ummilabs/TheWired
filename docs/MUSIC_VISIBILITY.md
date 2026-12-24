@@ -282,7 +282,8 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   copy. When an edit narrows the audience, `deleteWiderCopies`
   (`releaseDeletion.ts`) looks for the last version on the relays that don't
   get the new one and asks them to delete it. It looks by author, so the
-  question names no release.
+  question names no release. A shared project that stops being public also
+  empties its key's kind 0, which says its title, its cover and who started it.
 - **A release no relay takes is said, not lost.** `publishOutbox.ts` sends it
   again for a day. After 10 seconds without an OK, and when every relay it is
   for refuses it for good (`blocked:`, `invalid:`), its author is told, with the
@@ -307,6 +308,11 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   the profile showcase. What may not be named is left out, and the form says so.
   A project's form also offers to give its author's tracks the visibility chosen
   for the project.
+- **An edit that narrows a release looks after the author's own events that name
+  it** (`projectTracks.ts`). A project that is for more people stops listing the
+  track, unless its author unticks that in the form. Tracks that stay for more
+  people than their project stop naming it. A published folder and the showcase
+  leave the release out the next time they are saved.
 - **Notes on a release (31686)** are for whoever the release is for, in the
   release's channel if it has one, or for the author alone (kept on the device
   and never sent). Only a note on a public release can be public or for another

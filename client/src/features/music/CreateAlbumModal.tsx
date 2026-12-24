@@ -32,7 +32,8 @@ import {
 import { createProjectKey } from "./sharedKey/projectKeys";
 import { newReleaseSlug, type DraftSlugs } from "./releaseSlug";
 import { deleteWiderCopies } from "./releaseDeletion";
-import { projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
+import { mayName, projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
+import { stopNamingProject } from "./projectTracks";
 import { CoverImage } from "./CoverImage";
 import { ExportToggle } from "./ExportToggle";
 import { useProfile } from "@/features/profile/useProfile";
@@ -318,6 +319,12 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
   const toAlign = alignTracks ? otherAudience : [];
   const leftOut = unnameable(audience, selectedTrackRefs, allTracks)
     .filter((ref) => !toAlign.some((t) => t.addressableId === ref));
+  // Tracks of mine that name the project and stay for more people than it.
+  const naming = album && visibility !== "local"
+    ? Object.values(allTracks).filter(
+        (t) => t.albumRef === album.addressableId && isMine(t.pubkey) && !mayName(t, audience) && !toAlign.includes(t),
+      )
+    : [];
 
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
@@ -396,6 +403,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         });
         await signAndPublish(next, targetRelays, auth);
       }
+      for (const track of naming) await stopNamingProject(track);
 
       // Upload new tracks with bounded concurrency. Order is preserved via
       // a pre-allocated indexed buffer so album `a` tags match the user's
@@ -515,16 +523,15 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         void deleteWiderCopies([...(album ? [album] : []), ...toAlign], audience, auth).catch(() => {});
       }
 
-      // A public shared project's key gets a kind 0 (at creation, and when the
-      // title or cover changes) so profile fallbacks show the project.
-      if (isShared && author.signer && visibility === "public" &&
-          (!isEditing || title !== album.title || imageUrl !== album.imageUrl)) {
-        const starter = ownersOf(members)[0] ?? pubkey;
-        await signAndPublish(
-          buildProjectProfileEvent(author.pubkey, { coord: albumAddrId, name: title, picture: imageUrl, starter }),
-          undefined,
-          auth,
-        ).catch(() => {});
+      // A public shared project's key gets a kind 0 (when it becomes public,
+      // and when the title or cover changes) so profile fallbacks show the
+      // project. One that stops being public takes it back.
+      const before = album?.visibility === "public" ? album : undefined;
+      const profile = visibility === "public"
+        ? { coord: albumAddrId, name: title, picture: imageUrl, starter: ownersOf(members)[0] ?? pubkey }
+        : null;
+      if (isShared && author.signer && (profile?.name !== before?.title || profile?.picture !== before?.imageUrl)) {
+        await signAndPublish(buildProjectProfileEvent(author.pubkey, profile), undefined, auth).catch(() => {});
       }
       onClose();
     } catch (err) {
@@ -1049,6 +1056,12 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             <p role="status" className="text-[11px] leading-snug text-amber-400">
               {leftOut.length} {leftOut.length === 1 ? "track is" : "tracks are"} for fewer people than this project, so it
               won't list {leftOut.length === 1 ? "it" : "them"}.
+            </p>
+          )}
+          {naming.length > 0 && (
+            <p role="status" className="text-[11px] leading-snug text-muted">
+              {naming.length} {naming.length === 1 ? "track stays" : "tracks stay"} for more people than this project and
+              won't mention it any more.
             </p>
           )}
 

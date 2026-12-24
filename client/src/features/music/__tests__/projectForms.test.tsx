@@ -1,6 +1,7 @@
 /**
- * Saving a project and moving a track: a list never names a release to people
- * who may not know of it, and private releases can be moved like any other.
+ * Saving a project or a track and moving a track: a list never names a release
+ * to people who may not know of it, and private releases can be moved like any
+ * other.
  */
 import "@testing-library/jest-dom/vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
@@ -8,24 +9,33 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { makeAlbum, makeTrack } from "@/__tests__/fixtures/music";
 import { login } from "@/store/slices/identitySlice";
-import { addAlbum, addTrack } from "@/store/slices/musicSlice";
+import { addAlbum, addTrack, setHeldProjectKeys } from "@/store/slices/musicSlice";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 import type { UnsignedEvent } from "@/types/nostr";
 
-const h = vi.hoisted(() => ({ published: [] as unknown[], widened: [] as unknown[][] }));
+const h = vi.hoisted(() => ({ published: [] as unknown[], widened: [] as unknown[][], refusedKind: null as number | null }));
 vi.mock("@/store", async () => {
   const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
   return { store: createTestStore() };
 });
 vi.mock("@/lib/nostr/publish", () => ({
-  signAndPublish: async (unsigned: unknown) => (h.published.push(unsigned), unsigned),
+  signAndPublish: async (unsigned: { kind: number }) => {
+    if (unsigned.kind === h.refusedKind) throw new Error("Signing was refused");
+    h.published.push(unsigned);
+    return unsigned;
+  },
   signAndSaveLocally: vi.fn(),
 }));
 vi.mock("../releaseDeletion", () => ({ deleteWiderCopies: async (...args: unknown[]) => void h.widened.push(args) }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
+vi.mock("../sharedKey/projectKeys", () => ({
+  createProjectKey: vi.fn(),
+  getProjectSigner: async (pubkey: string) => ({ pubkey }),
+}));
 
 import { store } from "@/store";
 import { CreateAlbumModal } from "../CreateAlbumModal";
+import { EditTrackModal } from "../EditTrackModal";
 import { MoveTrackModal } from "../MoveTrackModal";
 
 const ME = "a".repeat(64);
@@ -48,6 +58,7 @@ function show(ui: React.ReactElement, items: { tracks: MusicTrack[]; albums: Mus
 beforeEach(() => {
   h.published = [];
   h.widened = [];
+  h.refusedKind = null;
   store.dispatch({ type: "store/RESET_ALL" });
 });
 
@@ -100,6 +111,120 @@ describe("a project made private", () => {
     const [releases, audience] = h.widened[0] as [MusicTrack[], unknown];
     expect(releases.map((r) => r.addressableId)).toEqual([album.addressableId, song.addressableId]);
     expect(audience).toEqual({ visibility: "private", spaceIds: [] });
+  });
+
+  it("is no longer named by a track that stays public", async () => {
+    const lp = `33123:${ME}:lp`;
+    const song = makeTrack(ME, "song", { variants, albumRef: lp });
+    const elsewhere = makeTrack(ME, "elsewhere", { variants, albumRef: `33123:${ME}:ep` });
+    const theirs = makeTrack(FRIEND, "theirs", { variants, albumRef: lp });
+    const album = makeAlbum(ME, "lp", { trackRefs: [song.addressableId] });
+    show(<CreateAlbumModal open onClose={() => {}} album={album} />, { tracks: [song, elsewhere, theirs], albums: [album] });
+    expect(screen.queryByText(/won't mention it/)).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /^Private/ }));
+    expect(screen.getByText(/1 track stays for more people/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+
+    await waitFor(() => expect(ofKind(33123)).toHaveLength(1));
+    expect(ofKind(31683).map((e) => values(e, "d"))).toEqual([["song"]]);
+    expect(values(ofKind(31683)[0], "a")).toEqual([]);
+    expect(values(ofKind(33123)[0], "a")).toEqual([song.addressableId]);
+  });
+});
+
+describe("a release kept on this device", () => {
+  const song = makeTrack(ME, "song", { variants, albumRef: `33123:${ME}:lp` });
+  const album = makeAlbum(ME, "lp", { trackRefs: [song.addressableId] });
+
+  it.each([
+    ["track", (onClose: () => void) => <EditTrackModal track={song} onClose={onClose} />],
+    ["project", (onClose: () => void) => <CreateAlbumModal open onClose={onClose} album={album} />],
+  ])("changes nothing that names it: %s", async (_, form) => {
+    const onClose = vi.fn();
+    show(form(onClose), { tracks: [song], albums: [album] });
+    fireEvent.click(screen.getByRole("radio", { name: /^Local/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Save (Changes|Locally)$/ }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(published()).toEqual([]);
+  });
+});
+
+describe("a track made private", () => {
+  const song = makeTrack(ME, "song", { variants });
+  const lists = (d: string, over: Partial<MusicAlbum> = {}) => makeAlbum(ME, d, { trackRefs: [song.addressableId, "31683:x:other"], ...over });
+  const lp = lists("lp", { title: "LP" });
+
+  const onClose = vi.fn();
+  function edit() {
+    const albums = [lp, lists("demos", { visibility: "private" }), { ...lists("theirs"), pubkey: FRIEND, addressableId: `33123:${FRIEND}:theirs` }];
+    onClose.mockClear();
+    show(<EditTrackModal track={song} onClose={onClose} />, { tracks: [song], albums });
+  }
+  const save = () => fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  const makePrivate = () => fireEvent.click(screen.getByRole("radio", { name: /^Private/ }));
+  const box = () => screen.queryByRole("checkbox", { name: "Take it off “LP”, which is for more people" });
+
+  it("leaves my public project's list first", async () => {
+    edit();
+    expect(box()).toBeNull();
+    makePrivate();
+    expect(box()).toBeChecked();
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(published().map((e) => [e.kind, values(e, "d")])).toEqual([[33123, ["lp"]], [31683, ["song"]]]);
+    expect(values(published()[0], "a")).toEqual(["31683:x:other"]);
+  });
+
+  it("doesn't change when the project can't be saved", async () => {
+    h.refusedKind = 33123;
+    edit();
+    makePrivate();
+    save();
+    expect(await screen.findByText("Signing was refused")).toBeInTheDocument();
+    expect(published()).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("stays on the list when I say so", async () => {
+    edit();
+    makePrivate();
+    fireEvent.click(box()!);
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(published().map((e) => e.kind)).toEqual([31683]);
+  });
+});
+
+describe("the public profile of a shared project's key", () => {
+  const KEY = "c".repeat(64);
+
+  /** Save a shared project with `change` made in the form, and return what went out as its key's profile. */
+  async function saved(visibility: "public" | "private", change: () => void) {
+    const project = makeAlbum(KEY, "lp", { title: "Basement Tapes", visibility, owners: [ME], members: [{ pubkey: ME, role: "owner" }] });
+    store.dispatch(setHeldProjectKeys({ [KEY]: project.addressableId }));
+    const onClose = vi.fn();
+    show(<CreateAlbumModal open onClose={onClose} album={project} />, { tracks: [], albums: [project] });
+    change();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(ofKind(33123)).toHaveLength(1);
+    return ofKind(0);
+  }
+
+  it("is emptied when the project stops being public", async () => {
+    const profiles = await saved("public", () => fireEvent.click(screen.getByRole("radio", { name: /^Private/ })));
+    expect(profiles).toMatchObject([{ pubkey: KEY, tags: [], content: "{}" }]);
+  });
+
+  it("names the project when it becomes public", async () => {
+    const profiles = await saved("private", () => fireEvent.click(screen.getByRole("radio", { name: /^Public/ })));
+    expect(profiles.map((e) => JSON.parse(e.content))).toEqual([{ name: "Basement Tapes" }]);
+  });
+
+  it("isn't there while the project is private", async () => {
+    const profiles = await saved("private", () =>
+      fireEvent.change(screen.getByDisplayValue("Basement Tapes"), { target: { value: "Attic Tapes" } }));
+    expect(profiles).toEqual([]);
   });
 });
 

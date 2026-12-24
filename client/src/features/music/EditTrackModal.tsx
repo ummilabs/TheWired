@@ -24,7 +24,8 @@ import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { ExportToggle } from "./ExportToggle";
 import { deleteWiderCopies } from "./releaseDeletion";
-import { PROJECT_NOT_NAMED, projectRefFor } from "./releaseListing";
+import { PROJECT_NOT_NAMED, mayName, projectRefFor } from "./releaseListing";
+import { takeOffProject } from "./projectTracks";
 import { useProfile } from "@/features/profile/useProfile";
 import type { MusicTrack } from "@/types/music";
 import type { MusicVisibility } from "@/types/music";
@@ -67,6 +68,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const [spaceId, setSpaceId] = useState(track.spaceId ?? "");
   const [channelId, setChannelId] = useState(track.channelId ?? "");
   const [collaborators, setCollaborators] = useState<string[]>(() => collaboratorsOf(track));
+  const [takeOff, setTakeOff] = useState(true);
   const [allowExport, setAllowExport] = useState(!track.sharingDisabled);
   const [inCatalog, setInCatalog] = useState(track.inCatalog);
   const { profile: myProfile } = useProfile(pubkey);
@@ -77,7 +79,14 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const coverInputRef = useRef<HTMLInputElement>(null);
 
   const spaceIds = editedSpaces(track, visibility, spaceId);
-  const namedProject = projectRefFor({ visibility, spaceIds }, albumRef, allAlbums);
+  const audience = { visibility, spaceIds };
+  const namedProject = projectRefFor(audience, albumRef, allAlbums);
+  // Projects of mine that list the track, and are for more people than it is
+  // for with this change. Their list says that the track exists. A copy kept on
+  // this device changes nothing for them.
+  const widerProjects = visibility === "local" ? [] : Object.values(allAlbums).filter(
+    (a) => a.trackRefs.includes(track.addressableId) && isMine(a.pubkey) && mayName(a, track) && !mayName(a, audience),
+  );
 
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
@@ -121,13 +130,19 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
           visibility === "private" ? membersWithCollaborators(current.members, collaborators) : current.members,
       });
 
+      // Before the track changes: a project that can't be saved then stops the
+      // edit, and saving again picks up where this left off.
+      if (takeOff && author.pubkey === track.pubkey) {
+        for (const project of widerProjects) await takeOffProject(project, track.addressableId);
+      }
+
       if (visibility === "local") {
         await signAndSaveLocally(unsigned, auth);
       } else {
         const targetRelays =
           visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
         await signAndPublish(unsigned, targetRelays, auth);
-        if (author.pubkey === track.pubkey) void deleteWiderCopies([track], { visibility, spaceIds }, auth).catch(() => {});
+        if (author.pubkey === track.pubkey) void deleteWiderCopies([track], audience, auth).catch(() => {});
       }
       onClose();
     } catch (err) {
@@ -227,6 +242,19 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
             onChannelIdChange={setChannelId}
             options={shared ? SHARED_VISIBILITIES : undefined}
           />
+          {widerProjects.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-soft">
+              <input
+                type="checkbox"
+                checked={takeOff}
+                onChange={(e) => setTakeOff(e.target.checked)}
+                className="h-4 w-4 rounded border-2 border-border bg-field checked:bg-primary checked:border-primary accent-purple-400"
+              />
+              {widerProjects.length === 1
+                ? `Take it off “${widerProjects[0].title}”, which is for more people`
+                : `Take it off ${widerProjects.length} projects that are for more people`}
+            </label>
+          )}
 
           {/* Collaborators (for private visibility) */}
           {visibility === "private" && (

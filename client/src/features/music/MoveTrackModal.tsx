@@ -3,10 +3,9 @@ import { X, ChevronLeft } from "lucide-react";
 import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
-import { signAndPublish } from "@/lib/nostr/publish";
-import { spacePublishRelaysForAll } from "./spacePublish";
+import { publishVersion, takeOffProject } from "./projectTracks";
 import { isSharedRelease } from "./sharedKey/members";
-import { signerForRelease, useIsMine, type ReleaseSigner } from "./sharedKey/ownership";
+import { signerForRelease, useIsMine } from "./sharedKey/ownership";
 import {
   albumParamsFrom,
   buildAlbumVersion,
@@ -17,19 +16,12 @@ import {
 } from "./sharedKey/releaseEdit";
 import { mayName, projectRefFor } from "./releaseListing";
 import { useResolvedArtist } from "./useResolvedArtist";
-import type { MusicAlbum, MusicTrack } from "@/types/music";
-import type { UnsignedEvent } from "@/types/nostr";
+import type { MusicTrack } from "@/types/music";
 
 interface MoveTrackModalProps {
   track: MusicTrack;
   onClose: () => void;
   onBack?: () => void;
-}
-
-/** Send a new version of `item` to where `item` already is. */
-async function publish(author: ReleaseSigner, item: MusicTrack | MusicAlbum, unsigned: UnsignedEvent): Promise<void> {
-  const relays = item.visibility === "space" ? await spacePublishRelaysForAll(item.spaceIds) : undefined;
-  await signAndPublish(unsigned, relays, { signer: author.signer });
 }
 
 function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
@@ -87,27 +79,21 @@ function MoveTrackModalInner({ track, onClose, onBack }: MoveTrackModalProps) {
       const viewers = target?.members?.map((m) =>
         m.role === "owner" && target.pubkey !== track.pubkey ? { ...m, role: "collaborator" as const } : m,
       );
-      await publish(author, track, await buildTrackVersion(author, track, {
+      await publishVersion(author, track, await buildTrackVersion(author, track, {
         ...current,
         albumRef: projectRefFor(track, targetAlbumId || undefined, albums),
         revisionSummary: revisionSummary || undefined,
         members: track.visibility === "public" ? current.members : joinedMembers(current.members, viewers),
       }));
 
-      // 2. Take it out of the project it was in, if that is mine to republish
+      // 2. The project it was in
       const source = track.albumRef ? albums[track.albumRef] : undefined;
-      const sourceAuthor = source ? await signerForRelease(source.pubkey) : null;
-      if (source && sourceAuthor) {
-        await publish(sourceAuthor, source, await buildAlbumVersion(sourceAuthor, source, {
-          ...albumParamsFrom(source),
-          trackRefs: source.trackRefs.filter((r) => r !== track.addressableId),
-        }));
-      }
+      if (source) await takeOffProject(source, track.addressableId);
 
       // 3. Add it to the target. A held shared project signs as its key.
       if (target) {
         const as = targetAuthor ?? { pubkey: target.pubkey };
-        await publish(as, target, await buildAlbumVersion(as, target, {
+        await publishVersion(as, target, await buildAlbumVersion(as, target, {
           ...albumParamsFrom(target),
           trackRefs: [...target.trackRefs.filter((r) => r !== track.addressableId), track.addressableId],
         }));
