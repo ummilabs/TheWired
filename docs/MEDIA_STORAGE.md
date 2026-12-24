@@ -175,6 +175,9 @@ then served), `enforce`. Scope rows are recorded in every mode.
 
 ## 6. Moderation and deletion
 
+- **The `app.blobs` row stands for the file.** Ownership, scope and
+  `app.music_uploads` rows reference it and go with it, so no list names a file
+  that is gone.
 - **Account deletion** removes the user's ownership rows (scope rows cascade).
   A blob is unlinked when no owner remains.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the

@@ -1041,7 +1041,7 @@ app.analytics               -- View counts, engagement metrics, aggregations
 app.moderation              -- Active bans and mutes
 app.feeds                   -- Precomputed feed entries and metadata
 app.feed_sources            -- Per-space feed source configuration
-app.music_uploads           -- Uploaded audio/cover files (sha256, url, mime_type, file_size, duration, status)
+app.music_uploads           -- Uploaded audio files (sha256 → app.blobs and gone with it, url, mime_type, file_size, duration, status)
 app.music_revisions         -- Track revision history + release notes
 app.music_proposals         -- Draft proposed edits pending approval
 app.saved_album_versions    -- Fan's saved version per track/project + newest seen (update detection)
