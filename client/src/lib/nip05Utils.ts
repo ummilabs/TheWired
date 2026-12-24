@@ -81,15 +81,18 @@ const LOCAL_PART = /^[a-z0-9._-]+$/i;
 const DOMAIN_LETTERS = /^[\p{L}\p{M}\p{N}.-]+$/u;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 
-/** Longest parts that are printed whole. */
-const LONGEST_NAME = 20;
-const LONGEST_DOMAIN = 32;
+/** Longest address a row prints whole. Every one on our own domains is: a name
+ *  there has up to 30 letters. */
+const LONGEST_SHOWN = 43;
+/** What a very long domain leaves for the name. */
+const ROOM_FOR_NAME = 12;
 
 export interface Nip05Text {
   /** The whole address. `_@domain` stands for the domain itself. */
   address: string;
-  /** The address as it is printed: a very long part is cut, and the end of the
-   *  domain, which says whose it is, is always there. */
+  /** The address for a row in a list. A very long one is cut where a "…"
+   *  stands: in the middle of the name, since names of one kind differ at
+   *  their ends, and at the start of the domain, whose end says whose it is. */
   shown: string;
 }
 
@@ -109,9 +112,18 @@ export function nip05Text(claim: string): Nip05Text | null {
   const domain = asciiHost(parts[1]);
   if (!DOMAIN.test(domain)) return null;
 
-  const name = local.length > LONGEST_NAME ? `${local.slice(0, LONGEST_NAME - 1)}…` : local;
-  const host = domain.length > LONGEST_DOMAIN ? `…${domain.slice(1 - LONGEST_DOMAIN)}` : domain;
-  return local === "_" ? { address: domain, shown: host } : { address: `${local}@${domain}`, shown: `${name}@${host}` };
+  const named = local !== "_";
+  const forName = named ? Math.min(local.length, ROOM_FOR_NAME) + 1 : 0; // with the "@"
+  const forDomain = LONGEST_SHOWN - forName;
+  const host = domain.length > forDomain ? `…${domain.slice(1 - forDomain)}` : domain;
+  if (!named) return { address: domain, shown: host };
+  return { address: `${local}@${domain}`, shown: `${cutMiddle(local, LONGEST_SHOWN - 1 - host.length)}@${host}` };
+}
+
+function cutMiddle(text: string, room: number): string {
+  if (text.length <= room) return text;
+  const half = Math.floor((room - 1) / 2);
+  return `${text.slice(0, half)}…${text.slice(-half)}`;
 }
 
 function asciiHost(name: string): string {

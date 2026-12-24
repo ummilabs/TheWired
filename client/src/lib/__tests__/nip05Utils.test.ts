@@ -118,11 +118,16 @@ describe("nip05Text", () => {
     "an IPv4 address in hex": "bob@0x7f.1",
     "an IPv4 address as a number": "bob@2130706433",
     "an IPv6 address": "bob@[::1]",
-    "more than an address can hold": `bob@${"a.".repeat(200)}com`,
+    "a domain longer than one can be": `bob@${"a.".repeat(130)}com`,
+    "more than an address can hold": `${"a".repeat(309)}@example.com`,
   };
   for (const [what, claim] of Object.entries(impossible)) {
     it(`shows nothing for ${what}`, () => expect(nip05Text(claim)).toBeNull());
   }
+
+  it("takes one that is as long as an address can be", () => {
+    expect(nip05Text(`${"a".repeat(308)}@example.com`)?.address).toHaveLength(320);
+  });
 
   it("prints a look-alike domain in the form it has on the network", () => {
     expect(nip05Text(`support@g${cp(0x456)}thub.com`)?.shown).toBe("support@xn--gthub-n2e.com");
@@ -132,18 +137,33 @@ describe("nip05Text", () => {
     expect(nip05Text(`bob@${cp(0xff45)}xample.com`)?.shown).toBe("bob@example.com");
   });
 
-  it("cuts what is too long, and never the end of the domain", () => {
-    const longName = nip05Text(`support-paypal.com-${"x".repeat(60)}@evil.example`);
-    expect(longName?.shown).toBe("support-paypal.com-\u2026@evil.example");
-    expect(longName?.address).toContain("x".repeat(60));
+  it("prints two addresses of ours in two ways, however long their names are", () => {
+    // The end of the name tells them apart.
+    for (const whole of ["the.golden.hour.band.nyc@thewired.app", "the.golden.hour.band.ldn@thewired.app"]) {
+      expect(nip05Text(whole)?.shown).toBe(whole);
+    }
+    // The longest name there is on one of our domains.
+    for (const domain of OWN_NIP05_DOMAINS) {
+      const longest = `${"abcde.12345-".repeat(3).slice(0, 30)}@${domain}`;
+      expect(nip05Text(longest)?.shown).toBe(longest);
+    }
+    // Other domains hand out longer ones.
+    const [nyc, ldn] = ["nyc", "ldn"].map((city) => nip05Text(`the.golden.hour.band.and.friends.${city}@example.com`));
+    expect(nyc?.shown).toBe("the.golden.hour\u2026and.friends.nyc@example.com");
+    expect(ldn?.shown).toBe("the.golden.hour\u2026and.friends.ldn@example.com");
+  });
 
-    const longDomain = nip05Text(`bob@paypal.com.${"a".repeat(40)}.evil.example`);
-    expect(longDomain?.shown).toBe(`bob@\u2026${"a".repeat(18)}.evil.example`);
-    expect(nip05Text(`paypal.com.${"a".repeat(40)}.evil.example`)?.shown).toBe(`\u2026${"a".repeat(18)}.evil.example`);
-
+  it("cuts a long domain at its start, where it can be seen, and never at its end", () => {
+    const cut = (claim: string) => nip05Text(claim)?.shown;
+    expect(cut(`bob@paypal.com.${"a".repeat(40)}.evil.example`)).toBe(`bob@\u2026${"a".repeat(25)}.evil.example`);
+    expect(cut(`paypal.com.${"a".repeat(40)}.evil.example`)).toBe(`\u2026${"a".repeat(29)}.evil.example`);
+    // A long name does not push it out, nor the other way round.
+    expect(cut(`support-paypal.com-${"x".repeat(60)}@${"a".repeat(40)}.evil.example`)).toBe(
+      `suppo\u2026xxxxx@\u2026${"a".repeat(16)}.evil.example`,
+    );
     // Ordinary long ones stay whole.
     for (const whole of ["alexanderthegreat@nostrplebs.com", "bob@accounts.some-company-name.co.uk"]) {
-      expect(nip05Text(whole)?.shown).toBe(whole);
+      expect(cut(whole)).toBe(whole);
     }
   });
 
@@ -156,10 +176,10 @@ describe("nip05Text", () => {
       const text = nip05Text(claim);
       if (!text) continue;
       shownOnes += 1;
-      expect(text.shown).toMatch(/^[a-z0-9._-]*\u2026?@?\u2026?[a-z0-9.-]+$/);
-      expect(text.shown.length).toBeLessThanOrEqual(53);
+      expect(text.shown).toMatch(/^([a-z0-9._-]+(\u2026[a-z0-9._-]+)?@)?\u2026?[a-z0-9.-]+$/);
+      expect(text.shown.length).toBeLessThanOrEqual(43);
       const host = text.address.split("@").pop()!;
-      expect(text.shown.endsWith(host.slice(-31))).toBe(true);
+      expect(text.shown.endsWith(host.slice(-29))).toBe(true);
     }
     expect(shownOnes).toBeGreaterThan(100);
   });

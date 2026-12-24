@@ -129,7 +129,7 @@ export function MentionAutocomplete({
                 <div className="truncate text-xs text-muted">@{r.profile.name}</div>
               )}
             </div>
-            <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="max-w-1/2 text-right text-xs" />
+            <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} orKey className="max-w-1/2 text-right text-xs" />
           </button>
         );
       })}

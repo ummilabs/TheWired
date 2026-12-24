@@ -8,10 +8,10 @@ import { noteNip05States, resetNip05States } from "@/lib/nip05State";
 import type { Nip05State } from "@/lib/api/profiles";
 import { Nip05Handle } from "../Nip05Handle";
 
-vi.mock("@/lib/api/nip05", () => ({ getNip05States: async () => ({ data: [] }) }));
+vi.mock("@/lib/api/nip05", () => ({ getNip05States: async () => ({ data: [] }), requestNip05Checks: vi.fn() }));
 
 const PK = "a".repeat(64);
-beforeAll(() => Nip05Handle.preload());
+beforeAll(() => import("../Nip05HandleView"));
 beforeEach(resetNip05States);
 
 async function draw(
@@ -64,24 +64,49 @@ describe("Nip05Handle", () => {
     // The whole address is one hover away.
     expect(root.firstElementChild?.getAttribute("title")).toContain("support@some-bank.com.aaa");
   });
+
+  it("prints a very long one whole where there is room for it", async () => {
+    const [nyc, ldn] = ["nyc", "ldn"].map((city) => `the.golden.hour.band.and.its.many.friends.${city}@example.com`);
+    expect(await draw(nyc, "unknown", { whole: true })).toHaveTextContent(nyc);
+    expect(await draw(ldn, "confirmed", { whole: true })).toHaveTextContent(`${ldn}, confirmed`);
+    expect(await draw(nyc, "unknown")).toHaveTextContent(/^the\.golden\.hour.*….*friends\.nyc@example\.com$/);
+  });
 });
 
 describe("when its chunk cannot be loaded", () => {
-  it("shows the stand-in, and the place around it stands", async () => {
+  /** A `Nip05Handle` that nobody has loaded the view for yet. */
+  async function unloaded() {
     vi.resetModules();
-    vi.doMock("../Nip05HandleView", () => {
-      throw new TypeError("Failed to fetch dynamically imported module");
-    });
-    const { Nip05Handle: Broken } = await import("../Nip05Handle");
-    const { container } = await act(async () =>
-      render(
-        <p>
-          Luna <Broken pubkey={PK} nip05="luna@example.com" fallback="(no address)" />
-        </p>,
-      ),
-    );
-    vi.doUnmock("../Nip05HandleView");
-    expect(container).toHaveTextContent(/^Luna \(no address\)$/);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { setLazyImportsFailingForTests: fail } = await import("@/lib/lazyWithRetry");
+    const { Nip05Handle: Fresh } = await import("../Nip05Handle");
+    const show = async (props: Partial<ComponentProps<typeof Nip05Handle>>) =>
+      act(async () =>
+        render(
+          <p>
+            Luna <Fresh pubkey={PK} nip05="luna@example.com" {...props} />
+          </p>,
+        ),
+      );
+    return { fail, show };
+  }
+
+  it("says nothing about the address, and the place around it stands", async () => {
+    const { fail, show } = await unloaded();
+    fail(true);
+    const { container } = await show({ fallback: "This address could not be confirmed" });
+    expect(container).toHaveTextContent(/^Luna$/);
+  });
+
+  it("shows the key where somebody is picked, and the address the next time", async () => {
+    const { fail, show } = await unloaded();
+    fail(true);
+    const first = await show({ orKey: true });
+    expect(first.container).toHaveTextContent(/^Luna a{12}\.\.\.$/);
+    first.unmount();
+    fail(false);
+    const { container } = await show({ orKey: true });
+    await vi.waitFor(() => expect(container).toHaveTextContent(/^Luna luna@example\.com$/));
   });
 });
 
@@ -121,6 +146,16 @@ describe("the places that show an address", () => {
       if (/\.nip05\b/.test(rest)) printed.push(file);
     }
     expect(printed).toEqual([]);
+  });
+
+  it("show the key where there is no address and somebody is picked: two people can have one name", () => {
+    const PICKER =
+      /\/(AlbumDetail|CreateSpaceModal|DMSidebar|FeaturedArtistsInput|InviteGenerateModal|MembersTab|MentionAutocomplete|NewDMModal|UserSearchResultItem)\.tsx$/;
+    const uses = Object.entries(RAW)
+      .filter(([file]) => PICKER.test(file))
+      .flatMap(([file, text]) => [...text.matchAll(/<Nip05Handle\b[^>]*>/g)].map(([use]) => `${file}: ${use}`));
+    expect(uses).toHaveLength(10);
+    expect(uses.filter((use) => !use.includes(" orKey "))).toEqual([]);
   });
 
   it("are all of these", () => {

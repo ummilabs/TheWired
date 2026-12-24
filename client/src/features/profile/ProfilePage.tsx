@@ -684,6 +684,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
           <Nip05Handle
             pubkey={pubkey}
             nip05={profile.nip05}
+            whole
             className="mt-1 text-sm"
             fallback={<p className="mt-1 text-sm text-muted">The address in this profile could not be confirmed.</p>}
           />

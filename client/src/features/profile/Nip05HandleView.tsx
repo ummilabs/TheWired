@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 import { isOwnNip05Domain } from "@/lib/nip05Utils";
 import { useNip05Handle } from "@/lib/nip05State";
 
-export interface Nip05HandleProps {
+export interface Nip05HandleViewProps {
   pubkey: string;
   /** The profile's `nip05` as it came: only its sender's claim. */
   nip05: string | null | undefined;
@@ -12,21 +12,20 @@ export interface Nip05HandleProps {
   className?: string;
   /** Leave out the app's own domains, in a list where most rows have one. */
   short?: boolean;
-  /** With no address to show, the start of the key instead. */
-  orKey?: boolean;
+  /** Print a very long address whole too, where there is room for it. */
+  whole?: boolean;
   /** With no address to show, this instead. */
   fallback?: ReactNode;
 }
 
 /** Use it through `Nip05Handle`, which loads it. */
-export function Nip05HandleView({ pubkey, nip05, className, short, orKey, fallback = null }: Nip05HandleProps) {
+export function Nip05HandleView({ pubkey, nip05, className, short, whole, fallback }: Nip05HandleViewProps) {
   const handle = useNip05Handle(pubkey, nip05);
-  if (!handle) {
-    return orKey ? <span className={cn("block truncate text-muted", className)}>{pubkey.slice(0, 12)}...</span> : fallback;
-  }
-  const { address, shown, confirmed } = handle;
-  const at = Math.max(shown.indexOf("@"), 0);
-  const domain = shown.slice(at);
+  if (!handle) return fallback;
+  const { address, confirmed } = handle;
+  const text = whole ? address : handle.shown;
+  const at = Math.max(text.indexOf("@"), 0);
+  const domain = text.slice(at);
   return (
     <span
       className={cn("flex min-w-0 items-center gap-1 whitespace-normal text-muted", className)}
@@ -36,7 +35,7 @@ export function Nip05HandleView({ pubkey, nip05, className, short, orKey, fallba
           piece where that fits: "evil-" above "bank.com" reads as the bank.
           Never `truncate`, which cuts off the end of the domain. */}
       <span className="min-w-0 wrap-anywhere">
-        {shown.slice(0, at)}
+        {text.slice(0, at)}
         {!(short && isOwnNip05Domain(domain.slice(1))) && <span className="inline-block max-w-full">{domain}</span>}
       </span>
       {confirmed && (

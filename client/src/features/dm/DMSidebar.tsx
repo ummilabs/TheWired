@@ -377,7 +377,7 @@ const FriendItem = memo(function FriendItem({
         <span className="text-sm font-medium text-heading truncate block">
           {displayName}
         </span>
-        <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} className="text-[11px]" />
+        <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} orKey className="text-[11px]" />
       </div>
       <MessageCircle size={14} className="shrink-0 text-muted" />
     </button>
