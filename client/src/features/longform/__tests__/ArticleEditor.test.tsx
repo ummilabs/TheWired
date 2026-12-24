@@ -112,6 +112,16 @@ describe("ArticleEditor — publishing", () => {
     await waitFor(() => expect(onPublished).toHaveBeenCalled());
   });
 
+  it("does not sign an article the relay would refuse, says why, and keeps the text", async () => {
+    const { onPublished } = renderEditor({ seed: { title: "Long", content: "a".repeat(102_410) } });
+    fireEvent.click(screen.getByRole("button", { name: /publish/i }));
+    expect(await screen.findByText(/too long: 102,410 characters.*Shorten it by 10/)).toBeTruthy();
+    expect(signAndPublishMock).not.toHaveBeenCalled();
+    expect(onPublished).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTitle("Markdown"));
+    expect((screen.getByPlaceholderText(/Write your article here/i) as HTMLTextAreaElement).value).toHaveLength(102_410);
+  });
+
   it("prefills from an external seed (e.g. AI output) and publishes it", async () => {
     renderEditor({ seed: { title: "AI Title", content: "Body written by the assistant" } });
 
