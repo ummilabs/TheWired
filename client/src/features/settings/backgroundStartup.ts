@@ -1,7 +1,7 @@
 /**
  * Keeps the desktop app's native close handler informed, for as long as the
- * app runs. Loaded by `App` after the first paint: none of this is needed to
- * draw anything, so it stays out of the startup bundle.
+ * app runs. Loaded after the first paint (`app/afterStart.ts`): none of this is
+ * needed to draw anything, so it stays out of the startup bundle.
  *
  * The app can keep running after its window is closed, and a live microphone
  * with no window on screen is the risk in that. So besides the person's
