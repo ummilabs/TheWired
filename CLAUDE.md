@@ -254,6 +254,13 @@ A notification is raised by dispatching `addNotification` (`notificationSlice`) 
 - **Sound**: the system sound rides the banner (`systemSound()` per platform); with the window in front or banners off, loud entries play a short WebAudio chime instead, at most one per 2 s.
 - **Permissions go in two files.** Anything the webview calls on a plugin or a window must be granted in `capabilities/default.json` (the `tauri dev` origin) and in `capabilities/localhost.json` (the built app's origin), or it works in development and is refused in a release build. `ipc_acl_tests.rs` checks the notification ones.
 
+### Direct Messages (Client)
+`features/dm/` and `dmSlice`. What goes over the wire and when is fixed in `docs/DM_WIRE_CONTRACT.md`; other clients follow it too, so a change of behaviour starts there.
+- **A change to a sent message (edit, delete, reaction, its removal) goes out through `sendChange`** (`dmService.ts`). It follows the relays' answers, marks the message when none took the change ("Edit not sent", with Try again), and gives the change the expiration of its message.
+- **Edits are ordered by when they were written, never by when they arrive**, and a delete is final (`applyDMControl`).
+- **A message is read when it can be seen, not when its conversation is open.** Only `DMConversation` dispatches `markConversationRead`: window in front, list at its newest message. The unread count, the bell and read receipts all follow from it.
+- **A disappearing message takes every copy of its text along.** `pruneExpiredDMs` runs every ten seconds, in a hidden window too, and when the saved state is loaded. Anything new that keeps the text of a DM (a slice, a saved row, a banner) carries the message's `expiresAt` and lets go on that action.
+
 ### Project Notices (Client)
 Banners only the project can send, shown under the top bar and over the screens that have no shell (login, starting, updating). One signed kind-30078 document (`d` = `thewired:project_notices`) asked for at the app relay, with a static mirror behind it. Design, reasons and the sending tool: `docs/PROJECT_NOTICES.md`.
 - **The pin is the trust.** `PROJECT_NOTICE_KEYS` in `packages/shared-types/src/projectNotices.ts` (signing keys, and one recovery key that alone can revoke a signing key). A document is read only if its signature verifies against a pinned key; nothing fetched at run time may add one. While no key is pinned the feature does nothing: no request, no timer, no storage.
