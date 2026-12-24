@@ -22,6 +22,9 @@ function concurrencyForSigner(): number {
 
 /** How often `drained` looks again. */
 const CHECK_MS = 300;
+/** A wrap that does not come is given up after this many looks at an idle
+ *  queue (half a minute). */
+const MAX_LOOKS = 100;
 
 /**
  * Concurrency-limited queue for gift-wrap (kind:1059) decryption (audit #4/#25).
@@ -77,6 +80,13 @@ class DecryptQueue {
     const end = Date.now() + maxMs;
     do await new Promise((r) => setTimeout(r, CHECK_MS));
     while (this.active + this.queue.length > 0 && Date.now() < end);
+  }
+
+  /** Have all of these been opened? Waits for the ones on their way. */
+  async allOpened(ids: Iterable<string>, live: () => boolean): Promise<boolean> {
+    const done = () => [...ids].every((id) => this.opened.has(id));
+    for (let look = 0; look < MAX_LOOKS && live() && !done(); look++) await this.drained();
+    return done();
   }
 
   private pump(): void {

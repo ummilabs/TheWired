@@ -4,7 +4,7 @@
 // randomized up to two days back. On relays that speak negentropy we
 // reconcile `{kinds:[1059], "#p":[me]}` by event id instead, then REQ only the
 // wraps we don't have. Relays that answer NOTICE/NEG-ERR are skipped; the
-// since-window subscription in loginFlow remains the fallback for them.
+// since-window subscriptions in loginFlow remain the fallback for them.
 
 import { store } from "@/store";
 import { APP_RELAY_URL } from "@/lib/nostr/dmRelayList";
@@ -17,9 +17,6 @@ import { EVENT_KINDS } from "@/types/nostr";
 const CHUNK = 100;
 const RECONCILE_INTERVAL_MS = 15 * 60 * 1000;
 export const RECONCILE_INITIAL_DELAY_MS = 8_000;
-/** A wrap that was asked for and does not come is given up after this many
- *  looks at an idle queue (half a minute). */
-const MAX_LOOKS = 100;
 
 /** What we hold: wraps whose relay timestamp we know (rows since wire v1). */
 function localWrapItems(): Array<{ id: string; created_at: number }> {
@@ -42,15 +39,14 @@ async function readInbox(myPubkey: string, url: string, live: () => boolean): Pr
   // What is on its way already is not asked for again.
   await decryptQueue.drained();
   const { processedWrapIdSet } = store.getState().dm;
-  const isMissing = (id: string) => !decryptQueue.opened.has(id);
-  const need = result.need.filter((id) => !processedWrapIdSet[id] && isMissing(id));
+  const need = result.need.filter((id) => !processedWrapIdSet[id] && !decryptQueue.opened.has(id));
   for (let i = 0; i < need.length && live(); i += CHUNK) {
     const ids = need.slice(i, i + CHUNK);
     const subId = subscriptionManager.subscribe({ filters: [{ ids }], relayUrls: [url], priority: "alert" });
-    for (let look = 0; look < MAX_LOOKS && live() && ids.some(isMissing); look++) await decryptQueue.drained();
+    await decryptQueue.allOpened(ids, live);
     subscriptionManager.close(subId);
   }
-  return !need.some(isMissing);
+  return need.every((id) => decryptQueue.opened.has(id));
 }
 
 /** Start periodic reconciliation; returns a stop function. */
