@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
-import type { UnsignedEvent } from "@/types/nostr";
+import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 
 const h = vi.hoisted(() => ({
@@ -43,9 +43,11 @@ vi.mock("@/lib/db/musicStore", async (original) => ({
 }));
 
 import { store } from "@/store";
-import { addAlbum, addTrack, removeAlbum, removeTrack } from "@/store/slices/musicSlice";
+import { addAlbum, addTrack, removeAlbum, removeTrack, setHeldProjectKeys } from "@/store/slices/musicSlice";
 import { login, logout } from "@/store/slices/identitySlice";
 import { addSpace, removeSpace } from "@/store/slices/spacesSlice";
+import { getDB } from "@/lib/db/database";
+import { getEvent, putEvents } from "@/lib/db/eventStore";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
@@ -53,10 +55,10 @@ import { AlbumActionPanel } from "../AlbumActionPanel";
 import { TrackActionPanel } from "../TrackActionPanel";
 import { useDeleteMusic } from "../useDeleteMusic";
 
+const PUBLIC = "wss://public.example";
+const HOST = "wss://host.example";
 const connect = vi.spyOn(relayManager, "connect").mockReturnValue({} as never);
-vi.spyOn(relayManager, "getWriteRelays").mockReturnValue(
-  ["wss://public.example", APP_RELAY].map((url) => ({ url })) as never,
-);
+vi.spyOn(relayManager, "getWriteRelays").mockReturnValue([PUBLIC, APP_RELAY].map((url) => ({ url })) as never);
 
 const ME = "a".repeat(64);
 const sha = (n: number) => n.toString(16).padStart(64, "0");
@@ -97,7 +99,15 @@ const isHere = (r: MusicTrack | MusicAlbum) => {
   const { tracks, albums } = store.getState().music;
   return r.addressableId in tracks || r.addressableId in albums;
 };
+/** The releases a deletion names by address, and the events it names by id. */
 const named = (sent: { tags: string[][] }) => sent.tags.filter((t) => t[0] === "a").map((t) => t[1].split(":")[2]);
+const ids = (sent: { tags: string[][] }) => sent.tags.filter((t) => t[0] === "e").map((t) => t[1]);
+
+/** A version of a release that only the storage of this computer has. */
+const version = (slug: string, id: string, tags: string[][] = [], over: Partial<NostrEvent> = {}): NostrEvent => ({
+  id, pubkey: ME, kind: 31683, created_at: 1, tags: [["d", slug], ...tags], content: "", sig: "0", ...over,
+});
+const audio = (n: number) => ["imeta", `url ${AUDIO}/${sha(n)}`, "m audio/mpeg"];
 
 function hook() {
   const { result } = renderHook(() => useDeleteMusic(), {
@@ -126,12 +136,14 @@ beforeEach(() => {
   store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
 });
 
-afterEach(() => {
+afterEach(async () => {
   const { tracks, albums } = store.getState().music;
   for (const id of Object.keys(tracks)) store.dispatch(removeTrack(id));
   for (const id of Object.keys(albums)) store.dispatch(removeAlbum(id));
   store.dispatch(removeSpace("space-1"));
+  store.dispatch(setHeldProjectKeys({}));
   store.dispatch(logout());
+  await (await getDB()).clear("events");
 });
 
 describe("deleting a published release", () => {
@@ -198,24 +210,60 @@ describe("deleting a published release", () => {
 describe("where the deletion of a gated release goes", () => {
   const secret = track("unreleased-title", { visibility: "private" });
 
-  it("goes only to the relays that have it: its address gives the title away", async () => {
-    store.dispatch(addSpace({ id: "space-1", hostRelay: "wss://host.example", name: "S" } as never));
+  it("names it only to the relays that have it, because its address gives the title away", async () => {
+    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
     const members = track("members-only", { visibility: "space", spaceIds: ["space-1"] });
     put(secret, members);
     await hook().run((d) => d.deleteTrack(secret));
     await hook().run((d) => d.deleteTrack(members));
-    expect(h.sent.map((s) => s.relays)).toEqual([[APP_RELAY], [APP_RELAY, "wss://host.example"]]);
-    expect(connect.mock.calls.map(([url]) => url)).toEqual([APP_RELAY, APP_RELAY, "wss://host.example"]);
+    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
+      [["unreleased-title"], [APP_RELAY]],
+      [[], [PUBLIC]],
+      [["members-only"], [APP_RELAY, HOST]],
+      [[], [PUBLIC]],
+    ]);
+    expect(connect.mock.calls.map(([url]) => url)).toEqual([APP_RELAY, APP_RELAY, HOST]);
   });
 
-  it("goes to the public relays too when an earlier version was public", async () => {
+  it("tells the other relays the events they may have, by id", async () => {
+    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
+    const [first, moved] = [version("unreleased-title", "v1"), version("unreleased-title", "v2", [["h", "space-1"]])];
+    const other = version("something-else", "not-this");
+    await putEvents([first, { ...moved, created_at: 2 }, other]);
+    put(secret);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(h.sent.map((s) => [ids(s), s.relays])).toEqual([
+      [[secret.eventId], [APP_RELAY]],
+      [[secret.eventId, "v2", "v1"], [PUBLIC, HOST]],
+    ]);
+    expect(h.sent[1].tags.filter((t) => t[0] !== "e")).toEqual([["k", "31683"]]);
+    expect(connect).toHaveBeenCalledWith(HOST, "read+write");
+    expect([await getEvent("v1"), (await getEvent("not-this"))?.id]).toEqual([undefined, "not-this"]);
+  });
+
+  it("names no more events in one deletion than a relay takes", async () => {
+    await putEvents(Array.from({ length: 120 }, (_, i) => version("unreleased-title", `v${i}`, [], { created_at: i })));
+    put(secret);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(ids(h.sent[1])).toHaveLength(100);
+    expect(ids(h.sent[1]).slice(0, 2)).toEqual([secret.eventId, "v119"]);
+  });
+
+  it("goes everywhere when an earlier version was public", async () => {
     put(secret);
     h.deleteMusic.mockResolvedValueOnce(true);
     await hook().run((d) => d.deleteTrack(secret));
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
-      [["unreleased-title"], [APP_RELAY, "wss://public.example"]],
-    ]);
+    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([[["unreleased-title"], [APP_RELAY, PUBLIC]]]);
     expect(h.signWith).toHaveBeenCalledTimes(1);
+  });
+
+  it("also goes to the relay of a space that a public release was in before", async () => {
+    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
+    const open = track("open");
+    await putEvents([version("open", "v1", [["h", "space-1"]])]);
+    put(open);
+    await hook().run((d) => d.deleteTrack(open));
+    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([[["open"], [PUBLIC, APP_RELAY, HOST]]]);
   });
 
   it("names no other release to the public relays, also on a second try", async () => {
@@ -228,34 +276,34 @@ describe("where the deletion of a gated release goes", () => {
     const { run } = hook();
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(false);
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(true);
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
-      [["unreleased-title", "other", "private-project"], [APP_RELAY]],
-      [["unreleased-title"], ["wss://public.example", APP_RELAY]],
+    const events = [secret, other, project].map((r) => r.eventId);
+    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
+      [["unreleased-title", "other", "private-project"], events, [APP_RELAY]],
+      [["unreleased-title"], events, [PUBLIC]],
     ]);
   });
 
   it("sends nothing when the signer refuses that second deletion", async () => {
-    const other = track("other", { visibility: "private" });
-    const project = album("private-project", [secret, other], { visibility: "private" });
-    put(secret, other, project);
-    h.deleteMusic.mockResolvedValueOnce(true);
+    const demo = track("demo", { visibility: "private" });
+    put(demo);
     h.signWith
       .mockImplementationOnce(async (unsigned: UnsignedEvent) => ({ ...unsigned, id: "d".repeat(64), sig: "0" }))
       .mockRejectedValueOnce(new Error("refused"));
-    expect(await hook().run((d) => d.deleteAlbum(project, true))).toBe(false);
+    expect(await hook().run((d) => d.deleteTrack(demo))).toBe(false);
     expect(h.sent).toEqual([]);
-    expect([secret, other, project].map(isHere)).toEqual([true, true, true]);
+    expect(isHere(demo)).toBe(true);
   });
 
-  it("is a separate one for the public tracks of a private project", async () => {
-    const open = track("open");
+  it("is a separate one for the public tracks of a private project, which goes last", async () => {
     const hidden = track("hidden", { visibility: "private" });
-    const project = album("mixed", [open, hidden], { visibility: "private" });
-    put(open, hidden, project);
+    const open = track("open");
+    const project = album("mixed", [hidden, open], { visibility: "private" });
+    put(hidden, open, project);
     await hook().run((d) => d.deleteAlbum(project, true));
     expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
       [["open"], undefined],
       [["hidden", "mixed"], [APP_RELAY]],
+      [[], [PUBLIC]],
     ]);
   });
 });
@@ -283,8 +331,10 @@ describe("drafts and the files they use", () => {
     expect(isHere(draft)).toBe(false);
   });
 
-  it("asks the server to keep the files that a release which stays still uses", async () => {
-    const variant = (n: number, hash?: string) => ({ url: `${AUDIO}/${sha(n)}`, mimeType: "audio/mpeg", hash });
+  const lists = () => h.deleteMusic.mock.calls.map((call) => call[4]);
+  const variant = (n: number, hash?: string) => ({ url: `${AUDIO}/${sha(n)}`, mimeType: "audio/mpeg", hash });
+
+  it("names the files of a release, and those that a release which stays still uses", async () => {
     const song = track("song", { variants: [variant(1, sha(1)), variant(2, sha(2))], imageUrl: `${AUDIO}/${sha(3)}.jpg` });
     // A duplicated track names the audio by its URL alone.
     const draft = track("song-copy", { variants: [variant(1)] });
@@ -292,7 +342,7 @@ describe("drafts and the files they use", () => {
     put(song, draft, hidden);
     h.drafts.add(draft.eventId);
     await hook().run((d) => d.deleteTrack(song));
-    expect(h.deleteMusic.mock.calls[0][4]).toEqual([sha(1), sha(3)]);
+    expect(lists()).toEqual([{ keep: [sha(1), sha(3)], files: [sha(2)] }]);
 
     // Nothing is kept for what goes at the same time.
     h.deleteMusic.mockClear();
@@ -300,7 +350,76 @@ describe("drafts and the files they use", () => {
     const project = album("project", [one, two]);
     put(one, two, project);
     await hook().run((d) => d.deleteAlbum(project, true));
-    expect(h.deleteMusic.mock.calls.map((c) => c[4])).toEqual([[], [], []]);
+    expect(lists().map((l) => l.keep)).toEqual([[], [], []]);
+  });
+
+  it("lets somebody else's release keep a picture that it shows, but not my audio", async () => {
+    const song = track("song", { variants: [variant(1, sha(1))], imageUrl: `${AUDIO}/${sha(2)}` });
+    const THEM = "c".repeat(64);
+    put(song, { ...song, pubkey: THEM, addressableId: `31683:${THEM}:song`, eventId: "theirs" });
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()).toEqual([{ keep: [sha(2)], files: [sha(1)] }]);
+  });
+
+  it("keeps the files of my releases that are not on the screen but in the storage", async () => {
+    const song = track("song", { variants: [variant(1), variant(2), variant(3), variant(4)] });
+    put(song);
+    const SHARED = "b".repeat(64);
+    store.dispatch(setHeldProjectKeys({ [SHARED]: `33123:${SHARED}:project` }));
+    await putEvents([
+      version("draft", "draft", [audio(1)]),
+      version("shared-draft", "shared-draft", [audio(2)], { pubkey: SHARED }),
+      // It used the third file before it was edited.
+      version("edited", "edited-1", [audio(3)]),
+      version("edited", "edited-2", [audio(9)], { created_at: 2 }),
+      version("theirs", "theirs", [audio(4)], { pubkey: "c".repeat(64) }),
+    ]);
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()).toEqual([{ keep: [sha(1), sha(2)], files: [sha(3), sha(4)] }]);
+  });
+
+  it("keeps every file while one of my releases can't be read", async () => {
+    const song = track("song", { variants: [variant(1)] });
+    put(song);
+    // The shape of an encrypted text, which nobody here can decrypt.
+    const locked = btoa(`\x02${"x".repeat(98)}`);
+    await putEvents([version("locked", "locked", [["visibility", "private"]], { content: locked })]);
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()).toEqual([{ keep: "all", files: [] }]);
+
+    // What goes itself does not count.
+    h.deleteMusic.mockClear();
+    put(song);
+    const going = track("locked", { visibility: "private", variants: [variant(5)] });
+    put(going);
+    await hook().run((d) => d.deleteTrack(going));
+    expect(lists()).toEqual([{ keep: [], files: [sha(5)] }]);
+  });
+
+  it("names the files of earlier versions too, the newest first and no more than the server takes", async () => {
+    const song = track("song", { eventId: "now", variants: [variant(1)] });
+    put(song);
+    await putEvents([
+      version("song", "now", [audio(1)], { created_at: 50 }),
+      ...Array.from({ length: 30 }, (_, i) => version("song", `v${i}`, [audio(100 + i)], { created_at: i })),
+    ]);
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()[0].files).toEqual([sha(1), ...Array.from({ length: 19 }, (_, i) => sha(129 - i))]);
+  });
+
+  it("keeps every file when a list of those in use would be too long for the server", async () => {
+    const song = track("song", { variants: [variant(1)] });
+    put(song, track("best-of", { variants: Array.from({ length: 21 }, (_, i) => variant(100 + i)) }));
+    const before = Array.from({ length: 21 }, (_, i) => version("song", `v${i}`, [audio(100 + i)]));
+    await putEvents(before.slice(1));
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()[0]).toEqual({ keep: expect.arrayContaining([sha(101), sha(120)]), files: [sha(1)] });
+
+    h.deleteMusic.mockClear();
+    put(song);
+    await putEvents(before);
+    await hook().run((d) => d.deleteTrack(song));
+    expect(lists()[0]).toEqual({ keep: "all", files: [sha(1)] });
   });
 });
 
