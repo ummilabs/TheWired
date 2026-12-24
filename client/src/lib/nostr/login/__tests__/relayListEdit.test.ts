@@ -186,6 +186,13 @@ describe("saving the relay list", () => {
     expect(world.relay(INDEXER).copy(RELAY_LIST)!.content).toBe("a note");
   });
 
+  it("puts one tag in the place of two that name the same relay", async () => {
+    world.relay(INDEXER).hold(relayList(900, ["r", OWN, "read"], ["r", OWN, "write"], ["r", ALSO_OWN]));
+    await signIn();
+    expect(await save(([own, other]) => [{ ...own!, mode: "read" }, other!])).toBeNull();
+    expect(tagsOn(INDEXER)).toEqual([["r", OWN, "read"], ["r", ALSO_OWN]]);
+  });
+
   it("signs nothing that leaves no relay", async () => {
     world.relay(INDEXER).hold(relayList(900, ["r", OWN]));
     await signIn();
@@ -214,11 +221,6 @@ describe("unsaved edits, once the list has changed elsewhere", () => {
     ["one changed that is gone there", [read(OWN), ...relays(ALSO_OWN)], relays(ELSEWHERE), relays(ELSEWHERE)],
   ])("%s", (_name, wanted, newest, expected) => {
     expect(applyRelayEdits(newest, seen, wanted)).toEqual(expected);
-  });
-
-  it("take the place of every tag that names the relay", () => {
-    const newest = [...relays(OWN), { url: OWN, mode: "write" as const }, ...relays(ALSO_OWN)];
-    expect(applyRelayEdits(newest, seen, [read(OWN), ...relays(ALSO_OWN)])).toEqual([read(OWN), ...relays(ALSO_OWN)]);
   });
 
   it("are the same again on the list that has them", () => {

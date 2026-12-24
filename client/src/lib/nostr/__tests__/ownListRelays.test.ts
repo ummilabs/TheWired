@@ -169,6 +169,7 @@ describe("reading a list", () => {
     world.relay(OWN).hold(list(200, "ann"));
     const away = world.relay(ALSO_OWN).hold(list(100, "ann", "bob"));
     away.thinksFor = 1_000;
+    await pass(100); // connected
     const saving = over(add("cy"));
     await pass(500);
     away.lag = 800; // it takes its time to come back
