@@ -21,7 +21,8 @@ export type ProfileTabKey =
   | "media"
   | "reads"
   | "music"
-  | "showcase";
+  | "showcase"
+  | "saved";
 
 /** Page counts mirror the per-tab pagination in `useProfileFeed`. */
 export interface ProfileFeedPages {

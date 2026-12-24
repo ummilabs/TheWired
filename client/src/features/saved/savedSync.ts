@@ -73,6 +73,13 @@ const MAX_AHEAD_S = 15 * 60;
 const KEPT = `own_list:${SAVED_LIST_KIND}`;
 
 const norm = (url: string) => normalizeRelayUrl(url) ?? url;
+
+/** The relays the person has not turned off, each once. */
+export function withoutDisabled(urls: string[], disabled: string[]): string[] {
+  const off = new Set(disabled.map(norm));
+  return [...new Set(urls.map(norm))].filter((url) => !off.has(url));
+}
+
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 const isAhead = (list: NostrEvent) => list.created_at > nowSeconds() + MAX_AHEAD_S;
 
@@ -125,11 +132,10 @@ function listRelays(): { own: string[]; home: string[]; others: string[] } {
   const { relays, identity } = store.getState();
   const serving = (urls: readonly string[]) => urls.map(norm).filter((url) => !INDEXER_URL_SET.has(url));
   const own = serving(identity.relayList.filter((r) => r.mode !== "read").map((r) => r.url));
-  const home = new Set([norm(APP_RELAY), ...(own.length > 0 ? own : serving(BOOTSTRAP_RELAYS))]);
-  const others = serving(relayManager.getWriteRelays().map((c) => c.url)).filter((url) => !home.has(url));
-  const off = new Set(relays.disabledRelays.map(norm));
-  const isOn = (url: string) => !off.has(url);
-  return { own, home: [...home].filter(isOn), others: others.filter(isOn) };
+  const home = [norm(APP_RELAY), ...(own.length > 0 ? own : serving(BOOTSTRAP_RELAYS))];
+  const others = serving(relayManager.getWriteRelays().map((c) => c.url)).filter((url) => !home.includes(url));
+  const { disabledRelays } = relays;
+  return { own, home: withoutDisabled(home, disabledRelays), others: withoutDisabled(others, disabledRelays) };
 }
 
 /** Until login has looked for the person's relay list, nobody knows where the

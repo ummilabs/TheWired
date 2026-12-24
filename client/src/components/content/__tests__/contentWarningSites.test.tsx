@@ -10,7 +10,12 @@ import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import type { NostrEvent } from "@/types/nostr";
 
-const fixture = vi.hoisted(() => ({ event: null as NostrEvent | null, media: [] as NostrEvent[], ids: [] as string[] }));
+const fixture = vi.hoisted(() => ({
+  event: null as NostrEvent | null,
+  media: [] as NostrEvent[],
+  ids: [] as string[],
+  saved: { items: [] as { key: string }[], pending: new Map() },
+}));
 
 // Names and replies are looked up over relays: these tests stay off the network.
 vi.hoisted(() => {
@@ -41,6 +46,11 @@ vi.mock("@/features/spaces/useFeedPagination", () => ({
 }));
 vi.mock("@/features/spaces/FeedToolbar", () => ({ FeedToolbar: () => null }));
 vi.mock("@/features/profile/NoteComposer", () => ({ NoteComposer: () => null }));
+vi.mock("@/features/saved/savedStore", () => ({
+  useSaved: () => fixture.saved,
+  refreshSaved: () => {},
+  peekSaved: () => {},
+}));
 
 import { EmbeddedNote } from "../EmbeddedNote";
 import { imageCache } from "@/lib/cache/imageCache";
@@ -58,6 +68,7 @@ import { NoteCard } from "@/features/profile/NoteCard";
 import { MediaFeed } from "@/features/spaces/MediaFeed";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
+import { SavedTab } from "@/features/saved/SavedTab";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
 import { addEvent, indexChatMessage, indexEditedMessage, indexReel, indexReply } from "@/store/slices/eventsSlice";
 
@@ -244,6 +255,19 @@ describe("content warning at each call site", () => {
     expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
     expectCovered();
     expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
+  });
+
+  it("saved note and article, each on its own", () => {
+    const store = createTestStore();
+    const note = flagged(1);
+    const article = flagged(30023, [["d", "c"], ["title", "hidden words"], ["image", `https://${HOST}/c.png`]]);
+    for (const e of [note, article]) store.dispatch(addEvent(e));
+    fixture.saved.items = [{ key: `e:${note.id}` }, { key: `a:30023:${article.pubkey}:c` }];
+    const page = { scrollParent: document.body, feedRef: null, listKey: "saved", initialAnchor: null };
+    renderWithProviders(inList(<SavedTab virtual={page} />), { store });
+    expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(2);
+    expectCovered();
+    expect(screen.getAllByRole("button", { name: "Show" })).toHaveLength(1);
   });
 
   const chat = {

@@ -34,6 +34,7 @@ import {
   Music2,
   BrainCircuit,
   PenSquare,
+  Bookmark,
 } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Avatar } from "../../components/ui/Avatar";
@@ -70,16 +71,23 @@ import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSli
 import { useAskAI } from "../ai/context/useAskAI";
 import { buildProfileContext } from "../ai/context/aiContext";
 import { useProfileSettings } from "./useProfileSettings";
-import { readProfileView, writeProfileView } from "./profileFeedViewState";
+import { readProfileView, writeProfileView, type ProfileTabKey } from "./profileFeedViewState";
 import type { ProfileTab } from "./profileSettings";
 import type { ProfileFeedItem } from "./useProfileNotes";
 import type { LongFormArticle } from "../../types/media";
 import { createLogger, shortKey } from "../../lib/debug/logger";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
+import { PanelLoading } from "@/components/ui/LazyFallbacks";
+import { lazyView } from "@/components/ui/lazyView";
 
 const feedLog = createLogger("feed");
 
-type Tab = "notes" | "reposts" | "replies" | "media" | "reads" | "music" | "showcase";
+type Tab = ProfileTabKey;
+
+const SavedTab = lazyView(
+  () => import("../saved/SavedTab").then((m) => ({ default: m.SavedTab })),
+  <PanelLoading label="Loading saved items" />,
+);
 
 interface ProfilePageProps {
   pubkey: string;
@@ -93,7 +101,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const [searchParams] = useSearchParams();
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>(() =>
-    initialProfileTab(searchParams.get("section"), readProfileView(pubkey)?.activeTab as ProfileTab | undefined),
+    initialProfileTab(searchParams.get("section"), readProfileView(pubkey)?.activeTab),
   );
   const feed = useProfileFeed(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
@@ -351,9 +359,10 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       : null,
   };
 
-  // Own profile always shows all tabs; other profiles respect their display settings
+  // Own profile always shows all tabs, and what the person saved, which nobody
+  // else sees; other profiles respect their display settings
   const tabs = isMe
-    ? allTabs
+    ? [...allTabs, { id: "saved" as const, label: "Saved", icon: Bookmark, count: undefined }]
     : allTabs.filter((t) => profileDisplaySettings.visibleTabs.includes(t.id as ProfileTab));
 
   return (
@@ -733,8 +742,9 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       </div>
 
 
-      {/* Tab bar */}
-      <div className="flex border-b border-border">
+      {/* Tab bar. Wraps where it does not fit: beside the open right panel the
+          last tabs would otherwise be out of sight. */}
+      <div className="flex flex-wrap border-b border-border">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           return (
@@ -864,6 +874,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             />
           </>
         )}
+        {activeTab === "saved" && isMe && <SavedTab key={pubkey} virtual={virtual} />}
         {activeTab === "music" && <ProfileMusicTab pubkey={pubkey} />}
         {activeTab === "showcase" && <ProfileShowcaseTab pubkey={pubkey} />}
       </div>

@@ -377,6 +377,26 @@ describe("the encrypted-space codec stays out of the startup bundle", () => {
   });
 });
 
+describe("the saved list stays out of the startup bundle", () => {
+  const FEATURE = (rel: string) => rel.startsWith("features/saved/");
+  const LOADER = "features/saved/LazySaveControls.tsx";
+
+  it("the rest of the app imports only the loader of its controls statically", () => {
+    expect(offenders((s) => /\/saved\/(?!LazySaveControls$)/.test(s), FEATURE)).toEqual([]);
+  });
+
+  it("the loader brings in nothing of it", () => {
+    const loader = FILES.find((f) => f.rel === LOADER);
+    expect(loader).toBeDefined();
+    expect(staticValueImports(loader!.text).filter((imp) => /^\.\/|\/saved\//.test(imp.spec))).toEqual([]);
+    expect(dynamicImports(loader!.text)).toEqual(["./SaveControls"]);
+  });
+
+  it("the tab is loaded in one place: the profile page", () => {
+    expect(dynamicOffenders((s) => /(^|\/)SavedTab$/.test(s), (rel) => rel === "features/profile/ProfilePage.tsx")).toEqual([]);
+  });
+});
+
 describe("project notices stay out of the startup bundle", () => {
   // The banner, the store, the fetch and the shared contract behind them are
   // one lazy chunk, loaded by `ProjectNotices` (app/lazyRoutes.tsx). The
