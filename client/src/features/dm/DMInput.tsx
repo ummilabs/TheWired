@@ -99,11 +99,17 @@ export function DMInput({
   const mentionMapRef = useRef<Map<string, string>>(new Map());
   const customEmojiMapRef = useRef<Map<string, string>>(new Map());
 
-  // Pre-fill input when entering edit mode
+  // An edit borrows the box. However it ends, its text goes with it, and what
+  // was typed before comes back: Enter must never send it as a new message.
+  const typedBefore = useRef<string | null>(null);
   useEffect(() => {
     if (editingMessage) {
+      typedBefore.current ??= value;
       setValue(editingMessage.editedContent ?? editingMessage.content);
       requestAnimationFrame(() => textareaRef.current?.focus());
+    } else if (typedBefore.current !== null) {
+      setValue(typedBefore.current);
+      typedBefore.current = null;
     }
   }, [editingMessage]);
 
