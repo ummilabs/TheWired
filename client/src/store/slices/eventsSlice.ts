@@ -122,6 +122,15 @@ function indexAddress(state: EventsState, event: NostrEvent) {
   if (!current || isNewerEvent(event, current)) state.addrIndex[address] = event.id;
 }
 
+/** Add an event, or update it in place: the unsorted adapter's upsert puts a new
+ *  object there even when nothing differs, which re-renders the event's views. */
+function storeEvent(state: EventsState, event: NostrEvent) {
+  const known = state.entities[event.id];
+  if (known) Object.assign(known, event);
+  else eventsAdapter.addOne(state, event);
+  indexAddress(state, event);
+}
+
 /** Remove entities. An address whose newest version goes falls back to the
  *  newest one left, which takes one scan however many addresses are affected. */
 function removeEntities(state: EventsState, ids: string[]) {
@@ -152,12 +161,10 @@ export const eventsSlice = createSlice({
   initialState,
   reducers: {
     addEvent(state, action: PayloadAction<NostrEvent>) {
-      eventsAdapter.upsertOne(state, action.payload);
-      indexAddress(state, action.payload);
+      storeEvent(state, action.payload);
     },
     addEvents(state, action: PayloadAction<NostrEvent[]>) {
-      eventsAdapter.upsertMany(state, action.payload);
-      for (const event of action.payload) indexAddress(state, event);
+      for (const event of action.payload) storeEvent(state, event);
     },
     removeEvent(state, action: PayloadAction<string>) {
       removeEntities(state, [action.payload]);
@@ -441,8 +448,8 @@ export const eventsSlice = createSlice({
 
 export const eventsSelectors = eventsAdapter.getSelectors();
 
-/** The newest loaded event at a `kind:pubkey:d` address (`d` is empty for a
- *  replaceable kind). The author is part of the address, so an event someone
+/** The newest loaded event at a `kind:pubkey:d` address (`d` is empty when
+ *  the event has no `d` tag). The author is part of the address, so an event someone
  *  else published under the same `d` is never returned. */
 export function selectEventByAddress(events: EventsState, address: string): NostrEvent | undefined {
   return events.entities[events.addrIndex[address]];

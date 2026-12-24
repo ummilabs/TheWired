@@ -407,13 +407,15 @@ describe("the whole event map stays out of components", () => {
     eager: true,
   }) as Record<string, string>;
   // `useAppSelector((s) => s.events)`, `… => s.events.entities)`, `selectAll(…)`.
-  const WHOLE_MAP = /useAppSelector\(\s*\(?(\w+)\)?\s*=>\s*(?:\1\.events(?:\.entities)?\s*[,)]|eventsSelectors\.select(?:All|Entities)\b)/;
+  const WHOLE_MAP = /useAppSelector\(\s*\(?(\w+)(?:\s*:\s*\w+)?\)?\s*=>\s*(?:\{\s*return\s+)?(?:\1\.events(?:\.entities)?\s*[,;)}]|eventsSelectors\.select(?:All|Entities)\b)/;
 
   it("recognises the shapes it looks for", () => {
     for (const bad of [
       "useAppSelector((s) => s.events)",
       "useAppSelector((state) => state.events.entities)",
       "useAppSelector((s) => s.events.entities, shallowEqual)",
+      "useAppSelector((s: RootState) => s.events.entities)",
+      "useAppSelector((s) => { return s.events; })",
       "useAppSelector((s) => eventsSelectors.selectAll(s.events))",
     ]) expect(bad).toMatch(WHOLE_MAP);
     expect("useAppSelector((s) => s.events.entities[id])").not.toMatch(WHOLE_MAP);

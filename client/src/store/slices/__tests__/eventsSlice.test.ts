@@ -401,6 +401,18 @@ describe("eventsSlice — removeManyEvents (B2)", () => {
   });
 });
 
+describe("eventsSlice — an event delivered again", () => {
+  it("keeps the stored object, so views of it do not re-render", () => {
+    const store = createTestStore();
+    const event = makeEvent({ id: "a" });
+    store.dispatch(addEvent(event));
+    const before = store.getState().events.entities;
+    store.dispatch(addEvent(event));
+    store.dispatch(addEvents([event]));
+    expect(store.getState().events.entities).toBe(before);
+  });
+});
+
 describe("eventsSlice — address index", () => {
   const AUTHOR = "a".repeat(64);
   const ADDRESS = `30023:${AUTHOR}:slug`;

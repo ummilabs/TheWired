@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { resolveRelaySet } from "../spaces/relaySet";
 import { addEvent, indexChatMessage, hideMessage, removeChatMessage, removeEvent, indexEditedMessage } from "../../store/slices/eventsSlice";
@@ -286,8 +286,21 @@ export function useChat() {
     [pubkey, activeSpaceId, activeChannelId, relayTargets, encrypted, dispatch],
   );
 
+  // Edit goes away on time: the list does not re-render on its own, so a timer
+  // renews `canEdit` when the next own message leaves the window.
+  const [expiries, setExpiries] = useState(0);
+  useEffect(() => {
+    const now = Math.floor(Date.now() / 1000);
+    const next = messages.find(({ event }) => event.pubkey === pubkey && now - event.created_at <= EDIT_WINDOW_SECONDS);
+    if (!next) return;
+    const expiresAt = (next.event.created_at + EDIT_WINDOW_SECONDS + 1) * 1000;
+    const timer = setTimeout(() => setExpiries((n) => n + 1), expiresAt - Date.now());
+    return () => clearTimeout(timer);
+  }, [messages, pubkey, expiries]);
+
   /** Check if an event is within the edit window (chat messages only —
-   *  NIP-88 polls have no edit semantics) */
+   *  NIP-88 polls have no edit semantics). Changes with `expiries`, so rows
+   *  that memoize on it ask again. */
   const canEdit = useCallback(
     (event: NostrEvent) => {
       if (event.kind !== EVENT_KINDS.CHAT_MESSAGE) return false;
@@ -295,7 +308,7 @@ export function useChat() {
       const age = Math.floor(Date.now() / 1000) - event.created_at;
       return age <= EDIT_WINDOW_SECONDS;
     },
-    [pubkey],
+    [pubkey, expiries],
   );
 
   return {
