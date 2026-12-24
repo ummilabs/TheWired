@@ -436,11 +436,14 @@ async fn handle_event(
         return vec![ok_frame(&event.id, false, &reason)];
     }
 
-    // Mass mentions (`RELAY_MAX_P_TAGS`), and `e`/`p` values the relay would
-    // act on that are not ids or keys. Read from the event alone, like the
-    // limits above.
+    // Mass mentions (`RELAY_MAX_P_TAGS`), `e`/`p` values the relay would act
+    // on that are not ids or keys, more spaces than one event may name, and
+    // music proposals and notes that do not say which release they are about.
+    // Read from the event alone, like the limits above.
     if let Some(reason) = crate::nostr::event::p_tag_violation(&event, state.config.max_p_tags)
         .or_else(|| crate::nostr::event::hex_tag_violation(&event))
+        .or_else(|| crate::nostr::membership_gate::h_tag_violation(&event))
+        .or_else(|| crate::music::kinds::reference_violation(&event))
     {
         return vec![ok_frame(&event.id, false, &reason)];
     }
@@ -721,25 +724,8 @@ async fn handle_event(
     }
 
     // Distinct h tags, in tag order. Multi-space events (music) may list
-    // several; each is resolved once below.
+    // several, at most MAX_H_TAGS; each is resolved once below.
     let h_tags = distinct_h_tags(&event);
-
-    // Cap BEFORE any per-tag DB work: both the hosted-only check below and the
-    // membership gate do one lookup per distinct h tag, so an event carrying
-    // hundreds of them would otherwise fan out that many queries before being
-    // rejected. The pure gate applies the same cap for its unit tests.
-    if h_tags.len() > crate::nostr::membership_gate::MAX_H_TAGS {
-        tracing::info!(
-            pubkey = log_prefix(&event.pubkey),
-            h_tags = h_tags.len(),
-            kind = event.kind,
-            "Rejected publish: too many h tags",
-        );
-        return vec![format!(
-            r#"["OK","{}",false,"invalid: too many h tags"]"#,
-            event.id
-        )];
-    }
 
     // SECURITY: a restricted relay (embedded/personal, possibly publicly
     // tunneled) is NOT a general-purpose relay — it only stores content for the
