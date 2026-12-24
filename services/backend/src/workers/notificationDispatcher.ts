@@ -4,7 +4,7 @@ import {
   pushSubscriptions,
   pushDevices,
 } from "../db/schema/notifications.js";
-import { eq, and, asc, desc, lt, lte, gt, or, isNull, isNotNull, sql, inArray } from "drizzle-orm";
+import { eq, and, asc, desc, lt, lte, gt, or, isNull, isNotNull, sql, inArray, notInArray } from "drizzle-orm";
 import { config } from "../config.js";
 import * as webPush from "web-push";
 import { isAllowedPushEndpoint } from "../services/pushService.js";
@@ -19,6 +19,7 @@ import {
 import {
   createExpoSender,
   SEND_TIMEOUT_MS,
+  isSendTimeout,
   DEVICE_NOT_REGISTERED,
   type ExpoChannel,
   type ExpoPushMessage,
@@ -30,7 +31,8 @@ import {
  *  dropped unsent. Comfortably above the 30 s poll and any transient retry. */
 export const QUEUE_TTL_MS = 15 * 60 * 1000;
 /** Tries per row, the first included. With the waits below the last one comes
- *  well inside QUEUE_TTL_MS. */
+ *  well inside QUEUE_TTL_MS. A push whose request timed out may have arrived:
+ *  it is tried once more and no further. */
 export const MAX_ATTEMPTS = 5;
 /** The wait after a failed try: 30 s, then 1, 2 and 4 minutes. */
 export const RETRY_BASE_MS = 30 * 1000;
@@ -280,12 +282,48 @@ async function unreadPerDevice(pubkey: string): Promise<Map<string, { dm: number
   return new Map(rows.map((r) => [r.token, { dm: Number(r.dm) || 0, other: Number(r.other) || 0 }]));
 }
 
-/** Ask for a pass when the next waiting row (a retry, or one held by a send
- *  window) falls due, instead of leaving it to the 30 s tick. Asked at the end
- *  of every pass, so an earlier kick never loses a later one. A row that fell
- *  due while the pass was still sending to other people counts too. */
-async function wakeForNextDue(nowMs: number): Promise<void> {
+/** A Redis write that must not decide what happens to a push, least of all one
+ *  that has already gone out. A full Redis refuses writes and still answers reads: if one of
+ *  these stopped the pass, the row would stay unsent and be pushed again by
+ *  every pass after it. Resolves false when the write failed. */
+async function noted(what: string, write: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await write();
+    return true;
+  } catch (err) {
+    console.error(`[notifications] could not record ${what}:`, (err as Error).message);
+    return false;
+  }
+}
+
+/** Ask for a pass when the next waiting row falls due, instead of leaving it
+ *  to the 30 s tick. Asked at the end of every pass, so an earlier kick never
+ *  loses a later one, and a row that fell due while the pass was still sending
+ *  to other people counts too.
+ *
+ *  `seen`: the rows this pass read. One it did not read and that has no time
+ *  to wait for was queued meanwhile, and its own kick may have given up on the
+ *  lock this pass held: it is due as soon as that kick was. A row the pass did
+ *  read never counts here, so no row can keep passes going by staying unsent. */
+async function wakeForNextDue(nowMs: number, seen: string[]): Promise<void> {
   if (!kickScheduler) return;
+  const [fresh] = await db
+    .select({ type: notificationQueue.type, createdAt: notificationQueue.createdAt })
+    .from(notificationQueue)
+    .where(
+      and(
+        eq(notificationQueue.sent, false),
+        isNull(notificationQueue.nextAttemptAt),
+        ...(seen.length > 0 ? [notInArray(notificationQueue.id, seen)] : []),
+      ),
+    )
+    .orderBy(sql`(${notificationQueue.type} = 'dm') DESC`, asc(notificationQueue.createdAt))
+    .limit(1);
+  if (fresh) {
+    const kick = fresh.type === "dm" ? DM_DISPATCH_KICK_MS : DISPATCH_KICK_MS;
+    const left = (fresh.createdAt?.getTime() ?? 0) + kick - nowMs;
+    requestDispatchSoon(Math.min(kick, Math.max(0, left)));
+  }
   const [next] = await db
     .select({ at: notificationQueue.nextAttemptAt })
     .from(notificationQueue)
@@ -299,8 +337,9 @@ async function wakeForNextDue(nowMs: number): Promise<void> {
 export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
   try {
-    const stats = await runPass(deps);
-    await wakeForNextDue(now());
+    const seen: string[] = [];
+    const stats = await runPass(deps, seen);
+    await wakeForNextDue(now(), seen);
     return stats;
   } catch (err) {
     requestDispatchSoon(FAILED_PASS_WAIT_MS);
@@ -308,7 +347,8 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   }
 }
 
-async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
+/** `seen` is filled with the ids of the rows the pass read. */
+async function runPass(deps: DispatchDeps, seen: string[]): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
   const redis = getRedis();
   const stats: DispatchStats = { sent: 0, expired: 0, pruned: 0, deferred: 0 };
@@ -328,6 +368,7 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
     .orderBy(sql`(${notificationQueue.type} = 'dm') DESC`, notificationQueue.createdAt)
     .limit(BATCH_LIMIT);
   if (pending.length === 0) return stats;
+  seen.push(...pending.map((r) => r.id));
 
   /** `delivered: false` retires a row nothing was sent for (expired,
    *  suppressed, nobody to tell): sent = true so it is never retried, but
@@ -382,7 +423,7 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
   //     its group. Otherwise, after an outage, each of ten likes would come
   //     back on its own schedule as a push of its own, older ones after newer
   //     ones. Being taken along costs a row no try: if this fails too, it
-  //     keeps its own time.
+  //     keeps its own time (unless the request times out, see 5).
   const early = new Set<string>();
   const waiting =
     live.length === 0
@@ -458,14 +499,21 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
     if (isDmGroup && group.some((r) => r.attempts === 0)) {
       const recent = Number(await redis.get(dmBurstKey(pubkey))) || 0;
       const gateSec = recent >= DM_BURST_PUSHES ? DM_SEND_GATE_BUSY_SEC : DM_SEND_GATE_SEC;
-      const open = await redis.set(dmSentKey(pubkey), "1", "EX", gateSec, "NX");
-      if (open !== "OK") {
+      // A gate that cannot be written is open: better a push without one than
+      // no dm to anybody until Redis has room again.
+      let shut = false;
+      await noted("a dm send window", async () => {
+        shut = (await redis.set(dmSentKey(pubkey), "1", "EX", gateSec, "NX")) !== "OK";
+      });
+      if (shut) {
         const left = await redis.pttl(dmSentKey(pubkey));
         await holdFresh(left > 0 ? left : gateSec * 1000);
       } else {
         // Sliding: the count only clears after DM_BURST_WINDOW_SEC without a
         // dm push to this recipient.
-        await redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec();
+        await noted("a dm push", () =>
+          redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec(),
+        );
       }
     }
     // Every other collapse group: one push per GROUP_SEND_GATE_SEC.
@@ -490,7 +538,14 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
     const took: Array<{ target: string; rows: QueueRow[] }> = [];
     /** Rows a target failed to take this pass. */
     const failed = new Set<string>();
-    const fail = (missed: QueueRow[]) => missed.forEach((r) => failed.add(r.id));
+    /** …and of those, the ones whose request timed out: it may have arrived. */
+    const unsure = new Set<string>();
+    const fail = (missed: QueueRow[], err?: unknown) => {
+      for (const r of missed) {
+        failed.add(r.id);
+        if (isSendTimeout(err)) unsure.add(r.id);
+      }
+    };
     /** A target reported an error this pass (recorded per account): keep it. */
     let deviceError = false;
 
@@ -539,7 +594,7 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
             .delete(pushSubscriptions)
             .where(and(eq(pushSubscriptions.pubkey, sub.pubkey), eq(pushSubscriptions.endpoint, sub.endpoint)));
         } else {
-          fail(missed);
+          fail(missed, err);
           deviceError = true;
           notificationSendFailures.inc({ channel: "webpush", reason: "send_error" });
           const message = err?.statusCode ? `HTTP ${err.statusCode}` : (err as Error)?.message;
@@ -618,44 +673,49 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
           ...(isDm ? { categoryId: "dm" } : {}),
         };
       });
+      let tickets: Awaited<ReturnType<ExpoSender["send"]>> = [];
       try {
-        const tickets = await deps.sender.send(messages);
-        for (let i = 0; i < tickets.length; i++) {
-          const ticket = tickets[i];
-          const { device, missed } = outbox[i];
-          const token = device.token;
-          if (ticket.status === "ok") {
-            took.push({ target: token, rows: missed });
-            notificationPushesSent.inc({ channel: "expo" });
-            if (ticket.id) {
-              const entry: TicketEntry = { id: ticket.id, token, pubkey, at: now() };
-              await redis.lpush(TICKETS_KEY, JSON.stringify(entry));
-            }
-          } else if (ticket.details?.error === DEVICE_NOT_REGISTERED) {
-            notificationSendFailures.inc({ channel: "expo", reason: "device_not_registered" });
-            await pushService.deleteToken(token);
-            await pushService.recordDeliveryError(pubkey, DEVICE_NOT_REGISTERED, ticket.message);
-            deviceError = true;
-            stats.pruned++;
-          } else {
-            // Remembered per account so You → Notifications can show it: an
-            // InvalidCredentials ticket (no APNs key on the Expo project) is
-            // otherwise visible only here, in the server log.
-            console.error(`[notifications] expo ticket error for ${pubkey}: ${ticket.message}`);
-            notificationSendFailures.inc({ channel: "expo", reason: "ticket_error" });
-            await pushService.recordDeliveryError(pubkey, ticket.details?.error ?? "ticket_error", ticket.message);
-            deviceError = true;
-            fail(missed);
-          }
-        }
+        tickets = await deps.sender.send(messages);
       } catch (err) {
         console.error("[notifications] expo send failed:", (err as Error).message);
         notificationSendFailures.inc({ channel: "expo", reason: "request_failed" });
-        await pushService.recordDeliveryError(pubkey, "send_failed", (err as Error).message).catch(() => {});
         deviceError = true;
-        // Whatever has no ok ticket by now is tried again.
-        const done = new Set(took.map((t) => t.target));
-        for (const { device, missed } of outbox) if (!done.has(device.token)) fail(missed);
+        for (const { missed } of outbox) fail(missed, err);
+        await noted("a send error", () => pushService.recordDeliveryError(pubkey, "send_failed", (err as Error).message));
+      }
+      // Expo has answered for each device. What is written down about one
+      // must not make another look as if it had missed the push.
+      for (let i = 0; i < tickets.length; i++) {
+        const ticket = tickets[i];
+        const { device, missed } = outbox[i];
+        const token = device.token;
+        if (ticket.status === "ok") {
+          took.push({ target: token, rows: missed });
+          notificationPushesSent.inc({ channel: "expo" });
+          if (ticket.id) {
+            const entry: TicketEntry = { id: ticket.id, token, pubkey, at: now() };
+            await noted("a ticket", () => redis.lpush(TICKETS_KEY, JSON.stringify(entry)));
+          }
+        } else if (ticket.details?.error === DEVICE_NOT_REGISTERED) {
+          notificationSendFailures.inc({ channel: "expo", reason: "device_not_registered" });
+          await noted("a dead token", () => pushService.deleteToken(token));
+          await noted("a ticket error", () =>
+            pushService.recordDeliveryError(pubkey, DEVICE_NOT_REGISTERED, ticket.message),
+          );
+          deviceError = true;
+          stats.pruned++;
+        } else {
+          // Remembered per account so You → Notifications can show it: an
+          // InvalidCredentials ticket (no APNs key on the Expo project) is
+          // otherwise visible only here, in the server log.
+          console.error(`[notifications] expo ticket error for ${pubkey}: ${ticket.message}`);
+          notificationSendFailures.inc({ channel: "expo", reason: "ticket_error" });
+          await noted("a ticket error", () =>
+            pushService.recordDeliveryError(pubkey, ticket.details?.error ?? "ticket_error", ticket.message),
+          );
+          deviceError = true;
+          fail(missed);
+        }
       }
     }
 
@@ -666,27 +726,34 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
     // path, not delivery: a receipt-stage error (APNs refused an earlier
     // push) stays until an ok receipt.
     if (!deviceError && took.length > 0) {
-      await pushService.clearDeliveryError(pubkey, { stage: "ticket" });
+      await noted("a cleared error", () => pushService.clearDeliveryError(pubkey, { stage: "ticket" }));
     }
 
     if (took.length > 0) {
       // The window starts when a push actually went out.
-      if (windowKey) await redis.set(windowKey, "1", "EX", GROUP_SEND_GATE_SEC);
+      if (windowKey) await noted("a send window", () => redis.set(windowKey, "1", "EX", GROUP_SEND_GATE_SEC));
       const ttl = Math.ceil(QUEUE_TTL_MS / 1000) + 60;
       const multi = redis.multi();
       for (const { target, rows: got } of took) {
         for (const r of got) multi.sadd(pushedToKey(r.id), target).expire(pushedToKey(r.id), ttl);
       }
-      await multi.exec();
+      // Without the record a retry would go to the targets that took it as
+      // well, each time: a row somebody got is then done, and the target that
+      // missed it goes without.
+      if (!(await noted("who took a push", () => multi.exec()))) {
+        for (const { rows: got } of took) for (const r of got) failed.delete(r.id);
+      }
     }
 
     const done = group.filter((r) => !failed.has(r.id));
     await markSent(done.map((r) => r.id), true);
     stats.sent += done.length;
 
-    // Some target missed it: try again later, for that target only. The wait
-    // grows with each failure, so an outage is not met with every try at once.
-    const missing = group.filter((r) => failed.has(r.id) && !early.has(r.id));
+    // 5. Some target missed it: try again later, for that target only. The
+    //    wait grows with each failure, so an outage is not met with every try
+    //    at once. After a timeout the push may be on the phone already: the
+    //    row moves to its last try, also when it was only taken along.
+    const missing = group.filter((r) => failed.has(r.id) && (!early.has(r.id) || unsure.has(r.id)));
     await retire(missing.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS));
     for (const row of missing.filter((r) => r.attempts + 1 < MAX_ATTEMPTS)) {
       const tries = row.attempts + 1;
@@ -694,7 +761,10 @@ async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
       const end = (row.createdAt?.getTime() ?? now()) + QUEUE_TTL_MS;
       await db
         .update(notificationQueue)
-        .set({ attempts: tries, nextAttemptAt: new Date(Math.min(now() + retryDelayMs(tries, row.type), end)) })
+        .set({
+          attempts: unsure.has(row.id) ? MAX_ATTEMPTS - 1 : tries,
+          nextAttemptAt: new Date(Math.min(now() + retryDelayMs(tries, row.type), end)),
+        })
         .where(eq(notificationQueue.id, row.id));
       notificationRows.inc({ outcome: "retried" });
     }
