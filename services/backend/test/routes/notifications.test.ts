@@ -69,9 +69,18 @@ describe("/notifications/preferences", () => {
     expect((await get(LUNA.pubkey)).json().data.dndUntil).toBeNull();
   });
 
-  it("carries the reposts switch: off until a client sends it, and left alone by one that does not", async () => {
-    expect((await get(LUNA.pubkey)).json().data.reposts).toBe(false);
-    // A client that does not know the field makes the row: still off.
+  it("reposts is null, not false, until a client sends it", async () => {
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+    // A client that does not know the field makes the row, then changes it.
+    expect((await put(LUNA.pubkey, { reactions: true })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+    expect((await put(LUNA.pubkey, { zaps: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+  });
+
+  it("reposts comes back as sent, and is left alone by a client that does not send it", async () => {
+    // false on the row's first write is a choice, not "never sent".
+    expect((await put(LUNA.pubkey, { reposts: false })).statusCode).toBe(200);
     expect((await put(LUNA.pubkey, { reactions: true })).statusCode).toBe(200);
     expect((await get(LUNA.pubkey)).json().data.reposts).toBe(false);
     expect((await put(LUNA.pubkey, { reposts: true })).statusCode).toBe(200);

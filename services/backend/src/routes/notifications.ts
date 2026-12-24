@@ -20,7 +20,7 @@ const preferencesBody = z.object({
   mutedSpaces: z.array(z.string().min(1).max(128)).max(MAX_SPACE_MODES).optional(),
   replies: z.boolean().optional(),
   reactions: z.boolean().optional(),
-  /** Reposts of my notes; off until a client sends it. */
+  /** Reposts of my notes; null in the answer until a client sends it. */
   reposts: z.boolean().optional(),
   zaps: z.boolean().optional(),
   releases: z.boolean().optional(),
@@ -46,7 +46,7 @@ export const DEFAULT_PREFERENCES = {
   mutedSpaces: [] as string[],
   replies: true,
   reactions: true,
-  reposts: false,
+  reposts: null as boolean | null,
   zaps: true,
   releases: true,
   friendRequests: true,
@@ -133,7 +133,7 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
           mutedSpaces: body.mutedSpaces ?? [],
           replies: body.replies ?? true,
           reactions: body.reactions ?? true,
-          reposts: body.reposts ?? false,
+          reposts: body.reposts ?? null,
           zaps: body.zaps ?? true,
           releases: body.releases ?? true,
           friendRequests: body.friendRequests ?? true,

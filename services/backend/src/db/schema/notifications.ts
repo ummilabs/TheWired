@@ -91,9 +91,9 @@ export const notificationPreferences = appSchema.table("notification_preferences
   mutedSpaces: jsonb("muted_spaces").$type<string[]>().default([]),
   replies: boolean("replies").notNull().default(true),
   reactions: boolean("reactions").notNull().default(true),
-  /** Reposts of my notes. Off until a client sends it: a client that never
-   *  does has its own switch for them that we know nothing about. */
-  reposts: boolean("reposts").notNull().default(false),
+  /** Reposts of my notes. NULL = no client ever sent it: nothing is pushed,
+   *  as with false, but a client is told that this is not anybody's choice. */
+  reposts: boolean("reposts"),
   zaps: boolean("zaps").notNull().default(true),
   releases: boolean("releases").notNull().default(true),
   friendRequests: boolean("friend_requests").notNull().default(true),
