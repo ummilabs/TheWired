@@ -1,21 +1,20 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { join, resolve } from "node:path";
 import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
-import { createReadStream, createWriteStream } from "node:fs";
-import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { eq, and, desc, lt } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
 import { musicUploads } from "../db/schema/music.js";
 import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
-import { nanoid } from "../lib/id.js";
 import { verifyBlossomAuth } from "../middleware/blossomAuth.js";
 import { authorizeBlobRead, invalidateBlobScope } from "../services/blobReadAccess.js";
 import { isDenylisted, recordBlobOwner } from "../services/blobStore.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { blobDescriptorUrl, blobServePolicy, OCTET_STREAM, sniffBlobType } from "../lib/blobMime.js";
 import { recordUploadBytes, takeUploadSlot, uploadQuota } from "../lib/uploadGuard.js";
+import { spoolUpload } from "../lib/spoolUpload.js";
 import { z } from "zod";
 import { limitParam, nonNegativeInt, validate } from "../lib/validation.js";
 
@@ -56,6 +55,10 @@ function tooManyUploads(reply: FastifyReply, retryAfter: number, error: string) 
     .header("Retry-After", String(retryAfter))
     .header("X-Reason", error === "upload_rate_limited" ? "Upload rate exceeded" : "Daily upload quota exceeded")
     .send({ error });
+}
+
+function tooLarge(reply: FastifyReply) {
+  return reply.status(413).header("X-Reason", "File too large").send();
 }
 
 function denylisted(reply: FastifyReply) {
@@ -287,8 +290,9 @@ export async function blossomRoutes(server: FastifyInstance) {
     // Abuse guard: uploads per minute, then the day's byte quota.
     const slot = await takeUploadSlot(pubkey);
     if (!slot.ok) return tooManyUploads(reply, slot.retryAfter, "upload_rate_limited");
-    const quota = await uploadQuota(pubkey);
     const declaredLength = Number(request.headers["content-length"]);
+    if (declaredLength > MAX_BLOB_SIZE) return tooLarge(reply);
+    const quota = await uploadQuota(pubkey);
     if (quota.remaining <= 0 || (Number.isFinite(declaredLength) && declaredLength > quota.remaining)) {
       return tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
     }
@@ -310,33 +314,14 @@ export async function blossomRoutes(server: FastifyInstance) {
     // Ensure blob directory exists
     await mkdir(BLOB_DIR, { recursive: true });
 
-    // Stream body to temp file, compute SHA256
-    const tempPath = join(BLOB_DIR, `.tmp_${nanoid(16)}`);
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    let size = 0;
-
-    for await (const chunk of request.raw) {
-      size += chunk.length;
-      if (size > MAX_BLOB_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        return reply.status(413).header("X-Reason", "File too large").send();
-      }
-      if (size > quota.remaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        return tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
-      }
-      hash.update(chunk);
-      writeStream.write(chunk);
+    const limit = Math.min(MAX_BLOB_SIZE, quota.remaining);
+    const upload = await spoolUpload(request.raw, BLOB_DIR, limit);
+    if (!upload) {
+      return limit === MAX_BLOB_SIZE
+        ? tooLarge(reply)
+        : tooManyUploads(reply, quota.retryAfter, "upload_quota_exceeded");
     }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const { tempPath, sha256, size } = upload;
 
     // Validate declared hash matches computed hash
     if (declaredHash && declaredHash !== sha256) {
@@ -410,9 +395,7 @@ export async function blossomRoutes(server: FastifyInstance) {
     if (!/^\d+$/.test(declaredSize) || Number(declaredSize) === 0) {
       return reply.status(400).header("X-Reason", "Invalid X-Content-Length").send();
     }
-    if (Number(declaredSize) > MAX_BLOB_SIZE) {
-      return reply.status(413).header("X-Reason", "File too large").send();
-    }
+    if (Number(declaredSize) > MAX_BLOB_SIZE) return tooLarge(reply);
     // The same refusals PUT would give, before any bytes move.
     if (await isDenylisted(declaredHash)) {
       return reply.status(451).header("X-Reason", "Blob removed by moderation").send();

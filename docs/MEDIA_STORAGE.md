@@ -79,6 +79,10 @@ Our server:
 | `h` names a space that isn't backend-known with `space_mode` platform/decentralized | 422 `space_not_gateable` |
 | uploader isn't a member of the `h` space | 403 `not_a_member` |
 | per-pubkey rate or daily byte quota exceeded | 429 |
+| larger than `MAX_BLOB_SIZE`, declared or while it arrives | 413 |
+
+A body that is refused or breaks off leaves no file behind (`lib/spoolUpload.ts`,
+used by the music uploads too): only finished uploads count toward the quota.
 
 On success it records the uploader as an owner of the blob, in one of three states:
 `public` (an unscoped upload), `scoped` (+ a `blob_scopes(sha, space, pubkey)`

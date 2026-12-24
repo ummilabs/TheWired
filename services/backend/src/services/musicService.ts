@@ -1,8 +1,7 @@
-import { createHash } from "crypto";
-import { createWriteStream, existsSync } from "fs";
+import { existsSync } from "fs";
 import { mkdir, unlink, rename, rm } from "fs/promises";
 import { join, resolve } from "path";
-import { Readable } from "stream";
+import type { Readable } from "stream";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
 import type { Redis } from "ioredis";
 import { db } from "../db/connection.js";
@@ -22,6 +21,7 @@ import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
 import { MAX_COVER_BYTES, ensureCoverVariants, removeCoverVariants } from "../lib/coverVariants.js";
+import { spoolUpload, type SpooledUpload } from "../lib/spoolUpload.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 const MAX_AUDIO_SIZE = config.maxBlobSize;
@@ -65,6 +65,22 @@ export class UploadQuotaError extends UploadRejectedError {
 
 async function ensureDir(dir: string) {
   await mkdir(dir, { recursive: true });
+}
+
+/** Take an upload's bytes into a temp file (we can't name it by its hash until
+ *  we know it), within both the size limit and what is left of the quota. */
+async function receive(
+  body: Readable,
+  limits: UploadLimits,
+  maxBytes: number,
+  tooLarge: string,
+): Promise<SpooledUpload> {
+  const limit = Math.min(maxBytes, limits.quotaRemaining ?? maxBytes);
+  const upload = await spoolUpload(body, BLOB_DIR, limit);
+  if (upload) return upload;
+  throw limit === maxBytes
+    ? new UploadRejectedError(tooLarge, 413, "FILE_TOO_LARGE")
+    : new UploadQuotaError(limits.quotaRetryAfter ?? 60);
 }
 
 /** Whole seconds — `music_uploads.duration` is BIGINT, so a fractional value
@@ -185,7 +201,7 @@ async function pruneMusicDocs(
 
 export const musicService = {
   async uploadAudio(
-    file: { filename: string; mimetype: string; file: NodeJS.ReadableStream },
+    file: { filename: string; mimetype: string; file: Readable },
     pubkey: string,
     clientDuration?: number,
     limits: UploadLimits = {},
@@ -205,36 +221,7 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    // Stream to a temp file first (we can't name by hash until we know it)
-    const tempId = nanoid(16);
-    const tempPath = join(BLOB_DIR, `.tmp_${tempId}`);
-
-    let size = 0;
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    const readable = file.file instanceof Readable ? file.file : Readable.from(file.file as AsyncIterable<Buffer>);
-
-    for await (const chunk of readable) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_AUDIO_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadRejectedError("File too large (max 100MB)", 413, "FILE_TOO_LARGE");
-      }
-      if (limits.quotaRemaining !== undefined && size > limits.quotaRemaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadQuotaError(limits.quotaRetryAfter ?? 60);
-      }
-      hash.update(chunk as Buffer);
-      writeStream.write(chunk);
-    }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const { tempPath, sha256, size } = await receive(file.file, limits, MAX_AUDIO_SIZE, "File too large (max 100MB)");
     const storagePath = join(BLOB_DIR, sha256);
 
     // The bytes decide the type. ffprobe/ffmpeg run on this file, and
@@ -315,7 +302,7 @@ export const musicService = {
   },
 
   async uploadCover(
-    file: { filename: string; mimetype: string; file: NodeJS.ReadableStream },
+    file: { filename: string; mimetype: string; file: Readable },
     pubkey: string,
     limits: UploadLimits = {},
   ) {
@@ -330,35 +317,7 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    const tempId = nanoid(16);
-    const tempPath = join(BLOB_DIR, `.tmp_${tempId}`);
-
-    let size = 0;
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    const readable = file.file instanceof Readable ? file.file : Readable.from(file.file as AsyncIterable<Buffer>);
-
-    for await (const chunk of readable) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_COVER_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadRejectedError("Image too large (max 10MB)", 413, "FILE_TOO_LARGE");
-      }
-      if (limits.quotaRemaining !== undefined && size > limits.quotaRemaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadQuotaError(limits.quotaRetryAfter ?? 60);
-      }
-      hash.update(chunk as Buffer);
-      writeStream.write(chunk);
-    }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const { tempPath, sha256, size } = await receive(file.file, limits, MAX_COVER_SIZE, "Image too large (max 10MB)");
     const storagePath = join(BLOB_DIR, sha256);
 
     // Stored (and served) as the image the bytes are, not the one declared.
