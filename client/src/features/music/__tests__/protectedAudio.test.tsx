@@ -68,6 +68,13 @@ describe("where a track's audio is read from", () => {
     expect(await audioAddressFor(open)).toEqual({ url: plain("open"), hlsMaster: null });
   });
 
+  it("is asked for again once the track has a new version", async () => {
+    h.access[members.addressableId] = { gated: false };
+    expect((await audioAddressFor(members))?.url).toBe(plain("members"));
+    mayHear("members");
+    expect((await audioAddressFor({ ...members, eventId: "edited" }))?.url).toBe(tokened("members"));
+  });
+
   it("is nowhere without access, unless the track may be public after all", async () => {
     expect(await audioAddressFor(secret)).toBeNull();
     expect(await audioAddressFor(make("hinted", { accessUnknown: true }))).toEqual({ url: plain("hinted"), hlsMaster: null });

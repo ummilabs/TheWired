@@ -22,7 +22,7 @@ export async function audioAddressFor(track: MusicTrack): Promise<AudioAddress |
   const gated = track.visibility === "private" || track.visibility === "space";
   if (!gated && !track.accessUnknown) return { url, hlsMaster: null };
 
-  const access = await resolveMusicAccess(track.addressableId);
+  const access = await resolveMusicAccess(track.addressableId, track.eventId);
   if (access?.gated) return { url: access.blobUrl, hlsMaster: access.hlsMaster };
   // "Not gated" means the plain address works (an encrypted release may not
   // tell the server which file it uses). No answer means signed out, refused or
