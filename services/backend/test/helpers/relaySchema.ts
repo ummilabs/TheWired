@@ -8,18 +8,18 @@
  *  - the NIP-29 membership mirror (relay migration 001's group tables, minimal);
  *  - operator moderation (relay migration 006) applied VERBATIM, so the admin
  *    actions are tested against the relay's real DDL;
- *  - the deletion ledger (relay migration 007) and the requests to vanish
- *    (012), verbatim, which the public share-page gate reads
- *    (services/publicEvents.ts).
+ *  - the deletion ledger (relay migration 007), verbatim, which the public
+ *    share-page gate reads (services/publicEvents.ts);
+ *  - the requests to vanish the relay has honoured (relay migration 012), verbatim.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 export function relayTestSchemaSql(): string {
   const moderation = readFileSync(resolve(process.cwd(), "../relay/migrations/006_moderation.sql"), "utf-8");
-  const vanished = readFileSync(resolve(process.cwd(), "../relay/migrations/012_vanished.sql"), "utf-8");
   const shadow = readFileSync(resolve(process.cwd(), "../relay/migrations/008_shadow_mode.sql"), "utf-8");
   const deletions = readFileSync(resolve(process.cwd(), "../relay/migrations/007_deletions.sql"), "utf-8");
+  const vanished = readFileSync(resolve(process.cwd(), "../relay/migrations/012_vanished.sql"), "utf-8");
   return `
     CREATE SCHEMA IF NOT EXISTS relay;
     CREATE TABLE IF NOT EXISTS relay.events (
@@ -51,8 +51,8 @@ export function relayTestSchemaSql(): string {
       PRIMARY KEY (group_id, pubkey, role)
     );
     ${moderation}
-    ${vanished}
     ${deletions}
     ${shadow}
+    ${vanished}
   `;
 }
