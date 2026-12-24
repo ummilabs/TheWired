@@ -98,6 +98,14 @@ describe("eventStore", () => {
     expect(results[0].id).toBe("z-newest");
   });
 
+  it("getEventsByKind adds the older ones that are asked for", async () => {
+    for (let i = 0; i < 10; i++) await putEvent(makeEvent({ id: `e-${i}`, kind: 5, created_at: 100 + i }));
+    await putEvent(makeEvent({ id: "other", kind: 4, created_at: 103 }));
+
+    const results = await getEventsByKind(5, 3, (e) => e.created_at <= 103 && e.created_at >= 102);
+    expect(results.map((e) => e.created_at)).toEqual([109, 108, 107, 103, 102]);
+  });
+
   it("getEventsByGroup returns events for a group, sorted by created_at", async () => {
     await putEvent(
       makeEvent({ id: "e1", kind: 9, tags: [["h", "g1"]], created_at: 200 }),

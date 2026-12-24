@@ -94,15 +94,17 @@ describe("which cached events go", () => {
     expect(removed([older, newer, elsewhere, sameNameOtherAuthor])).toEqual(ids(older));
   });
 
-  it("keeps what is saved, with the tracks of a saved album or playlist", () => {
+  it("keeps what is saved, with the tracks of an album or playlist that is saved or one's own", () => {
     const album = at("lp", ALBUM, 90, { tags: [["a", address(TRACK, OTHER, "one")]] });
+    const mine = at("mine", ALBUM, 90, { pubkey: ME, tags: [["a", address(TRACK, OTHER, "guest")]] });
+    const guest = at("guest", TRACK, 90);
     const playlist = at("mix", PLAYLIST, 90, { tags: [["a", address(TRACK, OTHER, "two")]] });
     const [one, two, saved, stray] = ["one", "two", "three", "four"].map((d) => at(d, TRACK, 90));
     const otherAlbum = at("ep", ALBUM, 90, { tags: [["a", address(TRACK, OTHER, "four")]] });
     const must = stay({
       addresses: new Set([address(ALBUM, OTHER, "lp"), address(PLAYLIST, OTHER, "mix"), address(TRACK, OTHER, "three")]),
     });
-    const rows = [album, playlist, one, two, saved, stray, otherAlbum];
+    const rows = [album, mine, playlist, guest, one, two, saved, stray, otherAlbum];
     expect(removed(rows, must)).toEqual(ids(stray, otherAlbum));
     expect(removed(rows, must, true)).toEqual(ids(stray, otherAlbum));
   });

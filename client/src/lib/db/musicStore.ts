@@ -1,7 +1,5 @@
 import type { MusicFolderDocs, MusicLibraryRecord } from "@ishtarservices/core";
 import { saveUserState, getUserState, getUserStateWithTime, updateUserState, LOCAL_ONLY_KEY } from "./userStateStore";
-import { getEvent } from "./eventStore";
-import type { NostrEvent } from "@/types/nostr";
 import type { RootState } from "@/store";
 
 const LIBRARY_KEY = "music_library";
@@ -79,16 +77,27 @@ export async function persistMusicFoldersFrom(state: RootState): Promise<void> {
   await saveUserState(FOLDERS_KEY, { v: 1, docs: sync.folderDocs } satisfies MusicFoldersRow);
 }
 
+const ADDRESS = /^\d+:[0-9a-f]{64}:/;
+
+/** Every `kind:pubkey:d` in stored rows, wherever in them: keys count too. What
+ *  the library, the folders and the downloads name stays in the event cache
+ *  (`eviction.ts`) and is loaded at login, however old it is. */
+export function addressesIn(value: unknown, found = new Set<string>()): Set<string> {
+  if (typeof value === "string") {
+    if (ADDRESS.test(value)) found.add(value);
+  } else if (value && typeof value === "object") {
+    for (const [key, inner] of Object.entries(value)) {
+      addressesIn(key, found);
+      addressesIn(inner, found);
+    }
+  }
+  return found;
+}
+
 /** Get the set of locally-stored event IDs (not published to relays) */
 export async function getLocalEventIds(): Promise<Set<string>> {
   const ids = await getUserState<string[]>(LOCAL_ONLY_KEY);
   return new Set(ids ?? []);
-}
-
-/** The events behind those ids. */
-export async function getLocalEvents(): Promise<NostrEvent[]> {
-  const events = await Promise.all([...(await getLocalEventIds())].map(getEvent));
-  return events.filter((e) => e !== undefined);
 }
 
 /** Add an event ID to the local-only set */

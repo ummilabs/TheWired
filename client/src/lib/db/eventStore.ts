@@ -115,23 +115,26 @@ export async function deleteAddressableEvent(
   return deleted;
 }
 
-/** The newest `limit` cached events of a kind, newest first. */
+/** The newest `limit` cached events of a kind, newest first, and after them the
+ *  older ones that `keep` takes. */
 export async function getEventsByKind(
   kind: number,
   limit = 50,
+  keep?: (event: NostrEvent) => boolean,
 ): Promise<NostrEvent[]> {
   const db = await getDB();
   const index = db.transaction("events").store.index("by_kind_time");
   // Every [kind, created_at]: a shorter array sorts first, an array after any number.
   let range = IDBKeyRange.bound([kind], [kind, []]);
-  const skip = (await index.count(range)) - limit;
+  const skip = keep ? 0 : (await index.count(range)) - limit;
   if (skip > 0) {
     // Step over the older ones without reading them.
     const oldestWanted = await (await index.openKeyCursor(range))?.advance(skip);
     if (oldestWanted) range = IDBKeyRange.bound(oldestWanted.key, [kind, []]);
   }
-  // The slice is for events of one second on both sides of that step.
-  return (await index.getAll(range)).slice(-limit).reverse().map(stripMeta);
+  // The filter is also for events of one second on both sides of that step.
+  const events = (await index.getAll(range)).reverse();
+  return events.filter((event, i) => i < limit || keep?.(event)).map(stripMeta);
 }
 
 export async function getEventsByGroup(

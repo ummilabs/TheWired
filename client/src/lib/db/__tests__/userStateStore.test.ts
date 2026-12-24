@@ -10,8 +10,7 @@ import {
   updateUserState,
 } from "../userStateStore";
 import { getDB } from "../database";
-import { addLocalEventId, getLocalEventIds, getLocalEvents, removeLocalEventId } from "../musicStore";
-import { putEvent } from "../eventStore";
+import { addLocalEventId, getLocalEventIds, removeLocalEventId } from "../musicStore";
 
 beforeEach(async () => {
   const db = await getDB();
@@ -160,12 +159,5 @@ describe("the list of releases that exist only on this computer", () => {
     expect([...(await getLocalEventIds())].sort()).toEqual(["t1", "t2", "t3"]);
     await Promise.all(["t1", "t3"].map(removeLocalEventId));
     expect([...(await getLocalEventIds())]).toEqual(["t2"]);
-  });
-
-  it("leads to the events, and skips one that is no longer there", async () => {
-    await putEvent({ id: "t1", pubkey: "pk", created_at: 1, kind: 31683, tags: [], content: "", sig: "" });
-    await addLocalEventId("t1");
-    await addLocalEventId("gone");
-    expect((await getLocalEvents()).map((e) => e.id)).toEqual(["t1"]);
   });
 });

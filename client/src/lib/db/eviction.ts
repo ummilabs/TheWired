@@ -3,6 +3,7 @@ import { isNewerEvent } from "@/lib/nostr/replaceable";
 import { getAllCachedIds } from "./audioCache";
 import { getDB, type TheWiredDB } from "./database";
 import { deletionsToKeep } from "./eventStore";
+import { addressesIn } from "./musicStore";
 import { PROFILE_TTL } from "./profileStore";
 import { isLocalOnlyList } from "./userStateStore";
 
@@ -40,7 +41,6 @@ const RUN_EVERY = 6 * 60 * 60 * 1000;
 const ROWS_PER_READ = 500;
 const ROWS_PER_DELETE = 200;
 
-const ADDRESS = /^\d+:[0-9a-f]{64}:/;
 const ACCOUNT = /^[0-9a-f]{64}(?=:)/;
 const COLLECTIONS: number[] = [EVENT_KINDS.MUSIC_ALBUM, EVENT_KINDS.MUSIC_PLAYLIST];
 const MADE_HERE: number[] = [EVENT_KINDS.MUSIC_TRACK, EVENT_KINDS.MUSIC_ALBUM, EVENT_KINDS.MUSIC_TRACK_NOTES];
@@ -120,8 +120,9 @@ export function eventsToRemove(
   }
 
   const wanted = new Set(mustStay.addresses);
-  for (const address of mustStay.addresses) {
-    for (const track of newest.get(address)?.refs?.addresses ?? []) wanted.add(track);
+  for (const [address, { pubkey, refs }] of newest) {
+    if (!mustStay.accounts.has(pubkey) && !mustStay.addresses.has(address)) continue;
+    for (const track of refs?.addresses ?? []) wanted.add(track);
   }
 
   const remove: string[] = [];
@@ -157,18 +158,6 @@ export function eventsToRemove(
   );
   for (const e of deletions) if (!kept.has(e)) remove.push(e.id);
   return remove;
-}
-
-/** Every `kind:pubkey:d` in a stored row, wherever in it: keys count too. */
-function addressesIn(value: unknown, found: Set<string>): void {
-  if (typeof value === "string") {
-    if (ADDRESS.test(value)) found.add(value);
-  } else if (value && typeof value === "object") {
-    for (const [key, inner] of Object.entries(value)) {
-      addressesIn(key, found);
-      addressesIn(inner, found);
-    }
-  }
 }
 
 async function readWhatMustStay(): Promise<MustStay> {

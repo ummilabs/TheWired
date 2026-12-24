@@ -1,7 +1,8 @@
 import { store } from "../../../store";
 import { subscriptionManager } from "../subscriptionManager";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
-import { getLocalEvents, loadMusicLibraryWithTime, loadMusicFolders, type MusicFoldersRow, type MusicLibraryState } from "../../db/musicStore";
+import { addressesIn, getLocalEventIds, loadMusicLibraryWithTime, loadMusicFolders, type MusicFoldersRow, type MusicLibraryState } from "../../db/musicStore";
+import { getAllCachedIds } from "../../db/audioCache";
 import { parseFolderDocs, parseLibraryRecord } from "@ishtarservices/core";
 import { fetchMissingLibraryItems } from "../../../features/music/libraryFill";
 import { syncSavedVersions, watchSavedItemsForUpdates } from "../../../features/music/savedVersionSync";
@@ -12,13 +13,10 @@ import {
   addAlbums,
   addPlaylists,
   addAnnotation,
-  indexTrackByArtist,
-  indexTrackByAlbum,
-  indexTrackByArtistName,
-  indexAlbumByArtist,
-  indexAlbumByArtistName,
+  indexReleases,
   musicLibraryHydrated,
   recordMovedRelease,
+  type ReleaseIndexEntry,
 } from "../../../store/slices/musicSlice";
 import { parseTrackEvent, parsePrivateTrackEvent } from "../../../features/music/trackParser";
 import { parseAlbumEvent, parsePrivateAlbumEvent } from "../../../features/music/albumParser";
@@ -28,34 +26,68 @@ import { PROFILE_RELAYS } from "../constants";
 import { hydrateHeldProjectKeys, onProjectKeyAdded, retireMovedProjectKeys } from "../../../features/music/sharedKey/projectKeys";
 import { addressOf, movedTargetOf } from "../../../features/music/sharedKey/members";
 import { startListener } from "./state";
+import type { MusicAlbum, MusicTrack } from "../../../types/music";
 
 // Music at login: releases, playlists, annotations and the library from
 // IndexedDB, then the music subscriptions.
 
+/** Files releases under their artists and albums, in one action: a library can
+ *  hold thousands. */
+function fileReleases(kind: "tracks" | "albums", releases: (MusicTrack | MusicAlbum)[]): void {
+  const entries = new Map<string, ReleaseIndexEntry>();
+  const file = (index: ReleaseIndexEntry["index"], key: string, id: string) => {
+    const entry = entries.get(`${index}:${key}`);
+    if (entry) entry.ids.push(id);
+    else entries.set(`${index}:${key}`, { index, key, ids: [id] });
+  };
+  for (const release of releases) {
+    const { addressableId: id, pubkey, artist, artistPubkeys, featuredArtists, collaborators } = release;
+    if (artistPubkeys.length === 0 && artist && artist !== pubkey) file(`${kind}ByArtistName`, artist.toLowerCase().trim(), id);
+    else if (artistPubkeys.length === 0) file(`${kind}ByArtist`, pubkey, id);
+    for (const tagged of [...artistPubkeys, ...featuredArtists, ...collaborators]) file(`${kind}ByArtist`, tagged, id);
+    if ("albumRef" in release && release.albumRef) file("tracksByAlbum", release.albumRef, id);
+  }
+  store.dispatch(indexReleases([...entries.values()]));
+}
+
 /** performLogin steps 7c + 7d: music events and the music library, from IndexedDB. */
 export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
+  // The library row and the folders first: they name music that is loaded below.
+  // A failed read blocks persisting and publishing rather than syncing an empty
+  // library over the real one.
+  let musicLib: MusicLibraryState | undefined;
+  let musicLibWrittenAt = 0;
+  let musicFoldersRow: MusicFoldersRow | undefined;
+  let musicReadFailed = false;
+  try {
+    const [libRow, foldersRow] = await Promise.all([loadMusicLibraryWithTime(), loadMusicFolders()]);
+    musicLib = libRow?.row;
+    musicLibWrittenAt = libRow?.writtenAt ?? 0;
+    musicFoldersRow = foldersRow;
+  } catch (err) {
+    console.error("[music] library read failed — sync paused for this session:", err);
+    musicReadFailed = true;
+  }
+
   // Step 7c: Load music events from IndexedDB, filtering out any that have
-  // been deleted (kind:5 events referencing them via "a" tags)
-  const [trackEvents, albumEvents, playlistEvents, annotationEvents, deletionEvents, localOnly] = await Promise.all([
-    getEventsByKind(EVENT_KINDS.MUSIC_TRACK, 500),
-    getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200),
-    getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200),
-    getEventsByKind(EVENT_KINDS.MUSIC_TRACK_NOTES, 500),
+  // been deleted (kind:5 events referencing them via "a" tags). Of each kind the
+  // newest, and however old it is what exists only on this computer, what the
+  // account released itself, and what its library, its folders and the
+  // downloads name. The upkeep keeps the same (`eviction.ts`).
+  // Downloads that cannot be looked up are no reason not to sign in.
+  const [localIds, downloads] = await Promise.all([getLocalEventIds(), getAllCachedIds().catch(() => [])]);
+  const wanted = addressesIn([musicLib, musicFoldersRow, downloads]);
+  const keep = (e: NostrEvent) => e.pubkey === pubkey || localIds.has(e.id) || wanted.has(addressOf(e));
+  const [albumEvents, playlistEvents, annotationEvents, deletionEvents] = await Promise.all([
+    getEventsByKind(EVENT_KINDS.MUSIC_ALBUM, 200, keep),
+    getEventsByKind(EVENT_KINDS.MUSIC_PLAYLIST, 200, keep),
+    getEventsByKind(EVENT_KINDS.MUSIC_TRACK_NOTES, 500, keep),
     // Twice what the upkeep leaves, for what arrives between two of its runs.
     getEventsByKind(EVENT_KINDS.DELETION, 4 * KEPT_DELETIONS),
-    getLocalEvents(),
   ]);
-  // Those are the newest of each kind. What exists only on this computer comes
-  // along whatever its age: no relay would fill it in.
-  const loaded: Record<number, NostrEvent[]> = {
-    [EVENT_KINDS.MUSIC_TRACK]: trackEvents,
-    [EVENT_KINDS.MUSIC_ALBUM]: albumEvents,
-    [EVENT_KINDS.MUSIC_PLAYLIST]: playlistEvents,
-    [EVENT_KINDS.MUSIC_TRACK_NOTES]: annotationEvents,
-  };
-  for (const event of localOnly) {
-    if (loaded[event.kind]?.every((e) => e.id !== event.id)) loaded[event.kind].push(event);
-  }
+  // Such an album or playlist comes with its tracks.
+  addressesIn([...albumEvents, ...playlistEvents].filter(keep).map((e) => e.tags), wanted);
+  const trackEvents = await getEventsByKind(EVENT_KINDS.MUSIC_TRACK, 500, keep);
 
   // Build deletion lookups from persisted deletion events.
   // For addressable IDs ("a" tags), track the deletion timestamp so that
@@ -141,47 +173,6 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
     (e) => !isEDeletedByAuthor(e) && !isDeletedByAddr(e, EVENT_KINDS.MUSIC_PLAYLIST),
   );
 
-  // Helper to index a parsed track into Redux
-  const indexParsedTrack = (track: import("../../../types/music").MusicTrack) => {
-    if (track.artistPubkeys.length > 0) {
-      for (const pk of track.artistPubkeys) {
-        store.dispatch(indexTrackByArtist({ pubkey: pk, addressableId: track.addressableId }));
-      }
-    } else if (track.artist && track.artist !== track.pubkey) {
-      store.dispatch(indexTrackByArtistName({ normalizedName: track.artist.toLowerCase().trim(), addressableId: track.addressableId }));
-    } else {
-      store.dispatch(indexTrackByArtist({ pubkey: track.pubkey, addressableId: track.addressableId }));
-    }
-    for (const fp of track.featuredArtists) {
-      store.dispatch(indexTrackByArtist({ pubkey: fp, addressableId: track.addressableId }));
-    }
-    for (const cp of track.collaborators) {
-      store.dispatch(indexTrackByArtist({ pubkey: cp, addressableId: track.addressableId }));
-    }
-    if (track.albumRef) {
-      store.dispatch(indexTrackByAlbum({ albumAddrId: track.albumRef, trackAddrId: track.addressableId }));
-    }
-  };
-
-  // Helper to index a parsed album into Redux
-  const indexParsedAlbum = (album: import("../../../types/music").MusicAlbum) => {
-    if (album.artistPubkeys.length > 0) {
-      for (const pk of album.artistPubkeys) {
-        store.dispatch(indexAlbumByArtist({ pubkey: pk, addressableId: album.addressableId }));
-      }
-    } else if (album.artist && album.artist !== album.pubkey) {
-      store.dispatch(indexAlbumByArtistName({ normalizedName: album.artist.toLowerCase().trim(), addressableId: album.addressableId }));
-    } else {
-      store.dispatch(indexAlbumByArtist({ pubkey: album.pubkey, addressableId: album.addressableId }));
-    }
-    for (const fp of album.featuredArtists) {
-      store.dispatch(indexAlbumByArtist({ pubkey: fp, addressableId: album.addressableId }));
-    }
-    for (const cp of album.collaborators) {
-      store.dispatch(indexAlbumByArtist({ pubkey: cp, addressableId: album.addressableId }));
-    }
-  };
-
   if (liveTrackEvents.length > 0) {
     // Separate public and private tracks — private need async NIP-44 decryption
     const publicTracks: typeof liveTrackEvents = [];
@@ -201,7 +192,7 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
     if (publicTracks.length > 0) {
       const tracks = publicTracks.map(parseTrackEvent);
       store.dispatch(addTracks(tracks));
-      for (const track of tracks) indexParsedTrack(track);
+      fileReleases("tracks", tracks);
     }
 
     // Decrypt private tracks async (non-blocking — UI shows public tracks first)
@@ -209,10 +200,10 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
       Promise.all(
         privateTracks.map((e) => parsePrivateTrackEvent(e, pubkey).catch(() => null)),
       ).then((results) => {
-        const decrypted = results.filter(Boolean) as import("../../../types/music").MusicTrack[];
+        const decrypted = results.filter(Boolean) as MusicTrack[];
         if (decrypted.length > 0) {
           store.dispatch(addTracks(decrypted));
-          for (const track of decrypted) indexParsedTrack(track);
+          fileReleases("tracks", decrypted);
         }
       });
     }
@@ -235,17 +226,17 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
     if (publicAlbums.length > 0) {
       const albums = publicAlbums.map(parseAlbumEvent);
       store.dispatch(addAlbums(albums));
-      for (const album of albums) indexParsedAlbum(album);
+      fileReleases("albums", albums);
     }
 
     if (privateAlbums.length > 0) {
       Promise.all(
         privateAlbums.map((e) => parsePrivateAlbumEvent(e, pubkey).catch(() => null)),
       ).then((results) => {
-        const decrypted = results.filter(Boolean) as import("../../../types/music").MusicAlbum[];
+        const decrypted = results.filter(Boolean) as MusicAlbum[];
         if (decrypted.length > 0) {
           store.dispatch(addAlbums(decrypted));
-          for (const album of decrypted) indexParsedAlbum(album);
+          fileReleases("albums", decrypted);
         }
       });
     }
@@ -265,23 +256,9 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
     }
   }
 
-  // Step 7d: Load the music library — arrays, its sync record and the
-  // folders — in ONE action, so the cross-device sync never sees a half-read
-  // library (docs/MUSIC_LIBRARY_SYNC.md §5). A failed read blocks persisting
-  // and publishing rather than syncing an empty library over the real one.
-  let musicLib: MusicLibraryState | undefined;
-  let musicLibWrittenAt = 0;
-  let musicFoldersRow: MusicFoldersRow | undefined;
-  let musicReadFailed = false;
-  try {
-    const [libRow, foldersRow] = await Promise.all([loadMusicLibraryWithTime(), loadMusicFolders()]);
-    musicLib = libRow?.row;
-    musicLibWrittenAt = libRow?.writtenAt ?? 0;
-    musicFoldersRow = foldersRow;
-  } catch (err) {
-    console.error("[music] library read failed — sync paused for this session:", err);
-    musicReadFailed = true;
-  }
+  // Step 7d: The music library — arrays, its sync record and the folders — in
+  // ONE action, so the cross-device sync never sees a half-read library
+  // (docs/MUSIC_LIBRARY_SYNC.md §5).
   store.dispatch(
     musicLibraryHydrated({
       arrays: musicLib ?? {},

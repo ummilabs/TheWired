@@ -347,6 +347,13 @@ function pushUnique(arr: string[], id: string) {
   if (!arr.includes(id)) arr.push(id);
 }
 
+/** Releases to file under one artist or album. */
+export interface ReleaseIndexEntry {
+  index: "tracksByArtist" | "tracksByArtistName" | "tracksByAlbum" | "albumsByArtist" | "albumsByArtistName";
+  key: string;
+  ids: string[];
+}
+
 export const musicSlice = createSlice({
   name: "music",
   initialState,
@@ -632,6 +639,12 @@ export const musicSlice = createSlice({
       const { normalizedName, addressableId } = action.payload;
       if (!state.albumsByArtistName[normalizedName]) state.albumsByArtistName[normalizedName] = [];
       pushUnique(state.albumsByArtistName[normalizedName], addressableId);
+    },
+    /** Many entries of these indices at once: each action copies a whole index. */
+    indexReleases(state, action: PayloadAction<ReleaseIndexEntry[]>) {
+      for (const { index, key, ids } of action.payload) {
+        state[index][key] = [...new Set([...(state[index][key] ?? []), ...ids])];
+      }
     },
 
     // ── Library ─────────────────────────────────────────────
@@ -1258,6 +1271,7 @@ export const {
   indexTrackByAlbum,
   indexTrackByArtistName,
   indexAlbumByArtist,
+  indexReleases,
   indexAlbumByArtistName,
   addSavedTrack,
   removeSavedTrack,
