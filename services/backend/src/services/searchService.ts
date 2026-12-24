@@ -87,7 +87,7 @@ export const searchService = {
     const people = await suspensionService.withoutSuspended(results.hits as PersonHit[], (h) => h.pubkey);
     const states = await nip05CheckService.statesFor(people);
     return {
-      people: people.map((p) => ({ ...p, nip05_state: states.get(p.pubkey) ?? null })),
+      people: people.map((p) => ({ ...p, nip05_state: states.get(p.pubkey)?.state ?? null })),
       // Hidden suspended accounts must not count toward the total either.
       total: Math.max(0, (results.estimatedTotalHits ?? results.hits.length) - (results.hits.length - people.length)),
     };

@@ -4,14 +4,14 @@
 CREATE TABLE IF NOT EXISTS app.nip05_checks (
     pubkey       TEXT PRIMARY KEY REFERENCES app.cached_profiles (pubkey) ON DELETE CASCADE,
     nip05        TEXT NOT NULL,
-    -- The host that is asked, for the limit per domain.
+    -- The last two labels of the host that is asked, for the limit per domain.
     domain       TEXT NOT NULL,
     state        TEXT NOT NULL DEFAULT 'unknown' CHECK (state IN ('unknown', 'confirmed', 'mismatch')),
     confirmed_at TIMESTAMPTZ,
     -- Checks in a row that did not confirm it. The wait grows with it.
     failures     INTEGER NOT NULL DEFAULT 0,
-    -- Not checked before this time, and only when somebody looked at the
-    -- profile since the last check (wanted).
+    -- Not checked before this time, and only when somebody asked for it since
+    -- the last check (wanted).
     due_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
     wanted       BOOLEAN NOT NULL DEFAULT TRUE
 );

@@ -69,11 +69,20 @@ export function resetNip05DomainsCache(): void {
  * priority: a handle is on screen without it, and no content waits for it.
  */
 export function getNip05States(pubkeys: string[], signal: AbortSignal) {
-  return api<Pick<CachedProfile, "pubkey" | "nip05" | "nip05State">[]>("/profiles/batch", {
+  return api<Pick<CachedProfile, "pubkey" | "nip05" | "nip05State" | "nip05Due">[]>("/profiles/batch", {
     method: "POST",
     body: { pubkeys },
     auth: false,
     priority: "low",
     signal,
   });
+}
+
+/**
+ * Have the addresses of these people checked, up to 50 of them. Only for ones
+ * on screen. The server does it for somebody signed in, so this one request is
+ * signed; reading the answer is not, and does not wait for the signer.
+ */
+export function requestNip05Checks(pubkeys: string[]) {
+  return api<unknown>("/profiles/batch", { method: "POST", body: { pubkeys, checkNip05: true }, priority: "low" });
 }

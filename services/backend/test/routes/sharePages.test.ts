@@ -353,9 +353,9 @@ describe("profiles", () => {
   it("names the domain of an address only once the domain has confirmed it", async () => {
     const page = `/e/${nip19.npubEncode(LUNAR)}`;
     for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).not.toContain("halfdub.org");
-    // Looking at the page got the address noted. Now the domain confirms it.
-    const confirmed = { state: "confirmed" as const, confirmedAt: new Date() };
-    expect(await db.update(nip05Checks).set(confirmed).where(sql`pubkey = ${LUNAR}`).returning()).toHaveLength(1);
+    await db.insert(nip05Checks).values({
+      pubkey: LUNAR, nip05: "lunar@halfdub.org", domain: "halfdub.org", state: "confirmed", confirmedAt: new Date(),
+    });
     for (const opts of [{}, SOOT]) expect((await get(page, opts)).payload).toContain("halfdub.org");
   });
 });

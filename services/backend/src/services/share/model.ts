@@ -302,7 +302,7 @@ async function authorViews(pubkeys: Array<string | null | undefined>): Promise<M
     out.set(pk, {
       ...base,
       name: name ?? base.name,
-      nip05Domain: nip05States.get(pk) === "confirmed" ? nip05Domain(row?.nip05) : null,
+      nip05Domain: nip05States.get(pk)?.state === "confirmed" ? nip05Domain(row?.nip05) : null,
       picture: safeHttpsUrl(row?.picture),
       initial: name ? [...name][0].toLowerCase() : base.initial,
     });

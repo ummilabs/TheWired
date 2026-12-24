@@ -81,8 +81,11 @@ export async function searchPeople(options: PeopleQuery = {}): Promise<{ data: P
   if (options.offset) params.set("offset", String(options.offset));
   const res = await api<unknown>(`/search/people?${params}`, { auth: false });
   const people = parsePeople(res.data);
+  // An address nobody has checked is left to its row, which has that done.
   noteNip05States(
-    people.flatMap(({ pubkey, nip05, nip05State: state }) => (nip05 && state ? [{ pubkey, nip05, state }] : [])),
+    people.flatMap(({ pubkey, nip05, nip05State: state }) =>
+      nip05 && state && state !== "unknown" ? [{ pubkey, nip05, state }] : [],
+    ),
   );
   return { data: people };
 }

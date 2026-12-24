@@ -11,7 +11,18 @@ const pubkeyParams = z.object({
 
 const batchBody = z.object({
   pubkeys: z.array(hexId).min(1).max(50),
+  /** Somebody has the NIP-05 addresses of these people on screen. */
+  checkNip05: z.boolean().optional(),
 });
+
+/** Profiles as the API returns them, with what is known of their addresses. */
+async function withNip05State<T extends { pubkey: string; nip05: string | null }>(profiles: T[]) {
+  const known = await nip05CheckService.statesFor(profiles);
+  return profiles.map((p) => {
+    const { state = null, due = false } = known.get(p.pubkey) ?? {};
+    return { ...p, nip05State: state, nip05Due: due };
+  });
+}
 
 export const profilesRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { pubkey: string } }>("/:pubkey", async (request, reply) => {
@@ -27,8 +38,7 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
     if (!profile) {
       return reply.status(404).send({ error: "Profile not found", code: "NOT_FOUND", statusCode: 404 });
     }
-    const states = await nip05CheckService.statesFor([profile]);
-    return { data: { ...profile, nip05State: states.get(profile.pubkey) ?? null } };
+    return { data: (await withNip05State([profile]))[0] };
   });
 
   server.post("/batch", async (request, reply) => {
@@ -39,7 +49,8 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
       await profileCacheService.getBatchProfiles(body.pubkeys),
       (p) => p.pubkey,
     );
-    const states = await nip05CheckService.statesFor(profiles);
-    return { data: profiles.map((p) => ({ ...p, nip05State: states.get(p.pubkey) ?? null })) };
+    // A guest reads what is known, and no domain is asked because of it.
+    if (body.checkNip05 && request.headers["x-auth-pubkey"]) await nip05CheckService.askAbout(profiles);
+    return { data: await withNip05State(profiles) };
   });
 };

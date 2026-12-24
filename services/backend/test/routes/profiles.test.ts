@@ -57,6 +57,7 @@ describe("profiles routes", () => {
       ]);
       await db.insert(nip05Checks).values({
         pubkey: SAGE.pubkey, nip05: "sage@example.com", domain: "example.com", state: "confirmed", confirmedAt: new Date(),
+        wanted: false,
       });
     }
 
@@ -78,11 +79,24 @@ describe("profiles routes", () => {
       }
     });
 
-    it("is what makes an address get checked", async () => {
+    it("has an address checked for somebody signed in who has it on screen, and for nobody else", async () => {
       await seed();
-      await server.inject({ method: "GET", url: `/profiles/${ZARA.pubkey}` });
-      const due = await nip05CheckService.due(10, 10);
-      expect(due.map((r) => r.nip05)).toContain("zara@example.com");
+      const signedIn = { "x-auth-pubkey": LUNA.pubkey };
+      const batch = (headers: Record<string, string>, more = {}) =>
+        server.inject({ method: "POST", url: "/profiles/batch", headers, payload: { pubkeys: [ZARA.pubkey], ...more } });
+      const waiting = async () =>
+        (await nip05CheckService.due({ platform: 9, confirmed: 9, others: 9 }, 9)).map((r) => r.nip05);
+
+      // A guest reads, and somebody signed in who loads the author of a note.
+      for (const headers of [{}, signedIn]) {
+        await server.inject({ method: "GET", url: `/profiles/${ZARA.pubkey}`, headers });
+        expect((await batch(headers)).json().data).toMatchObject([{ nip05State: "unknown", nip05Due: true }]);
+      }
+      expect((await batch({}, { checkNip05: true })).statusCode).toBe(200);
+      expect(await waiting()).toEqual([]);
+
+      expect((await batch(signedIn, { checkNip05: true })).json().data).toMatchObject([{ nip05State: "unknown", nip05Due: false }]);
+      expect(await waiting()).toEqual(["zara@example.com"]);
     });
   });
 });

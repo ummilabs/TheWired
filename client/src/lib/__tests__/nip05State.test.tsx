@@ -8,16 +8,20 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import type { Nip05State } from "../api/profiles";
 
-const getNip05States = vi.hoisted(() => vi.fn());
-vi.mock("../api/nip05", () => ({ getNip05States }));
+const { getNip05States, requestNip05Checks } = vi.hoisted(() => ({ getNip05States: vi.fn(), requestNip05Checks: vi.fn() }));
+vi.mock("../api/nip05", () => ({
+  getNip05States,
+  // A promise of its own: the mock would hide a refusal that nobody catches.
+  requestNip05Checks: async (pubkeys: string[]) => await requestNip05Checks(pubkeys),
+}));
 
-import { noteNip05States, resetNip05States, useNip05Handle } from "../nip05State";
+import { knownNip05Handle, noteNip05States, resetNip05States, useNip05Handle } from "../nip05State";
 
 const pk = (n: number) => n.toString(16).padStart(64, "0");
 const MINUTE = 60_000;
 
 /** The server's answer, by pubkey. */
-let server: Record<string, { nip05: string | null; nip05State?: Nip05State | null }> = {};
+let server: Record<string, { nip05: string | null; nip05State?: Nip05State | null; nip05Due?: boolean }> = {};
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -27,6 +31,8 @@ beforeEach(() => {
   getNip05States.mockImplementation(async (pubkeys: string[]) => ({
     data: pubkeys.filter((p) => server[p]).map((pubkey) => ({ pubkey, ...server[pubkey] })),
   }));
+  requestNip05Checks.mockReset();
+  requestNip05Checks.mockResolvedValue({ data: [] });
 });
 afterEach(() => vi.useRealTimers());
 
@@ -88,6 +94,69 @@ describe("useNip05Handle", () => {
     const row = show(pk(1), "luna@example.com");
     await settle();
     expect(row.get()).toMatchObject({ shown: "luna@example.com", confirmed: false });
+  });
+});
+
+describe("knownNip05Handle", () => {
+  it("says what is known, and asks nobody", async () => {
+    const address = (nip05: string | null) => knownNip05Handle(pk(1), nip05);
+    expect(address("Luna@example.com")).toMatchObject({ address: "luna@example.com", confirmed: false });
+    for (const none of [null, "", "luna"]) expect(address(none)).toBeNull();
+    noteNip05States([
+      { pubkey: pk(1), nip05: "Luna@example.com", state: "confirmed" },
+      { pubkey: pk(1), nip05: "support@some-bank.com", state: "mismatch" },
+    ]);
+    expect(address("Luna@example.com")?.confirmed).toBe(true);
+    expect(address("support@some-bank.com")).toBeNull();
+    await settle();
+    expect(getNip05States).not.toHaveBeenCalled();
+  });
+});
+
+describe("the check of an address on screen", () => {
+  it("is asked for when one is due, in one request for all of them", async () => {
+    server[pk(1)] = { nip05: "luna@example.com", nip05State: "unknown", nip05Due: true };
+    server[pk(2)] = { nip05: "marcus@example.com", nip05State: "confirmed", nip05Due: true };
+    server[pk(3)] = { nip05: "sage@example.com", nip05State: "confirmed", nip05Due: false };
+    server[pk(4)] = { nip05: "zara@example.com", nip05State: "unknown" }; // an older server
+    // The server has a newer version of this profile than the screen.
+    server[pk(5)] = { nip05: "new@example.com", nip05State: "unknown", nip05Due: true };
+    show(pk(1), "luna@example.com");
+    const marcus = show(pk(2), "marcus@example.com");
+    show(pk(3), "sage@example.com");
+    show(pk(4), "zara@example.com");
+    show(pk(5), "old@example.com");
+    await settle();
+    expect(requestNip05Checks.mock.calls).toEqual([[[pk(1), pk(2)]]]);
+    expect(marcus.get()?.confirmed).toBe(true);
+  });
+
+  it("is not asked for when none is due", async () => {
+    server[pk(1)] = { nip05: "luna@example.com", nip05State: "confirmed", nip05Due: false };
+    show(pk(1), "luna@example.com");
+    show(pk(2), "nobody@example.com");
+    await settle();
+    expect(getNip05States).toHaveBeenCalledTimes(1);
+    expect(requestNip05Checks).not.toHaveBeenCalled();
+  });
+
+  it("changes nothing on screen when it fails, or while the signer takes its time", async () => {
+    server[pk(1)] = { nip05: "luna@example.com", nip05State: "confirmed", nip05Due: true };
+    server[pk(2)] = { nip05: "marcus@example.com", nip05State: "confirmed", nip05Due: true };
+    requestNip05Checks.mockReturnValueOnce(new Promise(() => {})).mockRejectedValueOnce(new Error("no signer"));
+    for (const [n, name] of [[1, "luna"], [2, "marcus"]] as const) {
+      const row = show(pk(n), `${name}@example.com`);
+      await settle();
+      expect(row.get()?.confirmed).toBe(true);
+    }
+    expect(requestNip05Checks).toHaveBeenCalledTimes(2);
+
+    // The signer still has not answered. The state is asked for as ever.
+    await settle(10 * MINUTE);
+    server[pk(1)].nip05State = "mismatch";
+    const luna = show(pk(1), "luna@example.com");
+    await settle();
+    expect(luna.get()).toBeNull();
   });
 });
 

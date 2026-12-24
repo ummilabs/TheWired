@@ -21,6 +21,7 @@ export const nip05Checks = appSchema.table("nip05_checks", {
     .primaryKey()
     .references(() => cachedProfiles.pubkey, { onDelete: "cascade" }),
   nip05: text("nip05").notNull(),
+  /** The last two labels of the host that is asked: the limit per domain. */
   domain: text("domain").notNull(),
   state: text("state").$type<Nip05State>().notNull().default("unknown"),
   confirmedAt: timestamp("confirmed_at", { withTimezone: true }),

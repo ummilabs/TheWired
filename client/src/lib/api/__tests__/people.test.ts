@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { useNip05Handle } from "../../nip05State";
+import { resetNip05States, useNip05Handle } from "../../nip05State";
 import { parsePeople, searchPeople } from "../people";
 
 const ROW = {
@@ -73,7 +73,11 @@ describe("parsePeople", () => {
 });
 
 describe("searchPeople", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    resetNip05States();
+  });
 
   it("keeps what the server says about the addresses in the answer", async () => {
     const people = [
@@ -88,5 +92,19 @@ describe("searchPeople", () => {
 
     const seen = data.map((p) => renderHook(() => useNip05Handle(p.pubkey, p.nip05)).result.current);
     expect(seen.map((s) => s && s.confirmed)).toEqual([true, null, false, null]);
+  });
+
+  it("leaves an address nobody has checked to its row, which has it checked", async () => {
+    vi.useFakeTimers();
+    const pubkey = "e".repeat(64);
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method === "POST") asked.push(...(JSON.parse(String(init.body)) as { pubkeys: string[] }).pubkeys);
+      return new Response(JSON.stringify({ data: { people: [{ ...ROW, pubkey, nip05_state: "unknown" }], total: 1 } }));
+    });
+    const { data } = await searchPeople({ q: "gothic" });
+    renderHook(() => useNip05Handle(data[0].pubkey, data[0].nip05));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(asked).toEqual([pubkey]);
   });
 });

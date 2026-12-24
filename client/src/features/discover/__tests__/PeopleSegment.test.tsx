@@ -5,7 +5,7 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import type { PersonHit } from "@/lib/api/people";
 
 vi.mock("@/lib/api/people", () => ({ searchPeople: vi.fn() }));
-vi.mock("@/lib/api/nip05", () => ({ getNip05States: async () => ({ data: [] }) }));
+vi.mock("@/lib/api/nip05", () => ({ getNip05States: async () => ({ data: [] }), requestNip05Checks: vi.fn() }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: { warmPubkeys: vi.fn() } }));
 vi.mock("@/lib/nostr/follow", () => ({ followUser: vi.fn(), unfollowUser: vi.fn() }));
 vi.mock("@/lib/nostr/friendRequest", () => ({

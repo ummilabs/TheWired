@@ -951,7 +951,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `analytics` | View counts, engagement metrics |
 | `insights` | Artist analytics dashboard (plays, listener stats, chart data) |
 | `content` | Media upload handling, content metadata |
-| `profiles` | Profile cache and resolution. `nip05State` says whether the profile's NIP-05 address is confirmed |
+| `profiles` | Profile cache and resolution. `nip05State` says whether the profile's NIP-05 address is confirmed. Reading never has a domain asked; `POST /profiles/batch` with `checkNip05`, signed, has the addresses checked that are due (`nip05Due`) |
 | `music` | Audio/cover upload, music CRUD, delete |
 | `proposals` | Music proposal (draft edit) submission and review |
 | `revisions` | Track revision history |
@@ -1003,7 +1003,7 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `transcodeWorker` | Queue-driven | Transcodes uploaded media (HLS variants); gated by `TRANSCODE_WORKER`/`TRANSCODE_ENQUEUE` env flags. |
 | `trendingComputer` | Every 5 minutes | Scores events using `(zap_count*10 + reaction_count*3 + view_count + comment_count*5 + log2(zap_sats)*2) * time_decay`. 4 periods (1h/6h/24h/7d), top 100 per period to `trending_snapshots` + Redis sorted sets. Includes music kinds 31683/33123 → `trending:music:tracks` and `trending:music:albums`. |
 | `profileRefresher` | Every hour | Finds profiles with `fetched_at > 24h` (limit 50), batch-fetches kind:0 from relay, upserts into `cached_profiles` + Meilisearch. |
-| `nip05Checker` | Every 30 seconds | Asks the domains of foreign NIP-05 addresses whether they name the profile's key (`lib/nip05Check.ts`), and only about profiles somebody looked at. At most 40 checks a pass, 5 of one domain, 4 domains at once. A confirmed address is asked about again after a day; any other answer after 5 minutes, then three times as long each time, up to a day. What the domain says counts at once. When it does not answer, a confirmation still counts for 7 days and then reads as unknown, never as wrong. |
+| `nip05Checker` | Every 30 seconds | Asks the domains of foreign NIP-05 addresses whether they name the profile's key (`lib/nip05Check.ts`): for the people of this platform (who used one of the apps or is in a space), and for an address somebody signed in has on screen. At most 40 checks a pass, shared out fairly (`Places` in `nip05CheckService.ts`), 5 of one domain, 4 domains at once. A confirmed address is checked again after a day; any other answer after 5 minutes, then three times as long each time, up to a day. A denial counts at once. When the domain does not answer, or not with a list of names, a confirmation still counts for 7 days and then reads as unknown, never as wrong. |
 | `notificationDispatcher` | Every 30 seconds | Queries unsent `notification_queue` (limit 100), sends via `web-push` with VAPID, removes 410 Gone subscriptions. |
 | `analyticsAggregator` | Every 24 hours | Aggregates yesterday's relay events by space into `space_activity_daily`. Rolls up per-member engagement. Updates `spaces.messages_last_24h` and `active_members_24h`. |
 | `discoveryScoreComputer` | Every 15 minutes | Computes `discovery_score = members*2 + active24h*5 + messages24h + recency_boost` for listed spaces. Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). |

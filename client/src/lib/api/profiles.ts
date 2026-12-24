@@ -17,6 +17,8 @@ export interface CachedProfile {
   /** About `nip05`. Never put it on a Kind0Profile: what is stored there is
    *  published again with the person's next edit. */
   nip05State?: Nip05State | null;
+  /** It is time to check `nip05` (again): see `requestNip05Checks`. */
+  nip05Due?: boolean;
   banner: string | null;
   lud16: string | null;
   lud06: string | null;
