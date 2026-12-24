@@ -831,6 +831,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Shipped**
 - **Right-panel preview:** clicking a space opens a preview with Join / Go to Space (the relay preview went away with the Relays tab)
 - **Listing request UI:** Space Settings → General → Discovery (category, submit, pending/listed state). The admin review UI is still missing.
+- **Limits on channels and roles:** admin-only channels, slow mode and the rights to send, attach files, react and read back are held by the relay, and the composer says why and until when ([docs/MODERATION.md](./docs/MODERATION.md#limits-on-channels-and-roles))
 - **Audit log:** moderation actions, moderator deletes, voice actions and role changes in the Space Settings Moderation tab ([docs/MODERATION.md](./docs/MODERATION.md))
 
 **Partial**
@@ -838,7 +839,6 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **People segment:** NIP-05 browse, search and follow. No starter packs (kind:39089) or 2-hop follow suggestions.
 - **Trending / personalized feeds:** music trending has UI; the generic `/feeds/trending` and `/feeds/personalized` endpoints have none
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
-- **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
 - **NIP-53:** live chat runs inside voice/video channels; there's no live-stream channel or player UI
 
@@ -851,7 +851,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **Command palette (Cmd+K):** global search overlay
 - **Pinned messages panel:** only a backend `POST /spaces/:id/pin` stub exists
 - **Auto-mod:** keyword filters, spam detection
-- **Anti-raid protection:** join-rate limits, lockdown. Slow mode is displayed but not enforced.
+- **Anti-raid protection:** join-rate limits, lockdown
 - **Forum-style threads**
 
 ### Phase 14: Monetization & Ecosystem -- TODO
