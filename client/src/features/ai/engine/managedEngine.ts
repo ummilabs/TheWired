@@ -30,6 +30,7 @@ import {
   setManagedStatus,
   setPrefs,
 } from "@/store/slices/aiSlice";
+import { FEATURE_AI, selectFeatureEnabled } from "@/store/slices/featuresSlice";
 import type {
   AIModelInfo,
   ManagedEngineError,
@@ -215,6 +216,10 @@ export function getManagedTransport(): LLMProvider | null {
  */
 export async function initManagedEngine(): Promise<void> {
   if (!isManagedEngineAvailable()) return;
+  // The account's providers are read first. By then the account may be gone, or
+  // the feature off, and what starts after the teardown is not torn down.
+  const state = store.getState();
+  if (!state.identity.pubkey || !selectFeatureEnabled(FEATURE_AI)(state)) return;
   engaged = true;
   const mine = ++session;
   detach();

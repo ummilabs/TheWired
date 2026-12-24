@@ -45,6 +45,8 @@ vi.mock("../engine/httpFetch", () => ({
 
 import { store } from "@/store";
 import { resetManagedEngine, setPrefs } from "@/store/slices/aiSlice";
+import { FEATURE_AI, setFeatureEnabled } from "@/store/slices/featuresSlice";
+import { login, logout } from "@/store/slices/identitySlice";
 import { DEFAULT_AI_PREFS } from "../aiPrefs";
 import {
   getDefaultProviderAndModel,
@@ -267,6 +269,8 @@ beforeEach(async () => {
   resetLLMManager();
   store.dispatch(resetManagedEngine());
   store.dispatch(setPrefs(DEFAULT_AI_PREFS));
+  store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
+  store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
   await loadProvidersForAccount("me");
 });
 
@@ -299,6 +303,18 @@ describe("web build (no native side)", () => {
 });
 
 describe("init", () => {
+  // It is called when the account's providers have been read, which can take a
+  // while: the teardown may have been by then.
+  it.each([
+    ["the account has logged out", () => logout()],
+    ["the feature is off", () => setFeatureEnabled({ feature: FEATURE_AI, enabled: false })],
+  ])("does nothing any more when %s", async (_why, meanwhile) => {
+    store.dispatch(meanwhile());
+    await initManagedEngine();
+    expect(h.invoke).not.toHaveBeenCalled();
+    expect(getProvider(MANAGED_PROVIDER_ID)).toBeUndefined();
+  });
+
   it("mirrors hardware, catalogue and status into the slice in app-side field names", async () => {
     await initManagedEngine();
     expect(managed().hardware).toMatchObject({

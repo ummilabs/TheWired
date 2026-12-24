@@ -22,31 +22,26 @@ export function AIProvider() {
   useEffect(() => {
     // Any account change (login, logout, switch) must stop in-flight turns first
     // so a late finish can't write the previous account's reply into the new one.
-    // The cleanup does it, with all the rest: logging out and switching accounts
-    // take the whole shell away, and this with it, so a branch for "nobody is
-    // signed in" would never run.
-    if (!pubkey || !aiEnabled) return;
-    let current = true;
-
-    // The built-in engine registers itself as a provider, so it follows the
-    // account's own providers (desktop only; a no-op on the web).
-    void loadProvidersForAccount(pubkey).then(() => {
-      if (current) void initManagedEngine();
-    });
-    void loadConversationsForAccount(pubkey);
-    void loadWebSearchKey(pubkey);
-
-    return () => {
-      current = false;
-      abortAllTurns();
-      // Decrypted API keys leave memory and in-flight probes stop dispatching
-      // (audit #96). Conversations/prefs are non-secret and persist untouched,
-      // matching the Features-tab copy.
-      resetLLMManager();
-      resetWebSearch();
-      // A disabled feature runs nothing: stop the built-in engine too.
-      teardownManagedEngine();
-    };
+    // The cleanup does it, with all the rest. A branch for "nobody is signed in"
+    // would never run: logging out and switching accounts take the whole shell
+    // away, and this with it.
+    if (pubkey && aiEnabled) {
+      // The built-in engine registers itself as a provider, so it follows the
+      // account's own providers (desktop only; a no-op on the web).
+      void loadProvidersForAccount(pubkey).then(() => initManagedEngine());
+      void loadConversationsForAccount(pubkey);
+      void loadWebSearchKey(pubkey);
+      return () => {
+        abortAllTurns();
+        // Decrypted API keys leave memory and in-flight probes stop dispatching
+        // (audit #96). Conversations/prefs are non-secret and persist untouched,
+        // matching the Features-tab copy.
+        resetLLMManager();
+        resetWebSearch();
+        // A disabled feature runs nothing: stop the built-in engine too.
+        teardownManagedEngine();
+      };
+    }
   }, [pubkey, aiEnabled]);
 
   return null;
