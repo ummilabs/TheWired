@@ -289,10 +289,11 @@ interface Conn {
   openedAt: number;
   /** Connections in a row that were refused, short-lived or misbehaving. */
   failures: number;
-  /** A frame was over the size cap. Usually that is the member list of a very
-   *  large group, which the relay sends on every subscribe: from then on member
-   *  lists are not asked for, so the chat of every space there still arrives. */
-  withoutMemberLists: boolean;
+  /** Set once a frame was over the size cap. Usually that is the member list
+   *  of a very large group, and it is refused before anybody can read whose.
+   *  From then on lists are asked for one group at a time: the next such frame
+   *  is the list of `asking`, which is then left alone until a restart. */
+  lists?: { asking?: string; waiting: string[]; tooLong: Set<string> };
   /** The current socket is being closed for something the relay did. */
   misbehaved: boolean;
   /** The current socket is being closed by us, to subscribe again. */
@@ -393,7 +394,6 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       backoffMs: cfg.reconnectBaseMs,
       openedAt: 0,
       failures: 0,
-      withoutMemberLists: false,
       misbehaved: false,
       resubscribing: false,
       dialSeq: 0,
@@ -586,8 +586,9 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       const ids = [...conn.spaceIds];
       if (ids.length === 0) return;
       ws.send(JSON.stringify(["REQ", "ext-chat", { kinds: [9, 7], "#h": ids, since }]));
-      const metaKinds = conn.withoutMemberLists ? [39000] : [39000, 39002];
+      const metaKinds = conn.lists ? [39000] : [39000, 39002];
       ws.send(JSON.stringify(["REQ", "ext-meta", { kinds: metaKinds, "#d": ids }]));
+      if (conn.lists) askNextList(conn, ws, conn.lists);
     };
 
     ws.addEventListener("open", () => {
@@ -609,6 +610,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       try {
         const msg = JSON.parse(String(ev.data));
         if (isOwn(url) && handleOwnRelayControl(conn, ws, msg)) return;
+        if (msg[0] === "EOSE" && msg[1] === "ext-lists" && conn.lists?.asking) askNextList(conn, ws, conn.lists);
         if (msg[0] !== "EVENT" || !msg[2]) return;
         const event = msg[2] as NostrEvent;
         const ctx = {
@@ -649,11 +651,24 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
     ws.addEventListener("close", reconnect);
     ws.addEventListener("error", (ev) => {
       if ((ev?.error as { code?: string } | undefined)?.code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" && current()) {
-        conn.withoutMemberLists = true;
+        if (conn.lists?.asking) {
+          conn.lists.tooLong.add(conn.lists.asking);
+        } else {
+          const tooLong = conn.lists?.tooLong ?? new Set<string>();
+          conn.lists = { tooLong, waiting: [...conn.spaceIds].filter((id) => !tooLong.has(id)) };
+        }
         drop("frame over size cap");
       }
       reconnect();
     });
+  }
+
+  /** Ask an external relay for the member list of the next group in line. After
+   *  the last one, for all lists of a normal size together, to hear of changes. */
+  function askNextList(conn: Conn, ws: IngestSocket, lists: NonNullable<Conn["lists"]>): void {
+    lists.asking = lists.waiting.shift();
+    const ids = lists.asking ? [lists.asking] : [...conn.spaceIds].filter((id) => !lists.tooLong.has(id));
+    if (ids.length > 0) ws.send(JSON.stringify(["REQ", "ext-lists", { kinds: [39002], "#d": ids }]));
   }
 
   function sendGated(conn: Conn, ws: IngestSocket, subId: string): void {

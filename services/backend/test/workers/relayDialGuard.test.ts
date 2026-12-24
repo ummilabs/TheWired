@@ -308,25 +308,52 @@ describe("oversized frames from an external relay", () => {
     }
   });
 
-  it("then asks for no member lists, so one huge group does not silence the relay", async () => {
+  it("then asks for the member lists one by one, and leaves out only the one that is too long", async () => {
     process.env.INGEST_RECONNECT_MS = "20";
-    const metaKinds: number[][] = [];
+    /** What each connection asked for after its chat, in order. */
+    const asked: string[][] = [];
+    let live: WsConn | undefined;
     const relay = await localRelay(
       (_req, res) => res.end("{}"),
-      (socket) =>
+      (socket) => {
+        live = socket;
+        const mine: string[] = [];
+        asked.push(mine);
         socket.on("message", (raw) => {
           const [, subId, filter] = JSON.parse(String(raw));
-          if (subId !== "ext-meta") return;
-          metaKinds.push(filter.kinds);
-          if (filter.kinds.includes(39002)) socket.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
-        }),
+          if (subId === "ext-chat") return;
+          mine.push(`${filter.kinds.join("+")} ${filter["#d"].sort().join(",")}`);
+          if (filter.kinds.includes(39002) && filter["#d"].includes("huge")) {
+            socket.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
+          } else {
+            socket.send(JSON.stringify(["EOSE", subId]));
+          }
+        });
+      },
     );
+    /** The lists of a normal size together: asked for last, and kept open. */
+    const settled = () => waitUntil(() => asked.at(-1)?.at(-1) === "39002 a,z", 5000);
     try {
-      await registerRelay("spaceA", `ws://127.0.0.1:${relay.port}`);
+      const url = `ws://127.0.0.1:${relay.port}`;
+      for (const id of ["a", "huge", "z"]) await registerRelay(id, url);
       startReal({ dialGuard: allowAll });
-      expect(await waitUntil(() => metaKinds.length >= 2, 5000)).toBe(true);
-      await tick(100);
-      expect(metaKinds).toEqual([[39000, 39002], [39000]]); // and it stayed connected
+      expect(await settled()).toBe(true);
+      await tick(100); // and it stays connected
+
+      const [first, ...after] = asked;
+      expect(first).toEqual(["39000+39002 a,huge,z"]);
+      expect(after).toHaveLength(2); // cut off once more, by the long list
+      expect(after.map((c) => c[0])).toEqual(["39000 a,huge,z", "39000 a,huge,z"]);
+      const lists = after.flatMap((c) => c.slice(1));
+      expect(lists.slice(0, -1).sort()).toEqual(["39002 a", "39002 huge", "39002 z"]);
+
+      // Another list grows too long: the same again, without the one it knows.
+      asked.length = 0;
+      live!.send("x".repeat(MAX_EXTERNAL_FRAME_BYTES + 1));
+      expect(await settled()).toBe(true);
+      expect(asked.map(([meta, ...rest]) => [meta, ...rest.sort()])).toEqual([
+        ["39000 a,huge,z", "39002 a", "39002 a,z", "39002 z"],
+      ]);
     } finally {
       await stopFn?.();
       stopFn = null;
