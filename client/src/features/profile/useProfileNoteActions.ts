@@ -107,15 +107,15 @@ export function useProfileNoteActions(event: NostrEvent) {
     dispatch(removeEvent(eventId));
     dispatch(removeNote({ pubkey: event.pubkey, eventId }));
     deleteEventFromDB(eventId).catch(() => {});
-    // Publish kind:5 deletion event
+    // Publish kind:5 deletion event, also to where the note was brought.
     const unsigned = buildDeletionEvent(
       pubkey,
       { eventIds: [eventId] },
       undefined,
       ["1"],
     );
-    await signAndPublish(unsigned);
-  }, [pubkey, event.pubkey, pinnedNoteIds, dispatch]);
+    await signAndPublish(unsigned, undefined, { notify: event.tags });
+  }, [pubkey, event.pubkey, event.tags, pinnedNoteIds, dispatch]);
 
   return { like, repost, reply, quote, togglePin, deleteNote, canInteract, canWrite };
 }

@@ -9,7 +9,7 @@ import { processIncomingEvent } from "./eventPipeline";
 import { putEvent } from "../db/eventStore";
 import { addLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
-import { devLocalTargets, resolvePublishTargets } from "./gatedTargets";
+import { devLocalTargets, isGatedTags, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 
@@ -37,6 +37,17 @@ export interface SignOptions {
    *  key). It signs locally, so it bypasses the account signing queue. */
   signer?: EventSigner;
 }
+
+export interface PublishOptions extends SignOptions {
+  /** The tags whose `p` entries name the people this is for. Default for a
+   *  note or a repost: its own. A deletion has to name those of what it
+   *  deletes, so that it reaches the same relays. */
+  notify?: readonly (readonly string[])[];
+}
+
+/** Notes (with replies and quotes) and reposts: whoever they name looks for
+ *  them on their own relays. */
+const ADDRESSED_KINDS: ReadonlySet<number> = new Set([1, 6, 16]);
 
 /**
  * Refuse to sign plaintext content for an end-to-end encrypted space
@@ -86,7 +97,7 @@ export async function signWithAccount(unsigned: UnsignedEvent): Promise<NostrEve
 export async function signAndPublish(
   unsigned: UnsignedEvent,
   targetRelays?: string[],
-  opts?: SignOptions,
+  opts?: PublishOptions,
 ): Promise<NostrEvent> {
   const signed = await signWith(unsigned, opts);
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
@@ -97,6 +108,14 @@ export async function signAndPublish(
   // send. The first relay OK clears the row; un-acked rows replay on reconnect
   // and next launch (audit #34).
   publishOutbox.record(signed, targets);
+
+  // A copy for the people it names. Only of what goes to the default relays:
+  // an event for named relays or a space, or a private one, stays there, and
+  // so does the deletion of one.
+  const notify = opts?.notify ?? (ADDRESSED_KINDS.has(signed.kind) ? signed.tags : []);
+  if (!targets && !isGatedTags(notify) && notify.some((t) => t[0] === "p")) {
+    void import("./inboxRelays").then((m) => m.sendToInboxes(signed, notify)).catch(() => {});
+  }
 
   if (sentTo === 0) {
     console.warn("[publish] event sent to 0 relays", {

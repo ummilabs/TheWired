@@ -260,6 +260,14 @@ describe("the report dialog stays out of the startup bundle", () => {
   });
 });
 
+describe("bringing a note to the people it names stays out of the startup bundle", () => {
+  it("publish.ts loads it on demand, and nothing else does", () => {
+    const isInbox = (s: string) => /(^|\/)inboxRelays$/.test(s);
+    expect(offenders(isInbox, () => false)).toEqual([]);
+    expect(dynamicOffenders(isInbox, (rel) => rel === "lib/nostr/publish.ts")).toEqual([]);
+  });
+});
+
 describe("block markdown for messages stays out of the startup bundle", () => {
   // Chat is the landing view and most messages have no heading, list, quote
   // or masked link. RichContent tests a message for those marks and loads the

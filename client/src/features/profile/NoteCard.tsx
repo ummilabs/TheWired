@@ -91,15 +91,15 @@ export const ProfileNoteCard = memo(function ProfileNoteCard({
     dispatch(removeEvent(repostEventId));
     dispatch(removeRepost({ pubkey: myPubkey, eventId: repostEventId }));
     deleteEventFromDB(repostEventId).catch(() => {});
-    // Publish kind:5 deletion targeting the kind:6 repost
+    // Publish kind:5 deletion targeting the kind:6 repost, also to where that was brought
     const unsigned = buildDeletionEvent(
       myPubkey,
       { eventIds: [repostEventId] },
       undefined,
       ["6"],
     );
-    await signAndPublish(unsigned);
-  }, [myPubkey, item.event.id, item.reposterPubkey, dispatch]);
+    await signAndPublish(unsigned, undefined, { notify: item.event.tags });
+  }, [myPubkey, item.event.id, item.event.tags, item.reposterPubkey, dispatch]);
 
   // Fetch engagement for this card when it scrolls into view (see collector).
   // Inside a virtualized feed there is no collector in context: the feed
