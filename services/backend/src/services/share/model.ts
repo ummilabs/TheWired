@@ -16,8 +16,6 @@ import { spaceChannels } from "../../db/schema/channels.js";
 import { channelOverrides } from "../../db/schema/permissions.js";
 import { invites } from "../../db/schema/invites.js";
 import { config } from "../../config.js";
-import { profileCacheService } from "../profileCacheService.js";
-import { suspensionService } from "../suspensionService.js";
 import { fetchPublicCatalogByPubkey, isListedPublicMusic } from "../musicVisibility.js";
 import {
   ADDRESSABLE_KINDS,
@@ -25,16 +23,18 @@ import {
   getPublicAddress,
   getPublicAddresses,
   getPublicEvent,
+  getPublicProfiles,
   hasLocalAddressTrace,
   hasLocalTrace,
   hasLocalTraceOf,
+  isAccountHidden,
   isRenderableKind,
   parseAddress,
   passesCodeGate,
   type PublicEvent,
+  type PublicProfile,
 } from "../publicEvents.js";
 import { verifyEvent } from "../../lib/nostr/eventVerifier.js";
-import { stopgap } from "../../lib/stopgap.js";
 import { fetchPublicFromRelays } from "./relayFetch.js";
 import { naddrFor, neventFor, npubFor, type ShareRef } from "./entity.js";
 import {
@@ -287,46 +287,30 @@ export function shortNpub(npub: string): string {
   return `${npub.slice(0, 9)}…${npub.slice(-4)}`;
 }
 
-function fallbackAuthor(pubkey: string): AuthorView {
+/** An account by its public profile, or by its key alone. */
+function authorView(pubkey: string, profile?: PublicProfile): AuthorView {
   const npub = npubFor(pubkey);
+  const name = cap(profile?.displayName || profile?.name, 64);
   return {
     pubkey,
     npub,
-    name: shortNpub(npub),
-    nip05Domain: null,
-    picture: null,
-    initial: npub.slice(5, 6),
+    name: name ?? shortNpub(npub),
+    nip05Domain: nip05Domain(profile?.nip05),
+    picture: safeHttpsUrl(profile?.picture),
+    initial: name ? [...name][0].toLowerCase() : npub.slice(5, 6),
     color: AVATAR_COLORS[parseInt(pubkey.slice(0, 2), 16) % AVATAR_COLORS.length],
   };
 }
 
-/** Display views for a set of pubkeys (suspended ones show as unknown). */
+/** Views for the accounts on a page, the ones it must name first. */
 async function authorViews(pubkeys: Array<string | null | undefined>): Promise<Map<string, AuthorView>> {
   const wanted = [...new Set(pubkeys.filter((p): p is string => !!p && HEX64.test(p)))];
-  const out = new Map<string, AuthorView>();
-  if (wanted.length === 0) return out;
-  const [rows, suspended] = await Promise.all([
-    profileCacheService.getBatchProfiles(wanted).catch(stopgap([])),
-    suspensionService.suspendedSet(),
-  ]);
-  const byPk = new Map(rows.map((r) => [r.pubkey, r]));
-  for (const pk of wanted) {
-    const base = fallbackAuthor(pk);
-    const row = suspended.has(pk) ? undefined : byPk.get(pk);
-    const name = cap(row?.displayName || row?.name, 64);
-    out.set(pk, {
-      ...base,
-      name: name ?? base.name,
-      nip05Domain: nip05Domain(row?.nip05),
-      picture: safeHttpsUrl(row?.picture),
-      initial: name ? [...name][0].toLowerCase() : base.initial,
-    });
-  }
-  return out;
+  const profiles = new Map((await getPublicProfiles(wanted)).map((p) => [p.pubkey, p]));
+  return new Map(wanted.map((pk) => [pk, authorView(pk, profiles.get(pk))]));
 }
 
 function authorOf(views: Map<string, AuthorView>, pubkey: string): AuthorView {
-  return views.get(pubkey) ?? fallbackAuthor(pubkey);
+  return views.get(pubkey) ?? authorView(pubkey);
 }
 
 function namesOf(views: Map<string, AuthorView>): Map<string, string> {
@@ -381,9 +365,7 @@ async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null)
   if (await hasLocalTrace(t.id)) return null;
   let found: PublicEvent | null = null;
   if (embedded && embedded.id === t.id) {
-    if (passesCodeGate(embedded) && !(await suspensionService.isSuspended(embedded.pubkey))) {
-      found = { ...embedded, created_at: Number(embedded.created_at) };
-    }
+    if (passesCodeGate(embedded)) found = { ...embedded, created_at: Number(embedded.created_at) };
   } else if (config.shareFetchOnMiss) {
     found = await fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays, author: t.author });
   }
@@ -728,10 +710,10 @@ async function musicPage(ev: PublicEvent, repost: PublicEvent | null): Promise<M
 }
 
 async function profilePage(pubkey: string, section: "music" | null, path: string): Promise<Page> {
-  if (!HEX64.test(pubkey) || (await suspensionService.isSuspended(pubkey))) return UNAVAILABLE;
-  const [views, row] = await Promise.all([authorViews([pubkey]), profileCacheService.getProfile(pubkey).catch(stopgap(null))]);
+  if (!HEX64.test(pubkey) || (await isAccountHidden(pubkey))) return UNAVAILABLE;
+  const [views, [profile]] = await Promise.all([authorViews([pubkey]), getPublicProfiles([pubkey])]);
   const author = authorOf(views, pubkey);
-  const about = segmentText(row?.about ?? "", { names: new Map(), keepImages: true, maxChars: 400 });
+  const about = segmentText(profile?.about ?? "", { names: new Map(), keepImages: true, maxChars: 400 });
   let catalog: CatalogEntry[] | null = null;
   if (section === "music") {
     // The catalog query finds the listed releases; the public gate then reads
@@ -753,7 +735,7 @@ async function profilePage(pubkey: string, section: "music" | null, path: string
     author,
     about: about.segs,
     aboutPlain: about.plain,
-    banner: safeHttpsUrl(row?.banner),
+    banner: safeHttpsUrl(profile?.banner),
     catalog,
     canonicalPath: path,
     nostrId: author.npub,

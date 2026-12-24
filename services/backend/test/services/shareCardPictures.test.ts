@@ -22,7 +22,6 @@ import sharp from "sharp";
 import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { blobOwners, blobScopes, blobs, type BlobUploadState } from "../../src/db/schema/blobs.js";
-import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { config } from "../../src/config.js";
 import { MAX_JPEG_SCANS } from "../../src/lib/rasterGuard.js";
 import { clearBlobAccessCache } from "../../src/services/blobAccess.js";
@@ -42,7 +41,13 @@ import { suspensionService } from "../../src/services/suspensionService.js";
 import { sha256Hex } from "../helpers/media.js";
 import { withFailingQuery } from "../helpers/failingQuery.js";
 import { greyPng, sparsePng, withPngChunks, withRepeatedScan, ztxtChunk } from "../helpers/rasters.js";
-import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertMusicEvent } from "../helpers/relayEvents.js";
+import {
+  deleteProfiles,
+  deleteRelayEventsBySlugPrefix,
+  ensureRelayEventsTable,
+  insertMusicEvent,
+  insertProfile,
+} from "../helpers/relayEvents.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
 
@@ -119,6 +124,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await deleteRelayEventsBySlugPrefix(SLUG);
+  await deleteProfiles([LUNA.pubkey]);
   for (const sha of written) {
     await rm(join(BLOB_DIR, sha), { force: true });
     await rm(join(BLOB_DIR, "covers", sha), { recursive: true, force: true });
@@ -504,7 +510,7 @@ describe("the card", () => {
   });
 
   it("is the brand card for a request whose card couldn't be drawn, and only for that one", async () => {
-    await db.insert(cachedProfiles).values({ pubkey: LUNA.pubkey, name: "luna undrawn", fetchedAt: Date.now() });
+    await insertProfile(LUNA.pubkey, { name: "luna undrawn" });
     await suspensionService.suspendedSet();
     const brandCard = await genericOgImage("wired");
     const ask = async () => {
@@ -521,7 +527,7 @@ describe("the card", () => {
   it("no cache may keep one when a read behind it failed, the picture's included", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const picture = urlOf(await seed(await flat(300, 300, "#40c0c0").png().toBuffer()));
-    await db.insert(cachedProfiles).values({ pubkey: LUNA.pubkey, name: "luna", picture, fetchedAt: Date.now() });
+    await insertProfile(LUNA.pubkey, { name: "luna", picture });
     await suspensionService.suspendedSet();
     const cachedFor = async () => {
       clearBlobReadAccessCaches();

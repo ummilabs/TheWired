@@ -19,7 +19,8 @@
  *    NIP-44 base64 blob), a backstop for an encrypted blob posted as a note.
  *
  * Callers apply the same gate to everything a page pulls in (quotes, reply
- * parents, a repost's embedded original, mention cards, an album's tracks).
+ * parents, a repost's embedded original, mention cards, an album's tracks, and
+ * the profiles behind the names and pictures).
  * A denial never says why: missing, private, encrypted, deleted, expired and
  * suspended all come back as `null`. So does a failed read, which is also
  * counted (lib/stopgap.ts) so that no page is cached for it.
@@ -27,6 +28,7 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { noteStopgap } from "../lib/stopgap.js";
+import { parseProfileContent, type ParsedProfileContent } from "./profileCacheService.js";
 import { suspensionService } from "./suspensionService.js";
 
 /** Kinds an anonymous reader may see. Order matches the plan's list. */
@@ -322,13 +324,13 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
 /**
  * For a copy found elsewhere (a repost's embedded original, a relay fetch):
  * whether anything here says it must not be shown. By id, as `hasLocalTrace`
- * with its author. By author: a request to vanish the relay honoured, or an
- * account deleted through this server, at or after this version (neither
- * leaves a record of each event it deleted). By address, when it is
- * addressable: a recorded address deletion or a stored kind 5 from the author
- * naming the address, made at or after this version; or an operator removal of
- * any version (the removal keeps the event, so its `d` is known). Errors count
- * as a trace (deny).
+ * with its author. By author: suspended or shadowed now; or a request to vanish
+ * the relay honoured, or an account deleted through this server, at or after
+ * this version (neither leaves a record of each event it deleted). By address,
+ * when it is addressable: a recorded address deletion or a stored kind 5 from
+ * the author naming the address, made at or after this version; or an operator
+ * removal of any version (the removal keeps the event, so its `d` is known).
+ * Errors count as a trace (deny).
  */
 export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
   if (await hasLocalTrace(ev.id, ev.pubkey)) return true;
@@ -351,7 +353,8 @@ export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
   try {
     const [row] = (await db.execute(
       sql`SELECT (
-            EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = ${ev.pubkey} AND vanished_upto >= ${createdAt})
+            EXISTS (SELECT 1 FROM relay.suspended_pubkeys WHERE pubkey = ${ev.pubkey} AND lifted_at IS NULL)
+            OR EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = ${ev.pubkey} AND vanished_upto >= ${createdAt})
             OR EXISTS (SELECT 1 FROM app.account_deletions
                         WHERE pubkey = ${ev.pubkey} AND vanish_created_at >= ${createdAt})
             ${byAddress}
@@ -379,6 +382,57 @@ export async function hasLocalAddressTrace(kind: number, pubkey: string, d: stri
     noteStopgap();
     return true;
   }
+}
+
+/**
+ * Is this account suspended or shadowed? Asked of the database: the list
+ * `suspensionService` keeps is taken as empty when it can't be read, which
+ * suits search but not a page about the account itself. Here an error counts
+ * as yes (deny).
+ */
+export async function isAccountHidden(pubkey: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.suspended_pubkeys WHERE pubkey = ${pubkey} AND lifted_at IS NULL`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    noteStopgap();
+    return true;
+  }
+}
+
+/** What an account's profile says, as far as an anonymous reader may see it. */
+export interface PublicProfile extends ParsedProfileContent {
+  pubkey: string;
+}
+
+/**
+ * The public profiles among `pubkeys` (the first `limit`): each account's
+ * current kind 0, through the same gate as any other event. Never from
+ * `app.cached_profiles`, which isn't told when a profile is deleted, blanked
+ * or taken back with a request to vanish.
+ */
+export async function getPublicProfiles(pubkeys: string[], limit = 100): Promise<PublicProfile[]> {
+  const wanted = pubkeys.filter((pk) => HEX64.test(pk)).slice(0, limit);
+  if (wanted.length === 0) return [];
+  const now = nowSeconds();
+  const rows = await gatedRows(
+    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+        FROM (
+          SELECT DISTINCT ON (pubkey) *
+          FROM relay.events
+          WHERE kind = 0 AND pubkey IN (${sql.join(wanted.map((pk) => sql`${pk}`), sql`, `)})
+          ORDER BY pubkey, created_at DESC, id ASC
+        ) e
+        WHERE ${publicGateSql(now)}`,
+  );
+  const out: PublicProfile[] = [];
+  for (const row of rows) {
+    const profile = passesCodeGate(row, now) ? parseProfileContent(row.content) : null;
+    if (profile) out.push({ pubkey: row.pubkey, ...profile });
+  }
+  return out;
 }
 
 /** How many public kind-1 replies point at `id` (capped). */

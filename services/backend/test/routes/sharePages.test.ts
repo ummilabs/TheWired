@@ -24,7 +24,12 @@ import { SHARE_ASSET_FILES } from "../../src/services/share/assets.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 import type { PublicEvent } from "../../src/services/publicEvents.js";
 import { withFailingQuery } from "../helpers/failingQuery.js";
-import { ensureRelayEventsTable, insertRelayEvent, deleteRelayEventsByPubkey } from "../helpers/relayEvents.js";
+import {
+  deleteProfiles,
+  deleteRelayEventsByPubkey,
+  ensureRelayEventsTable,
+  insertRelayEvent,
+} from "../helpers/relayEvents.js";
 
 let server: FastifyInstance;
 
@@ -35,6 +40,12 @@ const LUNAR = getPublicKey(LUNAR_SK);
 const MALLORY_SK = generateSecretKey();
 const MALLORY = getPublicKey(MALLORY_SK);
 const AUTHORS = [KAI, LUNAR, MALLORY];
+const KAI_PROFILE = {
+  name: "kai",
+  display_name: "kai.wav",
+  nip05: "_@ridgest.net",
+  picture: "https://cdn.example.com/kai.jpg",
+};
 
 const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1";
 const ANDROID = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/128.0 Mobile Safari/537.36";
@@ -52,6 +63,11 @@ function mk(kind: number, tags: string[][] = [], content = "", sk = KAI_SK): Pub
 async function put(ev: PublicEvent): Promise<PublicEvent> {
   await insertRelayEvent(ev);
   return ev;
+}
+/** An account's profile, in place of the one before, as the relay stores it. */
+async function putProfile(sk: Uint8Array, content: Record<string, string> | string, tags: string[][] = []): Promise<PublicEvent> {
+  await deleteProfiles([getPublicKey(sk)]);
+  return put(mk(0, tags, typeof content === "string" ? content : JSON.stringify(content), sk));
 }
 const nevent = (ev: PublicEvent) => nip19.neventEncode({ id: ev.id, author: ev.pubkey, kind: ev.kind });
 const naddr = (ev: PublicEvent) =>
@@ -101,10 +117,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await db.insert(cachedProfiles).values([
-    { pubkey: KAI, name: "kai", displayName: "kai.wav", nip05: "_@ridgest.net", picture: "https://cdn.example.com/kai.jpg", fetchedAt: Date.now() },
-    { pubkey: LUNAR, name: "lunar", nip05: "lunar@halfdub.org", fetchedAt: Date.now() },
-  ]);
+  await deleteProfiles(AUTHORS);
+  await putProfile(KAI_SK, KAI_PROFILE);
+  await putProfile(LUNAR_SK, { name: "lunar", nip05: "lunar@halfdub.org" });
   await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey IN (${KAI}, ${LUNAR}, ${MALLORY})`);
   suspensionService.invalidate();
 });
@@ -355,7 +370,7 @@ describe("profiles", () => {
   });
 
   it("kind 0 through an nevent renders the profile", async () => {
-    const profile = await put(mk(0, [], JSON.stringify({ name: "kai" })));
+    const profile = await putProfile(KAI_SK, KAI_PROFILE);
     const html = (await get(`/e/${nevent(profile)}`)).payload;
     expect(html).toContain("<h1>kai.wav</h1>");
     expect(html).toContain('<p class="meta">ridgest.net</p>');
@@ -367,6 +382,38 @@ describe("profiles", () => {
       const html = (await get(`/e/${ent}`)).payload;
       expect(html).toContain("<title>lunar</title>");
       expect(html).toContain("halfdub.org");
+    }
+  });
+
+  it("are the account's current ones, and an account without one goes by its key", async () => {
+    // What was once cached stays there, whatever has become of the profile.
+    await db.insert(cachedProfiles).values({
+      pubkey: KAI, name: "kai", displayName: "kai.wav", about: "cached words", nip05: "_@ridgest.net",
+      picture: KAI_PROFILE.picture, banner: "https://cdn.example.com/banner.jpg", createdAt: now(), fetchedAt: Date.now(),
+    });
+    const mention = await put(mk(1, [], `with nostr:${nip19.npubEncode(KAI)}`, LUNAR_SK));
+    const urls = [`/profile/${KAI}`, `/profile/${KAI}?section=music`, `/e/${nevent(mention)}`, `/e/${nevent(await put(mk(1, [], "by kai")))}`];
+
+    await putProfile(KAI_SK, { name: "kai renamed", picture: "https://cdn.example.com/new.jpg" });
+    for (const url of urls) expect((await get(url)).payload, url).toContain("kai renamed");
+
+    const npub = nip19.npubEncode(KAI);
+    const profile = JSON.stringify(KAI_PROFILE);
+    const gone: Record<string, () => Promise<unknown>> = {
+      // What a deletion, a request to vanish and an operator's removal come to.
+      "no longer stored": () => deleteProfiles([KAI]),
+      "left blank": () => putProfile(KAI_SK, ""),
+      "expired": () => putProfile(KAI_SK, profile, [["expiration", String(now() - 10)]]),
+      "for a space's members": () => putProfile(KAI_SK, profile, [["h", "a-space"]]),
+      "private": () => putProfile(KAI_SK, profile, [["visibility", "private"]]),
+    };
+    for (const [how, make] of Object.entries(gone)) {
+      await make();
+      for (const url of urls) {
+        const html = (await get(url)).payload;
+        expect(html, `${how}: ${url}`).not.toMatch(/kai\.wav|kai renamed|cached words|ridgest\.net|cdn\.example\.com/);
+        expect(html, `${how}: ${url}`).toContain(`${npub.slice(0, 9)}…${npub.slice(-4)}`);
+      }
     }
   });
 });
@@ -415,6 +462,38 @@ describe("every denial is the same generic page", () => {
     }
     // A suspended author's profile is generic too.
     expect((await get(`/profile/${MALLORY}`)).payload).toBe(missing);
+  });
+
+  it("a suspended account stays hidden whichever read fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await putProfile(MALLORY_SK, { name: "mallory", about: "mallory's words" });
+    const embedded = mk(1, [], "mallory's embedded words", MALLORY_SK);
+    const urls = [
+      `/profile/${MALLORY}`,
+      `/e/${nevent(await put(mk(1, [], `with nostr:${nip19.npubEncode(MALLORY)}`)))}`,
+      `/e/${nevent(await put(mk(6, [["e", embedded.id]], JSON.stringify(embedded))))}`,
+    ];
+    for (const url of urls) expect((await get(url)).payload, url).toContain("mallory");
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${MALLORY}, 'op')`);
+    // Each time with nothing remembered, so that the list of suspended accounts is read too.
+    const read = (nth: number, url: string) => {
+      suspensionService.invalidate();
+      return withFailingQuery(nth, async () => (await get(url)).payload);
+    };
+    const missing = await missingPage();
+    try {
+      for (const url of urls) {
+        const { result: usual, queries } = await read(0, url);
+        for (let nth = 0; nth <= queries; nth += 1) {
+          const html = nth === 0 ? usual : (await read(nth, url)).result;
+          expect(html, `${url}, read ${nth} of ${queries}`).not.toContain("mallory");
+          if (url.startsWith("/profile/")) expect(html, `${url}, read ${nth} of ${queries}`).toBe(missing);
+        }
+      }
+    } finally {
+      vi.restoreAllMocks();
+      suspensionService.invalidate();
+    }
   });
 
   it("for a repost of a space post (stored or embedded), and of a DM", async () => {
@@ -523,7 +602,7 @@ describe("content warnings", () => {
 // The two designs are two templates, so each is checked on its own.
 describe.each([WIRED, SOOT])("HTML escaping on $host", (host) => {
   it("escapes event text, names, titles and tag values", async () => {
-    await db.update(cachedProfiles).set({ displayName: `<img src=x onerror=alert(1)>` }).where(sql`pubkey = ${LUNAR}`);
+    await putProfile(LUNAR_SK, { display_name: `<img src=x onerror=alert(1)>` });
     const ev = await put(
       mk(20, [["title", `"><script>alert(1)</script>`], ["imeta", `url https://cdn.example.com/a.png?"onload="x`, "m image/png"]], `<b>bold</b> & "quotes" <script>alert(2)</script>`, LUNAR_SK),
     );
@@ -550,8 +629,8 @@ describe.each([WIRED, SOOT])("HTML escaping on $host", (host) => {
     const album = await put(
       mk(33123, [["d", "esc-album"], ["title", "<s>album</s>"], ["artist", "<em>band</em>"], ["a", `31683:${KAI}:esc-track`]], ""),
     );
-    await db.update(cachedProfiles).set({ displayName: "<h2>name</h2>", about: "<h3>about</h3> me" }).where(sql`pubkey = ${KAI}`);
-    await db.insert(cachedProfiles).values({ pubkey: MALLORY, name: "<h4>mal</h4>", fetchedAt: Date.now() });
+    await putProfile(KAI_SK, { display_name: "<h2>name</h2>", about: "<h3>about</h3> me" });
+    await putProfile(MALLORY_SK, { name: "<h4>mal</h4>" });
     await db.insert(spaces).values({ id: "sp-esc", name: "<h2>space</h2>", about: "<h3>about</h3>", hostRelay: "wss://r.test", listed: true, memberCount: 2, createdAt: Date.now() });
     await db.insert(spaceChannels).values({ id: "ch-esc", spaceId: "sp-esc", type: "chat", label: "<h4>chan</h4>" });
 
@@ -595,7 +674,7 @@ describe.each([WIRED, SOOT])("HTML escaping on $host", (host) => {
 
   it("drops non-https link and image URLs", async () => {
     const ev = await put(mk(1, [["imeta", "url javascript:alert(1)", "m image/png"]], "see http://plain.example.com/x.png"));
-    await db.update(cachedProfiles).set({ picture: "javascript:alert(2)", banner: "http://plain.example.com/b.png" }).where(sql`pubkey = ${KAI}`);
+    await putProfile(KAI_SK, { ...KAI_PROFILE, picture: "javascript:alert(2)", banner: "http://plain.example.com/b.png" });
     for (const url of [`/e/${nevent(ev)}`, `/embed/${nevent(ev)}`, `/profile/${KAI}`]) {
       const html = (await get(url, host)).payload;
       expect(html, url).not.toContain("javascript:");

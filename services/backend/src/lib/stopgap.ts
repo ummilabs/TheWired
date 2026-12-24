@@ -17,14 +17,6 @@ export function noteStopgap(): void {
   given += 1;
 }
 
-/** For a `catch`: `value` in place of what couldn't be read. */
-export function stopgap<T>(value: T): () => T {
-  return () => {
-    noteStopgap();
-    return value;
-  };
-}
-
 /** How many there have been since the process started. */
 export function stopgapsGiven(): number {
   return given;
