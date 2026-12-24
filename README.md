@@ -2,7 +2,7 @@
 
 Decentralized Nostr-native media platform -- streaming, messaging, music, voice/video calls, long-form content, zaps, an AI assistant, and self-hostable spaces in a desktop app. Built with Tauri v2, React 19, and the Nostr protocol.
 
-Current version: **v0.7.2**. Auto-updating Tauri desktop app with macOS, Windows, and Linux builds.
+Auto-updating Tauri desktop app with macOS, Windows, and Linux builds: see [Releases](https://github.com/ummilabs/TheWired/releases) for the current version.
 
 ## Architecture
 
@@ -142,16 +142,16 @@ DX, so `pnpm dev` is preferred for active development.
 
 ## Testing
 
-The project has a test suite covering every service plus the shared `core` package. Approximate sizes as of v0.7.2:
+The project has a test suite covering every service plus the shared `core` package. Approximate sizes in December 2026:
 
 | Suite | Tests | Needs |
 |-------|-------|-------|
-| `packages/core` (Vitest) | ~260 | Nothing |
-| Client (Vitest) | ~1,950 | Nothing |
-| Backend (Vitest + Fastify inject) | ~790 | PostgreSQL |
-| Gateway (Go) | 84 | Nothing |
-| Relay (Rust) | ~140 unit + ~60 integration | Integration tests need PostgreSQL |
-| Client E2E (Playwright) | 11 | Full stack |
+| `packages/core` (Vitest) | ~530 | Nothing |
+| Client (Vitest) | ~5,100 | Nothing |
+| Backend (Vitest + Fastify inject) | ~2,150 | PostgreSQL |
+| Gateway (Go) | ~200 | Nothing |
+| Relay (Rust) | ~400, and ~450 with the `embedded` feature | Integration tests need PostgreSQL |
+| Client E2E (Playwright) | ~25 | Full stack |
 
 ### Quick Start
 
@@ -359,7 +359,7 @@ TheWiredV1/
 │   │       ├── services/          # Business logic (35 service modules)
 │   │       ├── workers/           # Background jobs (9 workers + ingestHandlers)
 │   │       ├── db/schema/         # Drizzle ORM tables (app schema, 40+ tables)
-│   │       ├── db/migrations/     # SQL migrations (0001-0035)
+│   │       ├── db/migrations/     # SQL migrations
 │   │       ├── middleware/        # Auth context, error handler, Blossom auth
 │   │       ├── scripts/           # Operator CLIs (reports) + backfills (transcodes, cover variants)
 │   │       └── lib/               # Redis, Meilisearch, Nostr utils, transcode, media tokens, SSRF guard
@@ -868,7 +868,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **Video transcoding** and two-pass loudness measurement
 - **NIP-89 app handler registration**
 - **Plugin/extension API**
-- **Monitoring** (Prometheus + Grafana; today there are only health endpoints)
+- **Monitoring dashboards.** The backend and the gateway export Prometheus metrics with example alert rules ([docs/METRICS.md](./docs/METRICS.md)); there are no dashboards.
 - **`spamService` reputation model** (the table and service exist with no callers) and rate anomaly detection
 
 ## License
