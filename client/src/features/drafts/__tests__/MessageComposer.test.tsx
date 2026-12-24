@@ -62,7 +62,7 @@ const done = (name: string, more: object = {}) =>
     result: { url: `https://media.test/${name}`, mimeType: "image/png", sha256: "f".repeat(64), size: 7 }, ...more,
   }) as unknown as UploadedAttachment;
 
-function show(composer: React.ReactElement) {
+function render(composer: React.ReactElement) {
   const store = createTestStore();
   store.dispatch(setUserEmojis([{ shortcode: "parrot", url: PARROT }]));
   return renderWithProviders(composer, { store });
@@ -95,7 +95,7 @@ beforeEach(() => {
 
 const chat = {
   where: "a space channel",
-  show: (more: object = {}) => show(<ChatInput {...props} {...more} />),
+  composer: (more: object = {}) => <ChatInput {...props} {...more} />,
   message: { event: { id: "m1" }, displayContent: "as it was" },
   edited: { id: "m1" },
   sent: () => {
@@ -105,7 +105,7 @@ const chat = {
 };
 const dm = {
   where: "a DM",
-  show: (more: object = {}) => show(<DMInput {...props} {...more} />),
+  composer: (more: object = {}) => <DMInput {...props} {...more} />,
   message: { wrapId: "m1", content: "as it was" },
   edited: { wrapId: "m1", content: "as it was" },
   sent: () => {
@@ -114,7 +114,9 @@ const dm = {
   },
 };
 
-describe.each([chat, dm])("the message box of $where", ({ show, sent, message, edited }) => {
+describe.each([chat, dm])("the message box of $where", ({ composer, sent, message, edited }) => {
+  const show = (more?: object) => render(composer(more));
+
   it("names the people picked for an @, and not one who was taken out again", async () => {
     show();
     type("hi @al| and more");
@@ -313,6 +315,22 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
     expect(calls.onEditCancel).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["is over", "here", "half a thought"],
+    ["is left for another conversation", "there", ""],
+  ])("does not keep the text of an edit that %s", (_how, conversation, before) => {
+    const { rerender } = show();
+    type("half a thought");
+    rerender(composer({ editingMessage: message }));
+    expect(box()).toHaveValue("as it was");
+    type("as it should be");
+    rerender(composer({ conversation }));
+    expect(box()).toHaveValue(before);
+    press("Enter");
+    expect(onSend.mock.calls.map(([text]) => text)).toEqual(before ? [before] : []);
+    expect(calls.onEditSubmit).not.toHaveBeenCalled();
+  });
+
   it("takes pasted files, and leaves pasted text to the browser", () => {
     show();
     const file = new File(["x"], "a.png");
@@ -325,7 +343,7 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
 });
 
 it("a space channel sends files as links, each with what is known about it", async () => {
-  chat.show({ attachments: [done("a.png", { dim: "3x4" }), done("b.png"), done("failed.png", { status: "error" })], hasAttachments: true });
+  render(chat.composer({ attachments: [done("a.png", { dim: "3x4" }), done("b.png"), done("failed.png", { status: "error" })], hasAttachments: true }));
   fireEvent.click(screen.getByTitle("Search GIFs"));
   await pick("a GIF");
   type("look");
@@ -346,14 +364,14 @@ it("a space channel sends files as links, each with what is known about it", asy
 
 it("a DM never puts the address of an encrypted file into the text", () => {
   const secret = done("secret.png", { dmFile: { key: "k" } });
-  dm.show({ attachments: [secret, done("plain.png")], hasAttachments: true });
+  render(dm.composer({ attachments: [secret, done("plain.png")], hasAttachments: true }));
   type("look");
   press("Enter");
   expect(dm.sent()).toEqual({ content: "look\nhttps://media.test/plain.png", files: [secret], emojiTags: undefined });
 });
 
 it("tells the other side of a DM that something is being typed, not that it was deleted", () => {
-  dm.show();
+  render(dm.composer());
   type("h");
   type("");
   expect(calls.onTyping).toHaveBeenCalledTimes(1);
@@ -361,7 +379,7 @@ it("tells the other side of a DM that something is being typed, not that it was 
 
 it("a message that is refused comes back with the people, emojis and GIF in it", async () => {
   onSend.mockRejectedValueOnce(new Error("no"));
-  chat.show();
+  render(chat.composer());
   fireEvent.click(screen.getByTitle("Search GIFs"));
   await pick("a GIF");
   type("@al");

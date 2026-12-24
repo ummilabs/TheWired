@@ -10,7 +10,7 @@ import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore, type TestStore } from "@/__tests__/helpers/createTestStore";
 import { VirtualViewport } from "@/__tests__/helpers/virtualList";
-import { addEvent, indexChatMessage } from "@/store/slices/eventsSlice";
+import { addEvent, hideMessage, indexChatMessage } from "@/store/slices/eventsSlice";
 import { login } from "@/store/slices/identitySlice";
 import { setActiveChannel, setActiveSpace } from "@/store/slices/spacesSlice";
 import { forgetDrafts } from "@/features/drafts/messageDrafts";
@@ -76,6 +76,16 @@ function ownMessage(id: string, minutesOld = 1) {
   const event = { id, pubkey: ME, kind: 9, tags: [], content: `text of ${id}`, sig: "", created_at: Math.floor(Date.now() / 1000) - minutesOld * 60 };
   store.dispatch(addEvent(event));
   store.dispatch(indexChatMessage({ groupId: "space:general", eventId: id }));
+}
+
+/** Deleted here, on another device or by a moderator: all of them end in this. */
+const remove = (id: string) => act(() => void store.dispatch(hideMessage(id)));
+
+/** The signer answers when the test says so. */
+function heldSigner() {
+  let refuse!: () => void;
+  signer.answer = () => new Promise((_, reject) => { refuse = () => reject(new Error("The signer did not answer.")); });
+  return () => act(async () => refuse());
 }
 
 beforeEach(() => {
@@ -165,16 +175,25 @@ describe("a message that is not sent yet", () => {
     expect(signer.sent.map((e) => [e.content, names(e)])).toEqual([["not a reply", false], ["the reply", true]]);
     expect(screen.queryByText(/Replying to/)).toBeNull();
   });
+
+  it("is no reply any more once the message it answers is deleted", async () => {
+    ownMessage("m1");
+    ownMessage("m2");
+    show();
+    fireEvent.click(await screen.findByText("reply to m1"));
+    type("yes, all of it");
+    remove("m2");
+    expect(screen.getByText(/Replying to/)).toBeInTheDocument();
+    remove("m1");
+    expect(screen.queryByText(/Replying to/)).toBeNull();
+    press("Enter");
+    await settled();
+    expect(signer.sent.map((e) => e.content)).toEqual(["yes, all of it"]);
+    expect(JSON.stringify(signer.sent[0].tags)).not.toContain("m1");
+  });
 });
 
 describe("a message that could not be sent", () => {
-  /** The signer answers when the test says so. */
-  function heldSigner() {
-    let refuse!: () => void;
-    signer.answer = () => new Promise((_, reject) => { refuse = () => reject(new Error("The signer did not answer.")); });
-    return () => act(async () => refuse());
-  }
-
   it("is back in the box with everything that belonged to it, and says why", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     ownMessage("m1");
@@ -310,17 +329,53 @@ describe("editing a message", () => {
     expect(box()).toHaveValue("half a thought");
   });
 
-  it("waits in its channel with what was changed so far", async () => {
+  it("waits in its channel with what was changed so far, and is no message in another", async () => {
     ownMessage("m1");
     show();
+    type("half a thought");
     fireEvent.click(await screen.findByText("edit m1"));
     type("better text");
     open("space", "random");
     expect(box()).toHaveValue("");
     expect(screen.queryByText("Editing message")).toBeNull();
+    press("Enter");
+    await settled();
+    expect(signer.sent).toEqual([]);
     open("space", "general");
     expect(screen.getByText("Editing message")).toBeInTheDocument();
     expect(box()).toHaveValue("better text");
+    press("Escape");
+    expect(box()).toHaveValue("half a thought");
+  });
+
+  it.each(["is open", "is not open"])("ends when the message is deleted while its channel %s: what was typed before is back, and only that is sent", async (how) => {
+    ownMessage("m1");
+    show();
+    type("half a thought");
+    fireEvent.click(await screen.findByText("edit m1"));
+    type("better text");
+    if (how === "is not open") open("space", "random");
+    remove("m1");
+    open("space", "general");
+    expect(screen.queryByText("Editing message")).toBeNull();
+    expect(box()).toHaveValue("half a thought");
+    press("Enter");
+    await settled();
+    expect(signer.sent.map((e) => e.content)).toEqual(["half a thought"]);
+    expect(JSON.stringify(signer.sent[0].tags)).not.toContain("m1");
+  });
+
+  it("does not come back for a message that was deleted while the edit was on its way", async () => {
+    ownMessage("m1");
+    show();
+    fireEvent.click(await screen.findByText("edit m1"));
+    type("better text");
+    const refuse = heldSigner();
+    press("Enter");
+    remove("m1");
+    await refuse();
+    expect(screen.queryByText("Editing message")).toBeNull();
+    expect(box()).toHaveValue("");
   });
 
   it("goes on after an edit that did not go out, with the text", async () => {

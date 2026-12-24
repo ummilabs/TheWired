@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { useRetainedState } from "../../hooks/useRetainedState";
 import { resolveRelaySet } from "../spaces/relaySet";
@@ -67,6 +67,14 @@ export function useChat() {
     `editing:${conversation}`,
     null,
   );
+  // Both hold a copy of the message, which goes when the message is deleted.
+  // Before the paint: a channel opened again must not show it once more.
+  const replyGone = useAppSelector((s) => !!replyTo && !!s.events.deletedMessageIds[replyTo.eventId]);
+  const editGone = useAppSelector((s) => !!editingMessage && !!s.events.deletedMessageIds[editingMessage.event.id]);
+  useLayoutEffect(() => {
+    if (replyGone) setReplyTo(null);
+    if (editGone) setEditingMessage(null);
+  }, [replyGone, editGone, setReplyTo, setEditingMessage]);
 
   /** Rejects when the message did not go out, so that its text is not lost. */
   const sendMessage = useCallback(
