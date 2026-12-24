@@ -67,8 +67,15 @@ export function buildListenRequestEvent(pubkey: string, targetRef: string): Unsi
   });
 }
 
-/** Can the requester ask again? Only once the cooldown since their stored
- *  request has passed. */
-export function canAskAgain(requestedAt: number, nowSec: number = Math.floor(Date.now() / 1000)): boolean {
-  return nowSec - requestedAt >= LISTEN_REQUEST_COOLDOWN_SEC;
+/** Can the requester ask again? Only once the cooldown has passed since the
+ *  artist declined, or since the request when there was no answer. */
+export function canAskAgain(
+  { requestedAt, declinedAt }: { requestedAt: number; declinedAt?: number },
+  nowSec: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return nowSec - (declinedAt ?? requestedAt) >= LISTEN_REQUEST_COOLDOWN_SEC;
+}
+
+export function isAwaitingAnswer(record: { requestedAt: number; declinedAt?: number }, nowSec?: number): boolean {
+  return !record.declinedAt && !canAskAgain(record, nowSec);
 }

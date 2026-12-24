@@ -10,6 +10,7 @@ vi.mock("../listenRequests", () => ({
   requestListenAccess: () => async () => {},
   forgetListenAccessRequest: () => async () => {},
   hydrateListenAccessRequests: () => async () => {},
+  checkListenAccessRequests: () => async () => {},
   loadIncomingListenRequests: () => async () => {},
 }));
 
@@ -51,6 +52,22 @@ describe("RequestAccessButton", () => {
         listenAccessRequested({ targetRef: REF, record: { requestedAt: now - LISTEN_REQUEST_COOLDOWN_SEC, eventId: "x" } }),
       );
     });
+    expect(screen.getByRole("button", { name: /ask again/i })).toBeInTheDocument();
+  });
+
+  it("says that the artist declined, and offers Ask Again 7 days after that", () => {
+    const { store } = renderWithProviders(<RequestAccessButton targetRef={REF} />);
+    signIn(store, ME);
+    const now = Math.floor(Date.now() / 1000);
+    const declined = (declinedAt: number) =>
+      act(() => {
+        const record = { requestedAt: now - LISTEN_REQUEST_COOLDOWN_SEC - 60, eventId: "x", declinedAt };
+        store.dispatch(listenAccessRequested({ targetRef: REF, record }));
+      });
+    declined(now - 60);
+    expect(screen.getByText("Declined by the artist")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    declined(now - LISTEN_REQUEST_COOLDOWN_SEC);
     expect(screen.getByRole("button", { name: /ask again/i })).toBeInTheDocument();
   });
 });

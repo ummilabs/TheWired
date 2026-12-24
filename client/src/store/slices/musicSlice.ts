@@ -32,6 +32,8 @@ export interface ListenRequestRecord {
   /** Unix seconds. */
   requestedAt: number;
   eventId: string;
+  /** When the artist declined it (Unix seconds). */
+  declinedAt?: number;
 }
 
 interface MusicState {

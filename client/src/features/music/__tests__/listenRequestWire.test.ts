@@ -60,8 +60,12 @@ describe("buildListenRequestEvent", () => {
 
 describe("canAskAgain", () => {
   it("only after the 7-day cooldown", () => {
-    expect(canAskAgain(1000, 1000 + LISTEN_REQUEST_COOLDOWN_SEC - 1)).toBe(false);
-    expect(canAskAgain(1000, 1000 + LISTEN_REQUEST_COOLDOWN_SEC)).toBe(true);
+    expect(canAskAgain({ requestedAt: 1000 }, 1000 + LISTEN_REQUEST_COOLDOWN_SEC - 1)).toBe(false);
+    expect(canAskAgain({ requestedAt: 1000 }, 1000 + LISTEN_REQUEST_COOLDOWN_SEC)).toBe(true);
+    // The backend counts from the day the artist declined.
+    const declined = { requestedAt: 1000, declinedAt: 5000 };
+    expect(canAskAgain(declined, 5000 + LISTEN_REQUEST_COOLDOWN_SEC - 1)).toBe(false);
+    expect(canAskAgain(declined, 5000 + LISTEN_REQUEST_COOLDOWN_SEC)).toBe(true);
   });
 });
 

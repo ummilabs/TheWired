@@ -3,12 +3,13 @@ import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { collapseListenRequests, mutedPubkeys, type ListenRequestGroup } from "./listenRequestInbox";
 import { settledAccessSync } from "./listenRequestActions";
 import {
+  checkListenAccessRequests,
   forgetListenAccessRequest,
   hydrateListenAccessRequests,
   loadIncomingListenRequests,
   requestListenAccess,
 } from "./listenRequests";
-import { canAskAgain, parseListenTarget } from "./listenRequestWire";
+import { canAskAgain, isAwaitingAnswer, parseListenTarget } from "./listenRequestWire";
 
 /**
  * The owner's open listen requests: fetched on mount and window focus
@@ -74,6 +75,11 @@ export function useListenAccessRequest(targetRef: string | null | undefined) {
     if (me && hydratedFor !== me) void dispatch(hydrateListenAccessRequests());
   }, [me, hydratedFor, dispatch]);
 
+  const waiting = !!record && isAwaitingAnswer(record);
+  useEffect(() => {
+    if (waiting) void dispatch(checkListenAccessRequests());
+  }, [waiting, dispatch]);
+
   const target = targetRef ? parseListenTarget(targetRef) : null;
   const canRequest = !!me && !!target && target.ownerPubkey !== me;
 
@@ -91,7 +97,7 @@ export function useListenAccessRequest(targetRef: string | null | undefined) {
   return {
     record,
     canRequest,
-    mayAskAgain: !!record && canAskAgain(record.requestedAt),
+    mayAskAgain: !!record && canAskAgain(record),
     request,
     askAgain,
   };

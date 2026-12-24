@@ -6,7 +6,7 @@ import { login } from "@/store/slices/identitySlice";
 import { addEvent } from "@/store/slices/eventsSlice";
 import { addTrack, listenRequestsLoaded } from "@/store/slices/musicSlice";
 import { parseTrackEvent } from "../trackParser";
-import { createListenRequestActions, type ListenRequestDeps } from "../listenRequestActions";
+import { createListenRequestActions, LISTEN_ANSWERS_STALE_SEC, type ListenRequestDeps } from "../listenRequestActions";
 import { collapseListenRequests } from "../listenRequestInbox";
 import { parseStoredListenRequests, LISTEN_REQUEST_RECORD_TTL_SEC } from "../listenRequestStorage";
 
@@ -48,6 +48,7 @@ function makeDeps(overrides: Partial<ListenRequestDeps> = {}) {
   let records = {};
   const deps: ListenRequestDeps = {
     fetchIncoming: vi.fn(async () => [row("r1", 100), row("r2", 200)]),
+    fetchOutgoing: vi.fn(async () => []),
     resolve: vi.fn(async (id, status) => {
       resolved.push([id, status]);
       return "resolved" as const;
@@ -154,6 +155,42 @@ describe("listen request actions", () => {
     expect(getRecords()).toEqual({ [TRACK_REF]: { requestedAt: NOW, eventId: "f".repeat(64) } });
     await actions.forgetListenAccessRequest(TRACK_REF)(store.dispatch, store.getState);
     expect(getRecords()).toEqual({});
+  });
+
+  it("requester: learns that the artist declined, asking only while something is waiting and not again and again", async () => {
+    const store = createTestStore();
+    store.dispatch(login({ pubkey: REQ, signerType: "nip07" }));
+    let now = NOW;
+    const answer = (status: MusicProposal["status"], eventId: string): MusicProposal => ({
+      ...row(eventId, NOW),
+      status,
+      eventId,
+      resolvedAt: NOW + 5,
+    });
+    const { deps, getRecords } = makeDeps({
+      now: () => now,
+      fetchOutgoing: vi.fn(async () => [answer("rejected", "f".repeat(64)), answer("open", "0".repeat(64))]),
+    });
+    const actions = createListenRequestActions(deps);
+    const check = () => actions.checkListenAccessRequests()(store.dispatch, store.getState);
+    await check();
+    expect(deps.fetchOutgoing).not.toHaveBeenCalled();
+
+    await actions.requestListenAccess(TRACK_REF)(store.dispatch, store.getState);
+    vi.mocked(deps.fetchOutgoing).mockRejectedValueOnce(new Error("offline"));
+    await check();
+    await check();
+    expect(deps.fetchOutgoing).toHaveBeenCalledTimes(1);
+    expect(getRecords()).toEqual({ [TRACK_REF]: { requestedAt: NOW, eventId: "f".repeat(64) } });
+
+    now += LISTEN_ANSWERS_STALE_SEC;
+    await check();
+    const declined = { [TRACK_REF]: { requestedAt: NOW, eventId: "f".repeat(64), declinedAt: NOW + 5 } };
+    expect(store.getState().music.listenRequests.requested).toEqual(declined);
+    expect(parseStoredListenRequests(getRecords(), NOW)).toEqual(declined);
+    now += LISTEN_ANSWERS_STALE_SEC;
+    await check();
+    expect(deps.fetchOutgoing).toHaveBeenCalledTimes(2);
   });
 });
 

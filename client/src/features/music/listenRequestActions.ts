@@ -21,7 +21,7 @@ import {
   type GrantCrypto,
 } from "./accessGrant";
 import { collapseListenRequests, type ListenRequestGroup } from "./listenRequestInbox";
-import { buildListenRequestEvent, parseListenTarget, type ListenTarget } from "./listenRequestWire";
+import { buildListenRequestEvent, isAwaitingAnswer, parseListenTarget, type ListenTarget } from "./listenRequestWire";
 
 /**
  * Listen-request sequencing against the store. Pure work lives in
@@ -31,11 +31,14 @@ import { buildListenRequestEvent, parseListenTarget, type ListenTarget } from ".
  */
 
 export const LISTEN_REQUESTS_STALE_SEC = 60;
+/** How often somebody who is waiting asks for the answer. */
+export const LISTEN_ANSWERS_STALE_SEC = 10 * 60;
 
 export type Thunk<T> = (dispatch: AppDispatch, getState: () => RootState) => Promise<T>;
 
 export interface ListenRequestDeps {
   fetchIncoming(): Promise<MusicProposal[]>;
+  fetchOutgoing(): Promise<MusicProposal[]>;
   resolve(id: string, status: "accepted" | "rejected"): Promise<ResolveOutcome>;
   publish(unsigned: UnsignedEvent, relays?: string[]): Promise<NostrEvent>;
   /** Host relays for space-scoped events (undefined = default write relays). */
@@ -102,6 +105,7 @@ export function settledAccessSync(
 
 export function createListenRequestActions(deps: ListenRequestDeps) {
   let inFlight: Promise<void> | null = null;
+  let answersAsked = { by: "", at: 0 };
   const granting = new Set<string>();
 
   /** Newest version of one of MY addresses: store / IndexedDB / relays. */
@@ -265,6 +269,30 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
     };
   }
 
+  /** Requester: has the artist declined a request that is still waiting? */
+  function checkListenAccessRequests(): Thunk<void> {
+    return async (dispatch, getState) => {
+      const me = getState().identity.pubkey;
+      const now = deps.now();
+      if (!me || (answersAsked.by === me && now - answersAsked.at < LISTEN_ANSWERS_STALE_SEC)) return;
+      if (!Object.values(getState().music.listenRequests.requested).some((r) => isAwaitingAnswer(r, now))) return;
+      answersAsked = { by: me, at: now };
+      const declined = new Map(
+        (await deps.fetchOutgoing().catch(() => []))
+          .filter((row) => row.status === "rejected")
+          .map((row) => [row.eventId, row.resolvedAt ?? row.createdAt]),
+      );
+      if (getState().identity.pubkey !== me) return;
+      const { requested } = getState().music.listenRequests;
+      const answered = Object.entries(requested).filter(([, r]) => !r.declinedAt && declined.has(r.eventId));
+      if (answered.length === 0) return;
+      const records = { ...requested };
+      for (const [ref, record] of answered) records[ref] = { ...record, declinedAt: declined.get(record.eventId) };
+      dispatch(listenRequestsHydrated({ pubkey: me, records }));
+      deps.writeRecords(me, records);
+    };
+  }
+
   /** Requester: publish a listen request for `targetRef` and remember it. */
   function requestListenAccess(targetRef: string): Thunk<void> {
     return async (dispatch, getState) => {
@@ -295,6 +323,7 @@ export function createListenRequestActions(deps: ListenRequestDeps) {
     grantListenRequest,
     declineListenRequest,
     hydrateListenAccessRequests,
+    checkListenAccessRequests,
     requestListenAccess,
     forgetListenAccessRequest,
   };
