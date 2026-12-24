@@ -7,10 +7,11 @@ import type { NostrEvent } from "@/types/nostr";
 /** The copy on screen. Every relay sends its own; the same one again changes nothing. */
 let shown: NostrEvent | null = null;
 
-/** Show `list`, the newest trusted copy of the person's mute list, in the app. */
-export function adoptMuteList(list: NostrEvent): void {
+/** Show `list`, the newest trusted copy of the person's mute list, in the app.
+ *  `again` also when it is on screen: its encrypted half may open by now. */
+export function adoptMuteList(list: NostrEvent, again = false): void {
   const { pubkey, muteList, muteListCreatedAt } = store.getState().identity;
-  if (list.pubkey !== pubkey || (list === shown && list.created_at === muteListCreatedAt)) return;
+  if (list.pubkey !== pubkey || (!again && list === shown && list.created_at === muteListCreatedAt)) return;
   shown = list;
 
   const open = muteEntries(list.tags);

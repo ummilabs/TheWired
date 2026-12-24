@@ -21,13 +21,21 @@ const h = vi.hoisted(() => ({
   relayCfg: {} as Record<string, { delayMs?: number; answer?: boolean; events?: Ev[] }>,
   sk: new Uint8Array(32) as Uint8Array,
   pk: "",
-  /** What IndexedDB holds for the account. */
+  /** What IndexedDB holds, for the account whose keys it uses. */
   kept: {} as Record<string, unknown>,
+  keptFor: "",
   /** Runs while the signer is asked. */
   whileSigning: null as null | (() => void),
   signs: true,
-  /** The signer can decrypt and encrypt. */
+  /** The key the signer signs with, if it is not the account's. */
+  otherKey: null as null | Uint8Array,
+  /** The signer can decrypt. */
   nip44: true,
+  /** The signer can encrypt. */
+  seals: true,
+  /** How often the relays were asked, and the signer. */
+  reads: 0,
+  signed: 0,
   decrypted: 0,
 }));
 
@@ -44,19 +52,17 @@ vi.mock("@/lib/nostr/relayManager", () => ({
   relayManager: {
     getAllConnections: () => new Map(),
     subscribe: (opts: {
-      filters: Array<{ kinds?: number[]; authors?: string[] }>;
       relayUrls: string[];
       onEvent: (e: Ev, url: string) => void;
       onEOSE?: (subId: string, url: string) => void;
     }) => {
-      const f = opts.filters[0];
+      h.reads++;
       for (const url of opts.relayUrls) {
         const cfg = h.relayCfg[url] ?? {};
         const deliver = () => {
           if (!(cfg.answer ?? h.answer)) return;
-          for (const e of cfg.events ?? h.relayEvents) {
-            if (f.kinds?.includes(e.kind) && f.authors?.includes(e.pubkey)) opts.onEvent(e, url);
-          }
+          // What a relay sends is up to the relay, whatever the filter said.
+          for (const e of cfg.events ?? h.relayEvents) opts.onEvent(e, url);
           opts.onEOSE?.("sub", url);
         };
         if (cfg.delayMs) setTimeout(deliver, cfg.delayMs);
@@ -76,9 +82,10 @@ vi.mock("@/lib/nostr/relayManager", () => ({
 }));
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => {
+    h.signed++;
     h.whileSigning?.();
     if (!h.signs) throw new Error("User rejected");
-    return finalizeEvent(unsigned, h.sk);
+    return finalizeEvent(unsigned, h.otherKey ?? h.sk);
   },
 }));
 vi.mock("@/lib/nostr/nip44", () => ({
@@ -87,19 +94,24 @@ vi.mock("@/lib/nostr/nip44", () => ({
     if (!h.nip44) throw new Error("no NIP-44 here");
     return nip44.decrypt(cipher, nip44.getConversationKey(h.sk, from));
   },
-  nip44Encrypt: async (to: string, text: string) => nip44.encrypt(text, nip44.getConversationKey(h.sk, to)),
+  nip44Encrypt: async (to: string, text: string) => {
+    if (!h.seals) throw new Error("bunker: method not allowed");
+    return nip44.encrypt(text, nip44.getConversationKey(h.sk, to));
+  },
 }));
 vi.mock("@/lib/db/userStateStore", () => ({
   saveUserState: vi.fn(async (key: string, data: unknown) => {
     h.kept[key] = data;
   }),
   getUserState: vi.fn(async (key: string) => h.kept[key]),
-  getActivePubkey: () => h.pk,
+  getActivePubkey: () => h.keptFor,
 }));
 vi.mock("@/lib/nostr/follow", () => ({ unfollowUser: vi.fn(async () => {}) }));
 
 import { store } from "@/store";
 import { login, logout, setFollowList, setMuteList, setRelayList, type MuteEntry } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
+import { saveUserState } from "@/lib/db/userStateStore";
 import { __forgetOwnListsForTest, takeOwnList } from "@/lib/nostr/ownLists";
 import { unfollowUser } from "@/lib/nostr/follow";
 import { adoptMuteList } from "../adoptMuteList";
@@ -110,7 +122,7 @@ const ANA = hex("a");
 const BEN = hex("b");
 const CAT = hex("c");
 
-const seal = (tags: string[][]) =>
+const seal = (tags: unknown) =>
   nip44.encrypt(JSON.stringify(tags), nip44.getConversationKey(h.sk, h.pk));
 const open = (content: string): string[][] =>
   JSON.parse(nip44.decrypt(content, nip44.getConversationKey(h.sk, h.pk)));
@@ -127,15 +139,22 @@ const shown = () => store.getState().identity.muteList;
 const values = (list: MuteEntry[]) => list.map((m) => m.value);
 const told = () => store.getState().notifications.notifications.map((n) => n.body);
 
+function switchAccount() {
+  store.dispatch(logout());
+  store.dispatch(login({ pubkey: CAT, signerType: "nip07" }));
+}
+
 beforeEach(() => {
   h.sk = generateSecretKey();
   h.pk = getPublicKey(h.sk);
   Object.assign(h, {
     relayEvents: [], published: [], publishTargets: [], answer: true, accept: true, relayCfg: {},
-    kept: {}, whileSigning: null, signs: true, nip44: true, decrypted: 0,
+    kept: {}, keptFor: h.pk, whileSigning: null, signs: true, otherKey: null, nip44: true, seals: true,
+    reads: 0, signed: 0, decrypted: 0,
   });
   __forgetOwnListsForTest();
   vi.mocked(unfollowUser).mockClear();
+  vi.mocked(saveUserState).mockClear();
   store.dispatch({ type: "store/RESET_ALL" });
   store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
   // The login looked for a relay list and found none.
@@ -167,6 +186,7 @@ describe("a mute made here keeps what other clients saved", () => {
     expect(h.published[0].content).toBe(secret);
     expect(h.published[0].created_at).toBeGreaterThan(900);
     expect(values(shown())).toEqual(expect.arrayContaining([ANA, BEN, "spam", "gm", hex("7")]));
+    expect(h.kept["own_list:10000"]).toEqual(h.published[0]); // for the next session
   });
 
   it("an unmute takes out that entry only, however it is written", async () => {
@@ -179,10 +199,17 @@ describe("a mute made here keeps what other clients saved", () => {
   it("the newest copy wins, whichever relay holds it", async () => {
     ownRelays("wss://one.test", "wss://two.test");
     h.relayCfg["wss://app.test"] = { events: [muteList([["p", CAT]], "", 100)] };
-    h.relayCfg["wss://one.test"] = { events: [] };
-    h.relayCfg["wss://two.test"] = { events: [muteList([["p", CAT], ["p", BEN]], "", 900)] };
+    h.relayCfg["wss://one.test"] = { events: [muteList([["p", CAT], ["p", BEN]], "", 900)] };
+    h.relayCfg["wss://two.test"] = { events: [muteList([["p", CAT]], "", 500)] };
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].tags).toEqual([["p", CAT], ["p", BEN], ["p", ANA]]);
+  });
+
+  it("is dated after the copy it replaces, also when that came from a clock that runs ahead", async () => {
+    const ahead = Math.floor(Date.now() / 1000) + 300;
+    h.relayEvents = [muteList([["p", BEN]], "", ahead)];
+    await setMuted("pubkey", ANA, true);
+    expect(h.published[0].created_at).toBe(ahead + 1);
   });
 
   it("two quick mutes both land, and both stay on screen meanwhile", async () => {
@@ -218,11 +245,32 @@ describe("a mute made here keeps what other clients saved", () => {
     expect(h.published[0].tags).toEqual([["p", CAT], ["p", BEN], ["p", ANA]]);
   });
 
+  it("gives up when it changes every time the signer is asked", async () => {
+    let at = 500;
+    h.whileSigning = () => void takeOwnList(muteList([["p", BEN]], "", ++at) as never, h.pk);
+    expect(await setMuted("pubkey", ANA, true)).toBe(false);
+    expect(h.signed).toBe(3);
+    expect(h.published).toEqual([]);
+    expect(told()[0]).toMatch(/keeps changing/);
+  });
+
   it("a mute that is on the list already is adopted, not published", async () => {
     h.relayEvents = [muteList([["p", ANA], ["p", BEN]])];
     expect(await setMuted("pubkey", ANA, true)).toBe(true);
     expect(h.published).toEqual([]);
     expect(values(shown())).toEqual([ANA, BEN]);
+    // The app shows it now, so there is nothing to ask for any more.
+    expect(await setMuted("pubkey", ANA, true)).toBe(true);
+    expect(h.reads).toBe(1);
+  });
+
+  it("nor is an unmute of what another client took out", async () => {
+    takeAndShow(muteList([["p", ANA], ["p", BEN]], "", 500));
+    h.relayEvents = [muteList([["p", BEN]], "", 900)];
+    expect(await setMuted("pubkey", ANA, false)).toBe(true);
+    expect(h.published).toEqual([]);
+    expect(values(shown())).toEqual([BEN]);
+    expect(told()).toEqual([]);
   });
 });
 
@@ -263,6 +311,13 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(told()[0]).toMatch(/still loading/);
   });
 
+  it("relays of their own that the person turned off here are not waited for", async () => {
+    ownRelays("wss://mine.test");
+    store.dispatch(setDisabledRelays(["wss://mine.test"]));
+    expect(await setMuted("pubkey", ANA, true)).toBe(true);
+    expect(h.publishTargets).toEqual([["wss://app.test"]]);
+  });
+
   it("without a relay list, the read waits for the app's default relays", async () => {
     vi.useFakeTimers();
     h.relayCfg["wss://default.test"] = { delayMs: 2_000, events: [muteList([["p", BEN]])] };
@@ -297,6 +352,7 @@ describe("a list that could not be read is left alone, and the person is told", 
     h.kept.mute_list = [{ type: "pubkey", value: BEN }, { type: "word", value: "gm" }];
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].tags).toEqual([["p", BEN], ["word", "gm"], ["p", ANA]]);
+    expect(h.published[0].content).toBe("");
   });
 
   it("the private ones among them stay private", async () => {
@@ -331,6 +387,24 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(told()).toEqual(["Your signer did not sign the change."]);
   });
 
+  it("the signer answers for another account, whose list this would replace", async () => {
+    h.otherKey = generateSecretKey(); // an extension that is on another profile
+    expect(await setMuted("word", "gm", true)).toBe(false);
+    expect(h.published).toEqual([]);
+    expect(told()).toEqual(["Your signer answered for another account."]);
+  });
+
+  it("an error the app did not expect is not shown word for word", async () => {
+    const list = muteList([], seal([["p", CAT], ["p", BEN]]));
+    h.relayEvents = [list];
+    takeAndShow(list);
+    await vi.waitFor(() => expect(values(shown())).toContain(CAT));
+    h.seals = false;
+    expect(await setMuted("pubkey", CAT, false)).toBe(false);
+    expect(h.published).toEqual([]);
+    expect(told()).toEqual(["Try again, or restart the app."]);
+  });
+
   it("a failed change does not hold up the next one", async () => {
     h.accept = false;
     await setMuted("pubkey", ANA, true);
@@ -344,10 +418,19 @@ describe("a list that could not be read is left alone, and the person is told", 
     h.relayCfg["wss://app.test"] = { delayMs: 1_000 };
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(10);
-    store.dispatch(logout());
-    store.dispatch(login({ pubkey: CAT, signerType: "nip07" }));
+    switchAccount();
     await vi.advanceTimersByTimeAsync(7_000);
     expect(await run).toBe(false);
+    expect(h.signed).toBe(0);
+    expect(h.published).toEqual([]);
+    expect(shown()).toEqual([]);
+    expect(told()).toEqual([]);
+  });
+
+  it("nor one that changed while the signer was asked", async () => {
+    h.whileSigning = switchAccount;
+    expect(await setMuted("pubkey", ANA, true)).toBe(false);
+    expect(h.signed).toBe(1);
     expect(h.published).toEqual([]);
     expect(shown()).toEqual([]);
     expect(told()).toEqual([]);
@@ -365,6 +448,22 @@ describe("only the person's own signed list counts", () => {
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].tags).toEqual([["p", BEN], ["p", ANA]]);
   });
+
+  it("nor is another event of theirs that a relay sends along kept as a list", async () => {
+    h.relayEvents = [finalizeEvent({ kind: 1, created_at: 950, tags: [["p", CAT]], content: "hi" }, h.sk) as Ev];
+    await setMuted("pubkey", ANA, true);
+    expect(h.published[0].tags).toEqual([["p", ANA]]);
+    expect(Object.keys(h.kept).sort()).toEqual(["mute_list", "own_list:10000"]);
+  });
+
+  it("a copy is neither shown nor kept for another account", () => {
+    const list = muteList([["p", BEN]]);
+    switchAccount();
+    h.keptFor = CAT;
+    takeAndShow(list);
+    expect(shown()).toEqual([]);
+    expect(h.kept).toEqual({});
+  });
 });
 
 describe("the private half", () => {
@@ -378,6 +477,30 @@ describe("the private half", () => {
         { type: "word", value: "secret", private: true },
       ]),
     );
+  });
+
+  it("what is in both halves is shown once, as public", async () => {
+    takeAndShow(muteList([["p", CAT]], seal([["p", CAT], ["p", BEN]])));
+    await vi.waitFor(() => expect(values(shown())).toContain(BEN));
+    expect(shown()).toEqual([{ type: "pubkey", value: CAT }, { type: "pubkey", value: BEN, private: true }]);
+  });
+
+  it("what was known of it holds until the half of a newer list is open", async () => {
+    takeAndShow(muteList([], seal([["p", CAT]]), 500));
+    await vi.waitFor(() => expect(values(shown())).toEqual([CAT]));
+    takeAndShow(muteList([["p", ANA]], seal([["p", BEN]]), 600));
+    expect(values(shown())).toEqual([ANA, CAT]);
+    await vi.waitFor(() => expect(values(shown())).toEqual([ANA, BEN]));
+  });
+
+  it("a list that is no longer the newest does not come back once its half is open", async () => {
+    const older = muteList([], seal([["p", CAT]]), 500);
+    takeAndShow(older);
+    takeAndShow(muteList([["p", BEN]], "", 600));
+    await vi.waitFor(() => expect(h.decrypted).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(values(shown())).toEqual([BEN]);
+    expect(h.kept.mute_list).toEqual([{ type: "pubkey", value: BEN }]);
   });
 
   it("what is muted in private is never made public", async () => {
@@ -399,6 +522,15 @@ describe("the private half", () => {
     await vi.waitFor(() => expect(values(shown())).toEqual([BEN, "secret"]));
   });
 
+  it("nothing is left of it after its last entry", async () => {
+    const list = muteList([["p", BEN]], seal([["p", CAT]]));
+    h.relayEvents = [list];
+    takeAndShow(list);
+    await vi.waitFor(() => expect(values(shown())).toContain(CAT));
+    await setMuted("pubkey", CAT, false);
+    expect(h.published[0]).toMatchObject({ tags: [["p", BEN]], content: "" });
+  });
+
   it("a half this app cannot open stays as it is", async () => {
     h.nip44 = false;
     const secret = seal([["p", CAT]]);
@@ -406,6 +538,26 @@ describe("the private half", () => {
     takeAndShow(h.relayEvents[0]);
     await setMuted("pubkey", BEN, false);
     expect(h.published[0]).toMatchObject({ tags: [], content: secret });
+  });
+
+  it.each([[{ a: 1 }], [[["p", 5]]], [["p"]], [null]])("nor is one that holds no tags touched: %j", async (inside) => {
+    const secret = seal(inside);
+    h.relayEvents = [muteList([["p", BEN]], secret)];
+    takeAndShow(h.relayEvents[0]);
+    expect(await setMuted("pubkey", ANA, true)).toBe(true);
+    expect(h.published[0]).toMatchObject({ tags: [["p", BEN], ["p", ANA]], content: secret });
+  });
+
+  it("the signer is asked again after it could not open it", async () => {
+    const list = muteList([["p", BEN]], seal([["p", CAT]]));
+    h.relayEvents = [list];
+    h.nip44 = false;
+    takeAndShow(list);
+    await vi.waitFor(() => expect(h.decrypted).toBe(1));
+    h.nip44 = true;
+    await setMuted("pubkey", CAT, true);
+    expect(h.published).toEqual([]); // found there
+    await vi.waitFor(() => expect(shown()).toContainEqual({ type: "pubkey", value: CAT, private: true }));
   });
 
   it("nor is the older NIP-04 form sent to the signer or dropped", async () => {
@@ -427,10 +579,14 @@ describe("the private half", () => {
     expect(told()[0]).toMatch(/private part/);
   });
 
-  it("asks the signer once per list, not once per relay", async () => {
+  it("asks the signer once per list, not once per relay or change", async () => {
     const list = muteList([["p", BEN]], seal([["p", CAT]]));
     for (let i = 0; i < 4; i++) takeAndShow({ ...list });
     await vi.waitFor(() => expect(values(shown())).toContain(CAT));
+    // Shown twice: when it arrived, and when its private half was open.
+    expect(vi.mocked(saveUserState).mock.calls.filter(([key]) => key === "mute_list")).toHaveLength(2);
+    h.relayEvents = [list];
+    await setMuted("pubkey", ANA, true);
     expect(h.decrypted).toBe(1);
   });
 });
