@@ -40,12 +40,11 @@ const RichArticleEditor = lazy(() =>
   import("./RichArticleEditor").then((m) => ({ default: m.RichArticleEditor })),
 );
 
-/** External prefill for a new article (e.g. AI output handed to the editor). */
+/** A text from the assistant for a new article. It has no cover image: that would load without a click. */
 export interface ArticleSeed {
   title?: string;
   content?: string;
   summary?: string;
-  image?: string;
   /** Comma-separated topics. */
   tags?: string;
 }
@@ -118,7 +117,7 @@ export function ArticleEditor({
       return {
         title: seed.title ?? "",
         summary: seed.summary ?? "",
-        image: seed.image ?? "",
+        image: "",
         tags: seed.tags ?? "",
         content: seed.content ?? "",
         visibility: initialSpaceId ? "space" : "public",
@@ -184,14 +183,19 @@ export function ArticleEditor({
     };
   }, [resumeDraftId]);
 
+  // In a text from the assistant every picture waits for a click, as in the
+  // chat. These need none: the person clicked on them or brought them in here.
+  const [shownPictures] = useState(() => (seed ? new Set<string>() : undefined));
+
   // Images uploaded in this session keep the audience they were uploaded
   // for. While the article still uses any of them, the audience picker is
   // locked to that audience (re-uploading would mean rewriting the body).
   const uploadContext = UPLOAD_CONTEXT[visibility];
   const [sessionUploads, setSessionUploads] = useState<{ url: string; contextKey: string }[]>([]);
   const recordUpload = useCallback((url: string, context: UploadContext) => {
+    shownPictures?.add(url);
     setSessionUploads((prev) => [...prev, { url, contextKey: uploadContextKey(context) }]);
-  }, []);
+  }, [shownPictures]);
   const uploadsInUse = useMemo(
     () => sessionUploads.filter((u) => image === u.url || content.includes(u.url)),
     [sessionUploads, image, content],
@@ -463,6 +467,7 @@ export function ArticleEditor({
                   value={content}
                   onChange={setContent}
                   onNotKept={openAsMarkdown}
+                  shownPictures={shownPictures}
                   uploadContext={uploadContext}
                   onUploaded={recordUpload}
                   placeholder="Write your article — use the toolbar to format, or paste images directly."
@@ -514,7 +519,7 @@ export function ArticleEditor({
             )}
             <div className="mt-6">
               {content.trim() ? (
-                <LazyArticleMarkdown content={content} />
+                <LazyArticleMarkdown content={content} shownPictures={shownPictures} />
               ) : (
                 <p className="text-sm text-muted">Your formatted article will appear here.</p>
               )}

@@ -2,8 +2,10 @@ import { Editor, Node as NodeExtension, type Extensions, type JSONContent, type 
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
-import type { Mark, Node, Schema } from "@tiptap/pm/model";
+import { DOMSerializer, type Mark, type Node, type Schema } from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
 import { Markdown } from "tiptap-markdown";
+import { LOAD_IMAGE_BUTTON, loadImageLabel } from "@/features/ai/markdown/SafeImage";
 import { parseArticle, type MdNode } from "./ArticleMarkdown";
 import { ArticleWriter, writeArticle } from "./articleWriter";
 
@@ -53,14 +55,95 @@ const SoftBreak = NodeExtension.create({
   renderText: () => " ",
 });
 
+/** Holds the address of a waiting picture (see below) where an `<img>` would load it. */
+const WAITING = "data-waiting-src";
+
+const pictureAddress = {
+  default: null,
+  parseHTML: (element: HTMLElement) => element.getAttribute("src") ?? element.getAttribute(WAITING),
+};
+
+/** Inline, as in Markdown. A block image is written without a line end, so the
+ *  next heading or list became part of its line. */
+const Picture = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      src: pictureAddress,
+      alt: textAttribute("alt"),
+      title: textAttribute("title"),
+    };
+  },
+  // Here and not below: a passage with a waiting picture can be pasted into any article.
+  parseHTML() {
+    return [...(this.parent?.() ?? []), { tag: `img[${WAITING}]` }];
+  },
+}).configure({ inline: true });
+
+/**
+ * A picture in a text from the assistant. It waits for a click, as in the chat,
+ * unless its address is in `shown`.
+ */
+const waitingPicture = (shown: Set<string>) => {
+  const waits = (src: string | null) => !!src && !shown.has(src);
+  return Picture.extend({
+    addAttributes() {
+      return {
+        ...this.parent?.(),
+        src: {
+          ...pictureAddress,
+          // The view below is not enough: Tiptap draws a text once before it
+          // uses the views, and an <img> loads even if it is replaced at once.
+          renderHTML: ({ src }: { src: string | null }) => ({ [waits(src) ? WAITING : "src"]: src }),
+        },
+      };
+    },
+    addNodeView() {
+      return ({ node, editor }) => {
+        const src: string = node.attrs.src;
+        if (!waits(src)) return DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
+        const dom = document.createElement("button");
+        dom.type = "button";
+        dom.className = `${LOAD_IMAGE_BUTTON} text-left wrap-anywhere [&.ProseMirror-selectednode]:border-primary`;
+        dom.title = src;
+        dom.textContent = loadImageLabel(src);
+        dom.addEventListener("click", (event) => {
+          event.preventDefault();
+          shown.add(src);
+          editor.createNodeViews(); // Draws the text again, now with this picture.
+          editor.view.focus(); // The button had the focus.
+        });
+        // Left to the button: a press must not select the picture, nor Enter split the paragraph.
+        return { dom, stopEvent: (event) => /^(mouse|key)/.test(event.type) };
+      };
+    },
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          props: {
+            // A passage copied from a page: its pictures have been seen there.
+            transformPastedHTML: (html) => {
+              for (const image of new DOMParser().parseFromString(html, "text/html").querySelectorAll("img[src]")) {
+                shown.add(image.getAttribute("src")!);
+              }
+              return html;
+            },
+          },
+        }),
+      ];
+    },
+  });
+};
+
 /**
  * Everything that decides what an article can hold and how it is written.
+ * With `shownPictures`, all other pictures wait for a click.
  *
  * SECURITY: `html: false` means typed or pasted raw HTML never becomes markup in
  * the article, consistent with the no-`rehype-raw` rule of ArticleMarkdown (see
  * nostr-security).
  */
-export const articleExtensions = (): Extensions => [
+export const articleExtensions = (shownPictures?: Set<string>): Extensions => [
   Kit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }),
   Link.extend({
     addAttributes() {
@@ -72,13 +155,7 @@ export const articleExtensions = (): Extensions => [
     HTMLAttributes: { rel: "noopener noreferrer nofollow", target: "_blank" },
     isAllowedUri: (url, { defaultValidate }) => defaultValidate(url) || url.startsWith("nostr:"),
   }),
-  // Inline, as in Markdown. A block image is written without a line end, so the
-  // next heading or list became part of its line.
-  Image.extend({
-    addAttributes() {
-      return { ...this.parent?.(), alt: textAttribute("alt"), title: textAttribute("title") };
-    },
-  }).configure({ inline: true }),
+  shownPictures ? waitingPicture(shownPictures) : Picture,
   SoftBreak,
   Markdown.configure({ html: false, linkify: true, transformPastedText: true, breaks: false }),
   ArticleWriter,

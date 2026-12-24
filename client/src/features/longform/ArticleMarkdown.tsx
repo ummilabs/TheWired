@@ -1,7 +1,9 @@
+import { useMemo } from "react";
 import Markdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { ClickToLoad } from "@/components/media/ClickToLoad";
+import { SafeImage } from "@/features/ai/markdown/SafeImage";
 import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
 import { remarkRealHost } from "@/lib/content/remarkRealHost";
 
@@ -45,19 +47,34 @@ const components: Components = {
     ),
 };
 
+/** For a text from the assistant: a picture waits for a click whatever the media setting says, as in the chat. */
+const withWaitingPictures = (shown: Set<string>): Components => ({
+  ...components,
+  img: ({ src, alt, node: _node, ...props }) => {
+    if (typeof src !== "string" || !src) return null;
+    return shown.has(src) ? (
+      <img src={src} alt={alt ?? ""} loading="lazy" {...props} />
+    ) : (
+      <SafeImage key={src} src={src} alt={alt} className="" onLoaded={() => shown.add(src)} />
+    );
+  },
+});
+
 /** What counts as Markdown in an article, here and in the rich text editor. */
 const syntax = [remarkGfm];
 const remarkPlugins = [...syntax, remarkRealHost];
 const rehypePlugins = [rehypeHighlight];
 
-export function ArticleMarkdown({ content }: { content: string }) {
+/** With `shownPictures`, all other pictures wait for a click (see `ArticleEditor`). */
+export function ArticleMarkdown({ content, shownPictures }: { content: string; shownPictures?: Set<string> }) {
+  const parts = useMemo(() => (shownPictures ? withWaitingPictures(shownPictures) : components), [shownPictures]);
   return (
     <div className="prose prose-invert max-w-none prose-headings:text-heading prose-p:text-body prose-a:text-primary-soft prose-code:text-primary-soft prose-pre:bg-panel">
       <Markdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         urlTransform={urlTransform}
-        components={components}
+        components={parts}
       >
         {content}
       </Markdown>

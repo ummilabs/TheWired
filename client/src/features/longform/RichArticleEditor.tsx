@@ -28,6 +28,8 @@ interface RichArticleEditorProps {
   onChange: (markdown: string) => void;
   /** Called in place of opening an article the editor would lose a part of, with a name for that part. */
   onNotKept: (what: string) => void;
+  /** For a text from the assistant: the addresses of pictures that need no click. All others wait for one. */
+  shownPictures?: Set<string>;
   placeholder?: string;
   /** Where inserted images are stored — follows the article's audience. */
   uploadContext: UploadContext;
@@ -62,11 +64,11 @@ function imageFileFrom(list: DataTransferItemList | null | undefined): File | nu
  * calls `onNotKept` and shows nothing (see `articleDocument.ts`).
  */
 export function RichArticleEditor({
-  value, onChange, onNotKept, placeholder, uploadContext, onUploaded,
+  value, onChange, onNotKept, shownPictures, placeholder, uploadContext, onUploaded,
 }: RichArticleEditorProps) {
   const [opened] = useState(() => openArticle(value));
   const [extensions] = useState(() => [
-    ...articleExtensions(),
+    ...articleExtensions(shownPictures),
     Placeholder.configure({ placeholder: placeholder ?? "Write your article…" }),
   ]);
   // The text this editor opened or wrote last. Any other text came from outside.
