@@ -5,7 +5,7 @@ import {
   checkEventVisibility,
   fetchLatestByAddressableId,
 } from "../services/musicVisibility.js";
-import { validate, hexId, nonEmptyString } from "../lib/validation.js";
+import { validate, hexId, nonEmptyString, positiveInt } from "../lib/validation.js";
 import { callerPubkey } from "../lib/authz.js";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
@@ -16,7 +16,7 @@ const listParams = z.object({
 });
 
 const versionParams = listParams.extend({
-  version: z.coerce.number().int().positive(),
+  version: positiveInt(2_147_483_647),
 });
 
 /**

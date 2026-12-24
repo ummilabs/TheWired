@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
-import { validate, nonEmptyString } from "../lib/validation.js";
+import { MAX_ORDERED_ITEMS, orderedIds, validate, nonEmptyString } from "../lib/validation.js";
 import { requirePubkey } from "../lib/authz.js";
 import { onboardingService, OnboardingError } from "../services/onboardingService.js";
 import { permissionService } from "../services/permissionService.js";
@@ -37,58 +37,63 @@ const configBody = z.object({
   requireCompletion: z.boolean().optional(),
 });
 
+/** A title or a label is one line, a description a short text. An update may
+ *  empty a title: the editor saves while its owner types. */
+const MAX_LINE = 300;
+const MAX_TEXT = 2000;
+const MAX_EMOJI = 64;
+const MAX_ID = 128;
+
 const createQuestionBody = z.object({
-  title: nonEmptyString,
-  description: z.string().optional(),
+  title: nonEmptyString.max(MAX_LINE),
+  description: z.string().max(MAX_TEXT).optional(),
   required: z.boolean().optional(),
   multiple: z.boolean().optional(),
 });
 
 const updateQuestionBody = z.object({
-  title: z.string().optional(),
-  description: z.string().nullable().optional(),
+  title: z.string().max(MAX_LINE).optional(),
+  description: z.string().max(MAX_TEXT).nullable().optional(),
   required: z.boolean().optional(),
   multiple: z.boolean().optional(),
 });
 
 const createAnswerBody = z.object({
-  label: nonEmptyString,
-  emoji: z.string().optional(),
+  label: nonEmptyString.max(MAX_LINE),
+  emoji: z.string().max(MAX_EMOJI).optional(),
 });
 
 const updateAnswerBody = z.object({
-  label: z.string().optional(),
-  emoji: z.string().nullable().optional(),
+  label: z.string().max(MAX_LINE).optional(),
+  emoji: z.string().max(MAX_EMOJI).nullable().optional(),
 });
 
 const mappingsBody = z.object({
   mappings: z.array(z.object({
-    roleId: z.string().nullable().optional(),
-    channelId: z.string().nullable().optional(),
-  })),
+    roleId: z.string().max(MAX_ID).nullable().optional(),
+    channelId: z.string().max(MAX_ID).nullable().optional(),
+  })).max(MAX_ORDERED_ITEMS),
 });
 
 const createTodoBody = z.object({
-  title: nonEmptyString,
-  description: z.string().optional(),
-  linkChannelId: z.string().optional(),
+  title: nonEmptyString.max(MAX_LINE),
+  description: z.string().max(MAX_TEXT).optional(),
+  linkChannelId: z.string().max(MAX_ID).optional(),
 });
 
 const updateTodoBody = z.object({
-  title: z.string().optional(),
-  description: z.string().nullable().optional(),
-  linkChannelId: z.string().nullable().optional(),
+  title: z.string().max(MAX_LINE).optional(),
+  description: z.string().max(MAX_TEXT).nullable().optional(),
+  linkChannelId: z.string().max(MAX_ID).nullable().optional(),
 });
 
-const reorderBody = z.object({
-  orderedIds: z.array(z.string().max(128)).min(1).max(200),
-});
+const reorderBody = z.object({ orderedIds });
 
 const submitBody = z.object({
   answers: z.array(z.object({
-    questionId: nonEmptyString,
-    answerIds: z.array(z.string()),
-  })),
+    questionId: nonEmptyString.max(MAX_ID),
+    answerIds: z.array(z.string().max(MAX_ID)).max(MAX_ORDERED_ITEMS),
+  })).max(MAX_ORDERED_ITEMS),
 });
 
 export const onboardingRoutes: FastifyPluginAsync = async (server) => {
@@ -155,8 +160,12 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_SPACE");
       if (!perm.allowed) return reply.status(403).send({ error: "Forbidden", code: "FORBIDDEN" });
 
-      const question = await onboardingService.createQuestion(params.spaceId, body);
-      return { data: question };
+      try {
+        const question = await onboardingService.createQuestion(params.spaceId, body);
+        return { data: question };
+      } catch (err) {
+        return sendServiceError(err, reply);
+      }
     },
   );
 
@@ -359,8 +368,12 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_SPACE");
       if (!perm.allowed) return reply.status(403).send({ error: "Forbidden", code: "FORBIDDEN" });
 
-      const item = await onboardingService.createTodoItem(params.spaceId, body);
-      return { data: item };
+      try {
+        const item = await onboardingService.createTodoItem(params.spaceId, body);
+        return { data: item };
+      } catch (err) {
+        return sendServiceError(err, reply);
+      }
     },
   );
 

@@ -13,6 +13,7 @@ import { spaceRoles } from "../db/schema/permissions.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { eq, and, asc, inArray } from "drizzle-orm";
 import { roleService } from "./roleService.js";
+import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 // ── Types ───────────────────────────────────────────────────────────
 
@@ -98,6 +99,11 @@ async function todoInSpace(spaceId: string, todoId: string) {
     .limit(1);
   if (!t) throw new OnboardingError("Todo item not found", 404);
   return t;
+}
+
+/** One more item may join a list that already has `count` of them. */
+function requireRoom(count: number, items: string) {
+  if (count >= MAX_ORDERED_ITEMS) throw new OnboardingError(`At most ${MAX_ORDERED_ITEMS} ${items}`, 400);
 }
 
 /** Only members onboard: neither roles nor progress for anybody else. */
@@ -187,6 +193,7 @@ export const onboardingService = {
       .select()
       .from(onboardingQuestions)
       .where(eq(onboardingQuestions.spaceId, spaceId));
+    requireRoom(existing.length, "questions in a space");
     const nextPosition = existing.length;
 
     const id = nanoid(12);
@@ -253,6 +260,7 @@ export const onboardingService = {
       .select()
       .from(onboardingAnswers)
       .where(eq(onboardingAnswers.questionId, questionId));
+    requireRoom(existing.length, "answers to a question");
     const nextPosition = existing.length;
 
     const id = nanoid(12);
@@ -372,6 +380,7 @@ export const onboardingService = {
       .select()
       .from(onboardingTodoItems)
       .where(eq(onboardingTodoItems.spaceId, spaceId));
+    requireRoom(existing.length, "to-dos in a space");
     const nextPosition = existing.length;
 
     const id = nanoid(12);

@@ -6,7 +6,7 @@ import { requirePubkey } from "../lib/authz.js";
 
 const provisionBodySchema = z.object({
   /** base64-encoded 32-byte cloudflared connector secret, generated on-device. */
-  tunnelSecret: z.string().min(1),
+  tunnelSecret: z.string().min(1).max(64),
   /** Force delete + recreate (device lost its secret). */
   reset: z.boolean().optional(),
   /** The embedded relay's signing pubkey (stored for ops visibility). */

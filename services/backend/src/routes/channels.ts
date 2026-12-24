@@ -3,7 +3,7 @@ import { z } from "zod";
 import { validate, nonEmptyString, nonNegativeInt } from "../lib/validation.js";
 import { callerPubkey, requirePubkey } from "../lib/authz.js";
 import { channelService } from "../services/channelService.js";
-import { channelLayoutService } from "../services/channelLayoutService.js";
+import { MAX_CHANNELS, channelLayoutService } from "../services/channelLayoutService.js";
 import { permissionService } from "../services/permissionService.js";
 import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
@@ -48,13 +48,13 @@ const reorderBody = z.object({
 
 const layoutBody = z.object({
   baseRevision: z.number().int().min(0),
-  uncategorized: z.array(channelIdRef).max(500),
+  uncategorized: z.array(channelIdRef).max(MAX_CHANNELS),
   categories: z
     .array(
       z.object({
         id: categoryRef.optional(),
         name: z.string().max(256),
-        channelIds: z.array(channelIdRef).max(500),
+        channelIds: z.array(channelIdRef).max(MAX_CHANNELS),
       }),
     )
     // Body bound only; the service enforces the cap (and lets spaces with

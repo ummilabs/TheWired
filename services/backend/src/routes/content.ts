@@ -6,19 +6,19 @@ import { validate, hexId, nonEmptyString } from "../lib/validation.js";
 import { requirePubkey } from "../lib/authz.js";
 
 const contentParams = z.object({
-  id: nonEmptyString,
+  id: nonEmptyString.max(128),
 });
 
 const pinBody = z.object({
   eventId: hexId,
-  channelId: nonEmptyString,
+  channelId: nonEmptyString.max(128),
 });
 
 const scheduleBody = z.object({
-  content: nonEmptyString,
-  channelId: nonEmptyString,
-  scheduledAt: z.number().positive(),
-  kind: z.number().optional(),
+  content: nonEmptyString.max(10_000),
+  channelId: nonEmptyString.max(128),
+  scheduledAt: z.number().int().positive(),
+  kind: z.number().int().min(0).max(65535).optional(),
 });
 
 export const contentRoutes: FastifyPluginAsync = async (server) => {
