@@ -60,6 +60,7 @@ describe("watchAppRelayGap", () => {
   afterEach(() => stop());
 
   it("tells when the app relay is back after more than 30 s, not after less", async () => {
+    expect(APP_RELAY_GAP_MS).toBe(30_000);
     add(APP, "connected");
     watch();
     appRelay("disconnected");

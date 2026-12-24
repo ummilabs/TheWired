@@ -16,7 +16,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { bytesToHex } from "@noble/hashes/utils";
 import { signalTtlFor } from "@ishtarservices/core";
 import type { DMMediaKeyEnvelope } from "@ishtarservices/shared-types";
-import { ChannelKeyManager, MAX_ASKS, PERIODIC_ROTATE_MS } from "../channelKeys";
+import { ChannelKeyManager, FREQUENT_ASKS, PERIODIC_ROTATE_MS } from "../channelKeys";
 
 const ROOM = "space:chan";
 const WRAP_LIFE_MS = signalTtlFor("media_key") * 1000;
@@ -168,6 +168,11 @@ function room() {
         if (away > 30_000) app.mgr.onRelayBack(); // see appRelayGap.ts
       }
     },
+    /** The same, but the app has taken the dead connection for a live one. */
+    backUnnoticed(app: App) {
+      app.goneSince = null;
+      hand(app);
+    },
     loseFrom(...people: string[]) {
       loses = (from) => people.includes(from);
     },
@@ -268,6 +273,17 @@ describe("somebody is cut off from the app relay", () => {
     await r.pass(120_000);
     // A's key and its repeat, and one answer.
     expect(r.count()).toEqual({ "a>b": 2, "b>a": 1 });
+  });
+
+  it("for ten minutes, but their app did not notice: they hear each other again within five", async () => {
+    const a = await beforeChangeOfB(5000);
+    r.cutOff(a);
+    await r.pass(600_000);
+    r.backUnnoticed(a);
+    await r.pass(60_000);
+    expect(r.deaf()).toEqual(["a>b"]);
+    await r.pass(240_000);
+    expect(r.deaf()).toEqual([]);
   });
 
   it("for a minute, in which somebody left and everyone's key changed", async () => {
@@ -412,18 +428,29 @@ describe("a key is lost on the way", () => {
     expect(r.count()).toEqual({ "b>a": 3, "a>b": 2 });
   });
 
-  it("every time: they are asked five times, 45 s apart, and then no more", async () => {
+  it("every time: they are asked five times, 45 s apart, and then every five minutes until it comes", async () => {
     r.loseFrom(B);
     r.join(A);
     r.join(B);
     await r.pass(4000);
     r.count();
     await r.pass(44_000);
-    for (let asked = 1; asked <= MAX_ASKS; asked++) {
+    for (let asked = 1; asked < FREQUENT_ASKS; asked++) {
       expect(r.count()["a>b"]).toBe(1);
       await r.pass(45_000);
     }
-    await r.pass(600_000);
-    expect(r.count()["a>b"]).toBeUndefined();
+    for (let minutes = 0; minutes < 15; minutes += 5) {
+      expect(r.count()["a>b"]).toBe(1);
+      await r.pass(295_000);
+      expect(r.count()["a>b"]).toBeUndefined();
+      await r.pass(5000);
+    }
+    expect(r.deaf()).toEqual(["a>b"]);
+    r.loseFrom();
+    await r.pass(300_000);
+    expect(r.deaf()).toEqual([]);
+    r.count();
+    await r.pass(310_000);
+    expect(r.count()).toEqual({});
   });
 });

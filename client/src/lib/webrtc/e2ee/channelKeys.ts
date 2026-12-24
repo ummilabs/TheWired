@@ -81,8 +81,10 @@ export const ANSWER_AFTER_MS = 40_000;
 /** How long after we last handed somebody our key we may do it again to get
  *  theirs. Longer than ANSWER_AFTER_MS: before that they would not answer. */
 export const ASK_EVERY_MS = 45_000;
-/** ...and how often, until a key of theirs comes. */
-export const MAX_ASKS = 5;
+/** If that often was in vain, whatever stands in the way may take a while: a
+ *  connection that is dead, a signer that is away. We go on, but this slowly. */
+export const FREQUENT_ASKS = 5;
+export const ASK_LATER_MS = 5 * 60 * 1000;
 /** After a gap we wait a random part of this first: when the relay was
  *  restarted, everyone in the room is back in the same moment. */
 export const GAP_SPREAD_MS = 2000;
@@ -361,18 +363,18 @@ export class ChannelKeyManager {
     this.ask(person, lack);
   }
 
-  /** Hand somebody our key to get theirs. Whatever we last handed it to them
-   *  for, they would have answered it, so the next time counts from then. */
+  /** Hand somebody our key to get theirs, again and again until it comes or they
+   *  leave. Whatever we last handed it to them for, they would have answered it, so
+   *  the next time counts from then. */
   private ask(person: string, lack: MissingKeys): void {
     clearTimeout(lack.timer);
-    const wait = this.lastHanded(person) + ASK_EVERY_MS - this.now();
-    if (wait <= 0) {
+    const wait = () =>
+      this.lastHanded(person) + (lack.asks < FREQUENT_ASKS ? ASK_EVERY_MS : ASK_LATER_MS) - this.now();
+    if (wait() <= 0) {
       lack.asks++;
       void this.sendTo([person], this.currentKeys());
     }
-    if (lack.asks < MAX_ASKS) {
-      lack.timer = setTimeout(() => this.ask(person, lack), wait > 0 ? wait : ASK_EVERY_MS);
-    }
+    lack.timer = setTimeout(() => this.ask(person, lack), wait());
   }
 
   /** A key of this device came, or it left. */

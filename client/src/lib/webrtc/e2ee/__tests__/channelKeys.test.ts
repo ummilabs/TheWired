@@ -15,7 +15,8 @@ import {
   RESEND_DELAY_MS,
   ANSWER_AFTER_MS,
   ASK_EVERY_MS,
-  MAX_ASKS,
+  FREQUENT_ASKS,
+  ASK_LATER_MS,
   GAP_SPREAD_MS,
   KEY_SETTLE_MS,
 } from "../channelKeys";
@@ -486,6 +487,12 @@ describe("keys that were missed", () => {
     return { ...h, sentTo: () => h.sends.map((s) => s.to) };
   }
 
+  it("go by the times in the contract: the other apps in the room rely on them", () => {
+    expect(ANSWER_AFTER_MS).toBe(40_000);
+    expect([ASK_EVERY_MS, FREQUENT_ASKS, ASK_LATER_MS]).toEqual([45_000, 5, 5 * 60_000]);
+    expect(GAP_SPREAD_MS).toBe(2000);
+  });
+
   describe("a key is answered with ours", () => {
     it("once and without a repeat, if we handed it to them more than 40 s ago", async () => {
       const h = await settledWith([A, B]);
@@ -631,24 +638,26 @@ describe("keys that were missed", () => {
   });
 
   describe("a member we cannot decrypt is handed our key, which they answer", () => {
-    it("at once if they have not had it for a while, then every 45 s, five times in all", async () => {
+    it("at once if they have not had it for a while, then every 45 s, and after five times every 5 minutes", async () => {
       const h = await settledWith([A, B]);
       const askedAt: number[] = [];
       const start = Date.now();
-      for (let s = 0; s <= 600; s++) {
+      for (let s = 0; s <= 1000; s++) {
         h.mgr.onCannotDecrypt(A);
         if (h.sends.length > askedAt.length) askedAt.push((Date.now() - start) / 1000);
         await pass(1000);
       }
-      expect(askedAt).toEqual([0, 45, 90, 135, 180]);
+      expect(askedAt).toEqual([0, 45, 90, 135, 180, 480, 780]);
       expect(new Set(h.sentTo())).toEqual(new Set([A]));
     });
 
     it("after one report too: the cryptor says it a few times and is then quiet", async () => {
       const h = await settledWith([A]);
       h.mgr.onCannotDecrypt(A);
-      await pass(600_000);
-      expect(h.sends).toHaveLength(MAX_ASKS);
+      await pass(4 * ASK_EVERY_MS);
+      expect(h.sends).toHaveLength(FREQUENT_ASKS);
+      await pass(ASK_LATER_MS);
+      expect(h.sends).toHaveLength(FREQUENT_ASKS + 1);
     });
 
     it("until their key comes, and from the start if that one does not work either", async () => {
@@ -657,11 +666,11 @@ describe("keys that were missed", () => {
       await pass(600_000);
       h.mgr.onRemoteKey(A, keyFrom()); // answered: the last we handed them is old
       h.sends.length = 0;
-      await pass(60_000);
+      await pass(2 * ASK_LATER_MS);
       expect(h.sends).toEqual([]);
       h.mgr.onCannotDecrypt(A);
-      await pass(600_000);
-      expect(h.sends).toHaveLength(MAX_ASKS);
+      await pass(4 * ASK_EVERY_MS);
+      expect(h.sends).toHaveLength(FREQUENT_ASKS);
     });
 
     it("not for errors about frames from before a key that has just come", async () => {
@@ -724,8 +733,8 @@ describe("keys that were missed", () => {
       expect(h.sends).toEqual([]);
       await pass(1);
       expect(h.sends.map((s) => s.to)).toEqual([A]);
-      await pass(600_000);
-      expect(h.sends.map((s) => s.to)).toEqual(new Array(MAX_ASKS).fill(A));
+      await pass(4 * ASK_EVERY_MS + ASK_LATER_MS);
+      expect(h.sends.map((s) => s.to)).toEqual(new Array(FREQUENT_ASKS + 1).fill(A));
     });
 
     it("no sooner when handing them ours failed: the repeat is there for that", async () => {
@@ -740,8 +749,8 @@ describe("keys that were missed", () => {
       expect(h.sends).toHaveLength(2);
       await pass(ASK_EVERY_MS - 1);
       expect(h.sends).toHaveLength(2);
-      await pass(600_000);
-      expect(h.sends).toHaveLength(2 + MAX_ASKS);
+      await pass(1 + 4 * ASK_EVERY_MS);
+      expect(h.sends).toHaveLength(2 + FREQUENT_ASKS);
     });
 
     it("one that came before LiveKit announced them counts", async () => {

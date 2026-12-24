@@ -124,8 +124,8 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   - *A gap.* APP_RELAY is back after more than 30 s → we wait a random 0–2 s and hand
     our key to everyone, with the repeat. `appRelayGap.ts` takes the time from the
     connection status in the store, so it counts from when the app noticed the loss.
-    A socket that is dead without anybody noticing gives too short a gap; the third
-    rule covers that.
+    A socket that is dead without anybody noticing gives too short a gap or none; the
+    third rule covers that, within about five minutes.
   - *Their key.* A member's envelope arrives and we have handed that person ours
     neither in the 40 s before nor since → we send it to them, once, without a repeat.
     This is what brings somebody who was away the keys of the others. Not while a key
@@ -137,9 +137,10 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
     failed counts like any other, so a signer that refuses is not asked for each envelope.
   - *No working key.* A member's media can't be decrypted, or no key of theirs has
     arrived since they joined → we hand them ours, 45 s after they last got it, then
-    every 45 s, five times at most, until a key of theirs arrives. They answer it by
-    the second rule. The SDK's worker reports a failure six times in as many seconds
-    and is then quiet for a minute, so this has a timer of its own.
+    every 45 s. After five times every 5 minutes, for as long as they are in the room
+    and no key of theirs has arrived. They answer it by the second rule. The SDK's
+    worker reports a failure six times in as many seconds and is then quiet for a
+    minute, so this has a timer of its own.
 
   An envelope proves who wrote it, not that they are in the room, so an answer goes
   only to identities LiveKit lists at that moment.
