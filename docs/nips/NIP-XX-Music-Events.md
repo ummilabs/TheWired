@@ -59,7 +59,7 @@ A music track event represents a single audio recording. The `content` field MAY
 | `blurhash` | Blurhash of the cover art for placeholder rendering. |
 | `zap` | Zap split per [NIP-57](57.md). Format: `["zap", "<pubkey>", "<relay-hint>", "<weight>"]`. |
 | `h` | Group/space identifier for scoping the track to a [NIP-29](29.md) group. |
-| `visibility` | If set to `"private"`, the event contains NIP-44 encrypted metadata accessible only to the owner and tagged collaborators. Clients MUST NOT surface private tracks in public discovery feeds. Legacy events may use `"unlisted"` which clients SHOULD treat as `"private"`. Absence implies public visibility. |
+| `visibility` | If set to `"private"`, the event contains NIP-44 encrypted metadata accessible only to the owner and tagged collaborators. Clients MUST NOT surface private tracks in public discovery feeds. Legacy events may use `"unlisted"` which clients SHOULD treat as `"private"`. Absence implies public visibility. An encrypted track or album names its files by `m` and `x` alone, see [File References](#file-references). |
 | `sharing` | If set to `"disabled"`, clients SHOULD NOT offer share/repost functionality. |
 
 ### Example
@@ -242,6 +242,8 @@ Audio files are referenced using `imeta` tags as defined in [NIP-94](94.md). Eac
 | `duration` | Recommended | Audio duration in seconds (string-encoded decimal). |
 | `bitrate` | Recommended | Bitrate in bits per second (string-encoded integer, e.g. `"320000"` for 320 kbps). |
 | `fallback` | Optional | Alternative URL (e.g. a [Blossom](https://github.com/hzrd149/blossom) server URL using the SHA-256 hash). |
+
+A track or album whose metadata is encrypted (`["visibility", "private"]`) carries an `imeta` with only `m` and `x` for its audio and its cover (`"m image/*"`): enough for a server that stores the file to tell whom it is for. Clients MUST ignore an `imeta` without a `url` when they pick what to play, and take the file's address from the decrypted metadata.
 
 ### Bitrate Selection
 

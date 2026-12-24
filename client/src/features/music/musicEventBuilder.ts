@@ -268,6 +268,25 @@ async function readerCopies(
   return out;
 }
 
+const sha256In = (text: string | undefined) => text?.match(/[0-9a-f]{64}/)?.[0];
+
+/**
+ * The hashes of an encrypted release's files, and nothing else about them. The
+ * media server keeps a file for the people of the private releases that name
+ * its hash, and it can't look into the encrypted details: without these anyone
+ * with the address could load the audio and the cover.
+ */
+function fileHashTags(
+  files: Partial<Pick<TrackEventParams, "audioUrl" | "audioHash" | "audioMime" | "imageUrl">>,
+): string[][] {
+  const audio = sha256In(files.audioHash) ?? sha256In(files.audioUrl);
+  const cover = sha256In(files.imageUrl);
+  return [
+    ...(audio ? [["imeta", `m ${files.audioMime ?? "audio/mpeg"}`, `x ${audio}`]] : []),
+    ...(cover ? [["imeta", "m image/*", `x ${cover}`]] : []),
+  ];
+}
+
 /** Build a private (NIP-44 encrypted) track event. Metadata goes into encrypted content. */
 export async function buildPrivateTrackEvent(
   pubkey: string,
@@ -315,7 +334,7 @@ export async function buildPrivateTrackEvent(
   }
 
   // The p-tags stay cleartext: the relays let the people they name read this.
-  tags.push(...peopleTags(params), ...(await readerCopies(pubkey, params, plaintext)));
+  tags.push(...peopleTags(params), ...(await readerCopies(pubkey, params, plaintext)), ...fileHashTags(params));
 
   return {
     pubkey,
@@ -367,7 +386,7 @@ export async function buildPrivateAlbumEvent(
       tags.push(["a", ref]);
     }
   }
-  tags.push(...(await readerCopies(pubkey, params, plaintext)));
+  tags.push(...(await readerCopies(pubkey, params, plaintext)), ...fileHashTags(params));
 
   return {
     pubkey,

@@ -32,11 +32,11 @@ const FRIEND = "b".repeat(64);
 const EDITOR = "c".repeat(64);
 const PROJECT = "e".repeat(64);
 const SHA = "f".repeat(64);
+const COVER = "d".repeat(64);
 
 const signed = (unsigned: UnsignedEvent): NostrEvent => ({ ...unsigned, id: "1".repeat(64), sig: "" });
 
-/** A private track with its details in clear tags, the form the relay's gate
- *  and the file check work on. */
+/** A private release with its details in clear tags. */
 function clearPrivate(kind: 31683 | 33123, pubkey: string, ...extra: string[][]): NostrEvent {
   return {
     id: "2".repeat(64),
@@ -62,7 +62,7 @@ const rebuild = (track: MusicTrack, over: Partial<NonNullable<ReturnType<typeof 
   buildTrackVersion(author, track, { ...trackParamsFrom(track)!, ...over });
 
 describe("a private release with clear tags", () => {
-  it("stays in clear tags, so its file stays behind its check, and keeps every role", async () => {
+  it("stays in clear tags, names its file, and keeps every role", async () => {
     const before = await parsePrivateTrackEvent(
       clearPrivate(31683, ME, ["p", FRIEND, "", "contributor"], ["p", EDITOR, "", "editor"], ["revision_summary", "Remaster"]),
       ME,
@@ -147,6 +147,31 @@ describe("an encrypted private release", () => {
     expect((await parsePrivateTrackEvent(event, FRIEND))?.title).toBe("Secret");
     const after = await rebuild((await parsePrivateTrackEvent(event, ME))!, { title: "Secret II" });
     expect((await parsePrivateTrackEvent(signed(after), FRIEND))?.title).toBe("Secret II");
+  });
+
+  // The server keeps a file for the people of the private releases that name
+  // its hash. The type and the hash are all a relay gets to see.
+  it("names its files by type and hash, for the check on them, and so does an edit", async () => {
+    const files = [["imeta", "m audio/flac", `x ${SHA}`], ["imeta", "m image/*", `x ${COVER}`]];
+    const imetas = (event: UnsignedEvent) => event.tags.filter((t) => t[0] === "imeta");
+
+    const event = await buildPrivateTrackEvent(ME, { ...track, imageUrl: `https://x/${COVER}.jpg` });
+    expect(imetas(event)).toEqual(files);
+    expect(JSON.stringify(event.tags)).not.toContain("https://");
+    const before = await parsePrivateTrackEvent(signed(event), ME);
+    expect(imetas(await rebuild(before!, { title: "Secret II" }))).toEqual(files);
+
+    const project = await buildPrivateAlbumEvent(ME, { title: "LP", artist: "Spiral", slug: "q8", imageUrl: `https://x/${COVER}.jpg` });
+    expect(imetas(project)).toEqual([files[1]]);
+    const album = await parsePrivateAlbumEvent(signed(project), ME);
+    expect(imetas(await buildAlbumVersion({ pubkey: ME }, album!, albumParamsFrom(album!)))).toEqual([files[1]]);
+  });
+
+  it("finds a missing hash in the file's address, and names no file without one", async () => {
+    const named = async (over: object) =>
+      (await buildPrivateTrackEvent(ME, { ...track, audioHash: undefined, ...over })).tags.filter((t) => t[0] === "imeta");
+    expect(await named({ audioUrl: `https://x/${SHA}.flac` })).toEqual([["imeta", "m audio/flac", `x ${SHA}`]]);
+    expect(await named({ imageUrl: "https://x/cover.png" })).toEqual([]);
   });
 
   it("stays encrypted as a project", async () => {

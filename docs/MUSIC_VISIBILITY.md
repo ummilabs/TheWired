@@ -14,7 +14,7 @@ A music event is in exactly one state, derived from its tags:
 | **public** | no `visibility` tag, no `h` tag | both clients |
 | **space** | `["h", <spaceId>]` (no `visibility` tag; optional `["channel", <id>]`) | both clients |
 | **space (multi)** | several `["h", <spaceId>]` tags — one per space the event is shared into (no `visibility` tag) | desktop (edits/moves preserve the set; the picker itself is single-select) |
-| **private** | `["visibility","private"]` | desktop (NIP-44-encrypted content + cleartext `d`/`p` tags), mobile (cleartext metadata tags) |
+| **private** | `["visibility","private"]` | desktop (NIP-44-encrypted content + cleartext `d`/`p` tags and file hashes), mobile (cleartext metadata tags) |
 | **unlisted** | `["visibility","unlisted"]` | treated exactly like private everywhere server-side |
 | **local** | never published (desktop-only `signAndSaveLocally`) | desktop |
 
@@ -223,9 +223,9 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
    must be authorized against **at least one** of them (author / granting p-tag
    / space membership).
 4. No owner-authored referencing events (just uploaded, or referenced only from
-   NIP-44-encrypted tags) → public by URL **as far as the music check goes**. In
-   that window the sha itself is the capability; desktop's encrypted-private
-   tracks rely on this (the backend cannot see their sha to gate it). A blob
+   NIP-44-encrypted details) → public by URL **as far as the music check goes**:
+   the sha itself is the capability. So an encrypted release names the hashes of
+   its files in clear tags (see "What an event says"). A blob
    uploaded *space-scoped* through BUD-02 (`h=<spaceId>`, `MEDIA_STORAGE.md`
    §3–4) is members-only from the moment it is uploaded: the blob layer's scope
    check gates it independently of this music check, and a music upload of the
@@ -297,10 +297,16 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 - **An edit keeps what it doesn't change** (`sharedKey/releaseEdit.ts`):
   `spaceIds`, `channelId`, `sharingDisabled`, `inCatalog`, the audio's hash,
   every member with their role, and the form. A private release written with
-  clear tags stays that way: the server finds its audio by the hash in those
-  tags, and could not protect the file of an encrypted one. Only a release that
-  was encrypted is encrypted again, with one copy (`encrypted_content`) for each
-  artist and member, the people its `p` tags let in.
+  clear tags stays that way, because an app that doesn't know the encrypted form
+  would lose it. Only a release that was encrypted is encrypted again, with one
+  copy (`encrypted_content`) for each artist and member, the people its `p` tags
+  let in.
+- **An encrypted release names its files by type and hash**:
+  `["imeta", "m audio/flac", "x <sha256>"]` for the audio and
+  `["imeta", "m image/*", "x <sha256>"]` for the cover, after its other tags. The
+  server needs the hash to know whose file it is. The address, the size and the
+  duration are details, and stay encrypted; readers take everything from there
+  and ignore these tags.
 - **A list names only what its readers may know** (`releaseListing.ts`
   `mayName`). Something public lists public releases only; something for spaces
   lists what each of those spaces may see; something private lists anything.
@@ -353,8 +359,9 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 - Unpublished uploads are public-by-URL until an event references them (see §4
   above).
-- Desktop NIP-44 private tracks: the blob URL inside the encrypted content is
-  capability-by-obscurity; the backend cannot gate what it cannot see.
+- An encrypted release that doesn't name its files: the blob URL inside the
+  encrypted content is capability-by-obscurity; the backend cannot gate what it
+  cannot see. The next edit adds the hashes.
 - `visibility:unlisted` has no distinct behavior server-side; it is an alias of
   private until a product decision says otherwise.
 

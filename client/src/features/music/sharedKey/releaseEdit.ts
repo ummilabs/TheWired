@@ -86,11 +86,10 @@ export function editedSpaces(
 }
 
 /**
- * Is the next version of a private release encrypted? Only if this one was. The
- * server keeps a private file behind its check by the file hash in the clear
- * tags, which the encrypted form hides: encrypting a release that had clear
- * tags would open its audio to anyone with the address. A project key can't
- * write the encrypted form at all (NIP-44 here encrypts as the account).
+ * Is the next version of a private release encrypted? Only if this one was: an
+ * app that doesn't know the encrypted form would lose a release it could read.
+ * A project key can't write that form at all (NIP-44 here encrypts as the
+ * account).
  */
 function staysEncrypted(
   author: ReleaseSigner,
