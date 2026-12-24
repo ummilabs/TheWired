@@ -281,7 +281,8 @@ function PersonalizationSection() {
           </div>
           <p className="mb-1.5 text-xs text-muted">
             Lower = more focused and deterministic; higher = more creative. Leave at Default to
-            use the provider's own setting.
+            use the provider's own setting. Newer Claude models don't have this setting; older
+            ones go up to 1.
           </p>
           <div className="flex items-center gap-3">
             <input

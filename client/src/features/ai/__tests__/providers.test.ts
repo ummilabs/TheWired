@@ -212,3 +212,51 @@ describe("a call whose arguments the model got wrong", () => {
     },
   );
 });
+
+describe("temperature", () => {
+  const sent = async (model: string, temperature: number | undefined) => {
+    fx.sse = [ev({ type: "message_stop" })];
+    const provider = makeAnthropicProvider(ANT_CONFIG, () => "key");
+    await collect(provider.chat([{ role: "user", content: "hi" }], { model, temperature }));
+    return lastBody();
+  };
+
+  it.each([
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+    "claude-opus-4-5",
+    "claude-opus-4-5-20251101",
+    "claude-haiku-4-5",
+    "claude-haiku-4-5-20251001",
+  ])("goes to %s, which accepts 0 to 1", async (model) => {
+    expect((await sent(model, 0)).temperature).toBe(0);
+    expect((await sent(model, 0.7)).temperature).toBe(0.7);
+    // The slider goes to 2, for the providers that allow it.
+    expect((await sent(model, 1.6)).temperature).toBe(1);
+    expect(await sent(model, undefined)).not.toHaveProperty("temperature");
+  });
+
+  it.each([
+    "claude-opus-4-7",
+    "claude-opus-4-8",
+    "claude-sonnet-5",
+    "claude-haiku-5-5",
+    "claude-opus-5-6",
+    "claude-fable-5-2",
+    "claude-mythos-preview",
+    // Names that only resemble the ones above, and ones nobody knows yet.
+    "claude-opus-4-60",
+    "claude-sonnet-4-6-fast",
+    "claude-opus-6",
+    "my-proxy/claude-opus-4-6",
+  ])("is left out for %s, which would refuse the whole request", async (model) => {
+    expect(await sent(model, 0.7)).not.toHaveProperty("temperature");
+  });
+
+  it("still goes to the other providers as it is set", async () => {
+    fx.sse = ["[DONE]"];
+    const provider = makeOpenAICompatProvider(OAI_CONFIG, () => null);
+    await collect(provider.chat([{ role: "user", content: "hi" }], { model: "m", temperature: 1.6 }));
+    expect(lastBody().temperature).toBe(1.6);
+  });
+});

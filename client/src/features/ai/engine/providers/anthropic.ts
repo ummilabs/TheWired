@@ -19,6 +19,18 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 8192;
 
 /**
+ * The models that take a temperature, from 0 to 1, while thinking is off (it is
+ * never turned on here). Every other current model answers a request that
+ * carries one with an error, so a model that isn't on this list is sent none.
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters
+ */
+const TAKES_TEMPERATURE = /^claude-(opus-4-[56]|sonnet-4-6|haiku-4-5)(-\d{8})?$/;
+
+function temperatureFor(model: string, wanted: number | undefined): { temperature?: number } {
+  return wanted != null && TAKES_TEMPERATURE.test(model) ? { temperature: Math.min(wanted, 1) } : {};
+}
+
+/**
  * Anthropic Messages API adapter. Different envelope from OpenAI: a top-level
  * `system` field, `x-api-key` auth, and `content_block_delta` streaming events.
  * Reduced to the same `ChatChunk` union as every other provider.
@@ -56,7 +68,7 @@ export function makeAnthropicProvider(
           ...(system ? { system } : {}),
           messages: msgs,
           ...(opts.tools?.length ? { tools: toAnthropicTools(opts.tools) } : {}),
-          ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
+          ...temperatureFor(opts.model, opts.temperature),
         }),
         signal: opts.signal,
       });
