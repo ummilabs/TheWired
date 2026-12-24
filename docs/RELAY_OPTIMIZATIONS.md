@@ -86,22 +86,7 @@ Also consider caching the `Secp256k1` context as a `static` instead of creating 
 
 ### 4. Serialize Broadcast Events Once
 
-**Why:** Currently we serialize every event to JSON per subscription match in `connection.rs:84`. For an event broadcast to 100 subscribers, that's 100 redundant `serde_json::to_string()` calls.
-
-**Where:** `src/connection.rs` broadcast loop + `src/protocol/handler.rs` broadcast
-
-```rust
-// In handler.rs — broadcast Arc<Event> + pre-serialized JSON
-struct BroadcastPayload {
-    event: Arc<Event>,
-    json: Arc<str>,  // serialized once
-}
-
-// In connection.rs — reuse the pre-serialized JSON
-let msg = format!(r#"["EVENT","{sub_id}",{}]"#, payload.json);
-```
-
-This also eliminates the `Event.clone()` on every broadcast — use `Arc<Event>` instead.
+> Status: **done** (`src/protocol/live.rs`). The live channel carries one `Arc<LiveEvent>` shared by every connection; its JSON is written once, by the first connection that has a matching subscription.
 
 ---
 

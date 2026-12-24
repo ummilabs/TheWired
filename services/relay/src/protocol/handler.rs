@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
-use tokio::sync::broadcast;
+use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
 use crate::nostr::event::Event;
@@ -13,6 +13,11 @@ use crate::nostr::moderation_gate;
 use crate::nostr::report_gate;
 use crate::nostr::verify::verify_event;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate, WrapIntake, WrapIntakeGate};
+use crate::protocol::live::{LiveEvent, LiveSender};
+use crate::protocol::nip42;
+use crate::protocol::outbox::{Outbox, PeerGone};
+use crate::protocol::rate_limit::{lane_of, Lane, PubkeyLimiter, PUBKEY_RATE_LIMITED};
+use crate::protocol::stored::{read_stored, AnswerBuffer, ReadBounds, StoredError};
 use crate::protocol::subscription::SubscriptionManager;
 use crate::server::AppState;
 
@@ -108,6 +113,8 @@ pub struct GateTally {
     pub wrap_intake_refused: GateCount,
     /// Published events refused for their kind (`RELAY_BLOCKED_KINDS`).
     pub blocked_kind_refused: GateCount,
+    /// Published events refused because their key was over its budget.
+    pub pubkey_rate_limited: GateCount,
 }
 
 /// Route one client frame for a caller with no connection to account to
@@ -120,7 +127,7 @@ pub async fn handle_message(
     authed_pubkey: &mut Option<String>,
     space_memberships: &mut HashSet<String>,
     auth_challenge: &str,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
 ) -> Vec<String> {
     let mut gates = GateTally::default();
     handle_message_tallied(
@@ -136,8 +143,8 @@ pub async fn handle_message(
     .await
 }
 
-/// Route incoming client messages to appropriate handlers, counting gate
-/// decisions on the connection's tally.
+/// Like [`handle_message_into`], returning the answer as a list. For callers
+/// with no socket to write to: the whole answer is in memory.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_message_tallied(
     text: &str,
@@ -146,21 +153,54 @@ pub async fn handle_message_tallied(
     authed_pubkey: &mut Option<String>,
     space_memberships: &mut HashSet<String>,
     auth_challenge: &str,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     gates: &mut GateTally,
 ) -> Vec<String> {
+    let mut frames: Vec<String> = Vec::new();
+    // Collecting into a list cannot fail.
+    let _ = handle_message_into(
+        text,
+        state,
+        subscriptions,
+        authed_pubkey,
+        space_memberships,
+        auth_challenge,
+        broadcast_tx,
+        gates,
+        &mut frames,
+    )
+    .await;
+    frames
+}
+
+/// Route one client frame to its handler and write the answer to `out`,
+/// counting gate decisions on the connection's tally. `Err` means the peer is
+/// gone and the connection should end.
+#[allow(clippy::too_many_arguments)]
+pub async fn handle_message_into<O: Outbox>(
+    text: &str,
+    state: &Arc<AppState>,
+    subscriptions: &Arc<Mutex<SubscriptionManager>>,
+    authed_pubkey: &mut Option<String>,
+    space_memberships: &mut HashSet<String>,
+    auth_challenge: &str,
+    broadcast_tx: &LiveSender,
+    gates: &mut GateTally,
+    out: &mut O,
+) -> Result<(), PeerGone> {
     let msg: serde_json::Value = match serde_json::from_str(text) {
         Ok(v) => v,
-        Err(_) => return vec![r#"["NOTICE","invalid JSON"]"#.to_string()],
+        Err(_) => return out.send(r#"["NOTICE","invalid JSON"]"#.to_string()).await,
     };
 
     let msg_type = msg.get(0).and_then(|v| v.as_str()).unwrap_or("");
 
     tracing::debug!(msg_type, "Received");
 
-    match msg_type {
+    let answer = match msg_type {
         "EVENT" => handle_event(msg, state, broadcast_tx, authed_pubkey, gates).await,
-        "REQ" => handle_req(msg, state, subscriptions, authed_pubkey, gates).await,
+        // The one answer that can be large: written as it is read.
+        "REQ" => return handle_req(msg, state, subscriptions, authed_pubkey, gates, out).await,
         "CLOSE" => handle_close(msg, subscriptions).await,
         "AUTH" => handle_auth(msg, state, authed_pubkey, space_memberships, auth_challenge).await,
         // NIP-77 negentropy set reconciliation (docs/DM_WIRE_CONTRACT.md §7.5).
@@ -171,7 +211,48 @@ pub async fn handle_message_tallied(
             tracing::debug!(msg_type, "Unknown message type");
             vec![format!(r#"["NOTICE","unknown message type: {msg_type}"]"#)]
         }
+    };
+    for frame in answer {
+        out.send(frame).await?;
     }
+    Ok(())
+}
+
+/// Ask or charge the budget of `event`'s key (`protocol::rate_limit`). `None`
+/// when the event has none: a gift wrap, an ephemeral event, or one of the
+/// ingest role, which is the operator's own backend.
+fn with_pubkey_budget<R>(
+    state: &AppState,
+    event: &Event,
+    f: impl FnOnce(&mut PubkeyLimiter, Lane, u32, Duration) -> R,
+) -> Option<R> {
+    let config = &state.config;
+    if config.is_ingest(&event.pubkey) {
+        return None;
+    }
+    let lane = lane_of(event, wrap_gate::unix_now())?;
+    let window = Duration::from_secs(config.pubkey_rate_window_secs);
+    let mut limiter = state.runtime.pubkey_rate.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&mut limiter, lane, config.pubkey_rate_max_events, window))
+}
+
+/// Charge an event the relay just took from a client to its key's budget and
+/// hand it to the live subscribers. A re-sent event that is already stored
+/// never gets here, so nobody can use up another person's budget by repeating
+/// their events.
+fn accept_live(state: &AppState, broadcast_tx: &LiveSender, event: Event) {
+    with_pubkey_budget(state, &event, |limiter, lane, max, window| {
+        limiter.charge(&event.pubkey, lane, max, window, Instant::now())
+    });
+    let _ = broadcast_tx.send(LiveEvent::shared(event));
+}
+
+/// Has `event`'s key used up its budget? Only for a verified event.
+fn over_pubkey_budget(state: &AppState, event: &Event) -> bool {
+    with_pubkey_budget(state, event, |limiter, lane, max, window| {
+        !limiter.allows(&event.pubkey, lane, max, window, Instant::now())
+    })
+    .unwrap_or(false)
 }
 
 /// Did a NIP-29 management handler report success? Its OK frame looks like
@@ -185,7 +266,7 @@ fn op_succeeded(result: &[String]) -> bool {
 /// the group's 39000/39001/39002 events so every client can re-render it.
 async fn republish_metadata_if_ok(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     result: &[String],
     group_id: Option<String>,
 ) {
@@ -223,7 +304,7 @@ fn membership_answer(
 /// non-admin's rejected 9000/9001/9005/... still propagated to every subscriber.
 async fn store_and_broadcast_if_ok(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     result: &[String],
     event: Event,
 ) {
@@ -231,7 +312,7 @@ async fn store_and_broadcast_if_ok(
         return;
     }
     if let Ok(true) = state.pool.store_event(&event).await {
-        let _ = broadcast_tx.send(event);
+        accept_live(state, broadcast_tx, event);
     }
 }
 
@@ -302,7 +383,7 @@ async fn hosted_deletion_allowed(state: &AppState, event: &Event) -> bool {
 async fn handle_event(
     msg: serde_json::Value,
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     authed_pubkey: &Option<String>,
     gates: &mut GateTally,
 ) -> Vec<String> {
@@ -353,6 +434,15 @@ async fn handle_event(
         return vec![ok_frame(&event.id, false, &reason)];
     }
 
+    // Mass mentions (`RELAY_MAX_P_TAGS`), and `e`/`p` values the relay would
+    // act on that are not ids or keys. Read from the event alone, like the
+    // limits above.
+    if let Some(reason) = crate::nostr::event::p_tag_violation(&event, state.config.max_p_tags)
+        .or_else(|| crate::nostr::event::hex_tag_violation(&event))
+    {
+        return vec![ok_frame(&event.id, false, &reason)];
+    }
+
     // NIP-40: an already-expired event is dropped on receipt.
     if wrap_gate::is_expired(&event, wrap_gate::unix_now()) {
         return vec![ok_frame(&event.id, false, "invalid: event expired")];
@@ -376,6 +466,21 @@ async fn handle_event(
             "Rejected: invalid signature"
         );
         return vec![ok_frame(&event.id, false, "invalid: signature verification failed")];
+    }
+
+    // Per-pubkey budget (`protocol::rate_limit`), over all the key's
+    // connections. After the signature check, so nobody can spend another
+    // key's budget, and before any lookup.
+    if over_pubkey_budget(state, &event) {
+        state.metrics.pubkey_rate_limited.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if gates.pubkey_rate_limited.record() {
+            tracing::info!(
+                pubkey = log_prefix(&event.pubkey),
+                kind = event.kind,
+                "Rejected publish: pubkey over its event budget"
+            );
+        }
+        return vec![ok_frame(&event.id, false, PUBKEY_RATE_LIMITED)];
     }
 
     // NIP-29 group metadata (39000-39009) is RELAY-generated: the relay signs and
@@ -704,7 +809,7 @@ async fn handle_event(
             "Ephemeral event broadcast (not stored)"
         );
         let id = event.id.clone();
-        let _ = broadcast_tx.send(event);
+        accept_live(state, broadcast_tx, event);
         return vec![format!(r#"["OK","{}",true,""]"#, id)];
     }
 
@@ -717,8 +822,9 @@ async fn handle_event(
                 pubkey = log_prefix(&event.pubkey),
                 "Event stored"
             );
-            let _ = broadcast_tx.send(event.clone());
-            vec![format!(r#"["OK","{}",true,""]"#, event.id)]
+            let id = event.id.clone();
+            accept_live(state, broadcast_tx, event);
+            vec![format!(r#"["OK","{}",true,""]"#, id)]
         }
         Ok(false) => {
             tracing::trace!(event_id = log_prefix(&event.id), "Duplicate event");
@@ -810,61 +916,107 @@ async fn wrap_intake_refusal(
     }
 }
 
-async fn handle_req(
-    msg: serde_json::Value,
-    state: &Arc<AppState>,
-    subscriptions: &Arc<Mutex<SubscriptionManager>>,
-    authed_pubkey: &Option<String>,
-    gates: &mut GateTally,
-) -> Vec<String> {
-    let sub_id = match msg.get(1).and_then(|v| v.as_str()) {
-        Some(id) => id.to_string(),
-        None => return vec![r#"["NOTICE","missing subscription ID"]"#.to_string()],
+/// Longest subscription id accepted (NIP-11 `max_subid_length`). NIP-01 says
+/// 64; some clients build longer ones, and every EVENT frame repeats the id.
+pub const MAX_SUB_ID_LEN: usize = 256;
+
+/// Why a REQ was not run.
+enum ReqRefusal {
+    /// Nothing to answer to: the frame has no usable sub id or filter.
+    Notice(&'static str),
+    Closed { sub_id: String, reason: String },
+}
+
+/// Read and check a REQ: the sub id and its filters.
+fn parse_req(msg: &serde_json::Value) -> Result<(String, Vec<Filter>), ReqRefusal> {
+    let Some(sub_id) = msg.get(1).and_then(|v| v.as_str()).map(str::to_string) else {
+        return Err(ReqRefusal::Notice("missing subscription ID"));
     };
+    if sub_id.len() > MAX_SUB_ID_LEN {
+        let reason = format!("invalid: subscription ID too long (max {MAX_SUB_ID_LEN})");
+        return Err(ReqRefusal::Closed { sub_id, reason });
+    }
 
     // NIP-01: a REQ may carry MULTIPLE filters (msg[2..]); an event matches the
     // subscription if it matches ANY of them. Previously only the first was honored
     // (#19), silently dropping the rest.
     const MAX_FILTERS: usize = 16;
-    let raw = msg.as_array().map(|a| &a[2..]);
-    let filters: Vec<Filter> = match raw {
-        Some(items) if !items.is_empty() => {
-            if items.len() > MAX_FILTERS {
-                return vec![format!(r#"["CLOSED","{}","invalid: too many filters"]"#, sub_id)];
-            }
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                match serde_json::from_value::<Filter>(item.clone()) {
-                    Ok(f) => out.push(f),
-                    Err(_) => return vec![r#"["NOTICE","invalid filter"]"#.to_string()],
-                }
-            }
-            out
+    let items = msg.as_array().map(|a| &a[2..]).unwrap_or_default();
+    if items.is_empty() {
+        return Err(ReqRefusal::Notice("invalid filter"));
+    }
+    if items.len() > MAX_FILTERS {
+        return Err(ReqRefusal::Closed { sub_id, reason: "invalid: too many filters".to_string() });
+    }
+    let mut filters = Vec::with_capacity(items.len());
+    for item in items {
+        match serde_json::from_value::<Filter>(item.clone()) {
+            Ok(f) => filters.push(f),
+            Err(_) => return Err(ReqRefusal::Notice("invalid filter")),
         }
-        _ => return vec![r#"["NOTICE","invalid filter"]"#.to_string()],
-    };
+    }
     // Bound each value list (ids, authors, kinds, every #x): a live
     // subscription keeps its filters for the life of the socket and every
     // broadcast event is matched against them.
     if let Some(list) = filters.iter().find_map(Filter::oversized_list) {
         let max = crate::nostr::filter::MAX_FILTER_VALUES;
-        return vec![closed_frame(
-            &sub_id,
-            &format!("invalid: too many values in {list} (max {max})"),
-        )];
+        return Err(ReqRefusal::Closed { sub_id, reason: format!("invalid: too many values in {list} (max {max})") });
     }
+    Ok((sub_id, filters))
+}
 
-    // NIP-42: an anonymous client REQ-ing a private group gets an explicit
-    // `auth-required` CLOSED so it knows to AUTH and retry (rather than a silent
-    // empty EOSE). Members / public groups are unaffected. Check the union of all
-    // filters' h_tags.
+/// Refuse a REQ. An earlier subscription under the id ends too: the client is
+/// told it is closed, and would otherwise go on getting its events.
+async fn close_req<O: Outbox>(
+    subscriptions: &Mutex<SubscriptionManager>,
+    out: &mut O,
+    sub_id: &str,
+    reason: &str,
+) -> Result<(), PeerGone> {
+    subscriptions.lock().await.remove(sub_id);
+    out.send(closed_frame(sub_id, reason)).await
+}
+
+/// Would an anonymous REQ for these `#h` values come back empty only because
+/// nobody is signed in? True for a private NIP-29 group and for a platform
+/// space (whose content is always members-only). An open NIP-29 group, and an
+/// id this relay does not know, are answered like any other filter. A failed
+/// lookup counts as no: the query that follows reports the store's trouble.
+async fn needs_auth_to_read(state: &AppState, h_tags: &[String]) -> bool {
+    if h_tags.is_empty() {
+        return false;
+    }
+    if state.pool.any_private(h_tags).await.unwrap_or(false) {
+        return true;
+    }
+    nip42::any_platform_space(&state.pool, h_tags).await.unwrap_or(false)
+}
+
+async fn handle_req<O: Outbox>(
+    msg: serde_json::Value,
+    state: &Arc<AppState>,
+    subscriptions: &Arc<Mutex<SubscriptionManager>>,
+    authed_pubkey: &Option<String>,
+    gates: &mut GateTally,
+    out: &mut O,
+) -> Result<(), PeerGone> {
+    let (sub_id, filters) = match parse_req(&msg) {
+        Ok(req) => req,
+        Err(ReqRefusal::Notice(text)) => return out.send(serde_json::json!(["NOTICE", text]).to_string()).await,
+        Err(ReqRefusal::Closed { sub_id, reason }) => return close_req(subscriptions, out, &sub_id, &reason).await,
+    };
+    drop(msg);
+
+    // NIP-42: an anonymous client REQ-ing a members-only group or space gets an
+    // explicit `auth-required` CLOSED so it knows to AUTH and retry, rather than
+    // an empty EOSE it would take for "no messages". Members and open groups are
+    // unaffected. Checked on the union of all filters' h_tags.
     if authed_pubkey.is_none() {
-        let h_union: Vec<String> = filters.iter().flat_map(|f| f.h_tags.clone()).collect();
-        if !h_union.is_empty() && state.pool.any_private(&h_union).await.unwrap_or(false) {
-            return vec![format!(
-                r#"["CLOSED","{}","auth-required: this group requires authentication"]"#,
-                sub_id
-            )];
+        let mut h_union: Vec<String> = filters.iter().flat_map(|f| f.h_tags.iter().cloned()).collect();
+        h_union.sort_unstable();
+        h_union.dedup();
+        if needs_auth_to_read(state, &h_union).await {
+            return close_req(subscriptions, out, &sub_id, "auth-required: this group requires authentication").await;
         }
     }
 
@@ -876,10 +1028,8 @@ async fn handle_req(
     if authed_pubkey.is_none() && wrap_gate::filters_want_wraps(&filters) {
         match state.config.wrap_auth_gate {
             WrapAuthGate::Enforce => {
-                return vec![format!(
-                    r#"["CLOSED","{}","auth-required: gift wraps are served only to their recipient"]"#,
-                    sub_id
-                )];
+                let reason = "auth-required: gift wraps are served only to their recipient";
+                return close_req(subscriptions, out, &sub_id, reason).await;
             }
             WrapAuthGate::Warn => {
                 state.metrics.wrap_gate_would_deny_reqs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -898,83 +1048,56 @@ async fn handle_req(
         && state.config.report_read_gate
         && report_gate::filters_want_reports(&filters)
     {
-        return vec![format!(
-            r#"["CLOSED","{}","auth-required: reports are served only to their author"]"#,
-            sub_id
-        )];
+        let reason = "auth-required: reports are served only to their author";
+        return close_req(subscriptions, out, &sub_id, reason).await;
     }
-    let ctx = read_ctx(state, authed_pubkey);
 
-    // A store that cannot answer (pool exhausted, query error) is told to the
-    // client as CLOSED — never as an empty EOSE. Both clients stamp their
-    // since-watermark on EOSE, so a silent empty answer would put the whole
-    // undelivered backlog outside their next catch-up window. The sub is not
-    // registered either, and an earlier one under the same id (this REQ was
-    // meant to replace it) stops too: the client was told it is closed and
-    // will re-REQ.
-    let merged = match query_merged(state, &filters, &ctx).await {
-        Ok(events) => events,
-        Err(e) => {
+    // Register the subscription (all filters) for live events. Before the
+    // stored query, so a REQ over the subscription cap costs no query. No live
+    // event can be sent ahead of the stored ones: the connection reads the
+    // live channel only between client frames.
+    let filter_count = filters.len();
+    let added = subscriptions.lock().await.add(sub_id.clone(), filters.clone());
+    if let Err(reason) = added {
+        return out.send(closed_frame(&sub_id, &format!("error: {reason}"))).await;
+    }
+
+    let ctx = read_ctx(state, authed_pubkey);
+    let mut buffer = AnswerBuffer::new(state.config.req_buffer_bytes);
+    let bounds = ReadBounds { page_rows: state.config.req_page_rows, max_events: usize::MAX };
+    let stored = match read_stored(&state.pool, &sub_id, filters, &ctx, bounds, &mut buffer, out).await {
+        Ok(results) => {
+            tracing::debug!(sub_id, filters = filter_count, results, "REQ");
+            buffer.flush(out).await
+        }
+        Err(StoredError::PeerGone) => Err(PeerGone),
+        // A store that cannot answer (pool exhausted, query error) is told to the
+        // client as CLOSED, never as EOSE. Both clients stamp their
+        // since-watermark on EOSE, so a silent empty (or cut short) answer would
+        // put the undelivered backlog outside their next catch-up window. The
+        // sub does not stay registered either, nor an earlier one under the same
+        // id, which this REQ was meant to replace: the client was told it is
+        // closed and will re-REQ. Events of a page read before the failure may
+        // have been sent; clients dedupe by id.
+        Err(StoredError::Query(e)) => {
             tracing::warn!(
                 sub_id,
-                filters = filters.len(),
+                filters = filter_count,
                 error = %e,
                 "REQ query failed; CLOSED instead of EOSE"
             );
-            subscriptions.lock().await.remove(&sub_id);
-            return vec![closed_frame(&sub_id, "error: query failed")];
+            return close_req(subscriptions, out, &sub_id, "error: query failed").await;
         }
+        // Not reachable: this read has no event cap.
+        Err(StoredError::TooMany) => Ok(()),
     };
-
-    tracing::debug!(sub_id, filters = filters.len(), results = merged.len(), "REQ");
-
-    // Register the subscription (all filters) for live events.
-    {
-        let mut subs = subscriptions.lock().await;
-        if let Err(msg) = subs.add(sub_id.clone(), filters) {
-            return vec![format!(r#"["CLOSED","{}","error: {}"]"#, sub_id, msg)];
-        }
-    }
-
-    let mut responses: Vec<String> = merged
-        .into_iter()
-        .map(|e| {
-            format!(
-                r#"["EVENT","{}",{}]"#,
-                sub_id,
-                serde_json::to_string(&e).unwrap_or_default()
-            )
-        })
-        .collect();
-
-    responses.push(format!(r#"["EOSE","{}"]"#, sub_id));
-    responses
+    stored?;
+    out.send(serde_json::json!(["EOSE", sub_id]).to_string()).await
 }
 
 /// `["CLOSED", <subId>, <reason>]`, JSON-escaped (a sub id is client text).
 pub fn closed_frame(sub_id: &str, reason: &str) -> String {
     serde_json::json!(["CLOSED", sub_id, reason]).to_string()
-}
-
-/// Run the stored query for every filter of a subscription and merge the
-/// results by id, newest first. Fails on the FIRST filter whose query fails:
-/// a partial answer followed by EOSE would read as "backlog delivered".
-async fn query_merged(
-    state: &Arc<AppState>,
-    filters: &[Filter],
-    ctx: &ReadCtx<'_>,
-) -> anyhow::Result<Vec<Event>> {
-    let mut seen = HashSet::new();
-    let mut merged: Vec<Event> = Vec::new();
-    for filter in filters {
-        for e in state.pool.query_events_ctx(filter, ctx).await? {
-            if seen.insert(e.id.clone()) {
-                merged.push(e);
-            }
-        }
-    }
-    merged.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    Ok(merged)
 }
 
 /// Clock-skew margin (seconds) subtracted from the lag window start: an event
@@ -996,39 +1119,60 @@ pub fn resync_filter(filter: &Filter, missed_since: i64) -> Filter {
     f
 }
 
+/// How a resync ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resync {
+    /// This many EVENT frames were sent.
+    Done(usize),
+    /// The missed window holds more than `max_events` events.
+    TooLarge,
+}
+
 /// Re-run every open subscription of a connection whose broadcast receiver
 /// lagged, over the window it missed (`missed_since`, unix seconds: when it
-/// last kept up), and return the EVENT frames to send (no EOSE: these
-/// subscriptions already had theirs). Clients dedupe by id. Ephemeral kinds
-/// are not stored, so a lag can still lose those — they are refetch hints,
-/// not history. A subscription whose query fails is skipped (logged); it is
-/// not closed, since live matching for it still works.
+/// last kept up), and send the EVENT frames (no EOSE: these subscriptions
+/// already had theirs). Clients dedupe by id. Ephemeral kinds are not stored,
+/// so a lag can still lose those: they are refetch hints, not history. A
+/// subscription whose query fails is skipped (logged); it is not closed, since
+/// live matching for it still works.
+pub async fn resync_into<O: Outbox>(
+    state: &Arc<AppState>,
+    subscriptions: &Arc<Mutex<SubscriptionManager>>,
+    authed_pubkey: &Option<String>,
+    missed_since: i64,
+    max_events: usize,
+    out: &mut O,
+) -> Result<Resync, PeerGone> {
+    let ctx = read_ctx(state, authed_pubkey);
+    let snapshot = subscriptions.lock().await.snapshot();
+    let mut buffer = AnswerBuffer::new(state.config.req_buffer_bytes);
+    let mut total = 0usize;
+    for (sub_id, filters) in snapshot {
+        let filters: Vec<Filter> = filters.iter().map(|f| resync_filter(f, missed_since)).collect();
+        let filter_count = filters.len();
+        let bounds = ReadBounds { page_rows: state.config.req_page_rows, max_events: max_events - total };
+        match read_stored(&state.pool, &sub_id, filters, &ctx, bounds, &mut buffer, out).await {
+            Ok(n) => total += n,
+            Err(StoredError::TooMany) => return Ok(Resync::TooLarge),
+            Err(StoredError::PeerGone) => return Err(PeerGone),
+            Err(StoredError::Query(e)) => {
+                tracing::warn!(sub_id, filters = filter_count, error = %e, "Resync query failed; subscription skipped");
+            }
+        }
+    }
+    buffer.flush(out).await?;
+    Ok(Resync::Done(total))
+}
+
+/// [`resync_into`] with no cap, returning the frames as a list (tests, tools).
 pub async fn resync_subscriptions(
     state: &Arc<AppState>,
     subscriptions: &Arc<Mutex<SubscriptionManager>>,
     authed_pubkey: &Option<String>,
     missed_since: i64,
 ) -> Vec<String> {
-    let ctx = read_ctx(state, authed_pubkey);
-    let snapshot = subscriptions.lock().await.snapshot();
-    let mut frames = Vec::new();
-    for (sub_id, filters) in snapshot {
-        let filters: Vec<Filter> = filters.iter().map(|f| resync_filter(f, missed_since)).collect();
-        match query_merged(state, &filters, &ctx).await {
-            Ok(events) => {
-                for e in events {
-                    frames.push(format!(
-                        r#"["EVENT","{}",{}]"#,
-                        sub_id,
-                        serde_json::to_string(&e).unwrap_or_default()
-                    ));
-                }
-            }
-            Err(e) => {
-                tracing::warn!(sub_id, filters = filters.len(), error = %e, "Resync query failed; subscription skipped");
-            }
-        }
-    }
+    let mut frames: Vec<String> = Vec::new();
+    let _ = resync_into(state, subscriptions, authed_pubkey, missed_since, usize::MAX, &mut frames).await;
     frames
 }
 

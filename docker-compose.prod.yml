@@ -128,10 +128,23 @@ services:
       # forwarded here so the .env rollback lever actually reaches the relay.
       RELAY_RATE_MAX_MSGS: ${RELAY_RATE_MAX_MSGS:-300}
       RELAY_MAX_CONNS_PER_IP: ${RELAY_MAX_CONNS_PER_IP:-32}
+      # Sockets in total, new events per pubkey per window, and p tags on one
+      # note or message (never on lists). 0 disables any of them.
+      RELAY_MAX_CONNECTIONS: ${RELAY_MAX_CONNECTIONS:-5000}
+      RELAY_PUBKEY_RATE_MAX_EVENTS: ${RELAY_PUBKEY_RATE_MAX_EVENTS:-1200}
+      RELAY_PUBKEY_RATE_WINDOW_SECS: ${RELAY_PUBKEY_RATE_WINDOW_SECS:-60}
+      RELAY_MAX_P_TAGS: ${RELAY_MAX_P_TAGS:-100}
       # WebSocket keepalive: ping every N s, drop a socket silent for M s so a
       # connection a backgrounded phone lost stops holding a per-IP slot.
       RELAY_WS_PING_SECS: ${RELAY_WS_PING_SECS:-30}
       RELAY_WS_IDLE_TIMEOUT_SECS: ${RELAY_WS_IDLE_TIMEOUT_SECS:-90}
+      # Drop a client that stops reading, and how much of one REQ's answer may
+      # be in memory: rows read at a time, bytes waiting to be sent.
+      RELAY_WS_SEND_TIMEOUT_SECS: ${RELAY_WS_SEND_TIMEOUT_SECS:-15}
+      RELAY_REQ_PAGE_ROWS: ${RELAY_REQ_PAGE_ROWS:-100}
+      RELAY_REQ_BUFFER_BYTES: ${RELAY_REQ_BUFFER_BYTES:-4194304}
+      # Time for connections to close on a stop; below Docker's own 10 s.
+      RELAY_SHUTDOWN_TIMEOUT_SECS: ${RELAY_SHUTDOWN_TIMEOUT_SECS:-8}
       RUST_ENV: production
       RUST_LOG: ${RUST_LOG:-info,thewired_relay=info}
       LOG_FORMAT: json
