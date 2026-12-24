@@ -91,6 +91,38 @@ describe("createGroupMessageWraps", () => {
   });
 });
 
+describe("a room with a name nobody can hold a key for", () => {
+  /** 64 hex characters, but no point on the curve has this x (BIP-340's test vectors). */
+  const NO_KEY = "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34";
+
+  it("reaches everybody else, and still names it", async () => {
+    const [alice, bob, carol] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const { wraps } = await createGroupMessageWraps(
+      { myPubkey: alice.pubkey, signer: alice.signer },
+      "hi",
+      [bob.pubkey, NO_KEY, "not even hex", carol.pubkey],
+    );
+    expect(wraps.map((w) => w.to)).toEqual([bob.pubkey, carol.pubkey, alice.pubkey]);
+    // The list of people says which conversation this is: it stays whole.
+    const dm = await unwrapGiftWrap(carol.signer, wraps[1].wrap);
+    expect(participantsOf(dm)).toEqual([alice.pubkey, bob.pubkey, NO_KEY, "not even hex", carol.pubkey]);
+  });
+
+  it("a signer that fails is an error, not somebody to leave out", async () => {
+    const [alice, bob, carol] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const signer = {
+      ...alice.signer,
+      nip44Encrypt: async (peer: string, text: string) => {
+        if (peer === carol.pubkey) throw new Error("signer timed out");
+        return alice.signer.nip44Encrypt(peer, text);
+      },
+    };
+    await expect(
+      createGroupMessageWraps({ myPubkey: alice.pubkey, signer }, "hi", [bob.pubkey, carol.pubkey]),
+    ).rejects.toThrow("signer timed out");
+  });
+});
+
 describe("participantsOf / isGroupDM", () => {
   const view = (sender: string, ps: string[]) => ({
     sender,

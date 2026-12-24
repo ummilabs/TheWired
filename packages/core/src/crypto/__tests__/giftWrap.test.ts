@@ -63,6 +63,18 @@ describe("gift wrap round trip", () => {
     expect(dm.rumorId).toBe(recipient.rumorId);
   });
 
+  it("a rumor is sealed only by the account that wrote it", async () => {
+    const [alice, bob, other] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const rumor = await buildRumor(alice.pubkey, bob.pubkey, "hi");
+    const asOther = { myPubkey: other.pubkey, signer: other.signer };
+    await expect(createGiftWrappedDM(asOther, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+    await expect(createSelfWrap(asOther, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+
+    // A signer can change accounts on its own, between two answers.
+    const switched = { myPubkey: alice.pubkey, signer: { ...alice.signer, signEvent: other.signer.signEvent } };
+    await expect(createGiftWrappedDM(switched, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+  });
+
   it("extra tags ride along on the rumor", async () => {
     const alice = makeTestIdentity();
     const bob = makeTestIdentity();

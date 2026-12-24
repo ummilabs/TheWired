@@ -1,3 +1,4 @@
+import { schnorr } from "@noble/curves/secp256k1";
 import {
   buildRumor,
   createGiftWrappedDM,
@@ -87,10 +88,22 @@ export async function buildGroupRumor(
   return buildRumor(myPubkey, others[0], content, extraTags, { kind: opts?.kind, createdAt: opts?.createdAt });
 }
 
+/** Can anything be encrypted to this name? Half of all 64-hex strings are no
+ *  point on the curve, so nobody has the key. */
+function isKey(name: string): boolean {
+  try {
+    schnorr.utils.lift_x(BigInt(`0x${name}`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Create the full set of gift wraps for one group message: one wrap per
  * recipient plus a self-wrap, all sealing the SAME rumor. The caller publishes
- * each wrap to that participant's DM inbox relays.
+ * each wrap to that participant's DM inbox relays. A name that is nobody's key
+ * stays among the `p` tags and gets no wrap.
  */
 export async function createGroupMessageWraps(
   ctx: GiftWrapContext,
@@ -122,7 +135,7 @@ export async function createGroupMessageWraps(
       : undefined;
 
   const wraps: GroupWrap[] = [];
-  for (const recipient of others) {
+  for (const recipient of others.filter(isKey)) {
     const { wrap } = await createGiftWrappedDM(ctx, content, recipient, undefined, rumor, wrapOpts);
     wraps.push({ to: recipient, wrap });
   }
