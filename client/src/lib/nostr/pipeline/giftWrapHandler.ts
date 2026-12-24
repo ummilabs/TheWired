@@ -111,7 +111,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
 
       // One parser for the spec form (kind 15 / kind 7 / `e` replies / typing /
       // receipts) and the legacy typed-rumor form (docs/DM_WIRE_CONTRACT.md §2).
-      const w = parseDMWire(dm, myPubkey);
+      // The keys of a single device too: ChannelKeyManager files them by device.
+      const w = parseDMWire(dm, myPubkey, { deviceKeys: true });
       const nowSec = Math.round(Date.now() / 1000);
       switch (w.type) {
         case "unknown":
