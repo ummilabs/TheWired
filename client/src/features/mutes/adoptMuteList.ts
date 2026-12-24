@@ -23,7 +23,7 @@ export function adoptMuteList(list: NostrEvent): void {
   // The encrypted half takes a moment. What was known of it holds until then,
   // and also if the signer cannot open it.
   show(muteList.filter((m) => m.private));
-  void import("./privateHalf")
+  void import("@/lib/nostr/ownListWriters")
     .then(({ openPrivateHalf }) => openPrivateHalf(pubkey, list.content))
     .then((tags) => {
       if (tags && shown === list && store.getState().identity.pubkey === pubkey) {

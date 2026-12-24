@@ -23,7 +23,7 @@ export async function setMuted(type: MuteEntry["type"], value: string, on: boole
   store.dispatch(startMuteOp(op));
   let problem: string | null = null;
   try {
-    const { writeMute } = await import("./muteListWrite");
+    const { writeMute } = await import("@/lib/nostr/ownListWriters");
     await writeMute(pubkey, op.entry, on);
   } catch (err) {
     // `ListNotSaved` (ownListWrite) explains itself. Anything else, a chunk

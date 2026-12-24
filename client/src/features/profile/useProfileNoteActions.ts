@@ -14,7 +14,7 @@ import type { PinOp } from "./pinListWrite";
 
 /** The write is loaded with the first pin or unpin. */
 const updatePinnedNotes = async (pubkey: string, op: PinOp) =>
-  (await import("./pinListWrite")).updatePinnedNotes(pubkey, op);
+  (await import("../../lib/nostr/ownListWriters")).updatePinnedNotes(pubkey, op);
 
 /** Profile-context note actions — publishes to user's write relays (no space dependency) */
 export function useProfileNoteActions(event: NostrEvent) {
