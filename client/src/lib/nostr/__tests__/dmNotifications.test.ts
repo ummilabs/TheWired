@@ -18,8 +18,9 @@ afterEach(() => vi.restoreAllMocks());
 
 describe("evaluateDMNotification", () => {
   it("files the entry under its conversation, with the time the message was sent", () => {
-    evaluateDMNotification(PEER, "hi all", "room-1", 1_700_000_000);
-    evaluateDMNotification(PEER, "to you alone");
+    evaluateDMNotification(PEER, "hi all", "room-1", 1_700_000_000, "r1");
+    evaluateDMNotification(PEER, "to you alone", PEER, 1_700_000_000, "r2");
+    evaluateDMNotification(PEER, "to you alone", PEER, 1_700_000_000, "r2");
     expect(bell()).toMatchObject([
       { type: "dm", contextId: "room-1", actorPubkey: PEER, body: "hi all", createdAt: 1_700_000_000 },
       { type: "dm", contextId: PEER, actorPubkey: PEER, body: "to you alone" },

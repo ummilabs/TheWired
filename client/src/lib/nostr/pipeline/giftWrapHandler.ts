@@ -259,7 +259,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         // Only for genuinely new incoming messages: no spurious notifications on
         // app reload when old wraps are re-fetched from relays.
         const text = w.type === "text" ? w.content : "Sent an attachment";
-        evaluateDMNotification(dm.sender, text, partnerPubkey, dm.createdAt, w.expiration);
+        evaluateDMNotification(dm.sender, text, partnerPubkey, dm.createdAt, dm.rumorId, w.expiration);
       }
     } catch {
       // Routing failed on a decrypted wrap — a malformed rumor, not a transient.

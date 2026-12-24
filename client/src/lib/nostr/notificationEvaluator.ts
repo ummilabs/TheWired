@@ -108,13 +108,15 @@ export function evaluateNotification(event: NostrEvent): void {
 /**
  * Evaluate a DM for notification (called separately from handleGiftWrap).
  * `conversationId` is the peer of a 1:1 chat or the id of a room: the entry
- * opens that conversation, and reading it there clears the entry.
+ * opens that conversation, and reading it there clears the entry. `rumorId`
+ * is the message's own id: several can arrive in one millisecond.
  */
 export function evaluateDMNotification(
   senderPubkey: string,
   content: string,
   conversationId: string = senderPubkey,
   createdAt?: number,
+  rumorId?: string,
   expiresAt?: number,
 ): void {
   const state = store.getState();
@@ -139,7 +141,7 @@ export function evaluateDMNotification(
 
   store.dispatch(
     addNotification({
-      id: `dm-${senderPubkey}-${Date.now()}`,
+      id: `dm-${rumorId ?? senderPubkey + Date.now()}`,
       type: "dm",
       title: "New direct message",
       body: preview,

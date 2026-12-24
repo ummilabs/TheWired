@@ -148,6 +148,15 @@ describe("wire v1 routing through the pipeline", () => {
     expect(store.getState().dm.pendingControl[hex64(0xabc)]).toMatchObject([{ type: "edit", expiresAt: expiration }]);
   });
 
+  // What a device that was away gets at once is judged faster than the clock ticks.
+  it("each of two messages of the same moment is announced", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    await deliver({ kind: 14, content: "first" });
+    await deliver({ kind: 14, content: "second" });
+    vi.mocked(Date.now).mockRestore();
+    expect(store.getState().notifications.notifications.map((n) => n.body)).toEqual(["first", "second"]);
+  });
+
   it("a kind-15 without a key is dropped, never rendered", async () => {
     await deliver({ kind: 15, content: "https://x/y", tags: [["p", ME], ["file-type", "image/png"], ["encryption-algorithm", "aes-gcm"]] });
     expect(msgs()).toHaveLength(1);
