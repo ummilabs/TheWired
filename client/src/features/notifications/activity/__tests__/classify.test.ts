@@ -72,6 +72,11 @@ describe("classifyActivity", () => {
     expect(classifyActivity(e, ME, authorOf)).toEqual({ kind: "repost", noteId: MY_NOTE, targetId: MY_NOTE });
   });
 
+  it("a repost that copied the e tags of my reply is about the reply, not the thread's first note", () => {
+    const e = ev(6, [["e", BOS_NOTE], ["p", BO], ["e", MY_NOTE], ["p", ME]]);
+    expect(classifyActivity(e, ME, authorOf)).toEqual({ kind: "repost", noteId: MY_NOTE, targetId: MY_NOTE });
+  });
+
   it("a reaction to someone else's note that copies my p tag is not about me", () => {
     // Bo's note is known: its author decides.
     expect(classifyActivity(ev(7, [["e", BOS_NOTE], ["p", ME], ["p", BO]], "+"), ME, authorOf)).toBeNull();

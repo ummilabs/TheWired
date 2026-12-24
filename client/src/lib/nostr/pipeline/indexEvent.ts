@@ -1,3 +1,4 @@
+import { repostTargetId } from "@ishtarservices/core";
 import type { NostrEvent } from "../../../types/nostr";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { indexChatMessage, indexReel, indexLongForm, indexLiveStream, indexNote, indexMusicTrack, indexMusicAlbum, indexReply, indexRepost, indexRepostByAuthor, indexQuote, indexEditedMessage } from "../../../store/slices/eventsSlice";
@@ -132,10 +133,8 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       }
       case EVENT_KINDS.REPOST: {
-        const eTag = event.tags.find((t) => t[0] === "e");
-        if (eTag?.[1]) {
-          emit(indexRepost({ targetEventId: eTag[1], eventId: event.id }));
-        }
+        const targetEventId = repostTargetId(event);
+        if (targetEventId) emit(indexRepost({ targetEventId, eventId: event.id }));
         emit(indexRepostByAuthor({ pubkey: event.pubkey, eventId: event.id }));
         break;
       }

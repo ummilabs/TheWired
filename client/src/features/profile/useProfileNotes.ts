@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import { shallowEqual } from "react-redux";
+import { repostTargetId } from "@ishtarservices/core";
 import { useAppSelector } from "../../store/hooks";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { relayManager } from "../../lib/nostr/relayManager";
@@ -234,10 +235,9 @@ export function useProfileFeed(pubkey: string) {
 
     if (repostEvents) {
       for (const ev of Object.values(repostEvents)) {
-        const targetId = ev.tags.find((t) => t[0] === "e")?.[1] ?? null;
         items.push({
           event: ev,
-          repostedEventId: targetId,
+          repostedEventId: repostTargetId(ev) ?? null,
           reposterPubkey: ev.pubkey,
         });
       }

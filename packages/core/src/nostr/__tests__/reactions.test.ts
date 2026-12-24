@@ -12,6 +12,7 @@ import {
   reactionPhrase,
   reactionTargetId,
   reactionsPhrase,
+  repostTargetId,
   shortcodeName,
   tallyReactions,
 } from "../reactions";
@@ -204,5 +205,17 @@ describe("phrases", () => {
     expect(reactionsPhrase(["+", "+"], "your note")).toBe("liked your note");
     expect(reactionsPhrase(["-", "-"], "your note")).toBe("liked your note");
     expect(reactionsPhrase(["🔥", "+", "🔥", "😭", "-", "💀"], "your note")).toBe("reacted 🔥 ♥ 😭 to your note");
+  });
+});
+
+describe("repostTargetId", () => {
+  it("is the one e tag a repost has", () => {
+    expect(repostTargetId(evt({ kind: 6, tags: [["e", "note", "wss://r"], ["p", "author"]] }))).toBe("note");
+    expect(repostTargetId(evt({ kind: 6, tags: [["p", "author"]] }))).toBeUndefined();
+  });
+
+  it("is the reposted reply, not the root of its thread, when the reply's own e tags came along", () => {
+    const tags = [["e", "root"], ["e", "parent"], ["p", "author"], ["e", "reply"], ["p", "me"]];
+    expect(repostTargetId(evt({ kind: 6, tags }))).toBe("reply");
   });
 });
