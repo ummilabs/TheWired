@@ -730,6 +730,8 @@ describe("performLogin — the bootstrap order", () => {
         "getUserState("follow_list")",
         "getUserState("pinned_notes")",
         "getUserState("mute_list")",
+        "getUserState("own_list:10001")",
+        "getUserState("own_list:10000")",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[10050],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://re…)",
@@ -830,6 +832,9 @@ describe("performLogin — the bootstrap order", () => {
     await saveUserState("follow_list", [OTHER]);
     await saveUserState("pinned_notes", [hex64(0x91)]);
     await saveUserState("mute_list", [{ type: "pubkey", value: hex64(0xbad) }]);
+    const mine = { pubkey: ME, created_at: NOW - 60, content: "", sig: SIG };
+    await saveUserState("own_list:10001", { ...mine, id: hex64(0xe901), kind: 10001, tags: [["e", hex64(0x91)], ["e", hex64(0x92)]] });
+    await saveUserState("own_list:10000", { ...mine, id: hex64(0xe900), kind: 10000, tags: [["p", hex64(0xbad)], ["word", "gm"]] });
     await saveUserState("active_space", "native1");
     await saveUserState("last_gift_wrap_ts", NOW - 1000);
     await saveUserState("deletedMessageIds", { [hex64(0xd1)]: true });
@@ -895,6 +900,14 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":0}",
         "getUserState("mute_list")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"}],"createdAt":0}",
+        "getUserState("own_list:10001")",
+        "takeOwnList("event:#e901", "#a11")",
+        "dispatch identity/setPinnedNotes {"noteIds":["#91","#92"],"createdAt":1767225540}",
+        "saveUserState("pinned_notes", ["#91","#92"])",
+        "getUserState("own_list:10000")",
+        "takeOwnList("event:#e900", "#a11")",
+        "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}],"createdAt":1767225540}",
+        "saveUserState("mute_list", [{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}])",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[10050],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://re…)",

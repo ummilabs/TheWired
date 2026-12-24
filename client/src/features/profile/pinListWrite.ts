@@ -1,7 +1,7 @@
 import { store } from "@/store";
 import { setPinnedNotes } from "@/store/slices/identitySlice";
 import { APP_RELAY } from "@/lib/nostr/constants";
-import { changeOwnList, sameTags } from "@/lib/nostr/ownListWrite";
+import { changeOwnList, refuseIfUnknown, sameTags } from "@/lib/nostr/ownListWrite";
 import { saveUserState } from "@/lib/db/userStateStore";
 import type { NostrEvent } from "@/types/nostr";
 import { PIN_LIST_KIND, pinnedIdFromTag, pinnedIdsFromTags } from "./pinList";
@@ -41,7 +41,8 @@ export function updatePinnedNotes(pubkey: string, op: PinOp): Promise<void> {
   return changeOwnList({
     pubkey,
     kind: PIN_LIST_KIND,
-    change: (base) => {
+    change: (base, silent) => {
+      if (!base) refuseIfUnknown(silent);
       const before = base?.tags ?? [];
       const tags = applyPinOps(before, [op], APP_RELAY);
       // Already true (pinned on another device), or an unpin of something no

@@ -1,7 +1,7 @@
 import type { MuteEntry } from "@/store/slices/identitySlice";
 import { getUserState } from "@/lib/db/userStateStore";
 import { muteOfTag, sameMute } from "@/lib/nostr/muteList";
-import { ListNotSaved, changeOwnList, type ListContent } from "@/lib/nostr/ownListWrite";
+import { ListNotSaved, changeOwnList, refuseIfUnknown, type ListContent } from "@/lib/nostr/ownListWrite";
 import { EVENT_KINDS } from "@/types/nostr";
 import { adoptMuteList } from "./adoptMuteList";
 import { openPrivateHalf, sealPrivateHalf } from "./privateHalf";
@@ -25,14 +25,9 @@ function isFor(entry: MuteEntry): (tag: string[]) => boolean {
   };
 }
 
-/** No list was found. A silent relay may hold it, and one started over would
- *  unmute everybody on that list: it is unknown, not empty. */
+/** The list when none was found. */
 async function firstList(pubkey: string, silent: string[]): Promise<ListContent> {
-  if (silent.length > 0) {
-    // Short: the notice shows two lines.
-    const them = silent.length > 1 ? "them" : "it";
-    throw new ListNotSaved(`No answer from ${silent.join(", ")}. Try again later, or turn ${them} off in Settings.`);
-  }
+  refuseIfUnknown(silent);
   // An earlier version of the app kept the entries it had read, but not the
   // list they came from: this change must not lose them.
   const kept = (await getUserState<MuteEntry[]>("mute_list")) ?? [];

@@ -24,8 +24,11 @@ const h = vi.hoisted(() => ({
   /** What IndexedDB holds, for the account whose keys it uses. */
   kept: {} as Record<string, unknown>,
   keptFor: "",
-  /** Runs while the signer is asked. */
+  /** Runs while the signer is asked, while it opens the encrypted half, and
+   *  while the relays are sent the list. */
   whileSigning: null as null | (() => void),
+  whileOpening: null as null | (() => void),
+  whilePublishing: null as null | (() => void),
   signs: true,
   /** The key the signer signs with, if it is not the account's. */
   otherKey: null as null | Uint8Array,
@@ -37,6 +40,7 @@ const h = vi.hoisted(() => ({
   reads: 0,
   signed: 0,
   decrypted: 0,
+  encrypted: 0,
 }));
 
 vi.mock("@/store", async () => {
@@ -76,6 +80,7 @@ vi.mock("@/lib/nostr/relayManager", () => ({
       h.published.push(event);
       h.publishTargets.push(targets);
       if (h.accept) h.relayEvents = [event];
+      h.whilePublishing?.();
       return (targets ?? []).map((relayUrl) => ({ relayUrl, success: h.accept, message: "" }));
     },
   },
@@ -91,10 +96,12 @@ vi.mock("@/lib/nostr/publish", () => ({
 vi.mock("@/lib/nostr/nip44", () => ({
   nip44Decrypt: async (from: string, cipher: string) => {
     h.decrypted++;
+    h.whileOpening?.();
     if (!h.nip44) throw new Error("no NIP-44 here");
     return nip44.decrypt(cipher, nip44.getConversationKey(h.sk, from));
   },
   nip44Encrypt: async (to: string, text: string) => {
+    h.encrypted++;
     if (!h.seals) throw new Error("bunker: method not allowed");
     return nip44.encrypt(text, nip44.getConversationKey(h.sk, to));
   },
@@ -103,6 +110,9 @@ vi.mock("@/lib/db/userStateStore", () => ({
   saveUserState: vi.fn(async (key: string, data: unknown) => {
     h.kept[key] = data;
   }),
+  saveUserStateUnless: async (key: string, data: unknown, stays: (stored: unknown) => boolean) => {
+    if (!(key in h.kept) || !stays(h.kept[key])) h.kept[key] = data;
+  },
   getUserState: vi.fn(async (key: string) => h.kept[key]),
   getActivePubkey: () => h.keptFor,
 }));
@@ -157,8 +167,8 @@ beforeEach(() => {
   h.pk = getPublicKey(h.sk);
   Object.assign(h, {
     relayEvents: [], published: [], publishTargets: [], answer: true, accept: true, relayCfg: {},
-    kept: {}, keptFor: h.pk, whileSigning: null, signs: true, otherKey: null, nip44: true, seals: true,
-    reads: 0, signed: 0, decrypted: 0,
+    kept: {}, keptFor: h.pk, whileSigning: null, whileOpening: null, whilePublishing: null,
+    signs: true, otherKey: null, nip44: true, seals: true, reads: 0, signed: 0, decrypted: 0, encrypted: 0,
   });
   __forgetOwnListsForTest();
   vi.mocked(unfollowUser).mockClear();
@@ -238,6 +248,14 @@ describe("a mute made here keeps what other clients saved", () => {
     h.kept["own_list:10000"] = muteList([["p", BEN], ["x", "y"]], "", 900);
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].tags).toEqual([["p", BEN], ["x", "y"], ["p", ANA]]);
+  });
+
+  it("also when a relay that is behind was the first to send its copy", async () => {
+    h.kept["own_list:10000"] = muteList([["p", BEN], ["p", CAT]], "", 900);
+    h.relayEvents = [muteList([["p", BEN]], "", 500)];
+    takeAndShow(h.relayEvents[0]);
+    await setMuted("pubkey", ANA, true);
+    expect(h.published[0].tags).toEqual([["p", BEN], ["p", CAT], ["p", ANA]]);
   });
 
   it("starts over when another client saves the list while the signer is asked", async () => {
@@ -468,6 +486,32 @@ describe("a list that could not be read is left alone, and the person is told", 
   });
 });
 
+describe("the signer of an account that signed in meanwhile", () => {
+  const secret = () => seal([["p", CAT], ["word", "gm"]]);
+
+  it("is not asked to sign the list of the one before it", async () => {
+    h.relayEvents = [muteList([["p", BEN]], secret())];
+    h.whileOpening = switchAccount;
+    expect(await setMuted("pubkey", ANA, true)).toBe(false);
+    expect(h.signed).toBe(0);
+  });
+
+  it("nor given what that one muted in private", async () => {
+    store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: CAT, private: true }], createdAt: 0 }));
+    h.relayEvents = [muteList([], secret())];
+    h.whileOpening = switchAccount;
+    expect(await setMuted("pubkey", CAT, false)).toBe(false);
+    expect(h.encrypted).toBe(0);
+  });
+
+  it("nor asked to open it", async () => {
+    takeAndShow(muteList([], secret()));
+    switchAccount(); // before the code that asks has loaded
+    await vi.dynamicImportSettled();
+    expect(h.decrypted).toBe(0);
+  });
+});
+
 describe("the list is read from the relays the person uses now", () => {
   /** The person left old.test. The list there is an old one. */
   beforeEach(() => {
@@ -648,6 +692,7 @@ describe("the private half", () => {
     takeAndShow(h.relayEvents[0]);
     await setMuted("pubkey", BEN, false);
     expect(h.published[0]).toMatchObject({ tags: [], content: secret });
+    expect(h.kept.mute_list).toEqual([]);
   });
 
   it.each([[{ a: 1 }], [[["p", 5]]], [["p"]], [null]])("nor is one that holds no tags touched: %j", async (inside) => {
@@ -687,6 +732,21 @@ describe("the private half", () => {
     expect(h.published).toEqual([]);
     expect(shown()).toEqual([{ type: "pubkey", value: CAT, private: true }]);
     expect(told()[0]).toMatch(/private part/);
+    // Also at the next start, when the signer may still be unable to open it.
+    expect(h.kept.mute_list).toEqual([{ type: "pubkey", value: CAT, private: true }]);
+  });
+
+  it("one that was unmuted is gone there too, also if the signer opens nothing any more", async () => {
+    const list = muteList([["p", BEN]], seal([["p", CAT], ["word", "gm"]]));
+    h.relayEvents = [list];
+    takeAndShow(list);
+    await vi.waitFor(() => expect(values(shown())).toContain(CAT));
+    h.whileSigning = () => void (h.nip44 = false);
+    expect(await setMuted("pubkey", CAT, false)).toBe(true);
+    await vi.waitFor(() =>
+      expect(h.kept.mute_list).toEqual([{ type: "pubkey", value: BEN }, { type: "word", value: "gm", private: true }]),
+    );
+    expect(values(shown())).toEqual([BEN, "gm"]);
   });
 
   it("what was opened for one account is not handed to another one that copied it", async () => {

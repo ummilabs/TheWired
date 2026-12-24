@@ -87,6 +87,7 @@ vi.mock("@/lib/nostr/publish", () => ({
 }));
 vi.mock("@/lib/db/userStateStore", () => ({
   saveUserState: vi.fn(async () => {}),
+  saveUserStateUnless: vi.fn(async () => {}),
   getUserState: vi.fn(async () => undefined),
   getActivePubkey: () => h.pk,
 }));
@@ -245,12 +246,31 @@ describe("updatePinnedNotes", () => {
 
   it("publishes only to the relays that answered the read", async () => {
     vi.useFakeTimers();
+    h.relayEvents = [pinList([["e", id("7")]])];
     ownWriteRelays("wss://other.test");
     h.relayCfg["wss://other.test"] = { answer: false };
     const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
     await vi.advanceTimersByTimeAsync(7_000);
     await run;
     expect(h.publishTargets).toEqual([["wss://app.test"]]);
+  });
+
+  it("does not start a list over while a relay that may hold one is silent", async () => {
+    vi.useFakeTimers();
+    ownWriteRelays("wss://mine.test", "wss://silent.test");
+    h.relayCfg["wss://silent.test"] = { answer: false };
+    // An unpin finds nothing to take out, but the pin may be on that relay.
+    for (const pin of [true, false]) {
+      const run = updatePinnedNotes(h.pk, { id: id("1"), pin });
+      const settled = expect(run).rejects.toThrow("No answer from silent.test. Try again later, or turn it off in Settings.");
+      await vi.advanceTimersByTimeAsync(7_000);
+      await settled;
+    }
+    expect(h.published).toEqual([]);
+
+    h.relayCfg["wss://silent.test"] = { events: [pinList([["e", id("7")]])] };
+    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    expect(h.published[0].tags).toEqual([["e", id("7")], ["e", id("1"), "wss://app.test"]]);
   });
 
   it("ignores a copy with a bad signature or a far-future date", async () => {
@@ -377,6 +397,7 @@ describe("which relays the read waits for", () => {
 
   it("stops waiting for a required relay whose connection failed", async () => {
     vi.useFakeTimers();
+    h.relayEvents = [pinList([["e", id("7")]])];
     ownWriteRelays("wss://dead.test");
     h.relayCfg["wss://dead.test"] = { answer: false };
     h.status["wss://dead.test"] = "error";

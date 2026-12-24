@@ -1,8 +1,8 @@
 import { store } from "@/store";
 import { endMuteOp, startMuteOp, type MuteEntry } from "@/store/slices/identitySlice";
-import { addNotification } from "@/store/slices/notificationSlice";
 import { unfollowUser } from "@/lib/nostr/follow";
 import { muteEntry, sameMute } from "@/lib/nostr/muteList";
+import { tellNotSaved } from "@/lib/nostr/tellNotSaved";
 
 /**
  * Mute or unmute an account, a word, a hashtag or a thread. The one way to
@@ -21,31 +21,19 @@ export async function setMuted(type: MuteEntry["type"], value: string, on: boole
 
   const op = { entry: known ?? wanted, on };
   store.dispatch(startMuteOp(op));
-  let problem: string | null = null;
+  let failure: unknown = null;
   try {
     const { writeMute } = await import("@/lib/nostr/ownListWriters");
     await writeMute(pubkey, op.entry, on);
   } catch (err) {
-    // `ListNotSaved` (ownListWrite) explains itself. Anything else, a chunk
-    // that did not load say, would only read as noise.
-    problem = err instanceof Error && err.name === "ListNotSaved" ? err.message : "Try again, or restart the app.";
+    failure = err;
   }
   // Another account on screen has its own list, and this news is not for it.
   if (store.getState().identity.pubkey === pubkey) {
-    store.dispatch(endMuteOp({ ...op, saved: !problem }));
-    if (problem) {
-      store.dispatch(
-        addNotification({
-          id: `mute-${Date.now()}`,
-          type: "chat",
-          title: "Your mute list was not changed",
-          body: problem,
-          timestamp: Date.now(),
-        }),
-      );
-    }
+    store.dispatch(endMuteOp({ ...op, saved: !failure }));
+    if (failure) tellNotSaved("Your mute list was not changed", failure);
   }
-  return !problem;
+  return !failure;
 }
 
 /** Block an account: mute it and, once that is saved, stop following it. */

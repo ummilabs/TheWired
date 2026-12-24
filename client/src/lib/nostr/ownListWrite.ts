@@ -50,6 +50,15 @@ export class ListNotSaved extends Error {
   override name = "ListNotSaved";
 }
 
+/** No list was found, and this change would start one. A silent relay may hold
+ *  the list, and the new one would take its place for good. */
+export function refuseIfUnknown(silent: string[]): void {
+  if (silent.length === 0) return;
+  // Short: the notice shows two lines.
+  const them = silent.length > 1 ? "them" : "it";
+  throw new ListNotSaved(`No answer from ${silent.join(", ")}. Try again later, or turn ${them} off in Settings.`);
+}
+
 export interface ListContent {
   tags: string[][];
   content: string;
@@ -200,6 +209,9 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
     const base = newestOwnList(pubkey, kind);
     const silent = relays.required.filter((u) => !heard(u)).map((u) => u.replace(/^wss?:\/\//, ""));
     const next = await c.change(base, silent);
+    // That can take minutes too (an encrypted half to open), and the signer
+    // asked next belongs to whoever is signed in by now.
+    sameAccount();
     if (!next) return;
 
     const signed = await signWithAccount({

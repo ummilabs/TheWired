@@ -10,7 +10,7 @@ let shown: NostrEvent | null = null;
 /** Show `list`, the newest trusted copy of the person's mute list, in the app.
  *  `again` also when it is on screen: its encrypted half may open by now. */
 export function adoptMuteList(list: NostrEvent, again = false): void {
-  const { pubkey, muteList, muteListCreatedAt } = store.getState().identity;
+  const { pubkey, muteList, muteListCreatedAt, pendingMutes } = store.getState().identity;
   if (list.pubkey !== pubkey || (!again && list === shown && list.created_at === muteListCreatedAt)) return;
   shown = list;
 
@@ -22,8 +22,10 @@ export function adoptMuteList(list: NostrEvent, again = false): void {
   };
   if (!list.content) return show([]);
   // The encrypted half takes a moment. What was known of it holds until then,
-  // and also if the signer cannot open it.
-  show(muteList.filter((m) => m.private));
+  // and also if the signer cannot open it. An unmute that is not saved yet took
+  // its entry off the screen, not off the list.
+  const known = [...muteList, ...pendingMutes.map((op) => op.entry)];
+  show(known.filter((m) => m.private));
   void import("@/lib/nostr/ownListWriters")
     .then(({ openPrivateHalf }) => openPrivateHalf(pubkey, list.content))
     .then((tags) => {

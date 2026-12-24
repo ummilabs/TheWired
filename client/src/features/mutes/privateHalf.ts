@@ -1,3 +1,4 @@
+import { store } from "@/store";
 import { nip44Decrypt, nip44Encrypt } from "@/lib/nostr/nip44";
 
 /**
@@ -12,10 +13,17 @@ let last: { key: string; tags: Promise<string[][] | null> } | null = null;
 const isTag = (tag: unknown): tag is string[] =>
   Array.isArray(tag) && tag.every((v) => typeof v === "string");
 
+/** The signer that is asked is that of whoever is signed in, and what one
+ *  account muted in private is not for another one's. */
+function assertSignedIn(pubkey: string): void {
+  if (store.getState().identity.pubkey !== pubkey) throw new Error("Another account is signed in now.");
+}
+
 async function decrypt(pubkey: string, content: string): Promise<string[][] | null> {
   // The older NIP-04 form. The app's signers do not offer it.
   if (content.includes("?iv=")) return null;
   try {
+    assertSignedIn(pubkey);
     const tags: unknown = JSON.parse(await nip44Decrypt(pubkey, content));
     return Array.isArray(tags) && tags.every(isTag) ? tags : null;
   } catch {
@@ -37,5 +45,9 @@ export async function openPrivateHalf(pubkey: string, content: string): Promise<
 
 /** `tags` as the encrypted half. Nothing left means no half at all. */
 export async function sealPrivateHalf(pubkey: string, tags: string[][]): Promise<string> {
-  return tags.length > 0 ? nip44Encrypt(pubkey, JSON.stringify(tags)) : "";
+  if (tags.length === 0) return "";
+  assertSignedIn(pubkey);
+  const content = await nip44Encrypt(pubkey, JSON.stringify(tags));
+  last = { key: pubkey + content, tags: Promise.resolve(tags) }; // known without asking the signer
+  return content;
 }
