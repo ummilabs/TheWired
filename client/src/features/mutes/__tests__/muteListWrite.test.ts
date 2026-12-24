@@ -786,4 +786,15 @@ describe("blockAccount", () => {
     await blockAccount(ANA);
     expect(unfollowUser).toHaveBeenCalledWith(ANA);
   });
+
+  it("leaves the follows of an account that signed in meanwhile alone", async () => {
+    store.dispatch(setFollowList({ follows: [ANA], createdAt: 5 }));
+    h.whilePublishing = () => {
+      switchAccount();
+      store.dispatch(setFollowList({ follows: [ANA], createdAt: 5 }));
+    };
+    await blockAccount(ANA);
+    expect(h.published).toHaveLength(1);
+    expect(unfollowUser).not.toHaveBeenCalled();
+  });
 });

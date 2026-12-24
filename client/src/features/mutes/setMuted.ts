@@ -38,8 +38,11 @@ export async function setMuted(type: MuteEntry["type"], value: string, on: boole
 
 /** Block an account: mute it and, once that is saved, stop following it. */
 export async function blockAccount(pubkey: string): Promise<void> {
+  const me = store.getState().identity.pubkey;
   const saved = await setMuted("pubkey", pubkey, true);
-  if (saved && store.getState().identity.followList.includes(pubkey)) {
+  // Saving can take a while. The follows are those of whoever is signed in now.
+  const now = store.getState().identity;
+  if (saved && now.pubkey === me && now.followList.includes(pubkey)) {
     await unfollowUser(pubkey).catch(() => {}); // it rolled itself back
   }
 }
