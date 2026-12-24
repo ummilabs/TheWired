@@ -9,10 +9,11 @@
  * mode. A client that does not promise `supportsE2EE: true` gets 409 —
  * an outdated build in the room would hear noise and be heard by nobody.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { getRedis } from "../../src/lib/redis.js";
 
 let server: FastifyInstance;
 
@@ -105,6 +106,51 @@ describe("POST /voice/dm-token", () => {
     const res = await mint(third, LUNA.pubkey);
     expect(res.statusCode).toBe(403);
     expect(res.json().code).toBe("FORBIDDEN");
+  });
+
+  describe("binding the room", () => {
+    const mint = (roomId: string, who = LUNA.pubkey, partner = MARCUS.pubkey) =>
+      server.inject({
+        method: "POST",
+        url: "/voice/dm-token",
+        headers: { "x-auth-pubkey": who },
+        payload: { partnerPubkey: partner, roomId, supportsE2EE: true },
+      });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("gives no token when it cannot be recorded (503)", async () => {
+      vi.spyOn(getRedis(), "set").mockRejectedValue(new Error("Connection is closed."));
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const res = await mint("d".repeat(64));
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toEqual({
+        error: "Calls are not available right now. Try again in a moment.",
+        code: "VOICE_UNAVAILABLE",
+      });
+    });
+
+    it("is made again when the old one lapsed while it was being read", async () => {
+      const roomId = "e".repeat(64);
+      const redis = getRedis();
+      await redis.set(`voice:dm:${roomId}`, "somebody,else");
+      const get = vi.spyOn(redis, "get").mockImplementationOnce(async () => {
+        await redis.del(`voice:dm:${roomId}`);
+        return null;
+      });
+      expect((await mint(roomId)).statusCode).toBe(200);
+      get.mockRestore();
+      expect(await redis.get(`voice:dm:${roomId}`)).toBe([LUNA.pubkey, MARCUS.pubkey].sort().join(","));
+    });
+
+    it("lasts as long as the newest token", async () => {
+      const roomId = "f".repeat(64);
+      expect((await mint(roomId)).statusCode).toBe(200);
+      await getRedis().expire(`voice:dm:${roomId}`, 60);
+      expect((await mint(roomId, MARCUS.pubkey, LUNA.pubkey)).statusCode).toBe(200);
+      expect(await getRedis().ttl(`voice:dm:${roomId}`)).toBeGreaterThan(3500);
+    });
   });
 
   it("validates the body", async () => {

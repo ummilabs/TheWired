@@ -14,36 +14,43 @@ import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
 
-/** How long a `dm:<roomId>` stays bound to its two parties (≥ the token TTL). */
-const DM_ROOM_BINDING_TTL_S = 3600;
+/** Lifetime of a DM call token. The binding of its room is renewed with every
+ *  token, so it lasts as long as the newest one. */
+const DM_TOKEN_TTL_S = 3600;
 
 /** Channel tokens live one hour, like DM tokens: a leaked token is a seat in
  *  the room until it expires, and the client re-mints on reconnect. */
 const CHANNEL_TOKEN_TTL_S = 3600;
 
 /**
- * Bind a 1:1 call room to the two pubkeys of the first mint, and reject any
- * third party afterwards. The roomId is only a pubkey the caller chose, so
- * without this anyone who learns it could mint a token for the room (and,
- * with `maxParticipants: 2`, take the callee's seat — a DoS; under E2EE they
- * would only ever receive ciphertext). Returns false when `pubkey` is not one
- * of the bound pair. Redis failures fail OPEN (the E2EE layer is the real
- * confidentiality guard; this is hygiene).
+ * Bind a 1:1 call room to the two pubkeys of the first mint. The roomId is
+ * only a pubkey the caller chose, so this record is what says whose room it
+ * is: a third key gets no token, and nobody does while it cannot be read or
+ * written ("unavailable").
  */
-async function bindDmRoom(roomId: string, pubkey: string, partnerPubkey: string): Promise<boolean> {
+async function bindDmRoom(
+  roomId: string,
+  pubkey: string,
+  partnerPubkey: string,
+): Promise<"bound" | "not-a-party" | "unavailable"> {
   const key = `voice:dm:${roomId}`;
   const pair = [pubkey, partnerPubkey].sort().join(",");
   try {
     const redis = getRedis();
-    const created = await redis.set(key, pair, "EX", DM_ROOM_BINDING_TTL_S, "NX");
-    if (created === "OK") return true;
-    const existing = await redis.get(key);
-    if (existing === null) return true;
-    return existing.split(",").includes(pubkey);
+    // Twice at most: a binding can lapse between the two commands, and then
+    // the room is free again.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if ((await redis.set(key, pair, "EX", DM_TOKEN_TTL_S, "NX")) === "OK") return "bound";
+      const parties = await redis.get(key);
+      if (parties === null) continue;
+      if (!parties.split(",").includes(pubkey)) return "not-a-party";
+      await redis.expire(key, DM_TOKEN_TTL_S);
+      return "bound";
+    }
   } catch (err) {
     console.warn("[voice] dm room binding unavailable:", err);
-    return true;
   }
+  return "unavailable";
 }
 
 const tokenBody = z.object({
@@ -374,8 +381,15 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
     if (config.voiceRequireE2EE && body.supportsE2EE !== true) {
       return reply.status(409).send(e2eeRequiredError());
     }
-    if (!(await bindDmRoom(roomId, pubkey, partnerPubkey))) {
+    const binding = await bindDmRoom(roomId, pubkey, partnerPubkey);
+    if (binding === "not-a-party") {
       return reply.status(403).send({ error: "Not a party to this call", code: "FORBIDDEN" });
+    }
+    if (binding === "unavailable") {
+      return reply.status(503).send({
+        error: "Calls are not available right now. Try again in a moment.",
+        code: "VOICE_UNAVAILABLE",
+      });
     }
 
     const roomName = `dm:${roomId}`;
@@ -394,7 +408,7 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
         // the share; without the grant LiveKit rejects the audio track.
         canPublishSources: ["microphone", "camera", "screen_share", "screen_share_audio"],
       },
-      3600, // 1 hour TTL for DM calls
+      DM_TOKEN_TTL_S,
     );
 
     return {
