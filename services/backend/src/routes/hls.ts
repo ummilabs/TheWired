@@ -44,7 +44,7 @@ async function checkHlsAccess(sha: string, request: FastifyRequest): Promise<Hls
   const tk = (request.query as { tk?: unknown }).tk;
   return authorizeBlobRead(sha, {
     tk: typeof tk === "string" ? tk : null,
-    authPubkey: (request as { pubkey?: string }).pubkey ?? null,
+    viewer: () => (request as { pubkey?: string }).pubkey ?? null,
   });
 }
 

@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { join, resolve } from "node:path";
 import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -82,6 +82,24 @@ async function scopedUploadRejection(
   return null;
 }
 
+/** The answer for a blob that isn't here and for one the caller may not read:
+ *  telling them apart would confirm that a hidden file was uploaded. */
+function blobNotFound(reply: FastifyReply) {
+  return reply.status(404).header("X-Reason", "Blob not found").send();
+}
+
+/**
+ * Who asks for a blob with a `t=get` token (BUD-01), or null. The token has to
+ * name this server: one that doesn't is good on every Blossom server, so any
+ * other server it was shown to could fetch the signer's private media here. A
+ * token that doesn't hold is an anonymous request, not an error, because an
+ * error would tell a hidden blob from a missing one.
+ */
+function blossomViewer(request: FastifyRequest, sha256: string): string | null {
+  const auth = verifyBlossomAuth(request, "get", sha256);
+  return auth.ok && auth.namesThisServer ? auth.pubkey : null;
+}
+
 export async function blossomRoutes(server: FastifyInstance) {
   // Blossom PUT /upload sends raw binary bodies with arbitrary content types.
   // Register a wildcard parser so Fastify doesn't reject with 415.
@@ -98,9 +116,7 @@ export async function blossomRoutes(server: FastifyInstance) {
     const sha256 = match[1];
 
     const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-    if (!blob) {
-      return reply.status(404).header("X-Reason", "Blob not found").send();
-    }
+    if (!blob) return blobNotFound(reply);
 
     // Read gate (services/blobReadAccess.ts): music + space scope. 404 on
     // denial hides existence; a correctly signed but EXPIRED token (music token
@@ -108,13 +124,13 @@ export async function blossomRoutes(server: FastifyInstance) {
     const tk = (request.query as { tk?: unknown }).tk;
     const access = await authorizeBlobRead(sha256, {
       tk: typeof tk === "string" ? tk : null,
-      authPubkey: (request as { pubkey?: string }).pubkey ?? null,
+      viewer: () => (request as { pubkey?: string }).pubkey ?? blossomViewer(request, sha256),
     });
     if (!access.ok) {
       if (access.reason === "token_expired") {
         return reply.status(401).header("Cache-Control", "no-store").send({ error: "token_expired" });
       }
-      return reply.status(404).send();
+      return blobNotFound(reply);
     }
 
     const filePath = join(BLOB_DIR, sha256);
@@ -382,15 +398,19 @@ export async function blossomRoutes(server: FastifyInstance) {
     }
 
     const declaredHash = request.headers["x-sha-256"] as string;
-    const contentLength = parseInt(request.headers["x-content-length"] as string, 10);
+    const declaredSize = request.headers["x-content-length"] as string | undefined;
 
     if (!declaredHash || !/^[0-9a-f]{64}$/.test(declaredHash)) {
       return reply.status(400).header("X-Reason", "Invalid X-SHA-256").send();
     }
-    if (!contentLength) {
+    if (declaredSize === undefined) {
       return reply.status(411).header("X-Reason", "X-Content-Length required").send();
     }
-    if (contentLength > MAX_BLOB_SIZE) {
+    // Digits only: parseInt reads "12abc" and "-5", Number reads "1e3" and "".
+    if (!/^\d+$/.test(declaredSize) || Number(declaredSize) === 0) {
+      return reply.status(400).header("X-Reason", "Invalid X-Content-Length").send();
+    }
+    if (Number(declaredSize) > MAX_BLOB_SIZE) {
       return reply.status(413).header("X-Reason", "File too large").send();
     }
     // The same refusals PUT would give, before any bytes move.
@@ -409,16 +429,25 @@ export async function blossomRoutes(server: FastifyInstance) {
     return reply.status(204).send();
   });
 
-  // ---- BUD-02: GET /list/<pubkey> -- List blobs for pubkey ----
-  // Owner-only (BUD-02 permits an auth-gated list). The list enumerates every
-  // sha a user uploaded, including audio whose only protection is the sha
-  // itself (unpublished uploads, NIP-44-private tracks — docs/MUSIC_VISIBILITY.md
-  // §Blob protection rule 4), so it must never be an anonymous oracle.
+  // ---- BUD-12: GET /list/<pubkey> -- List blobs for pubkey ----
+  // Owner-only (the spec permits an auth-gated list), over NIP-98 or a `t=list`
+  // token. The list enumerates every sha a user uploaded, including audio whose
+  // only protection is the sha itself (unpublished uploads, NIP-44-private
+  // tracks — docs/MUSIC_VISIBILITY.md §Blob protection rule 4), so it must
+  // never be an anonymous oracle, and a token has to name this server: one that
+  // doesn't could be replayed here by any other server it was sent to.
   server.get("/list/:pubkey", async (request, reply) => {
     const { pubkey } = request.params as { pubkey: string };
-    const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
+    let authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
     if (!authPubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const auth = verifyBlossomAuth(request, "list");
+      if (!auth.ok || !auth.namesThisServer) {
+        return reply
+          .status(auth.ok ? 401 : auth.status)
+          .header("X-Reason", auth.ok ? "List token must carry a server tag naming this server" : auth.reason)
+          .send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      }
+      authPubkey = auth.pubkey;
     }
     if (authPubkey !== pubkey) {
       return reply.status(403).send({ error: "Can only list your own blobs", code: "FORBIDDEN" });
