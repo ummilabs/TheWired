@@ -23,6 +23,10 @@ system notification. Two more flags shape delivery: `silent` (listed only: no
 toast, no system notification) and `ephemeral` (feedback on the person's own
 action; never saved, removed when not shown).
 
+A toast that runs out or is closed was not read: only the toast goes, and the
+entry stays unread in the bell until it is opened. The one exception is an
+`ephemeral` entry, which the bell never lists.
+
 **Grouping.** An entry with a `groupKey` folds into the unread entry with the
 same key: one "Ada and 3 others reacted to your note", one "4 new replies in a
 thread you follow". The folded entry keeps a count, the newest actors and the
@@ -40,6 +44,11 @@ and sounds. The bell and the icon still count what arrives.
 - **Addressed to me** (`activity/`): replies, mentions, reactions, reposts
   and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
   in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
+- **Friend requests and their answers**: one id per request or answer (its
+  rumor id), so a relay that sends one again brings nothing back and the next
+  one is announced. Someone who asks again while the first is unread keeps one
+  entry. An answer more than two days older than the app's start (a new device
+  reading the history) is listed as read.
 - **People I subscribe to**: top-level public notes, and new tracks and
   projects (private and unlisted ones are never announced, nor audio kept off
   the catalogue with `["catalog","none"]`, such as a clip attached to a note:

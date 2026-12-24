@@ -136,11 +136,14 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
 }
 
 /**
- * Evaluate an incoming friend request for notification.
+ * Evaluate an incoming friend request for notification. The entry's id is the
+ * request's (its rumor id): a replay of it is known, the next request is not.
  */
 export function evaluateFriendRequestNotification(
   senderPubkey: string,
   message: string,
+  createdAt: number,
+  rumorId: string,
 ): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
@@ -153,18 +156,17 @@ export function evaluateFriendRequestNotification(
     return;
   }
 
-  const body = message
-    ? message.length > 80 ? message.slice(0, 80) + "..." : message
-    : "wants to be your friend";
-
   store.dispatch(
     addNotification({
-      id: `friend-req-${senderPubkey}`,
+      id: `friend-req-${rumorId}`,
       type: "friend_request",
       title: "Friend request",
-      body,
+      body: message.length > 80 ? message.slice(0, 80) + "..." : message,
       actorPubkey: senderPubkey,
       timestamp: Date.now(),
+      createdAt,
+      // Asking again while the first is unread does not add a second entry.
+      groupKey: `friend-req:${senderPubkey}`,
       actionType: "accept_friend",
       actionTarget: senderPubkey,
     }),
@@ -172,10 +174,13 @@ export function evaluateFriendRequestNotification(
 }
 
 /**
- * Evaluate an incoming friend request acceptance for notification.
+ * Evaluate the answer to a friend request of mine for notification. The words
+ * are built when it is shown (`notificationText.ts`).
  */
 export function evaluateFriendAcceptNotification(
   senderPubkey: string,
+  createdAt: number,
+  rumorId: string,
 ): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
@@ -184,16 +189,19 @@ export function evaluateFriendAcceptNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
 
-  const body = `${getDisplayName(senderPubkey)} accepted your friend request`;
-
   store.dispatch(
     addNotification({
-      id: `friend-accept-${senderPubkey}-${Date.now()}`,
+      id: `friend-accept-${rumorId}`,
       type: "friend_request",
       title: "Friend request accepted",
-      body,
+      body: "",
       actorPubkey: senderPubkey,
       timestamp: Date.now(),
+      createdAt,
+      groupKey: `friend-accept:${senderPubkey}`,
+      // A device that reads the history for the first time meets every answer
+      // there ever was: the old ones are listed, not announced.
+      ...(entryAge(createdAt) === "history" ? { read: true, silent: true, toastShown: true } : null),
     }),
   );
 }
@@ -320,7 +328,7 @@ function evaluateChatMessage(
     }
 
     // A mention far in the past (a page of history) is listed without a pop-up.
-    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId), entryAge(event) === "history");
+    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId), entryAge(event.created_at) === "history");
   } else if (effectiveMode === "mentions") {
     // "Mentions only" mode: track unread silently (no toast for regular messages)
     if (!isViewing) {
@@ -332,7 +340,7 @@ function evaluateChatMessage(
     // app, where the unread dot shows it). The channel left open counts as
     // not viewed while the window is hidden or another app is in front.
     if (!isViewing) store.dispatch(incrementUnread({ spaceId, channelId }));
-    const age = entryAge(event);
+    const age = entryAge(event.created_at);
     const label = age === "history" ? null : visibleChatChannelLabel(state, spaceId, channelTag, chatChannel);
     if (label) {
       raiseChannelMessage(event, channelId, `${label} · ${space.name}`, isEncryptedSpaceId(spaceId), age === "earlier");
@@ -354,9 +362,9 @@ const ENTRY_LOOKBACK_SEC = 2 * 24 * 60 * 60;
  * "history" is older than that, the kind a page of scrollback brings for a
  * channel never opened on this device.
  */
-function entryAge(event: NostrEvent): "live" | "earlier" | "history" {
-  if (event.created_at >= SESSION_START_SEC) return "live";
-  return event.created_at >= SESSION_START_SEC - ENTRY_LOOKBACK_SEC ? "earlier" : "history";
+function entryAge(createdAt: number): "live" | "earlier" | "history" {
+  if (createdAt >= SESSION_START_SEC) return "live";
+  return createdAt >= SESSION_START_SEC - ENTRY_LOOKBACK_SEC ? "earlier" : "history";
 }
 
 /** Is the space muted right now (a timed mute that ran out is not)? */

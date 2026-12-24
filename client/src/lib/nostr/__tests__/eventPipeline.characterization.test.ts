@@ -1348,7 +1348,7 @@ describe("gift wraps", () => {
           "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","direction":"outgoing","wrapId":"#9002","createdAt":1767225540}",
           "dispatch identity/addKnownFollower "#beef"",
           "followUser("#beef")",
-          "dispatch notifications/addNotification {"id":"friend-accept-#beef-1767225600000","type":"friend_request","title":"Friend request accepted","body":"00000000... accepted your friend request","actorPubkey":"#beef","timestamp":1767225600000}",
+          "dispatch notifications/addNotification {"id":"friend-accept-#18002","type":"friend_request","title":"Friend request accepted","body":"","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-accept:#beef","read":true,"silent":true,"toastShown":true}",
         ],
         "remove": [
           "unwrapGiftWrap("event:#9003", {"now":1767225540})",
@@ -1358,7 +1358,7 @@ describe("gift wraps", () => {
         "request": [
           "unwrapGiftWrap("event:#9001", {"now":1767225540})",
           "dispatch friendRequests/addFriendRequest {"id":"#9001","pubkey":"#beef","message":"be my friend","createdAt":1767225540,"status":"pending","direction":"incoming"}",
-          "dispatch notifications/addNotification {"id":"friend-req-#beef","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"actionType":"accept_friend","actionTarget":"#beef"}",
+          "dispatch notifications/addNotification {"id":"friend-req-#18001","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-req:#beef","actionType":"accept_friend","actionTarget":"#beef"}",
         ],
       }
     `);
