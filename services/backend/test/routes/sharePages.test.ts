@@ -315,6 +315,26 @@ describe("music via naddr", () => {
     expect((await get(`/music/album/${KAI}/nd-album`)).payload).toBe(html);
     expect(t1.id && t3.id).toBeTruthy();
   });
+
+  it("links a release by its naddr when its slug can't be one path segment", async () => {
+    const slugs = ["odd/slash", "odd\\backslash", `odd-${"long".repeat(30)}`];
+    const tracks = [];
+    for (const [i, slug] of slugs.entries()) tracks.push(await put(mk(31683, [["d", slug], ["title", `Odd ${i}`]], "")));
+    const plain = await put(mk(31683, [["d", "odd but fine?"], ["title", "Fine"]], ""));
+    const album = await put(mk(33123, [["d", "odd-album"], ["title", "Odd ones"], ...[...tracks, plain].map((t) => ["a", `31683:${KAI}:${t.tags[0][1]}`])], ""));
+
+    const html = (await get(`/e/${naddr(album)}`)).payload;
+    for (const [i, track] of tracks.entries()) {
+      expect(html).toContain(`href="/${naddr(track)}">Odd ${i}</a>`);
+      const page = (await get(`/e/${naddr(track)}`)).payload;
+      expect(meta(page, "og:title")).toBe(`Odd ${i}`);
+      expect(page).toContain(`<link rel="canonical" href="https://thewired.app/${naddr(track)}">`);
+    }
+    expect(html).toContain(`href="/music/track/${KAI}/odd%20but%20fine%3F">Fine</a>`);
+
+    const listed = (await get(`/profile/${KAI}?section=music`)).payload;
+    for (const track of tracks) expect(listed).toContain(`href="/${naddr(track)}"`);
+  });
 });
 
 describe("profiles", () => {
@@ -936,6 +956,20 @@ describe("preview cards for every kind of link", () => {
       expect(soot.equals(wired), url).toBe(false);
       expect(soot.equals(sootBrand), url).toBe(false);
       expect(wired.equals(wiredBrand), url).toBe(false);
+    }
+  });
+
+  it("a release's card is found whatever its slug holds", async () => {
+    const b = await brand();
+    for (const slug of ["look? #1 & 50%", "look:a,b=c+d@e", "look/slash", "look%2Fescaped", "caf\u00e9 look"]) {
+      const track = await put(mk(31683, [["d", slug], ["title", `Look ${slug}`]], ""));
+      const html = (await get(`/e/${naddr(track)}`)).payload;
+      expect((await png(cardUrl(html))).equals(b), slug).toBe(false);
+      // The page's own address, given as it is typed in a browser.
+      const typed = `/music/track/${KAI}/${encodeURIComponent(slug)}`;
+      expect((await png(`/og/page.png?path=${encodeURIComponent(typed)}`)).equals(b), slug).toBe(false);
+      const embed = await server.inject({ method: "GET", url: `/oembed?url=${encodeURIComponent(`https://soot.win${typed}`)}` });
+      expect(embed.json().title, slug).toBe(`Look ${slug}`);
     }
   });
 

@@ -247,12 +247,24 @@ function entityOf(ev: PublicEvent): string {
   return neventFor(ev.id, ev.pubkey, ev.kind, ourRelay());
 }
 
-function musicPathOf(ev: PublicEvent): string | null {
-  const type = MUSIC_TYPE_BY_KIND[ev.kind];
-  if (!type) return null;
-  return `/music/${type}/${ev.pubkey}/${encodeURIComponent(tagValue(ev.tags, "d") ?? "")}`;
+/** The longest slug the music page's route takes: Fastify's limit for one
+ *  path parameter. */
+const MAX_SLUG_CHARS = 100;
+
+/** The /music page of a release, or null when its slug can't be one segment
+ *  of a path: empty, too long, a dot segment, or with a slash in it, which the
+ *  edge refuses (services/proxy/Caddyfile). Such a release has its naddr. */
+export function musicPath(type: MusicType, pubkey: string, slug: string): string | null {
+  if (!slug || slug.length > MAX_SLUG_CHARS || /^\.{1,2}$|[/\\\p{Cs}]/u.test(slug)) return null;
+  return `/music/${type}/${pubkey}/${encodeURIComponent(slug)}`;
 }
 
+function musicPathOf(ev: PublicEvent): string | null {
+  const type = MUSIC_TYPE_BY_KIND[ev.kind];
+  return type ? musicPath(type, ev.pubkey, tagValue(ev.tags, "d") ?? "") : null;
+}
+
+/** The page of an event, as the pages link to it. */
 function hrefOf(ev: PublicEvent): string {
   if (ev.kind === 0) return `/profile/${ev.pubkey}`;
   return musicPathOf(ev) ?? `/${entityOf(ev)}`;
@@ -511,7 +523,7 @@ export async function buildPage(target: ShareTarget): Promise<Page> {
     case "music": {
       const kind = { track: 31683, album: 33123, playlist: 30119 }[target.musicType];
       const ev = await resolveAddress({ kind, pubkey: target.pubkey, d: target.slug });
-      return ev ? eventPage(ev, musicPathOf(ev)!, null) : UNAVAILABLE;
+      return ev ? eventPage(ev, hrefOf(ev), null) : UNAVAILABLE;
     }
     case "profile":
       return profilePage(target.pubkey, target.section, `/profile/${target.pubkey}${target.section === "music" ? "?section=music" : ""}`);
@@ -668,7 +680,7 @@ async function musicPage(ev: PublicEvent, repost: PublicEvent | null): Promise<M
         n: i + 1,
         title: cap(tagValue(row.tags, "title"), 120) ?? "untitled",
         duration: formatDuration(seconds),
-        href: musicPathOf(row)!,
+        href: hrefOf(row),
       });
     });
   }
@@ -695,7 +707,7 @@ async function musicPage(ev: PublicEvent, repost: PublicEvent | null): Promise<M
     image: safeHttpUrl(tagValue(ev.tags, "image") ?? tagValue(ev.tags, "thumb")),
     meta: meta.filter(Boolean).join(" · "),
     tracks,
-    canonicalPath: musicPathOf(ev)!,
+    canonicalPath: hrefOf(ev),
     nostrId: entityOf(ev),
     entity: entityOf(ev),
   };
@@ -719,11 +731,7 @@ async function profilePage(pubkey: string, section: "music" | null, path: string
       .filter((r) => isListedPublicMusic(r.tags))
       .map((r) => {
         const type: "track" | "album" = r.kind === 33123 ? "album" : "track";
-        return {
-          type,
-          title: cap(tagValue(r.tags, "title"), 120) ?? "untitled",
-          path: `/music/${type}/${pubkey}/${encodeURIComponent(tagValue(r.tags, "d") ?? "")}`,
-        };
+        return { type, title: cap(tagValue(r.tags, "title"), 120) ?? "untitled", path: hrefOf(r) };
       });
   }
   return {

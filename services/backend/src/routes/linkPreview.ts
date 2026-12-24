@@ -84,8 +84,8 @@ function entityTarget(raw: string, path: string, hexAs: "event" | "profile" = "e
   return ref ? { type: "entity", ref, path } : null;
 }
 
-function spaceTarget(rest: string, query: Record<string, unknown>, path: string): ShareTarget | null {
-  const parts = rest.split("/").filter(Boolean);
+/** `parts` are the segments after /space/, decoded. */
+function spaceTarget(parts: string[], query: Record<string, unknown>, path: string): ShareTarget | null {
   const spaceId = parts[0] ?? "";
   if (!SPACE_ID.test(spaceId)) return null;
   let channelId: string | null = null;
@@ -107,35 +107,38 @@ function spaceTarget(rest: string, query: Record<string, unknown>, path: string)
  * page URL, and the embed route. Same shapes the edge routes to the pages.
  */
 export function targetForPath(rawPath: string, query: URLSearchParams = new URLSearchParams()): ShareTarget | null {
-  let path: string;
+  // Split as typed, then decode each segment once: a slug can hold an escaped
+  // slash, `?` or `#`. The page's own path keeps the segments as typed.
+  const typed = rawPath.split("/").filter(Boolean);
+  let parts: string[];
   try {
-    path = decodeURI(rawPath);
+    parts = typed.map((segment) => decodeURIComponent(segment));
   } catch {
     return null;
   }
-  const parts = path.split("/").filter(Boolean);
   if (parts.length === 0) return null;
+  const path = `/${typed.join("/")}`;
   const [head, ...rest] = parts;
-  if (parts.length === 1) return entityTarget(head, `/${head}`);
+  if (parts.length === 1) return entityTarget(head, path);
   switch (head) {
     case "e":
-      return rest.length === 1 ? entityTarget(rest[0], `/${rest[0]}`) : null;
+      return rest.length === 1 ? entityTarget(rest[0], `/${typed[1]}`) : null;
     case "note":
     case "article":
-      return rest.length === 1 ? entityTarget(rest[0], `/${head}/${rest[0]}`) : null;
+      return rest.length === 1 ? entityTarget(rest[0], path) : null;
     case "profile":
       if (rest.length !== 1 || !HEX64.test(rest[0])) return null;
       return { type: "profile", pubkey: rest[0], section: query.get("section") === "music" ? "music" : null };
     case "music": {
-      const [type, pubkey, ...slug] = rest;
-      if (!MUSIC_TYPES.has(type as MusicType) || !HEX64.test(pubkey ?? "") || slug.length !== 1) return null;
-      return { type: "music", musicType: type as MusicType, pubkey, slug: slug[0] };
+      const [type, pubkey, slug] = rest;
+      if (rest.length !== 3 || !MUSIC_TYPES.has(type as MusicType) || !HEX64.test(pubkey)) return null;
+      return { type: "music", musicType: type as MusicType, pubkey, slug };
     }
     case "space":
-      return spaceTarget(rest.join("/"), Object.fromEntries(query), `/space/${rest.join("/")}`);
+      return spaceTarget(rest, Object.fromEntries(query), path);
     case "invite":
-      if (rest.length < 1 || rest.length > 2) return null;
-      return { type: "invite", code: rest[0], spaceId: rest[1] ?? null, path: `/invite/${rest.join("/")}` };
+      if (rest.length > 2) return null;
+      return { type: "invite", code: rest[0], spaceId: rest[1] ?? null, path };
     default:
       return null;
   }
@@ -201,7 +204,11 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     "/space/*",
     limited,
     async (request, reply) =>
-      sendPage(request, reply, spaceTarget(request.params["*"], request.query ?? {}, pathOf(request.url))),
+      sendPage(
+        request,
+        reply,
+        spaceTarget(request.params["*"].split("/").filter(Boolean), request.query ?? {}, pathOf(request.url)),
+      ),
   );
 
   // GET /invite/<code>[/<spaceId>] — the space an invite opens.
