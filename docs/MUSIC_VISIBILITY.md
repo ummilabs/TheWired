@@ -300,8 +300,13 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   tagged `["visibility","local"]` here instead of sending it, so whatever changes
   a draft (the form, Move, new audio, a project's list) leaves it a draft. Each
   version replaces the one before it. Publishing a draft (`drafts.ts`) signs a
-  new version without the tag, dated now. Drafts from before the tag are known
-  by the list of local event ids.
+  new version without the tag, dated now. Deleting one tells nobody, unless a
+  relay still has a version of it that was published before. Drafts from before
+  the tag are known by the list of local event ids.
+- **Saving a published release as Local takes it down** (`keepOnlyHere`), in the
+  order of a deletion. The server keeps the files that the draft uses. The draft
+  is dated after the kind 5 and saved before it is sent, because a kind 5 removes
+  the versions up to its own date, here as well.
 - **A release no relay takes is said, not lost.** `publishOutbox.ts` sends it
   again for a day, unless it has been changed or deleted since. After 10 seconds
   without an OK, and when every relay it is for refuses it for good (`blocked:`,

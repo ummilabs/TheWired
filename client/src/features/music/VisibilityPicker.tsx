@@ -13,6 +13,8 @@ interface VisibilityPickerProps {
   onChannelIdChange?: (id: string) => void;
   /** Restrict the choices (a shared project offers only public / private). */
   options?: readonly MusicVisibility[];
+  /** The release is published: keeping it on this device takes that down. */
+  published?: boolean;
 }
 
 /** Scopes a shared-project release may use: no `space` (the relay's h-gate
@@ -26,7 +28,7 @@ const OPTIONS: { value: MusicVisibility; label: string; desc: string; icon: type
   { value: "local", label: "Local", desc: "Stored on this device only", icon: HardDrive },
 ];
 
-export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, channelId, onChannelIdChange, options }: VisibilityPickerProps) {
+export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, channelId, onChannelIdChange, options, published }: VisibilityPickerProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
   const offered = spaces.filter((s) => canReleaseInto(s, pubkey));
@@ -67,6 +69,11 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
           );
         })}
       </div>
+      {value === "local" && published && (
+        <p role="status" className="mt-1 text-[10px] leading-snug text-muted">
+          What is published will be deleted, with its plays and earlier versions.
+        </p>
+      )}
       {value === "space" && (
         <>
           <select

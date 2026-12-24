@@ -31,6 +31,7 @@ import {
 } from "./sharedKey/releaseEdit";
 import { createProjectKey } from "./sharedKey/projectKeys";
 import { newReleaseSlug, type DraftSlugs } from "./newReleaseSlug";
+import { keepOnlyHere } from "./drafts";
 import { deleteWiderCopies } from "./releaseDeletion";
 import { mayName, projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
 import { stopNamingProject } from "./projectTracks";
@@ -49,7 +50,7 @@ import {
 import type { ParsedTrackInfo } from "./trackFileParser";
 import { useResolvedArtist } from "./useResolvedArtist";
 import type { MusicAlbum, MusicMember, MusicTrack, MusicVisibility, ProjectType } from "@/types/music";
-import { EVENT_KINDS } from "@/types/nostr";
+import { EVENT_KINDS, type UnsignedEvent } from "@/types/nostr";
 
 function ExistingTrackArtist({ track }: { track: MusicTrack }) {
   const resolved = useResolvedArtist(track.artist, track.artistPubkeys);
@@ -314,14 +315,14 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
   // The project's own tracks can change with it. One by somebody else, or by
   // another key of mine, is changed on its own.
   const trackAuthor = album?.pubkey ?? (sharedProject ? null : pubkey);
-  const otherAudience = visibility === "local" ? [] : selectedTrackRefs
+  const otherAudience = selectedTrackRefs
     .flatMap((ref) => allTracks[ref] ?? [])
     .filter((t) => t.pubkey === trackAuthor && !sameAudience(t, audience));
   const toAlign = alignTracks ? otherAudience : [];
   const leftOut = unnameable(audience, selectedTrackRefs, allTracks)
     .filter((ref) => !toAlign.some((t) => t.addressableId === ref));
   // Tracks of mine that name the project and stay for more people than it.
-  const naming = album && visibility !== "local"
+  const naming = album
     ? Object.values(allTracks).filter(
         (t) => t.albumRef === album.addressableId && isMine(t.pubkey) && !mayName(t, audience) && !toAlign.includes(t),
       )
@@ -392,8 +393,10 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
 
       // First the tracks that change with the project, so that a run that stops
-      // here can be repeated.
+      // here can be repeated. Those that stay on this device from now on are
+      // taken down together with it.
       const albums = { ...store.getState().music.albums, [albumAddrId]: audience };
+      const drafts: UnsignedEvent[] = [];
       for (const track of toAlign) {
         const current = trackParamsFrom(track);
         if (!current) throw new Error(`Couldn't read the audio of “${track.title}”, so its visibility can't change.`);
@@ -405,7 +408,8 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
           albumRef: projectRefFor(audience, current.albumRef, albums),
           members: visibility === "public" ? current.members : joinedMembers(current.members, members),
         });
-        await signAndPublish(next, targetRelays, auth);
+        if (visibility === "local") drafts.push(next);
+        else await signAndPublish(next, targetRelays, auth);
       }
       for (const track of naming) await stopNamingProject(track);
 
@@ -525,7 +529,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         : buildAlbumEvent(author.pubkey, albumParams);
 
       if (visibility === "local") {
-        await signAndSaveLocally(unsigned, auth);
+        await keepOnlyHere([...drafts, unsigned], author);
       } else {
         await signAndPublish(unsigned, targetRelays, auth);
         void deleteWiderCopies([...(album ? [album] : []), ...toAlign], audience, auth).catch(() => {});
@@ -1048,6 +1052,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
             channelId={channelId}
             onChannelIdChange={setChannelId}
             options={isShared ? SHARED_VISIBILITIES : undefined}
+            published={[...(album ? [album] : []), ...toAlign].some((r) => r.visibility !== "local")}
           />
           {otherAudience.length > 0 && (
             <label className="flex items-center gap-2 text-xs text-soft">

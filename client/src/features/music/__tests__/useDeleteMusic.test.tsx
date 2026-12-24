@@ -65,7 +65,7 @@ import { writeRelays } from "@/__tests__/fixtures/relays";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { AlbumActionPanel } from "../AlbumActionPanel";
 import { TrackActionPanel } from "../TrackActionPanel";
-import { useDeleteMusic } from "../useDeleteMusic";
+import { deleteReleases, useDeleteMusic } from "../useDeleteMusic";
 
 const PUBLIC = "wss://public.example";
 const HOST = "wss://host.example";
@@ -373,18 +373,36 @@ describe("where a deletion goes", () => {
 
 describe("drafts and the files they use", () => {
   it("removes a draft here and tells nobody", async () => {
-    const draft = track("draft");
-    const project = album("draft-project", [draft]);
+    const draft = track("draft", { visibility: "local" });
+    const project = album("draft-project", [draft], { visibility: "local" });
     put(draft, project);
     h.drafts.add(draft.eventId).add(project.eventId);
     expect(await hook().run((d) => d.deleteAlbum(project, true))).toBe(true);
     expect(h.steps).toEqual([]);
+    // Looking for a published version doesn't name it either.
+    expect(h.asked).toEqual([APP_RELAY, PUBLIC].map((url) => ({
+      url, filter: { kinds: [31683, 33123], authors: [ME], limit: 500 },
+    })));
     expect([draft, project].map(isHere)).toEqual([false, false]);
     expect(h.drafts.size).toBe(0);
   });
 
+  it("takes down what a draft was before, when a relay still has it", async () => {
+    const [draft, other] = [track("draft", { visibility: "local" }), track("other", { visibility: "local" })];
+    put(draft, other);
+    h.drafts.add(draft.eventId).add(other.eventId);
+    h.held[APP_RELAY] = h.held[PUBLIC] = [version("draft", "published")];
+    await deleteReleases([draft, other]);
+    expect(h.steps).toEqual(["sign", "server track draft", "relays"]);
+    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
+      [["draft"], [draft.eventId, "published"], [APP_RELAY, PUBLIC]],
+    ]);
+    expect([draft, other].map(isHere)).toEqual([false, false]);
+    expect(h.drafts.size).toBe(0);
+  });
+
   it("does not name a published project's drafts to anybody", async () => {
-    const [song, draft] = [track("song"), track("draft")];
+    const [song, draft] = [track("song"), track("draft", { visibility: "local" })];
     const project = album("project", [song, draft]);
     put(song, draft, project);
     h.drafts.add(draft.eventId);

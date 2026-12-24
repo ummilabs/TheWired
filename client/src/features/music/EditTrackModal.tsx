@@ -5,7 +5,7 @@ import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { uploadCoverArt } from "@/lib/api/music";
 import { CatalogToggle } from "./CatalogToggle";
-import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { signAndPublish } from "@/lib/nostr/publish";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { isSharedRelease } from "./sharedKey/members";
 import { useIsMine } from "./sharedKey/ownership";
@@ -23,6 +23,7 @@ import { HashtagInput } from "./HashtagInput";
 import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { ExportToggle } from "./ExportToggle";
+import { keepOnlyHere } from "./drafts";
 import { deleteWiderCopies } from "./releaseDeletion";
 import { PROJECT_NOT_NAMED, mayName, projectRefFor } from "./releaseListing";
 import { takeOffProject } from "./projectTracks";
@@ -82,9 +83,8 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const audience = { visibility, spaceIds };
   const namedProject = projectRefFor(audience, albumRef, allAlbums);
   // Projects of mine that list the track, and are for more people than it is
-  // for with this change. Their list says that the track exists. A copy kept on
-  // this device changes nothing for them.
-  const widerProjects = visibility === "local" ? [] : Object.values(allAlbums).filter(
+  // for with this change. Their list says that the track exists.
+  const widerProjects = Object.values(allAlbums).filter(
     (a) => a.trackRefs.includes(track.addressableId) && isMine(a.pubkey) && mayName(a, track) && !mayName(a, audience),
   );
 
@@ -137,7 +137,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
       }
 
       if (visibility === "local") {
-        await signAndSaveLocally(unsigned, auth);
+        await keepOnlyHere([unsigned], author);
       } else {
         const targetRelays =
           visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
@@ -241,6 +241,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
             channelId={channelId}
             onChannelIdChange={setChannelId}
             options={shared ? SHARED_VISIBILITIES : undefined}
+            published={isMine(track.pubkey) && track.visibility !== "local"}
           />
           {widerProjects.length > 0 && (
             <label className="flex items-center gap-2 text-xs text-soft">

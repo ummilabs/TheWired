@@ -147,8 +147,12 @@ export async function signAndSaveLocally(
   unsigned: UnsignedEvent,
   opts?: SignOptions,
 ): Promise<NostrEvent> {
-  const draft = draftBehind(unsigned);
-  const signed = await signWith(unsigned, opts);
+  return saveSigned(await signWith(unsigned, opts));
+}
+
+/** The second half of signAndSaveLocally. */
+export async function saveSigned(signed: NostrEvent): Promise<NostrEvent> {
+  const draft = draftBehind(signed);
 
   // Persist to IndexedDB
   await putEvent(signed);
@@ -157,7 +161,7 @@ export async function signAndSaveLocally(
   await addLocalEventId(signed.id);
 
   // Process through the pipeline so it shows up in Redux immediately
-  processIncomingEvent(signed, "local");
+  await processIncomingEvent(signed, "local");
   if (draft) await forgetLocally(draft).catch(() => {});
 
   return signed;

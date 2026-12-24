@@ -1,15 +1,16 @@
 import { useState, useCallback } from "react";
 import { store } from "@/store";
 import { removeTrack, removeAlbum } from "@/store/slices/musicSlice";
-import { forgetLocally } from "@/lib/nostr/publish";
+import { forgetLocally, saveSigned, signWith } from "@/lib/nostr/publish";
 import { deleteAddressableEvent } from "@/lib/db/eventStore";
 import { getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
 import { deleteMusic } from "@/lib/api/deleteMusic";
 import { removeCachedAudio } from "@/lib/db/audioCache";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
-import type { NostrEvent } from "@/types/nostr";
-import { MAX_TARGETS, homesOf, sendDeletions, signDeletion } from "./releaseDeletion";
+import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
+import { MAX_TARGETS, homesOf, publishedAmong, sendDeletions, signDeletion } from "./releaseDeletion";
 import { fileLists, filesStillUsed, isAlbum, storedVersions, type Release } from "./releaseFiles";
+import { addressOf } from "./sharedKey/members";
 import { signerForRelease, type ReleaseSigner } from "./sharedKey/ownership";
 
 /** Each release is two targets: its event and its address. */
@@ -60,23 +61,39 @@ async function forgetHere(release: Release): Promise<void> {
  *
  * A failure at step 2 throws before anything is sent. What is left is still
  * here to try again, and a release the server has already deleted passes.
+ *
+ * A release with a new version in `drafts` is not forgotten: it stays on this
+ * computer as that draft.
  */
-async function takeDown(
+export async function takeDown(
   releases: Release[],
   author: ReleaseSigner,
   stored: NostrEvent[],
   used: Set<string> | null,
+  drafts: readonly UnsignedEvent[] = [],
 ): Promise<void> {
   const auth = { signer: author.signer };
   for (const batch of deletionBatches(releases)) {
     const deletions = await signDeletion(batch.releases, batch.relays, stored, auth);
+    // A kind 5 covers every version up to its own date.
+    const after = Math.max(...deletions.map(({ event }) => event.created_at)) + 1;
+    const addresses = new Set(batch.releases.map((r) => r.addressableId));
+    const staying: NostrEvent[] = [];
+    for (const draft of drafts.filter((d) => addresses.has(addressOf(d)))) {
+      staying.push(await signWith({ ...draft, created_at: Math.max(draft.created_at, after) }, auth));
+      addresses.delete(addressOf(draft));
+    }
     for (const release of batch.releases) {
       const slug = release.addressableId.split(":").slice(2).join(":");
       const lists = await fileLists(release, stored, used);
       await deleteMusic(isAlbum(release) ? "album" : "track", author.pubkey, slug, auth, lists);
     }
+    // Before the kind 5: that removes a release here which has no newer version.
+    for (const draft of staying) await saveSigned(draft);
     await sendDeletions(deletions);
-    for (const release of batch.releases) await forgetHere(release);
+    for (const release of batch.releases) {
+      if (addresses.has(release.addressableId)) await forgetHere(release);
+    }
   }
 }
 
@@ -84,9 +101,12 @@ async function takeDown(
  *  were published, and here. */
 export async function deleteReleases(releases: Release[]): Promise<void> {
   const draftIds = await getLocalEventIds();
-  const isDraft = (release: Release) => draftIds.has(release.eventId);
+  const drafts = releases.filter((r) => draftIds.has(r.eventId));
+  // Nobody is told about a draft, unless a relay still has a version of it that
+  // was published before.
+  const known = await publishedAmong(drafts);
   try {
-    const published = releases.filter((r) => !isDraft(r));
+    const published = releases.filter((r) => !drafts.includes(r) || known.includes(r));
     if (published.length > 0) {
       // My account's releases, or a shared project's (signed by its key).
       const author = await signerForRelease(published[0].pubkey);
@@ -94,8 +114,7 @@ export async function deleteReleases(releases: Release[]): Promise<void> {
       const stored = await storedVersions();
       await takeDown(published, author, stored, await filesStillUsed(releases, stored));
     }
-    // A draft was never sent anywhere, so nobody is told about it.
-    for (const draft of releases.filter(isDraft)) {
+    for (const draft of drafts) {
       await forgetLocally(draft.eventId);
       await forgetHere(draft);
     }

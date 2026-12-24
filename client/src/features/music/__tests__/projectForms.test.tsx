@@ -18,6 +18,9 @@ const h = vi.hoisted(() => ({
   /** kind:d of every event that was to go out, refused ones too. */
   addresses: [] as string[],
   widened: [] as unknown[][],
+  /** What was to stay on this device from now on, per save. */
+  keptHere: [] as unknown[][],
+  takeDownFails: false,
   refusedKind: null as number | null,
   keyMissing: false,
 }));
@@ -35,6 +38,12 @@ vi.mock("@/lib/nostr/publish", () => ({
   signAndSaveLocally: vi.fn(),
 }));
 vi.mock("../releaseDeletion", () => ({ deleteWiderCopies: async (...args: unknown[]) => void h.widened.push(args) }));
+vi.mock("../drafts", () => ({
+  keepOnlyHere: async (versions: unknown[]) => {
+    if (h.takeDownFails) throw new Error("Couldn't take down what is published.");
+    h.keptHere.push(versions);
+  },
+}));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null }) }));
 vi.mock("music-metadata", () => ({ parseBlob: async () => ({ common: {}, format: {} }) }));
 vi.mock("@/lib/api/music", () => ({
@@ -74,6 +83,8 @@ beforeEach(() => {
   h.published = [];
   h.addresses = [];
   h.widened = [];
+  h.keptHere = [];
+  h.takeDownFails = false;
   h.refusedKind = null;
   h.keyMissing = false;
   store.dispatch({ type: "store/RESET_ALL" });
@@ -149,20 +160,66 @@ describe("a project made private", () => {
   });
 });
 
-describe("a release kept on this device", () => {
+describe("a published release saved as Local", () => {
   const song = makeTrack(ME, "song", { variants, albumRef: `33123:${ME}:lp` });
-  const album = makeAlbum(ME, "lp", { trackRefs: [song.addressableId] });
+  const album = makeAlbum(ME, "lp", { title: "LP", trackRefs: [song.addressableId] });
+  const NOTE = "What is published will be deleted, with its plays and earlier versions.";
+  const onClose = vi.fn();
+  const editTrack = (track = song) =>
+    show(<EditTrackModal track={track} onClose={onClose} />, { tracks: [track], albums: [album] });
+  const editProject = () => show(<CreateAlbumModal open onClose={onClose} album={album} />, { tracks: [song], albums: [album] });
+  const makeLocal = () => fireEvent.click(screen.getByRole("radio", { name: /^Local/ }));
+  const save = () => fireEvent.click(screen.getByRole("button", { name: /^Save (Changes|Locally)$/ }));
+  const saved = () => waitFor(() => expect(onClose).toHaveBeenCalled());
+  const kept = () => h.keptHere.map((versions) => (versions as UnsignedEvent[]).map((e) => [e.kind, values(e, "visibility"), values(e, "a")]));
+  beforeEach(() => onClose.mockClear());
 
-  it.each([
-    ["track", (onClose: () => void) => <EditTrackModal track={song} onClose={onClose} />],
-    ["project", (onClose: () => void) => <CreateAlbumModal open onClose={onClose} album={album} />],
-  ])("changes nothing that names it: %s", async (_, form) => {
-    const onClose = vi.fn();
-    show(form(onClose), { tracks: [song], albums: [album] });
-    fireEvent.click(screen.getByRole("radio", { name: /^Local/ }));
-    fireEvent.click(screen.getByRole("button", { name: /^Save (Changes|Locally)$/ }));
-    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  it("leaves the list of my published project first, and says that it is deleted", async () => {
+    editTrack();
+    expect(screen.queryByText(NOTE)).toBeNull();
+    makeLocal();
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    save();
+    await saved();
+    expect(published().map((e) => [e.kind, values(e, "a")])).toEqual([[33123, []]]);
+    expect(kept()).toEqual([[[31683, ["local"], [album.addressableId]]]]);
+  });
+
+  it("is no longer named by a track that stays published", async () => {
+    editProject();
+    makeLocal();
+    expect(screen.getByText(/1 track stays for more people/)).toBeInTheDocument();
+    save();
+    await saved();
+    expect(published().map((e) => [e.kind, values(e, "a")])).toEqual([[31683, []]]);
+    expect(kept()).toEqual([[[33123, ["local"], [song.addressableId]]]]);
+  });
+
+  it("takes its tracks along in the same step when asked to", async () => {
+    editProject();
+    makeLocal();
+    fireEvent.click(screen.getByRole("checkbox", { name: /Change 1 of its tracks/ }));
+    save();
+    await saved();
     expect(published()).toEqual([]);
+    expect(kept()).toEqual([
+      [[31683, ["local"], [album.addressableId]], [33123, ["local"], [song.addressableId]]],
+    ]);
+  });
+
+  it("stays as it was when that fails, and the form says so", async () => {
+    h.takeDownFails = true;
+    editTrack();
+    makeLocal();
+    save();
+    expect(await screen.findByText("Couldn't take down what is published.")).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("has nothing to delete when it was a draft already", () => {
+    editTrack({ ...song, visibility: "local" });
+    expect(screen.getByRole("radio", { name: /^Local/ })).toBeChecked();
+    expect(screen.queryByText(NOTE)).toBeNull();
   });
 });
 

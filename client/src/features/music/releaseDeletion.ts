@@ -76,6 +76,14 @@ async function findCopies(
   return { relays: urls.filter((_, i) => found[i].length > 0), versions: found.flat() };
 }
 
+/** Which of `releases` (all by one author) does a relay have? */
+export async function publishedAmong(releases: readonly Release[]): Promise<Release[]> {
+  if (releases.length === 0) return [];
+  const { versions } = await findCopies(everyHome(), releases, []);
+  const addresses = new Set(versions.map(addressOf));
+  return releases.filter((release) => addresses.has(release.addressableId));
+}
+
 /** A signed kind 5 and the relays that it is for. */
 interface Deletion {
   event: NostrEvent;
