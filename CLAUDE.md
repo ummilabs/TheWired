@@ -312,7 +312,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - **Labelled links in articles and AI answers** follow the same rule through `lib/content/remarkRealHost.ts`: a label that reads as another site's address gets the real host printed after it. A new markdown view needs the plugin too. An embed card (`lib/content/embedPatterns.ts`) is made only for a URL whose own host is the platform's.
 - **LiveKit**: feature code imports from `lib/webrtc/livekit.ts`, never from `livekitClient.ts`. The facade answers "no room" until something connects and loads the SDK on the first `connectToRoom`. Room listeners live in `lib/webrtc/roomEvents.ts`; the sync E2EE capability check is `lib/webrtc/e2ee/support.ts` (a test keeps it equal to the SDK's).
 - **Playback** is driven by `AudioEngine` in `app/Layout.tsx`, not by the (lazy) playback bar, so a track never waits for the bar's chunk.
-- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown.
+- `vite.config.ts` groups the startup code into four chunks (`react`, `nostr`, `vendor`, and the app shell in the entry) with Rolldown `codeSplitting` groups tagged `$initial`; lazy chunks are left to Rolldown, except the icons that several of them share (`icons`).
 
 ### State Management (Client)
 - Redux is the single source of truth for all UI state
