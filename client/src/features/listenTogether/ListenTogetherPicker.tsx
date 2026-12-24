@@ -18,6 +18,7 @@ import { useListenTogether } from "./useListenTogether";
 import { useAudioPlayer } from "@/features/music/useAudioPlayer";
 import { useAppSelector } from "@/store/hooks";
 import { useMusicSearch } from "@/features/music/useMusicSearch";
+import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist } from "@/features/music/useResolvedArtist";
 import { VolumeBalance } from "./VolumeBalance";
@@ -448,7 +449,7 @@ function QueueTab({
               {i + 1}
             </span>
             {imageUrl ? (
-              <img src={imageUrl} alt="" className="h-7 w-7 rounded object-cover shrink-0" />
+              <CoverImage src={imageUrl} alt="" className="h-7 w-7 rounded object-cover shrink-0" />
             ) : (
               <div className="h-7 w-7 rounded bg-surface-hover flex items-center justify-center shrink-0">
                 <Music size={10} className="text-muted" />
@@ -503,7 +504,7 @@ function TrackRow({
     <div className="group flex items-center gap-2 px-3 py-1.5 hover:bg-surface-hover transition-colors">
       {/* Art */}
       {imageUrl ? (
-        <img src={imageUrl} alt="" className="h-8 w-8 rounded object-cover shrink-0" />
+        <CoverImage src={imageUrl} alt="" className="h-8 w-8 rounded object-cover shrink-0" />
       ) : (
         <div className="h-8 w-8 rounded bg-surface-hover flex items-center justify-center shrink-0">
           <Music size={12} className="text-muted" />

@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState, useCallback, type RefObject } from "react";
+import type { MusicTrack } from "@/types/music";
+import { audioAddressFor } from "../audioAddress";
+import { selectAudioSource } from "../trackParser";
 import { getAudio } from "../useAudioPlayer";
 
 const BAR_COUNT = 120;
@@ -94,7 +97,7 @@ function drawWaveform(
 }
 
 export function useWaveform(
-  audioUrl: string | null,
+  track: MusicTrack | null,
   isCurrentTrack: boolean,
   onSeek?: (fraction: number) => void,
 ): {
@@ -102,6 +105,11 @@ export function useWaveform(
   loading: boolean;
   error: string | null;
 } {
+  // Names the audio, for the cache. It is fetched from the address that is
+  // valid now, which changes for a protected track.
+  const audioUrl = track ? selectAudioSource(track.variants) : null;
+  const trackRef = useRef(track);
+  trackRef.current = track;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dataRef = useRef<Float32Array | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -156,8 +164,10 @@ export function useWaveform(
       setLoading(true);
       setError(null);
       try {
-        const res = await fetch(audioUrl);
-        if (!res.ok) throw new Error("Failed to fetch audio");
+        const address = trackRef.current && (await audioAddressFor(trackRef.current));
+        if (cancelled) return;
+        const res = address && (await fetch(address.url));
+        if (!res?.ok) throw new Error("Failed to fetch audio");
         const buffer = await res.arrayBuffer();
         if (cancelled) return;
 

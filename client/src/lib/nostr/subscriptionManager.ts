@@ -4,6 +4,7 @@ import { relayManager, isIndexerSafe, INDEXER_URL_SET } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { processIncomingEvent } from "./eventPipeline";
 import { SUBSCRIPTION } from "./constants";
+import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
 const log = createLogger("sub");
@@ -26,6 +27,9 @@ export interface EoseInfo {
    *  timeout means every relay that got the request answered (the ones that
    *  never got it were down). Absent when `sentTo` is. */
   silent?: number;
+  /** How far back the relays have answered: older than this, one of them may
+   *  have more. Absent when nothing came. */
+  reached?: number;
 }
 
 /** Backstop for the all-EOSE wait: if some relay never EOSEs (was stripped by
@@ -51,6 +55,8 @@ interface ManagedSubscription {
   createdAt: number;
   /** Most recent event created_at we've seen on this sub */
   latestEventAt: number;
+  /** Up to EOSE: how many events each relay sent, and how old the oldest is. */
+  answers: Map<string, { count: number; oldest: number }>;
   /** Backstop timer to fire onEOSE if the all-relays-EOSE quorum never resolves. */
   eoseTimer: ReturnType<typeof setTimeout> | null;
   /** Whether onEOSE has already been invoked (idempotent). */
@@ -58,6 +64,17 @@ interface ManagedSubscription {
   /** Total events delivered to this sub since open — used to flag high-volume
    *  subs in close logs and surfaced via wiredDebug.session(). */
   eventCount: number;
+}
+
+/** A relay that sent less than it was asked for has nothing older. Of the
+ *  others, the one that got least far counts, so what a single relay says never
+ *  stands for the rest. */
+function reachedBy({ answers, filters }: ManagedSubscription): number | undefined {
+  const all = [...answers.values()];
+  if (all.length === 0) return undefined;
+  const limit = Math.min(...filters.map((f) => f.limit ?? Infinity));
+  const cutShort = all.filter((a) => a.count >= limit);
+  return cutShort.length > 0 ? Math.max(...cutShort.map((a) => a.oldest)) : Math.min(...all.map((a) => a.oldest));
 }
 
 class SubscriptionManagerImpl {
@@ -70,8 +87,8 @@ class SubscriptionManagerImpl {
     /** EOSE backstop timeout (ms). Defaults to EOSE_TIMEOUT_MS; pagination passes
      *  a longer value so a slow relay doesn't falsely report "done". */
     timeoutMs?: number;
-    /** A request the user is waiting on (see SubscribeOptions.priority). */
-    priority?: boolean;
+    /** Who gets a slot first on a full relay (see SubClass). */
+    priority?: SubClass;
   }): string {
     const id = nanoid(SUBSCRIPTION.MAX_SUB_ID_LENGTH);
     // Normalize so the EOSE quorum keys match relayManager's connection keys —
@@ -111,7 +128,7 @@ class SubscriptionManagerImpl {
           : delivery
             ? (delivery.sentUrls ?? []).filter((u) => sub.eoseReceived.get(u) !== true).length
             : undefined;
-      sub.onEOSE?.({ reason, sentTo, silent });
+      sub.onEOSE?.({ reason, sentTo, silent, reached: reachedBy(sub) });
     };
 
     const sub: ManagedSubscription = {
@@ -124,6 +141,7 @@ class SubscriptionManagerImpl {
       isActive: true,
       createdAt: Date.now(),
       latestEventAt: 0,
+      answers: new Map(),
       eoseTimer: null,
       eoseFired: false,
       eventCount: 0,
@@ -157,6 +175,11 @@ class SubscriptionManagerImpl {
         if (event.created_at > sub.latestEventAt) {
           sub.latestEventAt = event.created_at;
         }
+        // Not validated yet, so the time could be anything
+        if (!sub.eoseFired && Number.isSafeInteger(event.created_at)) {
+          const { count, oldest } = sub.answers.get(relayUrl) ?? { count: 0, oldest: Infinity };
+          sub.answers.set(relayUrl, { count: count + 1, oldest: Math.min(oldest, event.created_at) });
+        }
         processIncomingEvent(event, relayUrl);
       },
       onEOSE: (_subId, relayUrl) => {
@@ -189,7 +212,7 @@ class SubscriptionManagerImpl {
     filters: NostrFilter[];
     relayUrls?: string[];
     timeoutMs?: number;
-    priority?: boolean;
+    priority?: SubClass;
   }): Promise<EoseInfo> {
     return new Promise((resolve) => {
       // onEOSE can run before subscribe() has returned the id (a relay that

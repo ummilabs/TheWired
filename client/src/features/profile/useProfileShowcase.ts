@@ -71,6 +71,7 @@ export function useProfileShowcase(pubkey: string | null) {
         },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
       onEvent: (event: NostrEvent) => {
         if (cancelled) return;
         if (event.created_at <= newestAt.current) return;
@@ -131,7 +132,7 @@ export function useProfileShowcase(pubkey: string | null) {
     const filters = [...trackFilters, ...albumFilters];
     if (filters.length === 0) return;
 
-    const subId = subscriptionManager.subscribe({ filters, relayUrls: PROFILE_RELAYS });
+    const subId = subscriptionManager.subscribe({ filters, relayUrls: PROFILE_RELAYS, priority: "lookup" });
 
     return () => {
       subscriptionManager.close(subId);
@@ -143,15 +144,20 @@ export function useProfileShowcase(pubkey: string | null) {
   // ── Mutations (own showcase only) ──
 
   const publishShowcase = useCallback(
-    async (next: ProfileShowcase) => {
+    async (wanted: ProfileShowcase) => {
       if (!pubkey) return;
+      // The showcase is public and repeats the address of what it lists, so a
+      // release that isn't public has no place in it.
+      const next = {
+        items: wanted.items.filter(({ addressableId: id }) => ((tracks[id] ?? albums[id])?.visibility ?? "public") === "public"),
+      };
       const unsigned = buildShowcaseEvent(pubkey, next);
       await signAndPublish(unsigned);
       invalidateShowcaseCache(pubkey);
       cacheShowcase(pubkey, next, Math.floor(Date.now() / 1000));
       setShowcase(next);
     },
-    [pubkey],
+    [pubkey, tracks, albums],
   );
 
   const addItem = useCallback(

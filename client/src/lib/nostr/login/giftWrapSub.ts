@@ -36,6 +36,7 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   subscriptionManager.subscribe({
     filters: [giftWrapFilter],
     relayUrls: giftWrapRelayUrls,
+    priority: "alert",
     // Persist the watermark only once the backlog actually arrived: advancing
     // it before EOSE silently narrowed the next window after a failed sync.
     onEOSE: () => {

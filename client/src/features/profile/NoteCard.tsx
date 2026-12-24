@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo, useRef, memo, useCallback } from "react";
 import { ChevronUp, ChevronDown, Image as ImageIcon, CornerUpLeft, MoreHorizontal, Trash2 } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
 import { MusicEmbedCard } from "../../components/content/MusicEmbedCard";
+import { EmbedDepthContext } from "../../components/content/embedDepth";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
 import { PollCard } from "../polls/PollCard";
 import { NoteActionBar } from "../spaces/notes/NoteActionBar";
@@ -28,6 +30,7 @@ import { useClickOutside } from "../../hooks/useClickOutside";
 import { shallowEqual } from "react-redux";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { eventsSelectors, removeEvent, removeRepost } from "../../store/slices/eventsSlice";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { buildDeletionEvent } from "../../lib/nostr/eventBuilder";
@@ -35,6 +38,7 @@ import { signAndPublish } from "../../lib/nostr/publish";
 import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { ProfileFeedItem } from "./useProfileNotes";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 function formatRelativeTime(unixSeconds: number): string {
   const diff = Math.floor(Date.now() / 1000) - unixSeconds;
@@ -168,7 +172,9 @@ function RepostedNoteInner({ repostEvent }: { repostEvent: NostrEvent }) {
   if (originalEvent.kind === EVENT_KINDS.POLL) {
     return (
       <div className="card-glass rounded-xl p-5">
-        <PollCard event={originalEvent} variant="feed" />
+        <ContentWarning event={originalEvent}>
+          <PollCard event={originalEvent} variant="feed" />
+        </ContentWarning>
       </div>
     );
   }
@@ -200,6 +206,7 @@ function NoteCardInner({
   const [showMedia, setShowMedia] = useRetainedState(`pnote:${event.id}:media`, true);
   const [showPopover, setShowPopover] = useState(false);
   const [mentionPopover, setMentionPopover] = useState<{ pubkey: string; anchor: HTMLElement } | null>(null);
+  const openMention = useCallback((pubkey: string, anchor: HTMLElement) => setMentionPopover({ pubkey, anchor }), []);
   const [showOverflow, setShowOverflow] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [shareAnchor, setShareAnchor] = useState<HTMLElement | null>(null);
@@ -253,7 +260,7 @@ function NoteCardInner({
             className="ml-2 text-xs text-muted"
             title={new Date(event.created_at * 1000).toLocaleString()}
           >
-            {formatRelativeTime(event.created_at)}
+            <TimeAgo at={event.created_at} format={formatRelativeTime} />
           </span>
         </div>
 
@@ -325,52 +332,53 @@ function NoteCardInner({
         <ThreadContext parentId={threadRef.replyId} />
       )}
 
-      {/* Content — polls render the interactive card; mentions open an
-          in-place popover, never navigate away */}
-      {event.kind === EVENT_KINDS.POLL ? (
-        <PollCard event={event} variant="feed" />
-      ) : cleanedContent ? (
-        <div className="text-sm leading-relaxed text-body">
-          <RichContent
-            content={cleanedContent}
-            event={event}
-            onMentionClick={(pubkey, anchor) => setMentionPopover({ pubkey, anchor })}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+      <ContentWarning event={event}>
+        {/* Content — polls render the interactive card; mentions open an
+            in-place popover, never navigate away */}
+        {event.kind === EVENT_KINDS.POLL ? (
+          <PollCard event={event} variant="feed" />
+        ) : cleanedContent ? (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent
+              content={cleanedContent}
+              event={event}
+              onMentionClick={openMention}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        ) : null}
+        {mentionPopover && (
+          <UserPopoverCard
+            pubkey={mentionPopover.pubkey}
+            anchorEl={mentionPopover.anchor}
+            onClose={() => setMentionPopover(null)}
           />
-        </div>
-      ) : null}
-      {mentionPopover && (
-        <UserPopoverCard
-          pubkey={mentionPopover.pubkey}
-          anchorEl={mentionPopover.anchor}
-          onClose={() => setMentionPopover(null)}
-        />
-      )}
+        )}
 
-      {/* Media toggle + display — shown by default (not for polls: their
-          content is the question, not media) */}
-      {hasMedia && event.kind !== EVENT_KINDS.POLL && (
-        <button
-          onClick={() => setShowMedia((v) => !v)}
-          className="mt-2 flex items-center gap-1 text-xs text-muted hover:text-heading transition-colors"
-        >
-          <ImageIcon size={13} />
-          <span>{showMedia ? "Hide" : "Show"} media ({media.length})</span>
-          {showMedia ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-        </button>
-      )}
+        {/* Media toggle + display — shown by default (not for polls: their
+            content is the question, not media) */}
+        {hasMedia && event.kind !== EVENT_KINDS.POLL && (
+          <button
+            onClick={() => setShowMedia((v) => !v)}
+            className="mt-2 flex items-center gap-1 text-xs text-muted hover:text-heading transition-colors"
+          >
+            <ImageIcon size={13} />
+            <span>{showMedia ? "Hide" : "Show"} media ({media.length})</span>
+            {showMedia ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+          </button>
+        )}
 
-      {/* Media + the post's music (a track on its picture, or rows). Hiding
-          media keeps the music, as rows. */}
-      {(hasMedia || musicRefs.length > 0) && event.kind !== EVENT_KINDS.POLL && (
-        <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
-      )}
+        {/* Media + the post's music (a track on its picture, or rows). Hiding
+            media keeps the music, as rows. */}
+        {(hasMedia || musicRefs.length > 0) && event.kind !== EVENT_KINDS.POLL && (
+          <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
+        )}
 
-      {/* Quoted note */}
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
-
+        {/* Quoted note */}
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
+      </ContentWarning>
       {/* Zaps received (who + comments), shown only when there are zaps */}
       <ZapSummary eventId={event.id} className="mt-2" />
 
@@ -456,35 +464,34 @@ const EMPTY_IDS: string[] = [];
  * note card, so likes/zaps/replies and nested threads all work in place.
  */
 function InlineReplies({ noteId }: { noteId: string }) {
-  // Select the (stable) id list and the entities map separately, then derive the
-  // direct-child set in a memo — so we don't rebuild + sort on every unrelated
-  // store dispatch (engagement REQs stream kind:7/6/1 constantly).
+  // Only this thread's events: the store gets a new entity map with every event,
+  // and engagement REQs stream kind:7/6/1 constantly.
   const replyIds = useAppSelector(
     (s) => s.events.replies[noteId] ?? EMPTY_IDS,
     shallowEqual,
   );
-  const entities = useAppSelector((s) => s.events.entities);
+  const replyEvents = useEventsByIds(replyIds);
 
   const items = useMemo(() => {
     const out: ProfileFeedItem[] = [];
-    for (const id of replyIds) {
-      const ev = entities[id];
+    for (const ev of replyEvents) {
       // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
       // (each reply is indexed under both its root and its parent), so without
       // this filter every nested reply would also render under each ancestor.
-      if (ev && isDirectReply(ev, noteId)) {
+      if (isDirectReply(ev, noteId)) {
         out.push({ event: ev, repostedEventId: null, reposterPubkey: null });
       }
     }
     out.sort((a, b) => a.event.created_at - b.event.created_at);
     return out;
-  }, [replyIds, entities, noteId]);
+  }, [replyEvents, noteId]);
 
   // Fetch the full thread + stream new replies for as long as it's open.
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
       filters: [{ kinds: [EVENT_KINDS.SHORT_TEXT], "#e": [noteId], limit: 100 }],
       relayUrls: PROFILE_RELAYS,
+      priority: "view",
     });
     return () => subscriptionManager.close(subId);
   }, [noteId]);
@@ -517,6 +524,7 @@ function ThreadContext({ parentId }: { parentId: string }) {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [parentId] }],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
     });
 
     return () => {
@@ -553,9 +561,8 @@ function ThreadContext({ parentId }: { parentId: string }) {
 function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollapse: () => void }) {
   const { profile } = useProfile(event.pubkey);
   const name = profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
-  const truncated = event.content.length > 280
-    ? event.content.slice(0, 280) + "..."
-    : event.content;
+  const { media, text, musicRefs } = useMusicNote(event);
+  const truncated = text.length > 280 ? text.slice(0, 280) + "..." : text;
 
   return (
     <div className="mb-3 rounded-xl border border-border bg-surface p-3">
@@ -563,7 +570,7 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
         <div className="flex items-center gap-1.5">
           <Avatar src={profile?.picture} alt={name} size="xs" />
           <span className="text-xs font-medium text-heading">{name}</span>
-          <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
+          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
         </div>
         <button
           onClick={onCollapse}
@@ -572,9 +579,20 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
           Hide
         </button>
       </div>
-      <div className="text-xs leading-relaxed text-body line-clamp-4">
-        <RichContent content={truncated} event={event} />
-      </div>
+      <ContentWarning event={event}>
+        {/* Drawn like a quoted note: what it shares comes out compact, and its
+            media and music sit below the text, which alone is cut short. */}
+        <EmbedDepthContext.Provider value={1}>
+          {truncated && (
+            <div className="text-xs leading-relaxed text-body line-clamp-4">
+              <RichContent content={truncated} event={event} />
+            </div>
+          )}
+          {(media.length > 0 || musicRefs.length > 0) && (
+            <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[15rem]" />
+          )}
+        </EmbedDepthContext.Provider>
+      </ContentWarning>
     </div>
   );
 }

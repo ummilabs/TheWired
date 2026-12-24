@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef, memo } from "react";
+import { useState, useMemo, useCallback, useRef, memo } from "react";
 import { ChevronDown, ChevronUp, ImageIcon, Film } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
@@ -8,7 +8,6 @@ import { RichContent } from "../../components/content/RichContent";
 import { useProfile } from "../profile/useProfile";
 import { useUserPopover } from "../profile/UserPopoverContext";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
-import { imageCache } from "../../lib/cache/imageCache";
 import { useAnchoredScrollRestore } from "../../hooks/useAnchoredScrollRestore";
 import { readFeedScroll, writeFeedScroll } from "../../hooks/feedScrollMemory";
 import { useRetainedState } from "../../hooks/useRetainedState";
@@ -43,6 +42,7 @@ import {
 import { selectHiddenPubkeySet } from "../../store/slices/feedPrefsSlice";
 import { isEventVisibleInFeed } from "../friends/feedVisibility";
 import { FeedPrefsButton } from "../friends/FeedPrefsButton";
+import { ContentWarning } from "@/components/content/ContentWarning";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 
 /** Height guess for a note card that was never measured (text + footer). */
@@ -76,15 +76,6 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
 
   const { text: cleanText, media, musicRefs } = useMusicNote(event);
 
-  useEffect(() => {
-    const imageUrls = media
-      .filter((m) => m.type === "image")
-      .map((m) => m.url);
-    if (imageUrls.length > 0) {
-      imageCache.preloadMany(imageUrls);
-    }
-  }, [media]);
-
   const imageCount = media.filter((m) => m.type === "image").length;
   const videoCount = media.filter((m) => m.type === "video").length;
 
@@ -111,53 +102,54 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
 
-      {cleanText && (
-        <div className="text-sm leading-relaxed text-body">
-          <RichContent
-            content={cleanText}
-            event={event}
-            onMentionClick={openUserPopover}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-          />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {cleanText && (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent
+              content={cleanText}
+              event={event}
+              onMentionClick={openUserPopover}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        )}
 
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
 
-      {media.length > 0 && (
-        <div className="mt-2">
-          <button
-            onClick={() => setShowMedia((v) => !v)}
-            className="flex items-center gap-1.5 rounded-md bg-card-hover/60 px-2.5 py-1 text-xs text-soft transition-colors hover:bg-card-hover hover:text-heading"
-          >
-            {showMedia ? (
-              <ChevronUp size={13} />
-            ) : (
-              <ChevronDown size={13} />
-            )}
-            {imageCount > 0 && (
-              <span className="flex items-center gap-0.5">
-                <ImageIcon size={12} /> {imageCount}
-              </span>
-            )}
-            {videoCount > 0 && (
-              <span className="flex items-center gap-0.5">
-                <Film size={12} /> {videoCount}
-              </span>
-            )}
-            <span>{showMedia ? "Hide media" : "Show media"}</span>
-          </button>
-        </div>
-      )}
+        {media.length > 0 && (
+          <div className="mt-2">
+            <button
+              onClick={() => setShowMedia((v) => !v)}
+              className="flex items-center gap-1.5 rounded-md bg-card-hover/60 px-2.5 py-1 text-xs text-soft transition-colors hover:bg-card-hover hover:text-heading"
+            >
+              {showMedia ? (
+                <ChevronUp size={13} />
+              ) : (
+                <ChevronDown size={13} />
+              )}
+              {imageCount > 0 && (
+                <span className="flex items-center gap-0.5">
+                  <ImageIcon size={12} /> {imageCount}
+                </span>
+              )}
+              {videoCount > 0 && (
+                <span className="flex items-center gap-0.5">
+                  <Film size={12} /> {videoCount}
+                </span>
+              )}
+              <span>{showMedia ? "Hide media" : "Show media"}</span>
+            </button>
+          </div>
+        )}
 
-      {/* Media + the post's music (a track on its picture, or rows). Hiding
-          media keeps it mounted, and keeps the music as rows. */}
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
-      )}
-
+        {/* Media + the post's music (a track on its picture, or rows). Hiding
+            media keeps it mounted, and keeps the music as rows. */}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
+        )}
+      </ContentWarning>
       {/* Engagement counts, actions, replies, thread, share — isolated in a
           memoized subtree so the kind 7/6/1 event-storm (and interaction
           toggles) never re-render the text or media above. */}

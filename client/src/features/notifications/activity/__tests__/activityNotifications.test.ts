@@ -395,6 +395,11 @@ describe("people I subscribe to", () => {
     expect(bell()).toHaveLength(0);
   });
 
+  it("a note with a content warning is announced by its warning, not its words", () => {
+    evaluateActivityEvent(signed(ADA_SK, 1, [["p", ME], ["content-warning", "spoilers"]], "the butler did it"));
+    expect(bell()[0]).toMatchObject({ type: "mention", body: "Content warning: spoilers" });
+  });
+
   it("a note that mentions me is a mention, not a post", () => {
     evaluateActivityEvent(signed(ADA_SK, 1, [["p", ME]], "hey you"));
     expect(bell()[0]).toMatchObject({ type: "mention" });

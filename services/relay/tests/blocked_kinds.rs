@@ -21,10 +21,11 @@ use thewired_relay::config::Config;
 use thewired_relay::db::Db;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::{handle_message_tallied, GateTally, GATE_LOG_LINES_PER_CONNECTION};
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::{self, AppState};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::broadcast::{self, error::TryRecvError};
+use tokio::sync::broadcast::error::TryRecvError;
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout, Instant};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
@@ -59,7 +60,7 @@ impl Conn {
         }
     }
 
-    async fn send(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<serde_json::Value> {
+    async fn send(&mut self, state: &Arc<AppState>, tx: &LiveSender, msg: &str) -> Vec<serde_json::Value> {
         handle_message_tallied(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx, &mut self.gates)
             .await
             .into_iter()
@@ -68,7 +69,7 @@ impl Conn {
     }
 
     /// Publish `ev` and return its single answer.
-    async fn publish(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, ev: &Event) -> serde_json::Value {
+    async fn publish(&mut self, state: &Arc<AppState>, tx: &LiveSender, ev: &Event) -> serde_json::Value {
         let mut frames = self.send(state, tx, &event_frame(ev)).await;
         assert_eq!(frames.len(), 1, "one answer per EVENT: {frames:?}");
         frames.remove(0)

@@ -47,6 +47,7 @@ export function useRepostedEvent(repostEvent: NostrEvent): NostrEvent | null {
     const subId = subscriptionManager.subscribe({
       filters: [{ ids: [targetId] }],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
     });
 
     return () => {

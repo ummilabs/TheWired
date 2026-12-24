@@ -1,13 +1,12 @@
 import { useState, useMemo } from "react";
 import { Feather, Plus, Loader2, Music2 } from "lucide-react";
-import { useAppSelector, useAppDispatch } from "@/store/hooks";
+import { useAppSelector } from "@/store/hooks";
 import { useIsMine } from "./sharedKey/ownership";
-import { removeAnnotation } from "@/store/slices/musicSlice";
 import { AnnotationCard } from "./AnnotationCard";
 import { AnnotationComposer } from "./AnnotationComposer";
 import { useAnnotations } from "./useAnnotations";
-import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
+import { deleteNote } from "./annotationActions";
+import { isNoteVisibleTo } from "./releaseAccess";
 import type { MusicAnnotation } from "@/types/music";
 
 /** Track info for displaying per-track annotation groups */
@@ -37,7 +36,6 @@ export function AnnotationsPanel({
   compact,
   albumTracks,
 }: AnnotationsPanelProps) {
-  const dispatch = useAppDispatch();
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const isMine = useIsMine();
   const { annotations: visible, loading } = useAnnotations(targetRef);
@@ -52,9 +50,7 @@ export function AnnotationsPanel({
     if (!albumTracks?.length) return [];
     return albumTracks
       .map((track) => {
-        const anns = (allAnnotations[track.addressableId] ?? []).filter(
-          (a) => !a.isPrivate || a.authorPubkey === pubkey,
-        );
+        const anns = (allAnnotations[track.addressableId] ?? []).filter((a) => isNoteVisibleTo(a, pubkey));
         return { track, annotations: anns };
       })
       .filter((g) => g.annotations.length > 0);
@@ -72,17 +68,8 @@ export function AnnotationsPanel({
 
   const handleDelete = async (ann: MusicAnnotation) => {
     if (!pubkey) return;
-    // Optimistic UI removal
-    dispatch(removeAnnotation({
-      targetRef: ann.targetRef,
-      addressableId: ann.addressableId,
-    }));
-    // Publish NIP-09 deletion event
-    const unsigned = buildDeletionEvent(pubkey, {
-      addressableIds: [ann.addressableId],
-    });
     try {
-      await signAndPublish(unsigned);
+      await deleteNote(pubkey, ann);
     } catch {
       // Best-effort — annotation is already removed from UI
     }

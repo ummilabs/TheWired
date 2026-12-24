@@ -17,6 +17,7 @@ import {
   type ExternalMediaItem,
 } from "@/lib/content/musicEmbeds";
 import { releasedAt } from "@/features/music/releasedAt";
+import { isReleaseAllowedInSpace } from "@/features/music/releaseListing";
 
 export interface ShelfAttribution {
   pubkey: string;
@@ -114,17 +115,6 @@ export interface BuildShelfInput {
   /** The channel's space — a posted release must be allowed here (never
    *  private; a space-exclusive one must include this space). */
   spaceId?: string;
-}
-
-/** The `h`/visibility rule for a release on a shelf: never private or
- *  unlisted; space-exclusive only where the space is listed. */
-export function isReleaseAllowedInSpace(
-  item: Pick<MusicTrack | MusicAlbum, "visibility" | "spaceIds">,
-  spaceId: string | undefined,
-): boolean {
-  if (item.visibility === "private" || item.visibility === "local") return false;
-  if (item.visibility === "space") return !spaceId || item.spaceIds.includes(spaceId);
-  return true;
 }
 
 /** Merge both legs into keyed rows (insertion order; sort separately). */

@@ -17,8 +17,8 @@ import {
   pendingRefs,
   shelfTrackIds,
   sortShelfNewest,
-  isReleaseAllowedInSpace,
 } from "../shelf";
+import { isReleaseAllowedInSpace } from "../releaseListing";
 import { buildMusicChannelPost, buildMusicChannelPostEvent, releaseShareBlockReason } from "../musicChannelPost";
 import { matchMusicEmbed, externalMediaKey } from "@/lib/content/musicEmbeds";
 
@@ -164,8 +164,8 @@ describe("buildShelf", () => {
 
 describe("releaseShareBlockReason", () => {
   it("blocks private / local / other-space releases and allows public + this-space ones", () => {
-    expect(releaseShareBlockReason(track("p", { visibility: "private" }), SPACE)).toBe("private");
-    expect(releaseShareBlockReason(track("o", { visibility: "space", spaceId: "other" }), SPACE)).toBe("another space only");
+    expect(releaseShareBlockReason(track("p", { visibility: "private" }), SPACE)).toBe("This release is private");
+    expect(releaseShareBlockReason(track("o", { visibility: "space", spaceId: "other" }), SPACE)).toBe("Released to other spaces only");
     expect(releaseShareBlockReason(track("s", { visibility: "space", spaceId: SPACE }), SPACE)).toBeNull();
     expect(releaseShareBlockReason(track("pub"), SPACE)).toBeNull();
   });

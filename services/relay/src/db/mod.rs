@@ -4,9 +4,9 @@ pub mod dm_relay_list;
 pub mod event_store;
 pub mod group_store;
 pub mod membership_source;
+pub mod migrations;
 pub mod moderation;
 pub mod pool;
-pub mod space_membership;
 pub mod space_permissions;
 
 pub use backend::Db;

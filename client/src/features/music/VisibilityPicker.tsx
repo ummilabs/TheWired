@@ -2,6 +2,7 @@ import { Globe, Lock, Users, HardDrive } from "lucide-react";
 import type { MusicVisibility } from "@/types/music";
 import { useAppSelector } from "@/store/hooks";
 import { channelDisplayName } from "@/features/spaces/channelKinds";
+import { canReleaseInto } from "./releaseListing";
 
 interface VisibilityPickerProps {
   value: MusicVisibility;
@@ -12,6 +13,8 @@ interface VisibilityPickerProps {
   onChannelIdChange?: (id: string) => void;
   /** Restrict the choices (a shared project offers only public / private). */
   options?: readonly MusicVisibility[];
+  /** The release is published: keeping it on this device takes that down. */
+  published?: boolean;
 }
 
 /** Scopes a shared-project release may use: no `space` (the relay's h-gate
@@ -25,8 +28,12 @@ const OPTIONS: { value: MusicVisibility; label: string; desc: string; icon: type
   { value: "local", label: "Local", desc: "Stored on this device only", icon: HardDrive },
 ];
 
-export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, channelId, onChannelIdChange, options }: VisibilityPickerProps) {
+export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, channelId, onChannelIdChange, options, published }: VisibilityPickerProps) {
+  const pubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
+  const offered = spaces.filter((s) => canReleaseInto(s, pubkey));
+  // The release may already be in a space that isn't offered.
+  const elsewhere = spaceId && !offered.some((s) => s.id === spaceId);
   const allChannels = useAppSelector((s) => s.spaces.channels);
 
   // Get music channels for the selected space
@@ -62,6 +69,11 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
           );
         })}
       </div>
+      {value === "local" && published && (
+        <p role="status" className="mt-1 text-[10px] leading-snug text-muted">
+          What is published will be deleted, with its plays and earlier versions.
+        </p>
+      )}
       {value === "space" && (
         <>
           <select
@@ -73,12 +85,20 @@ export function VisibilityPicker({ value, onChange, spaceId, onSpaceIdChange, ch
             className="mt-2 w-full rounded-xl border border-border bg-field px-3 py-1.5 text-sm text-heading outline-none focus:border-primary/30"
           >
             <option value="">Select a space</option>
-            {spaces.map((s) => (
+            {elsewhere && (
+              <option value={spaceId}>{spaces.find((s) => s.id === spaceId)?.name ?? "A space you haven't joined"}</option>
+            )}
+            {offered.map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
               </option>
             ))}
           </select>
+          {elsewhere && (
+            <p role="status" className="mt-1 text-[10px] leading-snug text-muted">
+              You can&apos;t post music in this space now, so its relay may refuse the change.
+            </p>
+          )}
           {onChannelIdChange && musicChannels.length > 1 && (
             <select
               value={channelId ?? ""}

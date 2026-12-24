@@ -13,6 +13,8 @@ import {
   type RelayEvent,
   normalizeEvent,
   checkEventVisibility,
+  fetchLatestByAddressableId,
+  isEventVisibleTo,
   resolveVisibleChildTracks,
   isListedPublicMusic,
   hasProtectedVisibility,
@@ -54,9 +56,21 @@ async function guardUpload(
   return { quotaRemaining: quota.remaining, quotaRetryAfter: quota.retryAfter };
 }
 
+/** A release's `d` tag is taken as it is: it can be empty (a title without a
+ *  letter made one) or end in a space. server.ts limits its length. */
 const pubkeySlugParams = z.object({
   pubkey: hexId,
-  slug: nonEmptyString,
+  slug: z.string(),
+});
+
+/** Up to 20 hashes; the app also sends an empty list. */
+const fileList = z
+  .string()
+  .regex(/^([0-9a-f]{64}(,[0-9a-f]{64}){0,19})?$/)
+  .transform((list) => list.split(",").filter(Boolean));
+const deleteReleaseQuery = z.object({
+  keep: z.literal("all").or(fileList).optional(),
+  files: fileList.optional(),
 });
 
 const uploadsQuery = z.object({
@@ -85,7 +99,8 @@ const browseAlbumsQuery = z.object({
 });
 
 /** `<kind>:<pubkey>:<d>`: the address of the track played. Each one names
- *  counters kept in Redis, so it is bounded and checked against the relay. */
+ *  counters kept in Redis, so it is bounded, and only the address of a stored
+ *  track the listener may hear gets that far. */
 const playBody = z.object({
   trackId: z.string().regex(/^31683:[0-9a-f]{64}:[^\n]{0,256}$/),
 });
@@ -211,7 +226,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       // Enforce visibility access control
@@ -255,7 +270,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Playlist not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
@@ -293,7 +308,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
 
       // Enforce visibility access control
@@ -424,16 +439,6 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     return { data: results };
   });
 
-  // GET /music/underground -- TODO: Phase 4
-  server.get("/underground", async () => {
-    return { data: [] };
-  });
-
-  // GET /music/recommended -- TODO: Phase 5
-  server.get("/recommended", async () => {
-    return { data: [] };
-  });
-
   // POST /music/play -- Record a play
   server.post("/play", async (request, reply) => {
     const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
@@ -444,56 +449,46 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(playBody, request.body, reply);
     if (!body) return;
 
-    if (!(await musicService.trackAddressExists(body.trackId))) return { data: { recorded: false } };
+    // One answer for "no such track" and "not yours to hear", so a report
+    // cannot be used to find out which private addresses exist.
+    const track = await fetchLatestByAddressableId(body.trackId);
+    if (!track || !(await isEventVisibleTo(track, track.pubkey, pubkey))) {
+      return { data: { recorded: false } };
+    }
     const recorded = await musicService.recordPlay(body.trackId, pubkey);
     return { data: { recorded } };
   });
 
-  // DELETE /music/track/:pubkey/:slug -- Delete a track (owner only)
-  server.delete<{ Params: { pubkey: string; slug: string } }>(
-    "/track/:pubkey/:slug",
-    async (request, reply) => {
-      const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-      if (!authPubkey) {
-        return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-      }
-      const params = validate(pubkeySlugParams, request.params, reply);
-      if (!params) return;
+  // DELETE /music/{track,album}/:pubkey/:slug -- Delete a release (owner only).
+  // `?files=<sha256>,…` names files of it that the server may not know of, and
+  // `?keep=<sha256>,…` (or `all`) files to leave: ones the caller still uses in
+  // a draft or an encrypted private release, which the server cannot see.
+  // `wasPublic` tells whether other relays may hold a public version of it.
+  for (const [type, kind] of [["track", 31683], ["album", 33123]] as const) {
+    server.delete<{ Params: { pubkey: string; slug: string } }>(
+      `/${type}/:pubkey/:slug`,
+      async (request, reply) => {
+        const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
+        if (!authPubkey) {
+          return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+        }
+        const params = validate(pubkeySlugParams, request.params, reply);
+        if (!params) return;
+        const query = validate(deleteReleaseQuery, request.query, reply);
+        if (!query) return;
 
-      const { pubkey, slug } = params;
-      if (authPubkey !== pubkey) {
-        return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
-      }
-      const deleted = await musicService.deleteMusic(31683, pubkey, slug);
-      if (!deleted) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
-      }
-      return { data: { deleted: true } };
-    },
-  );
-
-  // DELETE /music/album/:pubkey/:slug -- Delete an album (owner only)
-  server.delete<{ Params: { pubkey: string; slug: string } }>(
-    "/album/:pubkey/:slug",
-    async (request, reply) => {
-      const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-      if (!authPubkey) {
-        return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-      }
-      const params = validate(pubkeySlugParams, request.params, reply);
-      if (!params) return;
-
-      const { pubkey, slug } = params;
-      if (authPubkey !== pubkey) {
-        return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
-      }
-      const deleted = await musicService.deleteMusic(33123, pubkey, slug);
-      if (!deleted) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
-      }
-      return { data: { deleted: true } };
-    },
-  );
+        const { pubkey, slug } = params;
+        if (authPubkey !== pubkey) {
+          return reply.status(403).send({ error: "Can only delete your own content", code: "FORBIDDEN" });
+        }
+        const deleted = await musicService.deleteMusic(kind, pubkey, slug, query);
+        if (!deleted) {
+          return reply.status(404).send({ error: `No such ${type}`, code: "NOT_FOUND" });
+        }
+        return { data: { deleted: true, wasPublic: deleted.wasPublic } };
+      },
+    );
+  }
 
   // ── Saved versions ───────────────────────────────────────────────────────
   // A fan records the version of a track/project they have; the ingester flags
@@ -674,7 +669,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
       )) as unknown as RelayEvent[];
 
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Track not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
       const event = rows[0];
 
@@ -758,7 +753,7 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
             LIMIT 1`,
       )) as unknown as RelayEvent[];
       if (rows.length === 0) {
-        return reply.status(404).send({ error: "Album not found", code: "NOT_FOUND" });
+        return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
       const event = rows[0];
       const isProtected =

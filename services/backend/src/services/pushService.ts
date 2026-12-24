@@ -95,6 +95,14 @@ const lastDmKey = (pubkey: string) => `notif:lastdm:${pubkey}`;
  *  relay. Stale or missing while dms flow = the wraps subscription is dead. */
 export const INGEST_LAST_WRAP_KEY = "ingest:lastwrap";
 
+/** How long "this account has (no) push target" is remembered. Most events
+ *  the planner sees tag people who never registered a phone or a browser,
+ *  and each of those must not cost a queue row and a dispatcher pass. Short,
+ *  and cleared when a device or subscription is added, so a first
+ *  registration is seen at once. */
+export const TARGETS_CACHE_SEC = 60;
+const targetsKey = (pubkey: string) => `notif:targets:${pubkey}`;
+
 /** Compare-and-delete: drop the remembered error only if it is still the
  *  record we judged, so a newer one written meanwhile survives. */
 const DELETE_IF_UNCHANGED_LUA = `
@@ -136,6 +144,15 @@ export function normalizeCaps(raw: readonly string[] | null | undefined): Device
   return DEVICE_CAPS.filter((cap) => raw.includes(cap));
 }
 
+/** A device or subscription was added: the cached "no target" is stale. */
+async function forgetTargets(pubkey: string): Promise<void> {
+  try {
+    await getRedis().del(targetsKey(pubkey));
+  } catch {
+    // the cache expires on its own
+  }
+}
+
 export const pushService = {
   // ── Web Push (desktop) ──
   /** Upsert on endpoint: a browser's subscription belongs to whoever is
@@ -144,7 +161,7 @@ export const pushService = {
    *  the endpoint is new (soft cap — count and insert don't race-proof each
    *  other). The endpoint has already passed isAllowedPushEndpoint. */
   async subscribe(pubkey: string, endpoint: string, keys: { p256dh: string; auth: string }): Promise<boolean> {
-    return db.transaction(async (tx) => {
+    const added = await db.transaction(async (tx) => {
       const others = await tx
         .select({ id: pushSubscriptions.id })
         .from(pushSubscriptions)
@@ -160,6 +177,10 @@ export const pushService = {
       });
       return true;
     });
+    // After the commit: before it, a reader could cache "no target" again
+    // from the old rows and hold this browser's pushes back for a minute.
+    if (added) await forgetTargets(pubkey);
+    return added;
   },
 
   async unsubscribe(pubkey: string, endpoint: string) {
@@ -226,7 +247,41 @@ export const pushService = {
         },
       })
       .returning({ id: pushDevices.id });
+    await forgetTargets(params.pubkey);
     return { id: rows[0]?.id ?? id };
+  },
+
+  /** Does this account have anywhere a push could go — a registered phone
+   *  or a browser subscription? Cached for TARGETS_CACHE_SEC; a failure to
+   *  read the cache or the tables answers yes (queue the row, as before). */
+  async hasTargets(pubkey: string): Promise<boolean> {
+    try {
+      const cached = await getRedis().get(targetsKey(pubkey));
+      if (cached === "1") return true;
+      if (cached === "0") return false;
+    } catch {
+      // no cache — ask the tables
+    }
+    try {
+      const [device] = await db
+        .select({ id: pushDevices.id })
+        .from(pushDevices)
+        .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")))
+        .limit(1);
+      let has = !!device;
+      if (!has) {
+        const [sub] = await db
+          .select({ id: pushSubscriptions.id })
+          .from(pushSubscriptions)
+          .where(eq(pushSubscriptions.pubkey, pubkey))
+          .limit(1);
+        has = !!sub;
+      }
+      await getRedis().set(targetsKey(pubkey), has ? "1" : "0", "EX", TARGETS_CACHE_SEC).catch(() => {});
+      return has;
+    } catch {
+      return true;
+    }
   },
 
   /** The app reported in (it left or returned to the foreground): what it
@@ -252,8 +307,12 @@ export const pushService = {
     return rows.length > 0;
   },
 
+  /** The account's devices this server can send to. */
   async devicesFor(pubkey: string) {
-    return db.select().from(pushDevices).where(eq(pushDevices.pubkey, pubkey));
+    return db
+      .select()
+      .from(pushDevices)
+      .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")));
   },
 
   /** The account a token is registered to, if any. */

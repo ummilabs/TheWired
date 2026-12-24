@@ -1,12 +1,14 @@
 import { APP_RELAY } from "./constants";
 import { EVENT_KINDS } from "../../types/nostr";
+import type { MusicVisibility } from "../../types/music";
 import { resolveRelaySet } from "@/features/spaces/relaySet";
 
 /**
  * Publish-side guard for protected ("gated") events — the client half of
  * docs/MUSIC_VISIBILITY.md. An event is gated when it carries a valued
  * `["h", <spaceId>]` tag (space-scoped) or a valued `["visibility", …]` tag
- * (private/unlisted). Such an event must never default to the user's public
+ * (private/unlisted), or is about a release that does (`inheritedScopeTags`).
+ * Such an event must never default to the user's public
  * write relays (relay.damus.io, nos.lol, …): the relays that enforce the gate
  * are the listed spaces' host relays (+ mirrors) and the app relay, so when a
  * caller passes no explicit targets those are what it goes to.
@@ -69,12 +71,54 @@ export function resolvePublishTargets(
   return gatedTargetRelays(tags, spaces);
 }
 
-/** Music kinds a dev build keeps on its own relay. */
-const DEV_LOCAL_KINDS = new Set<number>([
+/** The releases themselves: tracks, projects, folders. */
+export const RELEASE_KINDS: ReadonlySet<number> = new Set<number>([
   EVENT_KINDS.MUSIC_TRACK,
   EVENT_KINDS.MUSIC_ALBUM,
   EVENT_KINDS.MUSIC_PLAYLIST,
 ]);
+
+type Release = { visibility: MusicVisibility; spaceIds?: readonly string[] };
+type Releases = Record<string, Release>;
+
+/** The releases this device holds (the music slice), by address. */
+export interface KnownReleases {
+  tracks: Releases;
+  albums: Releases;
+  playlists: Releases;
+}
+
+/** The scope tags of a release; none when it is public, or not known. */
+export function scopeTagsOf(release: Release | undefined): string[][] {
+  if (release?.visibility === "private" || release?.visibility === "local") return [["visibility", release.visibility]];
+  if (release?.visibility === "space") return (release.spaceIds ?? []).map((id) => ["h", id]);
+  return [];
+}
+
+/** The same for the release at `address`. */
+export function releaseScopeTags(address: string, known: KnownReleases): string[][] {
+  return scopeTagsOf(known.tracks[address] ?? known.albums[address] ?? known.playlists[address]);
+}
+
+/**
+ * The scope an event takes over from the releases its `a` tags name. A note, a
+ * reaction or a deletion repeats the address of what it is about, so it goes no
+ * further than the release itself. A proposal or listen request (31685) is for
+ * the release's owner and is never broadcast, whatever this device knows of
+ * the release.
+ *
+ * Not for events that list releases: a release's own `a` tags are its project
+ * or its tracks, and the profile showcase (30078) leaves protected ones out.
+ */
+export function inheritedScopeTags(
+  kind: number,
+  tags: ReadonlyArray<ReadonlyArray<string>>,
+  known: KnownReleases,
+): string[][] {
+  if (RELEASE_KINDS.has(kind) || kind === EVENT_KINDS.APP_SPECIFIC_DATA) return [];
+  const scope = tags.flatMap((t) => (t[0] === "a" && t[1] ? releaseScopeTags(t[1], known) : []));
+  return kind === EVENT_KINDS.MUSIC_PROPOSAL ? [["visibility", "private"], ...scope] : scope;
+}
 
 /**
  * Where a dev build sends a public music event when the caller named no
@@ -84,5 +128,5 @@ const DEV_LOCAL_KINDS = new Set<number>([
  * builds keep the default write relays.
  */
 export function devLocalTargets(kind: number, isDev: boolean): string[] | undefined {
-  return isDev && DEV_LOCAL_KINDS.has(kind) ? [APP_RELAY] : undefined;
+  return isDev && RELEASE_KINDS.has(kind) ? [APP_RELAY] : undefined;
 }

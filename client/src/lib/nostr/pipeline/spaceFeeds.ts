@@ -4,6 +4,7 @@ import { indexSpaceFeed, removeEventFromAllSpaceFeeds } from "../../../store/sli
 import { trackFeedTimestamp } from "../../../store/slices/feedSlice";
 import { SPACE_CHANNEL_ROUTES } from "../../../features/spaces/spaceChannelRoutes";
 import { hasMediaUrls, hasEmbedUrls } from "../../media/mediaUrlParser";
+import { visibilityOf } from "../../../features/music/visibilityOf";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 
@@ -59,10 +60,7 @@ export function createSpaceFeedIndexer(ctx: PipelineContext, batching: Batching)
     // Skip private/unlisted music events from space feeds — they should only appear
     // via direct access (library, collaborator views), not in shared space channels
     if (event.kind === EVENT_KINDS.MUSIC_TRACK || event.kind === EVENT_KINDS.MUSIC_ALBUM) {
-      const hasPrivateTag = event.tags.some(
-        (t) => t[0] === "visibility" && (t[1] === "private" || t[1] === "unlisted"),
-      );
-      if (hasPrivateTag) return;
+      if (visibilityOf(event.tags) === "private") return;
       // Audio dropped into a note (`catalog:none`) stays with the note; it reaches
       // a shelf only through an explicit `channel` tag (soot placement parity).
       const offCatalog = event.tags.some((t) => t[0] === "catalog" && t[1] === "none");

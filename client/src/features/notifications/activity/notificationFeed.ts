@@ -5,12 +5,12 @@ import {
   setActivitySeenAt,
   type WatchEntry,
 } from "@/store/slices/notificationSlice";
+import { fetchPages, relaysAsked } from "@/lib/nostr/relayFetch";
 import { relayManager } from "@/lib/nostr/relayManager";
 import type { StampMap } from "@ishtarservices/core";
 import { subscriptionManager, type EoseInfo } from "@/lib/nostr/subscriptionManager";
 import { EVENT_KINDS, type NostrFilter } from "@/types/nostr";
 import { RELEASE_KINDS, releaseAddress } from "./classify";
-import { fetchPages, relaysAsked } from "./relayFetch";
 import { closeFeedWindow, markFeedCaughtUp, openFeedWindow } from "./feedWindow";
 import { replayEarly, resetActivity } from "./activityNotifications";
 import { primeSpacesThatListPosts, stopSpacePrimes } from "./spacePrime";
@@ -210,8 +210,8 @@ function listSubscription<T>(opts: {
   live: () => boolean;
 }): StandingSubscription {
   let subId: string | null = null;
-  // The relays the open subscription was sent to; null while there is
-  // nothing to ask for.
+  // The relays that were asked; null while there is nothing to ask for. One
+  // that hangs up and comes back is not new: relayManager sends it what is open.
   let reached: Set<string> | null = null;
   let caughtUp = false;
   const answered = (info: EoseInfo) => {
@@ -231,8 +231,8 @@ function listSubscription<T>(opts: {
       answered({ reason: "all-eose" });
       return;
     }
-    reached = new Set(relaysNow());
-    subId = subscriptionManager.subscribe({ filters, onEOSE: answered, timeoutMs: CATCH_UP_WAIT_MS });
+    reached = new Set([...(reached ?? []), ...relaysNow()]);
+    subId = subscriptionManager.subscribe({ filters, priority: "alert", onEOSE: answered, timeoutMs: CATCH_UP_WAIT_MS });
   };
   subscribe();
 

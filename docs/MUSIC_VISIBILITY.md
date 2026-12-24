@@ -14,9 +14,9 @@ A music event is in exactly one state, derived from its tags:
 | **public** | no `visibility` tag, no `h` tag | both clients |
 | **space** | `["h", <spaceId>]` (no `visibility` tag; optional `["channel", <id>]`) | both clients |
 | **space (multi)** | several `["h", <spaceId>]` tags — one per space the event is shared into (no `visibility` tag) | desktop (edits/moves preserve the set; the picker itself is single-select) |
-| **private** | `["visibility","private"]` | desktop (NIP-44-encrypted content + cleartext `d`/`p` tags), mobile (cleartext metadata tags) |
+| **private** | `["visibility","private"]` | desktop (NIP-44-encrypted content + cleartext `d`/`p` tags and file hashes), mobile (cleartext metadata tags) |
 | **unlisted** | `["visibility","unlisted"]` | treated exactly like private everywhere server-side |
-| **local** | never published (desktop-only `signAndSaveLocally`) | desktop |
+| **local** | `["visibility","local"]`; never published | desktop (a draft, kept on the computer it was made on) |
 
 Both the desktop encrypted form and mobile's cleartext form of `private` must
 stay supported: gates key on the *tags* (`visibility`, `h`, `p`), which are
@@ -82,7 +82,7 @@ Implementation notes:
 - **Albums (33123) never carry it**; tracks only.
 - This is unrelated to the legacy `["visibility","unlisted"]` state, which is
   treated as *private* everywhere server-side and which desktop's
-  `parseVisibility` maps to `private`. Do not merge the two concepts: a
+  `visibilityOf` reads as `private`. Do not merge the two concepts: a
   `visibility:unlisted` track is hidden from everyone but its grantees; a
   `catalog:none` track is public to everyone, just not catalogued.
 
@@ -198,14 +198,15 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/resolve/*` | 200 | 404 unless member/author | 404 unless author/grantee | 200 |
 | Album/playlist **child tracks** | included | dropped unless viewer authorized per child | dropped unless authorized | included |
 | Browse / search index (Meilisearch, trending) | indexed, one doc per address (§Search index) | **never indexed** (ingest, rebuild, and trending all exclude; a formerly-public version's doc is removed on privatize) | never indexed | indexed with `unlisted: true`; **filtered out** of browse/search/trending/listed-space music; not counted in genre/tag chips |
-| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or authorized NIP-98 pubkey; `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
+| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or a request signed by an authorized pubkey (NIP-98, or a Blossom `t=get` token naming this server); `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
 | HLS `/hls/<sha>/…` (master, playlists, segments) | 200 | 404 without valid `?tk=`; `private, max-age=86400` when served | same | 200 |
 | `GET /music/access` | `{gated:false}` | token minted for authorized viewers only, and only when the blob layer would serve that viewer the sha (see §Blob protection — an author cannot mint for a sha they did not upload) | same | `{gated:false}` |
 | `GET /music/insights/*` | 200 | 404 unless member/author/grantee; **404 when no current event exists** (fail closed) | 404 unless author/grantee | 200 |
 | `GET /music/revisions/*` | 200 | gated by the **current** version like `/music/resolve`: 404 unless member/author/grantee, 404 when no current event | same | 200 |
 | `GET /search` (events index: 1/9/22/30023/34236/30119) | indexed | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
-| Blossom `GET /list/:pubkey` | owner-only (NIP-98 pubkey must equal `:pubkey`); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
+| Blossom `GET /list/:pubkey` | owner-only (the request must be signed by `:pubkey`: NIP-98, or a Blossom `t=list` token naming this server); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
+| `GET /music/proposals/outgoing` | the caller's own proposals (the request must be signed by them). A listen request is listed once the artist has answered it: until then the list reads the same whether or not there is such a release | | | |
 | OG share pages (`thewired.app/music/*`) | full metadata | generic branded page — **no metadata, indistinguishable from a missing slug** | same | track page: full metadata; **absent from the catalog page** |
 
 ## Blob protection: deterministic per-sha semantics
@@ -223,9 +224,9 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
    must be authorized against **at least one** of them (author / granting p-tag
    / space membership).
 4. No owner-authored referencing events (just uploaded, or referenced only from
-   NIP-44-encrypted tags) → public by URL **as far as the music check goes**. In
-   that window the sha itself is the capability; desktop's encrypted-private
-   tracks rely on this (the backend cannot see their sha to gate it). A blob
+   NIP-44-encrypted details) → public by URL **as far as the music check goes**:
+   the sha itself is the capability. So an encrypted release names the hashes of
+   its files in clear tags (see "What an event says"). A blob
    uploaded *space-scoped* through BUD-02 (`h=<spaceId>`, `MEDIA_STORAGE.md`
    §3–4) is members-only from the moment it is uploaded: the blob layer's scope
    check gates it independently of this music check, and a music upload of the
@@ -258,33 +259,135 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 ## Client publishing rules (desktop)
 
+### Where events go
+
 - **Gated events never default to public relays.** `lib/nostr/publish.ts`
   routes any event carrying a valued `h` or `visibility` tag that was published
   without explicit targets to the app relay plus the listed spaces' host relay
   sets (`lib/nostr/gatedTargets.ts`); `features/music/spacePublish.ts` falls
   back to the app relay, never the default write relays, for a space the client
   no longer knows. soot applies the same rule (app relay + host fan-out).
-- **Republish paths thread the whole visibility set through**: `spaceIds`,
-  `channelId`, `sharingDisabled`, `inCatalog`, and for private events the
-  NIP-44 builder with the existing `collaborators`. Replace-audio, project edit
-  and collaborator edits were the paths that used to drop them.
+- **What names a protected release goes no further than the release.** A note,
+  reaction, repost, comment or deletion repeats the release's address in an `a`
+  tag, and the address alone says that the release exists. So an event without
+  explicit targets takes over the scope of the releases it names
+  (`inheritedScopeTags`). A kind-31685 proposal or listen request is for the
+  release's owner: it goes to the app relay, plus the relays of the release's
+  spaces, whether or not this device holds the release.
+- **Asking names it too.** A REQ or a lookup with a release's address goes to
+  `relaysForRelease(address)` (`lib/nostr/releaseRelays.ts`). For a release
+  this device doesn't hold that is the app relay alone, since it may be a
+  protected one.
+- **A deletion goes to our server first, then to the relays that have the
+  release** (`takeDown` in `features/music/useDeleteMusic.ts`). The server finds
+  the files of a release through the relay's copy of it, which the kind 5
+  removes. When the server fails, nothing is sent and the panel says so.
+- **Old copies.** A relay can still hold a version from when the release was
+  public, or in another space. `releaseDeletion.ts` asks the author's write
+  relays and the relays of their spaces for such versions, by author, so the
+  question names no release. It does so before a deletion is signed, and after
+  an edit of a release that isn't public (`deleteWiderCopies`). Only versions
+  with the author's valid signature count, since the deletion names them. A
+  relay that can't answer is taken to have what it was sent, as far as this
+  computer knows, and gets the kind 5 if it comes back while the app runs. A
+  shared project that stops being public also empties its key's kind 0, which
+  says its title, its cover and who started it.
+- **A kind 5 names a release only where it is known already.** Its address is
+  made from its title. The relays that have the release are told the address. A
+  relay that only has an old version is told the event id, and the address too if
+  that version was public. That can take a second signature. Everything is signed
+  before anything is deleted, so a signer that refuses changes nothing.
+- **A local release stays on its computer.** `signAndPublish` saves an event
+  tagged `["visibility","local"]` here instead of sending it, so whatever changes
+  a draft (the form, Move, new audio, a project's list) leaves it a draft. Each
+  version replaces the one before it. Publishing a draft (`drafts.ts`) signs a
+  new version without the tag, dated now. Deleting one tells nobody, unless a
+  relay still has a version of it that was published before. Drafts from before
+  the tag are known by the list of local event ids.
+- **Saving a published release as Local takes it down** (`keepOnlyHere`), in the
+  order of a deletion. The server keeps the files that the draft uses. The draft
+  is dated after the kind 5 and saved before it is sent, because a kind 5 removes
+  the versions up to its own date, here as well.
+- **A release no relay takes is said, not lost.** `publishOutbox.ts` sends it
+  again for a day, unless it has been changed or deleted since. After 10 seconds
+  without an OK, and when every relay it is for refuses it for good (`blocked:`,
+  `invalid:`), its author is told, with the relay's words.
+
+### What an event says
+
+- **The `d` of a release that isn't public is random** (`newReleaseSlug.ts`): a
+  slug of the title would put the title into every link, note and request. A
+  public release is named after its title, with a random ending when its author
+  has a release there already: the new one would replace it. An edit, and a form
+  that is sent again after an error, keep the `d` the release has.
+- **An edit keeps what it doesn't change** (`sharedKey/releaseEdit.ts`):
+  `spaceIds`, `channelId`, `sharingDisabled`, `inCatalog`, the audio's hash,
+  every member with their role, and the form. A private release written with
+  clear tags stays that way, because an app that doesn't know the encrypted form
+  would lose it. Only a release that was encrypted is encrypted again, with one
+  copy (`encrypted_content`) for each artist and member, the people its `p` tags
+  let in.
+- **An encrypted release names its files by type and hash**:
+  `["imeta", "m audio/flac", "x <sha256>"]` for the audio and
+  `["imeta", "m image/*", "x <sha256>"]` for the cover, after its other tags. The
+  server needs the hash to know whose file it is. The address, the size and the
+  duration are details, and stay encrypted; readers take everything from there
+  and ignore these tags.
+- **A list names only what its readers may know** (`releaseListing.ts`
+  `mayName`). Something public lists public releases only; something for spaces
+  lists what each of those spaces may see; something private lists anything.
+  That holds for a project's tracks, a track's project, a published folder and
+  the profile showcase. What may not be named is left out, and the form says so.
+  A project's form also offers to give its author's tracks the visibility chosen
+  for the project.
+- **An edit that narrows a release looks after the author's own events that name
+  it** (`projectTracks.ts`). A project that is for more people stops listing the
+  track, unless its author unticks that in the form. Tracks that stay for more
+  people than their project stop naming it. A published folder and the showcase
+  leave the release out the next time they are saved.
+- **Notes on a release (31686)** are for whoever the release is for, in the
+  release's channel if it has one, or for the author alone (kept on the device
+  and never sent). Only a note on a public release can be public or for another
+  space. The tags are in `docs/nips/NIP-XX-Music-Events.md` "Notes on a
+  release".
+
+### What leaves the audience
+
 - **Only public releases leave their audience**: Repost (kind 6 embeds the
-  whole event), Post with Note, and Share to Space (which mirrors the event
-  verbatim onto another host) are hidden and refused for `h` / private events.
-  Copy Link and Send to DM share only the address and stay available.
+  whole event) and Post with Note are hidden and refused for `h` / private
+  events. Copy Link and Send to DM share only the address and stay available.
+- **Share to Space** posts a members-only release only in the chat and music
+  channels of its own spaces, by address, and copies it nowhere. It is never
+  posted in a notes channel, because a kind-1 note is public. A public release
+  goes along to the space's host. The picker shows why a space can't have a
+  release (`musicChannelPost.ts` `releaseShareBlockReason`).
 - **Listen Together** sends a track's title, cover and media URLs only when
   every listener may see it: public always; space-scoped only inside a voice
   channel of one of its own spaces; private/unlisted/local never
   (`features/listenTogether/listenTogetherService.ts canShareTrackWithListeners`).
-- Moving a private track or into/out of a private project is refused until a
-  private-aware move exists (the cleartext rebuild would de-encrypt it).
+
+### Reading as someone it is for
+
+- **Audio** is read through `audioAddressFor(track)` (`audioAddress.ts`), for
+  playing, prefetching, waveforms, saving and exporting. It asks
+  `/music/access` for a protected track and answers null when this account may
+  not hear it. Its answer runs out, so it is never stored.
+- **Covers** are drawn with `Artwork` or `CoverImage` (`useCover.ts`), never
+  with a bare `<img>`. The cover of a release that isn't public is loaded with
+  the viewer's media grant (`docs/MEDIA_STORAGE.md` §4), for which the server
+  applies the same policy as `/music/access`. The grant is one signature a week
+  for all covers, where the access routes would take one for each.
+- **A space's shelf** asks the space's relay by `#h` as well as by author, so a
+  release for the space is found whoever made it. What is listed and counted is
+  what `isReleaseAllowedInSpace` allows.
 
 ## Known accepted gaps
 
 - Unpublished uploads are public-by-URL until an event references them (see §4
   above).
-- Desktop NIP-44 private tracks: the blob URL inside the encrypted content is
-  capability-by-obscurity; the backend cannot gate what it cannot see.
+- An encrypted release that doesn't name its files: the blob URL inside the
+  encrypted content is capability-by-obscurity; the backend cannot gate what it
+  cannot see. The next edit adds the hashes.
 - `visibility:unlisted` has no distinct behavior server-side; it is an alias of
   private until a product decision says otherwise.
 
@@ -319,4 +422,5 @@ exp? }` next to the audio token, and `GET /music/access/album/:pubkey/:slug`
 returns it for a project. A cover is minted only when the blob layer itself
 would serve the viewer; a cover hosted elsewhere (public Blossom) comes back
 `gated: false` with its plain URL. Clients should upload covers of protected
-releases here, not to a public host.
+releases here, not to a public host. A viewer's media grant works on the same
+URL (desktop uses that one, see "Client publishing rules").

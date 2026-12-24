@@ -152,6 +152,8 @@ describe("DELETE /account — the purge", () => {
     await getRedis().set(`notif:dm:${pk}`, "1");
     await getRedis().set(`notif:release:${pk}:31683:x:y`, "1");
     await getRedis().set(`listening_history:${pk}`, "1");
+    await getRedis().hset(`plays_today:${pk}`, "total", "1");
+    await getRedis().hset(`listen_request_waits:${pk}`, `31683:${other}:x`, "1");
     await getRedis().set(`notif:dm:${other}`, "1");
 
     // Identity
@@ -229,7 +231,8 @@ describe("DELETE /account — the purge", () => {
     expect(prefs.map((p) => p.pubkey)).toEqual([other]);
     expect(prefs[0].watchedPubkeys).toEqual([LUNA.pubkey]);
     expect(await db.select().from(watchedBy)).toEqual([{ authorPubkey: LUNA.pubkey, watcherPubkey: other }]);
-    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`, `listening_history:${pk}`)).toBe(0);
+    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`, `listening_history:${pk}`, `plays_today:${pk}`)).toBe(0);
+    expect(await getRedis().exists(`listen_request_waits:${pk}`)).toBe(0);
     expect(await getRedis().exists(`notif:dm:${other}`)).toBe(1);
 
     // Identity
@@ -389,6 +392,28 @@ describe("DELETE /account — the purge", () => {
     expect(row.status).toBe("complete");
     expect(await db.select().from(cachedProfiles)).toHaveLength(0);
     expect(await accountDeletionService.resumePending()).toBe(0);
+  });
+
+  it("a release's files go in the step for files, not with the release", async () => {
+    const audio = "c".repeat(64);
+    await insertRelayEvent(
+      finalizeEvent(
+        {
+          kind: 31683,
+          created_at: now() - 60,
+          content: "",
+          tags: [["d", "song"], ["title", "Song"], ["imeta", `url ${config.publicUrl}/${audio}`, `x ${audio}`]],
+        },
+        MARCUS.secretKey,
+      ),
+    );
+    await db.insert(blobs).values({ sha256: audio, size: 1, uploaded: now() - 90 });
+    await db.insert(blobOwners).values({ sha256: audio, pubkey: MARCUS.pubkey, uploadState: "neutral" });
+
+    await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    const [row] = await db.select().from(accountDeletions).where(eq(accountDeletions.pubkey, MARCUS.pubkey));
+    expect(row.steps).toMatchObject({ music: 1, blobs: 1 });
+    expect(await db.select().from(blobs)).toHaveLength(0);
   });
 
   it("ownedSpaces=orphan keeps the space for its remaining members, creator cleared", async () => {

@@ -179,6 +179,11 @@ export async function authorizeProtectedRefs(
   return false;
 }
 
+/** Drop a sha's cached status; call after someone uploads it. */
+export function invalidateBlobStatus(sha256: string): void {
+  cache.delete(sha256);
+}
+
 /** Test/ops hook: drop the protected-status cache (e.g. after visibility changes). */
 export function clearBlobAccessCache(): void {
   cache.clear();

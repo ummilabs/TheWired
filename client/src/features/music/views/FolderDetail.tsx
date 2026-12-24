@@ -25,6 +25,7 @@ import { useAudioPlayer } from "../useAudioPlayer";
 import { selectFolderMembers } from "../musicSelectors";
 import { buildMusicLink } from "../musicLinks";
 import { FolderNameModal } from "../FolderNameModal";
+import { CoverImage } from "../CoverImage";
 import { FolderCover } from "../FolderCover";
 import {
   deleteFolderById,
@@ -32,6 +33,7 @@ import {
   moveInFolder,
   moveInFolderToTop,
   publishFolderById,
+  publishableTracks,
   removeFromFolder,
   renameFolderById,
   setFolderPinnedById,
@@ -72,6 +74,7 @@ export function FolderDetail() {
     );
   }
 
+  const { leftOut } = publishableTracks(folder);
   const cover = folderCoverSeeds(folder, members).find((c) => c.uri)?.uri ?? null;
   const hasProjects = folder.itemIds.some((id) => id.startsWith("33123:"));
 
@@ -80,7 +83,9 @@ export function FolderDetail() {
     setError(null);
     try {
       const ok = kind === "publish" ? await publishFolderById(folder.id) : await unpublishFolderById(folder.id);
-      if (!ok && kind === "publish") setError("Nothing to publish yet — add a track or a project.");
+      if (!ok && kind === "publish") {
+        setError(leftOut > 0 ? "Nothing in this folder is public." : "Nothing to publish yet — add a track or a project.");
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't reach the relays.");
     } finally {
@@ -196,6 +201,12 @@ export function FolderDetail() {
               The music stays in your library{folder.publishedAs ? "; the published copy comes down" : ""}.
             </p>
           )}
+          {leftOut > 0 && (
+            <p className="mt-2 text-xs text-soft">
+              {leftOut} {leftOut === 1 ? "track isn't" : "tracks aren't"} public, so a published copy leaves{" "}
+              {leftOut === 1 ? "it" : "them"} out.
+            </p>
+          )}
           {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
         </div>
       </div>
@@ -218,7 +229,7 @@ export function FolderDetail() {
                       className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors hover:bg-surface"
                     >
                       {album.imageUrl ? (
-                        <img src={album.imageUrl} alt="" className="h-10 w-10 rounded object-cover" />
+                        <CoverImage src={album.imageUrl} alt="" className="h-10 w-10 rounded object-cover" />
                       ) : (
                         <div className="flex h-10 w-10 items-center justify-center rounded bg-card">
                           <Disc3 size={16} className="text-muted" />

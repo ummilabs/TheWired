@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router-dom";
 import { Bell, X, CheckCheck, Trash2, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { TimeAgo } from "@/components/ui/TimeAgo";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import {
   removeNotification,
@@ -154,8 +155,6 @@ function NotificationRow({
     }
   };
 
-  const timeAgo = formatTimeAgo(notification.timestamp);
-
   return (
     <div
       role="button"
@@ -187,7 +186,7 @@ function NotificationRow({
         </p>
         {text.body && <p className="mt-0.5 text-[11px] text-muted line-clamp-2">{text.body}</p>}
         <div className="mt-1 flex items-center gap-2">
-          <span className="text-[10px] text-faint">{timeAgo}</span>
+          <span className="text-[10px] text-faint"><TimeAgo at={notification.timestamp} format={formatTimeAgo} /></span>
           {showFollowBack && (
             <button
               onClick={handleFollowBack}
