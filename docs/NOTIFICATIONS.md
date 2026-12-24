@@ -98,7 +98,8 @@ and sounds. The bell and the icon still count what arrives.
   open in front of the person. A conversation left open while the window is
   hidden or another app is in front is not being looked at, so its messages
   are announced and count as unread; both clear when the person is back and
-  the list is at its end.
+  the list is at its end. An entry that shows the text of a disappearing
+  message carries its `expiresAt` and leaves the bell with it.
 - Music updates of saved items: unchanged.
 
 `notificationEvaluator.ts` (startup bundle) only decides whether an event may

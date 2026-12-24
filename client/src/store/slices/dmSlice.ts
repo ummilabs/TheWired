@@ -1,4 +1,4 @@
-import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
 import { summarizeContent } from "../../lib/content/contentPreview";
 import {
   emptyDMReadState,
@@ -108,10 +108,12 @@ export const MAX_PENDING_DM_CONTROL_SENDERS = 10;
 /** An edit or delete whose anchor message has not arrived yet (the wrap
  *  backlog is served in random order). Replayed by addDMMessage, persisted
  *  with the slice — unlike a reaction, a lost edit or delete is visible.
- *  `editedAt` is the time the edit was written (its rumor's created_at). */
-export type PendingDMControl =
-  | { type: "edit"; content: string; editedAt: number; sender: string }
-  | { type: "delete"; sender: string };
+ *  `editedAt` is the time the edit was written (its rumor's created_at),
+ *  `expiresAt` when the message it changes disappears. */
+export type PendingDMControl = { sender: string; expiresAt?: number } & (
+  | { type: "edit"; content: string; editedAt: number }
+  | { type: "delete" }
+);
 
 interface PendingDMReaction {
   emoji: string;
@@ -222,6 +224,11 @@ function truncatePreview(text: string, max = 50): string {
 function findAnchor(state: DMState, partnerPubkey: string, anchor: string): DMMessage | undefined {
   const msgs = state.messages[partnerPubkey];
   return msgs?.find((m) => m.rumorId === anchor) ?? msgs?.find((m) => m.wrapId === anchor);
+}
+
+/** Is this somebody else's message, newer than the read cursor? */
+function isUnread(state: DMState, conversationId: string, m: DMMessage, myPubkey: string): boolean {
+  return m.senderPubkey !== myPubkey && m.createdAt > (state.lastReadTimestamps[conversationId] ?? 0);
 }
 
 /** Drop the unsent changes this one makes moot: a delete all of them, an edit
@@ -335,12 +342,14 @@ function applyDMControl(msg: DMMessage, c: PendingDMControl): boolean {
   return true;
 }
 
-/** Keep the conversation-list preview in step with the latest visible message. */
-function refreshContactPreview(state: DMState, partnerPubkey: string): void {
+/** Keep the conversation-list preview in step with the latest visible message,
+ *  and empty when there is none. Returns the conversation's row. */
+function refreshContactPreview(state: DMState, partnerPubkey: string): DMContact | undefined {
   const contact = state.contacts.find((c) => c.pubkey === partnerPubkey);
   if (!contact) return;
-  const lastVisible = [...state.messages[partnerPubkey]].reverse().find((m) => !m.isDeleted);
-  if (lastVisible) contact.lastMessagePreview = truncatePreview(lastVisible.editedContent ?? lastVisible.content);
+  const last = [...state.messages[partnerPubkey]].reverse().find((m) => !m.isDeleted);
+  contact.lastMessagePreview = last ? truncatePreview(last.editedContent ?? last.content) : "";
+  return contact;
 }
 
 /** Shared body of reactDMMessage / removeDMReaction. */
@@ -477,12 +486,7 @@ export const dmSlice = createSlice({
         // Unread is what is newer than the read cursor, in the open conversation
         // too: only the view knows whether the message can be seen, and it says
         // so (markConversationRead).
-        if (!isOwnMessage) {
-          const lastRead = state.lastReadTimestamps[partnerPubkey];
-          if (!lastRead || message.createdAt > lastRead) {
-            contact.unreadCount += 1;
-          }
-        }
+        if (isUnread(state, partnerPubkey, message, myPubkey)) contact.unreadCount += 1;
         if (action.payload.room) {
           contact.isRoom = true;
           contact.participants = action.payload.room.participants;
@@ -492,13 +496,11 @@ export const dmSlice = createSlice({
         state.contacts.splice(contactIdx, 1);
         insertContactSorted(state.contacts, contact);
       } else {
-        const lastRead = state.lastReadTimestamps[partnerPubkey];
-        const isUnread = !isOwnMessage && (!lastRead || message.createdAt > lastRead);
         const newContact: DMContact = {
           pubkey: partnerPubkey,
           lastMessageAt: message.createdAt,
           lastMessagePreview: preview,
-          unreadCount: isUnread ? 1 : 0,
+          unreadCount: isUnread(state, partnerPubkey, message, myPubkey) ? 1 : 0,
         };
         if (action.payload.room) {
           newContact.isRoom = true;
@@ -567,16 +569,13 @@ export const dmSlice = createSlice({
       const { partnerPubkey, wrapId } = action.payload;
       const msgs = state.messages[partnerPubkey];
       if (!msgs) return;
-      state.messages[partnerPubkey] = msgs.filter((m) => m.wrapId !== wrapId);
+      const remaining = msgs.filter((m) => m.wrapId !== wrapId);
+      state.messages[partnerPubkey] = remaining;
 
-      // Update contact preview if we deleted the latest message
-      const remaining = state.messages[partnerPubkey];
-      const contact = state.contacts.find((c) => c.pubkey === partnerPubkey);
+      const contact = refreshContactPreview(state, partnerPubkey);
       if (contact && remaining.length > 0) {
-        const last = remaining[remaining.length - 1];
-        contact.lastMessageAt = last.createdAt;
-        contact.lastMessagePreview = truncatePreview(last.content);
-      } else if (contact && remaining.length === 0) {
+        contact.lastMessageAt = remaining[remaining.length - 1].createdAt;
+      } else if (contact) {
         // No messages left — remove the contact entirely
         state.contacts = state.contacts.filter((c) => c.pubkey !== partnerPubkey);
         delete state.messages[partnerPubkey];
@@ -598,16 +597,18 @@ export const dmSlice = createSlice({
         senderPubkey: string;
         /** The edit wrap's id, for at-most-once application. */
         wrapId?: string;
+        /** When the message it changes disappears. */
+        expiresAt?: number;
       }>,
     ) {
-      const { partnerPubkey, rumorId, newContent, editedAt, senderPubkey, wrapId } = action.payload;
+      const { partnerPubkey, rumorId, newContent, editedAt, senderPubkey, wrapId, expiresAt } = action.payload;
       // Dedup the edit wrap (no-op on the self-wrap echo of an optimistic edit).
       if (wrapId && !markWrapProcessed(state, wrapId)) return;
 
       const msg = findAnchor(state, partnerPubkey, rumorId);
       if (!msg) {
         // Anchor not here yet (backlog order is random): park it for addDMMessage.
-        bufferPendingControl(state, rumorId, { type: "edit", content: newContent, editedAt, sender: senderPubkey });
+        bufferPendingControl(state, rumorId, { type: "edit", content: newContent, editedAt, sender: senderPubkey, expiresAt });
         return;
       }
       // Apply only when the editor authored the target message.
@@ -826,22 +827,33 @@ export const dmSlice = createSlice({
       }
     },
 
-    /** Delete messages whose `expiration` has passed (disappearing messages, NIP-40). */
-    pruneExpiredDMs(state, action: PayloadAction<number>) {
-      const now = action.payload;
-      let changed = false;
-      for (const [conv, msgs] of Object.entries(state.messages)) {
-        const kept = msgs.filter((m) => !(m.expiresAt !== undefined && m.expiresAt <= now));
+    /** Disappearing messages whose time is up (docs/DM_WIRE_CONTRACT.md §5) go,
+     *  with every copy of their text here; the bell's entries go on the same
+     *  action. The conversation keeps its place in the list, emptied or not. */
+    pruneExpiredDMs(state, action: PayloadAction<{ now: number; myPubkey: string }>) {
+      const { now, myPubkey } = action.payload;
+      const stays = (x: { expiresAt?: number }) => (x.expiresAt ?? Infinity) > now;
+      // Looked for in the plain state: this runs all the time, over every
+      // message, and a draft makes a proxy of each one that is read.
+      const { messages, pendingControl } = original(state)!;
+      for (const [id, msgs] of Object.entries(messages)) {
+        // The time of a message that was not sent has not begun to run.
+        const kept = msgs.filter((m) => stays(m) || m.status === "failed");
         if (kept.length === msgs.length) continue;
-        changed = true;
-        state.messages[conv] = kept;
-        const contact = state.contacts.find((c) => c.pubkey === conv);
+        state.messages[id] = kept;
+        const contact = refreshContactPreview(state, id);
         if (contact) {
-          const last = [...kept].reverse().find((m) => !m.isDeleted);
-          contact.lastMessagePreview = last ? truncatePreview(last.editedContent ?? last.content) : "";
+          const unread = kept.filter((m) => isUnread(state, id, m, myPubkey)).length;
+          contact.unreadCount = Math.min(contact.unreadCount, unread);
         }
+        state.mutationCounter += 1;
       }
-      if (changed) state.mutationCounter += 1;
+      for (const [rumorId, parked] of Object.entries(pendingControl)) {
+        if (parked.every(stays)) continue;
+        state.pendingControl[rumorId] = parked.filter(stays);
+        if (!state.pendingControl[rumorId].length) delete state.pendingControl[rumorId];
+        state.mutationCounter += 1;
+      }
     },
 
     /** Create (or update) a room row before its first message arrives. */
@@ -915,13 +927,15 @@ export const dmSlice = createSlice({
               ...(m.status === "pending" && { status: "failed" as const }),
               ...(m.unsent && { unsent: m.unsent.map((c) => ({ ...c, failed: true })) }),
             }));
-          if (valid.length > 0) cleaned[pubkey] = valid;
+          // Empty is fine (all of it disappeared, or a room nobody has written
+          // in yet); a conversation of which nothing is readable is not one.
+          if (valid.length > 0 || msgs.length === 0) cleaned[pubkey] = valid;
         }
         state.messages = cleaned;
 
-        // Rebuild contacts to match cleaned messages (drop contacts with no valid messages)
+        // Rebuild contacts to match cleaned messages
         if (contacts) {
-          state.contacts = contacts.filter((c) => cleaned[c.pubkey]?.length);
+          state.contacts = contacts.filter((c) => cleaned[c.pubkey]);
         }
       } else if (contacts) {
         state.contacts = contacts;

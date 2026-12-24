@@ -3,10 +3,14 @@ import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { DMMessage } from "./DMMessage";
+import type { RetryChange } from "./DMUnsentChanges";
 import { DMInput } from "./DMInput";
 import { UnreadDivider } from "@/components/chat/UnreadDivider";
 import { useUnreadDividerFade } from "@/components/chat/useUnreadDividerFade";
 import { VirtualMessageList, type VirtualMessageListHandle } from "@/components/virtual/VirtualMessageList";
+import { isNearBottom } from "@/lib/virtual/bottomPin";
+import { windowInFront } from "@/lib/nostr/notificationEvaluator";
+import { useWindowInFront } from "@/hooks/useWindowInFront";
 import { useDMConversation } from "./useDMConversation";
 import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, retryDMChange, sendTyping, sendReceipt } from "./dmService";
 import { useFileUpload, type UploadedAttachment } from "@/hooks/useFileUpload";
@@ -14,12 +18,9 @@ import { useFriends } from "./useFriends";
 import { expireTyping } from "@/store/slices/dmSlice";
 import { Users } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
-import { useWindowInFront } from "@/hooks/useWindowInFront";
-import { isNearBottom } from "@/lib/virtual/bottomPin";
-import { windowInFront } from "@/lib/nostr/notificationEvaluator";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
-import type { DMMessage as DMMessageType, DMUnsentChange } from "@/store/slices/dmSlice";
+import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 import { markDMNotificationsRead } from "@/store/slices/notificationSlice";
 import { getDisplayName } from "./dmUtils";
 import { ArrowLeft, ChevronDown, Phone, Video, X, Pencil, ArrowDown, Reply, Search, Zap } from "lucide-react";
@@ -173,6 +174,14 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const { openZap } = useZap();
   const [editingMessage, setEditingMessage] = useState<DMMessageType | null>(null);
   const [replyTo, setReplyTo] = useState<DMMessageType | null>(null);
+  // Both hold a copy of the message, which goes when the message does. Before
+  // the paint: a conversation opened again must not show it once more.
+  useLayoutEffect(() => {
+    const ifHere = (held: DMMessageType | null) =>
+      held && messages.some((m) => m.wrapId === held.wrapId && !m.isDeleted) ? held : null;
+    setReplyTo(ifHere);
+    setEditingMessage(ifHere);
+  }, [messages, setReplyTo, setEditingMessage]);
 
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -309,8 +318,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   );
 
   /** Send a change to a message again that did not reach the other side. */
-  const handleRetryChange = useCallback(
-    async (message: DMMessageType, change: DMUnsentChange) => {
+  const handleRetryChange = useCallback<RetryChange>(
+    async (message, change) => {
       try {
         await retryDMChange(partnerPubkey, message.wrapId, change);
       } catch (err) {

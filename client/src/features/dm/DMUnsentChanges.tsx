@@ -1,5 +1,5 @@
 import { AlertCircle } from "lucide-react";
-import type { DMUnsentChange } from "@/store/slices/dmSlice";
+import type { DMMessage, DMUnsentChange } from "@/store/slices/dmSlice";
 
 const TEXT: Record<DMUnsentChange["type"], { label: string; title: string }> = {
   edit: { label: "Edit not sent", title: "No relay accepted it: the other side still sees the old text" },
@@ -8,18 +8,20 @@ const TEXT: Record<DMUnsentChange["type"], { label: string; title: string }> = {
   unreact: { label: "Reaction not removed", title: "No relay accepted it: the other side still sees the reaction" },
 };
 
+export type RetryChange = (message: DMMessage, change: DMUnsentChange) => void;
+
 /** Under a message: each change we made to it that did not go out, with a way
  *  to send it again. Nothing while a relay may still answer. */
 export function DMUnsentChanges({
-  changes,
+  message,
   onRetry,
   className = "",
 }: {
-  changes: readonly DMUnsentChange[] | undefined;
-  onRetry?: (change: DMUnsentChange) => void;
+  message: DMMessage;
+  onRetry?: RetryChange;
   className?: string;
 }) {
-  return changes
+  return message.unsent
     ?.filter((c) => c.failed)
     .map((change) => {
       const { label, title } = TEXT[change.type];
@@ -36,7 +38,7 @@ export function DMUnsentChanges({
           {onRetry && (
             <button
               type="button"
-              onClick={() => onRetry(change)}
+              onClick={() => onRetry(message, change)}
               aria-label={`Try again: ${label}`}
               className="text-muted underline hover:text-heading"
             >

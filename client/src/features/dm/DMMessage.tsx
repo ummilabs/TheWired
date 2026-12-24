@@ -2,6 +2,7 @@ import { useRef, useMemo, useState, useCallback, memo } from "react";
 import { SmilePlus, Check, CheckCheck, AlertTriangle, AlertCircle, Clock, Timer } from "lucide-react";
 import { DM_EDIT_WINDOW_SECONDS } from "@ishtarservices/shared-types";
 import { DMFileAttachment } from "./DMFileAttachment";
+import { DMUnsentChanges, type RetryChange } from "./DMUnsentChanges";
 import { RichContent } from "@/components/content/RichContent";
 import { Avatar } from "@/components/ui/Avatar";
 import { ReactionPicker } from "@/components/chat/ReactionPicker";
@@ -14,9 +15,8 @@ import { matchEmbed } from "@/lib/content/embedPatterns";
 import { parseContent } from "@/lib/content/parseContent";
 import { isMediaOnly, splitMessageSegments } from "@/lib/content/messageLayout";
 import { DMMessageContextMenu } from "./DMMessageContextMenu";
-import { DMUnsentChanges } from "./DMUnsentChanges";
 import { getDisplayName, resolveDMReplyTarget, dmReactionPills } from "./dmUtils";
-import type { DMMessage as DMMessageType, DMUnsentChange } from "@/store/slices/dmSlice";
+import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 
 const URL_RE = /https?:\/\/\S+/;
 
@@ -35,7 +35,7 @@ interface DMMessageProps {
   /** Send a failed own message again. */
   onResend?: (message: DMMessageType) => void;
   /** Send a change to this message again (edit, delete, reaction, its removal). */
-  onRetryChange?: (message: DMMessageType, change: DMUnsentChange) => void;
+  onRetryChange?: RetryChange;
   /** All messages in the conversation, for looking up reply targets */
   allMessages?: DMMessageType[];
   onJumpToMessage?: (wrapId: string) => void;
@@ -146,13 +146,7 @@ export const DMMessage = memo(function DMMessage({
   // Receipt / sync glyphs render even inside a grouped run (the time does not),
   // otherwise a read mark on the last message of a run is invisible.
   const hasStatusGlyph = isMe;
-  const unsentChanges = (
-    <DMUnsentChanges
-      changes={message.unsent}
-      onRetry={onRetryChange && ((change) => onRetryChange(message, change))}
-      className={isMe ? "justify-end" : ""}
-    />
-  );
+  const unsentChanges = <DMUnsentChanges message={message} onRetry={onRetryChange} className={isMe ? "justify-end" : ""} />;
 
   // Deleted message placeholder
   if (message.isDeleted) {

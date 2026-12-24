@@ -115,6 +115,7 @@ export function evaluateDMNotification(
   content: string,
   conversationId: string = senderPubkey,
   createdAt?: number,
+  expiresAt?: number,
 ): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
@@ -146,6 +147,7 @@ export function evaluateDMNotification(
       contextId: conversationId,
       timestamp: Date.now(),
       createdAt,
+      expiresAt,
     }),
   );
 }

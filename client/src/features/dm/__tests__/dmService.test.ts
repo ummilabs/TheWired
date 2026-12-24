@@ -342,6 +342,19 @@ describe("dmService — changes to a message are tracked", () => {
     expect(unsent()).toMatchObject([{ type, failed: true }]);
   });
 
+  it("one that was handed to no relay is marked at once, and our other devices are not told", async () => {
+    publishSpy.mockReturnValue(0);
+    selfAnswer = async () => null;
+    // The marks do not wait for a verdict: with no relay there is none to come.
+    relayAnswer = () => new Promise(() => {});
+    await editDM(PEER, TARGET, "fixed", recent());
+    await reactToDM(PEER, TARGET, "🔥");
+    await settle();
+    publishSpy.mockReturnValue(1);
+    expect(unsent()).toMatchObject([{ type: "edit", failed: true }, { type: "react", failed: true }]);
+    expect(outboxSpy).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["the signer answers", () => {}],
     ["the signer is gone", () => { throw new Error("signer went away"); }],
@@ -357,6 +370,21 @@ describe("dmService — changes to a message are tracked", () => {
     vi.restoreAllMocks();
     expect(store.getState().dm.pendingControl).toEqual({});
     expect(store.getState().dm.processedWrapIds).toEqual([]);
+  });
+
+  it.each(each)("%s: expires with the message it changes, whatever the conversation's timer says now", async (_type, change) => {
+    const expirations = () => [wrapOptsOf(wrapSpy)?.expiration, wrapOptsOf(selfWrapSpy)?.expiration];
+    store.dispatch(setConversationExpireAfter({ conversationId: PEER, seconds: 3600, now: 1 }));
+    await change.run();
+    expect(expirations()).toEqual([undefined, undefined]);
+
+    store.dispatch(resetAll());
+    store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+    const expiresAt = recent() + 86_400;
+    addTarget({ createdAt: recent(), reactions: { "👍": [ME] }, expiresAt });
+    selfWrapId = "w3".padEnd(64, "0");
+    await change.run();
+    expect(expirations()).toEqual([expiresAt, expiresAt]);
   });
 
   it("our own copy that the platform relay did not take goes to the outbox, and marks nothing", async () => {

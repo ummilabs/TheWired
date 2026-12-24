@@ -57,6 +57,7 @@ import {
   conversationExpireAfter,
   upsertRoom,
   type DMContact,
+  type DMMessage,
   type DMUnsentChange,
 } from "@/store/slices/dmSlice";
 import { setMuteList } from "@/store/slices/identitySlice";
@@ -83,6 +84,11 @@ function nowSec(): number {
 function roomOf(conversationId: string): DMContact | undefined {
   const c = store.getState().dm.contacts.find((c) => c.pubkey === conversationId);
   return c?.isRoom ? c : undefined;
+}
+
+/** The message a change points at, if it is still here. */
+function messageOf(conversationId: string, rumorId: string): DMMessage | undefined {
+  return store.getState().dm.messages[conversationId]?.find((m) => (m.rumorId ?? m.wrapId) === rumorId);
 }
 
 /** A "friend" for typing/receipt purposes: accepted request + followed. */
@@ -299,17 +305,25 @@ async function sendChange(
   change: Pick<DMUnsentChange, "type" | "emoji">,
   rumor: { content: string; tags: string[][]; kind?: number; createdAt?: number },
   /** Show it here. `wrapId` is the self-wrap's, so its echo counts as seen. */
-  apply: (by: { partnerPubkey: string; rumorId: string; wrapId?: string }, myPubkey: string, createdAt: number) => void,
+  apply: (
+    by: { partnerPubkey: string; rumorId: string; wrapId?: string; expiresAt?: number },
+    myPubkey: string,
+    createdAt: number,
+  ) => void,
 ): Promise<void> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
   const anchor = { partnerPubkey: target, rumorId };
   const createdAt = rumor.createdAt ?? nowSec();
+  // It expires with the message it changes, not by the conversation's timer:
+  // later, an edit would keep text on the relays that has disappeared; sooner,
+  // a device that syncs after it would show the message without it.
+  const expiresAt = messageOf(target, rumorId)?.expiresAt;
 
   let r: PublishResult | undefined;
   try {
-    r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, track: true });
+    r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, expiration: expiresAt, track: true });
   } catch (err) {
     console.error(`DM ${change.type} not sent:`, err);
   }
@@ -318,13 +332,16 @@ async function sendChange(
   if (store.getState().identity.pubkey !== myPubkey) return;
 
   const wrapId = r?.selfWrapId;
-  apply({ ...anchor, wrapId }, myPubkey, createdAt);
-  store.dispatch(dmChangeStarted({ ...anchor, change: r ? { ...change, wrapId } : { ...change, failed: true } }));
-  void r?.accepted?.then((relay) => {
-    store.dispatch(dmChangeSettled({ ...anchor, wrapId: r.selfWrapId, ok: relay !== null }));
+  apply({ ...anchor, wrapId, expiresAt }, myPubkey, createdAt);
+  // Handed to no relay of the other side, it has failed already: no answer
+  // will come, and our other devices should not be told of it either.
+  const out = r?.sent ? r : undefined;
+  store.dispatch(dmChangeStarted({ ...anchor, change: out ? { ...change, wrapId } : { ...change, failed: true } }));
+  void out?.accepted?.then((relay) => {
+    store.dispatch(dmChangeSettled({ ...anchor, wrapId: out.selfWrapId, ok: relay !== null }));
   });
-  void r?.selfAccepted?.then((relay) => {
-    if (relay === null && r.selfWrap) publishOutbox.record(r.selfWrap.event, [APP_RELAY_URL]);
+  void out?.selfAccepted?.then((relay) => {
+    if (relay === null && out.selfWrap) publishOutbox.record(out.selfWrap.event, [APP_RELAY_URL]);
   });
 }
 
@@ -469,7 +486,7 @@ export async function editDM(
 async function sendEdit(conversationId: string, rumorId: string, newContent: string): Promise<void> {
   // The newest edit stands everywhere, so this one is dated after the one it
   // replaces, whatever the clock of the device that one came from says.
-  const current = store.getState().dm.messages[conversationId]?.find((m) => (m.rumorId ?? m.wrapId) === rumorId);
+  const current = messageOf(conversationId, rumorId);
   await sendChange(
     conversationId,
     rumorId,
