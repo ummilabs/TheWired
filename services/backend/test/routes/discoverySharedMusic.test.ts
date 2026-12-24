@@ -237,8 +237,10 @@ describe("GET /discovery/spaces/music?source=shares", () => {
     const t = now();
     await seedShare({ by: MARCUS.pubkey, spaceId: "room-a", channelId: "a-music", addr: rel.addr, createdAt: t });
     await seedShare({ by: MARCUS.pubkey, spaceId: "room-b", channelId: "b-music", addr: rel.addr, createdAt: t - 50 });
-    const ban = (expiresAt: number | null) =>
-      db.insert(bans).values({ id: `${expiresAt}`, spaceId: "room-a", pubkey: MARCUS.pubkey, bannedBy: LUNA.pubkey, expiresAt });
+    const ban = async (expiresAt: number | null) => {
+      await db.delete(bans);
+      await db.insert(bans).values({ id: "ban", spaceId: "room-a", pubkey: MARCUS.pubkey, bannedBy: LUNA.pubkey, expiresAt });
+    };
 
     await ban(t - 10);
     expect((await shares()).tracks[0]).toMatchObject({ space: { id: "room-a" }, shareCount: 2 });
