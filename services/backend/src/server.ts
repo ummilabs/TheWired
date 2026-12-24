@@ -40,6 +40,7 @@ import { adminRoutes } from "./routes/admin.js";
 import { accountRoutes } from "./routes/account.js";
 import { mediaGrantRoutes } from "./routes/mediaGrant.js";
 import { authContext } from "./middleware/authContext.js";
+import { suspendedWriteGuard } from "./middleware/suspendedWriteGuard.js";
 import { errorHandler } from "./middleware/errorHandler.js";
 import { registerHttpMetrics } from "./middleware/httpMetrics.js";
 
@@ -100,6 +101,8 @@ export async function createServer() {
 
   // Global hooks
   server.addHook("onRequest", authContext);
+  // Suspended accounts read but don't write (after authContext: needs the pubkey).
+  server.addHook("onRequest", suspendedWriteGuard);
   // Request counters and timings. The metrics themselves are served by the
   // internal listener (metricsServer.ts), never by this server.
   registerHttpMetrics(server);

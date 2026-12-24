@@ -12,6 +12,7 @@ import { nanoid } from "../lib/id.js";
 import { verifyBlossomAuth } from "../middleware/blossomAuth.js";
 import { authorizeBlobRead, invalidateBlobScope } from "../services/blobReadAccess.js";
 import { isDenylisted, recordBlobOwner } from "../services/blobStore.js";
+import { suspensionService } from "../services/suspensionService.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { blobDescriptorUrl, blobServePolicy, OCTET_STREAM, sniffBlobType } from "../lib/blobMime.js";
 import { recordUploadBytes, takeUploadSlot, uploadQuota } from "../lib/uploadGuard.js";
@@ -255,6 +256,11 @@ export async function blossomRoutes(server: FastifyInstance) {
     }
 
     const pubkey = auth.pubkey;
+    // Signed by a Blossom event rather than at the gateway, so the global
+    // guard (middleware/suspendedWriteGuard.ts) never saw who this is.
+    if ((await suspensionService.modeOf(pubkey)) === "suspended") {
+      return reply.status(403).header("X-Reason", "Account suspended").send({ error: "account_suspended" });
+    }
     const spaceId = auth.hTags[0] ?? null;
     const declaredHash = request.headers["x-sha-256"] as string | undefined;
 

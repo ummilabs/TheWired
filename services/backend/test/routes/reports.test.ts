@@ -290,7 +290,9 @@ describe("operator notification", () => {
       expect(q.type).toBe("report");
       expect(q.url).toBe(`soot://admin/reports/${report.id}`);
       expect(q.collapseKey).toBe("report");
-      expect(JSON.parse(q.data!)).toEqual({ reportId: report.id });
+      // Which signed-in account it is for: a phone can hold several, and only
+      // an admin one can open the report.
+      expect(JSON.parse(q.data!)).toEqual({ reportId: report.id, recipient: q.pubkey });
       // Expo/APNs read the payload: no reporter, no target, no note.
       const visible = `${q.title} ${q.body} ${q.data}`;
       expect(visible).not.toContain(LUNA.pubkey);

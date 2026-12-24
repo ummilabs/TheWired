@@ -45,7 +45,8 @@ export const reports = appSchema.table("reports", {
   /** The kind-1984 id for nostr reports (unique: re-ingest is a no-op). */
   reportEventId: text("report_event_id").unique(),
   status: text("status").$type<ReportStatus>().notNull().default("open"),
-  /** The last action taken (dismiss | remove_event | remove_music | suspend_pubkey | escalate). */
+  /** The last action taken (REPORT_ACTIONS), or why the system closed it:
+   *  foreign | reporter_limit | already_suspended. */
   resolution: text("resolution"),
   resolutionNote: text("resolution_note"),
   resolvedBy: text("resolved_by"),

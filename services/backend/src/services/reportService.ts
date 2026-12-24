@@ -19,8 +19,9 @@ import {
 } from "./platformModeration.js";
 import { notifyNewReport } from "./reportNotifier.js";
 import { suspensionService } from "./suspensionService.js";
-import { classifyOrigin, isAppUser, reporterFootprint } from "./reportFootprint.js";
+import { accountFootprint, alreadyAnswered, classifyOrigin, isAppUser, reporterFootprint } from "./reportFootprint.js";
 import {
+  ALREADY_ANSWERED_RESOLUTION,
   FOREIGN_RESOLUTION,
   REPORTER_LIMIT_RESOLUTION,
   SYSTEM_ACTOR,
@@ -28,7 +29,7 @@ import {
 } from "../lib/reports/foreignReport.js";
 
 /** Re-exported for the CLI and tests; defined beside the classifier. */
-export { FOREIGN_RESOLUTION, REPORTER_LIMIT_RESOLUTION, SYSTEM_ACTOR };
+export { ALREADY_ANSWERED_RESOLUTION, FOREIGN_RESOLUTION, REPORTER_LIMIT_RESOLUTION, SYSTEM_ACTOR };
 
 /** A stored row as the classifier's input (the backfill re-judges rows). */
 function rowToInput(r: ReportRow): ReportInput {
@@ -98,6 +99,34 @@ export interface ReporterDTO {
   reportsFiledLast24h: number;
   reportsDismissedAsForeign: number;
   reportsActioned: number;
+}
+
+/**
+ * Where the reported post is, for the reviewer. Without it a report whose post
+ * never reached this server looks the same as one whose post was taken down:
+ *  - `here`     stored on this relay (`target.event`);
+ *  - `removed`  an operator took it down (`target.event` is the kept copy);
+ *  - `deleted`  its author or a space's moderator deleted it;
+ *  - `absent`   never stored here, or expired.
+ * Absent from the response when the report names no post, or one that can't be
+ * read (a message).
+ */
+export type PostPresence = "here" | "removed" | "deleted" | "absent";
+
+/** What this server holds on the reported account. */
+export interface TargetAccountDTO {
+  appUser: boolean;
+  firstSeenAt: string | null;
+  spacesJoined: number;
+  postsHere: number;
+}
+
+/** Did its author, or a moderator of its space, delete this event? */
+async function wasDeleted(eventId: string): Promise<boolean> {
+  const rows = (await db.execute(
+    sql`SELECT 1 FROM relay.deleted_events WHERE event_id = ${eventId} LIMIT 1`,
+  )) as unknown as unknown[];
+  return rows.length > 0;
 }
 
 async function reporterContext(pubkey: string): Promise<ReporterDTO> {
@@ -242,11 +271,17 @@ export const reportService = {
       if (existing) return { limited: false, report: existing, created: false, notified: NOT_NOTIFIED };
       if (input.source === "http") return { limited: true, report: null, created: false, notified: NOT_NOTIFIED };
     }
+    // An account that is already suspended keeps being reported from other
+    // relays. With nothing of the report's left here, it is answered already.
+    const answered = !foreign && !limited && (await alreadyAnswered(input));
+    const bySystem = { resolvedBy: SYSTEM_ACTOR, resolvedAt: new Date() };
     const closed = foreign
-      ? { status: "dismissed" as const, resolution: FOREIGN_RESOLUTION, resolvedBy: SYSTEM_ACTOR, resolvedAt: new Date() }
+      ? { status: "dismissed" as const, resolution: FOREIGN_RESOLUTION, ...bySystem }
       : limited
-        ? { status: "dismissed" as const, resolution: REPORTER_LIMIT_RESOLUTION, resolvedBy: SYSTEM_ACTOR, resolvedAt: new Date() }
-        : {};
+        ? { status: "dismissed" as const, resolution: REPORTER_LIMIT_RESOLUTION, ...bySystem }
+        : answered
+          ? { status: "actioned" as const, resolution: ALREADY_ANSWERED_RESOLUTION, ...bySystem }
+          : {};
     const inserted = await db
       .insert(reports)
       .values({
@@ -271,7 +306,7 @@ export const reportService = {
 
     if (inserted[0]) {
       const report = inserted[0];
-      if (foreign) return { limited: false, report, created: true, notified: NOT_NOTIFIED };
+      if (foreign || answered) return { limited: false, report, created: true, notified: NOT_NOTIFIED };
       if (limited) return { limited: true, report, created: true, notified: NOT_NOTIFIED };
       const notified = notifyNewReport(report).catch((err) => {
         console.error("[reports] notify failed:", (err as Error).message);
@@ -290,16 +325,17 @@ export const reportService = {
   },
 
   /**
-   * Re-judge the OPEN relay-sourced reports with the current footprint and
-   * close the foreign ones (dismissed, resolution "foreign"). For the queue
-   * that filled up before classification existed. `apply: false` only
-   * reports what would close.
+   * Re-judge the OPEN relay-sourced reports by today's rules and close the ones
+   * that would not be open if they arrived now: the foreign ones (dismissed,
+   * resolution "foreign") and those about an account that has been suspended
+   * since (actioned, "already_suspended"). For a queue that filled up before
+   * the rules existed or changed. `apply: false` only reports what would close.
    */
   async triageOpenForeign(opts: {
     apply: boolean;
     actor: string;
     classify?: (input: ReportInput) => Promise<OriginVerdict>;
-  }): Promise<{ checked: number; foreign: string[]; closed: number }> {
+  }): Promise<{ checked: number; foreign: string[]; answered: string[]; closed: number }> {
     const classify = opts.classify ?? classifyOrigin;
     const open = await db
       .select()
@@ -307,17 +343,20 @@ export const reportService = {
       .where(and(eq(reports.status, "open"), eq(reports.source, "nostr")))
       .orderBy(desc(reports.createdAt), desc(reports.id));
     const foreign: string[] = [];
+    const answered: string[] = [];
     let closed = 0;
     for (const row of open) {
-      const verdict = await classify(rowToInput(row));
-      if (verdict.origin !== "foreign") continue;
-      foreign.push(row.id);
+      const input = rowToInput(row);
+      const verdict = await classify(input);
+      const isForeign = verdict.origin === "foreign";
+      if (!isForeign && !(await alreadyAnswered(input))) continue;
+      (isForeign ? foreign : answered).push(row.id);
       if (!opts.apply) continue;
       const updated = await db
         .update(reports)
         .set({
-          status: "dismissed",
-          resolution: FOREIGN_RESOLUTION,
+          status: isForeign ? "dismissed" : "actioned",
+          resolution: isForeign ? FOREIGN_RESOLUTION : ALREADY_ANSWERED_RESOLUTION,
           resolvedBy: opts.actor,
           resolvedAt: new Date(),
           triage: { ...(row.triage ?? {}), origin: verdict.origin, signals: verdict.signals },
@@ -327,14 +366,14 @@ export const reportService = {
         .returning({ id: reports.id });
       if (updated.length === 0) continue;
       closed += 1;
-      await logPlatformAudit(opts.actor, "report_foreign", row.targetPubkey, {
+      await logPlatformAudit(opts.actor, isForeign ? "report_foreign" : "report_already_suspended", row.targetPubkey, {
         reportId: row.id,
         category: row.category,
         targetType: row.targetType,
         signals: verdict.signals,
       });
     }
-    return { checked: open.length, foreign, closed };
+    return { checked: open.length, foreign, answered, closed };
   },
 
   async get(id: string): Promise<ReportRow | null> {
@@ -373,15 +412,18 @@ export const reportService = {
    *  the reporter's own footprint (`reporter`, omitted for a guest). */
   async detail(row: ReportRow): Promise<{ report: ReportDTO; target: Record<string, unknown>; reporter?: ReporterDTO }> {
     let event: RelayEventRow | null = null;
-    let removed = false;
+    let presence: PostPresence | undefined;
     if (row.targetType !== "dm" && (row.targetEventId || row.targetCoordinate)) {
       if (row.targetEventId) event = await getRelayEvent(row.targetEventId);
       if (!event && row.targetCoordinate) event = await getEventByCoordinate(row.targetCoordinate);
+      presence = event ? "here" : "absent";
       if (!event && row.targetEventId) {
         const tomb = await getTombstone(row.targetEventId);
         if (tomb && !tomb.restored) {
-          removed = true;
+          presence = "removed";
           event = tomb.event;
+        } else if (await wasDeleted(row.targetEventId)) {
+          presence = "deleted";
         }
       }
     }
@@ -429,9 +471,13 @@ export const reportService = {
 
     const target: Record<string, unknown> = { priorReports, distinctReporters };
     if (event) target.event = event;
-    if (removed) target.removed = true;
+    if (presence) target.presence = presence;
+    if (presence === "removed") target.removed = true;
     if (profile) target.profile = profile;
     if (pubkey) {
+      const { firstSeenAt, ...held } = await accountFootprint(pubkey);
+      const account: TargetAccountDTO = { ...held, firstSeenAt: firstSeenAt ? firstSeenAt.toISOString() : null };
+      target.account = account;
       const mode = await suspensionService.modeOf(pubkey);
       // `suspended` keeps its original meaning for soot's inbox (hidden from
       // the API); `suspensionMode` says which tier.
@@ -452,14 +498,17 @@ export const reportService = {
    *  - an actioned report can take another action (remove, then suspend), but
    *    cannot be dismissed (409 REPORT_ACTIONED);
    *  - `resolution` echoes the last action string.
-   * remove_* / suspend_pubkey also close the other open reports on the same
-   * target with the same resolution.
+   * remove_* / suspend_pubkey / shadow_pubkey also close the other open reports
+   * they answer, with the same resolution. `opts.all` does the same for a
+   * dismissal: every open report about that account (or that post, when the
+   * report names no account).
    */
   async resolve(
     id: string,
     action: ReportAction,
     actor: string,
     note?: string | null,
+    opts: { all?: boolean } = {},
   ): Promise<
     | { ok: true; report: ReportRow; siblings: number; detail?: Record<string, unknown> }
     | { ok: false; status: number; code: string; error: string }
@@ -476,6 +525,7 @@ export const reportService = {
     const ctx: ActionContext = { actor, reportId: row.id, note: note ?? null };
     const detail: Record<string, unknown> = {};
     let siblingScope: ReturnType<typeof sql> | null = null;
+    let siblings = 0;
 
     switch (action) {
       case "dismiss":
@@ -487,6 +537,15 @@ export const reportService = {
           targetEventId: row.targetEventId ?? undefined,
           note: note ?? undefined,
         });
+        if (opts.all && action === "dismiss") {
+          siblingScope = row.targetPubkey
+            ? sql`target_pubkey = ${row.targetPubkey}`
+            : row.targetEventId
+              ? sql`target_event_id = ${row.targetEventId}`
+              : row.targetCoordinate
+                ? sql`target_coordinate = ${row.targetCoordinate}`
+                : null;
+        }
         break;
       case "remove_event":
       case "remove_music": {
@@ -519,9 +578,12 @@ export const reportService = {
         if (!pubkey) {
           return { ok: false, status: 400, code: "NO_TARGET_ACCOUNT", error: "This report does not name an account" };
         }
-        await suspendPubkey(pubkey, ctx, action === "shadow_pubkey" ? "shadowed" : "suspended");
+        const result = await suspendPubkey(pubkey, ctx, action === "shadow_pubkey" ? "shadowed" : "suspended");
+        if (!result.ok) {
+          return { ok: false, status: 409, code: result.code, error: "An admin account can't be suspended" };
+        }
         detail[action === "shadow_pubkey" ? "shadowed" : "suspended"] = pubkey;
-        siblingScope = sql`target_pubkey = ${pubkey}`;
+        siblings = result.closedReports;
         break;
       }
     }
@@ -533,11 +595,10 @@ export const reportService = {
       .where(eq(reports.id, row.id))
       .returning();
 
-    let siblings = 0;
     if (siblingScope) {
       const closed = (await db.execute(
         sql`UPDATE app.reports
-            SET status = 'actioned', resolution = ${action}, resolved_by = ${actor}, resolved_at = NOW(),
+            SET status = ${status}, resolution = ${action}, resolved_by = ${actor}, resolved_at = NOW(),
                 resolution_note = ${`via report ${row.id}`}
             WHERE status = 'open' AND id <> ${row.id} AND ${siblingScope}
             RETURNING id`,

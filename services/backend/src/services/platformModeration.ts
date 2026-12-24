@@ -8,6 +8,8 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
+import { voiceModeration } from "./voiceModeration.js";
+import { isPlatformAdmin } from "../lib/authz.js";
 import { purgeAndDenylistBlobs } from "./blobStore.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
 
@@ -24,7 +26,11 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  *                  plays, counts) + tombstones. The event is restorable, the
  *                  deleted audio is not.
  *   suspend_pubkey relay.suspended_pubkeys (the relay refuses writes) + hidden
- *                  from API responses. Reversible: `liftSuspension`.
+ *                  from API responses, refused API writes
+ *                  (middleware/suspendedWriteGuard.ts) and taken out of voice.
+ *                  Reversible: `liftSuspension`.
+ *   shadow_pubkey  the soft tier: the account keeps posting and is not told,
+ *                  but only it sees its posts. Reversible the same way.
  *
  * The relay owns relay.tombstones / relay.suspended_pubkeys (relay migration
  * 006) and enforces them on its write path; deploy the relay first.
@@ -252,18 +258,25 @@ export async function removeMusic(
   return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true };
 }
 
+export type SuspendResult = { ok: true; closedReports: number } | { ok: false; code: "TARGET_IS_ADMIN" };
+
 /**
  * Suspend an account: the relay refuses its writes, the API hides it. With
  * `mode = "shadowed"` the relay keeps accepting its writes but serves them
  * only to the author (relay migration 008), and the API hides it the same
  * way — the account is not told. Re-running with the other mode switches
  * tiers in place.
+ *
+ * Every open report about the account is answered by this, so they close with
+ * it. An admin account is refused: one admin must not be able to lock out
+ * another (take it off ADMIN_PUBKEYS first).
  */
 export async function suspendPubkey(
   pubkey: string,
   ctx: ActionContext,
   mode: SuspensionMode = "suspended",
-): Promise<void> {
+): Promise<SuspendResult> {
+  if (isPlatformAdmin(pubkey)) return { ok: false, code: "TARGET_IS_ADMIN" };
   await db.execute(
     sql`INSERT INTO relay.suspended_pubkeys (pubkey, reason, report_id, suspended_by, mode)
         VALUES (${pubkey}, ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor}, ${mode})
@@ -273,11 +286,33 @@ export async function suspendPubkey(
               report_id = EXCLUDED.report_id, mode = EXCLUDED.mode`,
   );
   suspensionService.invalidate();
+  // Not for a shadow: being thrown out of a call would tell them.
+  if (mode === "suspended") voiceModeration.removeEverywhere(pubkey);
   await suspensionService.purgeSearchDocs(pubkey);
+  const closedReports = await closeOpenReportsAbout(pubkey, mode, ctx);
   await logPlatformAudit(ctx.actor, mode === "shadowed" ? "report_shadow_pubkey" : "report_suspend_pubkey", pubkey, {
     reportId: ctx.reportId,
     note: ctx.note ?? undefined,
+    closedReports: closedReports > 0 ? closedReports : undefined,
   });
+  return { ok: true, closedReports };
+}
+
+/** Close every other open report about an account or anything it posted. */
+async function closeOpenReportsAbout(pubkey: string, mode: SuspensionMode, ctx: ActionContext): Promise<number> {
+  const closed = (await db.execute(
+    sql`UPDATE app.reports
+        SET status = 'actioned', resolution = ${mode === "shadowed" ? "shadow_pubkey" : "suspend_pubkey"},
+            resolved_by = ${ctx.actor}, resolved_at = NOW(),
+            resolution_note = ${ctx.reportId ? `via report ${ctx.reportId}` : "the account was actioned"}
+        WHERE status = 'open' AND id <> ${ctx.reportId ?? ""}
+          AND (target_pubkey = ${pubkey}
+               OR (target_pubkey IS NULL
+                   AND (split_part(COALESCE(target_coordinate, ''), ':', 2) = ${pubkey}
+                        OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}))))
+        RETURNING id`,
+  )) as unknown as unknown[];
+  return closed.length;
 }
 
 /** Lift a suspension or a shadow. False when the pubkey had neither. */

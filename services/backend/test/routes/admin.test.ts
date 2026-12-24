@@ -5,7 +5,11 @@
  *   GET  /admin/reports/:id               → { report, target: { event?, profile?, priorReports }, reporter? }
  *   POST /admin/reports/:id/resolve       → { report }  (resolution echoes the action)
  * plus the actions' effects (tombstone + delete, deleteMusic, suspension,
- * API hiding), sibling closing, the audit trail, and both reversals.
+ * API hiding), sibling closing, the audit trail, and both reversals; and the
+ * three lists of what is in force and what was done:
+ *   GET  /admin/suspensions?mode=         → { suspensions, nextCursor }
+ *   GET  /admin/removals                  → { removals, nextCursor }
+ *   GET  /admin/audit-log?action=&target=&actor= → { entries, nextCursor }
  *
  * Harness TRUNCATEs app.* between tests; relay.* rows are cleaned here.
  */
@@ -177,6 +181,45 @@ describe("GET /admin/reports/:id", () => {
     expect((await server.inject({ method: "GET", url: "/admin/reports/bad%20id", headers: asAdmin })).statusCode).toBe(400);
   });
 
+  it("says where the reported post is, and what this server holds on its author", async () => {
+    const at = Math.floor(Date.UTC(2025, 4, 6) / 1000);
+    const [here, removed, deleted] = ["here", "removed", "deleted"].map((c, i) => note(c, MARCUS.secretKey, at + i));
+    for (const ev of [here, removed, deleted]) await insertRelayEvent(ev);
+    const target = async (over: Partial<ReportInput>, reporter = SAGE.pubkey) => {
+      const r = await file({ reporterPubkey: reporter, ...over });
+      const res = await server.inject({ method: "GET", url: `/admin/reports/${r.id}`, headers: asAdmin });
+      return res.json().data.target;
+    };
+    const account = { appUser: false, firstSeenAt: new Date(at * 1000).toISOString(), spacesJoined: 0 };
+
+    const first = await target({ targetEventId: here.id });
+    expect(first).toMatchObject({ presence: "here", event: { content: "here" }, account: { ...account, postsHere: 3 } });
+    expect(first).not.toHaveProperty("removed");
+
+    // Its author, or a moderator of its space, deleted it.
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${deleted.id}`);
+    await db.execute(sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${deleted.id}, ${MARCUS.pubkey}, ${MARCUS.pubkey})`);
+    const gone = await target({ targetEventId: deleted.id });
+    expect(gone).toMatchObject({ presence: "deleted", account: { ...account, postsHere: 2 } });
+    expect(gone).not.toHaveProperty("event");
+    await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id = ${deleted.id}`);
+
+    // We took it down: the kept copy is shown.
+    const r = await file({ reporterPubkey: LUNA.pubkey, targetEventId: removed.id });
+    await resolve(r.id, "remove_event");
+    expect(await target({ targetEventId: removed.id })).toMatchObject({ presence: "removed", removed: true, event: { content: "removed" } });
+
+    // Reported on another relay: it never reached this one.
+    const absent = await target({ targetEventId: "e7".repeat(32) });
+    expect(absent.presence).toBe("absent");
+    expect(absent).not.toHaveProperty("event");
+
+    // Nothing to place: no post is named, or it is a message.
+    for (const over of [{ targetType: "user" as const, targetKind: null }, { targetType: "dm" as const, targetEventId: "a1".repeat(32), targetKind: 1059 }]) {
+      expect(await target(over), over.targetType).not.toHaveProperty("presence");
+    }
+  });
+
   it("never serves a DM target's event (the server cannot and must not open it)", async () => {
     const wrapId = "a1".repeat(32);
     const r = await file({ targetType: "dm", targetEventId: wrapId, targetKind: 1059 });
@@ -226,8 +269,10 @@ describe("GET /admin/reports/:id — reporter", () => {
     // The relay has the earliest trace: a note from 2024, long before any app row.
     const earliest = Math.floor(Date.UTC(2024, 0, 15, 12, 0, 0) / 1000);
     await insertRelayEvent(relayRow(REPORTER, 1, earliest));
+    await insertRelayEvent(relayRow(REPORTER, 9, now - 60, [["h", "ad-space-1"]]));
+    // Nothing a person can look at: a reaction, a profile, a wrap, a report.
     await insertRelayEvent(relayRow(REPORTER, 7, now - 60, [["e", targetId()]]));
-    // Wraps and reports are not content.
+    await insertRelayEvent(relayRow(REPORTER, 0, now - 55));
     await insertRelayEvent(relayRow(REPORTER, 1059, now - 50, [["p", MARCUS.pubkey]]));
     await insertRelayEvent(relayRow(REPORTER, 1984, now - 40, [["p", MARCUS.pubkey, "spam"]]));
 
@@ -411,6 +456,58 @@ describe("POST /admin/reports/:id/resolve", () => {
     expect((await resolve("nope", "dismiss")).statusCode).toBe(404);
   });
 
+  it("dismiss with `all` clears every open report about the account; without it, only the one", async () => {
+    const reported = async (reporter: string, over: Partial<ReportInput> = {}) =>
+      (await file({ reporterPubkey: reporter, targetType: "user", targetKind: null, ...over })).id;
+    const [one, two] = [await reported(LUNA.pubkey), await reported(SAGE.pubkey)];
+    const post = await reported(SAGE.pubkey, { targetType: "event", targetEventId: "c3".repeat(32), targetKind: 1 });
+    const someoneElse = await reported(SAGE.pubkey, { targetPubkey: LUNA.pubkey });
+    const statusOf = async (id: string) => (await db.select().from(reports).where(eq(reports.id, id)))[0].status;
+
+    const single = await resolve(one, "dismiss");
+    expect(single.json().data.closedSiblings).toBe(0);
+    expect(await statusOf(two)).toBe("open");
+
+    const all = await server.inject({ method: "POST", url: `/admin/reports/${two}/resolve`, headers: asAdmin, payload: { action: "dismiss", all: true } });
+    expect(all.json().data).toMatchObject({ report: { status: "dismissed" }, closedSiblings: 1 });
+    expect(await statusOf(post)).toBe("dismissed");
+    expect(await statusOf(someoneElse)).toBe("open");
+  });
+
+  it("a suspension answers every other open report about the account or its posts, and no other", async () => {
+    const ev = note("theirs");
+    await insertRelayEvent(ev);
+    const user = await file({ targetType: "user", targetKind: null });
+    // A report can name a post without its author.
+    const byEvent = await file({ reporterPubkey: SAGE.pubkey, targetEventId: ev.id, targetPubkey: null });
+    const byCoordinate = await file({ reporterPubkey: SAGE.pubkey, targetType: "track", targetCoordinate: `31683:${MARCUS.pubkey}:x`, targetPubkey: null, targetKind: 31683 });
+    const other = await file({ reporterPubkey: SAGE.pubkey, targetType: "user", targetPubkey: LUNA.pubkey, targetKind: null });
+
+    const res = await resolve(user.id, "suspend_pubkey", "bot");
+    expect(res.json().data.closedSiblings).toBe(2);
+    const byId = new Map((await db.select().from(reports)).map((r) => [r.id, r]));
+    for (const r of [byEvent, byCoordinate]) {
+      expect(byId.get(r.id)).toMatchObject({
+        status: "actioned", resolution: "suspend_pubkey", resolvedBy: DECKARD.pubkey, resolutionNote: `via report ${user.id}`,
+      });
+    }
+    expect(byId.get(user.id)).toMatchObject({ resolutionNote: "bot" });
+    expect(byId.get(other.id)!.status).toBe("open");
+    const [audit] = await db.select().from(moderationAuditLog);
+    expect(JSON.parse(audit.details!)).toEqual({ reportId: user.id, note: "bot", closedReports: 2 });
+  });
+
+  it("an admin account can't be suspended or shadowed; the report stays open", async () => {
+    const r = await file({ targetType: "user", targetPubkey: DECKARD.pubkey, targetKind: null });
+    for (const action of ["suspend_pubkey", "shadow_pubkey"]) {
+      const res = await resolve(r.id, action);
+      expect([res.statusCode, res.json().code], action).toEqual([409, "TARGET_IS_ADMIN"]);
+    }
+    expect((await db.select().from(reports).where(eq(reports.id, r.id)))[0].status).toBe("open");
+    expect((await db.execute(sql`SELECT 1 FROM relay.suspended_pubkeys`)) as unknown as unknown[]).toHaveLength(0);
+    expect(await db.select().from(moderationAuditLog)).toHaveLength(0);
+  });
+
   it("escalate records the report as actioned and audits it, removing nothing", async () => {
     const ev = note("illegal");
     await insertRelayEvent(ev);
@@ -420,6 +517,94 @@ describe("POST /admin/reports/:id/resolve", () => {
     expect(await relayRow(ev.id)).toBeDefined();
     const [audit] = await db.select().from(moderationAuditLog);
     expect(audit.action).toBe("report_escalate");
+  });
+});
+
+describe("what is in force and what was done", () => {
+  const get = async (url: string, headers: Record<string, string> = asAdmin) => server.inject({ method: "GET", url, headers });
+  const data = async (url: string) => {
+    const res = await get(url);
+    expect(res.statusCode, url).toBe(200);
+    return res.json().data;
+  };
+
+  it("is for admins only", async () => {
+    for (const url of ["/admin/suspensions", "/admin/removals", "/admin/audit-log"]) {
+      expect((await get(url, {})).statusCode, url).toBe(401);
+      expect((await get(url, { "x-auth-pubkey": LUNA.pubkey })).statusCode, url).toBe(403);
+      expect((await get(url)).statusCode, url).toBe(200);
+    }
+  });
+
+  it("lists who is suspended or shadowed now, by whom and why; a lifted one leaves the list", async () => {
+    await db.insert(cachedProfiles).values({ pubkey: MARCUS.pubkey, name: "marcus", displayName: "Marcus W", fetchedAt: Date.now() });
+    const r = await file({ targetType: "user", targetKind: null });
+    await resolve(r.id, "suspend_pubkey", "scam links");
+    await suspendPubkey(SAGE.pubkey, { actor: "cli:ops" }, "shadowed");
+
+    const { suspensions, nextCursor } = await data("/admin/suspensions");
+    expect(nextCursor).toBeNull();
+    expect(suspensions).toEqual([
+      { pubkey: SAGE.pubkey, mode: "shadowed", by: "cli:ops", at: expect.any(String) },
+      { pubkey: MARCUS.pubkey, mode: "suspended", reason: "scam links", reportId: r.id, by: DECKARD.pubkey, at: expect.any(String), name: "Marcus W" },
+    ]);
+    expect((await data("/admin/suspensions?mode=shadowed")).suspensions.map((s: { pubkey: string }) => s.pubkey)).toEqual([SAGE.pubkey]);
+
+    const page1 = await data("/admin/suspensions?limit=1");
+    expect(page1.suspensions).toHaveLength(1);
+    const page2 = await data(`/admin/suspensions?limit=1&cursor=${page1.nextCursor}`);
+    expect(page2.suspensions.map((s: { pubkey: string }) => s.pubkey)).toEqual([MARCUS.pubkey]);
+    expect(page2.nextCursor).toBeNull();
+
+    await server.inject({ method: "POST", url: `/admin/suspensions/${MARCUS.pubkey}/lift`, headers: asAdmin });
+    expect((await data("/admin/suspensions")).suspensions).toHaveLength(1);
+    expect((await get("/admin/suspensions?mode=nope")).statusCode).toBe(400);
+  });
+
+  it("lists posts taken down now, with enough of each to recognise it", async () => {
+    const long = note("x".repeat(400));
+    await insertRelayEvent(long);
+    const r = await file({ targetEventId: long.id });
+    await resolve(r.id, "remove_event", "gore");
+    const { removals } = await data("/admin/removals");
+    expect(removals).toEqual([
+      {
+        eventId: long.id, pubkey: MARCUS.pubkey, kind: 1, excerpt: "x".repeat(280), reason: "gore", reportId: r.id,
+        by: DECKARD.pubkey, at: expect.any(String), restorable: true,
+      },
+    ]);
+    await db.execute(sql`UPDATE relay.tombstones SET event = NULL WHERE event_id = ${long.id}`);
+    expect((await data("/admin/removals")).removals[0]).toMatchObject({ restorable: false });
+    await db.execute(sql`UPDATE relay.tombstones SET restored_at = NOW() WHERE event_id = ${long.id}`);
+    expect((await data("/admin/removals")).removals).toEqual([]);
+  });
+
+  it("keeps every platform action, filterable and paged, and nothing from a space's own log", async () => {
+    const r = await file({ targetType: "user", targetKind: null });
+    await resolve(r.id, "suspend_pubkey", "bot");
+    await server.inject({ method: "POST", url: `/admin/suspensions/${MARCUS.pubkey}/lift`, headers: asAdmin, payload: { note: "appeal" } });
+    const other = await file({ reporterPubkey: LUNA.pubkey, targetType: "user", targetPubkey: SAGE.pubkey, targetKind: null });
+    await resolve(other.id, "dismiss");
+    await db.insert(spaces).values({ id: "ad-space-log", hostRelay: "wss://relay.thewired.app", name: "s", createdAt: Date.now() });
+    await db.insert(moderationAuditLog).values({ id: "in-a-space", spaceId: "ad-space-log", actorPubkey: DECKARD.pubkey, action: "ban", targetPubkey: MARCUS.pubkey });
+
+    const { entries } = await data("/admin/audit-log");
+    expect(entries.map((e: { action: string }) => e.action)).toEqual(["report_dismiss", "suspension_lift", "report_suspend_pubkey"]);
+    expect(entries[2]).toMatchObject({ actorPubkey: DECKARD.pubkey, targetPubkey: MARCUS.pubkey, details: { reportId: r.id, note: "bot" } });
+    expect(Date.parse(entries[0].createdAt)).not.toBeNaN();
+
+    const actions = async (q: string) => (await data(`/admin/audit-log?${q}`)).entries.map((e: { action: string }) => e.action);
+    expect(await actions(`target=${SAGE.pubkey}`)).toEqual(["report_dismiss"]);
+    expect(await actions("action=report_suspend_pubkey,report_dismiss")).toEqual(["report_dismiss", "report_suspend_pubkey"]);
+    expect(await actions(`actor=${LUNA.pubkey}`)).toEqual([]);
+    const page1 = await data("/admin/audit-log?limit=2");
+    expect(page1.entries).toHaveLength(2);
+    const page2 = await data(`/admin/audit-log?limit=2&cursor=${page1.nextCursor}`);
+    expect(page2.entries.map((e: { action: string }) => e.action)).toEqual(["report_suspend_pubkey"]);
+    expect(page2.nextCursor).toBeNull();
+    for (const bad of ["action=DROP%20TABLE", "target=nope", "limit=0"]) {
+      expect((await get(`/admin/audit-log?${bad}`)).statusCode, bad).toBe(400);
+    }
   });
 });
 

@@ -14,7 +14,9 @@ import { enqueueNotification } from "./notificationEnqueue.js";
  *     device the admin registered. Expo and APNs see the payload in plaintext,
  *     so it carries the report id and the category only — never the reporter,
  *     the target or the note. The app fetches the rest over NIP-98
- *     (GET /admin/reports/:id). Data: { type: "report", reportId }.
+ *     (GET /admin/reports/:id). Data: { type: "report", reportId, recipient }:
+ *     `recipient` is the admin account the push is for, so a phone with several
+ *     accounts opens the report as the one that may read it.
  *  2. WEBHOOK (backup + written record): REPORT_WEBHOOK_URL, Discord/Slack
  *     compatible ({ content, text }). Ids and counts only — no reporter
  *     identity and no note, since the webhook lands on a third party.
@@ -113,7 +115,7 @@ async function pushAdmins(row: ReportRow): Promise<void> {
       body: `${row.category} · ${TARGET_NOUN[row.targetType]}`,
       url: reportDeepLink(row.id),
       collapseKey: "report",
-      data: { reportId: row.id },
+      data: { reportId: row.id, recipient: admin },
     });
   }
 }
