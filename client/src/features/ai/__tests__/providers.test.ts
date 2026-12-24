@@ -186,3 +186,29 @@ describe("anthropic.chat — events → ChatChunk", () => {
     expect((body.tools as { input_schema: unknown }[])[0].input_schema).toBeTruthy();
   });
 });
+
+describe("a call whose arguments the model got wrong", () => {
+  // Ollama and llama-server parse them again on every later turn, and refuse the
+  // whole request when they can't.
+  const history = (args: string): EngineChatMessage[] => [
+    { role: "user", content: "who is alice" },
+    { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "get_profile", arguments: args }] },
+    { role: "tool", toolCallId: "t1", name: "get_profile", content: "Error: not valid JSON" },
+    { role: "user", content: "try again" },
+  ];
+
+  it.each(['{"pubkey": "ali', "pubkey=alice", "null", '["alice"]', '"alice"', "", "  "])(
+    "is replayed with an empty object instead of %j",
+    async (args) => {
+      fx.sse = ["[DONE]"];
+      await collect(makeOpenAICompatProvider(OAI_CONFIG, () => null).chat(history(args), { model: "m" }));
+      const messages = lastBody().messages as { tool_calls?: { function: { arguments: string } }[] }[];
+      expect(messages[1].tool_calls![0].function.arguments).toBe("{}");
+
+      fx.sse = [ev({ type: "message_stop" })];
+      await collect(makeAnthropicProvider(ANT_CONFIG, () => "key").chat(history(args), { model: "claude" }));
+      const blocks = (lastBody().messages as { content: { input?: unknown }[] }[])[1].content;
+      expect(blocks[0].input).toEqual({});
+    },
+  );
+});

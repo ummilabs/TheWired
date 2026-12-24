@@ -4,7 +4,7 @@ import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
 import { createThinkSplitter } from "../thinkSplitter";
 import { extraHeadersForBaseUrl } from "../providerCatalog";
-import { describeError, contentToText } from "../providerUtil";
+import { describeError, contentToText, toolArguments } from "../providerUtil";
 import type {
   ChatChunk,
   ChatOptions,
@@ -183,7 +183,9 @@ function toOpenAIMessages(
       msg.tool_calls = m.toolCalls.map((tc) => ({
         id: tc.id,
         type: "function",
-        function: { name: tc.name, arguments: tc.arguments || "{}" },
+        // Engines read these again, and refuse the whole conversation over one
+        // call they can't parse. Its result tells the model what was wrong.
+        function: { name: tc.name, arguments: JSON.stringify(toolArguments(tc.arguments) ?? {}) },
       }));
     }
     out.push(msg);

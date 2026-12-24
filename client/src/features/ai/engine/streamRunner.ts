@@ -13,6 +13,7 @@
 import { nanoid } from "nanoid";
 import { store } from "@/store";
 import {
+  addMessage,
   startAssistantMessage,
   appendAssistantDelta,
   appendReasoningDelta,
@@ -37,6 +38,7 @@ import { messagesToEngineMessages } from "./buildEngineMessages";
 import { syncArtifactsForMessage } from "../artifacts/artifactSync";
 import { getActiveTools, toToolDefinitions, runTool } from "../tools/registry";
 import { resetWebSearchBudget } from "../tools/webSearch";
+import { canUseTools, chatOfferingTools, rememberWithoutTools } from "./toolSupport";
 
 const FLUSH_INTERVAL_MS = 70;
 /** Coarse durable checkpoint cadence for an in-flight answer, so a reload/crash
@@ -47,6 +49,9 @@ const CHECKPOINT_INTERVAL_MS = 2500;
 const MAX_TOOL_DEPTH = 5;
 /** Max tool calls executed in a single assistant turn (anti fan-out / cost). */
 const MAX_TOOLS_PER_TURN = 8;
+/** Rounds in a row without one sensible tool call before a model counts as unable
+ *  to use tools. After the first it is told what was wrong and may do better. */
+const MAX_SENSELESS_ROUNDS = 2;
 const inFlight = new Map<string, AbortController>();
 
 export function stopTurn(conversationId: string): void {
@@ -121,29 +126,36 @@ export async function runTurn(conversationId: string): Promise<void> {
     const temperature =
       typeof prefs.temperature === "number" ? prefs.temperature : undefined;
     let depth = 0;
+    let modelUsesTools = canUseTools(providerId, model);
+    let senselessRounds = 0;
+    // This turn showed that the model can't use tools; its next message says so.
+    let sayWithoutTools = false;
     // Loop: stream a message; if it made tool calls, run them and continue.
     while (true) {
       // On the final allowed iteration omit tools, forcing a prose answer rather
       // than leaving a silent tool-only bubble when the depth cap is hit.
-      const offerTools = toolsEnabled && depth < MAX_TOOL_DEPTH;
+      const offerTools = toolsEnabled && modelUsesTools && depth < MAX_TOOL_DEPTH;
       const toolDefs = offerTools ? toToolDefinitions(getActiveTools()) : undefined;
       const turn = await streamAssistantMessage({
         conversationId,
         provider,
+        providerId,
         model,
         systemPrompt,
         temperature,
         tools: toolDefs && toolDefs.length ? toolDefs : undefined,
+        sayWithoutTools,
         signal: controller.signal,
         account,
       });
+      sayWithoutTools = false;
 
       if (turn.error || !turn.toolCalls || turn.toolCalls.length === 0) break;
       // Hard bound: if we didn't offer tools (final iteration) but the model
       // emitted some anyway, stop rather than loop on them forever.
       if (!offerTools) break;
       depth++;
-      await executeToolCalls(
+      const sensible = await executeToolCalls(
         conversationId,
         turn.assistantId,
         turn.toolCalls,
@@ -155,6 +167,13 @@ export async function runTurn(conversationId: string): Promise<void> {
       // round-trip (audit #12/#94).
       if (controller.signal.aborted) break;
       if (!store.getState().ai.conversations.entities[conversationId]) break;
+      // A call that was cut off by the length limit says nothing about the model.
+      senselessRounds = sensible || turn.cutOff ? 0 : senselessRounds + 1;
+      if (senselessRounds === MAX_SENSELESS_ROUNDS) {
+        rememberWithoutTools(providerId, model);
+        modelUsesTools = false;
+        sayWithoutTools = true;
+      }
       // Next iteration re-streams; buildEngineMessages now includes the results.
     }
   } finally {
@@ -170,16 +189,21 @@ interface TurnResult {
   assistantId: string;
   toolCalls: StreamingToolCall[] | null;
   error: boolean;
+  /** The message reached the model's output limit. */
+  cutOff?: boolean;
 }
 
 /** Stream a single assistant message; returns any tool calls it requested. */
 async function streamAssistantMessage(opts: {
   conversationId: string;
   provider: LLMProvider;
+  providerId: string;
   model: string;
   systemPrompt?: string;
   temperature?: number;
   tools?: ToolDefinition[];
+  /** Note on this message that the model can't use tools. */
+  sayWithoutTools: boolean;
   signal: AbortSignal;
   account: string | null;
 }): Promise<TurnResult> {
@@ -189,6 +213,11 @@ async function streamAssistantMessage(opts: {
   const assistantId = nanoid();
   const createdAt = Date.now();
   store.dispatch(startAssistantMessage({ conversationId, messageId: assistantId, createdAt }));
+  const noteWithoutTools = () => {
+    const message = store.getState().ai.messages.entities[assistantId];
+    if (message) store.dispatch(addMessage({ message: { ...message, withoutTools: true } }));
+  };
+  if (opts.sayWithoutTools) noteWithoutTools();
 
   let textBuf = "";
   let reasoningBuf = "";
@@ -281,15 +310,18 @@ async function streamAssistantMessage(opts: {
     return { assistantId, toolCalls: null, error: true };
   };
 
+  const answer = chatOfferingTools(
+    provider,
+    engineMessages,
+    { model, stream: true, signal, systemPrompt, temperature, tools },
+    () => {
+      rememberWithoutTools(opts.providerId, model);
+      noteWithoutTools();
+    },
+  );
+
   try {
-    for await (const chunk of provider.chat(engineMessages, {
-      model,
-      stream: true,
-      signal,
-      systemPrompt,
-      temperature,
-      tools,
-    })) {
+    for await (const chunk of answer) {
       if (chunk.type === "text") {
         if (firstTextAt === undefined && chunk.delta) firstTextAt = Date.now();
         textBuf += chunk.delta;
@@ -338,7 +370,8 @@ async function streamAssistantMessage(opts: {
       const finalMessage = store.getState().ai.messages.entities[assistantId];
       if (finalMessage) syncArtifactsForMessage(finalMessage);
     }
-    return { assistantId, toolCalls, error: false };
+    const cutOff = finishReason === "length" || finishReason === "max_tokens";
+    return { assistantId, toolCalls, error: false, cutOff };
   } catch (e) {
     if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
       return finalizeAborted();
@@ -358,7 +391,8 @@ async function streamAssistantMessage(opts: {
 const CANCELLED_TOOL_RESULT =
   "Cancelled — the user stopped this turn before the tool ran.";
 
-/** Run every tool call from an assistant message and store the results.
+/** Run every tool call from an assistant message and store the results. Answers
+ *  whether at least one of the calls made sense.
  *  Checks the turn's AbortSignal between calls: a Stop / logout / account
  *  switch stops further execution (metered web searches cost real money), and
  *  the remaining calls get cancelled stubs so history stays provider-valid. */
@@ -368,7 +402,8 @@ async function executeToolCalls(
   toolCalls: StreamingToolCall[],
   account: string | null,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<boolean> {
+  let sensible = false;
   for (const tc of toolCalls) {
     if (signal.aborted) {
       store.dispatch(
@@ -386,6 +421,7 @@ async function executeToolCalls(
       toolCallId: tc.id,
       signal,
     });
+    if (!result.malformed) sensible = true;
     const ok =
       result.isError !== undefined ? !result.isError : !result.output.startsWith("Error");
     store.dispatch(
@@ -398,6 +434,7 @@ async function executeToolCalls(
     const message = store.getState().ai.messages.entities[messageId];
     if (message) void putMessage(message, account);
   }
+  return sensible;
 }
 
 function buildEngineMessages(conversationId: string): EngineChatMessage[] {

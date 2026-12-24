@@ -6,6 +6,7 @@
  */
 import { store } from "@/store";
 import type { ToolDefinition } from "../engine/types";
+import { toolArguments } from "../engine/providerUtil";
 import type { ToolContext, ToolDef, ToolRunResult } from "./types";
 import { READ_TOOLS } from "./readTools";
 import { WRITE_TOOLS } from "./writeTools";
@@ -93,6 +94,31 @@ function runWithinLimits(
   });
 }
 
+/** The answer to a call no tool can make sense of. */
+function malformed(problem: string): ToolRunResult {
+  return { output: `Error: ${problem}`, isError: true, malformed: true };
+}
+
+/**
+ * What is wrong with a call's arguments, or null. Only what no tool could use
+ * counts: a number written as text is fine, but small models also leave out what
+ * is required, or repeat the parameter's description where its value belongs.
+ */
+function problemWith(tool: ToolDef, args: Record<string, unknown>): string | null {
+  const { properties = {}, required = [] } = tool.parameters as {
+    properties?: Record<string, { type?: string }>;
+    required?: string[];
+  };
+  const missing = required.find((name) => args[name] == null);
+  if (missing) return `${tool.name} needs "${missing}".`;
+  for (const [name, { type }] of Object.entries(properties)) {
+    if (type !== "object" && type !== "array" && args[name] !== null && typeof args[name] === "object") {
+      return `"${name}" of ${tool.name} must be a ${type}.`;
+    }
+  }
+  return null;
+}
+
 /** Execute one tool call. Never throws, and always answers: errors, a stopped
  *  turn and a tool that hangs all come back as tool output. */
 export async function runTool(
@@ -101,18 +127,14 @@ export async function runTool(
   ctx: ToolContext,
 ): Promise<ToolRunResult> {
   const tool = ALL_TOOLS.find((t) => t.name === name);
-  if (!tool) return { output: `Error: unknown tool "${name}".`, isError: true };
+  if (!tool) return malformed(`unknown tool "${name}".`);
   if (tool.access === "write" && !hasSigner()) {
     return { output: "Error: writing requires a signer; this account is read-only.", isError: true };
   }
-  let args: Record<string, unknown> = {};
-  if (argsJson && argsJson.trim()) {
-    try {
-      args = JSON.parse(argsJson);
-    } catch {
-      return { output: `Error: arguments for ${name} were not valid JSON.`, isError: true };
-    }
-  }
+  const args = toolArguments(argsJson ?? "");
+  if (!args) return malformed(`arguments for ${name} were not valid JSON.`);
+  const problem = problemWith(tool, args);
+  if (problem) return malformed(problem);
   try {
     return await runWithinLimits(tool, args, ctx);
   } catch (e) {

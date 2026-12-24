@@ -24,6 +24,9 @@ export interface ToolRunResult {
   /** Explicit failure flag — preferred over sniffing the output for "Error" (a
    *  legitimate result could start with that word). Defaults handled by callers. */
   isError?: boolean;
+  /** The call made no sense: no such tool, or arguments that aren't what it
+   *  takes. Not set when a tool ran and failed. */
+  malformed?: boolean;
   /** Set by write tools — the PendingWrite registered for human approval. */
   pendingWriteId?: string;
 }

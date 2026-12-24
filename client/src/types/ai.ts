@@ -70,6 +70,9 @@ export interface AIMessage {
   /** Provider stop reason for the final answer (e.g. "length"/"max_tokens",
    *  "content_filter", "refusal"). Used to flag truncated/refused replies. */
   finishReason?: string;
+  /** At this message the model turned out to be unable to use tools. Set once
+   *  per model, so the person is told once. */
+  withoutTools?: boolean;
 }
 
 /**

@@ -36,6 +36,7 @@ import {
 } from "../../features/ai/engine/providerCatalog";
 import { ManagedEngineSection } from "../../features/ai/ManagedEngineSection";
 import { MANAGED_PROVIDER_ID } from "../../features/ai/engine/tiers";
+import { forgetModelsWithoutTools } from "../../features/ai/engine/toolSupport";
 import {
   WEB_SEARCH_PROVIDERS,
   getWebSearchProvider,
@@ -335,9 +336,12 @@ function PreferencesSection() {
         />
         <Toggle
           label="Let the AI use tools"
-          description="Allow the AI to read app context (threads, profiles, your spaces) and draft posts/DMs. Every write stops at an approval card before anything is signed. Turn off for local models that don't support tool calling."
+          description="Allow the AI to read app context (threads, profiles, your spaces) and draft posts/DMs. Every write stops at an approval card before anything is signed. A model that turns out to be unable to use tools is asked without them; turn this off and on to let it try again."
           checked={prefs.enableTools}
-          onChange={(v) => set({ enableTools: v })}
+          onChange={(v) => {
+            if (v) forgetModelsWithoutTools();
+            set({ enableTools: v });
+          }}
         />
       </div>
     </section>

@@ -9,8 +9,8 @@ export interface AIPrefs {
   showReasoning: boolean;
   /** Show per-message token usage + tokens/sec footer. */
   showTokenStats: boolean;
-  /** Let the AI use tools (read app context; propose gated writes). Disable for
-   *  local models that don't support function calling. */
+  /** Let the AI use tools (read app context; propose gated writes). Models that
+   *  can't are found out by engine/toolSupport.ts. */
   enableTools: boolean;
   /** Custom system prompt / persona applied to every chat (per-conversation
    *  systemPrompt, when set, takes precedence). Empty = provider default. */

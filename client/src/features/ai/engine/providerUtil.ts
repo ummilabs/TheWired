@@ -9,6 +9,22 @@ export function describeError(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * The arguments of a tool call as the object they have to be, or null if the
+ * model wrote something else. A call without arguments has an empty object.
+ */
+export function toolArguments(json: string): Record<string, unknown> | null {
+  if (!json.trim()) return {};
+  try {
+    const args: unknown = JSON.parse(json);
+    return args !== null && typeof args === "object" && !Array.isArray(args)
+      ? (args as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Flatten an EngineChatMessage's content (a string, or content parts) to text. */
 export function contentToText(
   content: string | { type: string; text?: string }[],

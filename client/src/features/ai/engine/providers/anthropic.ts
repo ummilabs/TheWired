@@ -3,7 +3,7 @@ import type { AIModelInfo, AIProviderConfig } from "@/types/ai";
 import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
 import { getPreset } from "../providerCatalog";
-import { describeError, contentToText } from "../providerUtil";
+import { describeError, contentToText, toolArguments } from "../providerUtil";
 import type {
   ChatChunk,
   ChatOptions,
@@ -213,13 +213,12 @@ function splitSystem(
       const text = contentToText(m.content);
       if (text) blocks.push({ type: "text", text });
       for (const tc of m.toolCalls) {
-        let input: unknown = {};
-        try {
-          input = tc.arguments ? JSON.parse(tc.arguments) : {};
-        } catch {
-          input = {};
-        }
-        blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input });
+        blocks.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: toolArguments(tc.arguments) ?? {},
+        });
       }
       msgs.push({ role: "assistant", content: blocks });
       continue;

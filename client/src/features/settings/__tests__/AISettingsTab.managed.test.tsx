@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import {
@@ -9,6 +9,7 @@ import {
   upsertProviderConfig,
 } from "@/store/slices/aiSlice";
 import { MANAGED_PROVIDER_ID } from "@/features/ai/engine/tiers";
+import { canUseTools, rememberWithoutTools } from "@/features/ai/engine/toolSupport";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -137,5 +138,21 @@ describe("AISettingsTab — built-in engine tier", () => {
     expect(screen.getAllByRole("button", { name: /Remove/ })).toHaveLength(1);
     expect(screen.queryByText("http://built-in-engine.invalid/v1")).toBeNull();
     expect(screen.queryByText("local-llama")).toBeNull();
+  });
+});
+
+describe("AISettingsTab — tools", () => {
+  it("lets a model that could not use tools try again when they are switched off and on", () => {
+    rememberWithoutTools("ollama", "gemma3");
+    renderWithProviders(<AISettingsTab />, { store: seededStore() });
+    const toggle = () => screen.getByRole("switch", { name: "Let the AI use tools" });
+
+    fireEvent.click(toggle());
+    expect(toggle()).not.toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(false);
+
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(true);
   });
 });
