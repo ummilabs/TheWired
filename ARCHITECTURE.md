@@ -387,8 +387,11 @@ ObjectStore: "events"
     - "by_created":   { keyPath: "created_at" }
     - "by_kind_time": { keyPath: ["kind", "created_at"] }
     - "by_group":     { keyPath: "group_id" }
-  TTL: 7 days regular events, 30 days addressable/replaceable
-  Max entries: 50,000 (LRU eviction)
+  TTL: 7 days regular events, 30 days addressable
+  Max: 50,000 rows and 200 million characters, the longest cached go first
+  Kept at any age: releases that exist only on this computer, own addressable
+  events, saved / filed / downloaded music, the newest kind:5 deletions
+  Upkeep: `lib/db/eviction.ts`, in small steps while the app is idle
 
 ObjectStore: "profiles"
   keyPath: "pubkey"
@@ -403,7 +406,8 @@ ObjectStore: "subscriptions"
 
 ObjectStore: "user_state"
   keyPath: "key"
-  Data: relay_list, follow_list, mute_list, bookmarks, groups, blossom_servers
+  Data: relay_list, follow_list, mute_list, bookmarks, groups, blossom_servers,
+        unsent messages (`<pubkey>:draft:<conversation>`; never of an encrypted space)
 ```
 
 ### 3.5 Redux Store Shape
@@ -687,6 +691,7 @@ DMs use NIP-17 triple-layer encryption: **Gift Wrap (kind:1059) → Seal (kind:1
 - `store/slices/dmSlice.ts` -- Redux state: contacts, messages, unread counts, active conversation
 - `features/dm/dmPersistence.ts` -- IndexedDB persistence (200 msgs/conversation, 3000 processedWrapIds cap)
 - `features/dm/dmService.ts` -- Send DM with optimistic local dispatch
+- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation (DMs and space chat), in memory and across restarts
 
 **Self-wraps:** Every sent DM publishes two gift wraps (one to recipient, one to self) so sent messages survive app reload.
 
@@ -737,7 +742,7 @@ Backend (relayIngester)
 - `features/notifications/osBadge.ts` + `useOsBadge.ts` -- Unread count on the dock / taskbar icon (desktop app)
 - `src-tauri/src/os_notifications.rs` -- macOS: caps how many of the app's notifications stay in Notification Center (each one waiting for a click costs a thread and a timer)
 - `src-tauri/src/background.rs` (+ `background/tray.rs`) -- Keep running when the window is closed: the native close handler (hide, ask first during a call, first-close hint), the Dock reopen, the Windows / Linux tray icon
-- `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `App` after the first paint)
+- `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `app/afterStart.ts` after the first paint)
 - `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
 - `src-tauri/src/relaunch.rs` -- Restart after an update. On macOS: exit, then a helper opens the app once the old process is gone, so the Dock keeps one icon
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
