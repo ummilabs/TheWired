@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import type { ReactNode } from "react";
 import type { UploadContext, UploadPlan } from "@ishtarservices/core";
@@ -40,13 +40,13 @@ const readable = new Map<string, ArrayBuffer | number[]>();
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: { path: string }) => {
     if (command !== "dropped_file_read") throw new Error(`unexpected command ${command}`);
-    const data = readable.get(args.path);
-    if (!data) throw new Error("this file was not just dropped on the window");
-    return data;
+    // A refused command answers with its text, not with an Error.
+    return readable.get(args.path) ?? Promise.reject("the file could not be read");
   }),
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { useFileUpload, dropZoneContains } from "../useFileUpload";
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -211,12 +211,14 @@ describe("Tauri native drop hit-test", () => {
     vi.unstubAllGlobals();
   });
 
-  it("asks for the media files only, and one that cannot be read does not cost the others", async () => {
+  it("asks for the media files only, and one that cannot be read is shown and does not cost the others", async () => {
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     vi.stubGlobal("devicePixelRatio", 1);
-    const refused = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const { result, rerender } = renderHook(() => useFileUpload({ context: { kind: "dm" } }), { wrapper });
+    let context: UploadContext = { kind: "public" };
+    const { result, rerender } = renderHook(() => useFileUpload({ context, onContextChange: "reupload" }), {
+      wrapper,
+    });
     const zone = document.createElement("div");
     zone.getBoundingClientRect = () => rect(0, 0, 400, 600);
     result.current.dropZoneRef.current = zone;
@@ -237,7 +239,8 @@ describe("Tauri native drop hit-test", () => {
     });
 
     await waitFor(() => expect(uploads.map((u) => u.name)).toEqual(["photo.png", "clip.mp4"]));
-    expect(result.current.attachments.map((a) => [a.file.type, a.file.size])).toEqual([
+    const [gone, ...sent] = result.current.attachments;
+    expect(sent.map((a) => [a.file.type, a.file.size])).toEqual([
       ["image/png", 3],
       ["video/mp4", 2],
     ]);
@@ -246,8 +249,19 @@ describe("Tauri native drop hit-test", () => {
       "/tmp/photo.png",
       "C:\\clips\\clip.mp4",
     ]);
-    expect(refused).toHaveBeenCalledOnce();
-    refused.mockRestore();
+
+    render(<AttachmentPreview attachments={[gone]} onRemove={() => {}} onRetry={() => {}} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("gone.jpg");
+    expect(screen.getByRole("alert")).toHaveTextContent("Not attached: the file could not be read");
+    expect(screen.queryByText("Retry")).toBeNull();
+
+    // There is nothing to upload, whatever happens to the composer next.
+    act(() => result.current.retryAttachment(gone.id));
+    context = { kind: "private" };
+    rerender();
+    await waitFor(() => expect(uploads).toHaveLength(4));
+    expect(uploads.map((u) => u.name)).not.toContain("gone.jpg");
+    expect(result.current.attachments[0]).toEqual(gone);
     vi.unstubAllGlobals();
   });
 });

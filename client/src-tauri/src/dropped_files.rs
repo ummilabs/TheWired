@@ -3,10 +3,11 @@
 //! A drop gives the page the paths of the files, and the composer they were
 //! dropped on needs their bytes. This is the only way the page can read a file
 //! by its path, so naming a path is not enough: it must be one the operating
-//! system has just reported to this process as dropped. Each can be read once,
-//! the next drop replaces what is left of the last one, and only the kinds of
-//! file a composer takes are read. A dropped folder opens nothing.
+//! system has reported to this process as dropped. Each can be read once, only
+//! the last few drops wait for that, and only the kinds of file a composer
+//! takes are read. A dropped folder opens nothing.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -23,29 +24,43 @@ const EXTENSIONS: &[&str] = &[
     "wav", "flac", "aac", "m4a", "pdf",
 ];
 
-/// Files of the latest drop that have not been read yet.
+/// How many drops can wait. A composer reads its files one after the other, so
+/// the next drop can come before it is done with the last one. A drop beside a
+/// composer is never read, and must not wait for good.
+const MAX_DROPS: usize = 10;
+
+/// The files that were dropped and not read yet: one list for each drop, the
+/// oldest first.
 #[derive(Default)]
-pub struct DroppedFiles(Mutex<Vec<PathBuf>>);
+pub struct DroppedFiles(Mutex<VecDeque<Vec<PathBuf>>>);
 
 impl DroppedFiles {
-    fn paths(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+    fn drops(&self) -> MutexGuard<'_, VecDeque<Vec<PathBuf>>> {
         self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn replace(&self, dropped: &[PathBuf]) {
-        *self.paths() = dropped.to_vec();
+    /// Remembers what a composer may ask for of one drop.
+    fn add(&self, dropped: &[PathBuf]) {
+        let files: Vec<PathBuf> = dropped.iter().filter(|path| is_attachable(path)).cloned().collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut drops = self.drops();
+        if drops.len() == MAX_DROPS {
+            drops.pop_front();
+        }
+        drops.push_back(files);
     }
 
     /// Whether `path` was waiting to be read. It no longer is afterwards.
     fn take(&self, path: &Path) -> bool {
-        let mut paths = self.paths();
-        match paths.iter().position(|p| p == path) {
-            Some(at) => {
-                paths.swap_remove(at);
-                true
-            }
-            None => false,
-        }
+        let mut drops = self.drops();
+        let taken = drops.iter_mut().find_map(|files| {
+            let at = files.iter().position(|file| file == path)?;
+            Some(files.swap_remove(at))
+        });
+        drops.retain(|files| !files.is_empty());
+        taken.is_some()
     }
 }
 
@@ -53,18 +68,19 @@ impl DroppedFiles {
 /// is handled only after this has run: both happen on the main thread, in order.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-        window.state::<DroppedFiles>().replace(paths);
+        window.state::<DroppedFiles>().add(paths);
     }
 }
 
-/// The bytes of a file that was just dropped on the window.
+/// The bytes of a file that was dropped on the window. The composer shows the
+/// error to the person, after "Not attached:".
 #[tauri::command]
 pub async fn dropped_file_read(
     dropped: State<'_, DroppedFiles>,
     path: PathBuf,
 ) -> Result<tauri::ipc::Response, String> {
     if !dropped.take(&path) {
-        return Err("this file was not just dropped on the window".to_string());
+        return Err("the file has to be dropped again".to_string());
     }
     let bytes = tauri::async_runtime::spawn_blocking(move || read_attachment(&path, MAX_BYTES))
         .await
@@ -121,20 +137,43 @@ mod tests {
     }
 
     #[test]
-    fn only_a_file_of_the_latest_drop_can_be_read_and_only_once() {
+    fn only_a_dropped_file_can_be_read_and_only_once() {
         let dropped = DroppedFiles::default();
-        let (a, b, c) = (PathBuf::from("/x/a.png"), PathBuf::from("/x/b.png"), PathBuf::from("/x/c.png"));
+        let (a, b, key) = (Path::new("/x/a.png"), Path::new("/x/b.png"), Path::new("/x/id_rsa"));
 
-        assert!(!dropped.take(&a), "nothing was dropped yet");
-        dropped.replace(&[a.clone(), b.clone()]);
-        assert!(!dropped.take(&c), "never dropped");
+        assert!(!dropped.take(a), "nothing was dropped yet");
+        dropped.add(&[a.to_path_buf(), key.to_path_buf()]);
+        assert!(!dropped.take(b), "never dropped");
         assert!(!dropped.take(Path::new("/x")), "the folder of a dropped file");
-        assert!(dropped.take(&a));
-        assert!(!dropped.take(&a), "read a second time");
+        assert!(!dropped.take(key), "nothing a composer takes");
+        assert!(dropped.take(a));
+        assert!(!dropped.take(a), "read a second time");
+    }
 
-        dropped.replace(std::slice::from_ref(&c));
-        assert!(!dropped.take(&b), "left over from an earlier drop");
-        assert!(dropped.take(&c));
+    #[test]
+    fn the_next_drop_leaves_what_the_last_one_has_not_read_yet() {
+        let dropped = DroppedFiles::default();
+        let (a, b) = (Path::new("/x/a.png"), Path::new("/x/b.png"));
+        dropped.add(&[a.to_path_buf(), b.to_path_buf()]);
+        assert!(dropped.take(a));
+
+        // The same file can be dropped again before it was read.
+        dropped.add(&[b.to_path_buf()]);
+        assert!(dropped.take(b), "of the first drop");
+        assert!(dropped.take(b), "of the second");
+        assert!(!dropped.take(b));
+    }
+
+    #[test]
+    fn only_the_last_few_drops_wait() {
+        let dropped = DroppedFiles::default();
+        let clip = |n: usize| PathBuf::from(format!("/x/{n}.mp4"));
+        for n in 0..=MAX_DROPS {
+            dropped.add(&[clip(n)]);
+            dropped.add(&[PathBuf::from("/x/notes.txt")]);
+        }
+        assert!(!dropped.take(&clip(0)), "one too many");
+        assert!((1..=MAX_DROPS).all(|n| dropped.take(&clip(n))));
     }
 
     #[test]
