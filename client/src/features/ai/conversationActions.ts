@@ -17,10 +17,12 @@ import {
   setConversationModel,
   setPendingWrites,
   removeMessage,
+  evictConversationMessages,
 } from "@/store/slices/aiSlice";
 import {
   putConversation,
   putMessage,
+  deleteBlankConversations,
   deleteConversation as dbDeleteConversation,
   deleteMessage as dbDeleteMessage,
   getConversationsForAccount,
@@ -32,6 +34,9 @@ import { partsToText } from "./engine/buildEngineMessages";
 import { runTurn, stopTurn } from "./engine/streamRunner";
 import { syncArtifactsForMessage } from "./artifacts/artifactSync";
 
+/** The title of a chat nobody has named or written in. */
+const NEW_CHAT_TITLE = "New chat";
+
 function account(): string | null {
   return store.getState().identity.pubkey;
 }
@@ -39,6 +44,8 @@ function account(): string | null {
 /** Load all conversations (and persisted pending writes) for an account into
  *  Redux on login. */
 export async function loadConversationsForAccount(pubkey: string): Promise<void> {
+  // Tidying up must not cost the person their list.
+  await deleteBlankConversations(pubkey, NEW_CHAT_TITLE).catch(() => {});
   const conversations = await getConversationsForAccount(pubkey);
   store.dispatch(setConversations(conversations));
   // Drafts awaiting approval survive a reload; stale ones hydrate as expired
@@ -101,6 +108,14 @@ export function startNewChat(): string {
   return createConversation();
 }
 
+/** The person moved on to another conversation. A blank chat they never named
+ *  leaves the list; any other only leaves memory, its messages are on disk. */
+export function leaveConversation(id: string): void {
+  const blank =
+    isKnownEmpty(id) && store.getState().ai.conversations.entities[id]?.title === NEW_CHAT_TITLE;
+  store.dispatch(blank ? removeConversation(id) : evictConversationMessages(id));
+}
+
 /** Create a new empty conversation and make it active. Returns its id. Not
  *  persisted yet: the row reaches IndexedDB with the first message, so an
  *  abandoned blank chat never does. */
@@ -108,7 +123,7 @@ export function createConversation(): string {
   const now = Date.now();
   const conversation: AIConversation = {
     id: nanoid(),
-    title: "New chat",
+    title: NEW_CHAT_TITLE,
     providerId: null,
     model: null,
     createdAt: now,
@@ -149,7 +164,7 @@ export async function sendUserMessage(
 
   // Auto-title from the first user message.
   const convo = store.getState().ai.conversations.entities[conversationId];
-  if (convo && (!convo.title || convo.title === "New chat")) {
+  if (convo && (!convo.title || convo.title === NEW_CHAT_TITLE)) {
     const title = trimmed.replace(/\s+/g, " ").slice(0, 60);
     store.dispatch(renameConversation({ id: conversationId, title, updatedAt: now }));
   }

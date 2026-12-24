@@ -143,7 +143,7 @@ vi.mock("../e2ee/e2eeWorker", () => ({
 vi.mock("../e2ee/mediaKeySender", () => ({ sendMediaKey: vi.fn(async () => {}) }));
 vi.mock("@/features/listenTogether/syncProtocol", () => ({
   LISTEN_TOGETHER_TOPIC: "lt",
-  decodeLTMessage: () => null,
+  decodeLTMessage: vi.fn(() => null),
 }));
 vi.mock("@/features/listenTogether/listenTogetherService", () => ({
   handleIncomingMessage: vi.fn(),
@@ -202,11 +202,17 @@ import {
 } from "../mediaPrefs";
 import { E2EEUnsupportedError } from "../e2ee/session";
 import { sendMediaKey } from "../e2ee/mediaKeySender";
-import { handleIncomingMessage, broadcastSessionToLateJoiner } from "@/features/listenTogether/listenTogetherService";
+import {
+  handleIncomingMessage,
+  handleParticipantLeft,
+  broadcastSessionToLateJoiner,
+} from "@/features/listenTogether/listenTogetherService";
+import { decodeLTMessage, type LTMessage } from "@/features/listenTogether/syncProtocol";
 
 function seedRemote(overrides: Partial<{ hasVideo: boolean; isMuted: boolean }> = {}) {
   store.dispatch(
     addParticipant({
+      identity: REMOTE,
       pubkey: REMOTE,
       displayName: "remote",
       isSpeaking: false,
@@ -535,6 +541,53 @@ describe("connection quality routing", () => {
     room().emit("connectionQualityChanged", "excellent", remote);
     expect(store.getState().voice.participants[REMOTE].connectionQuality).toBe("excellent");
     expect(store.getState().voice.connectionQuality).toBe("poor");
+  });
+});
+
+describe("a person here with a second device", () => {
+  const PHONE = `${REMOTE}:phone`;
+  const joined = (identity: string) => ({ identity, isMicrophoneEnabled: true, trackPublications: new Map() });
+  const participants = () => store.getState().voice.participants;
+
+  it("is a participant per device, each with the person's pubkey and a state of its own", () => {
+    room().emit("participantConnected", joined(REMOTE));
+    room().emit("participantConnected", joined(PHONE));
+    expect(Object.values(participants()).map((p) => [p.identity, p.pubkey, p.displayName])).toEqual([
+      [REMOTE, REMOTE, REMOTE],
+      [PHONE, REMOTE, REMOTE],
+    ]);
+
+    const phone = { identity: PHONE };
+    room().emit("trackMuted", { source: "microphone" }, phone);
+    room().emit("trackUnmuted", { source: "camera" }, phone);
+    room().emit("connectionQualityChanged", "poor", phone);
+    expect(participants()[PHONE]).toMatchObject({ isMuted: true, hasVideo: true, connectionQuality: "poor" });
+    expect(participants()[REMOTE]).toMatchObject({ isMuted: false, hasVideo: undefined, connectionQuality: "unknown" });
+
+    room().emit("participantDisconnected", phone);
+    expect(Object.keys(participants())).toEqual([REMOTE]);
+  });
+
+  it("is one person in Listen Together, who leaves it with their last device", () => {
+    const msg = { type: "lt:join", ts: 1, data: {} } as unknown as LTMessage;
+    vi.mocked(decodeLTMessage).mockReturnValueOnce(msg);
+    room().emit("dataReceived", new Uint8Array([1]), { identity: PHONE }, undefined, "lt", 0);
+    expect(handleIncomingMessage).toHaveBeenLastCalledWith(msg, REMOTE);
+
+    vi.mocked(handleParticipantLeft).mockClear();
+    const inRoom = (h.state.lastRoom as { remoteParticipants: Map<string, unknown> }).remoteParticipants;
+    inRoom.set(REMOTE, joined(REMOTE));
+    room().emit("participantDisconnected", { identity: PHONE });
+    expect(handleParticipantLeft).not.toHaveBeenCalled();
+    inRoom.delete(REMOTE);
+    room().emit("participantDisconnected", { identity: REMOTE });
+    expect(vi.mocked(handleParticipantLeft).mock.calls).toEqual([[REMOTE]]);
+  });
+
+  it("may be ourselves: our phone leaving is not us leaving", () => {
+    vi.mocked(handleParticipantLeft).mockClear();
+    room().emit("participantDisconnected", { identity: `${ME}:phone` });
+    expect(handleParticipantLeft).not.toHaveBeenCalled();
   });
 });
 

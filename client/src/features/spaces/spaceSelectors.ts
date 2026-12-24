@@ -1,12 +1,6 @@
 import { createSelector } from "@reduxjs/toolkit";
-import { shallowEqual } from "react-redux";
 import type { RootState } from "../../store";
-
-// Returning a stable array reference when the resolved set is unchanged stops
-// feed components from re-rendering on every unrelated event (the entity map
-// gets a new reference on each add). Applied to the list selectors below and
-// reused by friendsFeedSelectors.ts.
-export const stableArray = { memoizeOptions: { resultEqualityCheck: shallowEqual } };
+import { stableArray } from "../../store/eventSelectors";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 

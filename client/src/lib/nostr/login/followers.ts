@@ -7,7 +7,7 @@ import {
   setKnownFollowers,
   addKnownFollower,
 } from "../../../store/slices/identitySlice";
-import { loginState } from "./state";
+import { startListener } from "./state";
 
 // Followers: the cached set, then the live kind:3 subscription.
 
@@ -17,7 +17,7 @@ export async function subscribeFollowers(pubkey: string): Promise<void> {
   // Use all connected read relays (not just bootstrap) so user-configured relays are included.
   // Buffer follower pubkeys until EOSE, then MERGE with cached set (never shrink).
   await loadFollowerState();
-  loginState.cleanupFollowerPersistence = startFollowerPersistence();
+  startListener("followers", startFollowerPersistence);
 
   const followerBuffer: string[] = [];
   let followerMerged = false;

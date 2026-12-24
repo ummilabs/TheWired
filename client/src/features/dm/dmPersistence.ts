@@ -2,6 +2,7 @@ import { store } from "@/store";
 import {
   restoreDMState,
   clearDMSyncWarning,
+  pruneExpiredDMs,
   type DMMessage,
   type DMContact,
   type DMFlags,
@@ -13,6 +14,8 @@ import { EVENT_KINDS } from "@/types/nostr";
 
 const DM_STATE_KEY = "dm_state";
 const DEBOUNCE_MS = 3_000;
+/** How often disappearing messages whose time is up are looked for. */
+const EXPIRY_CHECK_MS = 10_000;
 /** Max messages persisted per conversation to avoid unbounded IndexedDB growth */
 const MAX_MESSAGES_PER_CONVERSATION = 500;
 /** Max processedWrapIds to persist (keeps dedup working across restarts) */
@@ -53,6 +56,13 @@ function buildPersistedState(): PersistedDMState {
   };
 }
 
+/** Delete the disappearing messages whose time is up, from the store and so
+ *  from the next save. */
+function dropExpired(): void {
+  const myPubkey = store.getState().identity.pubkey ?? "";
+  store.dispatch(pruneExpiredDMs({ now: Math.floor(Date.now() / 1000), myPubkey }));
+}
+
 /** Load persisted DM state from IndexedDB into Redux */
 export async function loadDMState(): Promise<void> {
   const persisted = await getUserState<PersistedDMState>(DM_STATE_KEY);
@@ -68,6 +78,9 @@ export async function loadDMState(): Promise<void> {
       pendingControl: persisted.pendingControl,
     }),
   );
+  // Their time may have passed while the app was closed. In the same step, so
+  // nothing ever shows them.
+  dropExpired();
 }
 
 /** Debounced save of DM state to IndexedDB */
@@ -118,7 +131,12 @@ export function startDMPersistence(): () => void {
   const handleBeforeUnload = () => flushPendingSave();
   window.addEventListener("beforeunload", handleBeforeUnload);
 
+  // An interval, not a timer set for the next message to go: it runs on in a
+  // hidden window, and is right again at once after the computer slept.
+  const expiry = setInterval(dropExpired, EXPIRY_CHECK_MS);
+
   return () => {
+    clearInterval(expiry);
     unsubscribe();
     window.removeEventListener("beforeunload", handleBeforeUnload);
   };

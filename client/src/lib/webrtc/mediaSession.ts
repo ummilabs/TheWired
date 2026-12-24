@@ -52,8 +52,8 @@ export function onAbandonMediaSessions(fn: () => void | Promise<void>): () => vo
 }
 
 /** Make every join in flight give up at its next checkpoint. Live rooms are
- *  left alone, so the caller can still end them gracefully (presence clear,
- *  "call missed") with the outgoing account's signer. */
+ *  left alone, so the caller can still end them gracefully ("call missed")
+ *  with the outgoing account's signer. */
 export function invalidateMediaJoins(): void {
   epoch++;
 }

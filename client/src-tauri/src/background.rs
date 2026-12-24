@@ -37,7 +37,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, Runtime, Window, WindowEvent}
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 use tauri_plugin_notification::NotificationExt;
 
-const MAIN_WINDOW: &str = "main";
+pub(crate) const MAIN_WINDOW: &str = "main";
 
 /// Sent to the page when the person chose to end the call before the window
 /// goes. The page ends it and reports the session over; only then is the

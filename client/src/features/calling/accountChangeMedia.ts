@@ -2,23 +2,22 @@
  * Calls end when the account changes.
  *
  * A voice/video channel or 1:1 call belongs to the account that joined it:
- * its LiveKit identity was minted for that account, and its presence and E2EE
- * key envelopes are signed by that account. It cannot move to another account.
+ * its LiveKit identity was minted for that account, and its E2EE key envelopes
+ * are signed by that account. It cannot move to another account.
  * So every account change (switch, add/import, log out, removing the active
  * account) ends it in two steps:
  *
  *  1. Graceful, while the outgoing account's signer is still live: hang up
  *     (an outgoing call that is still ringing tells the callee "call missed"),
- *     or leave the channel (clears its room presence). Bounded, so a dead
- *     relay can't hold the switch hostage.
+ *     or leave the channel. Bounded, so a dead relay can't hold the switch
+ *     hostage.
  *  2. Hard stop (`abandonMediaSessions`): disconnect whatever room is left,
  *     including one still connecting, and clear call timers. Nothing in this
  *     step signs. `performCleanup()` repeats it as the backstop for any path
  *     that skipped step 1.
  *
  * Joins already in flight are invalidated first, so one that completes during
- * the hand-over aborts instead of publishing presence or landing in the next
- * account's state.
+ * the hand-over aborts instead of landing in the next account's state.
  *
  * The UI asks before any of this happens (`useEndCallConfirm`); this module is
  * the guarantee underneath.
