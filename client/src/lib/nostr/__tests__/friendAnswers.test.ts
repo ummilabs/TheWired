@@ -27,6 +27,8 @@ const h = vi.hoisted(() => ({
   rumors: new Map<string, unknown>(),
   /** Wraps the signer cannot open right now. */
   locked: new Set<string>(),
+  /** The signer seals once this is done. */
+  sealing: Promise.resolve(),
   published: [] as string[],
   followed: [] as string[],
   saved: new Map<string, string>(),
@@ -39,9 +41,11 @@ const now = () => Math.round(Date.now() / 1000);
 
 vi.mock("@/lib/nostr/giftWrap", () => {
   const wrap = async (rumor: Rumor, to: string) => {
+    await h.sealing;
     const id = (++h.ids).toString(16).padStart(64, "0");
     h.rumors.set(id, rumor);
-    return { wrap: { id, tags: [["p", to]] }, rumorId: rumor.id };
+    const created_at = Math.round(Date.now() / 1000) - 3600;
+    return { wrap: { id, pubkey: "e".repeat(64), created_at, kind: 1059, tags: [["p", to]], content: "sealed", sig: "0".repeat(128) }, rumorId: rumor.id };
   };
   return {
     unwrapGiftWrap: async (event: NostrEvent) => {
@@ -49,8 +53,8 @@ vi.mock("@/lib/nostr/giftWrap", () => {
       const rumor = h.rumors.get(event.id) as Rumor;
       return { sender: rumor.pubkey, content: rumor.content, kind: 14, tags: rumor.tags, wrapId: event.id, rumorId: rumor.id, createdAt: rumor.created_at };
     },
-    buildRumor: async (pubkey: string, to: string, content: string, tags: string[][] = []) => ({
-      id: (++h.ids).toString(16).padStart(64, "f"), pubkey, created_at: Math.round(Date.now() / 1000), tags: [["p", to], ...tags], content,
+    buildRumor: async (pubkey: string, to: string, content: string, tags: string[][] = [], opts?: { createdAt?: number }) => ({
+      id: (++h.ids).toString(16).padStart(64, "f"), pubkey, created_at: opts?.createdAt ?? Math.round(Date.now() / 1000), tags: [["p", to], ...tags], content,
     }),
     createGiftWrappedDM: (_: string, to: string, __: unknown, rumor: Rumor) => wrap(rumor, to),
     createSelfWrap: (_: string, __: string, ___: unknown, rumor: Rumor) => wrap(rumor, rumor.pubkey),
@@ -163,6 +167,7 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: (T0 + 30 * DAY) * 1000 });
   h.rumors.clear();
   h.locked.clear();
+  h.sealing = Promise.resolve();
   h.published.length = h.followed.length = 0;
   h.saved.clear();
   h.relay = { stored: [], connected: true, answers: true, back: null };
@@ -475,6 +480,95 @@ describe("what the app sends on its own", () => {
     expect(h.published).toEqual([]);
   });
 
+  describe("as an answer", () => {
+    /** The copy of the answer that my other devices read. */
+    const sent = () => h.relay.stored[h.relay.stored.length - 1] as NostrEvent;
+    const dateOf = (w: NostrEvent) => (h.rumors.get(w.id) as Rumor).created_at;
+
+    it("has the date of the request, so that a removal from after the request ends it on every device", async () => {
+      // Another device of mine, without a connection, removes Bob after he asked again.
+      const request = again();
+      const later = removes(ME, T0 + 2 * DAY + 3600);
+      alreadyFriends();
+      keep(request);
+      await arrive(request);
+      await caughtUp();
+      expect(h.published).toEqual(["a: friend_request_accept to b"]);
+      const answer = sent();
+      expect(dateOf(answer)).toBe(T0 + 2 * DAY);
+      // Its removal reaches the relay after the answer of this one.
+      keep(later);
+      await arrive(later);
+      expect(rows()).toEqual([]);
+
+      // A third device meets the three in any order.
+      h.followed.length = 0;
+      for (const order of permutations([request, answer, later])) {
+        h.saved.clear();
+        await start();
+        alreadyFriends();
+        await arrive(...order);
+        await caughtUp();
+        expect(rows()).toEqual([]);
+        expect(h.followed).toEqual([]);
+        expect(h.published).toHaveLength(1);
+      }
+    });
+
+    it("has the current time when I click", async () => {
+      await caughtUp();
+      await arrive(asks(BOB, T0));
+      await acceptFriendRequestAction(BOB);
+      expect(dateOf(sent())).toBe(now());
+      expect(friends()).toBe(true);
+
+      // Adding somebody who waits for my answer is a click too.
+      await removeFriendAction(BOB);
+      await vi.advanceTimersByTimeAsync(5000);
+      await arrive(asks(BOB, now()));
+      await vi.advanceTimersByTimeAsync(5000);
+      await sendFriendRequest(BOB);
+      expect(dateOf(sent())).toBe(now());
+      expect(friends()).toBe(true);
+    });
+
+    it("comes without a follow when a removal is read while it is on its way", async () => {
+      alreadyFriends();
+      await arrive(again());
+      let sealed = () => {};
+      h.sealing = new Promise<void>((done) => (sealed = done));
+      await caughtUp();
+      await arrive(removes(ME, T0 + 3 * DAY));
+      sealed();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(h.published).toEqual(["a: friend_request_accept to b"]);
+      expect(rows()).toEqual([]);
+      expect(h.followed).toEqual([]);
+    });
+  });
+
+  // One that went out by itself has the date of the request.
+  it.each([
+    ["Bob's, to my request", () => [asks(ME, T0), saysYes(BOB, T0)]],
+    ["mine from another device, to Bob's request", () => [asks(BOB, T0), saysYes(ME, T0)]],
+  ])("an accept of the same second as the request answers it, in either order: %s", async (_, wraps) => {
+    for (const between of [async () => {}, restart]) {
+      for (const order of permutations([0, 1])) {
+        h.saved.clear();
+        h.followed.length = 0;
+        await start();
+        const both = wraps();
+        await arrive(both[order[0]]);
+        await between();
+        await arrive(both[order[1]]);
+        expect(friends()).toBe(true);
+        await caughtUp();
+        expect(h.followed).toEqual([BOB]);
+        expect(h.published).toEqual([]);
+      }
+    }
+  });
+
   it("is nothing for somebody I said no to", async () => {
     await caughtUp();
     await arrive(asks(BOB, T0));
@@ -482,6 +576,25 @@ describe("what the app sends on its own", () => {
     await caughtUp();
     expect(h.published).toEqual([]);
     expect(h.followed).toEqual([]);
+  });
+});
+
+describe("the bell", () => {
+  const entries = () =>
+    store.getState().notifications.notifications.map((n) => ({ title: n.title, at: n.createdAt, announced: !n.read && !n.silent }));
+  // After this file was loaded, whenever that is: the bell counts days from there.
+  beforeEach(() => void vi.setSystemTime(4_000_000_000_000));
+
+  it("announces an answer that comes in now, also when it has the date of an old request", async () => {
+    await caughtUp();
+    await arrive(asks(ME, T0));
+    await arrive(saysYes(BOB, T0));
+    expect(entries()).toEqual([{ title: "Friend request accepted", at: now(), announced: true }]);
+  });
+
+  it("lists the old answers of a first sign-in without announcing them", async () => {
+    await arrive(asks(ME, T0), saysYes(BOB, T0 + 60));
+    expect(entries()).toEqual([{ title: "Friend request accepted", at: T0 + 60, announced: false }]);
   });
 });
 

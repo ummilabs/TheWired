@@ -34,8 +34,9 @@ async function publishFriendWrap(
   partnerPubkey: string,
   type: FriendWrapType,
   content = "",
+  createdAt?: number,
 ): Promise<{ wrapId: string; rumorId: string; createdAt: number }> {
-  const rumor = await buildRumor(myPubkey, partnerPubkey, content, [["type", type]]);
+  const rumor = await buildRumor(myPubkey, partnerPubkey, content, [["type", type]], { createdAt });
   const { wrap: recipientWrap } = await createGiftWrappedDM(content, partnerPubkey, undefined, rumor);
   const { wrap: selfWrap } = await createSelfWrap(content, partnerPubkey, undefined, rumor);
 
@@ -88,7 +89,10 @@ export function applyFriendChange(pubkey: string, change: UnknownAction): void {
   }
   const yes = store.getState().friendRequests.claims.find((c) => c.pubkey === pubkey);
   if (yes && mine?.acceptedAt && !before.mine?.acceptedAt) {
-    evaluateFriendAcceptNotification(pubkey, yes.createdAt, yes.rumorId);
+    // What comes in after everything stored has been read was sent just now,
+    // also when it has the date of my request.
+    const at = decryptQueue.caughtUp ? Math.round(Date.now() / 1000) : yes.createdAt;
+    evaluateFriendAcceptNotification(pubkey, at, yes.rumorId);
   }
 }
 
@@ -107,7 +111,7 @@ export async function sendWhatIsDue(): Promise<void> {
     const { mine, theirs } = requestsWith(pubkey);
     try {
       // No yes since they asked, neither mine nor theirs: they wait for mine.
-      if (theirs && theirs.createdAt > Math.max(theirs.acceptedAt ?? 0, mine?.acceptedAt ?? 0)) await acceptFriendRequestAction(pubkey);
+      if (theirs && theirs.createdAt > Math.max(theirs.acceptedAt ?? 0, mine?.acceptedAt ?? 0)) await acceptFriendRequestAction(pubkey, false);
       else await followUser(pubkey);
     } catch (err) {
       console.error("[FriendReq] The app's own part for a friend failed:", err);
@@ -154,9 +158,13 @@ export async function sendFriendRequest(
  * Accept an incoming friend request.
  * Sends an accept gift wrap, updates local state, and auto-follows.
  * Also syncs knownFollowers to ensure the friend appears in useFriends().
+ *
+ * One that the app sends on its own (not `clicked`) has the date of the
+ * request it answers.
  */
 export async function acceptFriendRequestAction(
   requesterPubkey: string,
+  clicked = true,
 ): Promise<void> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
@@ -164,13 +172,16 @@ export async function acceptFriendRequestAction(
   // Clear from removed list if previously unfriended
   store.dispatch(clearRemovedPubkey(requesterPubkey));
 
-  const said = await publishFriendWrap(myPubkey, requesterPubkey, "friend_request_accept");
+  const date = clicked ? undefined : requestsWith(requesterPubkey).theirs?.createdAt;
+  const said = await publishFriendWrap(myPubkey, requesterPubkey, "friend_request_accept", "", date);
 
   // Update local state. This answers the request that is here, also when their
   // clock is ahead of ours.
   const createdAt = Math.max(said.createdAt, requestsWith(requesterPubkey).theirs?.createdAt ?? 0);
   store.dispatch(applyAcceptWrap({ ...said, createdAt, pubkey: requesterPubkey, direction: "incoming" }));
   store.dispatch(clearFriendDue(requesterPubkey));
+  // A removal from after it can have come in while it was sent.
+  if (requestsWith(requesterPubkey).theirs?.status !== "accepted") return;
   store.dispatch(addKnownFollower(requesterPubkey));
 
   // Auto-follow: friending implies following

@@ -144,6 +144,8 @@ The same applies when the local user *sends* a request while an incoming one fro
 
 An accept or a follow that nobody clicked for (a mutual request, or an accept that answers a request of the local user) waits until the stored wraps have been read. It is then decided from the rows as they stand, once: a removal that was among the stored wraps ends it.
 
+Such an accept carries the `created_at` of the request it answers. An accept of the same second as a request answers it.
+
 Read means decrypted, not only received: the `EOSE` of a subscription comes before its wraps are opened, and a `REQ` with a `limit` does not return everything. Until then the client sends nothing on its own. Rows, cards and notifications do not wait.
 
 ### Decline
@@ -182,7 +184,7 @@ Relays replay every wrap on reconnect, typically newest first, and a new device 
   2. Any request of the local user to that person turns the claim into a friendship, whichever of the two arrived first: the wraps of one backlog arrive in any order.
   3. A removal in between ends it. A claim from before the removal counts for nothing.
   4. A request of the partner's own that waits for the local user's answer goes on waiting. The partner's accept does not answer it.
-- **The user's own accept.** The self-wrap of an accept given on another device may arrive before the request it answers. The client creates the row already accepted. An older request arriving later MUST NOT reopen it (a pending request never replaces a resolved row with a later `created_at`).
+- **The user's own accept.** The self-wrap of an accept given on another device may arrive before the request it answers. The client creates the row already accepted. An older request arriving later MUST NOT reopen it (a pending request never replaces a resolved row with the same or a later `created_at`).
 - **Sibling rows.** When any row for a partner becomes accepted, any pending row for the same partner in the other direction is resolved too, so the UI never shows a stale "accept" card once the pair are friends.
 
 ### Deduplication
