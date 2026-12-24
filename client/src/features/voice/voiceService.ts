@@ -50,8 +50,8 @@ export async function retryMicrophone(): Promise<void> {
 
 /**
  * Join a voice channel in a space: fetch a LiveKit token and connect to the
- * room. Nothing is published to relays: who is in a channel is for the people
- * who may view it, and they ask the backend (docs/VOICE_CONTRACT.md).
+ * room. No event about it is published: who is in a channel is for the people
+ * who may view it, and they ask the backend (docs/VOICE_CONTRACT.md §7).
  */
 export async function joinVoiceChannel(
   spaceId: string,

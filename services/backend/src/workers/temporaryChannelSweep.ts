@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { startLockedInterval } from "../lib/workerLock.js";
@@ -28,7 +28,12 @@ const MAX_GAP_MS = 3 * INTERVAL_MS;
  * room. The looks have to be unbroken. After an outage, LiveKit's or this
  * process's, nobody knows who came and went, and a LiveKit that has just
  * restarted has no rooms while everyone is still reconnecting. So a gap starts
- * the count again: a channel may go late, never early.
+ * the count again.
+ *
+ * Right before a channel goes, LiveKit is asked about its room once more, so
+ * that somebody who came in since the look began keeps it. What stays open is
+ * somebody whose token is being made at that moment: the token route has seen
+ * the channel, but has not made the room yet.
  */
 export function createTemporaryChannelSweep(): (now?: number) => Promise<number> {
   /** Channel id → the first of an unbroken run of looks without a room. */
@@ -39,7 +44,8 @@ export function createTemporaryChannelSweep(): (now?: number) => Promise<number>
     const channels = await db
       .select({ id: spaceChannels.id, spaceId: spaceChannels.spaceId })
       .from(spaceChannels)
-      .where(eq(spaceChannels.temporary, true));
+      // Only these have a room to go by. Whatever else has the flag stays.
+      .where(and(eq(spaceChannels.temporary, true), inArray(spaceChannels.type, ["voice", "video"])));
     if (channels.length === 0) return 0;
     // Throws when LiveKit can't be asked, so nothing below runs.
     const live = new Set((await livekitService.listRooms()).map((r) => r.name));
@@ -52,11 +58,16 @@ export function createTemporaryChannelSweep(): (now?: number) => Promise<number>
 
     let removed = 0;
     for (const { id, spaceId } of channels) {
-      if (live.has(`${spaceId}:${id}`)) continue;
+      const room = `${spaceId}:${id}`;
+      if (live.has(room)) continue;
       const since = before.get(id) ?? now;
       emptySince.set(id, since);
       if (now - since < GRACE_MS) continue;
       try {
+        if ((await livekitService.listRooms([room])).some((r) => r.name === room)) {
+          emptySince.delete(id);
+          continue;
+        }
         await channelService.deleteChannel(spaceId, id);
       } catch (err) {
         // The next look tries again, unless someone deleted it a moment ago.
@@ -65,6 +76,7 @@ export function createTemporaryChannelSweep(): (now?: number) => Promise<number>
       }
       emptySince.delete(id);
       removed++;
+      console.log(`[voice] removed temporary channel ${id} of space ${spaceId}`);
       notifySpaceChanged(spaceId, "channels");
     }
     return removed;
