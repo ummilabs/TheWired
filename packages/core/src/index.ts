@@ -23,6 +23,7 @@ export * from "./nostr/dedup";
 export * from "./nostr/profileParser";
 export * from "./nostr/contactList";
 export * from "./nostr/thread";
+export * from "./nostr/reactions";
 export * from "./nostr/profileSettings";
 export * from "./nostr/profileShowcase";
 export * from "./listenTogether";

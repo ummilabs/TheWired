@@ -9,16 +9,19 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
 import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
+import { permissionService } from "../services/permissionService.js";
 import { pushService } from "../services/pushService.js";
 import {
+  EVERYONE_RE,
   isSilentWrap,
   KIND_GIFT_WRAP,
+  REPOST_KINDS,
   planNotifications,
-  preview,
   RELEASE_KINDS,
   threadParentId,
   type PlanDeps,
 } from "../lib/notifications/planNotifications.js";
+import { capLine, mentionedInContent, UNKNOWN_NAME } from "../lib/notifications/notePreview.js";
 import { watchedBy } from "../db/schema/notifications.js";
 import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
@@ -33,7 +36,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
-import { mayViewEvent } from "../services/channelAccess.js";
+import { channelTagOf, defaultChatChannelId, mayViewEvent, openToAllMembers } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
 /**
@@ -74,7 +77,7 @@ function getTagValue(event: NostrEvent, name: string): string | undefined {
  * value hides rather than exposes and a value-less leading ["h"] cannot mask a
  * later real one.
  */
-function isNonPublicEvent(event: NostrEvent): boolean {
+function isNonPublicEvent(event: Pick<NostrEvent, "tags">): boolean {
   return event.tags.some((t) => (t[0] === "visibility" || t[0] === "h") && !!t[1]);
 }
 
@@ -308,42 +311,99 @@ async function indexReport(event: NostrEvent) {
 }
 
 // ─── Push notifications ──────────────────────────────────────────────
+/** An `@everyone` reaches at most this many members with a device. */
+export const EVERYONE_FANOUT_MAX = 2000;
+
 // The kinds that can produce a push (lib/notifications/planNotifications).
 // Own relay only — planNotifications re-checks, this just skips the lookups.
-const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...RELEASE_KINDS]);
+export const NOTIFYING_KINDS = new Set([1, 7, 9735, 9, KIND_GIFT_WRAP, ...REPOST_KINDS, ...RELEASE_KINDS]);
 
-async function relayEvent(
-  id: string,
-): Promise<{ pubkey: string; content: string; is_public: boolean } | undefined> {
+interface RelayEventRow {
+  pubkey: string;
+  content: string;
+  tags: string[][];
+  is_public: boolean;
+}
+
+async function relayEvent(id: string): Promise<RelayEventRow | undefined> {
   try {
     // is_public gates what may reach a push BODY: an h-tagged (space-scoped)
     // event's content must never leak to a recipient who may not be a member.
     // The author is still returned so reply detection works for space notes.
+    // tags: `imeta` says what a media URL without a file extension is.
     const rows = (await db.execute(
-      sql`SELECT pubkey, content, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
-    )) as unknown as Array<{ pubkey: string; content: string; is_public: boolean }>;
-    return rows[0];
+      sql`SELECT pubkey, kind, content, tags, (h_tag IS NULL) AS is_public FROM relay.events WHERE id = ${id} LIMIT 1`,
+    )) as unknown as Array<{ pubkey: string; kind: number; content: string; tags: unknown; is_public: boolean }>;
+    const row = rows[0];
+    if (!row) return undefined;
+    let tags: unknown = row.tags;
+    if (typeof tags === "string") {
+      try {
+        tags = JSON.parse(tags);
+      } catch {
+        tags = [];
+      }
+    }
+    const tagList = Array.isArray(tags) ? (tags.filter((t) => Array.isArray(t)) as string[][]) : [];
+    return {
+      pubkey: row.pubkey,
+      content: row.content,
+      is_public: row.is_public && PREVIEW_KINDS.has(Number(row.kind)) && !isNonPublicEvent({ tags: tagList }),
+      tags: tagList,
+    };
   } catch {
     return undefined; // relay schema unavailable → degrade (mention, no preview)
   }
 }
 
+/** Kinds whose content is text (or a caption) somebody wrote to be read:
+ *  notes, comments, polls, picture and video posts, articles. The words of
+ *  anything else (a DM's ciphertext, a private track) stay out of a push. */
+const PREVIEW_KINDS = new Set([1, 20, 21, 22, 1068, 1111, 30023, 34235, 34236]);
+
+/** Names a push may show for one event, at most. */
+const PLAN_NAMES_MAX = 12;
+/** A name in a push title is cut here. A profile's name is whatever its
+ *  owner typed: one of a few thousand characters makes the whole push too
+ *  big for Expo, and with it everyone else's rows folded behind it. */
+const PUSH_NAME_MAX = 60;
+
 /** Gather everything the pure planner needs, each lookup best-effort. */
 async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   const lastE = [...event.tags].reverse().find((t) => t[0] === "e")?.[1];
+  // The note this event points at: a reply's parent, or the note a like, a
+  // repost or a zap is about (its words or its media go in the push).
   const referencedId =
-    event.kind === 1 ? threadParentId(event) : event.kind === 7 ? lastE : undefined;
+    event.kind === 1
+      ? threadParentId(event)
+      : event.kind === 7 || REPOST_KINDS.has(event.kind)
+        ? lastE
+        : event.kind === 9735
+          ? getTagValue(event, "e")
+          : undefined;
   const referenced = referencedId ? await relayEvent(referencedId) : undefined;
 
+  // Everyone the push may name: the author, and the people mentioned in the
+  // text it previews (its own for a note, the liked note's for a like) —
+  // "cc @mention" used to stand in for all of them.
   const namePubkeys = new Set<string>([event.pubkey]);
+  // A space note's text never goes in its push (planNotifications), so
+  // nobody it mentions needs a name.
+  if (event.kind === 1 && !getTagValue(event, "h")) {
+    for (const pk of mentionedInContent(event.content, event.tags)) namePubkeys.add(pk);
+  }
+  if (referenced?.is_public) {
+    for (const pk of mentionedInContent(referenced.content, referenced.tags)) namePubkeys.add(pk);
+  }
   if (event.kind === 9735) {
     // Prefetched unconditionally; the planner only USES it after verifying
     // the embedded 9734's signature.
     const description = getTagValue(event, "description");
     if (description) {
       try {
-        const req = JSON.parse(description) as { pubkey?: string };
+        const req = JSON.parse(description) as { pubkey?: string; content?: string };
         if (typeof req.pubkey === "string") namePubkeys.add(req.pubkey);
+        if (typeof req.content === "string") for (const pk of mentionedInContent(req.content)) namePubkeys.add(pk);
       } catch {
         // malformed — planner drops the receipt
       }
@@ -351,12 +411,12 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   }
   const names = new Map<string, string>();
   try {
-    for (const p of await profileCacheService.getBatchProfiles([...namePubkeys])) {
+    for (const p of await profileCacheService.getBatchProfiles([...namePubkeys].slice(0, PLAN_NAMES_MAX))) {
       const name = p.displayName?.trim() || p.name?.trim();
-      if (name) names.set(p.pubkey, name);
+      if (name) names.set(p.pubkey, capLine(name, PUSH_NAME_MAX));
     }
   } catch {
-    // no names → short handles
+    // no names → "someone"
   }
 
   let spaceName: string | undefined;
@@ -365,9 +425,34 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   if (spaceId) {
     try {
       const [row] = await db.select({ name: spaces.name }).from(spaces).where(eq(spaces.id, spaceId)).limit(1);
-      spaceName = row?.name ?? undefined;
+      spaceName = row?.name ? capLine(row.name, PUSH_NAME_MAX) : undefined;
     } catch {
       // unknown space → planner's fallback
+    }
+  }
+
+  // `@everyone` in space chat: only when the author holds MENTION_EVERYONE
+  // in that space (and channel) — it is a role permission, off for ordinary
+  // members — and only the members who have somewhere to push to.
+  let everyone: string[] = [];
+  if (event.kind === 9 && spaceId && EVERYONE_RE.test(event.content)) {
+    try {
+      // An untagged message sits in the default chat channel, and so do that
+      // channel's overrides: leaving the tag out must not lift a denial.
+      const channelId = channelTagOf(event.tags) ?? (await defaultChatChannelId(spaceId));
+      const may = await permissionService.check(spaceId, event.pubkey, "MENTION_EVERYONE", channelId);
+      if (may.allowed) {
+        const rows = (await db.execute(sql`
+          SELECT m.pubkey FROM app.space_members m
+          WHERE m.space_id = ${spaceId}
+            AND (EXISTS (SELECT 1 FROM app.push_devices d WHERE d.pubkey = m.pubkey)
+              OR EXISTS (SELECT 1 FROM app.push_subscriptions s WHERE s.pubkey = m.pubkey))
+          LIMIT ${EVERYONE_FANOUT_MAX}
+        `)) as unknown as Array<{ pubkey: string }>;
+        everyone = rows.map((r) => r.pubkey);
+      }
+    } catch {
+      everyone = []; // unknown space or a lookup failure → no fan-out
     }
   }
 
@@ -389,9 +474,13 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
     publicRelayUrl: config.publicRelayUrl,
     parentAuthorOf: (id) => (id === referencedId ? referenced?.pubkey : undefined),
     notePreviewOf: (id) => (id === referencedId && referenced?.is_public ? referenced.content : undefined),
-    displayName: (pk) => names.get(pk) ?? `${pk.slice(0, 8)}…`,
+    noteTagsOf: (id) => (id === referencedId && referenced?.is_public ? referenced.tags : undefined),
+    // Never a hex stub: a person the profile cache has no name for is
+    // "someone" (the app shows who once it is opened).
+    displayName: (pk) => names.get(pk) ?? UNKNOWN_NAME,
     spaceName: () => spaceName,
     watchersOf: () => watchers,
+    everyoneRecipients: (id) => (id === spaceId ? everyone : []),
   };
 }
 
@@ -412,14 +501,14 @@ export async function isSelfPublishedWrap(eventId: string): Promise<boolean> {
   }
 }
 
-/** The event whose channel a push is about: a reaction's target (looked up in
- *  the relay's store), anything else itself. A reaction whose target isn't
+/** The event whose channel a push is about: the target of a reaction or a
+ *  repost (looked up in the relay's store), anything else itself. One whose target isn't
  *  stored is judged on its own tags. */
 async function channelSourceOf(
   event: NostrEvent,
   targetEventId: unknown,
 ): Promise<{ kind: number; tags: string[][] }> {
-  if (event.kind !== 7 || typeof targetEventId !== "string") return event;
+  if ((event.kind !== 7 && !REPOST_KINDS.has(event.kind)) || typeof targetEventId !== "string") return event;
   const rows = (await db.execute(
     sql`SELECT kind, tags FROM relay.events WHERE id = ${targetEventId} LIMIT 1`,
   )) as unknown as Array<{ kind: number; tags: string[][] }>;
@@ -437,8 +526,19 @@ async function viewableSpaceIntents<I extends { recipient: string; data?: Record
 ): Promise<I[]> {
   const out: I[] = [];
   let source: { kind: number; tags: string[][] } | undefined;
+  // An `@everyone` names every member of the space. Asking about each one
+  // costs several queries, up to EVERYONE_FANOUT_MAX times, and in a channel
+  // hidden from nobody the answer is the same for all of them: ask once.
+  let openToMembers: boolean | undefined;
   for (const intent of intents) {
     try {
+      if (intent.data?.everyone === true && typeof intent.data.spaceId === "string") {
+        openToMembers ??= await openToAllMembers(intent.data.spaceId, event);
+        if (openToMembers) {
+          out.push(intent);
+          continue;
+        }
+      }
       source ??= await channelSourceOf(event, intent.data?.targetEventId);
       const named = intent.data?.spaceId;
       const spaceIds =
@@ -862,7 +962,8 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
   const address = savedVersionAddress(event);
   if (!address) return;
   const noun = event.kind === 33123 ? "project" : "track";
-  const title = preview(getTagValue(event, "title") ?? "untitled", 80);
+  // A title is a name, not a note: capped, never rewritten.
+  const title = capLine(getTagValue(event, "title") ?? "", 80);
   let actorName: string | undefined;
   try {
     const [p] = await profileCacheService.getBatchProfiles([event.pubkey]);
@@ -871,14 +972,15 @@ async function pushSavedVersionUpdates(event: NostrEvent, fans: string[]) {
     // no name → tags
   }
   // No kind 0 (a project key has none unless the project is public): the
-  // artist credit, then the release title, never a hex stub.
+  // artist credit, then the release title, never a hex stub — and never the
+  // word "untitled": a release without a title is "updated track".
   const artist = getTagValue(event, "artist")?.trim();
   for (const recipient of recipients) {
     await enqueueNotification({
       pubkey: recipient,
       type: "music_update",
-      title: actorName ?? (artist ? preview(artist, 80) : title),
-      body: `updated ${noun}: ${title}`,
+      title: actorName ?? (artist ? capLine(artist, 80) : title || "soot"),
+      body: title ? `updated ${noun}: ${title}` : `updated ${noun}`,
       url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
       collapseKey: `music_update:${recipient}`,
       data: { address, actor: event.pubkey, kind: event.kind, eventId: event.id },

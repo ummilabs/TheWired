@@ -55,7 +55,27 @@ interface TicketEntry {
  *  for the reply typed right after it, and every second here is a second
  *  that reply arrives late. */
 export const DM_SEND_GATE_SEC = 2;
+/** …but a recipient who is being sprayed gets the wider gate back. Once
+ *  DM_BURST_PUSHES dm pushes have gone to one recipient with no
+ *  DM_BURST_WINDOW_SEC of quiet between them, the gate is this (the value
+ *  it had before the short gate): a sender that still stamps its room key
+ *  or call-control wraps past the 60-s signal line fans one to every
+ *  participant on each join, leave and reconnect, and those must not reach
+ *  a phone any faster than they used to. */
+export const DM_SEND_GATE_BUSY_SEC = 5;
+export const DM_BURST_PUSHES = 4;
+export const DM_BURST_WINDOW_SEC = 30;
 const dmSentKey = (pubkey: string) => `notif:dmsent:${pubkey}`;
+const dmBurstKey = (pubkey: string) => `notif:dmburst:${pubkey}`;
+
+/** Every other collapse group (activity, a space, releases, reports) sends
+ *  at most one push per recipient per this window. The first row goes out
+ *  DISPATCH_KICK_MS after it is queued; rows that arrive inside the window
+ *  wait and fold into the next push ("4 new reactions"). This is the cadence
+ *  the 30-s tick used to impose — without it the per-row kick would turn a
+ *  note that collects likes over a minute into one push per like. */
+export const GROUP_SEND_GATE_SEC = 30;
+const groupSentKey = (pubkey: string, collapseKey: string) => `notif:groupsent:${pubkey}:${collapseKey}`;
 
 /** Targets (web-push endpoint or Expo token) that already took a queued
  *  row. A retry goes only to the targets that missed it, so a device that
@@ -84,6 +104,16 @@ export const DISPATCH_KICK_MS = 2000;
 export const CAP_DM_HEADLESS = "dm-headless";
 /** The wrap ids a dm push names for the iOS extension to fetch. */
 export const DM_PUSH_MAX_EVENT_IDS = 10;
+/** Push types whose events land in the mobile client's activity list (a
+ *  reaction on a space message included, which a space push can fold). A
+ *  push of these names the events it folds: the client fetches them by id
+ *  (the live subscription is windowed by the event's own date and misses one
+ *  that reached the relay late) and, when the push is tapped, marks exactly
+ *  those rows read — the url alone names only the newest row's target. */
+const NAMED_EVENT_TYPES = new Set(["reply", "mention", "reaction", "zap", "post", "music_update", "chat"]);
+/** The most event ids a non-dm push names. */
+export const PUSH_MAX_EVENT_IDS = 10;
+const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
 const DISPATCH_INTERVAL_MS = 30 * 1000;
 const DISPATCHER_LOCK = "notificationDispatcher";
 /** Run a gated group's re-request a beat after the gate's own expiry. */
@@ -139,29 +169,23 @@ export function channelFor(type: string): ExpoChannel {
   }
 }
 
-const NOUN: Record<string, string> = {
-  reply: "replies",
-  mention: "mentions",
-  reaction: "reactions",
-  zap: "zaps",
-  chat: "mentions",
-  post: "posts",
-  release: "releases",
-  music_update: "music updates",
-  report: "reports",
-};
-
-/** Pure: fold a collapse group into one title/body. Exported for tests. */
+/** Pure: fold a collapse group into one title/body. Exported for tests.
+ *
+ *  The newest row is shown whole — who did what, and its preview — and the
+ *  rows folded behind it are counted on a line of their own ("+2 more"),
+ *  the way a dm push counts the messages behind the newest. This used to
+ *  keep the newest row's title and replace its body with a count ("3 new
+ *  reactions", "4 new notifications"), which named one person and then
+ *  described nothing. */
 export function collapseGroup(rows: QueueRow[]): { title: string; body: string; url: string | null; type: string } {
   const newest = rows[rows.length - 1];
   if (rows.length === 1 || newest.type === "dm") {
     return { title: newest.title, body: newest.body, url: newest.url, type: newest.type };
   }
-  const types = new Set(rows.map((r) => r.type));
-  const noun = types.size === 1 ? (NOUN[newest.type] ?? "notifications") : "notifications";
+  const more = `+${rows.length - 1} more`;
   return {
     title: newest.title,
-    body: `${rows.length} new ${noun}`,
+    body: newest.body ? `${newest.body}\n${more}` : more,
     url: newest.url,
     type: newest.type,
   };
@@ -200,24 +224,43 @@ function dmEventIds(rows: QueueRow[]): string[] {
   return ids;
 }
 
+/** Up to PUSH_MAX_EVENT_IDS distinct event ids a non-dm group folds,
+ *  newest first. Ids only: the planner's other data (who acted, which
+ *  space) stays on the server — the title already names the person, and a
+ *  space id is not something a push service needs to see. */
+export function groupEventIds(rows: QueueRow[]): string[] {
+  const ids: string[] = [];
+  for (let i = rows.length - 1; i >= 0 && ids.length < PUSH_MAX_EVENT_IDS; i--) {
+    if (!NAMED_EVENT_TYPES.has(rows[i].type)) continue;
+    const id = parseData(rows[i])?.eventId;
+    if (typeof id === "string" && HEX_EVENT_ID.test(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
 /** One dispatcher pass. Exported so tests drive it with a fake sender. */
 export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
   const stats: DispatchStats = { sent: 0, expired: 0, pruned: 0, deferred: 0 };
 
+  // DMs first (a call invite is one, and it has two minutes): rows held by a
+  // send window stay at the head of the queue, and a few hundred likes on one
+  // note must not stand in front of everybody's messages.
   const pending = await db
     .select()
     .from(notificationQueue)
     .where(eq(notificationQueue.sent, false))
-    .orderBy(notificationQueue.createdAt)
+    .orderBy(sql`(${notificationQueue.type} = 'dm') DESC`, notificationQueue.createdAt)
     .limit(BATCH_LIMIT);
   if (pending.length === 0) return stats;
 
   /** `delivered: false` retires a row nothing was sent for (expired,
    *  suppressed, nobody to tell): sent = true so it is never retried, but
    *  sent_at stays NULL so the badge query below doesn't count it. */
+  let cleared = 0;
   const markSent = async (ids: string[], delivered: boolean) => {
     if (ids.length === 0) return;
+    cleared += ids.length;
     await db
       .update(notificationQueue)
       .set({ sent: true, sentAt: delivered ? new Date(now()) : null })
@@ -284,10 +327,31 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     const isDmGroup = group[0].collapseKey === `dm:${pubkey}`;
     const redis = getRedis();
     if (isDmGroup) {
-      const open = await redis.set(dmSentKey(pubkey), "1", "EX", DM_SEND_GATE_SEC, "NX");
+      const recent = Number(await redis.get(dmBurstKey(pubkey))) || 0;
+      const gateSec = recent >= DM_BURST_PUSHES ? DM_SEND_GATE_BUSY_SEC : DM_SEND_GATE_SEC;
+      const open = await redis.set(dmSentKey(pubkey), "1", "EX", gateSec, "NX");
       if (open !== "OK") {
         const left = await redis.pttl(dmSentKey(pubkey));
-        requestDispatchSoon((left > 0 ? left : DM_SEND_GATE_SEC * 1000) + GATE_SLACK_MS);
+        requestDispatchSoon((left > 0 ? left : gateSec * 1000) + GATE_SLACK_MS);
+        stats.deferred += ids.length;
+        continue;
+      }
+      // Sliding: the count only clears after DM_BURST_WINDOW_SEC without a
+      // dm push to this recipient.
+      await redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec();
+    }
+
+    // 4''. Every other collapse group: one push per window. A group that
+    //      carries a retry is not held — the push it retries already went
+    //      out once, and the targets that took it are skipped below.
+    const groupGate =
+      !isDmGroup && group[0].collapseKey && group[0].type !== "test" && group.every((r) => r.attempts === 0)
+        ? groupSentKey(pubkey, group[0].collapseKey)
+        : null;
+    if (groupGate) {
+      const left = await redis.pttl(groupGate);
+      if (left > 0) {
+        requestDispatchSoon(left + GATE_SLACK_MS);
         stats.deferred += ids.length;
         continue;
       }
@@ -361,6 +425,7 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     if (expoDevices.length > 0) {
       const messages: ExpoPushMessage[] = [];
       const dmIds = isDmGroup ? dmEventIds(group) : [];
+      const namedIds = isDmGroup ? [] : groupEventIds(group);
       for (const device of expoDevices) {
         // Unseen = still pending, or actually delivered (sent_at set). Rows
         // retired undelivered — expired, suppressed self-wraps, nobody to
@@ -394,6 +459,12 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
         const newestData =
           isDm || folded.type === "report" ? (parseData(group[group.length - 1]) ?? {}) : {};
         if (isDm && dmIds.length > 0) newestData.eventIds = dmIds;
+        // Activity (and a space push folding a reaction): the events it is
+        // about, newest first, the same shape a dm push uses.
+        if (!isDm && namedIds.length > 0) {
+          newestData.eventId = namedIds[0];
+          newestData.eventIds = namedIds;
+        }
         const data: Record<string, unknown> = { ...newestData, type: folded.type, url: folded.url ?? undefined };
         const ttl = wrapTtlSec !== undefined ? Math.min(PUSH_TTL_SEC, wrapTtlSec) : PUSH_TTL_SEC;
 
@@ -479,6 +550,8 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     }
 
     if (tookIt.length > 0) {
+      // The window starts when a push actually went out.
+      if (groupGate) await redis.set(groupGate, "1", "EX", GROUP_SEND_GATE_SEC);
       const ttl = Math.ceil(QUEUE_TTL_MS / 1000) + 60;
       const multi = redis.multi();
       for (const id of ids) multi.sadd(pushedToKey(id), ...tookIt).expire(pushedToKey(id), ttl);
@@ -498,6 +571,12 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       notificationRows.inc({ outcome: "retried" }, ids.length);
     }
   }
+
+  // A full batch means more rows are probably waiting. One `@everyone` queues
+  // up to EVERYONE_FANOUT_MAX of them, and at a batch per 30-s tick the last
+  // member heard minutes later, with every dm queued meanwhile behind them.
+  // Only after progress: a pass that cleared nothing must not spin.
+  if (pending.length === BATCH_LIMIT && cleared > 0) requestDispatchSoon();
 
   notificationRows.inc({ outcome: "sent" }, stats.sent);
   notificationRows.inc({ outcome: "expired" }, stats.expired);
