@@ -121,7 +121,7 @@ describe("label values are closed sets", () => {
   it("kindClass maps every kind to one of a fixed set of names", () => {
     const allowed = new Set([
       "profile", "note", "deletion", "reaction", "chat", "video", "gift_wrap", "report",
-      "membership", "zap", "article", "music", "proposal", "group_metadata", "vanish", "other",
+      "membership", "zap", "article", "music", "proposal", "group_metadata", "other",
     ]);
     const seen = new Set<string>();
     for (let kind = 0; kind <= 40_000; kind++) seen.add(kindClass(kind));
@@ -129,7 +129,6 @@ describe("label values are closed sets", () => {
     expect([...seen].filter((c) => !allowed.has(c))).toEqual([]);
     expect(kindClass(9)).toBe("chat");
     expect(kindClass(1059)).toBe("gift_wrap");
-    expect(kindClass(62)).toBe("vanish");
     expect(kindClass(31683)).toBe("music");
     expect(kindClass(12345)).toBe("other");
   });

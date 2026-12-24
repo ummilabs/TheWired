@@ -38,7 +38,7 @@ import { classifyOrigin } from "../services/reportFootprint.js";
 import { contentService } from "../services/contentService.js";
 import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
-import { accountDeletionService, KIND_VANISH } from "../services/accountDeletionService.js";
+import { accountDeletionService } from "../services/accountDeletionService.js";
 import { leaveSpace } from "../services/membershipService.js";
 import { channelTagOf, defaultChatChannelId, mayViewEvent, openToAllMembers } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
@@ -117,7 +117,6 @@ export type IngestAction =
   | "deletion"
   | "giftWrap"
   | "report"
-  | "vanish"
   | null;
 
 export interface IngestPlan {
@@ -173,10 +172,6 @@ function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
     // foreign relay must not be able to flood the operator's queue.
     case KIND_REPORT:
       return ctx.isOwnRelay ? "report" : null;
-    // NIP-62 request to vanish → an account deletion. Own relay only: it has
-    // checked that the request is addressed to it.
-    case KIND_VANISH:
-      return ctx.isOwnRelay ? "vanish" : null;
 
     // Space-scoped kinds — gated by allowedSpaceIds.
     case 7:
@@ -248,9 +243,7 @@ export async function processEvent(event: NostrEvent, ctx: IngestContext): Promi
     ingestEventsRejected.inc({ reason: "invalid_signature" });
     return;
   }
-  // Everyone may ask to vanish, a suspended account too, and one that is on
-  // record already changes nothing.
-  if (event.kind !== KIND_VANISH && (await authorBlocked(event))) {
+  if (await authorBlocked(event)) {
     ingestEventsRejected.inc({ reason: "author_blocked" });
     return;
   }
@@ -312,9 +305,6 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
       break;
     case "report":
       await indexReport(event);
-      break;
-    case "vanish":
-      await accountDeletionService.recordRelayRequest(event);
       break;
     case null:
       break;

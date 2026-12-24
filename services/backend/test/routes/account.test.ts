@@ -16,6 +16,7 @@ import { eq, sql } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
 import { config } from "../../src/config.js";
@@ -26,6 +27,7 @@ import { invites } from "../../src/db/schema/invites.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
 import { reputation } from "../../src/db/schema/moderation.js";
+import { musicPlayDaily, musicPlayListeners } from "../../src/db/schema/musicPlays.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
 import {
@@ -36,6 +38,7 @@ import {
   watchedBy,
 } from "../../src/db/schema/notifications.js";
 import { accountDeletions, reports } from "../../src/db/schema/reports.js";
+import { savedAlbumVersions } from "../../src/db/schema/savedVersions.js";
 import { reportService } from "../../src/services/reportService.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
 import { authorBlocked } from "../../src/workers/ingestHandlers.js";
@@ -322,6 +325,42 @@ describe("DELETE /account — the purge", () => {
 
     await db.execute(sql`DELETE FROM relay.events WHERE id = ${bystander.id}`);
     await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id IN (${first.id}, ${second.id})`);
+  });
+
+  it("clears what is kept per release, also when the relay has deleted the releases already", async () => {
+    const release = `31683:${MARCUS.pubkey}:first-light`;
+    const others = `31683:${SAGE.pubkey}:kept`;
+    await db.insert(musicPlayDaily).values([release, others].map((addressableId) => ({ addressableId, date: "2026-12-01", playCount: 3 })));
+    await db.insert(musicPlayListeners).values([release, others].map((addressableId) => ({ addressableId, pubkey: LUNA.pubkey })));
+    await db.insert(savedAlbumVersions).values(
+      [release, others].map((addressableId) => ({ pubkey: LUNA.pubkey, addressableId, savedEventId: "e".repeat(64), savedCreatedAt: 1 })),
+    );
+    await getRedis().mset(`play_count:${release}`, "3", `daily_plays:${release}:2026-12-01`, "3", `play_count:${others}`, "3");
+
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.statusCode).toBe(200);
+    expect((await db.select().from(musicPlayDaily)).map((r) => r.addressableId)).toEqual([others]);
+    expect((await db.select().from(musicPlayListeners)).map((r) => r.addressableId)).toEqual([others]);
+    expect((await db.select().from(savedAlbumVersions)).map((r) => r.addressableId)).toEqual([others]);
+    expect(await getRedis().exists(`play_count:${release}`, `daily_plays:${release}:2026-12-01`)).toBe(0);
+    expect(await getRedis().exists(`play_count:${others}`)).toBe(1);
+  });
+
+  it("an account that comes back and registers a phone is told about messages again", async () => {
+    // Somebody else's phone, and the one the account had, say nothing.
+    await givePhone(SAGE.pubkey, MARCUS.pubkey);
+    const wrap = finalizeEvent(
+      { kind: 1059, created_at: now(), tags: [["p", MARCUS.pubkey]], content: "x" },
+      generateSecretKey(),
+    );
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.json().data.status).toBe("complete");
+    accountDeletionService.invalidate();
+    expect(await authorBlocked(wrap)).toBe(true);
+
+    await givePhone(MARCUS.pubkey);
+    accountDeletionService.invalidate();
+    expect(await authorBlocked(wrap)).toBe(false);
   });
 
   it("is idempotent: a repeat returns the recorded deletion", async () => {

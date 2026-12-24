@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { rm, unlink } from "node:fs/promises";
-import { and, eq, isNull, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
@@ -22,10 +22,6 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * blob store. Copies on other relays are covered only by the user's
  * ALL_RELAYS NIP-62 request to vanish, which is a request and nothing more.
  *
- * Two ways in: DELETE /account, which runs the purge at once, and a kind 62
- * our relay took from some other client (`recordRelayRequest`), which the
- * worker purges a few minutes later.
- *
  * Idempotent: `app.account_deletions` is the tombstone. Every step is a
  * delete-where, so a repeat call (or the boot-time resume) re-runs the whole
  * purge safely; step counts accumulate across runs.
@@ -43,13 +39,6 @@ export const KIND_VANISH = 62;
 export const ALL_RELAYS = "ALL_RELAYS";
 /** How far the signed kind 62 may be from now. */
 export const VANISH_MAX_SKEW_SEC = 600;
-/** A kind 62 from the relay counts only this long after its date. The purge
- *  takes what the account has here today, and an old request that is sent
- *  again says nothing about that. The ingester asks for as much. */
-export const VANISH_WINDOW_SEC = 2 * 24 * 60 * 60;
-/** How long its purge waits for a DELETE /account, the only one who can say
- *  what happens to the spaces the account created. */
-const VANISH_WAIT_MS = 10 * 60 * 1000;
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
@@ -388,48 +377,6 @@ export const accountDeletionService = {
     return outcome(await this.run(row));
   },
 
-  /**
-   * Record a kind 62 our relay took, from whatever client. From now on nothing
-   * the account published up to it is ingested again; the worker purges the
-   * rest after VANISH_WAIT_MS. Without a DELETE /account in between, spaces the
-   * account created stay for their members.
-   *
-   * False when it does not count (see VANISH_WINDOW_SEC) or says nothing new.
-   */
-  async recordRelayRequest(ev: VanishEvent): Promise<boolean> {
-    const inAGroup = ev.tags.some((t) => t[0] === "h");
-    const tooOld = ev.created_at < Math.floor(Date.now() / 1000) - VANISH_WINDOW_SEC;
-    if (ev.kind !== KIND_VANISH || inAGroup || tooOld || !namesUs(ev)) return false;
-    const recorded = await db
-      .insert(accountDeletions)
-      .values({
-        pubkey: ev.pubkey,
-        vanishEventId: ev.id,
-        vanishCreatedAt: ev.created_at,
-        vanishEvent: ev as unknown as Record<string, unknown>,
-        runAfter: new Date(Date.now() + VANISH_WAIT_MS),
-      })
-      .onConflictDoUpdate({
-        target: accountDeletions.pubkey,
-        set: {
-          vanishEventId: sql`excluded.vanish_event_id`,
-          vanishCreatedAt: sql`excluded.vanish_created_at`,
-          vanishEvent: sql`excluded.vanish_event`,
-          runAfter: sql`excluded.run_after`,
-          status: "pending",
-          completedAt: null,
-          // A choice made for a purge that is done says nothing about spaces
-          // made since.
-          ownedSpaces: sql`CASE WHEN ${accountDeletions.status} = 'pending' THEN ${accountDeletions.ownedSpaces} END`,
-        },
-        setWhere: sql`${accountDeletions.vanishCreatedAt} < excluded.vanish_created_at`,
-      })
-      .returning({ pubkey: accountDeletions.pubkey });
-    if (recorded.length === 0) return false;
-    this.invalidate();
-    return true;
-  },
-
   /** Run every step; complete only when none failed. */
   async run(row: DeletionRow): Promise<DeletionRow> {
     const steps: Record<string, number> = { ...(row.steps ?? {}) };
@@ -452,14 +399,9 @@ export const accountDeletionService = {
     return updated ?? (await this.get(row.pubkey)) ?? row;
   },
 
-  /** Run what is pending and due: a deletion a crash or a failed step left
-   *  behind, and requests the relay took whose wait is over. */
+  /** Boot-time: finish any deletion a crash or a failed step left pending. */
   async resumePending(): Promise<number> {
-    const due = or(isNull(accountDeletions.runAfter), lte(accountDeletions.runAfter, new Date()));
-    const pending = await db
-      .select()
-      .from(accountDeletions)
-      .where(and(eq(accountDeletions.status, "pending"), due));
+    const pending = await db.select().from(accountDeletions).where(eq(accountDeletions.status, "pending"));
     for (const row of pending) await this.run(row);
     return pending.length;
   },

@@ -174,13 +174,6 @@ describe("relay manager — regression (own relay)", () => {
     const expectedSince = Math.floor(Date.now() / 1000) - WRAP_LOOKBACK_SEC;
     expect(Math.abs(wraps.since - expectedSince)).toBeLessThan(60);
 
-    // Requests to vanish may be dated well before they are sent, so they are
-    // asked for over the whole time they count, not from the shared cursor.
-    const { KIND_VANISH, VANISH_WINDOW_SEC } = await import("../../src/services/accountDeletionService.js");
-    const vanish = reqs[0][3] as { kinds: number[]; since: number };
-    expect(vanish.kinds).toEqual([KIND_VANISH]);
-    expect(Math.abs(vanish.since - (Math.floor(Date.now() / 1000) - VANISH_WINDOW_SEC))).toBeLessThan(60);
-
     // Reports (kind 1984) are read-gated like wraps, so they ride their own
     // REQ too, looking back an hour past the shared cursor.
     expect((reqs[0][2] as { kinds: number[] }).kinds).not.toContain(1984);

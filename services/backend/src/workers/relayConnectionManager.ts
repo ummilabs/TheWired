@@ -10,7 +10,6 @@ import { and, eq, ne, sql } from "drizzle-orm";
 import { finalizeEvent, getPublicKey, nip19 } from "nostr-tools";
 import { hexToBytes } from "@noble/hashes/utils";
 import { processEvent, type NostrEvent } from "./ingestHandlers.js";
-import { KIND_VANISH, VANISH_WINDOW_SEC } from "../services/accountDeletionService.js";
 import { checkDialTarget, pinnedLookup, type RelayUrlCheck, type VettedAddress } from "../lib/relayUrlGuard.js";
 import {
   ingestOwnRelayAuthenticated,
@@ -227,13 +226,6 @@ function wrapsReq(): string {
 export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
   0, 1, 5, 6, 7, 9, 16, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
 ];
-
-/** Requests to vanish, all that still count: one may be dated well before it
- *  was sent (a remote signer asks its owner first), and then the shared cursor
- *  would leave it out. One that is on record already changes nothing. */
-function vanishFilter() {
-  return { kinds: [KIND_VANISH], since: Math.floor(Date.now() / 1000) - VANISH_WINDOW_SEC };
-}
 
 export const REPORT_LOOKBACK_SEC = 3600;
 
@@ -562,7 +554,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
-        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }, vanishFilter()]));
+        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));
         // 1059 (NIP-59 gift wraps) is ingested for ONE reason: a content-free
         // "new message" push to the `p` recipient. Never indexed. Separate REQ:

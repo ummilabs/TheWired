@@ -141,7 +141,7 @@ one more every interval. The queue samples below work the same way.
 
 `kind_class` is one of `profile`, `note`, `deletion`, `reaction`, `chat`,
 `video`, `gift_wrap`, `report`, `membership`, `zap`, `article`, `music`,
-`proposal`, `group_metadata`, `vanish`, `other`. `source` is `own` or `external`.
+`proposal`, `group_metadata`, `other`. `source` is `own` or `external`.
 
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|

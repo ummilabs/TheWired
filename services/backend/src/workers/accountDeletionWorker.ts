@@ -1,8 +1,7 @@
 import { startLockedInterval } from "../lib/workerLock.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
 
-/** How soon a deletion left pending (a failed step, a crash) is retried, and
- *  how often requests the relay took are looked for. */
+/** How soon a deletion left pending (a failed step, a crash) is retried. */
 const INTERVAL_MS = 5 * 60 * 1000;
 
 /**
@@ -16,7 +15,7 @@ export function startAccountDeletionWorker(): { stop: () => void } {
     intervalMs: INTERVAL_MS,
     task: async () => {
       const n = await accountDeletionService.resumePending();
-      if (n > 0) console.warn(`[account-deletion] ran ${n} pending deletion(s)`);
+      if (n > 0) console.warn(`[account-deletion] retried ${n} pending deletion(s)`);
     },
   });
   return { stop: () => job.stop() };
