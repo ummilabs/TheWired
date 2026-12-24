@@ -65,7 +65,9 @@ import { addFriendRequest, applyRemoveWrap } from "@/store/slices/friendRequestS
 import { addEvent } from "@/store/slices/eventsSlice";
 import {
   conversationExpireAfter,
+  deleteDMConversation,
   isConversationFlagged,
+  restoreDMState,
   setActiveConversation,
   setConversationExpireAfter,
   setConversationFlag,
@@ -722,6 +724,20 @@ describe("rooms that an earlier version has saved", () => {
     expect(dm().contacts.map((c) => c.pubkey)).toEqual([MARCUS]);
     expect(texts(MARCUS)).toEqual(["from marcus", "mine"]);
     expect(await answer(MARCUS)).toEqual({ to: [MARCUS], g: undefined });
+  });
+
+  it.each([
+    ["the conversation is deleted", () => store.dispatch(deleteDMConversation(ROOM))],
+    ["the account is switched", () => signIn(ZARA)],
+  ])("are left alone when %s meanwhile", async (_what, change) => {
+    const message = said(MARCUS, "from marcus");
+    const contact = { pubkey: ROOM, isRoom: true, participants: [MARCUS, ZARA], lastMessageAt: message.createdAt, lastMessagePreview: "", unreadCount: 0 };
+    store.dispatch(restoreDMState({ messages: { [ROOM]: [message] }, contacts: [contact] }));
+    const sorting = settleSavedRooms();
+    change();
+    await sorting;
+    expect(dm().contacts).toEqual([]);
+    expect(all()).toEqual([]);
   });
 
   it("are sorted once", async () => {

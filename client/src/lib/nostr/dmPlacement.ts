@@ -148,6 +148,8 @@ export async function settleSavedRooms(): Promise<void> {
     }
     const { identity, dm } = store.getState();
     const { messages } = dm;
+    // Deleted meanwhile, or another account has signed in.
+    if (!messages[id]) continue;
     const writers = [...new Set(messages[id].map((m) => m.senderPubkey))].filter((who) => who !== identity.pubkey);
     const wroteTo = (who: string) => messages[who]?.some((m) => m.senderPubkey === identity.pubkey);
     const keys = groupMembers(id);
