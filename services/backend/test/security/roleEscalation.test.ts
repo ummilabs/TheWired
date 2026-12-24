@@ -26,7 +26,7 @@ import { LUNA, MARCUS, DECKARD, ZARA, JAYDEE, type TestUser } from "../helpers/t
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
-import { spaceRoles } from "../../src/db/schema/permissions.js";
+import { spaceRoles, rolePermissions } from "../../src/db/schema/permissions.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { onboardingAnswerMappings, onboardingAnswers, onboardingQuestions } from "../../src/db/schema/onboarding.js";
 import { permissionService } from "../../src/services/permissionService.js";
@@ -308,8 +308,14 @@ describe("permission checks are scoped to the space's own roles", () => {
     expect(await roleRowsFor(VICTIM, MARCUS.pubkey)).toHaveLength(1);
 
     expect(await allowed(VICTIM, MARCUS.pubkey, "MANAGE_SPACE")).toBe(false);
-    expect(await allowed(VICTIM, MARCUS.pubkey, "SEND_MESSAGES")).toBe(false);
-    expect(await roleService.getEffectivePermissions(VICTIM, MARCUS.pubkey)).toEqual([]);
+    // They are left with what a member who holds no role has: the default role's.
+    const memberRights = await db
+      .select({ permission: rolePermissions.permission })
+      .from(rolePermissions)
+      .where(eq(rolePermissions.roleId, (await defaultRole(VICTIM)).id));
+    expect((await roleService.getEffectivePermissions(VICTIM, MARCUS.pubkey)).sort()).toEqual(
+      memberRights.map((r) => r.permission).sort(),
+    );
     expect(await roleService.getMemberRoles(VICTIM, MARCUS.pubkey)).toEqual([]);
     const hierarchy = await permissionService.checkHierarchy(VICTIM, MARCUS.pubkey, LUNA.pubkey);
     expect(hierarchy.allowed).toBe(false);

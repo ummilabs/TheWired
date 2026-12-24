@@ -92,7 +92,7 @@ export const permissionService = {
       } catch {
         // Auto-recovery failed (e.g., space doesn't exist in DB) — fall through
       }
-      return { allowed: false, reason: "Not a member" };
+      // Any other member without a role: judged as the default one below.
     }
 
     if (access.admin) return { allowed: true, reason: "Admin role" };

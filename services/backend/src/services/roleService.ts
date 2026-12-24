@@ -366,9 +366,12 @@ export const roleService = {
 
   /** Get effective permissions for a user in a space */
   async getEffectivePermissions(spaceId: string, pubkey: string): Promise<string[]> {
+    // This space's roles only: a member_roles row naming another space's role
+    // is no role here (as in channelAccess.ts and on the relay).
     const roles = await db
-      .select({ roleId: memberRoles.roleId })
+      .select({ id: spaceRoles.id, isAdmin: spaceRoles.isAdmin })
       .from(memberRoles)
+      .innerJoin(spaceRoles, and(eq(spaceRoles.id, memberRoles.roleId), eq(spaceRoles.spaceId, memberRoles.spaceId)))
       .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, pubkey)));
 
     if (roles.length === 0) {
@@ -391,23 +394,19 @@ export const roleService = {
       } catch {
         // Auto-recovery failed — fall through
       }
-      return [];
+      // A member who holds no role has the default one's rights.
+      const access = await loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false });
+      return access.member ? [...access.grants] : [];
     }
 
-    // Batched (#105): load the member's roles + their permissions in 2 queries
-    // instead of 2 per role.
-    const roleIds = roles.map((r) => r.roleId);
-    const roleRows = await db
-      .select()
-      .from(spaceRoles)
-      .where(and(eq(spaceRoles.spaceId, spaceId), inArray(spaceRoles.id, roleIds)));
-    if (roleRows.some((r) => r.isAdmin)) {
+    if (roles.some((r) => r.isAdmin)) {
       return [...ADMIN_PERMISSIONS];
     }
+    // Batched (#105): 2 queries, however many roles the member holds.
     const permRows = await db
       .select({ permission: rolePermissions.permission })
       .from(rolePermissions)
-      .where(inArray(rolePermissions.roleId, roleIds));
+      .where(inArray(rolePermissions.roleId, roles.map((r) => r.id)));
     return [...new Set(permRows.map((p) => p.permission))];
   },
 
@@ -415,22 +414,28 @@ export const roleService = {
    *  answers. The per-channel lists are already resolved in the order of
    *  channelAccess.ts (each permission is in `allow` or `deny`, never both), so
    *  clients that apply "deny, then allow, then the space list" agree with the
-   *  server without knowing the order. */
+   *  server without knowing the order. `isAdmin`: the creator or someone with an
+   *  admin role, whom the relay's limits on posting don't apply to
+   *  (docs/MODERATION.md § Limits on channels and roles). */
   async getEffectiveChannelPermissions(
     spaceId: string,
     pubkey: string,
   ): Promise<{
+    isAdmin: boolean;
     spacePermissions: string[];
     channelOverrides: Record<string, { allow: string[]; deny: string[] }>;
   }> {
-    const spacePerms = await this.getEffectivePermissions(spaceId, pubkey);
+    // First: it may give a creator who lost their roles the Admin one back.
+    const spacePermissions = await this.getEffectivePermissions(spaceId, pubkey);
 
-    const access = await loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false });
-    // No role here (not a member): nothing per channel. Admins: no limits.
-    if (!access.holdsRoles || access.admin) {
-      return { spacePermissions: spacePerms, channelOverrides: {} };
-    }
-    return { spacePermissions: spacePerms, channelOverrides: resolvedChannelLists(access) };
+    const [access, [space]] = await Promise.all([
+      loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false }),
+      db.select({ creatorPubkey: spaces.creatorPubkey }).from(spaces).where(eq(spaces.id, spaceId)).limit(1),
+    ]);
+    const isAdmin = access.admin || space?.creatorPubkey === pubkey;
+    // Not a member: nothing per channel. Admins: no limits.
+    const channelOverrides = access.member && !access.admin ? resolvedChannelLists(access) : {};
+    return { isAdmin, spacePermissions, channelOverrides };
   },
 
   /** Get member roles */
