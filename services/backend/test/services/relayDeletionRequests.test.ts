@@ -308,6 +308,38 @@ describe("DELETE /account after a request that came through the relay", () => {
   });
 });
 
+describe("spaces nobody was asked about", () => {
+  beforeEach(async () => {
+    await space("alone");
+    await space("with-others");
+    await space("alone-without-a-row");
+    await space("made-since", { createdAt: Date.now() });
+    await space("relay-native", { spaceMode: "nip29" });
+    await space("rdr-others");
+    await db.insert(spaceMembers).values([
+      { spaceId: "alone", pubkey: pk },
+      { spaceId: "with-others", pubkey: pk },
+      { spaceId: "with-others", pubkey: SAGE.pubkey },
+      { spaceId: "made-since", pubkey: pk },
+    ]);
+    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('rdr-others')`);
+    await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('rdr-others', ${SAGE.pubkey})`);
+  });
+
+  it("go with their creator when nobody else is in them, and stay for their members otherwise", async () => {
+    await relayTook();
+    await runAccountDeletions();
+    expect(await spacesNow()).toEqual(["made-since*", "rdr-others", "relay-native", "with-others"].sort());
+  });
+
+  it("all stay when the account chose that", async () => {
+    expect((await del(request(now()), "orphan")).statusCode).toBe(200);
+    expect(await spacesNow()).toEqual(
+      ["alone", "alone-without-a-row", "made-since", "rdr-others", "relay-native", "with-others"].sort(),
+    );
+  });
+});
+
 describe("accounts that have nothing here", () => {
   it("lose their search documents and are done", async () => {
     const step = vi.spyOn(accountDeletionService, "run");

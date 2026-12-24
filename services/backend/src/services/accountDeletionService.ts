@@ -201,6 +201,25 @@ const filesNamedSince = (pubkey: string, eventSec: number) => sql`
   CROSS JOIN LATERAL regexp_matches(e.tags::text || ' ' || e.content, '[0-9a-f]{64}', 'g') AS found(sha)
   WHERE e.pubkey = ${pubkey} AND e.created_at > ${eventSec}`;
 
+/** Delete the spaces whose creator is their only member: nobody would be left
+ *  who may remove them. The members of a relay-native space are the relay's to
+ *  know, so those are not judged here. */
+async function deleteSpacesOfNobodyElse(pubkey: string, untilMs: number): Promise<number> {
+  return db.transaction(async (tx) => {
+    // Whoever is joining holds a lock on the space; the next statement sees them.
+    await tx.execute(
+      sql`SELECT 1 FROM app.spaces WHERE creator_pubkey = ${pubkey} AND created_at <= ${untilMs} FOR UPDATE`,
+    );
+    return affected(
+      sql`DELETE FROM app.spaces s
+          WHERE s.creator_pubkey = ${pubkey} AND s.created_at <= ${untilMs} AND s.space_mode <> 'nip29'
+            AND NOT EXISTS (SELECT 1 FROM app.space_members m WHERE m.space_id = s.id AND m.pubkey <> ${pubkey})
+            AND NOT EXISTS (SELECT 1 FROM relay.group_members g WHERE g.group_id = s.id AND g.pubkey <> ${pubkey})`,
+      tx,
+    );
+  });
+}
+
 /** The purge, in the order the spec lists it. */
 const STEPS: Array<[string, StepFn]> = [
   // 2. Outbound contact — nothing may reach this person any more.
@@ -259,7 +278,8 @@ const STEPS: Array<[string, StepFn]> = [
       return n;
     },
   ],
-  // 4. Owned spaces — per the caller's explicit choice.
+  // 4. Owned spaces — per the caller's explicit choice. A request that came
+  //    through the relay has none.
   [
     "ownedSpaces",
     async (pk, { ms }) => {
@@ -271,8 +291,12 @@ const STEPS: Array<[string, StepFn]> = [
         // Same as DELETE /spaces/:id: CASCADE clears channels, members, roles, invites, tags.
         return affected(sql`DELETE FROM app.spaces WHERE creator_pubkey = ${pk} AND created_at <= ${ms}`);
       }
+      const alone = row?.choice ? 0 : await deleteSpacesOfNobodyElse(pk, ms);
       // Orphan: remaining MANAGE_SPACE holders keep it (authz's legacy fallback).
-      return affected(sql`UPDATE app.spaces SET creator_pubkey = NULL WHERE creator_pubkey = ${pk} AND created_at <= ${ms}`);
+      return (
+        alone +
+        (await affected(sql`UPDATE app.spaces SET creator_pubkey = NULL WHERE creator_pubkey = ${pk} AND created_at <= ${ms}`))
+      );
     },
   ],
   // 5. Memberships.
