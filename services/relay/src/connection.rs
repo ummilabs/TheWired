@@ -834,6 +834,17 @@ pub async fn handle_connection(
                     break;
                 }
                 pings_unanswered = pings_unanswered.saturating_add(1);
+                // A reconciliation gets no longer than the connection itself.
+                // (`closed:` is NIP-77's word for one the relay ended.)
+                if idle_timeout > Duration::ZERO {
+                    let ended = subscriptions.lock().await.neg_close_idle(idle_timeout);
+                    for sub_id in ended {
+                        let frame = serde_json::json!(["NEG-ERR", sub_id, "closed: idle for too long"]);
+                        if out.send(frame.to_string()).await.is_err() {
+                            break 'connection;
+                        }
+                    }
+                }
                 // A quiet relay sends no broadcasts to stamp the watermark on.
                 if broadcast_rx.is_empty() {
                     last_kept_up_at = wrap_gate::unix_now();

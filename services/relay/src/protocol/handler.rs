@@ -19,7 +19,7 @@ use crate::protocol::nip42;
 use crate::protocol::outbox::{Outbox, PeerGone};
 use crate::protocol::rate_limit::{lane_of, Lane, PubkeyLimiter, PUBKEY_RATE_LIMITED};
 use crate::protocol::stored::{read_stored, AnswerBuffer, ReadBounds, StoredError};
-use crate::protocol::subscription::{Allowance, SubscriptionManager};
+use crate::protocol::subscription::{Allowance, SubscriptionManager, SIGN_IN_TO_HOLD_MORE};
 use crate::server::AppState;
 
 /// NIP-77 frame size limit (bytes) for the relay side of a reconciliation.
@@ -1100,12 +1100,7 @@ async fn handle_req<O: Outbox>(
         if gates.subscription_refused.record() {
             tracing::info!(sub_id, filters = filter_count, signed_in, reason, "REQ refused: the connection holds all it may");
         }
-        // Signing in raises what it may hold, so that is what the client is told.
-        let reason = if signed_in {
-            format!("error: {reason}")
-        } else {
-            format!("auth-required: {reason} for a connection that is not signed in")
-        };
+        let reason = if signed_in { format!("error: {reason}") } else { SIGN_IN_TO_HOLD_MORE.to_string() };
         return close_req(subscriptions, out, &sub_id, &reason).await;
     }
 
@@ -1304,11 +1299,11 @@ async fn handle_neg_open(
         Err(reason) => return vec![format!(r#"["NEG-ERR","{}","error: {reason}"]"#, sub_id)],
     };
 
-    {
-        let mut subs = subscriptions.lock().await;
-        if let Err(msg) = subs.neg_open(sub_id.clone(), storage, Allowance::of(authed_pubkey.is_some())) {
-            return vec![format!(r#"["NEG-ERR","{}","blocked: {}"]"#, sub_id, msg)];
-        }
+    let signed_in = authed_pubkey.is_some();
+    let opened = subscriptions.lock().await.neg_open(sub_id.clone(), storage, Allowance::of(signed_in));
+    if let Err(reason) = opened {
+        let reason = if signed_in { reason } else { SIGN_IN_TO_HOLD_MORE };
+        return vec![format!(r#"["NEG-ERR","{}","blocked: {}"]"#, sub_id, reason)];
     }
     tracing::debug!(sub_id, records = rows.len(), "NEG-OPEN");
     vec![format!(r#"["NEG-MSG","{}","{}"]"#, sub_id, hex::encode(response))]
@@ -1327,8 +1322,8 @@ async fn handle_neg_msg(
         Some(Ok(bytes)) if !bytes.is_empty() => bytes,
         _ => return vec![format!(r#"["NEG-ERR","{}","error: invalid message"]"#, sub_id)],
     };
-    let subs = subscriptions.lock().await;
-    let Some(storage) = subs.neg_get(&sub_id) else {
+    let mut subs = subscriptions.lock().await;
+    let Some(storage) = subs.neg_use(&sub_id) else {
         return vec![format!(r#"["NEG-ERR","{}","closed: no such session"]"#, sub_id)];
     };
     match reconcile_frame(storage, &query) {

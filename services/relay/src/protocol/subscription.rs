@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::nostr::event::Event;
 use crate::nostr::filter::{Filter, LiveFilter};
@@ -51,21 +52,33 @@ impl Allowance {
     }
 }
 
+/// The answer to a connection that holds all it may ([`Allowance`]) and is not
+/// signed in, whichever limit it is: signing in raises them all. It does not
+/// say "too many subscriptions", see [`SubscriptionManager::add_within`].
+pub const SIGN_IN_TO_HOLD_MORE: &str = "auth-required: this connection holds all it may before it signs in";
+
 /// An open subscription: its filters and the memory they take.
 struct Held {
     filters: Vec<LiveFilter>,
     bytes: usize,
 }
 
+/// A NIP-77 reconciliation: the sealed ids its filter matched, and when the
+/// client last went on with it.
+struct NegSession {
+    storage: negentropy::NegentropyStorageVector,
+    used_at: Instant,
+}
+
 /// Manages subscriptions for a single WebSocket connection. Each subscription
 /// holds one or more filters (NIP-01) — an event matches if it matches ANY.
 /// Filters are kept as [`LiveFilter`]s (value lists sorted once) because
 /// every broadcast event is matched against every subscription.
-/// Also owns the connection's NIP-77 negentropy sessions (a sealed storage
-/// vector per NEG-OPEN id) so the handler signature stays unchanged.
+/// Also owns the connection's NIP-77 negentropy sessions (by NEG-OPEN id) so
+/// the handler signature stays unchanged.
 pub struct SubscriptionManager {
     subscriptions: HashMap<String, Held>,
-    neg_sessions: HashMap<String, negentropy::NegentropyStorageVector>,
+    neg_sessions: HashMap<String, NegSession>,
 }
 
 impl Default for SubscriptionManager {
@@ -92,16 +105,30 @@ impl SubscriptionManager {
         if !self.neg_sessions.contains_key(&id) && self.neg_sessions.len() >= allowance.neg_sessions {
             return Err("too many negentropy sessions");
         }
-        self.neg_sessions.insert(id, storage);
+        self.neg_sessions.insert(id, NegSession { storage, used_at: Instant::now() });
         Ok(())
     }
 
-    pub fn neg_get(&self, id: &str) -> Option<&negentropy::NegentropyStorageVector> {
-        self.neg_sessions.get(id)
+    /// The storage of a session the client goes on with.
+    pub fn neg_use(&mut self, id: &str) -> Option<&negentropy::NegentropyStorageVector> {
+        let session = self.neg_sessions.get_mut(id)?;
+        session.used_at = Instant::now();
+        Some(&session.storage)
     }
 
     pub fn neg_close(&mut self, id: &str) {
         self.neg_sessions.remove(id);
+    }
+
+    /// End the sessions nobody has gone on with for `idle`, and name them: a
+    /// forgotten one would keep its place for as long as the connection lasts.
+    pub fn neg_close_idle(&mut self, idle: Duration) -> Vec<String> {
+        let ended: Vec<String> =
+            self.neg_sessions.iter().filter(|(_, s)| s.used_at.elapsed() >= idle).map(|(id, _)| id.clone()).collect();
+        for id in &ended {
+            self.neg_sessions.remove(id);
+        }
+        ended
     }
 
     /// [`add_within`](Self::add_within) what a signed-in connection may hold.
@@ -112,7 +139,8 @@ impl SubscriptionManager {
     /// Register a subscription, or replace the one that has this id. One that
     /// is refused is not registered, and an earlier one under the id stays:
     /// the caller ends it when it tells the client that the id is closed.
-    /// Clients look for "too many subscriptions" in the reason.
+    /// Clients take "too many subscriptions" for the number they may open and
+    /// open no more than they had from then on, so only the count says it.
     pub fn add_within(
         &mut self,
         allowance: Allowance,
@@ -126,7 +154,7 @@ impl SubscriptionManager {
             return Err("too many subscriptions");
         }
         if others().map(|(_, held)| held.bytes).sum::<usize>() + bytes > allowance.filter_bytes {
-            return Err("too many subscriptions with long filters");
+            return Err("the filters of this connection take too much memory");
         }
         self.subscriptions.insert(id, Held { filters, bytes });
         Ok(())
@@ -257,7 +285,7 @@ mod tests {
         assert!((10..=11).contains(&fits), "{fits} of the largest REQs fit");
         assert_eq!(
             subs.add("one_more".to_string(), author_filters(1, 1_950)),
-            Err("too many subscriptions with long filters"),
+            Err("the filters of this connection take too much memory"),
         );
         assert_eq!(subs.len(), fits, "the refused one is not held");
 
@@ -272,13 +300,16 @@ mod tests {
         subs.add("another".to_string(), author_filters(1, 1_950)).unwrap();
     }
 
-    /// Clients park a REQ on "too many subscriptions", whatever ran out.
+    /// A client that reads "too many subscriptions" opens fewer from then on.
+    /// That helps when the count has run out and in no other case.
     #[test]
-    fn both_refusals_read_alike_to_a_client() {
+    fn only_a_full_count_says_too_many_subscriptions() {
         let mut subs = SubscriptionManager::new();
         let long = subs.add("long".to_string(), author_filters(16, 2_000)).unwrap_err();
-        assert!(long.starts_with("too many subscriptions"), "{long}");
         assert!(subs.is_empty());
+        for other in [long, SIGN_IN_TO_HOLD_MORE] {
+            assert!(!other.contains("too many subscriptions"), "{other}");
+        }
     }
 
     /// Before it has signed in a connection may hold half.
@@ -316,6 +347,22 @@ mod tests {
             subs.neg_open(format!("neg_{i}"), storage(), Allowance::of(true)).unwrap();
         }
         assert!(subs.neg_open("more".to_string(), storage(), Allowance::of(true)).is_err());
+    }
+
+    /// A reconciliation nobody goes on with gives its place back.
+    #[test]
+    fn an_idle_reconciliation_ends() {
+        let mut subs = SubscriptionManager::new();
+        let storage = negentropy::NegentropyStorageVector::new;
+        let idle = Duration::from_millis(200);
+        subs.neg_open("forgotten".to_string(), storage(), Allowance::SIGNED_IN).unwrap();
+        subs.neg_open("in_use".to_string(), storage(), Allowance::SIGNED_IN).unwrap();
+        assert!(subs.neg_close_idle(Duration::from_secs(60)).is_empty());
+        std::thread::sleep(idle);
+        assert!(subs.neg_use("in_use").is_some());
+        assert_eq!(subs.neg_close_idle(idle), ["forgotten"]);
+        assert!(subs.neg_use("forgotten").is_none());
+        assert!(subs.neg_use("in_use").is_some());
     }
 
     // #19 — a single subscription with MULTIPLE filters matches an event that

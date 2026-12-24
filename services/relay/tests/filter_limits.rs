@@ -17,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use thewired_relay::nostr::filter::MAX_FILTER_VALUES;
 use thewired_relay::protocol::handler::handle_message;
-use thewired_relay::protocol::subscription::SubscriptionManager;
+use thewired_relay::protocol::subscription::{SubscriptionManager, SIGN_IN_TO_HOLD_MORE};
 use tokio::sync::Mutex;
 
 fn hex_values(n: usize) -> Vec<String> {
@@ -172,7 +172,7 @@ async fn what_a_connection_holds_is_bounded_and_signing_in_doubles_it() {
     let mut client = Client::connect(&relay.url()).await;
     let (before, reason) = req_until_refused(&mut client, "long", &long).await;
     assert!((4..=6).contains(&before), "{before} long REQs before signing in");
-    assert!(reason.starts_with("auth-required: too many subscriptions"), "{reason}");
+    assert_eq!(reason, SIGN_IN_TO_HOLD_MORE);
     client.req("short", short).await;
     assert_eq!(client.answer("short").await.last().unwrap()[0], "EOSE", "there is room for a short one");
 
@@ -180,7 +180,7 @@ async fn what_a_connection_holds_is_bounded_and_signing_in_doubles_it() {
     client.auth(&alice).await;
     let (after, reason) = req_until_refused(&mut client, "more", &long).await;
     assert!((4..=6).contains(&after), "{after} more after signing in");
-    assert!(reason.starts_with("error: too many subscriptions"), "{reason}");
+    assert_eq!(reason, "error: the filters of this connection take too much memory");
 
     // A refusal says the id is closed, so an earlier subscription under it is.
     let note = sign_event(&alice, 7, vec![], "+", now());
@@ -199,14 +199,67 @@ async fn what_a_connection_holds_is_bounded_and_signing_in_doubles_it() {
     // Short filters: the count is what runs out.
     let mut client = Client::connect(&relay.url()).await;
     let (before, reason) = req_until_refused(&mut client, "s", short).await;
-    assert_eq!(before, 50);
-    assert!(reason.starts_with("auth-required: too many subscriptions"), "{reason}");
+    assert_eq!((before, reason.as_str()), (50, SIGN_IN_TO_HOLD_MORE));
     client.auth(&alice).await;
     let (after, reason) = req_until_refused(&mut client, "t", short).await;
-    assert_eq!(after, 50);
-    assert!(reason.starts_with("error: too many subscriptions"), "{reason}");
+    assert_eq!((after, reason.as_str()), (50, "error: too many subscriptions"));
 
     assert_eq!(relay.metric("relay_subscription_refused_total").await, 5);
+}
+
+/// Reconciliations (NIP-77) have places of their own. A connection that needs
+/// more is told to sign in like for a REQ, and one that is forgotten ends.
+#[tokio::test]
+async fn reconciliations_are_bounded_and_end_when_they_are_forgotten() {
+    let pool = match setup_test_pool().await {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("SKIP: relay integration test — DB unreachable ({e}).");
+            return;
+        }
+    };
+    let relay = TestRelay::start(pool, |c| {
+        c.ws_ping_interval_secs = 1;
+        c.ws_idle_timeout_secs = 2;
+    })
+    .await;
+    let mut client = Client::connect(&relay.url()).await;
+    client.until("AUTH").await;
+    // The query of a client that has nothing stored.
+    let query = {
+        let mut storage = negentropy::NegentropyStorageVector::new();
+        storage.seal().unwrap();
+        hex::encode(negentropy::Negentropy::owned(storage, 0).unwrap().initiate().unwrap())
+    };
+    let open = |id: &str| format!(r#"["NEG-OPEN","{id}",{{"kinds":[1]}},"{query}"]"#);
+
+    for id in ["a", "b"] {
+        client.send(open(id)).await;
+        assert_eq!(client.next().await.unwrap()[0], "NEG-MSG", "{id}");
+    }
+    client.send(open("c")).await;
+    let refused = client.next().await.unwrap();
+    assert_eq!(refused, serde_json::json!(["NEG-ERR", "c", format!("blocked: {SIGN_IN_TO_HOLD_MORE}")]));
+    client.auth(&TestIdentity::from_seed(113)).await;
+    for id in ["c", "d"] {
+        client.send(open(id)).await;
+        assert_eq!(client.next().await.unwrap()[0], "NEG-MSG", "{id}");
+    }
+    client.send(open("e")).await;
+    let refused = client.next().await.unwrap();
+    assert_eq!(refused, serde_json::json!(["NEG-ERR", "e", "blocked: too many negentropy sessions"]));
+
+    // Nobody goes on with them. The connection itself stays: it answers pings.
+    let mut ended = Vec::new();
+    while ended.len() < 4 {
+        let frame = client.next().await.unwrap();
+        assert_eq!((&frame[0], &frame[2]), (&"NEG-ERR".into(), &"closed: idle for too long".into()));
+        ended.push(frame[1].as_str().unwrap().to_string());
+    }
+    ended.sort();
+    assert_eq!(ended, ["a", "b", "c", "d"]);
+    client.send(open("e")).await;
+    assert_eq!(client.next().await.unwrap()[0], "NEG-MSG");
 }
 
 /// The stored events a search finds, and none of the live ones that match the

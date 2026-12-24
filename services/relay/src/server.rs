@@ -846,7 +846,8 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
             "max_event_tags": crate::nostr::event::MAX_EVENT_TAGS,
             "max_content_length": crate::nostr::event::MAX_CONTENT_LENGTH,
             "max_message_length": 131072,
-            // AUTH is required only to read kind 1059, not for the relay as a whole.
+            // AUTH is required for some reads (gift wraps, reports, spaces and
+            // private groups) and to manage a group, not for the relay as a whole.
             "auth_required": false,
             "restricted_writes": state.hosted_only
         },
