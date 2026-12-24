@@ -318,7 +318,7 @@ Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway
 - An answer to a signed-in request is `no-store` unless its route sets a `Cache-Control` of its own (`middleware/noStore.ts`).
 
 ### Backend Database
-Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay's `relay` schema (both in same Postgres instance).
+Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay's `relay` schema (both in same Postgres instance). A table that holds an account's data needs a statement in `services/accountDeletionService.ts` that goes by the table's own time (`Bound`: only what is from before the request), and a row in `accountDeletionBounds.test.ts`.
 
 ### Tauri IPC Commands
 Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
