@@ -22,9 +22,11 @@
 //! cd services/relay && cargo test --test membership_gate
 //! ```
 //!
-//! Tests are skipped (with a printed warning) if `TEST_DATABASE_URL` /
-//! the default URL isn't reachable, so `cargo test` on a clean machine
-//! doesn't hard-fail.
+//! Without `TEST_DATABASE_URL`, tests are skipped (with a printed warning)
+//! when the default URL isn't reachable, so `cargo test` on a clean machine
+//! doesn't hard-fail. A database named through `TEST_DATABASE_URL` is
+//! required: when it can't be reached or prepared, the tests fail. A skipped
+//! test counts as passed, so CI would otherwise be green without running any.
 
 use secp256k1::{Keypair, SecretKey};
 use sha2::{Digest, Sha256};
@@ -87,7 +89,20 @@ pub async fn unreachable_pool() -> PgPool {
 /// is exclusively for relay tests (default `thewired_relay_test`); we don't
 /// share it with backend tests so a stale schema from an older relay version
 /// can't poison runs.
+///
+/// An `Err` makes the caller skip its test. With `TEST_DATABASE_URL` set there
+/// is no skipping: an unreachable database or a migration that does not apply
+/// panics here.
 pub async fn setup_test_pool() -> Result<PgPool, String> {
+    match prepare_test_pool().await {
+        Err(e) if std::env::var_os("TEST_DATABASE_URL").is_some() => {
+            panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {e}")
+        }
+        prepared => prepared,
+    }
+}
+
+async fn prepare_test_pool() -> Result<PgPool, String> {
     let pool = try_connect_pool().await?;
 
     let init_pool = pool.clone();
