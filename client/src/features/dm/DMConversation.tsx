@@ -11,6 +11,7 @@ import { VirtualMessageList, type VirtualMessageListHandle } from "@/components/
 import { isNearBottom } from "@/lib/virtual/bottomPin";
 import { windowInFront } from "@/lib/nostr/notificationEvaluator";
 import { useWindowInFront } from "@/hooks/useWindowInFront";
+import { useJumpHighlight } from "@/hooks/useJumpHighlight";
 import { useDMConversation } from "./useDMConversation";
 import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, retryDMChange, sendTyping, sendReceipt } from "./dmService";
 import { useFileUpload, type UploadedAttachment } from "@/hooks/useFileUpload";
@@ -188,16 +189,15 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   }, [messages, setReplyTo, setEditingMessage]);
 
   // Reply jump navigation state
-  const [highlightedWrapId, setHighlightedWrapId] = useState<string | null>(null);
+  const [highlightedWrapId, highlight] = useJumpHighlight();
   const [jumpBackWrapId, setJumpBackWrapId] = useState<string | null>(null);
 
   const handleSearchJump = useCallback((result: MessageSearchResult) => {
     if (!result.wrapId) return;
     // The hit may be far outside the rendered window: the list goes there.
     if (!listRef.current?.scrollToKey(result.wrapId)) return;
-    setHighlightedWrapId(result.wrapId);
-    setTimeout(() => setHighlightedWrapId(null), 1500);
-  }, []);
+    highlight(result.wrapId);
+  }, [highlight]);
 
   const scrollToMessage = useCallback((targetWrapId: string, sourceWrapId?: string) => {
     if (!listRef.current?.scrollToKey(targetWrapId)) return;
@@ -206,17 +206,15 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       setJumpBackWrapId(sourceWrapId);
     }
 
-    setHighlightedWrapId(targetWrapId);
-    setTimeout(() => setHighlightedWrapId(null), 1500);
-  }, []);
+    highlight(targetWrapId);
+  }, [highlight]);
 
   const handleJumpBack = useCallback(() => {
     if (!jumpBackWrapId) return;
     if (!listRef.current?.scrollToKey(jumpBackWrapId)) return;
-    setHighlightedWrapId(jumpBackWrapId);
-    setTimeout(() => setHighlightedWrapId(null), 1500);
+    highlight(jumpBackWrapId);
     setJumpBackWrapId(null);
-  }, [jumpBackWrapId]);
+  }, [jumpBackWrapId, highlight]);
 
   // Compute divider position: insert before the first unread message
   const dividerIndex = unreadCount && unreadCount > 0 && messages.length > 0

@@ -260,6 +260,34 @@ describe("ChatView (virtualized)", () => {
       expect(container.querySelector('[data-event-id="msg-3"]')!.className).not.toContain("animate-highlight-flash");
     });
 
+    it("a second jump flashes for its whole time, however soon it follows the first", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fixture.fill(5);
+      const { container } = renderChat();
+      await virtualListSettled();
+      const flashing = () =>
+        [...container.querySelectorAll(".animate-highlight-flash")].map((el) => el.getAttribute("data-event-id"));
+
+      fireEvent.click(screen.getByRole("button", { name: "jump from msg-4" }));
+      act(() => void vi.advanceTimersByTime(1_000));
+      fireEvent.click(screen.getByRole("button", { name: "Jump back" }));
+      act(() => void vi.advanceTimersByTime(1_000)); // the first jump's time is up
+      expect(flashing()).toEqual(["msg-4"]);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(flashing()).toEqual([]);
+    });
+
+    it("leaves no timer behind when the view goes away during a flash", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      fixture.fill(5);
+      const { unmount } = renderChat();
+      await virtualListSettled();
+      fireEvent.click(screen.getByRole("button", { name: "jump from msg-4" }));
+      act(() => void vi.advanceTimersByTime(1_000)); // the list's own timers are done
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it("does nothing when the target message is not in the channel", async () => {
       fixture.messages = [fixture.make(5), fixture.make(6)]; // msg-0 is absent
       renderChat();
