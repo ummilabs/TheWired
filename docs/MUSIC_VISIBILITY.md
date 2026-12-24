@@ -269,8 +269,9 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   a release through the relay's copy of it, which the kind 5 removes. When the
   server fails, nothing is sent and the panel says so. A release's address is
   made from its title, so the kind 5 of a private or space release goes to its
-  own relays only, and to the write relays as well when the server answers that
-  an earlier version was public (`wasPublic`).
+  own relays only. When the server answers that an earlier version was public
+  (`wasPublic`), the write relays are told too, in a deletion that names no
+  other release.
 - **Republish paths thread the whole visibility set through**: `spaceIds`,
   `channelId`, `sharingDisabled`, `inCatalog`, and for private events the
   NIP-44 builder with the existing `collaborators`. Replace-audio, project edit

@@ -208,16 +208,43 @@ describe("where the deletion of a gated release goes", () => {
     expect(connect.mock.calls.map(([url]) => url)).toEqual([APP_RELAY, APP_RELAY, "wss://host.example"]);
   });
 
-  it("goes to the public relays too when an earlier version was public, also on a second try", async () => {
+  it("goes to the public relays too when an earlier version was public", async () => {
+    put(secret);
+    h.deleteMusic.mockResolvedValueOnce(true);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
+      [["unreleased-title"], [APP_RELAY, "wss://public.example"]],
+    ]);
+    expect(h.signWith).toHaveBeenCalledTimes(1);
+  });
+
+  it("names no other release to the public relays, also on a second try", async () => {
     const other = track("other", { visibility: "private" });
     const project = album("private-project", [secret, other], { visibility: "private" });
     put(secret, other, project);
-    // The first answer says so. After the failure the server no longer knows.
+    // The first answer says that one was public. After the failure the server
+    // no longer knows.
     h.deleteMusic.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Delete failed: 503"));
     const { run } = hook();
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(false);
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(true);
-    expect(h.sent.map((s) => s.relays)).toEqual([[APP_RELAY, "wss://public.example"]]);
+    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
+      [["unreleased-title", "other", "private-project"], [APP_RELAY]],
+      [["unreleased-title"], ["wss://public.example", APP_RELAY]],
+    ]);
+  });
+
+  it("sends nothing when the signer refuses that second deletion", async () => {
+    const other = track("other", { visibility: "private" });
+    const project = album("private-project", [secret, other], { visibility: "private" });
+    put(secret, other, project);
+    h.deleteMusic.mockResolvedValueOnce(true);
+    h.signWith
+      .mockImplementationOnce(async (unsigned: UnsignedEvent) => ({ ...unsigned, id: "d".repeat(64), sig: "0" }))
+      .mockRejectedValueOnce(new Error("refused"));
+    expect(await hook().run((d) => d.deleteAlbum(project, true))).toBe(false);
+    expect(h.sent).toEqual([]);
+    expect([secret, other, project].map(isHere)).toEqual([true, true, true]);
   });
 
   it("is a separate one for the public tracks of a private project", async () => {

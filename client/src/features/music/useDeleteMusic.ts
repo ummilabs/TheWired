@@ -99,14 +99,17 @@ async function forgetHere(release: Release): Promise<void> {
  */
 async function takeDown(releases: Release[], author: ReleaseSigner, keep: Set<string>): Promise<void> {
   const auth = { signer: author.signer };
-  for (const batch of deletionBatches(releases)) {
-    const deletion = await signWith(
+  const signDeletion = (named: Release[]) =>
+    signWith(
       buildDeletionEvent(author.pubkey, {
-        eventIds: batch.releases.map((r) => r.eventId),
-        addressableIds: batch.releases.map((r) => r.addressableId),
+        eventIds: named.map((r) => r.eventId),
+        addressableIds: named.map((r) => r.addressableId),
       }),
       auth,
     );
+
+  for (const batch of deletionBatches(releases)) {
+    const deletion = await signDeletion(batch.releases);
 
     for (const release of batch.releases) {
       const slug = release.addressableId.split(":").slice(2).join(":");
@@ -115,12 +118,20 @@ async function takeDown(releases: Release[], author: ReleaseSigner, keep: Set<st
       if (wasPublic) oncePublic.add(release.addressableId);
     }
 
-    const relays =
-      batch.relays && batch.releases.some((r) => oncePublic.has(r.addressableId))
-        ? [...new Set([...batch.relays, ...relayManager.getWriteRelays().map((c) => c.url)])]
-        : batch.relays;
-    for (const url of relays ?? []) relayManager.connect(url, "read+write");
-    await publishSigned(deletion, relays);
+    const messages = [{ deletion, relays: batch.relays }];
+    if (batch.relays) {
+      const exposed = batch.releases.filter((r) => oncePublic.has(r.addressableId));
+      const writeRelays = relayManager.getWriteRelays().map((c) => c.url);
+      if (exposed.length === batch.releases.length) {
+        messages[0].relays = [...new Set([...batch.relays, ...writeRelays])];
+      } else if (exposed.length > 0) {
+        // The deletion above names the others too, so these get one of their
+        // own. It is signed before anything is sent: a refusal can be retried.
+        messages.push({ deletion: await signDeletion(exposed), relays: writeRelays });
+      }
+      for (const url of batch.relays) relayManager.connect(url, "read+write");
+    }
+    for (const message of messages) await publishSigned(message.deletion, message.relays);
     for (const release of batch.releases) await forgetHere(release);
   }
 }
