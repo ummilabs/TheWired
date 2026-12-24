@@ -3,9 +3,9 @@
 //! both drivers before cutover" — this is it.
 //!
 //! The SAME sequence of relay-native operations is run through `Db::Sqlite`
-//! (always — in-memory, no deps) and `Db::Pg` (only when `TEST_DATABASE_URL`
-//! is reachable; skipped with a warning otherwise, like the other relay
-//! integration tests). Both must produce identical observable results.
+//! (always — in-memory, no deps) and `Db::Pg` (needs the test database, and is
+//! skipped or fails without it like the other relay integration tests, see
+//! `common`). Both must produce identical observable results.
 //!
 //! We deliberately exercise only **relay-native** semantics (events with no
 //! `h`-tag; groups created via 9007 into `relay.groups`). That is exactly the

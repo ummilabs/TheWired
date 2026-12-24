@@ -442,6 +442,9 @@ class RelayManagerImpl {
    *  touched, and one still holding an unsent event is left to the strike-out.
    *  With `only`, that relay alone, and without the wait.
    *
+   *  A relay we AUTH to stays open too: every new connection to it costs a
+   *  signature, which a browser extension asks the person for each time.
+   *
    *  A subscription that goes to every read relay does not keep one open: it
    *  rides along on whatever is connected. Nor does a lookup once it is over
    *  (profile lookups name every connected relay). */
@@ -449,6 +452,7 @@ class RelayManagerImpl {
     const now = Date.now();
     for (const [k, conn] of [...this.connections]) {
       if (this.tierOf(k) !== "transient" || (only && k !== only)) continue;
+      if (this.authRelays.has(k) && !this.peerOnly.has(k)) continue;
       const users = [...this.pendingSubscriptions.values()].filter((p) => p.intendedUrls.includes(k));
       const unsent = conn.hasUnsent();
       if (unsent || users.some((p) => p.priority !== "lookup")) conn.lastUsedAt = now;

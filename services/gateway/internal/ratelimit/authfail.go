@@ -17,10 +17,11 @@ import (
 type AuthFailGuard struct {
 	limit  int
 	window *window
+	clock  func() time.Time
 }
 
 func NewAuthFailGuard(limitPerMin int) *AuthFailGuard {
-	return &AuthFailGuard{limit: limitPerMin, window: newWindow()}
+	return &AuthFailGuard{limit: limitPerMin, window: newWindow(), clock: time.Now}
 }
 
 // blocked reports whether `ip` has exceeded the failure budget in the window.
@@ -42,8 +43,7 @@ func (g *AuthFailGuard) Middleware(next http.Handler) http.Handler {
 			return
 		}
 		ip := clientBucket(r)
-		now := time.Now()
-		if blocked, wait := g.blocked(ip, now); blocked {
+		if blocked, wait := g.blocked(ip, g.clock()); blocked {
 			metrics.RateLimitRejection(metrics.BucketAuthFail)
 			setRetryAfter(w, wait)
 			w.Header().Set("Content-Type", "application/json")
@@ -54,7 +54,10 @@ func (g *AuthFailGuard) Middleware(next http.Handler) http.Handler {
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 		if rec.status == http.StatusUnauthorized {
-			g.recordFailure(ip, now)
+			// Read the clock again: a request may take minutes (a body sent
+			// slowly), and the window takes a time that far back for a clock
+			// that was set back and forgets everybody's count.
+			g.recordFailure(ip, g.clock())
 		}
 	})
 }

@@ -47,7 +47,8 @@ See [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for full
 ```bash
 git clone https://github.com/ummilabs/TheWired.git
 cd TheWired
-cp .env.example .env   # Edit .env with your credentials
+cp .env.example .env                                     # Docker stack: set LIVEKIT_API_SECRET
+cp services/backend/.env.example services/backend/.env   # the backend, which runs outside Docker
 pnpm install
 ```
 
@@ -221,7 +222,7 @@ No setup required -- uses Go stdlib `testing` + `net/http/httptest`. Covers NIP-
 pnpm test:relay             # or: cd services/relay && cargo test
 ```
 
-Unit tests (inline `#[cfg(test)]` modules) need no setup. They cover event serialization, schnorr verification, filter matching, the membership / moderation / gift-wrap gates, NIP-42 and the SQLite backend. The integration tests in `services/relay/tests/` need PostgreSQL (default test DB, or `TEST_DATABASE_URL`) and skip with a printed warning when it is unreachable. `db_parity.rs` runs the same operations through the SQLite and Postgres backends and checks they agree; its SQLite half always runs.
+Unit tests (inline `#[cfg(test)]` modules) need no setup. They cover event serialization, schnorr verification, filter matching, the membership / moderation / gift-wrap gates, NIP-42 and the SQLite backend. The integration tests in `services/relay/tests/` need PostgreSQL. They skip with a printed warning when the default test DB is unreachable; a database named through `TEST_DATABASE_URL` is required, and they fail without it. `db_parity.rs` runs the same operations through the SQLite and Postgres backends and checks they agree; its SQLite half always runs.
 
 #### Core package (Vitest)
 
@@ -265,15 +266,15 @@ Tests run automatically on push and pull request via GitHub Actions (`.github/wo
 
 | Job | What runs | Infrastructure |
 |-----|-----------|----------------|
-| **Client** | `pnpm test:client` + coverage | None |
+| **Client** | `pnpm test:core`, then `pnpm test:client` (with coverage on pull requests) | None |
 | **Client Build + Bundle Budget** | `tsc -b && vite build`, then per-chunk raw/gzip sizes against `client/bundle-budget.json` (table in the job summary) | None |
 | **Client Accessibility** | `pnpm lint` (jsx-a11y ratchet), then axe + keyboard checks in Chromium | None (Vite dev server only) |
 | **Gateway** | `go test ./... -v -count=1` | None |
-| **Relay** | `cargo test` (unit + integration) | PostgreSQL (service container) |
-| **Backend** | `pnpm test:backend` (Fastify inject) | PostgreSQL (service container) |
+| **Relay** | `cargo test` (unit + integration), then again with `--features embedded` | PostgreSQL (`tools/ci/start-postgres.sh`) |
+| **Backend** | `pnpm test:backend` (Fastify inject) | PostgreSQL (`tools/ci/start-postgres.sh`) |
 | **Typecheck** | `pnpm typecheck` | None |
 
-All jobs run in parallel. Backend and relay tests get a fresh PostgreSQL 16 container per run. The `core` package tests and the full-stack Playwright E2E specs are not in CI yet; the accessibility spec is, because it runs without a backend.
+All jobs run in parallel. Backend and relay tests get a fresh PostgreSQL 16 container per run. The full-stack Playwright E2E specs are not in CI yet; the accessibility spec is, because it runs without a backend.
 
 The bundle budget (`client/bundle-budget.json`) has a tight line for the startup payload (`initial:js`: the entry script plus its modulepreloads), totals for JS and CSS, a line for each deliberately large lazy chunk (the media SDK, HLS), and a per-file ceiling for every other lazy chunk. A PR fails when a line is exceeded, for example when a static import pulls a lazy library back into startup, or when a line no longer matches anything in the build. If a change is intended, edit the budget in the same PR; `pnpm size:client --update` re-records the existing lines from the current build. The accessibility gates and their baseline are described in [`docs/A11Y_BASELINE.md`](docs/A11Y_BASELINE.md).
 
@@ -421,7 +422,6 @@ TheWiredV1/
 | livekit-server-sdk | Voice/video room tokens + management |
 | web-push | Web push notifications |
 | zod | Request validation |
-| pino | Structured logging |
 
 ### Relay (Rust)
 | Crate | Purpose |

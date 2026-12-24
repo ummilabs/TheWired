@@ -24,7 +24,7 @@ import { config } from "../../src/config.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
-import { notificationQueue } from "../../src/db/schema/notifications.js";
+import { notificationPreferences, notificationQueue } from "../../src/db/schema/notifications.js";
 import { pushService } from "../../src/services/pushService.js";
 import { profileCacheService } from "../../src/services/profileCacheService.js";
 import { createExpoSender } from "../../src/services/expoPushSender.js";
@@ -390,6 +390,7 @@ describe("push pipeline, relay socket to push service", () => {
   });
 
   it("a repost reaches its author's phone — the relay is asked for reposts at all", async () => {
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
     const note = event(LUNA.secretKey, 1, [], "the long way home");
     await db.execute(sql`
       INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig)

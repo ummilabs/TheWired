@@ -2,6 +2,7 @@ import { useRef, useState, useCallback, useMemo } from "react";
 import { formatDistanceToNow } from "date-fns";
 import { SmilePlus, Zap } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
 import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { ReactionPicker } from "../../components/chat/ReactionPicker";
@@ -19,11 +20,15 @@ import { useZap } from "../wallet/WalletProvider";
 import { PollCard } from "../polls/PollCard";
 import { useAppSetting } from "../settings/useAppSetting";
 import { ContentWarning } from "../../components/content/ContentWarning";
-import { coveredText } from "../../lib/content/contentWarning";
+import { coveredText, withEditTags } from "../../lib/content/contentWarning";
+
+const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
 interface ChatMessageProps {
   event: NostrEvent;
   displayContent: string;
+  /** Tags of the edit being shown, when there is one. */
+  editTags?: string[][];
   isEdited: boolean;
   isOwnMessage: boolean;
   /** May delete other members' messages (admin or MANAGE_MESSAGES). */
@@ -43,6 +48,7 @@ interface ChatMessageProps {
 export function ChatMessage({
   event,
   displayContent,
+  editTags,
   isEdited,
   isOwnMessage,
   canModDelete,
@@ -58,14 +64,13 @@ export function ChatMessage({
 }: ChatMessageProps) {
   const { profile } = useProfile(event.pubkey);
   const isBlocked = useIsBlocked(event.pubkey);
+  const flagged = withEditTags(event, editTags);
   const avatarRef = useRef<HTMLButtonElement>(null);
   const reactionBtnRef = useRef<HTMLButtonElement>(null);
   const { openZap } = useZap();
   const displayName =
     profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
-  const timeAgo = formatDistanceToNow(event.created_at * 1000, {
-    addSuffix: true,
-  });
+  const timeAgo = <TimeAgo at={event.created_at} format={formatAge} />;
 
   // Context menu state. The menu (a portal with all its items) is mounted on
   // first use rather than with every message: in a virtualized list rows mount
@@ -138,7 +143,7 @@ export function ChatMessage({
               <span className="text-[13px] font-semibold text-heading">{displayName}</span>
               <span className="text-[11px] text-muted">{timeAgo}</span>
             </div>
-            <ContentWarning event={event}>
+            <ContentWarning event={flagged}>
               <div className="text-sm text-body break-words">
                 <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
               </div>
@@ -212,7 +217,7 @@ export function ChatMessage({
           </div>
         </div>
         {replyEventId && <InlineReplyPreview eventId={replyEventId} onJump={onJumpToMessage} />}
-        <ContentWarning event={event}>
+        <ContentWarning event={flagged}>
           {event.kind === EVENT_KINDS.POLL ? (
             <PollCard event={event} variant="chat" />
           ) : (
@@ -250,6 +255,7 @@ export function ChatMessage({
 /** Compact inline preview of the message being replied to */
 function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (eventId: string) => void }) {
   const replyEvent = useAppSelector((s) => eventsSelectors.selectById(s.events, eventId));
+  const editTags = useAppSelector((s) => s.events.entities[s.events.editedMessages[eventId]]?.tags);
   const { profile } = useProfile(replyEvent?.pubkey);
   const isBlocked = useIsBlocked(replyEvent?.pubkey ?? "");
   const alwaysShow = useAppSetting("alwaysShowSensitive");
@@ -275,7 +281,7 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
   const name = profile?.display_name || profile?.name || replyEvent.pubkey.slice(0, 8) + "...";
   // Strip nostr: references (npub, nevent, naddr, note) from the preview text
   const cleanContent = replyEvent.content.replace(/nostr:(npub|nevent|naddr|note)1[a-z0-9]+/g, "").replace(/\s{2,}/g, " ").trim();
-  const covered = coveredText(replyEvent, alwaysShow);
+  const covered = coveredText(withEditTags(replyEvent, editTags), alwaysShow);
   const preview = covered ?? (cleanContent.length > 80
     ? cleanContent.slice(0, 80) + "..."
     : cleanContent);

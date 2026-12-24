@@ -17,6 +17,7 @@ import {
   isSilentWrap,
   KIND_GIFT_WRAP,
   REPOST_KINDS,
+  isChatEdit,
   planNotifications,
   RELEASE_KINDS,
   threadParentId,
@@ -533,7 +534,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
   // in that space (and channel) — it is a role permission, off for ordinary
   // members — and only the members who have somewhere to push to.
   let everyone: string[] = [];
-  if (event.kind === 9 && spaceId && EVERYONE_RE.test(event.content)) {
+  if (event.kind === 9 && spaceId && !isChatEdit(event) && EVERYONE_RE.test(event.content)) {
     try {
       // An untagged message sits in the default chat channel, and so do that
       // channel's overrides: leaving the tag out must not lift a denial.
@@ -671,6 +672,19 @@ async function wasPutBack(id: string): Promise<boolean> {
 /** Kinds whose own text a muted word or hashtag is looked for in. */
 const MUTABLE_TEXT_KINDS = new Set([1, 9]);
 
+/** What somebody wrote in the event, for the word check. A zap receipt is
+ *  written by the wallet; the payer's comment is in the request it carries
+ *  (the planner has checked that one's signature, or there is no intent). */
+function writtenText(event: NostrEvent): string {
+  if (event.kind !== 9735) return MUTABLE_TEXT_KINDS.has(event.kind) ? event.content : "";
+  try {
+    const { content } = JSON.parse(getTagValue(event, "description") ?? "") as { content?: unknown };
+    return typeof content === "string" ? content : "";
+  } catch {
+    return "";
+  }
+}
+
 /** Drops what a recipient's mute list covers (muteListService). A dm names no
  *  actor (nobody here knows who sent it), so it is never asked about: the
  *  phone drops a muted sender's message after decrypting it. */
@@ -682,15 +696,14 @@ async function unmutedIntents<I extends { recipient: string; data?: Record<strin
   const actor = intents[0]?.data?.actor;
   if (typeof actor !== "string") return intents;
   const values = (name: string) => event.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
-  const written = MUTABLE_TEXT_KINDS.has(event.kind);
   const muted = await whoMuted(
     intents.map((i) => i.recipient),
     {
       actor,
       // A chat reply and a quote name their note in `q`, not `e`.
       threadIds: [...values("e"), ...values("q")],
-      hashtags: written ? values("t") : [],
-      text: written ? event.content : "",
+      hashtags: MUTABLE_TEXT_KINDS.has(event.kind) ? values("t") : [],
+      text: writtenText(event),
     },
   );
   return muted.size === 0 ? intents : intents.filter((i) => !muted.has(i.recipient));

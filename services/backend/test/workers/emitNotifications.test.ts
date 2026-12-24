@@ -239,6 +239,7 @@ describe("the recipient's mute list", () => {
     await givePhone(LUNA.pubkey, SAGE.pubkey);
     const note = await seedRelayRow({ pubkey: LUNA.pubkey, content: "listening party friday" });
     await lunaMutes([["p", MARCUS.pubkey]]);
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
     const both = [["p", LUNA.pubkey], ["p", SAGE.pubkey]];
     await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: both, content: "hey you two" }), own);
     await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["e", note, "", "root"], ["p", LUNA.pubkey]], content: "hm" }), own);
@@ -288,6 +289,24 @@ describe("the recipient's mute list", () => {
     expect((await rowsFor(LUNA.pubkey)).map((r) => r.type)).toEqual(["zap"]);
   });
 
+  it("a muted word in a zap's comment holds the zap back: the push would print it", async () => {
+    await givePhone(LUNA.pubkey);
+    const zap = (comment: string) => {
+      const request = signed(MARCUS.secretKey, {
+        kind: 9734, tags: [["p", LUNA.pubkey], ["amount", "21000"]], content: comment,
+      });
+      return signed(JAYDEE.secretKey, {
+        kind: 9735,
+        tags: [["p", LUNA.pubkey], ["bolt11", invoiceForSats(21)], ["description", JSON.stringify(request)]],
+      });
+    };
+    await lunaMutes([["word", "airdrop"]]);
+    await processEvent(zap("claim your Airdrop"), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+    await processEvent(zap("great set"), own);
+    expect((await rowsFor(LUNA.pubkey)).map((r) => r.body)).toEqual(["great set"]);
+  });
+
   it("a dm is never held back by it: the server does not know who wrote one", async () => {
     await givePhone(LUNA.pubkey);
     const wrap = signed(MARCUS.secretKey, { kind: 1059, tags: [["p", LUNA.pubkey]], content: "opaque" });
@@ -301,6 +320,7 @@ describe("what a like or a repost may quote", () => {
   it("never the ciphertext of a dm or a private event, even to its author", async () => {
     await givePhone(LUNA.pubkey);
     const sealed = await seedRelayRow({ pubkey: LUNA.pubkey, kind: 4, content: "c2VjcmV0?iv=abc" });
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
     const hidden = await seedRelayRow({
       pubkey: LUNA.pubkey, content: "not for everyone", tags: [["visibility", "private"]],
     });
@@ -320,12 +340,30 @@ describe("what a like or a repost may quote", () => {
     });
     await db.insert(spaceMembers).values([MARCUS, LUNA].map((u) => ({ spaceId: SPACE, pubkey: u.pubkey })));
     await givePhone(LUNA.pubkey);
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
     // The channel is gone: its history is closed to members.
     const note = await seedRelayRow({
       pubkey: LUNA.pubkey, content: "backstage", hTag: SPACE, tags: [["h", SPACE], ["channel", "rp-gone"]],
     });
     await processEvent(signed(MARCUS.secretKey, { kind: 6, tags: [["e", note], ["p", LUNA.pubkey]] }), own);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+  });
+});
+
+describe("a repost of my note", () => {
+  it("is pushed only to someone whose app turned reposts on", async () => {
+    await givePhone(LUNA.pubkey);
+    const note = await seedRelayRow({ pubkey: LUNA.pubkey, content: "the long way home" });
+    const repost = (who: { secretKey: Uint8Array }) => signed(who.secretKey, { kind: 6, tags: [["e", note], ["p", LUNA.pubkey]] });
+    await processEvent(repost(MARCUS), own);
+    // An app that sent its settings, without a word about reposts.
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reactions: true });
+    await processEvent(repost(SAGE), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    await db.update(notificationPreferences).set({ reposts: true }).where(eq(notificationPreferences.pubkey, LUNA.pubkey));
+    await processEvent(repost(JAYDEE), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
   });
 });
 
@@ -380,6 +418,32 @@ describe("kind 9 @everyone through processEvent", () => {
     } finally {
       await db.execute(sql`DELETE FROM relay.events WHERE kind = 10000 AND pubkey = ${LUNA.pubkey}`);
     }
+  });
+
+  it("editing a message pings nobody again, by @everyone or by name", async () => {
+    const original = ping(MARCUS);
+    await processEvent(original, own);
+    expect(await allRows()).toHaveLength(2);
+    // As the desktop publishes an edit: a new kind 9 with the whole text.
+    const edit = (extra: string[][] = []) =>
+      signed(MARCUS.secretKey, {
+        kind: 9,
+        tags: [["h", SPACE], ["e", original.id, "", "edit"], ["channel", "general"], ...extra],
+        content: "@everyone doors at eleven",
+      });
+    await processEvent(edit(), own);
+    await processEvent(edit([["p", LUNA.pubkey]]), own);
+    expect(await allRows()).toHaveLength(2);
+    // A reply that says @everyone is a message of its own.
+    await processEvent(
+      signed(MARCUS.secretKey, {
+        kind: 9,
+        tags: [["h", SPACE], ["e", original.id, "", "reply"], ["channel", "general"]],
+        content: "@everyone and bring a coat",
+      }),
+      own,
+    );
+    expect(await allRows()).toHaveLength(4);
   });
 
   it("an ordinary member typing @everyone pings nobody", async () => {

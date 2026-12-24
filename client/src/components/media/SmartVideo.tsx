@@ -60,7 +60,7 @@ function isHlsUrl(url: string): boolean {
  */
 export const SmartVideo = memo(function SmartVideo(props: SmartVideoProps) {
   return (
-    <ClickToLoad url={props.url} what="video">
+    <ClickToLoad url={props.url} also={[props.poster, ...(props.fallbacks ?? [])]} what="video">
       <LoadedVideo {...props} />
     </ClickToLoad>
   );

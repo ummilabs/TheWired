@@ -200,7 +200,7 @@ services:
   # if you absolutely must keep LiveKit in Docker (and then BIND_ADDR=0.0.0.0
   # so the media ports are reachable from the LAN).
   livekit:
-    image: livekit/livekit-server:latest
+    image: livekit/livekit-server:v1.14.1
     ports:
       - "${BIND_ADDR:-127.0.0.1}:${LIVEKIT_PORT:-7880}:7880"
       - "${BIND_ADDR:-127.0.0.1}:7881:7881"

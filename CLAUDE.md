@@ -92,7 +92,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 │   │   └── src/               # nostr/, protocol/, db/, music/
 │   ├── landing/               # Astro marketing site
 │   └── proxy/                 # Caddy production proxy config
-├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`)
+├── tools/                     # Tracked command-line tools (project-notices.ts → `pnpm notices`, check-env.ts → `pnpm check:env`)
 ├── config/livekit.yaml        # LiveKit SFU config
 ├── docs/                      # Design notes, plans, roadmaps (AI_ENGINE, DECENTRALIZED_SPACES, …)
 ├── docker-compose.yml
@@ -233,8 +233,8 @@ Render errors are contained by `ErrorBoundary` (`components/ui/ErrorBoundary.tsx
 - **Dev fault injection**: `wiredDebug.crash("<scope>:<label>", { id })` makes that boundary's content throw; `wiredDebug.crash()` disarms. Compiled out of production builds.
 
 ### Untrusted Media and Embeds (Client)
-- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. Add a new view to `contentWarningSites.test.tsx`.
-- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`.
+- **Content warnings (NIP-36)**: any view that shows an event's text or media wraps both in `<ContentWarning event={event}>` (`components/content/ContentWarning.tsx`). Covered children are not mounted, so nothing is fetched; keep work on the event's media (preloads) inside it. A one-line text preview uses `coveredText` (`lib/content/contentWarning.ts`). Every cover of one event on screen opens and closes together. The cover must not hide who posted: where the covered part is what names the author, pass that as `whileCovered`. A warning is the tag or its `L`/`l` label form (`contentWarningOf`), and a chat message is flagged when it or its edit is (`withEditTags`). Add a new view to `contentWarningSites.test.tsx`.
+- **Click to load** (Settings → App, "Load media automatically", on by default): `SmartImage`, `SmartVideo`, `InlineAudio`, `MediaGallery` and `EmbedRenderer` already wait for the click; a bare `<img>` of post media goes in `<ClickToLoad>`. Give it every URL the children may load (`url` plus `also`: other pictures, poster, fallback copies): the button names their hosts, and the click counts for those URLs only. With the setting off, `useMediaFallback` skips the author's own server list, which no button named. Pictures a post brings along (custom emoji, music, invite and link covers) show their placeholder instead; add new ones to `postCovers.test.tsx`.
 - **Frames**: `EmbedFrame` is the only `<iframe>`, for https on the hosts in `lib/content/embedPatterns.ts`. The CSP `frame-src` lists the same hosts.
 - **A URL from an event tag** goes through `httpUrl` (`@ishtarservices/core`) in the parser, before anything renders it.
 
@@ -307,6 +307,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 - Redux is the single source of truth for all UI state
 - `eventsSlice` uses `createEntityAdapter` keyed by event ID
 - **Never select the event map in a component** (`s.events`, `s.events.entities`, `selectAll`): it changes with every incoming event. Use `useEventsByIds(ids)` (`store/eventSelectors.ts`) for an id list and `selectEventByAddress` (`eventsSlice.ts`) for a `kind:pubkey:d` address. The entity `ids` are in arrival order, not by time. `eventStoreRenders.test.tsx` counts renders and fails on a new whole-map selector
+- **Never work out an age while rendering** ("5m ago"): the view may not render again. Use `<TimeAgo at format>` (`components/ui/TimeAgo.tsx`); all labels share one timer
 - Secondary indices (`chatMessages`, `reels`, `longform`, `liveStreams`) are `Record<contextId, string[]>` pointing into the entity adapter
 - IndexedDB is the persistence layer -- write-through on event receipt, read-first on startup
 

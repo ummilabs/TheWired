@@ -78,6 +78,14 @@ export interface ExpoSender {
  *  after another, so a request that hangs holds everyone behind it. */
 export const SEND_TIMEOUT_MS = 15_000;
 
+/** Was the request given up on after SEND_TIMEOUT_MS? Then nobody knows
+ *  whether the push went out: the service may have taken it and only answered
+ *  late. (`fetch` names the error; web-push only words it.) */
+export function isSendTimeout(err: unknown): boolean {
+  const e = err as { name?: unknown; message?: unknown } | null | undefined;
+  return e?.name === "TimeoutError" || e?.message === "Socket timeout";
+}
+
 export function createExpoSender(fetchImpl: typeof fetch = fetch): ExpoSender {
   return {
     async send(messages) {

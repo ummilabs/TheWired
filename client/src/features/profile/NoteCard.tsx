@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef, memo, useCallback } from "react";
 import { ChevronUp, ChevronDown, Image as ImageIcon, CornerUpLeft, MoreHorizontal, Trash2 } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
 import { MusicEmbedCard } from "../../components/content/MusicEmbedCard";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
@@ -258,7 +259,7 @@ function NoteCardInner({
             className="ml-2 text-xs text-muted"
             title={new Date(event.created_at * 1000).toLocaleString()}
           >
-            {formatRelativeTime(event.created_at)}
+            <TimeAgo at={event.created_at} format={formatRelativeTime} />
           </span>
         </div>
 
@@ -569,7 +570,7 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
         <div className="flex items-center gap-1.5">
           <Avatar src={profile?.picture} alt={name} size="xs" />
           <span className="text-xs font-medium text-heading">{name}</span>
-          <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
+          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
         </div>
         <button
           onClick={onCollapse}

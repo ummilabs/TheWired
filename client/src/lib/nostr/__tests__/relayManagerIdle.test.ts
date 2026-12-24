@@ -213,14 +213,36 @@ describe("idle fan-out sockets", () => {
 });
 
 describe("a relay that asked for AUTH before", () => {
+  it("is not closed for being idle: the next connection would cost another signature", async () => {
+    const sub = relayManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [OUTBOX], onEvent: noop });
+    last(OUTBOX).open();
+    last(OUTBOX).receive(["AUTH", "c1"]);
+    await settle();
+    relayManager.closeSubscription(sub);
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(has(OUTBOX)).toBe(true);
+    expect(last(OUTBOX).frames("AUTH")).toHaveLength(1);
+  });
+
+  it("is closed all the same when it is only a peer's inbox, which we never AUTH to", async () => {
+    relayManager.connect(PEER, "read", { transient: true });
+    last(PEER).open();
+    last(PEER).receive(["AUTH", "c1"]);
+    await settle();
+    relayManager.disconnect(PEER);
+    relayManager.connectPeer(PEER);
+    last(PEER).open();
+    vi.advanceTimersByTime(RECONNECT.PEER_IDLE_CLOSE_AFTER + 2 * RECONNECT.IDLE_SWEEP_EVERY);
+    expect(has(PEER)).toBe(false);
+  });
+
   it("gets the first REQs of its next connection after the AUTH, not before it", async () => {
     const sub = relayManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [OUTBOX], onEvent: noop });
     last(OUTBOX).open();
     last(OUTBOX).receive(["AUTH", "c1"]);
     await settle();
     relayManager.closeSubscription(sub);
-    vi.advanceTimersByTime(RECONNECT.IDLE_CLOSE_AFTER + RECONNECT.IDLE_SWEEP_EVERY);
-    expect(has(OUTBOX)).toBe(false);
+    relayManager.disconnect(OUTBOX);
 
     const again = relayManager.subscribe({ filters: [{ kinds: [1] }], relayUrls: [OUTBOX], onEvent: noop });
     const ws = last(OUTBOX);

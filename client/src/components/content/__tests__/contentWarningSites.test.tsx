@@ -47,6 +47,8 @@ import { imageCache } from "@/lib/cache/imageCache";
 import { useMessageSearch } from "@/features/search/useMessageSearch";
 import type { SpaceChannel } from "@/types/space";
 import { ChatMessage } from "@/features/chat/ChatMessage";
+import { selectChatMessages } from "@/features/chat/chatSelectors";
+import { setActiveChannel, setActiveSpace } from "@/store/slices/spacesSlice";
 import { ArticleCard } from "@/features/longform/ArticleCard";
 import { ArticleReader } from "@/features/longform/ArticleReader";
 import { parseLongFormEvent } from "@/features/longform/useLongForm";
@@ -57,9 +59,11 @@ import { MediaFeed } from "@/features/spaces/MediaFeed";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
-import { addEvent, indexChatMessage, indexReel, indexReply } from "@/store/slices/eventsSlice";
+import { addEvent, indexChatMessage, indexEditedMessage, indexReel, indexReply } from "@/store/slices/eventsSlice";
 
 const HOST = "secret.example";
+/** No profile is loaded here, so the author's name is the start of their key. */
+const AUTHOR_NAME = "abababab...";
 let n = 0;
 
 function flagged(kind: number, tags: string[][] = [], content = `hidden words https://${HOST}/a.png`): NostrEvent {
@@ -158,6 +162,20 @@ describe("content warning at each call site", () => {
     expectCovered();
   });
 
+  it("a covered media tile still names its author, once", () => {
+    fixture.media = [flagged(1)];
+    renderWithProviders(inList(<MediaFeed />));
+    expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
+    expectCovered();
+    expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
+  });
+
+  it("a note flagged by label only is covered", () => {
+    const event = { ...flagged(1), tags: [["L", "content-warning"], ["l", "spoilers", "content-warning"]] };
+    renderWithProviders(<NoteCard event={event} />);
+    expectCovered();
+  });
+
   it("media grid tiles of one note open together", () => {
     fixture.media = [flagged(1, [], `hidden words https://${HOST}/a.png https://${HOST}/b.png`)];
     renderWithProviders(inList(<MediaFeed />));
@@ -223,7 +241,9 @@ describe("content warning at each call site", () => {
       flagged(30023, [["d", "b"], ["title", "hidden words"], ["image", `https://${HOST}/c.png`]]),
     );
     renderWithProviders(<ArticleReader article={article} onBack={() => {}} />);
+    expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
     expectCovered();
+    expect(screen.getAllByText(AUTHOR_NAME)).toHaveLength(1);
   });
 
   const chat = {
@@ -243,17 +263,51 @@ describe("content warning at each call site", () => {
     expectCovered();
   });
 
-  it("a search result says the warning, not the words", async () => {
+  /** An unflagged message whose edit carries the warning, in the store. */
+  function editedLater() {
     const store = createTestStore();
-    const event = flagged(9);
-    store.dispatch(addEvent(event));
-    store.dispatch(indexChatMessage({ groupId: "s1:c1", eventId: event.id }));
+    const original: NostrEvent = { ...flagged(9), tags: [] };
+    const edit = flagged(9, [["e", original.id, "", "edit"]]);
+    for (const e of [original, edit]) store.dispatch(addEvent(e));
+    store.dispatch(indexEditedMessage({ originalId: original.id, editEventId: edit.id }));
+    store.dispatch(indexChatMessage({ groupId: "s1:c1", eventId: original.id }));
+    return { store, original, edit };
+  }
+
+  it("chat message flagged by its edit", () => {
+    const { store, original } = editedLater();
+    store.dispatch(setActiveSpace("s1"));
+    store.dispatch(setActiveChannel("s1:c1"));
+    const [view] = selectChatMessages(store.getState());
+    expect(view.event).toEqual(original);
+    renderWithProviders(<ChatMessage {...chat} {...view} />, { store });
+    expectCovered();
+  });
+
+  it("reply preview and search result of a message flagged by its edit", async () => {
+    const { store, original } = editedLater();
+    const reply: NostrEvent = { ...flagged(9, [], "me too"), tags: [["q", original.id]] };
+    renderWithProviders(<ChatMessage event={reply} displayContent="me too" {...chat} />, { store });
+    expect(screen.getByText("Content warning: spoilers")).toBeTruthy();
+    expect(leaks()).toEqual([]);
+    await expectSearchCovered(store);
+  });
+
+  async function expectSearchCovered(store: ReturnType<typeof createTestStore>) {
     const channels = [{ id: "c1", spaceId: "s1", type: "chat", label: "chat", isDefault: true }] as unknown as SpaceChannel[];
     const { result } = renderHook(() => useMessageSearch({ mode: "space", spaceId: "s1", channels }), {
       wrapper: ({ children }) => <Provider store={store}>{children}</Provider>,
     });
     act(() => result.current.setQuery("hidden"));
     await waitFor(() => expect(result.current.results.map((r) => r.content)).toEqual(["Content warning: spoilers"]));
+  }
+
+  it("a search result says the warning, not the words", async () => {
+    const store = createTestStore();
+    const event = flagged(9);
+    store.dispatch(addEvent(event));
+    store.dispatch(indexChatMessage({ groupId: "s1:c1", eventId: event.id }));
+    await expectSearchCovered(store);
   });
 
   it("the reply preview above a chat message says the warning, not the words", () => {

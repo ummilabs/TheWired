@@ -764,6 +764,103 @@ describe("dispatchOnce", () => {
     }
   });
 
+  /** Redis at its memory limit: writes are refused, reads are answered. */
+  function fullRedis() {
+    const redis = getRedis();
+    const refuse = () => Promise.reject(new Error("OOM command not allowed when used memory > 'maxmemory'."));
+    const multi = redis.multi.bind(redis);
+    const spies = [
+      vi.spyOn(redis, "set").mockImplementation(refuse as never),
+      vi.spyOn(redis, "lpush").mockImplementation(refuse as never),
+      vi.spyOn(redis, "eval").mockImplementation(refuse as never),
+      vi.spyOn(redis, "multi").mockImplementation(((...args: []) =>
+        Object.assign(multi(...args), { exec: refuse })) as never),
+      vi.spyOn(console, "error").mockImplementation(() => {}),
+    ];
+    return () => spies.forEach((s) => s.mockRestore());
+  }
+
+  it("a push that went out is marked sent although Redis refuses every write", async () => {
+    await device();
+    await device(LUNA.pubkey, "ExponentPushToken[luna-ipad]");
+    await seed();
+    await seed(dmRow(wrap(1)));
+    const { sender, sent } = fakeSender();
+    const restore = fullRedis();
+    try {
+      await dispatchOnce({ sender });
+      expect(sent.map((m) => m[0].data!.type)).toEqual(["dm", "reply"]);
+      expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent && r.sentAt !== null)).toBe(true);
+      await dispatchOnce({ sender, now: later(RETRY_BASE_MS) });
+      expect(sent).toHaveLength(2);
+    } finally {
+      restore();
+    }
+  });
+
+  it("when nobody can record who took a push, the device that has it is not pushed again for the one that missed it", async () => {
+    await device();
+    await device(LUNA.pubkey, "ExponentPushToken[luna-ipad]");
+    await seed();
+    const { sender, sent } = fakeSender((m) =>
+      m.to === TOKEN ? { status: "ok", id: randomUUID() } : { status: "error", message: "try later" },
+    );
+    const restore = fullRedis();
+    try {
+      await dispatchOnce({ sender });
+      await dispatchOnce({ sender, now: later(RETRY_BASE_MS) });
+      expect(sent).toHaveLength(1);
+      expect((await rowsFor(LUNA.pubkey))[0].sent).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  /** Expo takes the push and answers after we stopped listening. */
+  function slowExpo() {
+    const send = vi.fn(async (_: ExpoPushMessage[]): Promise<ExpoTicket[]> => {
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    });
+    return { send, sender: { send, receipts: async () => ({}) } satisfies ExpoSender };
+  }
+
+  it("a request that timed out is tried once more, not five times: the push may have arrived", async () => {
+    await device();
+    await seed();
+    const { sender, send } = slowExpo();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await dispatchOnce({ sender });
+      let [row] = await rowsFor(LUNA.pubkey);
+      expect(row.sent).toBe(false);
+      // The usual first wait, not the last one's.
+      expect(row.nextAttemptAt!.getTime() - Date.now()).toBeLessThanOrEqual(RETRY_BASE_MS);
+      for (let i = 1; i <= MAX_ATTEMPTS; i++) await dispatchOnce({ sender, now: later(i * 60_000) });
+      expect(send).toHaveBeenCalledTimes(2);
+      [row] = await rowsFor(LUNA.pubkey);
+      expect(row).toMatchObject({ sent: true, sentAt: null });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("nor is it when newer rows take it along: that was its second try", async () => {
+    await device();
+    await seed({ title: "first" });
+    const { sender, send } = slowExpo();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await dispatchOnce({ sender });
+      await seed({ title: "second" });
+      await dispatchOnce({ sender }); // "first" still waits, and goes along
+      expect(send.mock.calls[1][0][0]).toMatchObject({ title: "second", body: "nice\n+1 more" });
+      const byTitle = Object.fromEntries((await rowsFor(LUNA.pubkey)).map((r) => [r.title, r.sent]));
+      expect(byTitle).toEqual({ first: true, second: false });
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("one device's ticket error is not erased by another device's ok ticket in the same batch", async () => {
     await device(LUNA.pubkey, "ExponentPushToken[luna-phone]");
     await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]");
@@ -1103,6 +1200,97 @@ describe("running dispatcher: backlog", () => {
       error.mockRestore();
     }
   }, 20_000);
+
+  /** A sender that waits inside its first request until let go. */
+  function heldSender() {
+    const { sender, sent } = fakeSender();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    let calls = 0;
+    const slow: ExpoSender = {
+      ...sender,
+      send: async (m) => {
+        if (++calls === 1) await held;
+        return sender.send(m);
+      },
+    };
+    return { sender: slow, sent, release, started: () => calls > 0 };
+  }
+
+  it("a dm queued during a long pass goes out when the pass ends, although its own kick gave up", async () => {
+    await device();
+    await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
+    await seed({ pubkey: MARCUS.pubkey, collapseKey: `activity:${MARCUS.pubkey}` });
+    const { sender, sent, release, started } = heldSender();
+    running = startNotificationDispatcher({ sender, initialDelayMs: 1, intervalMs: 60_000 });
+    await until(started);
+    // Written without a kick: what is left once the retries on the lock ran out.
+    await seed(dmRow(wrap(1)));
+    release();
+    await until(() => sent.length === 2);
+    expect(sent[1][0]).toMatchObject({ to: TOKEN, data: { eventId: wrap(1) } });
+  });
+
+  /** Passes started, by the lock each one takes. */
+  function passCounter() {
+    const set = vi.spyOn(getRedis(), "set");
+    return {
+      count: () => set.mock.calls.filter(([key]) => key === "worker:lock:notificationDispatcher").length,
+      restore: () => set.mockRestore(),
+    };
+  }
+
+  it("a row a pass read and could not settle does not keep passes going", async () => {
+    await device();
+    await seed({ createdAt: new Date(Date.now() - 10_000) });
+    const { sender, sent } = fakeSender();
+    const passes = passCounter();
+    // The row stays as it was: unsent, with no time to wait for.
+    const update = vi.spyOn(db, "update").mockImplementation((() => ({
+      set: () => ({ where: async () => {} }),
+    })) as never);
+    try {
+      running = startNotificationDispatcher({ sender, initialDelayMs: 1, intervalMs: 60_000 });
+      await until(() => sent.length === 1);
+      await sleep(1000);
+      expect(passes.count()).toBe(1);
+    } finally {
+      update.mockRestore();
+      passes.restore();
+    }
+  });
+
+  it("an @everyone still being queued while it is sent reaches each member once, in a few passes, and lets a dm by", async () => {
+    const members = Array.from({ length: BATCH_LIMIT * 2 + 50 }, (_, i) => ({ pubkey: wrap(i), token: `ExponentPushToken[m${i}]` }));
+    await db.insert(pushDevices).values(
+      members.map((m) => ({ id: randomUUID(), ...m, provider: "expo", platform: "ios" })),
+    );
+    const rows = members.map((m) => ({
+      id: randomUUID(), pubkey: m.pubkey, type: "chat", title: "t", body: "b", collapseKey: `space:s:${m.pubkey}`,
+      createdAt: new Date(Date.now() - 5000),
+    }));
+    await device();
+    await db.insert(notificationQueue).values(rows.slice(0, 50));
+    const passes = passCounter();
+    const { sender, sent, release, started } = heldSender();
+    try {
+      running = startNotificationDispatcher({ sender, initialDelayMs: 1, intervalMs: 60_000 });
+      await until(started);
+      await db.insert(notificationQueue).values(rows.slice(50));
+      await seed(dmRow(wrap(1)));
+      release();
+      await until(() => sent.length === members.length + 1, 25_000);
+      await sleep(500);
+      const to = sent.flat().map((m) => m.to);
+      expect(to.indexOf(TOKEN)).toBe(50); // first in the pass after the one it met
+      expect(new Set(to).size).toBe(to.length);
+      expect(to).toHaveLength(members.length + 1);
+      // 50, then 401 rows in batches of 200, then nothing left to ask for.
+      expect(passes.count()).toBeLessThanOrEqual(5);
+    } finally {
+      passes.restore();
+    }
+  }, 40_000);
 
   it("a queue longer than one batch drains without waiting for the tick", async () => {
     await db.insert(notificationQueue).values(

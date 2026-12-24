@@ -136,11 +136,9 @@ export async function getDMRelaysForPublish(
   // The platform relay always gets a copy, even when the recipient's list
   // omits it: our push pipeline only ingests wraps from it, and it is the relay
   // that AUTH-gates wraps to their recipient (docs/DM_WIRE_CONTRACT.md §7, §8).
-  // A relay of theirs that refused a wrap in a way that will repeat is left
-  // out, unless that would leave none of their own: then the send must fail
-  // where the person can see it.
+  // A relay of theirs that refused a wrap a moment ago is left out, but only
+  // while another one of their own is connected (see below).
   const taking = inbox.filter((url) => url === APP_RELAY_URL || !relayManager.refusesWraps(url, recipientPubkey));
-  const relays = [...new Set([...(taking.length > 0 ? taking : inbox), APP_RELAY_URL])];
 
   // Dial what isn't connected yet (APP_RELAY is normally already up; dialing
   // it again is a no-op). A relay only the recipient's list names is dialed
@@ -150,17 +148,23 @@ export async function getDMRelaysForPublish(
   // relay and the account's own DM relays are the user's choice and AUTH as
   // usual; connectPeer treats bootstrap and NIP-65 relays the same way.
   const own = new Set(getOwnDMRelays().map(relayKey));
-  for (const url of relays) {
-    if (url === APP_RELAY_URL || own.has(url)) relayManager.connect(url);
-    else relayManager.connectPeer(url);
-  }
+  /** Dial, and wait briefly. Resolves with the ones that are connected. */
+  const reach = async (urls: string[]): Promise<string[]> => {
+    for (const url of urls) {
+      if (url === APP_RELAY_URL || own.has(url)) relayManager.connect(url);
+      else relayManager.connectPeer(url);
+    }
+    const up = await Promise.all(urls.map((url) => relayManager.waitForConnection(url, 3000)));
+    return urls.filter((_, i) => up[i]);
+  };
 
-  // Wait briefly for connections to establish
-  await Promise.all(
-    relays.map((url) => relayManager.waitForConnection(url, 3000)),
-  );
-
-  return relays;
+  const relays = [...new Set([...taking, APP_RELAY_URL])];
+  const up = await reach(relays);
+  if (taking.length === inbox.length || taking.some((url) => up.includes(url))) return relays;
+  // The rest of their list is dead or empty: a relay that may refuse again
+  // (publishing re-sends after a rate limit) is the only one they read.
+  await reach(inbox.filter((url) => !taking.includes(url)));
+  return [...new Set([...inbox, APP_RELAY_URL])];
 }
 
 /** Get the current user's own DM relay list from Redux state. Empty when the

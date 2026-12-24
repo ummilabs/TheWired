@@ -84,7 +84,10 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
   host relay. The recipient's kind-10050 inbox relays are asked only when
   APP_RELAY is down or has not taken the wrap within 1.5 s (well before the
   switch below): a room sends a wrap per member and repeats it, which public
-  relays rate-limit. No self-wrap, the wrap
+  relays rate-limit. For a recipient without a kind-10050 list those are our
+  own write relays. The repeat takes the same route: a listener whose APP_RELAY
+  socket is down gets the stored wrap when it is back within 45 s (why not the
+  inbox relays: DM_WIRE_CONTRACT, 1.10.0). No self-wrap, the wrap
   expiring 45 s after it is built (DM_WIRE_CONTRACT §5; under the backend's
   60-s push line, so a key never rings a phone). Content:
   `{ v:1, room:"<spaceId>:<channelId>", keys:[{ idx, key:<64 hex> }], ts:<sender ms> }`.

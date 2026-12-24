@@ -1,11 +1,12 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { join, resolve } from "node:path";
-import { mkdir, stat, unlink, rename } from "node:fs/promises";
+import { mkdir, rename, rm, stat, unlink } from "node:fs/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createHash } from "node:crypto";
 import { eq, and, desc, lt } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
+import { musicUploads } from "../db/schema/music.js";
 import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
@@ -224,7 +225,12 @@ export async function blossomRoutes(server: FastifyInstance) {
     if (deleted.length === 0) {
       return reply.status(404).header("X-Reason", "Blob not found or not owned by you").send();
     }
-    // This owner's blob_scopes rows went with it (FK cascade).
+    // This owner's blob_scopes rows went with it (FK cascade). Their upload
+    // rows have no such key: left behind, they would keep counting this pubkey
+    // as an owner in the read gate (services/blobAccess.ts).
+    await db
+      .delete(musicUploads)
+      .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, auth.pubkey)));
     invalidateBlobScope(sha256);
 
     // Check if any owners remain
@@ -238,6 +244,10 @@ export async function blossomRoutes(server: FastifyInstance) {
       const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
       if (blob) {
         await unlink(join(BLOB_DIR, sha256)).catch(() => {});
+        // The ladder made from an audio upload is the same recording: without
+        // this it keeps playing, and with no owner left the read gate would
+        // take it for public.
+        await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
         await removeCoverVariants(BLOB_DIR, sha256);
         await db.delete(blobs).where(eq(blobs.sha256, sha256));
       }

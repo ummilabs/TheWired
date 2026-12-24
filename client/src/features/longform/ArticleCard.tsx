@@ -2,8 +2,11 @@ import { BookOpen } from "lucide-react";
 import type { LongFormArticle } from "../../types/media";
 import { formatDistanceToNow } from "date-fns";
 import { ContentWarning } from "../../components/content/ContentWarning";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { useAppSetting } from "../settings/useAppSetting";
 import { articleWarning } from "./useLongForm";
+
+const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
 interface ArticleCardProps {
   article: LongFormArticle;
@@ -11,10 +14,6 @@ interface ArticleCardProps {
 }
 
 export function ArticleCard({ article, onClick }: ArticleCardProps) {
-  const time = article.publishedAt
-    ? formatDistanceToNow(article.publishedAt * 1000, { addSuffix: true })
-    : "";
-
   // The card opens the article: with click-to-load its picture waits for that.
   const autoLoad = useAppSetting("autoLoadMedia");
 
@@ -44,7 +43,11 @@ export function ArticleCard({ article, onClick }: ArticleCardProps) {
             </p>
           )}
           <div className="mt-2 flex items-center gap-2">
-            {time && <span className="text-xs text-muted">{time}</span>}
+            {!!article.publishedAt && (
+              <span className="text-xs text-muted">
+                <TimeAgo at={article.publishedAt} format={formatAge} />
+              </span>
+            )}
             {article.hashtags.slice(0, 3).map((tag) => (
               <span
                 key={tag}
