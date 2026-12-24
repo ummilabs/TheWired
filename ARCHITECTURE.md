@@ -1140,7 +1140,7 @@ Two independent real-time paths:
   connect and live via `room.switchActiveDevice`; per-participant volume/local mute lives in
   `lib/webrtc/remoteAudio.ts`
 - `useVoiceRoomPresence` asks the backend every 15 s who is in the channels of the open space (`GET /voice/rooms/:spaceId`);
-  nothing about voice is published to relays
+  no event about it is published. Relays do see the gift wraps that carry the frame keys (docs/VOICE_CONTRACT.md §7)
 - Keep-alive pattern in `ChannelPanel` keeps the session alive while browsing other channels
 - `config/livekit.yaml` configures the LiveKit SFU (dev key/secret; prod uses real credentials)
 
