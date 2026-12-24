@@ -100,6 +100,7 @@ export function useUserSearch() {
         const subId = relayManager.subscribe({
           filters: [{ kinds: [0], search: trimmed, limit: 10 }],
           relayUrls: [SEARCH_RELAY],
+          priority: "view",
           onEvent: (event) => {
             profileCache.handleProfileEvent(event);
             const profile = profileCache.getCached(event.pubkey);

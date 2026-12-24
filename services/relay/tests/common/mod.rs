@@ -22,9 +22,13 @@
 //! cd services/relay && cargo test --test membership_gate
 //! ```
 //!
-//! Tests are skipped (with a printed warning) if `TEST_DATABASE_URL` /
-//! the default URL isn't reachable, so `cargo test` on a clean machine
-//! doesn't hard-fail.
+//! Without `TEST_DATABASE_URL`, tests are skipped (with a printed warning)
+//! when the default URL isn't reachable, so `cargo test` on a clean machine
+//! doesn't hard-fail. A database named through `TEST_DATABASE_URL` is
+//! required: when it can't be reached or prepared, the tests fail. A skipped
+//! test counts as passed, so CI would otherwise be green without running any.
+
+pub mod ws;
 
 use secp256k1::{Keypair, SecretKey};
 use sha2::{Digest, Sha256};
@@ -34,6 +38,7 @@ use tokio::sync::OnceCell;
 use thewired_relay::{
     config::Config,
     nostr::event::Event,
+    protocol::live::LiveSender,
     relay_identity::RelayIdentity,
     server::AppState,
 };
@@ -53,12 +58,23 @@ pub fn test_db_url() -> String {
     std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| DEFAULT_TEST_DB.to_string())
 }
 
-/// Connect to the test DB. Returns Err with a message if Postgres isn't reachable —
-/// callers should `?` and convert to a `skip` (we use a `Result<…, &str>` wrapper).
+/// The reason a database test is skipped, for the caller to print. A database
+/// named through `TEST_DATABASE_URL` is required, so with that set there is no
+/// skipping: this panics instead. Every test that can end early for want of a
+/// database goes through here.
+pub fn skip_reason(reason: String) -> String {
+    if std::env::var_os("TEST_DATABASE_URL").is_some() {
+        panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {reason}");
+    }
+    reason
+}
+
+/// Connect to the test DB. An `Err` (see [`skip_reason`]) says why it can't be
+/// reached, and the caller skips its test.
 pub async fn try_connect_pool() -> Result<PgPool, String> {
     PgPool::connect(&test_db_url())
         .await
-        .map_err(|e| format!("failed to connect to {}: {e}", test_db_url()))
+        .map_err(|e| skip_reason(format!("failed to connect to {}: {e}", test_db_url())))
 }
 
 /// A store nothing can reach: the pool never connects and every acquire
@@ -71,6 +87,21 @@ pub async fn unreachable_pool() -> PgPool {
         .expect("lazy pool");
     pool.close().await;
     pool
+}
+
+/// The pool of [`setup_test_pool`], or leave the test when Postgres is not
+/// reachable.
+#[macro_export]
+macro_rules! pg_or_skip {
+    () => {
+        match $crate::common::setup_test_pool().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
+        }
+    };
 }
 
 /// Apply migrations once per test process, then TRUNCATE per-test state.
@@ -87,7 +118,14 @@ pub async fn unreachable_pool() -> PgPool {
 /// is exclusively for relay tests (default `thewired_relay_test`); we don't
 /// share it with backend tests so a stale schema from an older relay version
 /// can't poison runs.
+///
+/// An `Err` (see [`skip_reason`]) makes the caller skip its test: the database
+/// is unreachable or a migration does not apply.
 pub async fn setup_test_pool() -> Result<PgPool, String> {
+    prepare_test_pool().await.map_err(skip_reason)
+}
+
+async fn prepare_test_pool() -> Result<PgPool, String> {
     let pool = try_connect_pool().await?;
 
     let init_pool = pool.clone();
@@ -238,6 +276,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.tombstones,
             relay.deleted_events,
             relay.deleted_addresses,
+            relay.vanished,
             relay.community_authors,
             app.nip05_identities,
             app.push_devices,
@@ -512,7 +551,7 @@ pub fn sign_music_track(identity: &TestIdentity, space_ids: &[&str], slug: &str)
 
 /// Build an AppState wired to the given pool. `relay_url` matches what
 /// the production server would compute for `ws://localhost:7777`.
-pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>) {
+pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, LiveSender) {
     make_app_state_with(pool, |_| {})
 }
 
@@ -521,8 +560,8 @@ pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>)
 pub fn make_app_state_with(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
-) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let mut config = Config {
         port: 7777,
         database_url: test_db_url(),
@@ -553,6 +592,7 @@ pub fn make_app_state_with(
         shadowed: std::sync::RwLock::new(Default::default()),
         dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
@@ -562,7 +602,7 @@ pub fn make_app_state_with(
 /// or the first response can't be parsed (means we'd need to fix the test).
 pub async fn send_event(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     event: &Event,
 ) -> serde_json::Value {
     let event_json = serde_json::to_string(event).expect("serialize event");

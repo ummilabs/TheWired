@@ -6,7 +6,7 @@ const h = vi.hoisted(() => ({
   deleteOutbox: vi.fn().mockResolvedValue(undefined),
   getAllOutbox: vi.fn(),
   publish: vi.fn(),
-  eventsState: { ids: [] as string[], entities: {} as Record<string, NostrEvent> },
+  eventsState: { addrIndex: {} as Record<string, string>, entities: {} as Record<string, NostrEvent> },
 }));
 vi.mock("@/lib/db/outboxStore", () => ({
   putOutbox: h.putOutbox,
@@ -31,7 +31,7 @@ beforeEach(() => {
   publish.mockClear();
   getAllOutbox.mockClear().mockImplementation(async () => outboxRows);
   outboxRows = [];
-  h.eventsState = { ids: [], entities: {} };
+  h.eventsState = { addrIndex: {}, entities: {} };
 });
 
 describe("publishOutbox", () => {
@@ -68,7 +68,7 @@ describe("publishOutbox", () => {
   it("replay SKIPS a stale replaceable when the store holds a newer version", async () => {
     const stale = ev({ id: "p-old", kind: 0, pubkey: "ME", created_at: 100 });
     const newer = ev({ id: "p-new", kind: 0, pubkey: "ME", created_at: 200 });
-    h.eventsState = { ids: ["p-new"], entities: { "p-new": newer } };
+    h.eventsState = { addrIndex: { "0:ME:": "p-new" }, entities: { "p-new": newer } };
     outboxRows = [{ id: "p-old", event: stale, queuedAt: 1_000_000 }];
 
     await publishOutbox.replay(1_000_000 + 1000);

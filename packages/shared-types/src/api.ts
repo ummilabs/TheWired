@@ -84,6 +84,7 @@ export interface PushSubscribeRequest {
 
 /** POST /push/devices — a mobile device token (Expo push service for v1). */
 export interface PushDeviceRegisterRequest {
+  /** Only "expo" is accepted; the server refuses the other two (400). */
   provider: "expo" | "apns" | "fcm";
   token: string;
   platform: "ios" | "android";
@@ -116,6 +117,9 @@ export interface NotificationPreferencesDto {
   mutedSpaces: string[];
   replies: boolean;
   reactions: boolean;
+  /** Reposts of my notes. Its own switch, not part of `reactions`: false until
+   *  a client sends it (an older server does not answer with it). */
+  reposts?: boolean;
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;

@@ -78,6 +78,8 @@ async function apiExecute<T>(
   const { method, body, auth, signal, priority, signer } = opts;
 
   const headers: Record<string, string> = {};
+  // The string that is signed is the string that is sent.
+  const sent = body ? JSON.stringify(body) : undefined;
 
   // Only set Content-Type when sending a body — Fastify rejects
   // Content-Type: application/json with an empty body as a parse error (400).
@@ -87,7 +89,7 @@ async function apiExecute<T>(
 
   if (auth) {
     try {
-      headers["Authorization"] = await buildNip98Header(url, method, { signer });
+      headers["Authorization"] = await buildNip98Header(url, method, { signer, body: sent });
       headers[WIRED_CLIENT_HEADER] = wiredClientHeaderValue();
     } catch {
       // No signer available, send unauthenticated
@@ -98,7 +100,7 @@ async function apiExecute<T>(
     const response = await fetch(url, {
       method,
       headers,
-      body: body ? JSON.stringify(body) : undefined,
+      body: sent,
       signal,
     });
 

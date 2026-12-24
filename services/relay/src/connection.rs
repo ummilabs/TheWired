@@ -1,20 +1,22 @@
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt, StreamExt};
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::nostr::access;
 use crate::nostr::channel_gate;
 use crate::nostr::event::Event;
 use crate::nostr::report_gate;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate};
-use crate::protocol::handler;
+use crate::protocol::conn_slots::{client_key, ConnSlot};
+use crate::protocol::handler::{self, Resync};
+use crate::protocol::live::event_frame;
 use crate::protocol::nip42;
+use crate::protocol::outbox::{Outbox, PeerGone};
 use crate::server::AppState;
 
 /// How long the per-connection space view (memberships + channel limits,
@@ -400,12 +402,89 @@ impl SentBytes {
 
 type WsSink = futures::stream::SplitSink<WebSocket, Message>;
 
-/// Send one text frame and count its payload toward the connection's total.
-async fn send_text(sender: &mut WsSink, sent: &mut SentBytes, frame: String) -> Result<(), axum::Error> {
-    let len = frame.len();
-    sender.send(Message::Text(frame.into())).await?;
-    sent.add(len);
-    Ok(())
+/// The sending half of one socket. Every frame the relay writes goes through
+/// it, so every write is bounded by `RELAY_WS_SEND_TIMEOUT_SECS`: a client that
+/// stops reading fills its socket buffer and then holds this task, a database
+/// answer and its place in the live channel for as long as it likes. After a
+/// write fails or times out nothing more is written.
+struct WsOut {
+    sink: WsSink,
+    /// `None` waits for the client as long as it takes.
+    timeout: Option<Duration>,
+    stopping: watch::Receiver<bool>,
+    sent: SentBytes,
+    /// EVENT frames sent: stored events answering a REQ, live ones, resyncs.
+    events_sent: u64,
+    broken: bool,
+    timed_out: bool,
+}
+
+impl WsOut {
+    fn new(sink: WsSink, timeout_secs: u64, stopping: watch::Receiver<bool>) -> Self {
+        Self {
+            sink,
+            timeout: (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs)),
+            stopping,
+            sent: SentBytes::default(),
+            events_sent: 0,
+            broken: false,
+            timed_out: false,
+        }
+    }
+
+    async fn send_message(&mut self, message: Message) -> Result<(), PeerGone> {
+        if self.broken {
+            return Err(PeerGone);
+        }
+        let write = self.sink.send(message);
+        let written = match self.timeout {
+            None => write.await.is_ok(),
+            Some(limit) => match tokio::time::timeout(limit, write).await {
+                Ok(result) => result.is_ok(),
+                Err(_) => {
+                    self.timed_out = true;
+                    false
+                }
+            },
+        };
+        if !written {
+            self.broken = true;
+            return Err(PeerGone);
+        }
+        Ok(())
+    }
+
+    /// Say goodbye. Best effort: the socket is about to be dropped.
+    async fn close(&mut self, frame: Option<(u16, &'static str)>) {
+        let frame = frame.map(|(code, reason)| CloseFrame { code, reason: reason.into() });
+        let _ = self.send_message(Message::Close(frame)).await;
+    }
+
+    /// Close a socket that cannot keep up: a NOTICE the client logs, then a
+    /// 1013 (Try Again Later) close so its reconnect logic re-REQs.
+    async fn close_too_slow(&mut self) {
+        let notice = serde_json::json!(["NOTICE", "resync: too slow, reconnect"]).to_string();
+        let _ = self.send(notice).await;
+        self.close(Some((1013, "slow consumer: reconnect and re-REQ"))).await;
+    }
+}
+
+impl Outbox for WsOut {
+    async fn send(&mut self, frame: String) -> Result<(), PeerGone> {
+        let is_event = is_event_frame(&frame);
+        // A long answer ends where it is when the relay stops; the client
+        // gets no EOSE for it and asks again after it reconnects.
+        if is_event && *self.stopping.borrow() {
+            return Err(PeerGone);
+        }
+        let len = frame.len();
+        self.send_message(Message::Text(frame.into())).await?;
+        self.sent.add(len);
+        if is_event {
+            self.events_sent += 1;
+        }
+        Ok(())
+    }
 }
 
 /// Is this outgoing frame an `["EVENT", <sub>, …]`?
@@ -418,18 +497,10 @@ fn is_event_frame(frame: &str) -> bool {
 /// instead of pushing a resync it will lag through again.
 const RESYNC_MAX_FRAMES: usize = 2048;
 
-/// Close a socket that cannot keep up: a NOTICE the client logs, then a
-/// 1013 (Try Again Later) close so its reconnect logic re-REQs.
-async fn close_too_slow(sender: &mut WsSink) {
-    let notice = serde_json::json!(["NOTICE", "resync: too slow, reconnect"]).to_string();
-    let _ = sender.send(Message::Text(notice.into())).await;
-    let _ = sender
-        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-            code: 1013,
-            reason: "slow consumer: reconnect and re-REQ".into(),
-        })))
-        .await;
-}
+/// After the relay's own close frame, how long to read on for the client's.
+/// Dropping a socket with unread input resets it, and the client may then
+/// never see why it was closed.
+const CLOSE_HANDSHAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// Visibility check for broadcast events (no per-broadcast DB query), with
 /// the DM wire contract's gift-wrap gate and NIP-40 expiration applied:
@@ -511,44 +582,30 @@ pub fn live_matching_subs(
 pub async fn handle_connection(
     socket: WebSocket,
     state: Arc<AppState>,
-    mut broadcast_rx: broadcast::Receiver<Event>,
+    mut slot: ConnSlot,
     addr: SocketAddr,
     client_ip: std::net::IpAddr,
     client: ClientHeaders,
 ) {
-    // Per-IP connection cap (docs/DM_WIRE_CONTRACT.md §7.6). Counted on the
-    // proxy-resolved client IP; released on disconnect below.
-    let ip_cap = state.config.max_conns_per_ip;
-    if ip_cap > 0 {
-        let over = {
-            let mut m = state.ip_conns.lock().unwrap_or_else(|e| e.into_inner());
-            let n = m.entry(client_ip).or_insert(0);
-            if *n >= ip_cap {
-                true
-            } else {
-                *n += 1;
-                false
-            }
-        };
-        if over {
-            tracing::warn!(remote = %addr, client = %client_ip, "Connection cap reached for IP");
-            let (mut sender, _) = socket.split();
-            let _ = sender
-                .send(Message::Text(
-                    r#"["NOTICE","rate-limited: too many connections from your address"]"#.into(),
-                ))
-                .await;
-            let _ = sender.close().await;
-            return;
-        }
+    let (sink, mut receiver) = socket.split();
+    let mut stopping = state.runtime.stopping.subscribe();
+    let mut out = WsOut::new(sink, state.config.ws_send_timeout_secs, stopping.clone());
+
+    // Per-address connection cap (docs/DM_WIRE_CONTRACT.md §7.6). Counted on
+    // the proxy-resolved client IP; the slot gives the place back when dropped.
+    if !slot.claim_address(client_ip) {
+        state.metrics.ip_connections_refused.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(remote = %addr, client = %client_ip, "Connection cap reached for IP");
+        let notice = r#"["NOTICE","rate-limited: too many connections from your address"]"#;
+        let _ = out.send(notice.to_string()).await;
+        out.close(None).await;
+        return;
     }
 
-    let conn_count = state.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut broadcast_rx = state.broadcast_tx.subscribe();
+    let conn_count = state.active_connections.load(Ordering::Relaxed);
     let connected_at = std::time::Instant::now();
     let mut events_received: u64 = 0;
-    // EVENT frames sent: stored events answering a REQ, live ones, resyncs.
-    let mut events_sent: u64 = 0;
-    let mut sent = SentBytes::default();
     // Gate decisions made for this connection; reported once, on disconnect.
     let mut gates = handler::GateTally::default();
 
@@ -562,7 +619,6 @@ pub async fn handle_connection(
         "Client connected"
     );
 
-    let (mut sender, mut receiver) = socket.split();
     let subscriptions = Arc::new(Mutex::new(
         crate::protocol::subscription::SubscriptionManager::new(),
     ));
@@ -577,7 +633,7 @@ pub async fn handle_connection(
     let rate_window = Duration::from_secs(state.config.rate_window_secs.max(1));
     let cold_start = {
         let mut m = state.ip_last_connect.lock().unwrap_or_else(|e| e.into_inner());
-        grant_cold_start(&mut m, client_ip, Instant::now(), rate_window)
+        grant_cold_start(&mut m, client_key(client_ip), Instant::now(), rate_window)
     };
     let mut limiter = RateLimiter::new(
         rate_window,
@@ -616,12 +672,12 @@ pub async fn handle_connection(
 
     // Send NIP-42 AUTH challenge on connect
     let auth_msg = format!(r#"["AUTH","{}"]"#, auth_challenge);
-    let _ = send_text(&mut sender, &mut sent, auth_msg).await;
+    let _ = out.send(auth_msg).await;
 
-    loop {
+    'connection: loop {
         // A connection that has been sent a lot says so while it is still
         // open: one line at the first mark and one per tenfold step after.
-        if let Some(mark) = sent.take_passed_mark() {
+        if let Some(mark) = out.sent.take_passed_mark() {
             tracing::warn!(
                 remote = %addr,
                 client = %client_ip,
@@ -630,13 +686,17 @@ pub async fn handle_connection(
                 cf_worker = client.cf_worker.as_deref(),
                 authed = authed_pubkey.is_some(),
                 duration_secs = connected_at.elapsed().as_secs(),
-                events_sent,
-                bytes_sent = sent.total(),
+                events_sent = out.events_sent,
+                bytes_sent = out.sent.total(),
                 mark_bytes = mark,
                 "Connection passed a sent-bytes mark"
             );
         }
         tokio::select! {
+            // The relay is stopping: tell the client, so it reconnects right
+            // away instead of finding a dead socket.
+            _ = async { let _ = stopping.wait_for(|stop| *stop).await; } => break,
+
             // Handle incoming WebSocket messages from the client
             ws_msg = receiver.next() => {
                 if let Some(Ok(_)) = &ws_msg {
@@ -650,7 +710,9 @@ pub async fn handle_connection(
                                 r#"["NOTICE","message too large: {} bytes (max {})"]"#,
                                 text.len(), MAX_MESSAGE_SIZE
                             );
-                            let _ = send_text(&mut sender, &mut sent, notice).await;
+                            if out.send(notice).await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         // Rate limit on counted frames. A refused frame is NOT
@@ -675,7 +737,7 @@ pub async fn handle_connection(
                                         "Rate limit reached; refusing counted frames for the rest of the window"
                                     );
                                     let notice = serde_json::json!(["NOTICE", RATE_LIMITED]).to_string();
-                                    if send_text(&mut sender, &mut sent, notice).await.is_err() {
+                                    if out.send(notice).await.is_err() {
                                         break;
                                     }
                                 }
@@ -683,7 +745,7 @@ pub async fn handle_connection(
                                     if let Some(sub_id) = &refusal.closed_sub {
                                         subscriptions.lock().await.remove(sub_id);
                                     }
-                                    if send_text(&mut sender, &mut sent, refusal.reply).await.is_err() {
+                                    if out.send(refusal.reply).await.is_err() {
                                         break;
                                     }
                                 }
@@ -692,7 +754,7 @@ pub async fn handle_connection(
                         }
                         events_received += 1;
                         let authed_before = authed_pubkey.clone();
-                        let responses = handler::handle_message_tallied(
+                        let answered = handler::handle_message_into(
                             &text,
                             &state,
                             &subscriptions,
@@ -701,23 +763,17 @@ pub async fn handle_connection(
                             &auth_challenge,
                             &state.broadcast_tx,
                             &mut gates,
+                            &mut out,
                         )
                         .await;
+                        if answered.is_err() {
+                            break;
+                        }
                         // Another identity: its space view is read afresh. (A
                         // re-AUTH as the same pubkey keeps the view, which is
                         // still one consistent snapshot.)
                         if authed_pubkey != authed_before {
                             space_view = SpaceViewCache::default();
-                        }
-
-                        for response in responses {
-                            let is_event = is_event_frame(&response);
-                            if send_text(&mut sender, &mut sent, response).await.is_err() {
-                                break;
-                            }
-                            if is_event {
-                                events_sent += 1;
-                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -726,7 +782,7 @@ pub async fn handle_connection(
                     // connection rather than spin on repeated errors.
                     Some(Err(e)) => {
                         tracing::debug!(remote = %addr, client = %client_ip, error = %e, "WebSocket error; closing");
-                        let _ = sender.send(Message::Close(None)).await;
+                        out.close(None).await;
                         break;
                     }
                     _ => {}
@@ -743,10 +799,10 @@ pub async fn handle_connection(
                         pings_unanswered,
                         "Dropping idle connection"
                     );
-                    let _ = sender.send(Message::Close(None)).await;
+                    out.close(None).await;
                     break;
                 }
-                if sender.send(Message::Ping(axum::body::Bytes::new())).await.is_err() {
+                if out.send_message(Message::Ping(axum::body::Bytes::new())).await.is_err() {
                     break;
                 }
                 pings_unanswered = pings_unanswered.saturating_add(1);
@@ -821,12 +877,9 @@ pub async fn handle_connection(
                         }
 
                         for sub_id in matching {
-                            let event_json = serde_json::to_string(&event).unwrap_or_default();
-                            let msg = format!(r#"["EVENT","{sub_id}",{event_json}]"#);
-                            if send_text(&mut sender, &mut sent, msg).await.is_err() {
-                                break;
+                            if out.send(event_frame(&sub_id, event.json())).await.is_err() {
+                                break 'connection;
                             }
-                            events_sent += 1;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -850,34 +903,35 @@ pub async fn handle_connection(
                             "Broadcast receiver lagged"
                         );
                         if too_slow {
-                            close_too_slow(&mut sender).await;
+                            out.close_too_slow().await;
                             break;
                         }
                         last_resync_at = Some(now);
                         let notice = serde_json::json!(["NOTICE", format!("resync: {n} events skipped")]).to_string();
-                        if send_text(&mut sender, &mut sent, notice).await.is_err() {
+                        if out.send(notice).await.is_err() {
                             break;
                         }
                         // The watermark stays put: the receiver now sits at the
                         // oldest retained event with up to a full channel still
                         // unread, so it is not caught up until that drains.
                         let resync_from = last_kept_up_at;
-                        let frames = handler::resync_subscriptions(&state, &subscriptions, &authed_pubkey, resync_from).await;
-                        if frames.len() > RESYNC_MAX_FRAMES {
-                            tracing::warn!(remote = %addr, client = %client_ip, frames = frames.len(), "Resync too large; closing");
-                            close_too_slow(&mut sender).await;
-                            break;
-                        }
-                        let mut failed = false;
-                        for frame in frames {
-                            if send_text(&mut sender, &mut sent, frame).await.is_err() {
-                                failed = true;
+                        match handler::resync_into(
+                            &state,
+                            &subscriptions,
+                            &authed_pubkey,
+                            resync_from,
+                            RESYNC_MAX_FRAMES,
+                            &mut out,
+                        )
+                        .await
+                        {
+                            Ok(Resync::Done(_)) => {}
+                            Ok(Resync::TooLarge) => {
+                                tracing::warn!(remote = %addr, client = %client_ip, "Resync too large; closing");
+                                out.close_too_slow().await;
                                 break;
                             }
-                            events_sent += 1;
-                        }
-                        if failed {
-                            break;
+                            Err(PeerGone) => break,
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => {
@@ -888,15 +942,14 @@ pub async fn handle_connection(
         }
     }
 
-    state.active_connections.fetch_sub(1, Ordering::Relaxed);
-    if ip_cap > 0 {
-        let mut m = state.ip_conns.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = m.get_mut(&client_ip) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                m.remove(&client_ip);
-            }
-        }
+    if *stopping.borrow() {
+        // 1012: Service Restart.
+        out.close(Some((1012, "relay restarting"))).await;
+        let goodbye = async { while let Some(Ok(_)) = receiver.next().await {} };
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, goodbye).await;
+    }
+    if out.timed_out {
+        state.metrics.send_timeouts.fetch_add(1, Ordering::Relaxed);
     }
     // The gate fields appear only when the gate decided something for this
     // connection, so an ordinary disconnect stays one short line.
@@ -906,13 +959,15 @@ pub async fn handle_connection(
         authed = authed_pubkey.is_some(),
         duration_secs = connected_at.elapsed().as_secs(),
         events_received,
-        events_sent,
-        bytes_sent = sent.total(),
+        events_sent = out.events_sent,
+        bytes_sent = out.sent.total(),
+        stopped_reading = out.timed_out.then_some(true),
         wrap_reqs_would_deny = gates.wrap_reqs_would_deny.nonzero(),
         live_wraps_would_deny = (gates.live_wraps_would_deny > 0).then_some(gates.live_wraps_would_deny),
         wrap_intake_would_refuse = gates.wrap_intake_would_refuse.nonzero(),
         wrap_intake_refused = gates.wrap_intake_refused.nonzero(),
         blocked_kind_refused = gates.blocked_kind_refused.nonzero(),
+        pubkey_rate_limited = gates.pubkey_rate_limited.nonzero(),
         "Client disconnected"
     );
 }

@@ -333,7 +333,8 @@ before you joined" marker instead of them.
 ## 6. Wire format
 
 Constants live in `packages/shared-types/src/spaceE2ee.ts`; the codec is
-`packages/core/src/crypto/spaceKeys.ts`; fixtures in `packages/shared-types/fixtures/`.
+`packages/core/src/crypto/spaceKeys.ts`, imported as `@ishtarservices/core/space-keys` (not in the
+package index, which would put it in the client's startup bundle); fixtures in `packages/shared-types/fixtures/`.
 
 ### 6.1 Sealed space event: kind 4290
 

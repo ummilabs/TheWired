@@ -274,7 +274,8 @@ describe("budget pruning", () => {
     }));
     rec = applyLibraryIntents(rec, intents, 1_760_000_000).record;
     for (let s = 0; s < MUSIC_LIBRARY_SHARDS; s++) expect(buildLibraryShard(rec, s)).not.toBeNull();
-  });
+    // Seconds of work on a slow machine, more than the default 5 s allows.
+  }, 30_000);
 });
 
 describe("convergence (random multi-device histories)", () => {

@@ -5,6 +5,8 @@ import { MediaLightbox } from "../ui/MediaLightbox";
 import { SmartImage } from "./SmartImage";
 import { SmartVideo } from "./SmartVideo";
 import { InlineAudio } from "./InlineAudio";
+import { ClickToLoad } from "./ClickToLoad";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { MediaGrid } from "./MediaGrid";
 import type { MediaDensity } from "./mediaLayout";
 
@@ -53,11 +55,12 @@ export const MediaGallery = memo(function MediaGallery({
   // a long channel history would fetch every image at once instead of the
   // ones scrolled into view (`loading="lazy"`).
   const chat = density === "chat";
+  const autoLoad = useAppSetting("autoLoadMedia");
   useEffect(() => {
-    if (chat) return;
+    if (chat || !autoLoad) return;
     const urls = media.filter((m) => m.type === "image").map((m) => m.url);
     if (urls.length > 0) imageCache.preloadMany(urls);
-  }, [media, chat]);
+  }, [media, chat, autoLoad]);
 
   if (media.length === 0) return null;
 
@@ -76,17 +79,23 @@ export const MediaGallery = memo(function MediaGallery({
       )}
 
       {images.length >= 2 && (
-        <MediaGrid
-          images={images.map((m) => ({
-            url: m.url,
-            dim: imeta?.[m.url]?.dim ?? m.dim,
-            fallbacks: m.fallbacks,
-            author: m.author,
-            gated: m.gated,
-          }))}
-          onOpen={openLightbox}
-          size={chat ? "chat" : "feed"}
-        />
+        <ClickToLoad
+          url={images[0].url}
+          also={images.flatMap((m) => [m.url, ...(m.fallbacks ?? [])])}
+          what={`${images.length} images`}
+        >
+          <MediaGrid
+            images={images.map((m) => ({
+              url: m.url,
+              dim: imeta?.[m.url]?.dim ?? m.dim,
+              fallbacks: m.fallbacks,
+              author: m.author,
+              gated: m.gated,
+            }))}
+            onOpen={openLightbox}
+            size={chat ? "chat" : "feed"}
+          />
+        </ClickToLoad>
       )}
 
       {videos.map((m) => (

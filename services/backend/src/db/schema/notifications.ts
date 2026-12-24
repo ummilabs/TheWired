@@ -11,6 +11,8 @@ export const pushSubscriptions = appSchema.table("push_subscriptions", {
   createdAt: timestamp("created_at").defaultNow(),
 });
 
+/** Only `expo` can be delivered to, and only it can be registered (POST
+ *  /push/devices). The column's CHECK still names the other two. */
 export type PushProvider = "expo" | "apns" | "fcm";
 export type PushPlatform = "ios" | "android";
 
@@ -61,6 +63,8 @@ export const notificationQueue = appSchema.table("notification_queue", {
   /** Deep link the tap opens (soot://…). */
   url: text("url"),
   attempts: integer("attempts").notNull().default(0),
+  /** Not before this (a retry's backoff, or a send window); null = now. */
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
   sentAt: timestamp("sent_at", { withTimezone: true }),
 });
 
@@ -77,6 +81,9 @@ export const notificationPreferences = appSchema.table("notification_preferences
   mutedSpaces: jsonb("muted_spaces").$type<string[]>().default([]),
   replies: boolean("replies").notNull().default(true),
   reactions: boolean("reactions").notNull().default(true),
+  /** Reposts of my notes. Off until a client sends it: a client that never
+   *  does has its own switch for them that we know nothing about. */
+  reposts: boolean("reposts").notNull().default(false),
   zaps: boolean("zaps").notNull().default(true),
   releases: boolean("releases").notNull().default(true),
   friendRequests: boolean("friend_requests").notNull().default(true),
@@ -84,6 +91,14 @@ export const notificationPreferences = appSchema.table("notification_preferences
   musicUpdates: boolean("music_updates").notNull().default(true),
   /** Something was reported in a space they moderate (space_report pushes). */
   spaceReports: boolean("space_reports").notNull().default(true),
+  /** `@everyone` pings in spaces (off = none, anywhere). */
+  everyone: boolean("everyone").notNull().default(true),
+  /** Spaces whose `@everyone` pings this account turned off. */
+  everyoneMutedSpaces: jsonb("everyone_muted_spaces").$type<string[]>().notNull().default([]),
+  /** spaceId → when its mute ends (unix seconds), or null for "until
+   *  unmuted". The server reads the clock itself, so a timed mute lifts on
+   *  time whether or not the app that set it is running. */
+  spaceMuteUntil: jsonb("space_mute_until").$type<Record<string, number | null>>().notNull().default({}),
   spaceModes: jsonb("space_modes").$type<Record<string, SpaceNotifMode>>().notNull().default({}),
   watchedPubkeys: jsonb("watched_pubkeys").$type<string[]>().notNull().default([]),
   /** unix ms; null = off. */

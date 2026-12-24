@@ -3,6 +3,7 @@ import { useAppSelector } from "../../store/hooks";
 import { useAudioPlayer } from "../music/useAudioPlayer";
 import { useResolvedMusic } from "../music/useResolvedMusic";
 import { getTrackImage } from "../music/trackImage";
+import { useAppSetting } from "../settings/useAppSetting";
 import type { PollTrackRef } from "./pollParser";
 
 interface PollTrackChipProps {
@@ -28,7 +29,8 @@ export function PollTrackChip({ trackRef, fallbackLabel }: PollTrackChipProps) {
 
   const isCurrent = player.currentTrackId === addressableId;
   const isPlaying = isCurrent && player.isPlaying;
-  const image = track ? getTrackImage(track, albums) : undefined;
+  const autoLoad = useAppSetting("autoLoadMedia");
+  const image = track && autoLoad ? getTrackImage(track, albums) : undefined;
 
   const handlePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
