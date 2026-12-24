@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useImperativeHandle, lazy, Suspense, typ
 import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe, EyeOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
+import { lazyModal } from "@/components/ui/lazyView";
 import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
@@ -67,6 +68,11 @@ interface NoteComposerProps {
   handleRef?: Ref<NoteComposerHandle>;
 }
 
+const PostedTracksDialog = lazyModal(
+  () => import("@/features/music/PostedTracksDialog").then((m) => ({ default: m.PostedTracksDialog })),
+  "posted-tracks",
+);
+
 const DEFAULT_PROMPT = "What's on your mind?";
 
 export function NoteComposer({
@@ -90,6 +96,7 @@ export function NoteComposer({
   const [error, setError] = useState<string | null>(null);
   // Content warning (NIP-36): null = off, else the reason, which may be empty.
   const [warning, setWarning] = useState<string | null>(null);
+  const [askingAboutTracks, setAskingAboutTracks] = useState(false);
   const mentionMapRef = useRef<Map<string, string>>(new Map());
   const customEmojiMapRef = useRef<Map<string, string>>(new Map());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -384,6 +391,22 @@ export function NoteComposer({
     }
   };
 
+  /** Empty and close the composer. */
+  const discard = (keepPostedTracks = false) => {
+    setValue("");
+    clearAttachments();
+    tracks.reset(keepPostedTracks);
+    setError(null);
+    setPendingGif(null);
+    setPollDraft(null);
+    setWarning(null);
+    setShowPollComposer(false);
+    mentionMapRef.current.clear();
+    customEmojiMapRef.current.clear();
+    setAskingAboutTracks(false);
+    setExpanded(false);
+  };
+
   if (!pubkey) return null;
 
   const displayName = profile?.display_name || profile?.name || pubkey.slice(0, 12);
@@ -544,12 +567,13 @@ export function NoteComposer({
       {/* Audio that posts as tracks */}
       <NoteTrackCard
         drafts={tracks.drafts}
-        publishedCount={tracks.postedRefs.length}
+        publishedCount={tracks.posted.length}
         coverPreview={coverAttachment?.previewUrl}
         inCatalog={tracks.inCatalog}
         onInCatalogChange={tracks.setInCatalog}
         onRename={tracks.rename}
         onRemove={tracks.remove}
+        onLeaveOutPublished={tracks.leaveOutPosted}
         disabled={publishing}
       />
 
@@ -720,22 +744,12 @@ export function NoteComposer({
               {tracks.progress}
             </span>
           )}
+          {/* Not while it posts: that would go on with the composer closed. */}
           <button
             type="button"
-            onClick={() => {
-              setValue("");
-              clearAttachments();
-              tracks.reset();
-              setError(null);
-              setPendingGif(null);
-              setPollDraft(null);
-              setWarning(null);
-              setShowPollComposer(false);
-              mentionMapRef.current.clear();
-              customEmojiMapRef.current.clear();
-              setExpanded(false);
-            }}
-            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors"
+            onClick={() => (tracks.posted.length > 0 ? setAskingAboutTracks(true) : discard())}
+            disabled={publishing}
+            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors disabled:opacity-40"
           >
             Cancel
           </button>
@@ -775,6 +789,15 @@ export function NoteComposer({
           e.target.value = "";
         }}
       />
+
+      {askingAboutTracks && (
+        <PostedTracksDialog
+          tracks={tracks.posted}
+          onKeep={() => discard(true)}
+          onDeleted={() => discard()}
+          onClose={() => setAskingAboutTracks(false)}
+        />
+      )}
     </div>
   );
 }

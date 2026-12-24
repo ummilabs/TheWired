@@ -22,6 +22,40 @@ function getSlug(addressableId: string): string {
   return addressableId.split(":").slice(2).join(":");
 }
 
+/** Delete tracks, all by one author. Those that were sent to relays share one
+ *  deletion, so a signer that asks the person asks once. */
+export async function deleteTracks(tracks: MusicTrack[]): Promise<void> {
+  // My account's releases, or a shared project's (signed by its key).
+  const release = await signerForRelease(tracks[0].pubkey);
+  if (!release) return;
+  const auth = { signer: release.signer };
+  const localIds = await getLocalEventIds();
+  const sent = tracks.filter((track) => !localIds.has(track.eventId));
+  if (sent.length > 0) await publishDeletion(sent, auth);
+
+  for (const track of tracks) {
+    if (localIds.has(track.eventId)) {
+      await deleteEvent(track.eventId);
+      await removeLocalEventId(track.eventId);
+    } else {
+      try {
+        await deleteMusic("track", release.pubkey, getSlug(track.addressableId), auth);
+      } catch {
+        // Non-fatal: Nostr deletion event is the source of truth
+      }
+    }
+
+    // Remove ALL versions of this addressable event from IndexedDB + Redux.
+    // Addressable events can have multiple IndexedDB entries (different event IDs
+    // from past updates). Delete by kind:pubkey:d-tag to catch them all.
+    const [, addrPubkey, ...addrDParts] = track.addressableId.split(":");
+    await deleteAddressableEvent(31683, addrPubkey, addrDParts.join(":")).catch(() => {});
+    removeCachedAudio(track.addressableId).catch(() => {});
+    store.dispatch(removeTrack(track.addressableId));
+  }
+  persistLibraryAfterDelete();
+}
+
 export function useDeleteMusic() {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const tracks = useAppSelector((s) => s.music.tracks);
@@ -32,41 +66,14 @@ export function useDeleteMusic() {
   const deleteTrack = useCallback(
     async (track: MusicTrack) => {
       if (!pubkey) return;
-      // My account's release, or a shared project's (signed by its key).
-      const release = await signerForRelease(track.pubkey);
-      if (!release) return;
-      const auth = { signer: release.signer };
       setDeleting(true);
       try {
-        const localIds = await getLocalEventIds();
-        const isLocal = localIds.has(track.eventId);
-
-        if (isLocal) {
-          await deleteEvent(track.eventId);
-          await removeLocalEventId(track.eventId);
-        } else {
-          await publishDeletion([track], auth);
-
-          try {
-            await deleteMusic("track", release.pubkey, getSlug(track.addressableId), auth);
-          } catch {
-            // Non-fatal: Nostr deletion event is the source of truth
-          }
-        }
-
-        // Remove ALL versions of this addressable event from IndexedDB + Redux.
-        // Addressable events can have multiple IndexedDB entries (different event IDs
-        // from past updates). Delete by kind:pubkey:d-tag to catch them all.
-        const [, addrPubkey, ...addrDParts] = track.addressableId.split(":");
-        await deleteAddressableEvent(31683, addrPubkey, addrDParts.join(":")).catch(() => {});
-        removeCachedAudio(track.addressableId).catch(() => {});
-        dispatch(removeTrack(track.addressableId));
-        persistLibraryAfterDelete();
+        await deleteTracks([track]);
       } finally {
         setDeleting(false);
       }
     },
-    [pubkey, dispatch],
+    [pubkey],
   );
 
   const deleteAlbum = useCallback(
