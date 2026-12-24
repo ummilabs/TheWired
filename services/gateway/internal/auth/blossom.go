@@ -11,8 +11,9 @@ import (
 const blossomAuthKind = 24242
 
 // BlossomOrNIP98 is for the Blossom routes that take either kind of token. A
-// kind-24242 one is the backend's to verify: the request goes on with its
-// Authorization header and no identity from here. Anything else is NIP-98.
+// kind-24242 one is the backend's to judge: the request goes on with its
+// Authorization header and no identity from here, so a route that does not
+// check such tokens treats it as anonymous. Anything else is NIP-98.
 func BlossomOrNIP98(opts Options, next http.Handler) http.Handler {
 	nip98 := NIP98MiddlewareWithOptions(opts, next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

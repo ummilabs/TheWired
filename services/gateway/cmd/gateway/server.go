@@ -59,8 +59,8 @@ func buildHandler(cfg *config.Config, limiter *ratelimit.Limiter, replay auth.Re
 	// PUT/HEAD /upload: the backend verifies the kind-24242 token.
 	mux.Handle("/upload", public(metrics.RouteUpload, blossomOps, blossomProxy))
 
-	// GET /list/<pubkey>: a kind-24242 token goes through to the backend, a
-	// NIP-98 one is verified here and becomes the caller's identity.
+	// GET /list/<pubkey>: the backend's owner check needs a NIP-98 identity,
+	// verified here. A kind-24242 token goes through untouched.
 	mux.Handle("/list/", public(metrics.RouteList, blossomOps,
 		auth.BlossomOrNIP98(auth.Options{Replay: replay, ReplayFailClosed: !failOpen}, blossomProxy)))
 
@@ -99,7 +99,7 @@ func buildHandler(cfg *config.Config, limiter *ratelimit.Limiter, replay auth.Re
 	// Blossom blob retrieval/deletion catch-all: /<sha256>[.<ext>]
 	// Registered as "/" so it catches paths not matched by /upload, /list/, /api/, /hls/, /health
 	// Auth is optional: a NIP-98 identity lets the backend serve protected blobs,
-	// a kind-24242 token (DELETE, BUD-01 GET) is the backend's to verify.
+	// a kind-24242 token goes through untouched (the backend checks it on DELETE).
 	blob := auth.BlossomOrNIP98(auth.Options{},
 		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if proxy.IsBlossomPath(r.URL.Path) {

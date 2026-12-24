@@ -117,8 +117,8 @@ func rawRequest(t *testing.T, addr, method, target, authorization string) {
 	resp.Body.Close()
 }
 
-// The backend verifies kind-24242 tokens; the gateway only has to let them by,
-// without vouching for anybody.
+// Kind-24242 tokens are the backend's to judge; the gateway only has to let them
+// by, without vouching for anybody. The fake backend here checks nothing.
 func TestServer_BlossomTokensReachTheBackend(t *testing.T) {
 	var gotAuth, gotPubkey string
 	called := false

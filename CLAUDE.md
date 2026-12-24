@@ -155,7 +155,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 
 ## Gateway Structure (`services/gateway/internal/`)
 
-- `auth/` -- NIP-98 (kind:27235) verification + middleware; kind-24242 (Blossom) tokens go through for the backend to verify
+- `auth/` -- NIP-98 (kind:27235) verification + middleware; kind-24242 (Blossom) tokens go through untouched and carry no identity (the backend verifies them on upload and delete)
 - `requrl/` -- what "the URL of this request" is: the NIP-98 `u` check and the proxy both use it, so the signed path is the forwarded path. Never forward a path taken from `r.URL` directly
 - `ratelimit/` -- Redis sliding-window per-pubkey limits, plus in-process per-IP limits (IPv6 by /64) that run before signature verification
 - `proxy/` -- Reverse proxy to backend (strips `/api` prefix)

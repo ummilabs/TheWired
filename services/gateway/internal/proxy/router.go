@@ -40,9 +40,9 @@ type blossomHandler struct {
 }
 
 // NewBlossomHandler returns a handler that proxies Blossom endpoints to the backend.
-// The backend verifies kind-24242 tokens itself. /list/ and the blob catch-all
-// run the optional NIP-98 middleware, so a verified pubkey can reach here too —
-// it is signed over the unchanged path.
+// Kind-24242 tokens are left to the backend. /list/ and the blob catch-all run
+// the optional NIP-98 middleware, so a verified pubkey can reach here too — it
+// is signed over the unchanged path.
 func NewBlossomHandler(backendURL string, signer *gatewayauth.Signer) http.Handler {
 	return &blossomHandler{
 		target:    mustParseBackend(backendURL),

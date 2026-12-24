@@ -186,4 +186,39 @@ func TestWindow_FullTableKeepsKnownKeys(t *testing.T) {
 	if len(w.cur) != 3 {
 		t.Fatalf("table grew to %d", len(w.cur))
 	}
+
+	// Nor when the flood comes first in the next minute.
+	next := now.Add(time.Minute)
+	for i := 0; i < 50; i++ {
+		w.add(fmt.Sprintf("later-%d", i), next)
+	}
+	accepted := 0
+	for i := 0; i < 50; i++ {
+		if ok, _ := w.take("attacker", 5, next); ok {
+			accepted++
+		}
+	}
+	if accepted > 5 {
+		t.Fatalf("%d of 50 events accepted with a limit of 5", accepted)
+	}
+	if len(w.cur) > 6 {
+		t.Fatalf("table grew to %d", len(w.cur))
+	}
+}
+
+// Setting the clock back must not stop the counts from ever expiring.
+func TestWindow_ClockSetBack(t *testing.T) {
+	w := newWindow()
+	now := time.Unix(60*100_000, 0)
+	w.take("k", 1, now)
+	if ok, _ := w.take("k", 1, now.Add(-time.Millisecond)); ok {
+		t.Fatal("a caller that read the clock a moment earlier got a fresh window")
+	}
+	back := now.Add(-time.Hour)
+	if ok, _ := w.take("k", 1, back); !ok {
+		t.Fatal("still counting against the old clock")
+	}
+	if ok, _ := w.take("k", 1, back.Add(3*time.Minute)); !ok {
+		t.Fatal("the window stopped moving")
+	}
 }

@@ -7,8 +7,9 @@ import (
 )
 
 // maxWindowKeys bounds one generation of a window. Past it, new keys are let
-// through uncounted and the known ones stay limited: dropping the table would
-// let anyone with enough addresses reset everybody's count.
+// through uncounted and the known ones stay limited (they may take a generation
+// to twice this size): dropping the table would let anyone with enough
+// addresses reset everybody's count.
 const maxWindowKeys = 50_000
 
 // window counts events per key over a sliding minute, in process. It keeps two
@@ -62,19 +63,25 @@ func (w *window) full(key string, limit int, now time.Time) (bool, time.Duration
 func (w *window) rotate(now time.Time) {
 	slot := now.UnixNano() / int64(w.length)
 	switch {
-	case slot <= w.slot:
-		return // same generation, or the clock stepped back
+	case slot == w.slot, slot == w.slot-1:
+		// Same generation. One behind is a caller that read the clock just
+		// before another one rotated.
+		return
 	case slot == w.slot+1:
 		w.prev = w.cur
 	default:
+		// Idle for a while, or the clock was set back: start over rather than
+		// wait for it to catch up.
 		w.prev = nil
 	}
 	w.cur, w.slot = map[string]int{}, slot
 }
 
 func (w *window) count(key string) {
-	if _, known := w.cur[key]; !known && len(w.cur) >= w.maxKeys {
-		return
+	if _, counted := w.cur[key]; !counted && len(w.cur) >= w.maxKeys {
+		if _, known := w.prev[key]; !known || len(w.cur) >= 2*w.maxKeys {
+			return
+		}
 	}
 	w.cur[key]++
 }
