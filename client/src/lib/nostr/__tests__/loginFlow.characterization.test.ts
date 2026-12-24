@@ -175,6 +175,7 @@ vi.mock("@/lib/nostr/publishOutbox", async (orig) => ({
   publishOutbox: {
     handleOK: (...a: unknown[]) => h.call("publishOutbox.handleOK", ...a),
     replay: async () => h.call("publishOutbox.replay"),
+    setHostVerdictHandler: () => {},
   },
 }));
 vi.mock("@/lib/nostr/kickHandler", async (orig) => ({
@@ -1601,9 +1602,9 @@ describe("relay status bridge", () => {
     warn.mockRestore();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "publishOutbox.handleOK("#1", true, "wss://a.example")",
-        "publishOutbox.handleOK("#2", false, "wss://a.example")",
+        "publishOutbox.handleOK("#1", true, "wss://a.example", "")",
         "handlePotentialKick("#2", false, "restricted: not a member")",
+        "publishOutbox.handleOK("#2", false, "wss://a.example", "restricted: not a member")",
         "dispatch relays/addRelay {"url":"wss://a.example","status":"connecting","mode":"read","latencyMs":42,"eventCount":7}",
         "dispatch relays/setRelayStatus {"url":"wss://a.example","status":"connected"}",
         "dispatch relays/updateLatency {"url":"wss://a.example","latencyMs":42}",

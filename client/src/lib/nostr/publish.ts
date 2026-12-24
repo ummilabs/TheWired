@@ -9,6 +9,7 @@ import { processIncomingEvent } from "./eventPipeline";
 import { putEvent } from "../db/eventStore";
 import { addLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
+import { awaitNewVerdict, takeBackIfRefused } from "./spaceVerdicts";
 import { devLocalTargets, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
@@ -90,6 +91,7 @@ export async function signAndPublish(
 ): Promise<NostrEvent> {
   const signed = await signWith(unsigned, opts);
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
+  awaitNewVerdict(signed.id);
   const sentTo = relayManager.publish(signed, targets);
 
   // Durability backstop: record before/independent of the relay result so a relay
@@ -112,6 +114,8 @@ export async function signAndPublish(
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)
   await processIncomingEvent(signed, "local");
+  // The space it was posted in may have refused it by now.
+  takeBackIfRefused(signed);
 
   return signed;
 }

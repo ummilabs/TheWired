@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Music, Upload, Search, LayoutGrid, List, RefreshCw, Play } from "lucide-react";
+import { Lock, Music, Upload, Search, LayoutGrid, List, RefreshCw, Play } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
 import { useEventsByIds } from "@/store/eventSelectors";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
@@ -33,6 +33,8 @@ import type { TrackSortKey, AlbumSortKey, SortDir } from "@/types/music";
 import { EVENT_KINDS } from "@/types/nostr";
 import { parseChannelIdPart } from "@/features/spaces/spaceSelectors";
 import { useFeedPagination } from "@/features/spaces/useFeedPagination";
+import { usePermissions } from "@/features/spaces/usePermissions";
+import { postingBlock } from "@/features/spaces/postingLimits";
 import { LoadMoreButton } from "@/features/spaces/LoadMoreButton";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 
@@ -192,6 +194,15 @@ export function SpaceMusicView() {
   const allTrackCount = shelf.filter((r) => r.kind === "track").length;
   const hasContent = shelf.length > 0;
   const isMember = !!pubkey && activeSpace?.mode === "read-write";
+  // Where the space's settings don't let me post, say so in the button's place.
+  const { rights } = usePermissions(activeSpace?.id ?? null);
+  const blocked = postingBlock(rights, activeChannel);
+  const blockedNote = isMember && blocked && (
+    <span role="status" className="flex items-center gap-1.5 text-xs text-muted">
+      <Lock size={12} />
+      {blocked}
+    </span>
+  );
   const uploadChannelId = isCurated ? activeChannel?.id : undefined;
 
   // Play-all queues every track on the shelf (not the collapsed grid).
@@ -228,7 +239,8 @@ export function SpaceMusicView() {
         <p className="text-sm text-soft">
           {isCurated ? "Nothing on this shelf yet" : "No music yet from space members"}
         </p>
-        {isMember && (
+        {blockedNote}
+        {isMember && !blocked && (
           <button
             onClick={() => setUploadOpen(true)}
             className="mt-1 flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 press-effect"
@@ -355,7 +367,8 @@ export function SpaceMusicView() {
         </button>
 
         {/* Upload */}
-        {isMember && (
+        {blockedNote}
+        {isMember && !blocked && (
           <button
             onClick={() => setUploadOpen(true)}
             className="flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs text-soft transition-colors hover:border-faint hover:text-heading"

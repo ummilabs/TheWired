@@ -92,6 +92,7 @@ const MIGRATIONS: &[Migration] = &[
         Step::Concurrent { builds: &["idx_events_pubkey_created", "idx_events_d_tag"] },
         None
     ),
+    migration!(17, "017_slow_mode", Step::Transaction, None),
 ];
 
 /// Advisory-lock keys, one per phase: a build left running by a relay that
@@ -254,10 +255,13 @@ fn statements(sql: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Numbers may be skipped: branches that are open side by side each take
+    /// their own, and the ledger only asks which ones ran.
     #[test]
-    fn versions_count_up_from_one_and_match_their_file_names() {
-        for (i, m) in MIGRATIONS.iter().enumerate() {
-            assert_eq!(m.version as usize, i + 1);
+    fn versions_count_up_and_match_their_file_names() {
+        assert_eq!(MIGRATIONS[0].version, 1);
+        assert!(MIGRATIONS.windows(2).all(|m| m[0].version < m[1].version));
+        for m in MIGRATIONS {
             assert!(m.name.starts_with(&format!("{:03}_", m.version)), "{}", m.name);
         }
     }

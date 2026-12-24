@@ -10,9 +10,37 @@ import { normalizeRelayUrl } from "./relayUrl";
 
 const log = createLogger("outbox");
 
+/** What a space's own relay answered about something posted there. */
+export type HostVerdict = { accepted: true } | { accepted: false; message: string };
+
+/** A refusal that sending the same event again won't change. The others are
+ *  about the moment (`rate-limited:`, `error:`) or the connection (an
+ *  `auth-required:` from before the sign-in). */
+const FINAL_REFUSAL = /^(?:restricted|blocked|invalid):|^auth-required:.*not a member/i;
+
+interface Awaited {
+  event: NostrEvent;
+  targets?: Set<string>;
+  /** A relay has it: the durable row is gone. */
+  acked?: boolean;
+}
+
 /** Replay rows newer than this; older ones are dropped (audit decision #12 —
  *  auto-replay <24h on next launch, then drop). */
 const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The relay that decides whether this may be posted: the host of the space it
+ * names. None for an event that names no space, or several on different relays.
+ */
+function hostOf(event: NostrEvent): string | undefined {
+  const ids = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
+  if (ids.length === 0) return undefined;
+  const spaces = store.getState().spaces.list;
+  const hosts = new Set(ids.map((id) => spaces.find((s) => s.id === id)?.hostRelay));
+  const [host] = hosts;
+  return hosts.size === 1 && host ? (normalizeRelayUrl(host) ?? host) : undefined;
+}
 
 /**
  * Durable publish backstop (audit #34/#2). signAndPublish records every signed
@@ -20,22 +48,28 @@ const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
  * on reconnect and on next launch, so a relay drop / refresh can't silently lose
  * a publish. Idempotent by event id (relays + the client dedup collapse repeats).
  *
+ * What a space's own relay refuses for good is dropped, not sent again: a
+ * message slow mode held back would otherwise post itself at some later
+ * reconnect. `setHostVerdictHandler` says what else to do about its answers.
+ *
  * Everything is fire-and-forget / background — it never adds latency to the
  * publish path or blocks the UI.
  */
 class PublishOutbox {
   /** ids awaiting a relay OK — lets handleOK skip an IDB round-trip on every OK.
    *  With `targets`, only an OK from one of those relays clears the row (a DM
-   *  self-wrap waits for the platform relay, not for any relay). */
-  private pending = new Map<string, { targets?: Set<string>; kind: number }>();
+   *  self-wrap waits for the platform relay, not for any relay). A post in a
+   *  space stays here until the space's own relay has answered. */
+  private pending = new Map<string, Awaited>();
   /** kind → what to do once a row of that kind is acked (see setAckHandler). */
   private ackHandlers = new Map<number, (eventId: string) => void>();
+  private onHostVerdict: ((event: NostrEvent, verdict: HostVerdict) => void) | null = null;
   /** Guards against overlapping replays (reconnect can fire in bursts). */
   private replaying = false;
 
   /** Record a just-published event. Fire-and-forget (non-blocking). */
   record(event: NostrEvent, targetRelays?: string[], now = Date.now()): void {
-    this.pending.set(event.id, { targets: targetSet(targetRelays), kind: event.kind });
+    this.pending.set(event.id, { event, targets: targetSet(targetRelays) });
     putOutbox(event, targetRelays, now).catch(() => {
       /* durability is best-effort; the live publish already went out */
     });
@@ -49,16 +83,42 @@ class PublishOutbox {
     this.ackHandlers.set(kind, handler);
   }
 
+  /** Run `handler` with the answer of a space's own relay to something posted
+   *  in that space, in this session or before a relaunch. */
+  setHostVerdictHandler(handler: (event: NostrEvent, verdict: HostVerdict) => void): void {
+    this.onHostVerdict = handler;
+  }
+
+  /** Is the answer of a space's own relay to this event still to come? */
+  awaitsHost(eventId: string): boolean {
+    const entry = this.pending.get(eventId);
+    return !!entry && !!hostOf(entry.event);
+  }
+
   /** Wired into the global relay OK stream. First success (from a target
    *  relay, when the row names them) clears the row. */
-  handleOK(eventId: string, success: boolean, relayUrl?: string): void {
-    if (!success) return;
+  handleOK(eventId: string, success: boolean, relayUrl?: string, message = ""): void {
     const entry = this.pending.get(eventId);
     if (!entry) return;
-    if (entry.targets && relayUrl && !entry.targets.has(normalizeRelayUrl(relayUrl) ?? relayUrl)) return;
+    const from = relayUrl ? (normalizeRelayUrl(relayUrl) ?? relayUrl) : undefined;
+    if (!success) {
+      if (!from || from !== hostOf(entry.event) || !FINAL_REFUSAL.test(message)) return;
+      this.pending.delete(eventId);
+      deleteOutbox(eventId).catch(() => {});
+      this.onHostVerdict?.(entry.event, { accepted: false, message });
+      return;
+    }
+    if (entry.targets && from && !entry.targets.has(from)) return;
+    if (!entry.acked) {
+      entry.acked = true;
+      deleteOutbox(eventId).catch(() => {});
+      this.ackHandlers.get(entry.event.kind)?.(eventId);
+    }
+    // A mirror has it; the space's own relay may still refuse it.
+    const host = hostOf(entry.event);
+    if (host && from && from !== host) return;
     this.pending.delete(eventId);
-    deleteOutbox(eventId).catch(() => {});
-    this.ackHandlers.get(entry.kind)?.(eventId);
+    if (host) this.onHostVerdict?.(entry.event, { accepted: true });
   }
 
   /** Re-publish un-acked events. Called on next launch (after login) and on every
@@ -83,7 +143,7 @@ class PublishOutbox {
         deleteOutbox(row.id).catch(() => {});
         continue;
       }
-      if (!this.pending.has(row.id)) this.pending.set(row.id, { targets: targetSet(row.targetRelays), kind: row.event.kind });
+      if (!this.pending.has(row.id)) this.pending.set(row.id, { event: row.event, targets: targetSet(row.targetRelays) });
       relayManager.publish(row.event, row.targetRelays);
       replayed++;
     }

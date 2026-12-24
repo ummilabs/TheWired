@@ -9,6 +9,8 @@ import { relayManager } from "../relayManager";
 import { handlePotentialKick } from "../kickHandler";
 import { wireSelfWrapOutboxAcks } from "../../../features/dm/dmPersistence";
 import { publishOutbox } from "../publishOutbox";
+import { wireSpaceVerdicts } from "../spaceVerdicts";
+import { scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
 
 // Relay manager → store: relay status rows, publish OKs, reconnect replays.
 
@@ -16,15 +18,17 @@ import { publishOutbox } from "../publishOutbox";
 export function wireRelayStatusBridge(): void {
   relayManager.setGlobalCallbacks({
     onOK: (eventId, success, message, relayUrl) => {
-      // First success clears the publish-outbox row (audit #34).
-      publishOutbox.handleOK(eventId, success, relayUrl);
       if (!success) {
         console.warn(`[relay] ${relayUrl} rejected ${eventId.slice(0, 8)}: ${message}`);
         // Reactive kick detection: if the relay rejected this event because
         // we're no longer a member, sync membership and clean up locally.
-        // No-op for any other rejection.
+        // No-op for any other rejection. Before the outbox hears of it, which
+        // takes a refused message out of the store this looks it up in.
         void handlePotentialKick(eventId, success, message);
       }
+      // First success clears the publish-outbox row (audit #34); a refusal by
+      // the space it was posted in ends it too (spaceVerdicts.ts).
+      publishOutbox.handleOK(eventId, success, relayUrl, message);
     },
     onStatusChange: (url, status, error) => {
       const state = store.getState().relays.connections[url];
@@ -60,9 +64,17 @@ export function wireRelayStatusBridge(): void {
     },
   });
 
-  // On any relay reconnect, re-publish un-acked outbox events (a relay that
-  // dropped mid-publish never sent its OK). Idempotent + in-flight-guarded (#34).
-  relayManager.onReconnect(() => void publishOutbox.replay());
+  const rereadLimits = (spaceId: string) => scheduleSpaceConfigSync(spaceId, ["channels", "roles"], store.dispatch);
+  relayManager.onReconnect((relayUrl) => {
+    // Re-publish un-acked outbox events (a relay that dropped mid-publish never
+    // sent its OK). Idempotent + in-flight-guarded (#34).
+    void publishOutbox.replay();
+    // The hint that a space's settings changed isn't kept for who was away, and
+    // the open channel's composer goes by them.
+    const { list, activeSpaceId } = store.getState().spaces;
+    if (activeSpaceId && list.find((s) => s.id === activeSpaceId)?.hostRelay === relayUrl) rereadLimits(activeSpaceId);
+  });
+  wireSpaceVerdicts(rereadLimits);
   // A replayed DM self-wrap's OK also clears its message's sync warning.
   wireSelfWrapOutboxAcks();
 }

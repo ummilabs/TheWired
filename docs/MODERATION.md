@@ -105,6 +105,48 @@ every room with their standing every 5 seconds. Someone who returns on an old
 token is out again within about that long, and a voice comes back the same way
 when its mute runs out.
 
+### Limits on channels and roles
+
+An admin can also limit what members may do without acting on any of them: with
+the settings of a channel, or by taking a right out of a role, everywhere or in
+one channel. The relay holds these for every event (`nostr/post_rules.rs`,
+`nostr/channel_gate.rs`); the apps only say so beforehand.
+
+| Setting | Refused | Not affected |
+|---|---|---|
+| **Admins only** (channel) | everything posted there by anyone else, moderators included | reactions, votes, reading |
+| **Slow mode** (channel) | a second message or poll before the interval is over | edits, reactions, votes, releases, articles |
+| `VIEW_CHANNEL` denied in the channel | everything there | – |
+| no `SEND_MESSAGES` | everything posted: messages, polls, releases, articles | reactions, votes |
+| no `ATTACH_FILES` | a post that carries a file (an `imeta` tag) | links, releases |
+| no `ADD_REACTIONS` | reactions (kind 7) | votes |
+| no `READ_MESSAGE_HISTORY` | being served messages and polls from before they joined | everything after |
+
+- **Who is never limited:** the space's creator, and whoever holds an admin role.
+  Slow mode also spares whoever has `MANAGE_MESSAGES` in that channel.
+- **Which right counts:** the order of [CHANNEL_LAYOUT.md](./CHANNEL_LAYOUT.md)
+  § Permissions, the same on the backend (`services/channelAccess.ts`). A member
+  who holds no role has the default role's rights. Where the space has no default
+  role either, no right is missing; the channel's own settings still hold.
+- **Where a post counts:** in the channel its first `channel` tag names. Untagged
+  chat belongs to the default chat channel. A reaction, a vote or an edit belongs
+  to the channel of the message it answers or replaces, whatever it says itself.
+  A post that names no channel of the space answers to the rights in the whole
+  space, and one sent to several spaces has to be allowed in each.
+- **Slow mode** counts from the last message the relay took from that person in
+  that channel, by its own clock (`relay.slow_mode_posts`). A message refused for
+  any reason uses up nothing, and deleting one gives nothing back.
+- **"Before they joined"** goes by when the relay got the message, not by the date
+  its author put on it. It starts over for someone who left and came back.
+- **Encrypted spaces:** the relay can't tell which channel a post is in, so what a
+  channel sets doesn't hold there, only what the roles grant in the whole space.
+  The app keeps to the channel's settings by itself.
+- **Groups the relay runs itself** (NIP-29) have none of these settings.
+- `EMBED_LINKS` is not enforced: it decides what the apps show, not what may be
+  sent.
+
+A put-back event ([below](#take-down-and-put-back)) skips all of it.
+
 ### What clients can read
 
 - `GET /spaces/:id/moderation/me` → `{ member, ban: { expiresAt } | null, mutes: [{ channelId, expiresAt }], reports: { review, open } }`.
@@ -115,6 +157,17 @@ when its mute runs out.
   no `reports` in the answer.
 - The relay's refusals: `auth-required: not a member of this group` (with
   ` (banned)` after a ban) and `restricted: you are muted in this space until <unix seconds>`.
+  For the [limits](#limits-on-channels-and-roles), `restricted: ` and one of
+  `you can't post in this channel`, `only admins can post in this channel`,
+  `your role can't send messages here`, `your role can't attach files here`,
+  `your role can't add reactions here`,
+  `slow mode is on in this channel, you can post again in 12 seconds, at <unix seconds>`.
+  A client that keeps unsent events must drop a refused one: sent again later by
+  itself, it could be a message nobody meant to send any more.
+- `GET /spaces/:id/permissions/me/channels` → `{ isAdmin, spacePermissions, channelOverrides }`:
+  what a composer needs to say why before anyone types. `isAdmin` is who the
+  limits don't apply to; the lists alone don't tell, because a role can hold every
+  right without being an admin role.
 - A join refused by a ban answers 403 `BANNED`.
 - `/permissions/me` does not change with a mute: a mute ends without a nudge, so
   a client that only asks there would keep its composer closed.

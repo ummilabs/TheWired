@@ -48,6 +48,7 @@ vi.mock("../useChat", () => ({
   useChat: () => ({
     messages: fixture.messages,
     pendingMessages: fixture.pending,
+    refusedPosts: [],
     replyTo: null,
     setReplyTo: () => {},
     sendMessage: () => {},
@@ -102,7 +103,7 @@ vi.mock("@/features/profile/UserPopoverContext", () => ({
   useUserPopover: () => ({ openUserPopover: () => {}, closeUserPopover: () => {} }),
 }));
 vi.mock("@/features/spaces/usePermissions", () => ({
-  usePermissions: () => ({ can: () => true, permissions: [] }),
+  usePermissions: () => ({ can: () => true, permissions: [], rights: null }),
 }));
 vi.mock("@/features/polls/usePollVotesSub", () => ({ usePollVotesSub: () => {} }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: { warmPubkeys: () => {} } }));

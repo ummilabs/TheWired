@@ -23,10 +23,11 @@
 
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
-use crate::nostr::membership_gate::SpaceMembership;
+use crate::nostr::membership_gate::Standing;
 use crate::nostr::channel_gate::ChannelLimits;
 use crate::nostr::channel_gate::Posting;
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
+use crate::nostr::post_rules::SlowMode;
 use crate::nostr::vanish::VanishOutcome;
 use crate::nostr::wrap_gate::{ReadCtx, StoredRelayList};
 use sqlx::PgPool;
@@ -35,7 +36,7 @@ use std::collections::HashSet;
 #[cfg(feature = "embedded")]
 use sqlx::SqlitePool;
 
-use super::{community, dm_relay_list, event_store, group_store, membership_source, moderation, space_permissions};
+use super::{community, dm_relay_list, event_store, group_store, membership_source, moderation, slow_mode, space_permissions};
 use crate::protocol::nip50;
 
 #[cfg(feature = "embedded")]
@@ -552,19 +553,45 @@ impl Db {
 
     /// The author's standing for the multi-space publish gate: `Unknown` when
     /// the relay hosts no space/group with this id, else whether they are a
-    /// member and, on Postgres, banned or muted (in the space, or where they are
-    /// posting) at `now`. Same UNION-vs-native split as `is_member`.
+    /// member and, on Postgres, banned, muted (in the space, or where they are
+    /// posting) at `now`, or limited by the space's settings. Same
+    /// UNION-vs-native split as `is_member`.
     pub async fn space_membership(
         &self,
         group_id: &str,
         pubkey: &str,
         posting: &Posting,
         now: i64,
-    ) -> anyhow::Result<SpaceMembership> {
+    ) -> anyhow::Result<Standing> {
         match self {
             Db::Pg(p) => membership_source::space_membership(p, group_id, pubkey, posting, now).await,
             #[cfg(feature = "embedded")]
-            Db::Sqlite(p) => sqlite_groups::space_membership(p, group_id, pubkey).await,
+            Db::Sqlite(p) => Ok(sqlite_groups::space_membership(p, group_id, pubkey).await?.into()),
+        }
+    }
+
+    /// Take the author's turn for this event in these slowed channels, or say
+    /// from when they may post again (`slow_mode::claim`). The embedded relay
+    /// has no channels, so nobody waits.
+    pub async fn claim_slow_mode(
+        &self,
+        event: &Event,
+        edits: Option<&str>,
+        slowed: &[SlowMode],
+    ) -> anyhow::Result<Option<i64>> {
+        match self {
+            Db::Pg(p) => slow_mode::claim(p, &event.id, &event.pubkey, edits, slowed).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(None),
+        }
+    }
+
+    /// Forget slow-mode turns that are long over.
+    pub async fn prune_slow_mode(&self) -> anyhow::Result<u64> {
+        match self {
+            Db::Pg(p) => slow_mode::prune(p).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(_) => Ok(0),
         }
     }
 

@@ -23,6 +23,7 @@ import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { buildRootNote, buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { sendDM } from "@/features/dm/dmService";
 import type { Space, SpaceChannel } from "@/types/space";
@@ -76,7 +77,8 @@ export function AIPublishMenu({ text, title }: { text: string; title?: string })
         channel.type === "chat"
           ? buildChatMessage(pk, space.id, text, undefined, channel.id)
           : { pubkey: pk, created_at: Math.floor(Date.now() / 1000), kind: 1, tags: [], content: text };
-      await signAndPublish(unsigned, [space.hostRelay]);
+      const signed = await signAndPublish(unsigned, [space.hostRelay]);
+      await confirmSpacePost(signed.id);
     });
 
   const sendToDM = (recipient: string) => run(async () => { await sendDM(recipient, text); });

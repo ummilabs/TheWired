@@ -12,6 +12,7 @@ import { addToQueue, insertNextInQueue, setActiveDetailId } from "@/store/slices
 import { selectFeatureEnabled, FEATURE_MUSIC_INSIGHTS } from "@/store/slices/featuresSlice";
 import { selectAudioSource } from "./trackParser";
 import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
 import { trackFeedTimestamp } from "@/store/slices/feedSlice";
@@ -247,10 +248,11 @@ export function TrackActionPanel({
       // tagged with the music channel — the wire shape soot reads too. A
       // republish alone never reaches a curated channel on anyone else's device.
       await publishExisting(originalEvent, [space.hostRelay]);
-      await signAndPublish(
+      const post = await signAndPublish(
         buildMusicChannelPostEvent(pubkey, space.id, channel.id, { kind: "track", track }),
         [space.hostRelay],
       );
+      await confirmSpacePost(post.id);
       const contextId = `${space.id}:${channel.id}`;
       dispatch(indexSpaceFeed({ contextId, eventId: track.eventId }));
       dispatch(trackFeedTimestamp({ contextId, createdAt: originalEvent.created_at }));
@@ -260,7 +262,8 @@ export function TrackActionPanel({
       const naddr = buildNaddrReference(track.addressableId);
       if (channel.type === "chat") {
         const unsigned = buildChatMessage(pubkey, space.id, naddr, undefined, channel.id);
-        await signAndPublish(unsigned, [space.hostRelay]);
+        const message = await signAndPublish(unsigned, [space.hostRelay]);
+        await confirmSpacePost(message.id);
       } else {
         const unsigned: UnsignedEvent = {
           pubkey,

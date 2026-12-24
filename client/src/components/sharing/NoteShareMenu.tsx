@@ -9,6 +9,7 @@ import { sendDM } from "@/features/dm/dmService";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { seenOnRelay } from "@/lib/nostr/seenOn";
 import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
@@ -84,7 +85,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
       // Publish anyway — the relay may already be connecting.
     }
     const unsigned = buildChatMessage(pubkey, space.id, nostrUri, undefined, channel.id);
-    await signAndPublish(unsigned, [space.hostRelay]);
+    const signed = await signAndPublish(unsigned, [space.hostRelay]);
+    await confirmSpacePost(signed.id);
   };
 
   // The popover and the two pickers are mutually exclusive.

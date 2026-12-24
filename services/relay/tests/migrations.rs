@@ -44,6 +44,9 @@ async fn start_an_old_relay(pool: &PgPool, files: usize) {
     }
 }
 
+/// Every migration there is.
+const VERSIONS: [i32; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 17];
+
 /// (version, adopted), in order.
 async fn ledger(pool: &PgPool) -> Vec<(i32, bool)> {
     sqlx::query_as("SELECT version, adopted FROM relay.schema_migrations ORDER BY version").fetch_all(pool).await.unwrap()
@@ -77,7 +80,7 @@ async fn a_fresh_and_an_adopted_database_end_up_identical() {
     run_migrations(&pool).await.unwrap();
     let fresh = schema(&pool).await;
     let fresh_ledger = ledger(&pool).await;
-    assert_eq!(fresh_ledger, (1..=13).map(|v| (v, false)).collect::<Vec<_>>());
+    assert_eq!(fresh_ledger, VERSIONS.into_iter().map(|v| (v, false)).collect::<Vec<_>>());
     assert!(fresh.iter().any(|l| l.contains("idx_events_pubkey_created")), "{fresh:#?}");
     assert!(!fresh.iter().any(|l| l.starts_with("invalid") || l.contains("idx_events_visibility")), "{fresh:#?}");
 
@@ -86,7 +89,7 @@ async fn a_fresh_and_an_adopted_database_end_up_identical() {
     start_an_old_relay(&pool, 10).await; // it did so at every start
     run_migrations(&pool).await.unwrap();
     assert_eq!(schema(&pool).await, fresh);
-    assert_eq!(ledger(&pool).await, (1..=13).map(|v| (v, v <= 10)).collect::<Vec<_>>());
+    assert_eq!(ledger(&pool).await, VERSIONS.into_iter().map(|v| (v, v <= 10)).collect::<Vec<_>>());
 
     // Later starts change nothing.
     let recorded: Vec<String> = sqlx::query_scalar("SELECT applied_at::text FROM relay.schema_migrations ORDER BY version").fetch_all(&pool).await.unwrap();
@@ -139,7 +142,7 @@ async fn a_database_from_an_older_release_runs_only_what_it_lacks() {
         sqlx::raw_sql("DROP SCHEMA relay CASCADE").execute(&pool).await.unwrap();
         start_an_old_relay(&pool, files).await;
         run_migrations(&pool).await.unwrap();
-        assert_eq!(ledger(&pool).await, (1..=13).map(|v| (v, v <= files as i32)).collect::<Vec<_>>());
+        assert_eq!(ledger(&pool).await, VERSIONS.into_iter().map(|v| (v, v <= files as i32)).collect::<Vec<_>>());
         assert_eq!(schema(&pool).await, fresh, "from {files} files");
     }
 }
@@ -160,7 +163,7 @@ async fn relays_starting_together_apply_each_file_once() {
     a.unwrap();
     b.unwrap();
     c.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), VERSIONS.len());
 }
 
 /// A file that fails leaves neither its changes nor a ledger row.
@@ -184,7 +187,7 @@ async fn a_failed_file_is_rolled_back_and_tried_again() {
 
     sqlx::raw_sql("ALTER TABLE relay.events DROP CONSTRAINT events_h_tag_mirror").execute(&pool).await.unwrap();
     run_migrations(&pool).await.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), VERSIONS.len());
 }
 
 /// A reader that holds the table only delays the start, and others get through
@@ -201,7 +204,7 @@ async fn a_table_in_use_delays_a_file_without_failing_it() {
     };
     let (applied, ()) = tokio::join!(run_migrations(&pool), release);
     applied.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), VERSIONS.len());
 }
 
 /// The relay serves between the two phases: every query works, unindexed.

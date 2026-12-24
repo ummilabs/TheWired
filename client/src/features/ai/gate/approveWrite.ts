@@ -15,6 +15,7 @@ import {
   buildArticle,
 } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { sendDM } from "@/features/dm/dmService";
 import { assertArticleFits } from "@/features/longform/articleLimit";
@@ -128,7 +129,8 @@ export async function approvePendingWrite(
                 tags: [],
                 content,
               };
-        await signAndPublish(unsigned, [space.hostRelay]);
+        const signed = await signAndPublish(unsigned, [space.hostRelay]);
+        await confirmSpacePost(signed.id);
         result = `Posted to ${space.name}`;
         break;
       }

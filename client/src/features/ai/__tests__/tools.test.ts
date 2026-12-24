@@ -28,6 +28,7 @@ function baseState(over: Record<string, unknown> = {}) {
     identity: { pubkey: "me", signerType: "nip07", muteList: [] as unknown[] },
     events: { entities: {}, replies: {}, notesByAuthor: {} },
     spaces: { list: [] as unknown[], channels: {} as Record<string, unknown[]> },
+    spaceConfig: { myPermissions: {}, myChannelOverrides: {}, myAdmin: {} } as Record<string, unknown>,
     dm: { messages: {}, contacts: [] as unknown[] },
     friendRequests: { requests: [] as unknown[] },
     ai: {
@@ -156,6 +157,37 @@ describe("write tools register a gated PendingWrite (never auto-publish)", () =>
     // human — not the model — reads it.
     const added = h.dispatched.find((a) => a.type.endsWith("addPendingWrite"));
     expect((added?.payload as { summary: string }).summary).toContain(evil);
+  });
+
+  it("post_to_space picks a chat channel the user can post in, and says so when there is none", async () => {
+    const chat = (id: string, adminOnly = false) => ({ id, type: "chat", adminOnly, slowModeSeconds: 0 });
+    const spaces = {
+      list: [{ id: "s1", name: "Night School", mode: "read-write" }],
+      channels: { s1: [chat("news", true), chat("quiet"), chat("general")] },
+    };
+    const mine = (isAdmin: boolean) => ({
+      myPermissions: { s1: ["SEND_MESSAGES"] },
+      myChannelOverrides: { s1: { quiet: { allow: [], deny: ["SEND_MESSAGES"] } } },
+      myAdmin: { s1: isAdmin },
+    });
+    const post = () => runTool("post_to_space", JSON.stringify({ spaceId: "s1", content: "hello" }), CTX);
+    const picked = () =>
+      (h.dispatched.find((a) => a.type.endsWith("addPendingWrite"))?.payload as { channelId?: string } | undefined)
+        ?.channelId;
+
+    h.state = baseState({ spaces, spaceConfig: mine(false) });
+    await post();
+    expect(picked()).toBe("general");
+
+    h.dispatched = [];
+    h.state = baseState({ spaces, spaceConfig: mine(true) });
+    await post();
+    expect(picked()).toBe("news");
+
+    h.dispatched = [];
+    h.state = baseState({ spaces: { ...spaces, channels: { s1: spaces.channels.s1.slice(0, 2) } }, spaceConfig: mine(false) });
+    expect((await post()).output).toBe("Error: the user can't post in that space's chat channels.");
+    expect(picked()).toBeUndefined();
   });
 
   it("PROBE #93: send_dm returns a neutral identifier, never the contact's display name", async () => {

@@ -7,6 +7,7 @@ import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { useAppSelector } from "@/store/hooks";
 import { buildArticle } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { uploadContextKey, type UploadContext } from "@ishtarservices/core";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
 import { ArticleToolbar } from "./ArticleToolbar";
@@ -17,6 +18,8 @@ import { TagsInput } from "./TagsInput";
 import { assertArticleFits } from "./articleLimit";
 import { useArticleDraftAutosave } from "./useArticleDraft";
 import { deleteDraft, getDraft } from "@/lib/db/articleDraftStore";
+import { usePermissions } from "@/features/spaces/usePermissions";
+import { postingBlock } from "@/features/spaces/postingLimits";
 import type {
   ArticleDraftFields,
   ArticleVisibility,
@@ -301,6 +304,7 @@ export function ArticleEditor({
       });
       assertArticleFits(unsigned);
       const signed = await signAndPublish(unsigned, targetRelays);
+      await confirmSpacePost(signed.id);
       if (ownsDraft) void deleteDraft(activeDraftId);
       const d = signed.tags.find((t) => t[0] === "d")?.[1] ?? "";
       const naddr = nip19.naddrEncode({
@@ -320,7 +324,12 @@ export function ArticleEditor({
     spaces, mode, initial, onPublished, ownsDraft, activeDraftId, hasMismatchedUploads,
   ]);
 
-  const canPublish = title.trim().length > 0 && content.trim().length > 0 && !publishing;
+  // What the space's settings let me post, and why not there when they don't.
+  const { rights } = usePermissions(visibility === "space" && spaceId ? spaceId : null);
+  const channel = useAppSelector((s) => s.spaces.channels[spaceId]?.find((c) => c.id === channelId));
+  const blocked = visibility === "space" && spaceId ? postingBlock(rights, channel) : null;
+
+  const canPublish = title.trim().length > 0 && content.trim().length > 0 && !publishing && !blocked;
 
   const viewButtons: { id: ViewMode; icon: typeof Eye; title: string }[] = [
     { id: "rich", icon: Pilcrow, title: "Rich text" },
@@ -425,6 +434,8 @@ export function ArticleEditor({
                 channelId={channelId}
                 onChannelIdChange={setChannelId}
                 lockedTo={audienceLockedTo}
+                rights={rights}
+                blocked={blocked}
               />
             </div>
 

@@ -14,6 +14,7 @@ import { store } from "@/store";
 import { addPendingWrite } from "@/store/slices/aiSlice";
 import { putPendingWrite } from "@/lib/db/aiPendingWriteStore";
 import type { PendingWrite } from "@/types/ai";
+import { myRights, offersPosting } from "@/features/spaces/postingLimits";
 import { displayName } from "../context/aiContext";
 import type { ToolDef, ToolContext } from "./types";
 import { asString, clampContent, clampTitle, resolveRecipient } from "./validate";
@@ -167,9 +168,12 @@ const post_to_space: ToolDef = {
     if (space.mode !== "read-write")
       return { output: "Error: you can't post to that space (read-only)." };
     if (!content.trim()) return { output: "Error: empty message." };
-    const chatChannel = (state.spaces.channels[spaceId] ?? []).find(
-      (c) => c.type === "chat" && !c.adminOnly,
-    );
+    const { myPermissions, myChannelOverrides, myAdmin } = state.spaceConfig;
+    const rights = myRights(myPermissions[spaceId], myChannelOverrides[spaceId], myAdmin[spaceId]);
+    const chatChannels = (state.spaces.channels[spaceId] ?? []).filter((c) => c.type === "chat");
+    const chatChannel = chatChannels.find((c) => offersPosting(rights, c));
+    if (chatChannels.length > 0 && !chatChannel)
+      return { output: "Error: the user can't post in that space's chat channels." };
     const id = register({
       toolCallId: ctx.toolCallId,
       conversationId: ctx.conversationId,

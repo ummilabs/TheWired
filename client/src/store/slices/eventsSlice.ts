@@ -410,6 +410,17 @@ export const eventsSlice = createSlice({
     ) {
       state.editedMessages[action.payload.originalId] = action.payload.editEventId;
     },
+    /** Take back an edit that was refused: the message reads as it did before,
+     *  by its previous edit or as it was written. */
+    unindexEditedMessage(
+      state,
+      action: PayloadAction<{ originalId: string; editEventId: string; before?: string }>,
+    ) {
+      const { originalId, editEventId, before } = action.payload;
+      if (state.editedMessages[originalId] !== editEventId) return;
+      if (before) state.editedMessages[originalId] = before;
+      else delete state.editedMessages[originalId];
+    },
     /** Track a deleted note/repost ID to prevent re-delivery from relays */
     trackDeletedNote(state, action: PayloadAction<string>) {
       state.deletedNoteIds[action.payload] = true;
@@ -492,6 +503,7 @@ export const {
   removeNote,
   removeRepost,
   indexEditedMessage,
+  unindexEditedMessage,
   trackDeletedNote,
   trackDeletedAddr,
   restoreDeletedAddrIds,

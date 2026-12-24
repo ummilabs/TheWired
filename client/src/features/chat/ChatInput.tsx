@@ -33,6 +33,8 @@ interface ChatInputProps {
   /** When provided, shows the poll button (NIP-88) next to the GIF/emoji pickers */
   onCreatePoll?: (draft: import("../polls/PollComposer").PollDraft) => void;
   disabled?: boolean;
+  /** Nothing new can be sent for now (slow mode), but it can be written. */
+  sendBlocked?: boolean;
   /** Space member pubkeys — used to scope @-mention autocomplete */
   memberPubkeys?: string[];
   /** Current space ID for space-scoped custom emojis */
@@ -76,6 +78,7 @@ export function ChatInput({
   onSend,
   onCreatePoll,
   disabled,
+  sendBlocked = false,
   memberPubkeys,
   spaceId,
   attachments,
@@ -247,7 +250,7 @@ export function ChatInput({
 
     const hasDoneAttachments = attachments.some((a) => a.status === "done");
 
-    if ((!hasContent && !hasDoneAttachments && !pendingGif) || disabled || isUploading) return;
+    if ((!hasContent && !hasDoneAttachments && !pendingGif) || disabled || sendBlocked || isUploading) return;
 
     let content = value.trim();
     const mentionPubkeys: string[] = [];
@@ -276,11 +279,12 @@ export function ChatInput({
       }
     }
 
-    // Append pending GIF URL (its size rides along in an imeta)
+    // Append pending GIF URL (its size rides along in an imeta, which makes it
+    // a file: without the right to attach one it goes as the link it is)
     if (pendingGif) {
       if (content.length > 0) content += "\n";
       content += pendingGif.url;
-      attachmentMetas.push(gifAttachment(pendingGif));
+      if (canAttachFiles) attachmentMetas.push(gifAttachment(pendingGif));
     }
 
     // Build NIP-30 emoji tags from custom emojis used in the message
@@ -493,7 +497,7 @@ export function ChatInput({
                 setShowGifPicker(false);
                 setShowEmojiPicker(false);
               }}
-              disabled={disabled}
+              disabled={disabled || sendBlocked}
               className={`shrink-0 rounded-lg p-1 transition-colors disabled:opacity-50 ${
                 showPollComposer
                   ? "bg-primary/20 text-primary"
@@ -551,7 +555,12 @@ export function ChatInput({
             type="submit"
             variant="ghost"
             size="sm"
-            disabled={(!value.trim() && !hasAttachments && !pendingGif) || disabled || isUploading}
+            disabled={
+              (!value.trim() && !hasAttachments && !pendingGif) ||
+              disabled ||
+              (sendBlocked && !isEditMode) ||
+              isUploading
+            }
           >
             {isEditMode ? <Check size={16} /> : <Send size={16} />}
           </Button>
