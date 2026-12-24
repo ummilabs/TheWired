@@ -140,6 +140,7 @@
 | Comment | 1111 | NIP-22 | Regular | Replies to videos, articles, tracks |
 | Live Stream | 30311 | NIP-53 | Addressable | `streaming` URL (HLS m3u8), `status`, `p` tags with roles |
 | Live Chat | 1311 | NIP-53 | Regular | Chat tied to live stream via `a` tag |
+| User Status | 30315 | NIP-38 | Addressable | `d` = `general` or `music`, optional `r` link and `expiration`; an empty `content` clears it |
 | Zap Request | 9734 | NIP-57 | Regular | NOT published to relays; sent to lnurl callback |
 | Zap Receipt | 9735 | NIP-57 | Regular | Published by recipient's LN wallet |
 | NWC Info | 13194 | NIP-47 | Replaceable | Wallet capabilities/encryption negotiation |

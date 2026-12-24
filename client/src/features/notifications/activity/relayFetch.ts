@@ -1,5 +1,6 @@
 import { INDEXER_URL_SET, isIndexerSafe, relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
+import type { SubClass } from "@/lib/nostr/subClass";
 import type { NostrEvent, NostrFilter } from "@/types/nostr";
 
 /**
@@ -17,18 +18,19 @@ export function relaysAsked(filter: NostrFilter, urls: string[]): string[] {
 
 /**
  * One page from the given relays, asked directly (the pipeline would drop
- * events this session already met): what came, and whether every relay that
- * got the request answered within `waitMs`. With no relay to ask, nothing
- * came and nothing answered.
+ * events this session already met): what came, how many relays answered within
+ * `waitMs`, and whether every one that got the request did. With no relay to
+ * ask, nothing came and nothing answered.
  */
 export function fetchPage(
   filter: NostrFilter,
   urls: string[],
   waitMs: number,
   onSub: (id: string | null) => void,
-): Promise<{ events: NostrEvent[]; complete: boolean }> {
+  priority?: SubClass,
+): Promise<{ events: NostrEvent[]; answered: number; complete: boolean }> {
   const asked = relaysAsked(filter, urls);
-  if (asked.length === 0) return Promise.resolve({ events: [], complete: false });
+  if (asked.length === 0) return Promise.resolve({ events: [], answered: 0, complete: false });
   return new Promise((resolve) => {
     const events = new Map<string, NostrEvent>();
     const pending = new Set(asked);
@@ -40,12 +42,13 @@ export function fetchPage(
       clearTimeout(timer);
       if (subId) relayManager.closeSubscription(subId);
       onSub(null);
-      resolve({ events: [...events.values()], complete });
+      resolve({ events: [...events.values()], answered: asked.length - pending.size, complete });
     };
     const timer = setTimeout(() => done(false), waitMs);
     subId = relayManager.subscribe({
       filters: [filter],
       relayUrls: asked,
+      priority,
       onEvent: (event) => {
         const e = event as NostrEvent;
         events.set(e.id, e);

@@ -468,9 +468,13 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    // clearOldPresence borrows the relay read, and is a lazy chunk itself (below).
-    const borrows = "features/voice/clearOldPresence.ts";
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === borrows)).toEqual([]);
+    // These borrow the relay read, and are lazy chunks themselves (below).
+    const borrows = new Set([
+      "features/voice/clearOldPresence.ts",
+      "features/status/listening.ts",
+      "features/status/statusStore.ts",
+    ]);
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || borrows.has(rel))).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -493,6 +497,34 @@ describe("taking back old voice presence stays out of the startup bundle", () =>
     expect(offenders(isIt, () => false)).toEqual([]);
     expect(dynamicOffenders(isIt, () => false)).toEqual([
       'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
+    ]);
+  });
+});
+
+describe("user statuses stay out of the startup bundle", () => {
+  // The member list, the profile card and the account menu are startup code.
+  // They hold only the place for a status, `UserStatus`, and a lazy dialog.
+  const FEATURE = (rel: string) => rel.startsWith("features/status/");
+  const PLACE = "features/status/UserStatus.tsx";
+  const isStatusCode = (s: string) => /(^|\/)status\/(?!UserStatus$)/.test(s);
+
+  it("the rest of the app imports only the place statically", () => {
+    // Settings is a lazy route.
+    const settings = "features/settings/ProfileSettingsTab.tsx";
+    expect(offenders(isStatusCode, (rel) => FEATURE(rel) || rel === settings)).toEqual([]);
+  });
+
+  it("the place brings in nothing of it", () => {
+    const place = FILES.find((f) => f.rel === PLACE);
+    expect(place).toBeDefined();
+    expect(staticValueImports(place!.text).filter((imp) => imp.spec.startsWith("."))).toEqual([]);
+    expect(dynamicImports(place!.text)).toEqual(["./UserStatusView"]);
+  });
+
+  it("only the sign-in flow loads what tells others about the player", () => {
+    const isListening = (s: string) => /(^|\/)status\/listening$/.test(s);
+    expect(dynamicOffenders(isListening, () => false)).toEqual([
+      'lib/nostr/login/performLogin.ts: import("../../../features/status/listening")',
     ]);
   });
 });

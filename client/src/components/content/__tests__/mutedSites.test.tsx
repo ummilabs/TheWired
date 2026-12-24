@@ -28,6 +28,12 @@ vi.mock("@/components/content/useEmbeddedEvent", () => ({
   useEmbeddedEvent: () => ({ event: fixture.event, status: "ready", loading: false }),
 }));
 vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: () => {} }) }));
+/** What the relays say when they are asked for statuses. */
+const statuses = vi.hoisted(() => [] as NostrEvent[]);
+vi.mock("@/features/notifications/activity/relayFetch", () => ({
+  fetchPage: async () => ({ events: statuses, answered: 1, complete: true }),
+}));
+vi.mock("@/lib/nostr/verifyWorkerBridge", () => ({ verifyBridge: { verify: async () => true } }));
 vi.mock("@/features/spaces/useFeedPagination", () => ({
   useFeedPagination: () => ({
     meta: { isRefreshing: false, isLoadingMore: false, hasMore: false, loadMoreError: null },
@@ -59,7 +65,10 @@ import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 import { useMessageSearch } from "@/features/search/useMessageSearch";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
+import { forgetStatuses } from "@/features/status/statusStore";
+import { UserStatusView } from "@/features/status/UserStatusView";
 import { ZapSummary } from "@/features/wallet/ZapSummary";
+import { store as appStore } from "@/store";
 import type { DMContact, DMMessage as DM } from "@/store/slices/dmSlice";
 import { addEvent, indexChatMessage, indexReel, indexReply, indexSpaceFeed } from "@/store/slices/eventsSlice";
 import { setShowReposts } from "@/store/slices/feedPrefsSlice";
@@ -463,6 +472,19 @@ describe("a list leaves out what is muted", () => {
     const list = screen.getByRole("dialog");
     expect(list.textContent).toContain("600 sats· 3 zaps");
     expect(list.textContent).toContain("a fine note");
+    nothingOfIt();
+  });
+
+  it("statuses", async () => {
+    const says = (pubkey: string, content: string) =>
+      event(30315, { pubkey, content, tags: [["d", "general"]], sig: "0".repeat(128) });
+    statuses.push(says("ef".repeat(32), "a fine status"), says(TROLL, SECRET), says(FRIEND, SECRET));
+    // They are kept outside Redux and follow the app's own store.
+    appStore.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    appStore.dispatch(setMuteList({ mutes: mutingStore().getState().identity.muteList, createdAt: 1 }));
+    forgetStatuses();
+    renderWithProviders(<>{statuses.map(({ pubkey }) => <UserStatusView key={pubkey} pubkey={pubkey} on="card" />)}</>);
+    expect(await screen.findByText("a fine status")).toBeTruthy();
     nothingOfIt();
   });
 

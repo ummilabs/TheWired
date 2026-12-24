@@ -230,6 +230,7 @@ describe("a link while something typed could be lost", () => {
       "../../dm/DMInput.tsx",
       "../../reports/ReportDialog.tsx", // in a dialog, where a link asks first
       "../../search/SearchPanel.tsx",
+      "../../status/StatusModal.tsx", // in a dialog too
     ]);
   });
 

@@ -26,6 +26,13 @@ export const NIP46_PREAPPROVED_KINDS: readonly number[] = [
 ];
 
 /**
+ * Kinds that joined the request later: user statuses (30315). A bunker that was
+ * connected before that does not have them and may ask the user each time, so
+ * the app treats them as if it did (`nip46NeedsApproval`).
+ */
+export const NIP46_ADDED_KINDS: readonly number[] = [30315];
+
+/**
  * Kinds the bunker should confirm with the user every time: profile (0),
  * follow list (3), deletions (5), mute list (10000), relay list (10002) and DM
  * relay list (10050). One of these signed behind the user's back can rewrite
@@ -40,7 +47,7 @@ export const NIP46_PER_REQUEST_KINDS: readonly number[] = [0, 3, 5, 10000, 10002
  * use their own key).
  */
 export const NIP46_PERMS = [
-  ...NIP46_PREAPPROVED_KINDS.map((k) => `sign_event:${k}`),
+  ...[...NIP46_PREAPPROVED_KINDS, ...NIP46_ADDED_KINDS].map((k) => `sign_event:${k}`),
   "nip44_encrypt",
   "nip44_decrypt",
 ].join(",");
@@ -69,6 +76,7 @@ const KIND_LABELS: Record<number, string> = {
   10000: "a change to your mute list",
   10002: "a change to your relay list",
   10050: "a change to your DM relays",
+  30315: "a change to your status",
 };
 
 /** What a request for this kind does, for the "approve in your signer" hint. */

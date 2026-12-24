@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useMemo, memo } from "react";
 import { MoreHorizontal, Link2, Search, X, Plus, ChevronDown, ChevronRight, Rss } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
 import { useProfile } from "../profile/useProfile";
+import { UserStatus } from "../status/UserStatus";
 import { useUserPopover } from "../profile/UserPopoverContext";
 import { useSpace } from "./useSpace";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
@@ -64,11 +65,15 @@ const MemberItem = memo(function MemberItem({
         className="flex flex-1 items-center gap-2 text-left min-w-0"
       >
         <Avatar src={profile?.picture} alt={name} size="sm" />
-        <span
-          className="truncate text-sm"
-          style={roleColor ? { color: roleColor } : undefined}
-        >
-          {name}
+        {/* Name and status together are as high as the avatar. */}
+        <span className="min-w-0">
+          <span
+            className="block truncate text-sm leading-[17px]"
+            style={roleColor ? { color: roleColor } : undefined}
+          >
+            {name}
+          </span>
+          <UserStatus pubkey={pubkey} on="row" />
         </span>
       </button>
 
