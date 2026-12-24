@@ -7,6 +7,7 @@
  * this stays within the agentic-safety model.
  */
 import { store } from "@/store";
+import { deleteSecret, getSecret, setSecret, webSearchKeySecret } from "@/lib/nostr/secretStore";
 import { engineFetch } from "../engine/httpFetch";
 import { frameUntrustedBlock } from "../context/aiContext";
 import type { ToolDef } from "./types";
@@ -111,14 +112,12 @@ let keyGeneration = 0;
 
 export async function loadWebSearchKey(pubkey: string): Promise<void> {
   const generation = ++keyGeneration;
-  const { getSecret, webSearchKeySecret } = await import("@/lib/nostr/secretStore");
   const key = (await getSecret(webSearchKeySecret(pubkey))) || null;
   if (generation !== keyGeneration) return; // superseded while in flight
   apiKey = key;
 }
 
 export async function setWebSearchKey(pubkey: string, key: string): Promise<void> {
-  const { setSecret, deleteSecret, webSearchKeySecret } = await import("@/lib/nostr/secretStore");
   const trimmed = key.trim();
   if (trimmed) {
     apiKey = trimmed;

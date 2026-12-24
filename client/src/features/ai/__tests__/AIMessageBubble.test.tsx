@@ -25,7 +25,7 @@ function show(over: Partial<AIMessage>) {
 }
 
 describe("what a reply says about itself", () => {
-  const WITHOUT_TOOLS = /can't use tools, so it answers without them/;
+  const WITHOUT_TOOLS = /can't use tools/;
 
   it("that the model can't use tools, where that was found out", () => {
     show({ withoutTools: true });

@@ -54,44 +54,36 @@ const STOPPED_RESULT: ToolRunResult = {
  * comes first. The tool's own signal fires in the last two cases; the answer of
  * a tool that carries on regardless goes nowhere.
  */
-function runWithinLimits(
+async function runWithinLimits(
   tool: ToolDef,
   args: Record<string, unknown>,
   ctx: ToolContext,
 ): Promise<ToolRunResult> {
-  if (ctx.signal?.aborted) return Promise.resolve(STOPPED_RESULT);
-  return new Promise((resolve, reject) => {
-    const call = new AbortController();
-    const done = () => {
-      clearTimeout(timer);
-      ctx.signal?.removeEventListener("abort", onStop);
-    };
-    const giveUp = (result: ToolRunResult) => {
-      done();
+  if (ctx.signal?.aborted) return STOPPED_RESULT;
+  const call = new AbortController();
+  let giveUp!: (result: ToolRunResult) => void;
+  const givenUp = new Promise<ToolRunResult>((resolve) => {
+    giveUp = (result) => {
       resolve(result);
       call.abort();
     };
-    const onStop = () => giveUp(STOPPED_RESULT);
-    const timer = setTimeout(
-      () =>
-        giveUp({
-          output: `Error: ${tool.name} did not answer within ${TOOL_TIMEOUT_MS / 1000} seconds and was stopped. Answer without it, or tell the user it is not responding.`,
-          isError: true,
-        }),
-      TOOL_TIMEOUT_MS,
-    );
-    ctx.signal?.addEventListener("abort", onStop, { once: true });
-    void (async () => tool.run(args, { ...ctx, signal: call.signal }))().then(
-      (result) => {
-        done();
-        resolve(result);
-      },
-      (error: unknown) => {
-        done();
-        reject(error);
-      },
-    );
   });
+  const onStop = () => giveUp(STOPPED_RESULT);
+  ctx.signal?.addEventListener("abort", onStop, { once: true });
+  const timer = setTimeout(
+    () =>
+      giveUp({
+        output: `Error: ${tool.name} did not answer within ${TOOL_TIMEOUT_MS / 1000} seconds and was stopped. Answer without it, or tell the user it is not responding.`,
+        isError: true,
+      }),
+    TOOL_TIMEOUT_MS,
+  );
+  try {
+    return await Promise.race([givenUp, tool.run(args, { ...ctx, signal: call.signal })]);
+  } finally {
+    clearTimeout(timer);
+    ctx.signal?.removeEventListener("abort", onStop);
+  }
 }
 
 /** The answer to a call no tool can make sense of. */

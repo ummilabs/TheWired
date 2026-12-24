@@ -10,6 +10,7 @@
  *     Studio. This side names a port and one of three fixed routes; the native
  *     side decides the rest (`src-tauri/src/llm/local.rs`).
  */
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { nanoid } from "nanoid";
 import type { ManagedEngineError, ManagedErrorCode } from "@/types/ai";
 
@@ -78,7 +79,6 @@ export async function ipcFetch(
   init?: RequestInit,
 ): Promise<Response> {
   const signal = init?.signal ?? undefined;
-  const { invoke, Channel } = await import("@tauri-apps/api/core");
   if (signal?.aborted) throw abortError();
 
   const requestId = nanoid();
@@ -86,81 +86,63 @@ export async function ipcFetch(
     void invoke("llm_request_cancel", { requestId }).catch(() => {});
   };
 
-  /** The answer is over for this side: read to its end, failed or stopped. */
-  let settled = false;
-  let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const stream = new ReadableStream<Uint8Array>({
-    start(c) {
-      controller = c;
-    },
-    // The reader wants no more of it (an answer that is no event stream).
-    cancel() {
+  return new Promise<Response>((resolve, reject) => {
+    /** The answer is over for this side: read to its end, failed or stopped. */
+    let settled = false;
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        body = controller;
+      },
+      // The reader wants no more of it (an answer that is no event stream).
+      cancel() {
+        settled = true;
+        stopNative();
+      },
+    });
+    const fail = (error: unknown) => {
+      if (settled) return;
       settled = true;
+      reject(error);
+      body.error(error);
+    };
+
+    const encoder = new TextEncoder();
+    const channel = new Channel<RawProxyEvent>();
+    channel.onmessage = (event) => {
+      if (settled) return;
+      if (event.event === "head") {
+        try {
+          resolve(new Response(stream, { status: event.status }));
+        } catch (e) {
+          // A status that no answer has, or none with a body.
+          fail(e);
+          stopNative();
+        }
+      } else if (event.event === "chunk") body.enqueue(encoder.encode(event.text));
+      else {
+        settled = true;
+        body.close();
+      }
+    };
+
+    // Stop takes effect on this side at once, whether or not the native side has
+    // anything to say about it.
+    const onAbort = () => {
+      fail(abortError());
       stopNative();
-    },
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    void invoke<void>(command, {
+      ...args,
+      requestId,
+      method: (init?.method ?? "GET").toUpperCase(),
+      path: new URL(url).pathname,
+      body: typeof init?.body === "string" ? init.body : null,
+      onEvent: channel,
+    })
+      .catch((e: unknown) => fail(new Error(toManagedError(e).message)))
+      .finally(() => signal?.removeEventListener("abort", onAbort));
   });
-  let resolveHead!: (status: number) => void;
-  let rejectHead!: (error: Error) => void;
-  const head = new Promise<number>((resolve, reject) => {
-    resolveHead = resolve;
-    rejectHead = reject;
-  });
-  const fail = (error: Error) => {
-    if (settled) return;
-    settled = true;
-    rejectHead(error);
-    controller.error(error);
-  };
-
-  const encoder = new TextEncoder();
-  const channel = new Channel<RawProxyEvent>();
-  channel.onmessage = (event) => {
-    if (settled) return;
-    if (event.event === "head") resolveHead(event.status);
-    else if (event.event === "chunk") controller.enqueue(encoder.encode(event.text));
-    else {
-      settled = true;
-      controller.close();
-    }
-  };
-
-  // Stop takes effect on this side at once, whether or not the native side has
-  // anything to say about it.
-  const onAbort = () => {
-    fail(abortError());
-    stopNative();
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-
-  void invoke<void>(command, {
-    ...args,
-    requestId,
-    method: (init?.method ?? "GET").toUpperCase(),
-    path: new URL(url).pathname,
-    body: typeof init?.body === "string" ? init.body : null,
-    onEvent: channel,
-  })
-    .catch((e: unknown) => fail(new Error(toManagedError(e).message)))
-    .finally(() => signal?.removeEventListener("abort", onAbort));
-
-  const status = await head;
-  const readText = async () => {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-    }
-    return text + decoder.decode();
-  };
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: "",
-    body: stream,
-    text: readText,
-    json: async () => JSON.parse(await readText()) as unknown,
-  } as unknown as Response;
 }

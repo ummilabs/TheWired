@@ -226,6 +226,15 @@ describe("local engines in the desktop app", () => {
     });
   });
 
+  it("fails, and does not wait forever, when an answer has a status that none can have", async () => {
+    for (const status of [204, 999]) {
+      engines[11434] = says(status, "{}");
+      await expect(engineFetch("http://localhost:11434/api/tags")).rejects.toThrow();
+      expect(cancelled).toEqual([asked[asked.length - 1].requestId]);
+      cancelled = [];
+    }
+  });
+
   it("drops the rest of an answer its reader has given up on", async () => {
     engines[11434] = (_request, channel) => {
       channel.onmessage?.({ event: "head", status: 200 });

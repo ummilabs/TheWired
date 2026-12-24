@@ -43,17 +43,11 @@ function finishReasonNotice(reason?: string): string | null {
 }
 
 /** What to know about a finished reply: it is incomplete, or was given without tools. */
-function noticesFor(message: AIMessage): string[] {
-  const stopped = message.status === "error" ? null : finishReasonNotice(message.finishReason);
-  return [
-    ...(stopped ? [stopped] : []),
-    ...(message.withoutTools
-      ? [
-          "This model can't use tools, so it answers without them: it can't look things up or draft posts for you. To let it try again, turn tools off and on in Settings → AI.",
-        ]
-      : []),
-  ];
-}
+const noticesFor = (message: AIMessage) => [
+  message.status !== "error" && finishReasonNotice(message.finishReason),
+  message.withoutTools &&
+    "This model can't use tools, so it can't look things up or draft posts for you. To let it try again, turn tools off and on in Settings → AI.",
+];
 
 /**
  * One chat bubble. User turns are AIUserMessage; assistant turns render markdown
@@ -125,15 +119,18 @@ export const AIMessageBubble = memo(function AIMessageBubble({
           )}
 
           {!isStreaming &&
-            noticesFor(message).map((notice) => (
-              <div
-                key={notice}
-                className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}
-              >
-                <AlertTriangle size={13} className="shrink-0" />
-                <span>{notice}</span>
-              </div>
-            ))}
+            noticesFor(message).map(
+              (notice) =>
+                notice && (
+                  <div
+                    key={notice}
+                    className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}
+                  >
+                    <AlertTriangle size={13} className="shrink-0" />
+                    <span>{notice}</span>
+                  </div>
+                ),
+            )}
 
           {message.status === "error" && (
             <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-400">

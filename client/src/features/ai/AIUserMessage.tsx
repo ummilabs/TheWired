@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Pencil } from "lucide-react";
+import { Button } from "@/components/ui/Button";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useRetainedState } from "@/hooks/useRetainedState";
 import { cn } from "@/lib/utils";
@@ -7,8 +8,6 @@ import type { AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
 import { AIContextChip } from "./context/AIContextChip";
 import { resendUserMessage } from "./conversationActions";
-
-const SMALL_BUTTON = "rounded-lg px-3 py-1.5 text-xs transition-[filter,color] disabled:opacity-50";
 
 /** A message the person wrote. They can change it and send it again, which
  *  replaces it and everything after it. */
@@ -77,16 +76,12 @@ export function AIUserMessage({ message, turnInFlight }: { message: AIMessage; t
               />
               <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
                 <span className="mr-auto text-[11px] text-muted">Everything after this message is replaced.</span>
-                <button onClick={() => change(null)} className={cn(SMALL_BUTTON, "text-soft hover:text-heading")}>
+                <Button size="sm" variant="ghost" onClick={() => change(null)}>
                   Cancel
-                </button>
-                <button
-                  onClick={send}
-                  disabled={!canSend}
-                  className={cn(SMALL_BUTTON, "bg-primary font-semibold text-primary-fg hover:brightness-110")}
-                >
+                </Button>
+                <Button size="sm" onClick={send} disabled={!canSend}>
                   Send
-                </button>
+                </Button>
               </div>
             </>
           ) : (

@@ -18,6 +18,8 @@
  * Web builds have no native side: `isManagedEngineAvailable()` is false, nothing
  * is invoked and the tier stays hidden.
  */
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { store } from "@/store";
 import {
   resetManagedEngine,
@@ -56,7 +58,6 @@ export function isManagedEngineAvailable(): boolean {
 // --- IPC ----------------------------------------------------------------------
 
 async function ipc<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(command, args);
 }
 
@@ -222,7 +223,6 @@ export async function initManagedEngine(): Promise<void> {
     if (mine !== session) return;
     store.dispatch(setManagedHardware(hardware));
 
-    const { listen } = await import("@tauri-apps/api/event");
     const stop = await listen<RawStatus>(STATUS_EVENT, (event) => {
       if (mine === session) applyStatus(event.payload);
     });
@@ -366,7 +366,6 @@ async function runDownload(
     }),
   );
   try {
-    const { Channel } = await import("@tauri-apps/api/core");
     const channel = new Channel<RawDownloadEvent>();
     channel.onmessage = (event) => {
       const current = managed().downloads[id];
