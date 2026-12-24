@@ -21,6 +21,7 @@ import { verifyEventSync } from "./verifyEvent";
  *     pubkey,
  *     kind: EVENT_KINDS.MUTE_LIST,
  *     needsOwnRelay: true,
+ *     evenWithOwnRelaysOff: true,
  *     change: (base) => ({
  *       tags: [...(base?.tags ?? []), ["p", them]],
  *       content: base?.content ?? "",
@@ -83,6 +84,10 @@ export interface OwnList {
    *  take the change: the app relay alone does not know what another app saved,
    *  and another app does not look there. */
   needsOwnRelay?: boolean;
+  /** For a list that protects the person, such as mutes: once they have turned
+   *  off all of their own relays, the app relay is enough. Without this the
+   *  change is refused then. */
+  evenWithOwnRelaysOff?: boolean;
   /** Relays where this list lives besides the person's own and the app's. */
   alsoOn?: readonly string[];
   /** Relays that are asked too and never written to, such as the indexers for
@@ -364,7 +369,8 @@ function relaysOf(list: OwnList): ListRelays {
     ...(listed.length > 0 ? listed : BOOTSTRAP_RELAYS),
     ...serving(list.alsoOn ?? []),
   ]);
-  if (home.length === 0 || (list.needsOwnRelay && listed.length > 0 && own.length === 0)) {
+  const isOwnRelayMissing = list.needsOwnRelay && listed.length > 0 && own.length === 0;
+  if (home.length === 0 || (isOwnRelayMissing && !list.evenWithOwnRelaysOff)) {
     throw new ListNotSaved(`All of your ${home.length > 0 ? "own " : ""}relays are turned off in Settings → Relays.`);
   }
   const extra = turnedOn(serving(list.extraRelays ?? [])).filter((url) => !home.includes(url));

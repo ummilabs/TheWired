@@ -796,4 +796,34 @@ describe("relays the person has turned off", () => {
       "All of your relays are turned off in Settings → Relays.",
     );
   });
+
+  describe("and a list that can be changed without them", () => {
+    const mute = (name: string) => over(add(name, { evenWithOwnRelaysOff: true }));
+
+    it("is changed on the app relay alone when all of them are off", async () => {
+      store.dispatch(setDisabledRelays([OWN, ALSO_OWN]));
+      world.relay(APP_RELAY).hold(list(200, "ann"));
+      expect((await mute("cy")).value).toBeDefined();
+      expect(namesOn(APP_RELAY)).toEqual(["ann", "cy"]);
+      for (const url of [OWN, ALSO_OWN]) expect(world.relay(url).received).toEqual([]);
+    });
+
+    it("is not started over when the app relay is silent", async () => {
+      store.dispatch(setDisabledRelays([OWN, ALSO_OWN]));
+      world.relay(APP_RELAY).mood = "silent";
+      const { error } = await mute("cy");
+      expect(error?.message).toBe("No relay answered. Try again in a moment.");
+      expect(error?.later).toBe(true);
+      expect(asked).toEqual([]);
+    });
+
+    it("still needs one of them that is on, to answer and to take it", async () => {
+      store.dispatch(setDisabledRelays([OWN]));
+      world.relay(ALSO_OWN).refuses = "blocked: not on the list";
+      expect((await mute("cy")).error?.message).toBe("None of your own relays took the change. Try again in a moment.");
+      world.relay(ALSO_OWN).mood = "silent";
+      expect((await mute("cy")).error?.message).toContain("None of your own relays answered.");
+      expect(world.relay(APP_RELAY).received).toEqual([]);
+    });
+  });
 });
