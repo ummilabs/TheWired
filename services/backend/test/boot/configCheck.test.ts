@@ -102,7 +102,7 @@ describe("production config", () => {
       .map((l) => l.match(/^\s+(?:- )?([A-Z][A-Z0-9_]*)\s*[:=]/)?.[1])
       .filter(Boolean);
     expect(forwarded).toContain("NODE_ENV");
-    expect(forwarded).not.toContain("GATEWAY_AUTH_MODE"); // the parser stays inside the backend
+    expect(forwarded).not.toContain("TRUSTED_PROXIES"); // the gateway's: the parser stays inside the backend
     for (const key of [...REQUIRED_IN_PRODUCTION, ...Object.keys(PUBLIC_SECRETS), "ALLOWED_ORIGINS"]) {
       expect(forwarded).toContain(key);
     }
