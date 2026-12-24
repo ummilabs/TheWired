@@ -7,7 +7,12 @@ const h = vi.hoisted(() => ({
   getAllOutbox: vi.fn(),
   publish: vi.fn(),
   tell: vi.fn(),
-  eventsState: { addrIndex: {} as Record<string, string>, entities: {} as Record<string, NostrEvent> },
+  eventsState: {
+    addrIndex: {} as Record<string, string>,
+    entities: {} as Record<string, NostrEvent>,
+    deletedAddrIds: {} as Record<string, number>,
+  },
+  musicState: { tracks: {} as Record<string, { createdAt: number }>, albums: {}, playlists: {} },
 }));
 vi.mock("@/lib/db/outboxStore", () => ({
   putOutbox: h.putOutbox,
@@ -16,7 +21,7 @@ vi.mock("@/lib/db/outboxStore", () => ({
 }));
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: { publish: h.publish } }));
 vi.mock("@/features/music/unpublishedRelease", () => ({ tellUnpublished: h.tell }));
-vi.mock("@/store", () => ({ store: { getState: () => ({ events: h.eventsState }) } }));
+vi.mock("@/store", () => ({ store: { getState: () => ({ events: h.eventsState, music: h.musicState }) } }));
 
 const { putOutbox, deleteOutbox, getAllOutbox, publish, tell } = h;
 let outboxRows: Array<{ id: string; event: NostrEvent; targetRelays?: string[]; queuedAt: number }> = [];
@@ -35,7 +40,8 @@ beforeEach(() => {
   tell.mockClear();
   getAllOutbox.mockClear().mockImplementation(async () => outboxRows);
   outboxRows = [];
-  h.eventsState = { addrIndex: {}, entities: {} };
+  h.eventsState = { addrIndex: {}, entities: {}, deletedAddrIds: {} };
+  h.musicState.tracks = {};
 });
 
 describe("publishOutbox", () => {
@@ -72,7 +78,7 @@ describe("publishOutbox", () => {
   it("replay SKIPS a stale replaceable when the store holds a newer version", async () => {
     const stale = ev({ id: "p-old", kind: 0, pubkey: "ME", created_at: 100 });
     const newer = ev({ id: "p-new", kind: 0, pubkey: "ME", created_at: 200 });
-    h.eventsState = { addrIndex: { "0:ME:": "p-new" }, entities: { "p-new": newer } };
+    h.eventsState = { addrIndex: { "0:ME:": "p-new" }, entities: { "p-new": newer }, deletedAddrIds: {} };
     outboxRows = [{ id: "p-old", event: stale, queuedAt: 1_000_000 }];
 
     await publishOutbox.replay(1_000_000 + 1000);
@@ -86,6 +92,21 @@ describe("publishOutbox", () => {
     outboxRows = [{ id: "p1", event: e, queuedAt: 1_000_000 }];
     await publishOutbox.replay(1_000_000 + 1000);
     expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["drops a release that is private by now", () => void (h.musicState.tracks = { "31683:ME:x": { createdAt: 101 } }), true],
+    ["drops a release that was deleted", () => void (h.eventsState.deletedAddrIds = { "31683:ME:x": 100 }), true],
+    ["sends a release that was published again after a deletion", () => {
+      h.musicState.tracks = { "31683:ME:x": { createdAt: 100 } };
+      h.eventsState.deletedAddrIds = { "31683:ME:x": 99 };
+    }, false],
+  ])("replay after a launch %s", async (_, since, dropped) => {
+    since();
+    outboxRows = [{ id: "r", event: ev({ id: "r", kind: 31683, pubkey: "ME", created_at: 100, tags: [["d", "x"]] }), queuedAt: 1_000_000 }];
+    await publishOutbox.replay(1_000_000 + 1000);
+    expect(publish).toHaveBeenCalledTimes(dropped ? 0 : 1);
+    expect(deleteOutbox.mock.calls).toEqual(dropped ? [["r"]] : []);
   });
 
   it("the ack handler for a row's kind runs once it clears, recorded or replayed; other kinds do not", async () => {

@@ -135,7 +135,7 @@ class PublishOutbox {
         this.tell(row, "expired");
         continue;
       }
-      if (isReplaceable(row.event.kind) && this.hasNewerReplaceable(row.event)) {
+      if (isReplaceable(row.event.kind) && this.isOutdated(row.event)) {
         deleteOutbox(row.id).catch(() => {});
         continue;
       }
@@ -147,11 +147,18 @@ class PublishOutbox {
     this.replaying = false;
   }
 
-  /** True if the entity store holds a newer event for this replaceable address.
-   *  Replaying a stale one would clobber a newer profile/contacts/relay-list. */
-  private hasNewerReplaceable(event: NostrEvent): boolean {
-    const newest = selectEventByAddress(store.getState().events, addressOf(event));
-    return !!newest && newest.created_at > event.created_at;
+  /** True if this device knows a newer event at this replaceable address, or
+   *  that the address was deleted. Replaying a stale one would clobber a newer
+   *  profile/contacts/relay-list, and publish a release that is private by now,
+   *  or gone. */
+  private isOutdated(event: NostrEvent): boolean {
+    const { events, music } = store.getState();
+    const address = addressOf(event);
+    const loaded = selectEventByAddress(events, address)?.created_at ?? 0;
+    // A release from an earlier session is in the music slice only.
+    const release = (music.tracks[address] ?? music.albums[address] ?? music.playlists[address])?.createdAt ?? 0;
+    const deletedAt = events.deletedAddrIds[address] ?? 0;
+    return Math.max(loaded, release) > event.created_at || deletedAt >= event.created_at;
   }
 }
 
