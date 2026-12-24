@@ -6,6 +6,9 @@
  * so nobody can tell the two apart. That answer holds for the moment only, and
  * no cache may keep it: the routes compare the count before and after.
  *
+ * A relay that was asked and stayed silent isn't counted. That is a miss like
+ * any other, kept for a minute (services/share/relayFetch.ts).
+ *
  * Counted for the whole process, not per request. A page built beside a
  * stopgap isn't kept either, which costs little and gives away nothing about
  * whose lookup failed.
