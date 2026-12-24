@@ -3,6 +3,7 @@ import { z } from "zod";
 import { contentService } from "../services/contentService.js";
 import { permissionService } from "../services/permissionService.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const contentParams = z.object({
   id: nonEmptyString,
@@ -22,8 +23,8 @@ const scheduleBody = z.object({
 
 export const contentRoutes: FastifyPluginAsync = async (server) => {
   server.post<{ Params: { id: string } }>("/spaces/:id/pin", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(contentParams, request.params, reply);
     if (!params) return;
@@ -40,8 +41,8 @@ export const contentRoutes: FastifyPluginAsync = async (server) => {
   });
 
   server.post<{ Params: { id: string } }>("/spaces/:id/schedule", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(contentParams, request.params, reply);
     if (!params) return;

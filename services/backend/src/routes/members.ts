@@ -68,8 +68,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** POST /:id/members/me — Join a listed space (adds the authenticated user as a member) */
   server.post<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;
@@ -149,8 +149,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** DELETE /:id/members/me — Leave a space (removes the authenticated user's membership) */
   server.delete<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;

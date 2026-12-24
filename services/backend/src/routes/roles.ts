@@ -137,8 +137,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(createRoleBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -168,8 +168,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(updateRoleBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -199,8 +199,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceAndRoleIdParamsSchema, request.params, reply);
       if (!params) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -235,8 +235,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(reorderBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -273,8 +273,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceAndRoleIdParamsSchema, request.params, reply);
       if (!params) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -302,8 +302,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(overridesBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -342,8 +342,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(singleOverrideBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -385,8 +385,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(singleCategoryOverrideBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -423,8 +423,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceAndRoleIdParamsSchema, request.params, reply);
       if (!params) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -449,8 +449,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(categoryOverridesBodySchema, request.body, reply);
       if (!body) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const perm = await permissionService.check(params.spaceId, pubkey, "MANAGE_ROLES");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_ROLES permission", code: "FORBIDDEN" });
@@ -532,8 +532,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const body = validate(assignRoleBodySchema, request.body, reply);
       if (!body) return;
 
-      const authPubkey = (request as any).pubkey as string | undefined;
-      if (!authPubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const authPubkey = requirePubkey(request, reply);
+      if (!authPubkey) return;
 
       const perm = await permissionService.check(params.spaceId, authPubkey, "MANAGE_MEMBERS");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_MEMBERS permission", code: "FORBIDDEN" });
@@ -563,8 +563,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceRolePubkeyParamsSchema, request.params, reply);
       if (!params) return;
 
-      const authPubkey = (request as any).pubkey as string | undefined;
-      if (!authPubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const authPubkey = requirePubkey(request, reply);
+      if (!authPubkey) return;
 
       const perm = await permissionService.check(params.spaceId, authPubkey, "MANAGE_MEMBERS");
       if (!perm.allowed) return reply.status(403).send({ error: "Missing MANAGE_MEMBERS permission", code: "FORBIDDEN" });
@@ -631,8 +631,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceIdParamsSchema, request.params, reply);
       if (!params) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const permissions = await roleService.getEffectivePermissions(params.spaceId, pubkey);
       return { data: permissions };
@@ -646,8 +646,8 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const params = validate(spaceIdParamsSchema, request.params, reply);
       if (!params) return;
 
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const result = await roleService.getEffectiveChannelPermissions(params.spaceId, pubkey);
       return { data: result };

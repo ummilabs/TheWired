@@ -6,6 +6,7 @@ import {
   fetchLatestByAddressableId,
 } from "../services/musicVisibility.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
+import { callerPubkey } from "../lib/authz.js";
 import type { FastifyReply, FastifyRequest } from "fastify";
 
 const listParams = z.object({
@@ -35,8 +36,7 @@ async function gateByCurrentVersion(
     reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
     return false;
   }
-  const authPubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-  return checkEventVisibility(current, current.pubkey, authPubkey, reply);
+  return checkEventVisibility(current, current.pubkey, callerPubkey(request), reply);
 }
 
 export const revisionRoutes: FastifyPluginAsync = async (server) => {

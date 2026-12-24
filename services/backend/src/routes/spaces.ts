@@ -100,8 +100,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
    *  including channels and feed sources. Used as a recovery path when the
    *  client's IndexedDB cache is empty (logout/reimport, cache wipe, etc.). */
   server.get("/my-spaces", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     // Find all spaces this pubkey belongs to
     const memberships = await db.select({ spaceId: spaceMembers.spaceId })

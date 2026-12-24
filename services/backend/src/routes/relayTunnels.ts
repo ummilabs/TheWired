@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync } from "fastify";
 import { cloudflareTunnelService } from "../services/cloudflareTunnelService.js";
 import { validate, hexId } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const provisionBodySchema = z.object({
   /** base64-encoded 32-byte cloudflared connector secret, generated on-device. */
@@ -21,10 +22,8 @@ const provisionBodySchema = z.object({
  */
 export const relayTunnelRoutes: FastifyPluginAsync = async (server) => {
   server.post("/tunnel/provision", async (request, reply) => {
-    const pubkey = (request as { pubkey?: string }).pubkey;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
     const body = validate(provisionBodySchema, request.body, reply);
     if (!body) return;
 

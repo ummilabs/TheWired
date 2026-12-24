@@ -3,6 +3,7 @@ import { z } from "zod";
 import { profileCacheService } from "../services/profileCacheService.js";
 import { validate, hexId } from "../lib/validation.js";
 import { suspensionService } from "../services/suspensionService.js";
+import { callerPubkey } from "../lib/authz.js";
 
 const pubkeyParams = z.object({
   pubkey: hexId,
@@ -20,7 +21,7 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
     // A suspended or shadowed account is hidden from API responses
     // (suspend_pubkey / shadow_pubkey) — except to itself, so a shadowed
     // account still sees its own profile and learns nothing.
-    const caller = (request.headers["x-auth-pubkey"] as string | undefined) ?? null;
+    const caller = callerPubkey(request);
     const hidden = caller !== params.pubkey && (await suspensionService.isSuspended(params.pubkey));
     const profile = hidden ? null : await profileCacheService.getProfile(params.pubkey);
     if (!profile) {

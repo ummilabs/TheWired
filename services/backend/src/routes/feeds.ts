@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { feedService } from "../services/feedService.js";
 import { validate, limitParam, positiveInt } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const trendingQuery = z.object({
   period: z.enum(["1h", "6h", "24h", "7d"]).optional(),
@@ -30,8 +31,8 @@ export const feedsRoutes: FastifyPluginAsync = async (server) => {
   });
 
   server.get("/personalized", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const query = validate(personalizedQuery, request.query, reply);
     if (!query) return;

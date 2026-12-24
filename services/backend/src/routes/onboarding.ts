@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { z } from "zod";
 import { validate, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 import { onboardingService, OnboardingError } from "../services/onboardingService.js";
 import { permissionService } from "../services/permissionService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
@@ -97,8 +98,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { spaceId: string } }>(
     "/:spaceId/onboarding",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -118,8 +119,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/config",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -143,8 +144,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/questions",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -166,8 +167,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/questions/:qId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceQIdParams, request.params, reply);
       if (!params) return;
@@ -190,8 +191,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.delete<{ Params: { spaceId: string; qId: string } }>(
     "/:spaceId/onboarding/questions/:qId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceQIdParams, request.params, reply);
       if (!params) return;
@@ -215,8 +216,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/questions/reorder",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -240,8 +241,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/questions/:qId/answers",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceQIdParams, request.params, reply);
       if (!params) return;
@@ -267,8 +268,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/answers/:aId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceAIdParams, request.params, reply);
       if (!params) return;
@@ -291,8 +292,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.delete<{ Params: { spaceId: string; aId: string } }>(
     "/:spaceId/onboarding/answers/:aId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceAIdParams, request.params, reply);
       if (!params) return;
@@ -318,8 +319,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/answers/:aId/mappings",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceAIdParams, request.params, reply);
       if (!params) return;
@@ -347,8 +348,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/todos",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -370,8 +371,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/todos/:tId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceTIdParams, request.params, reply);
       if (!params) return;
@@ -394,8 +395,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.delete<{ Params: { spaceId: string; tId: string } }>(
     "/:spaceId/onboarding/todos/:tId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceTIdParams, request.params, reply);
       if (!params) return;
@@ -419,8 +420,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/todos/reorder",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -444,8 +445,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   }>(
     "/:spaceId/onboarding/submit",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -466,8 +467,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { spaceId: string } }>(
     "/:spaceId/onboarding/me",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -489,8 +490,8 @@ export const onboardingRoutes: FastifyPluginAsync = async (server) => {
   server.post<{ Params: { spaceId: string; todoId: string } }>(
     "/:spaceId/onboarding/me/todo/:todoId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceTodoIdParams, request.params, reply);
       if (!params) return;

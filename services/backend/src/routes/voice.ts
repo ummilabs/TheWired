@@ -13,6 +13,7 @@ import { eq, and } from "drizzle-orm";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { validate, hexId, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 /** Lifetime of a DM call token. The binding of its room is renewed with every
  *  token, so it lasts as long as the newest one. */
@@ -108,10 +109,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { spaceId: string; channelId: string; supportsE2EE?: boolean };
   }>("/token", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(tokenBody, request.body, reply);
     if (!body) return;
@@ -208,10 +207,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { spaceId: string; channelId: string; targetPubkey: string };
   }>("/kick", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(kickBody, request.body, reply);
     if (!body) return;
@@ -253,10 +250,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
       trackSource: "microphone" | "camera";
     };
   }>("/mute", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(muteBody, request.body, reply);
     if (!body) return;
@@ -303,10 +298,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.get<{
     Params: { spaceId: string };
   }>("/rooms/:spaceId", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(roomsParams, request.params, reply);
     if (!params) return;
@@ -365,10 +358,8 @@ export const voiceRoutes: FastifyPluginAsync = async (server) => {
   server.post<{
     Body: { partnerPubkey: string; roomId: string; supportsE2EE?: boolean };
   }>("/dm-token", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) {
-      return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-    }
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(dmTokenBody, request.body, reply);
     if (!body) return;
