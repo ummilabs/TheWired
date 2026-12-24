@@ -358,6 +358,15 @@ What it can do **without the command**, so that nobody takes the list above for 
 - Tests: `llm/local.rs` (against a small server on loopback) and `localEngines.test.ts` (a fake bridge,
   and an HTTP plugin that refuses what a built app's refuses).
 
+### Checked in a built app
+A non-dev build on macOS (page served by the app on its own origin, release content policy and
+permissions) with a stand-in for Ollama on port 11434. The HTTP plugin is refused, as before. Over IPC:
+detect, list, test connection, a streamed chat, Stop (the engine sees the hang-up) and an engine that
+refuses tools. Another route, a path with a host in it, two lines of body, a program that is no engine,
+a closed port and a 17th port are refused. An engine that allows no web page answers the command and
+not the page's own `fetch`. **Not exercised:** a real Ollama or LM Studio in a release build, Linux,
+Windows.
+
 ---
 
 ## ⏭ REMAINING PHASES
