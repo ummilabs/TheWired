@@ -205,16 +205,16 @@ export function buildDMConversationContext(partnerPubkey: string): AIContext | n
   const state = store.getState();
   const me = state.identity.pubkey;
   const messages = state.dm.messages[partnerPubkey] ?? [];
-  const window = messages.filter((m) => notMuted(asWritten(m))).slice(-MAX_EVENTS);
+  const window = messages.map(asWritten).filter(notMuted).slice(-MAX_EVENTS);
   if (window.length === 0) return null;
-  const lines = window.map((m) => {
-    const who = m.senderPubkey === me ? "Me" : displayName(partnerPubkey);
-    return `${who}: ${clamp(m.content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS)}`;
+  const lines = window.map(({ pubkey, content }) => {
+    const who = pubkey === me ? "Me" : displayName(partnerPubkey);
+    return `${who}: ${clamp(content.replace(/\s+/g, " ").trim(), MAX_BODY_CHARS)}`;
   });
   return makeContext({
     kind: "dmConversation",
     label: `DM · ${displayName(partnerPubkey)}`,
-    preview: previewSnippet(window[window.length - 1]?.content ?? ""),
+    preview: previewSnippet(window[window.length - 1].content),
     parts: [`Direct messages with ${displayName(partnerPubkey)}:`, ...lines],
     refs: { pubkeys: [partnerPubkey] },
     defaultInstruction: "Summarize this conversation and anything that needs a reply.",
@@ -231,12 +231,13 @@ export function buildDMMessageContext(
   const messages = state.dm.messages[partnerPubkey] ?? [];
   const msg = messages.find((m) => m.wrapId === wrapId);
   if (!msg) return null;
-  const who = msg.senderPubkey === me ? "Me" : displayName(partnerPubkey);
+  const { pubkey, content } = asWritten(msg);
+  const who = pubkey === me ? "Me" : displayName(partnerPubkey);
   return makeContext({
     kind: "dm",
     label: `Message · ${displayName(partnerPubkey)}`,
-    preview: previewSnippet(msg.content),
-    parts: [`${who}: ${clamp(msg.content.replace(/\s+/g, " ").trim(), MAX_CONTEXT_CHARS)}`],
+    preview: previewSnippet(content),
+    parts: [`${who}: ${clamp(content.replace(/\s+/g, " ").trim(), MAX_CONTEXT_CHARS)}`],
     refs: { pubkeys: [partnerPubkey] },
     defaultInstruction: "Help me reply to this message.",
   });

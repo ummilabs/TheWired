@@ -14,6 +14,7 @@ import {
   buildSelectionContext,
   buildProfileContext,
   buildDMConversationContext,
+  buildDMMessageContext,
 } from "../context/aiContext";
 
 function ev(id: string, pubkey: string, content: string, created_at = 1) {
@@ -152,6 +153,19 @@ describe("buildDMConversationContext", () => {
     expect(text).not.toContain("a giveaway!");
     expect(text).toContain("no giveaway for me");
     h.state = baseState({ identity: muted, dm: { messages: { partner: [message("partner", "a giveaway!", 1)] } } });
+    expect(buildDMConversationContext("partner")).toBeNull();
+  });
+
+  it("goes by the edited text, and hands on no other", () => {
+    const edited = { senderPubkey: "partner", content: "first version", editedContent: "as it reads now", createdAt: 1, wrapId: "w1" };
+    const state = { dm: { messages: { partner: [edited] } } };
+    h.state = baseState(state);
+    for (const ctx of [buildDMConversationContext("partner")!, buildDMMessageContext("partner", "w1")!]) {
+      expect(ctx.preview).toBe("as it reads now");
+      expect(ctx.text).toContain("as it reads now");
+      expect(ctx.text).not.toContain("first version");
+    }
+    h.state = baseState({ ...state, identity: { pubkey: "me", muteList: [{ type: "word", value: "reads now" }] } });
     expect(buildDMConversationContext("partner")).toBeNull();
   });
 });
