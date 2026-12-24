@@ -1,9 +1,10 @@
 import { resolve, join } from "node:path";
 import { rm, unlink } from "node:fs/promises";
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
+import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
@@ -129,11 +130,24 @@ function boundOf(row: DeletionRow): Bound {
   };
 }
 
-/** Spaces the pubkey created (and would orphan or delete). */
-export async function spacesCreatedBy(pubkey: string): Promise<Array<{ id: string; name: string }>> {
-  return (await db.execute(
-    sql`SELECT id, name FROM app.spaces WHERE creator_pubkey = ${pubkey} ORDER BY id`,
-  )) as unknown as Array<{ id: string; name: string }>;
+/** The spaces a purge will meet that nobody has decided on: those the account
+ *  created, after `decided` (a request whose choice still waits for its purge)
+ *  and up to `until` (a request that is on record already). */
+export async function undecidedSpaces(
+  pubkey: string,
+  { decided, until }: { decided?: Date; until?: Date },
+): Promise<Array<{ id: string; name: string }>> {
+  return db
+    .select({ id: spaces.id, name: spaces.name })
+    .from(spaces)
+    .where(
+      and(
+        eq(spaces.creatorPubkey, pubkey),
+        decided && gt(spaces.createdAt, boundMs(decided)),
+        until && lte(spaces.createdAt, boundMs(until)),
+      ),
+    )
+    .orderBy(spaces.id);
 }
 
 /** Rows a data-modifying statement touched, without shipping them back. */
@@ -457,7 +471,8 @@ export const accountDeletionService = {
     // the purge: whatever the account made between the two requests
     // (a client still signed in, a retry that re-signed) goes too, and the
     // blank kind 0 the client publishes right after (vanish − 1) falls inside
-    // the cutoff, so the ingester does not re-create the profile.
+    // the cutoff, so the ingester does not re-create the profile. The choice
+    // for the spaces holds until the purge it was made for is through.
     if (vanishEvent.created_at > row.vanishCreatedAt) {
       [row] = await db
         .update(accountDeletions)
@@ -465,7 +480,7 @@ export const accountDeletionService = {
           vanishEventId: vanishEvent.id,
           vanishCreatedAt: vanishEvent.created_at,
           vanishEvent: vanishEvent as unknown as Record<string, unknown>,
-          ownedSpaces: ownedSpaces ?? row.ownedSpaces,
+          ownedSpaces: ownedSpaces ?? (row.status === "pending" ? row.ownedSpaces : null),
           status: "pending",
           requestedAt,
           completedAt: null,

@@ -6,12 +6,14 @@
  * DELETE /account itself is tested in test/routes/account.test.ts.
  * Harness TRUNCATEs app.* between tests; relay.* rows and files are cleaned here.
  */
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import type { FastifyInstance } from "fastify";
 import { eq, sql, type SQL } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
+import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { sha256Hex } from "../helpers/media.js";
 import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
@@ -34,7 +36,14 @@ const pk = MARCUS.pubkey;
 const others = [SAGE.pubkey, LUNA.pubkey, JAYDEE.pubkey];
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
-afterAll(cleanRelay);
+let server: FastifyInstance;
+beforeAll(async () => {
+  server = await buildTestServer();
+});
+afterAll(async () => {
+  await cleanRelay();
+  await closeTestServer();
+});
 beforeEach(async () => {
   await cleanRelay();
   await getRedis().flushdb();
@@ -80,6 +89,14 @@ async function purge() {
   expect(await accountDeletionService.resumePending()).toBe(1);
   expect((await accountDeletionService.get(pk))?.status).toBe("complete");
 }
+
+const del = (vanishEvent: ReturnType<typeof vanish>, ownedSpaces?: OwnedSpacesMode) =>
+  server.inject({
+    method: "DELETE",
+    url: "/account",
+    headers: { "x-auth-pubkey": pk },
+    payload: { confirm: "delete-account", vanishEvent, ...(ownedSpaces ? { ownedSpaces } : {}) },
+  });
 
 const keys = async (query: SQL): Promise<string[]> =>
   ((await db.execute(sql`SELECT key FROM (${query}) AS t(key) ORDER BY key`)) as unknown as Array<{ key: string }>).map((r) => r.key);
@@ -474,5 +491,62 @@ describe("messages to the account", () => {
     );
     await purge();
     expect(await eventIds(old)).toEqual([]);
+  });
+});
+
+describe("the choice for the spaces the account created", () => {
+  const space = (id: string, when: When) =>
+    db.insert(spaces).values({ id, name: id, hostRelay: "wss://relay.test", creatorPubkey: pk, createdAt: sec(when) * 1000 });
+  const owned = () => keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey = ${pk}`);
+  const asked = (res: Awaited<ReturnType<typeof del>>) => (res.json().spaces as Array<{ id: string }>).map((s) => s.id);
+
+  it("belongs to the deletion it was made for", async () => {
+    await space("first", "before");
+    expect((await del(vanish(now() - 60), "delete")).statusCode).toBe(200);
+    expect(await owned()).toEqual([]);
+
+    await space("second", "after");
+    const res = await del(vanish());
+    expect(res.statusCode).toBe(409);
+    expect(asked(res)).toEqual(["second"]);
+    expect(await owned()).toEqual(["second"]);
+  });
+
+  it("holds for a retry that is signed anew, but not for a space made since", async () => {
+    await pendingRequest("delete");
+    await space("first", "before");
+    await space("since", "after");
+    const res = await del(vanish());
+    expect(res.statusCode).toBe(409);
+    expect(asked(res)).toEqual(["since"]);
+
+    await db.delete(spaces).where(eq(spaces.id, "since"));
+    expect((await del(vanish())).statusCode).toBe(200);
+    expect(await owned()).toEqual([]);
+    expect(await keys(sql`SELECT id FROM app.spaces WHERE id = 'first'`)).toEqual([]);
+  });
+
+  it("is asked for on a retry of the same request only when it meets a space", async () => {
+    const event = await pendingRequest();
+    await space("since", "after");
+    expect((await del(event)).statusCode).toBe(200);
+    expect(await owned()).toEqual(["since"]);
+
+    await db.update(accountDeletions).set({ status: "pending" });
+    await space("missed", "before");
+    const res = await del(event);
+    expect(res.statusCode).toBe(409);
+    expect(asked(res)).toEqual(["missed"]);
+  });
+
+  it("moves the bound along with a newer request", async () => {
+    await pendingRequest("delete");
+    await space("since", "after");
+    const second = vanish();
+    expect((await del(second, "orphan")).statusCode).toBe(200);
+    const [row] = await db.select().from(accountDeletions);
+    expect(row).toMatchObject({ vanishEventId: second.id, ownedSpaces: "orphan", status: "complete" });
+    expect(row.requestedAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+    expect(await keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey IS NULL`)).toEqual(["since"]);
   });
 });
