@@ -52,11 +52,21 @@ export type ContentSegment =
   /** A link to the platform's own web host that opens in the app (`path`). */
   | { type: "app-link"; url: string; path: string }
   | { type: "hashtag"; value: string }
-  | { type: "custom-emoji"; shortcode: string; url: string };
+  | { type: "custom-emoji"; shortcode: string; url: string }
+  /**
+   * A markdown `[label](url)` link, drawn as its label next to `host` (the
+   * URL's host as the browser reads it). `parseContent` never emits this: the
+   * message block parser (`messageBlocks.ts`) builds it for chat and DMs. The
+   * label holds text, mentions and custom emoji only. `path` is set for a link
+   * to the platform's own web host.
+   */
+  | { type: "link"; url: string; label: ContentSegment[]; host: string; path?: string };
 
 const INVITE_RE = /\/invite\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?/;
-/** Matches a full invite URL (localhost or any domain) embedded in text */
-const INVITE_URL_RE = /https?:\/\/[^\s]+\/invite\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?/g;
+/** Matches a full invite URL (localhost or any domain) embedded in text. What
+ *  comes before "/invite/" is bounded: a text that is nothing but "http://a"
+ *  over and over would otherwise be searched to its end from each of them. */
+const INVITE_URL_RE = /https?:\/\/[^\s]{1,300}\/invite\/([A-Za-z0-9_-]+)(?:\/([A-Za-z0-9_-]+))?/g;
 
 /** Type guard: pointer is a ProfilePointer (has pubkey, no id) */
 function isProfilePointer(p: ProfilePointer | EventPointer | AddressPointer): p is ProfilePointer {
@@ -246,8 +256,29 @@ export function parseContent(
   emojiTags?: string[][],
   event?: MediaEventContext,
 ): ContentSegment[] {
-  const segments: ContentSegment[] = [];
+  return contentParser(emojiTags, event)(content);
+}
+
+/**
+ * `parseContent` for content that is read in pieces: the event's tags are read
+ * once, not once per piece.
+ */
+export function contentParser(
+  emojiTags?: string[][],
+  event?: MediaEventContext,
+): (content: string) => ContentSegment[] {
   const imeta = imetaByUrl(event?.tags);
+  const emojiMap = buildEmojiMap(emojiTags);
+  return (content) => parsePiece(content, event, imeta, emojiMap);
+}
+
+function parsePiece(
+  content: string,
+  event: MediaEventContext | undefined,
+  imeta: ImetaMap,
+  emojiMap: Map<string, string> | null,
+): ContentSegment[] {
+  const segments: ContentSegment[] = [];
 
   for (const token of parse(content)) {
     switch (token.type) {
@@ -339,7 +370,6 @@ export function parseContent(
   let processed = extractInviteLinks(extractOwnBlobUrls(segments, event, imeta));
 
   // Post-process: replace :shortcode: patterns with custom-emoji segments (NIP-30)
-  const emojiMap = buildEmojiMap(emojiTags);
   if (emojiMap) {
     processed = expandCustomEmojis(processed, emojiMap);
   }

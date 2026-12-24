@@ -35,9 +35,16 @@ const ATTACHMENT_TYPES = new Set<ContentSegment["type"]>([
 ]);
 
 /**
+ * Whether a segment is drawn below the text instead of in it.
+ *
  * @param isCardUrl a plain `url` segment that renders as a card (a music
  *   provider link) is lifted too.
  */
+export function isAttachment(seg: ContentSegment, isCardUrl?: (url: string) => boolean): boolean {
+  return ATTACHMENT_TYPES.has(seg.type) || (seg.type === "url" && !!isCardUrl?.(seg.url));
+}
+
+/** @param isCardUrl see `isAttachment`. */
 export function splitMessageSegments(
   segments: ContentSegment[],
   isCardUrl?: (url: string) => boolean,
@@ -47,8 +54,7 @@ export function splitMessageSegments(
   let gap = false;
 
   for (const seg of segments) {
-    const lifted = ATTACHMENT_TYPES.has(seg.type) || (seg.type === "url" && !!isCardUrl?.(seg.url));
-    if (lifted) {
+    if (isAttachment(seg, isCardUrl)) {
       attachments.push(seg);
       gap = true;
       continue;

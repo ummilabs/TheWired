@@ -2,6 +2,7 @@ import Markdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
+import { remarkRealHost } from "@/lib/content/remarkRealHost";
 
 /**
  * Renders long-form article markdown (kind:30023 body) — the SINGLE place this
@@ -18,6 +19,7 @@ import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
  * absolute http(s)/mailto/nostr for links and absolute http(s) for images (the
  * same `safeHref`/`safeImageSrc` the AI chat uses); anything else loses its
  * attribute entirely. The author's literal URL is kept when it passes.
+ * `remarkRealHost` prints the real host after a label that names another site.
  */
 const urlTransform: UrlTransform = (url, key) => {
   const ok = key === "src" ? safeImageSrc(url) : safeHref(url);
@@ -27,7 +29,8 @@ const urlTransform: UrlTransform = (url, key) => {
 const components: Components = {
   a: ({ href, children, node: _node, ...props }) =>
     href ? (
-      <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+      // `dir`: a direction override earlier in the line would turn the label around.
+      <a href={href} dir="auto" target="_blank" rel="noopener noreferrer" {...props}>
         {children}
       </a>
     ) : (
@@ -35,7 +38,7 @@ const components: Components = {
     ),
 };
 
-const remarkPlugins = [remarkGfm];
+const remarkPlugins = [remarkGfm, remarkRealHost];
 const rehypePlugins = [rehypeHighlight];
 
 export function ArticleMarkdown({ content }: { content: string }) {
