@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { validate, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 import { db } from "../db/connection.js";
 import { invites } from "../db/schema/invites.js";
 import { spaces } from "../db/schema/spaces.js";
@@ -65,8 +66,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     if (!body) return;
 
     const { spaceId, maxUses, expiresInHours, label, autoAssignRole } = body;
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const perm = await permissionService.check(spaceId, pubkey, "CREATE_INVITES");
     if (!perm.allowed) {
@@ -167,8 +168,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
 
   // Redeem invite
   server.post<{ Params: { code: string } }>("/:code/redeem", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(codeParams, request.params, reply);
     if (!params) return;
@@ -294,10 +295,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     };
   });
 
-  // List active invites for a space (admin only)
+  // List a space's active invites: whoever may create them sees their own,
+  // MANAGE_INVITES shows everyone's.
   server.get<{ Params: { spaceId: string } }>("/space/:spaceId", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(spaceIdParams, request.params, reply);
     if (!params) return;
@@ -312,7 +314,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const activeInvites = await db
       .select()
       .from(invites)
-      .where(and(eq(invites.spaceId, spaceId), eq(invites.revoked, false)));
+      .where(and(
+        eq(invites.spaceId, spaceId),
+        eq(invites.revoked, false),
+        manage.allowed ? undefined : eq(invites.createdBy, pubkey),
+      ));
 
     return { data: activeInvites };
   });
@@ -323,8 +329,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     if (!params) return;
     const { id } = params;
 
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     // Unknown or already-revoked code → 404 (no longer a silent success).
     const [invite] = await db.select().from(invites).where(eq(invites.code, id)).limit(1);
@@ -333,15 +339,13 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     }
 
     // Authorize: the creator of the space, the invite's own creator, or a member
-    // holding MANAGE_INVITES / CREATE_INVITES on that space.
+    // holding MANAGE_INVITES on that space.
     const [space] = await db.select().from(spaces).where(eq(spaces.id, invite.spaceId)).limit(1);
     const isSpaceCreator = !!space?.creatorPubkey && space.creatorPubkey === pubkey;
     const isInviteCreator = invite.createdBy === pubkey;
     let authorized = isSpaceCreator || isInviteCreator;
     if (!authorized) {
-      const manage = await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES");
-      const create = manage.allowed ? manage : await permissionService.check(invite.spaceId, pubkey, "CREATE_INVITES");
-      authorized = manage.allowed || create.allowed;
+      authorized = (await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES")).allowed;
     }
     if (!authorized) {
       return reply.status(403).send({ error: "Not allowed to revoke this invite", code: "FORBIDDEN" });
