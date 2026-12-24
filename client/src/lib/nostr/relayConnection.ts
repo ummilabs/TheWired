@@ -45,6 +45,14 @@ const PARK_ACK_WINDOW_MS = 10_000;
  *  release held REQs after this long so subscriptions don't hang forever. */
 const AUTH_WEDGE_MS = 3000;
 
+/** The relay takes this event only from a connection that has signed in. Its
+ *  "auth-required: not a member of this group" is about the author instead
+ *  (see kickHandler.ts), and signing in does not change that. */
+const SIGN_IN_FIRST_RE = /^auth-required:(?!.*not a member)/i;
+/** Events remembered per socket until their OK, for those that must be sent
+ *  again after signing in. Some relays never answer some kinds. */
+const MAX_UNANSWERED = 100;
+
 /** Max times a sub is re-deferred after a server CLOSED "too many subscriptions"
  *  before we give up — bounds the retry even if a relay's real cap is below ours. */
 const MAX_CLOSED_RETRIES = 3;
@@ -168,6 +176,10 @@ export class RelayConnection {
   private authAskedAgain = false;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
+  /** Events written to this socket that have no OK yet. */
+  private unanswered = new Map<string, NostrEvent>();
+  /** Events this relay wants again once we have signed in, with its refusal. */
+  private awaitingAuth = new Map<NostrEvent, string>();
 
   // ── NIP-77 negentropy sessions (docs/DM_WIRE_CONTRACT.md §7.5) ──
   private negSessions = new Map<string, NegSession>();
@@ -310,6 +322,8 @@ export class RelayConnection {
       this.heldReqs.clear();
       this.onWire.clear();
       this.lastAuthEventId = null;
+      this.unanswered.clear();
+      this.settleAwaiting(false);
       if (this.authWedgeTimer) {
         clearTimeout(this.authWedgeTimer);
         this.authWedgeTimer = null;
@@ -407,6 +421,8 @@ export class RelayConnection {
     this.reqGate = "open";
     this.heldReqs.clear();
     this.lastAuthEventId = null;
+    this.unanswered.clear();
+    this.awaitingAuth.clear();
     if (this.authWedgeTimer) {
       clearTimeout(this.authWedgeTimer);
       this.authWedgeTimer = null;
@@ -533,9 +549,36 @@ export class RelayConnection {
     }).finally(() => {
       if (this.signingChallenge !== challenge) return; // a newer one took over
       this.signingChallenge = null;
+      if (!this.lastAuthEventId) this.settleAwaiting(false); // no AUTH went out
       // Does nothing once the challenge was answered.
       if (this.authAskedAgain) this.tryAuth();
     });
+  }
+
+  /** Hold back a refusal that asks us to sign in first, and send the event once
+   *  more when we have. False if this refusal is not one, or if there is no
+   *  sign-in to wait for: then it is the answer. */
+  private retryAfterAuth(event: NostrEvent, reason: string): boolean {
+    if (!SIGN_IN_FIRST_RE.test(reason)) return false;
+    if (!this.lastAuthEventId && !(this.pendingAuthChallenge && this.onAuth)) return false;
+    this.awaitingAuth.set(event, reason);
+    this.tryAuth();
+    return true;
+  }
+
+  /** We have signed in, or will not: send the held events again, in order, or
+   *  hand on the refusals they got. */
+  private settleAwaiting(signedIn: boolean): void {
+    const held = [...this.awaitingAuth];
+    this.awaitingAuth.clear();
+    for (const [event, reason] of held) {
+      if (!signedIn) {
+        this.onOK?.(event.id, false, reason, this.url);
+        continue;
+      }
+      this.send(["EVENT", event]);
+      this.unanswered.delete(event.id); // the second answer counts
+    }
   }
 
   /**
@@ -587,6 +630,11 @@ export class RelayConnection {
 
   send(msg: ClientMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (msg[0] === "EVENT") {
+        this.unanswered.set(msg[1].id, msg[1]);
+        const [oldest] = this.unanswered.keys();
+        if (this.unanswered.size > MAX_UNANSWERED) this.unanswered.delete(oldest);
+      }
       this.ws.send(JSON.stringify(msg));
     } else {
       this.messageQueue.push(msg);
@@ -834,6 +882,9 @@ export class RelayConnection {
         break;
       }
       case "OK": {
+        const event = this.unanswered.get(msg[1]);
+        this.unanswered.delete(msg[1]);
+        if (event && !msg[2] && this.retryAfterAuth(event, msg[3])) break;
         // If this OK acknowledges our AUTH event, AUTH succeeded — release any
         // REQs we held waiting for it.
         if (msg[1] === this.lastAuthEventId) {
@@ -849,6 +900,7 @@ export class RelayConnection {
               if (filters?.some((f) => "#h" in f) && this.onWire.has(subId)) this.sendReq(subId, filters);
             }
           }
+          this.settleAwaiting(msg[2] === true);
         }
         this.onOK?.(msg[1], msg[2], msg[3], this.url);
         break;

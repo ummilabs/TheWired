@@ -64,7 +64,7 @@ function connect(withAuth = true) {
   }));
   conn.setCallbacks(withAuth ? { onAuth } : {});
   conn.connect();
-  const ws = MockWebSocket.instances[0];
+  const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
   ws.open();
   return { conn, ws, onAuth };
 }
@@ -139,6 +139,95 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     ws.receive(["CLOSED", "dm", "auth-required: nope"]);
     await vi.advanceTimersByTimeAsync(3500);
     expect(ws.frames().filter((f) => f[0] === "REQ")).toHaveLength(2);
+  });
+});
+
+describe("OK auth-required → AUTH → the event once more", () => {
+  const REFUSED = "auth-required: sign in to manage a group";
+  const event = (name: string) => ({
+    id: name,
+    pubkey: "a".repeat(64),
+    created_at: 1,
+    kind: 9007,
+    tags: [["h", "g"]],
+    content: "",
+    sig: "0".repeat(128),
+  });
+  function publisher(withAuth = true) {
+    const made = connect(withAuth);
+    const onOK = vi.fn();
+    made.conn.setCallbacks({ onOK });
+    const events = () => made.ws.frames().filter((f) => f[0] === "EVENT").map((f) => (f[1] as { id: string }).id);
+    return { ...made, onOK, events };
+  }
+
+  it("sends what was refused again, in order, and reports the second answer only", async () => {
+    const { conn, ws, onOK, events } = publisher();
+    conn.publish(event("create"));
+    conn.publish(event("edit"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    ws.receive(["OK", "edit", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events()).toEqual(["create", "edit"]);
+    expect(onOK).not.toHaveBeenCalled();
+
+    ws.receive(["OK", "auth-c", true, ""]);
+    expect(events()).toEqual(["create", "edit", "create", "edit"]);
+    ws.receive(["OK", "create", true, ""]);
+    ws.receive(["OK", "edit", false, REFUSED]);
+    expect(events()).toHaveLength(4); // once more, not for ever
+    expect(onOK.mock.calls.filter((c) => c[0] !== "auth-c").map((c) => c.slice(0, 3))).toEqual([
+      ["create", true, ""],
+      ["edit", false, REFUSED],
+    ]);
+  });
+
+  it("hands the refusal on when there is no sign-in to wait for", async () => {
+    // Signed in already: this account may not do it.
+    const signedIn = publisher();
+    signedIn.ws.receive(["AUTH", "c"]);
+    await vi.advanceTimersByTimeAsync(0);
+    signedIn.ws.receive(["OK", "auth-c", true, ""]);
+    signedIn.conn.publish(event("late"));
+    signedIn.ws.receive(["OK", "late", false, REFUSED]);
+    expect(signedIn.onOK).toHaveBeenLastCalledWith("late", false, REFUSED, "wss://relay.test");
+
+    // No signer yet, or a relay this account does not sign in to.
+    const anonymous = publisher();
+    anonymous.onAuth.mockResolvedValue(null as never);
+    anonymous.conn.publish(event("anonymous"));
+    anonymous.ws.receive(["AUTH", "c"]);
+    anonymous.ws.receive(["OK", "anonymous", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(anonymous.onOK).toHaveBeenCalledWith("anonymous", false, REFUSED, "wss://relay.test");
+
+    // The relay does not accept the sign-in.
+    const rejected = publisher();
+    rejected.conn.publish(event("rejected"));
+    rejected.ws.receive(["AUTH", "c"]);
+    rejected.ws.receive(["OK", "rejected", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    rejected.ws.receive(["OK", "auth-c", false, "auth-required: verification failed"]);
+    expect(rejected.onOK).toHaveBeenCalledWith("rejected", false, REFUSED, "wss://relay.test");
+    expect(rejected.events()).toEqual(["rejected"]);
+
+    // The connection ends first.
+    const dropped = publisher();
+    dropped.conn.publish(event("dropped"));
+    dropped.ws.receive(["AUTH", "c"]);
+    dropped.ws.receive(["OK", "dropped", false, REFUSED]);
+    dropped.ws.onclose?.();
+    expect(dropped.onOK).toHaveBeenCalledWith("dropped", false, REFUSED, "wss://relay.test");
+  });
+
+  it("does not take having been removed from a group for a missing sign-in", () => {
+    const { conn, ws, onOK, events } = publisher();
+    conn.publish(event("chat"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "chat", false, "auth-required: not a member of this group"]);
+    expect(onOK).toHaveBeenCalledOnce();
+    expect(events()).toEqual(["chat"]);
   });
 });
 
