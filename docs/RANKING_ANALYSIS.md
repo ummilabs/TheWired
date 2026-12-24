@@ -64,7 +64,7 @@ function timeDecay(createdAt: number): number {
 (`features/spaces/spaceSelectors.ts:68-79`, `MediaFeed.tsx:778-780`, `LongFormView.tsx:39`).
 Reactions and zaps *are* collected client-side but only ever render a count on a card — they never
 enter an ordering decision. Client-side personalization is entirely *subtractive*: mutes, local
-hides, muted words (`features/friends/feedVisibility.ts:27-36`).
+hides, muted words (`lib/content/muted.ts`).
 
 **`getPersonalized` has zero callers.** Defined in `client/src/lib/api/feeds.ts`, re-exported from
 `lib/api/index.ts`, called from nowhere. And its candidate generation is inverted — it *filters* the
