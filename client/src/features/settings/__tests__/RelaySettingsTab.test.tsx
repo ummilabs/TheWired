@@ -232,4 +232,10 @@ describe("the other relays", () => {
     expect(h.setRelayDisabled).toHaveBeenCalledExactlyOnceWith(indexer, false);
     expect(screen.getAllByText(nameOf(DEAD))).toHaveLength(1); // it is on the list
   });
+
+  it("show it when the app is connected to one for something else", () => {
+    show({ [GOOD]: "connected", [indexer]: "connected" }, { disabled: [indexer] });
+    expect(row(indexer).getByRole("switch")).not.toBeChecked();
+    expect(row(indexer).getByTitle("connected")).toBeInTheDocument();
+  });
 });

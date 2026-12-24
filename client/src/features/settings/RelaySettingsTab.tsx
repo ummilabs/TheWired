@@ -379,7 +379,9 @@ export function RelaySettingsTab() {
           </h3>
           <p className="mb-3 text-xs text-muted">
             Relays the app uses that aren't in your relay list — profile
-            indexers, space hosts, DM relays, and similar.
+            indexers, space hosts, DM relays, and similar. With the toggle off,
+            changes to your lists don't wait for a relay and aren't sent to it.
+            The app may still look up profiles there.
           </p>
           <div className="space-y-2">
             {otherRelays.map((k) => {
@@ -398,9 +400,7 @@ export function RelaySettingsTab() {
                   {(isDisabled || isLookup) && (
                     <RelaySwitch isOff={isDisabled} onToggle={() => toggleDisabled(k)} />
                   )}
-                  <RelayStatusBadge
-                    status={isDisabled ? "disconnected" : (connections[k]?.status ?? "disconnected")}
-                  />
+                  <RelayStatusBadge status={connections[k]?.status ?? "disconnected"} />
                   <span className="flex-1 truncate text-sm text-soft">
                     {k.replace("wss://", "").replace("ws://", "")}
                   </span>
