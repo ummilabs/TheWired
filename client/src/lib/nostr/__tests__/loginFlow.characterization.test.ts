@@ -617,6 +617,7 @@ import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from 
 import { getDB } from "@/lib/db/database";
 import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
 import { nip46SecretKey } from "../secretStore";
+import { TauriSigner } from "../tauriSigner";
 import type { NostrEvent } from "@/types/nostr";
 
 const NOW_MS = Date.parse("2026-01-01T00:00:00Z");
@@ -2117,6 +2118,11 @@ describe("account switching", () => {
     setActivePubkey(ME);
     h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
     for (const who of [ME, ALT]) putDraft(draftKey(who, "chat:space"), { ...draftAt(""), text: "private" });
+    // Until the keystore has answered, what finishes late is still saved for it.
+    vi.spyOn(TauriSigner, "switchAccount").mockImplementationOnce(async (pubkey) => {
+      await saveUserState("friend_requests", { requests: "late" });
+      h.cfg.signerPubkey = pubkey;
+    });
     await removeAccount(ME);
     await settle();
     const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
@@ -2124,6 +2130,26 @@ describe("account switching", () => {
     expect(draftKeys()).toEqual([draftKey(ALT, "chat:space")]);
     expect(rows).toContain(`${ALT}:dm_state`);
   });
+
+  // Signing in to the other account can take minutes (a bunker that is offline),
+  // and the app can be closed at any point of it.
+  it.each([["a removed account leaves nothing", removeAccount, ME], ["an account that is only left keeps everything", switchAccount, ALT]])(
+    "while the other account is still signing in, %s on disk",
+    async (_, leave, target) => {
+      await twoAccounts();
+      h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
+      putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+      const signingIn = vi.spyOn(TauriSigner, "switchAccount").mockReturnValue(new Promise(() => {}));
+      void leave(target);
+      await vi.waitFor(() => expect(signingIn).toHaveBeenCalled());
+      signingIn.mockRestore();
+      const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
+      const stays = leave === switchAccount;
+      expect(rows.includes(`${ME}:dm_state`)).toBe(stays);
+      expect(rows.some((key) => key.startsWith(`${ME}:`))).toBe(stays);
+      expect(draftKeys()).toEqual(stays ? [draftKey(ME, "chat:space")] : []);
+    },
+  );
 
   // The key stays stored, so the keystore has to drop its in-memory copy, or
   // the account could be signed back in to with one click and no Touch ID.
