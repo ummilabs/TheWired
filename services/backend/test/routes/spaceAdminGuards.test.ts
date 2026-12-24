@@ -9,7 +9,7 @@ import { eq, and } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, ZARA } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
-import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
+import { spaceMembers, memberRoles, spaceFeedSources } from "../../src/db/schema/members.js";
 import { spaceRoles } from "../../src/db/schema/permissions.js";
 import { config } from "../../src/config.js";
 import {
@@ -353,6 +353,26 @@ describe("feed sources", () => {
     expect(del.statusCode).toBe(200);
     expect(await list()).toEqual([OTHER]);
     expect(await whats()).toEqual(["feed"]);
+  });
+
+  it("holds at most 500 per space; one already on the list needs no room", async () => {
+    await seedSpace();
+    const key = (n: number) => n.toString(16).padStart(64, "0");
+    await db
+      .insert(spaceFeedSources)
+      .values(Array.from({ length: 499 }, (_, n) => ({ spaceId: SPACE_ID, pubkey: key(n) })));
+    const add = async (pubkeys: string[]) =>
+      server.inject({ method: "POST", url: url(), headers: { "x-auth-pubkey": LUNA.pubkey }, payload: { pubkeys } });
+
+    const over = await add([SOURCE, OTHER]);
+    expect(over.statusCode).toBe(400);
+    expect(over.json().code).toBe("FEED_SOURCE_LIMIT");
+    expect(await list()).toHaveLength(499);
+
+    expect((await add([SOURCE])).json().data).toHaveLength(500);
+    expect((await add([SOURCE, key(0)])).statusCode).toBe(200);
+    expect((await add([OTHER])).statusCode).toBe(400);
+    expect(await list()).toHaveLength(500);
   });
 
   it("lets a non-creator Admin manage the list (it used to 403 every admin but the creator)", async () => {
