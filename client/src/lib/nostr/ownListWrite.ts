@@ -47,8 +47,9 @@ export interface ListContent {
 export interface ListChange {
   pubkey: string;
   kind: number;
-  /** One of the person's own relays has to answer, if they have any: the app
-   *  relay alone does not know what another client saved. */
+  /** One of the person's own relays has to answer, if they have any that is
+   *  not turned off here: the app relay alone does not know what another
+   *  client saved. */
   needsOwnRelay?: boolean;
   /** The list as it should read, or null when there is nothing to change.
    *  `base` is the newest copy, null when there is none; `heardAll` says that

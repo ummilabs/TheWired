@@ -6,6 +6,7 @@ import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { setMuted } from "@/features/mutes/setMuted";
 import { useProfile } from "@/features/profile/useProfile";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
+import { selectMuteRules } from "@/lib/content/muted";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { addNotification } from "@/store/slices/notificationSlice";
 import type { ReportTarget } from "./ReportProvider";
@@ -29,7 +30,7 @@ const NOUNS: Record<number, string> = { 1: "note", 9: "message" };
 function ReportDialogInner({ target, onClose }: { target: ReportTarget; onClose: () => void }) {
   const { profile } = useProfile(target.pubkey);
   const me = useAppSelector((s) => s.identity.pubkey);
-  const muted = useAppSelector((s) => s.identity.muteList.some((m) => m.type === "pubkey" && m.value === target.pubkey));
+  const muted = useAppSelector((s) => selectMuteRules(s).accounts.has(target.pubkey));
   const dispatch = useAppDispatch();
   const [category, setCategory] = useState<ReportCategory | null>(null);
   const [note, setNote] = useState("");
