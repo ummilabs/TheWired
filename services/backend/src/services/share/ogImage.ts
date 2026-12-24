@@ -21,10 +21,10 @@
  * remote avatar becomes the letter avatar. So does one that isn't public, and
  * every picture is shrunk to the box it is drawn in before it is embedded.
  *
- * Rendered cards are cached, whole pages aren't: a page is built, through the
- * public gate, for every request, and so is the question whether the card's
- * picture is public. A card is found by what it says and which picture it
- * draws, so one that must no longer be shown is never asked for again.
+ * Rendered cards are cached; pages aren't. For every request the page is built
+ * again, through the public gate, and whether the card's picture is public is
+ * asked again. A card is found by what it says and which picture it draws, so
+ * one that must no longer be shown is never asked for again.
  */
 import satori from "satori";
 import { renderAsync } from "@resvg/resvg-js";
