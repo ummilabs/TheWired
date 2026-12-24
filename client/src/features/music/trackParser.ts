@@ -1,32 +1,19 @@
 import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
-import type { MusicTrack, MusicVisibility } from "@/types/music";
+import type { MusicTrack } from "@/types/music";
 import type { ImetaVariant } from "@/types/media";
 import { parseImetaTags } from "@/features/media/imetaParser";
 import { looksLikeNip44 } from "./nip44Shape";
-import { parseMembers, ownersOf } from "./sharedKey/members";
+import { memberFields } from "./sharedKey/members";
+import { visibilityOf } from "./visibilityOf";
 
 /**
  * `["catalog","none"]` keeps a public track off its author's catalog. Unrelated
- * to the legacy `visibility:unlisted` (which parseVisibility maps to private).
+ * to the legacy `visibility:unlisted` (which visibilityOf reads as private).
  */
 function parseInCatalog(event: NostrEvent): boolean {
   return !event.tags.some((t) => t[0] === "catalog" && t[1] === "none");
-}
-
-/** Determine visibility from event tags */
-function parseVisibility(event: NostrEvent): MusicVisibility {
-  if (event.tags.some((t) => t[0] === "h")) return "space";
-  const vis = event.tags.find((t) => t[0] === "visibility")?.[1];
-  if (vis === "private" || vis === "unlisted") return "private"; // backward compat
-  return "public";
-}
-
-/** Member p-tags (incl. shared-key `owner`s) are cleartext on every form. */
-function memberFields(event: NostrEvent): Pick<MusicTrack, "members" | "owners"> {
-  const members = parseMembers(event.tags);
-  return { members, owners: ownersOf(members) };
 }
 
 /** Parse a kind:31683 music track event into display data */
@@ -98,7 +85,7 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
     ? parseFloat(durationStr)
     : variants[0]?.duration;
 
-  const visibility = parseVisibility(event);
+  const visibility = visibilityOf(event.tags);
   // Every h tag (multi-space); the first one stays `spaceId` for the UI.
   const spaceIds = event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]);
   const spaceId = spaceIds[0];
@@ -115,7 +102,7 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
     artistPubkeys,
     featuredArtists,
     collaborators,
-    ...memberFields(event),
+    ...memberFields(event.pubkey, event.tags),
     albumRef,
     duration,
     genre,
@@ -145,8 +132,7 @@ export async function parsePrivateTrackEvent(
   event: NostrEvent,
   viewerPubkey: string,
 ): Promise<MusicTrack | null> {
-  const visibility = parseVisibility(event);
-  if (visibility !== "private") return parseTrackEvent(event);
+  if (visibilityOf(event.tags) !== "private") return parseTrackEvent(event);
 
   // If content is empty, this is a private event without encrypted metadata
   // (e.g. old-style unlisted, or a soot upload). Content that isn't a NIP-44
@@ -196,7 +182,7 @@ export async function parsePrivateTrackEvent(
       artistPubkeys,
       featuredArtists,
       collaborators,
-      ...memberFields(event),
+      ...memberFields(event.pubkey, event.tags),
       albumRef: meta.albumRef as string | undefined,
       duration: meta.duration as number | undefined,
       genre: meta.genre as string | undefined,

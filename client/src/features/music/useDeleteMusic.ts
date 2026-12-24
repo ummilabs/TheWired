@@ -1,14 +1,13 @@
 import { useState, useCallback } from "react";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { removeTrack, removeAlbum } from "@/store/slices/musicSlice";
-import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
 import { deleteEvent, deleteAddressableEvent } from "@/lib/db/eventStore";
 import { removeLocalEventId, getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
 import { deleteMusic } from "@/lib/api/music";
 import { removeCachedAudio } from "@/lib/db/audioCache";
 import { store } from "@/store";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
+import { publishDeletion } from "./releaseDeletion";
 import { signerForRelease } from "./sharedKey/ownership";
 
 /** Persist library state after deletions modify savedTrackIds/savedAlbumIds */
@@ -46,11 +45,7 @@ export function useDeleteMusic() {
           await deleteEvent(track.eventId);
           await removeLocalEventId(track.eventId);
         } else {
-          const unsigned = buildDeletionEvent(release.pubkey, {
-            eventIds: [track.eventId],
-            addressableIds: [track.addressableId],
-          });
-          await signAndPublish(unsigned, undefined, auth);
+          await publishDeletion([track], auth);
 
           try {
             await deleteMusic("track", release.pubkey, getSlug(track.addressableId), auth);
@@ -85,44 +80,25 @@ export function useDeleteMusic() {
         const localIds = await getLocalEventIds();
         const isLocal = localIds.has(album.eventId);
 
-        // Collect all addressable IDs and event IDs to delete
-        const addressableIds = [album.addressableId];
-        const eventIds = [album.eventId];
+        // Everything to delete
+        const releases: (MusicAlbum | MusicTrack)[] = [album];
 
         // Cascade: also delete tracks belonging to this album
         if (cascadeTracks) {
-          const albumTrackIds = tracksByAlbum[album.addressableId] ?? [];
-          for (const trackAddrId of albumTrackIds) {
-            const track = tracks[trackAddrId];
-            if (track && track.pubkey === release.pubkey) {
-              addressableIds.push(track.addressableId);
-              eventIds.push(track.eventId);
-            }
-          }
-          // Also check trackRefs from the album itself
-          for (const ref of album.trackRefs) {
-            if (!addressableIds.includes(ref)) {
-              const track = tracks[ref];
-              if (track && track.pubkey === release.pubkey) {
-                addressableIds.push(track.addressableId);
-                eventIds.push(track.eventId);
-              }
-            }
+          for (const ref of new Set([...(tracksByAlbum[album.addressableId] ?? []), ...album.trackRefs])) {
+            const track = tracks[ref];
+            if (track && track.pubkey === release.pubkey) releases.push(track);
           }
         }
+        const addressableIds = releases.map((r) => r.addressableId);
 
         if (isLocal) {
-          for (const eid of eventIds) {
-            await deleteEvent(eid);
-            await removeLocalEventId(eid);
+          for (const { eventId } of releases) {
+            await deleteEvent(eventId);
+            await removeLocalEventId(eventId);
           }
         } else {
-          // Publish a single deletion event covering album + all its tracks
-          const unsigned = buildDeletionEvent(release.pubkey, {
-            eventIds,
-            addressableIds,
-          });
-          await signAndPublish(unsigned, undefined, auth);
+          await publishDeletion(releases, auth);
 
           // Backend cleanup
           try {

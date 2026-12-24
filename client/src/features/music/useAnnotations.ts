@@ -2,19 +2,18 @@ import { useEffect, useState } from "react";
 import { useAppSelector } from "@/store/hooks";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { buildAnnotationFilter } from "@/lib/nostr/filterBuilder";
+import { relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { MusicAnnotation } from "@/types/music";
+import { isNoteVisibleTo } from "./releaseAccess";
 
 /**
  * Subscribe for kind:31686 annotations on a target track/album.
  * Events flow through processIncomingEvent → dedup → verify → Redux dispatch.
- * Returns visible annotations (private filtered to author-only).
+ * Returns the annotations this account may see.
  */
 const EMPTY_ANNOTATIONS: MusicAnnotation[] = [];
 
-export function useAnnotations(
-  targetRef: string,
-  opts?: { spaceId?: string },
-) {
+export function useAnnotations(targetRef: string) {
   const [loading, setLoading] = useState(true);
 
   const pubkey = useAppSelector((s) => s.identity.pubkey);
@@ -28,6 +27,8 @@ export function useAnnotations(
 
     const subId = subscriptionManager.subscribe({
       filters: [buildAnnotationFilter(targetRef)],
+      // The question names the release: ask only where the release itself goes.
+      relayUrls: relaysForRelease(targetRef),
       priority: "view",
       onEOSE: () => setLoading(false),
     });
@@ -42,17 +43,5 @@ export function useAnnotations(
     };
   }, [targetRef]);
 
-  // Filter: private annotations only visible to their author
-  let visible: MusicAnnotation[] = allAnnotations.filter(
-    (a) => !a.isPrivate || a.authorPubkey === pubkey,
-  );
-
-  // Filter by space if specified
-  if (opts?.spaceId) {
-    visible = visible.filter(
-      (a) => !a.spaceId || a.spaceId === opts.spaceId,
-    );
-  }
-
-  return { annotations: visible, loading };
+  return { annotations: allAnnotations.filter((a) => isNoteVisibleTo(a, pubkey)), loading };
 }

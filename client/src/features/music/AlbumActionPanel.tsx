@@ -32,6 +32,7 @@ import type { Space, SpaceChannel } from "@/types/space";
 
 import { NotesTab } from "./panel/NotesTab";
 import { useResolvedArtist } from "./useResolvedArtist";
+import { isNoteVisibleTo } from "./releaseAccess";
 import { useArtistZap } from "./ArtistZapButton";
 import { HistoryTab } from "./panel/HistoryTab";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
@@ -123,7 +124,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   const annotationCount = useAppSelector((s) => {
     const anns = s.music.annotations[album.addressableId];
     if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
+    return anns.filter((a) => isNoteVisibleTo(a, pubkey)).length;
   });
 
   const tracks = useAppSelector((s) => s.music.tracks);

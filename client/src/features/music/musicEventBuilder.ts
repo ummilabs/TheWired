@@ -456,12 +456,15 @@ export function buildAnnotationEvent(
     label?: string;
     /** Custom label text */
     customLabel?: string;
-    /** Private annotation (only author can see) */
+    /** Only for the author and `viewers`. Never combined with `spaceIds`:
+     *  a private event stays private whatever space it names. */
     isPrivate?: boolean;
+    /** Who else a private annotation is for. */
+    viewers?: readonly string[];
     /** Pin this annotation to the top */
     isPinned?: boolean;
-    /** Scope annotation to a space */
-    spaceId?: string;
+    /** Scope the annotation to these spaces (one `h` tag each). */
+    spaceIds?: readonly string[];
   },
 ): UnsignedEvent {
   const tags: string[][] = [
@@ -479,15 +482,19 @@ export function buildAnnotationEvent(
     tags.push(["pinned", "true"]);
   }
 
-  // Space-scoping via h-tag
-  if (params.spaceId) {
-    tags.push(["h", params.spaceId]);
-  }
-
-  // If annotating someone else's content, tag the owner
-  const [, ownerPubkey] = params.targetRef.split(":");
-  if (ownerPubkey && ownerPubkey !== pubkey) {
-    tags.push(["p", ownerPubkey]);
+  if (params.isPrivate) {
+    // A p-tag lets that person read a private event, so it names exactly who
+    // the note is for.
+    for (const viewer of new Set(params.viewers)) {
+      if (viewer !== pubkey) tags.push(["p", viewer]);
+    }
+  } else {
+    for (const id of new Set(params.spaceIds)) tags.push(["h", id]);
+    // If annotating someone else's content, tag the owner
+    const [, ownerPubkey] = params.targetRef.split(":");
+    if (ownerPubkey && ownerPubkey !== pubkey) {
+      tags.push(["p", ownerPubkey]);
+    }
   }
 
   return {

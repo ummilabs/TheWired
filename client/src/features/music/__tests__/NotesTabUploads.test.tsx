@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { PUBLIC_FALLBACK_SERVERS, type UploadPlan } from "@ishtarservices/core";
+import { makeTrack } from "@/__tests__/fixtures/music";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import type { RootState } from "@/store";
 import type { Space } from "@/types/space";
@@ -31,6 +32,7 @@ vi.mock("@/lib/api/blossom", () => ({
 import { NotesTab } from "../panel/NotesTab";
 
 const PK = "1".repeat(64);
+const TRACK = makeTrack(PK, "track");
 const OWN = "http://localhost:9080";
 
 function preloaded(): Partial<RootState> {
@@ -38,6 +40,7 @@ function preloaded(): Partial<RootState> {
   return {
     identity: { pubkey: PK } as RootState["identity"],
     spaces: { list: [space] } as unknown as RootState["spaces"],
+    music: { tracks: { [TRACK.addressableId]: TRACK } } as unknown as RootState["music"],
   };
 }
 
@@ -51,7 +54,7 @@ beforeEach(() => {
 describe("NotesTab: audience change after an upload", () => {
   it("re-uploads pending files under the new audience and posts only those", async () => {
     const { store } = renderWithProviders(
-      <NotesTab targetRef={`31683:${PK}:track`} targetName="Track" ownerPubkey={PK} />,
+      <NotesTab targetRef={TRACK.addressableId} targetName="Track" ownerPubkey={PK} />,
       { preloadedState: preloaded() },
     );
     // The real initial state for everything else.

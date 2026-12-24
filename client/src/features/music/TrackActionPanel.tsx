@@ -40,6 +40,7 @@ import { buildRepost } from "@/lib/nostr/eventBuilder";
 import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
+import { isNoteVisibleTo } from "./releaseAccess";
 import { useArtistZap } from "./ArtistZapButton";
 
 type TabId = "actions" | "notes" | "audio" | "history";
@@ -108,7 +109,7 @@ export function TrackActionPanel({
   const annotationCount = useAppSelector((s) => {
     const anns = s.music.annotations[track.addressableId];
     if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
+    return anns.filter((a) => isNoteVisibleTo(a, pubkey)).length;
   });
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
   const { deleteTrack, deleting } = useDeleteMusic();

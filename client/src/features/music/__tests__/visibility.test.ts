@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NostrEvent } from "@/types/nostr";
 import { parseTrackEvent } from "../trackParser";
 import { parseAlbumEvent } from "../albumParser";
-import { buildTrackEvent, buildAlbumEvent } from "../musicEventBuilder";
+import { parsePlaylistEvent } from "../playlistParser";
+import { parseAnnotationEvent } from "../annotationParser";
+import { buildTrackEvent, buildAlbumEvent, buildAnnotationEvent } from "../musicEventBuilder";
 import { lunaVega, felixMoreau, marcusCole } from "@/__tests__/fixtures/testUsers";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import {
@@ -131,6 +133,54 @@ describe("parseAlbumEvent visibility", () => {
     });
     const album = parseAlbumEvent(event);
     expect(album.visibility).toBe("private");
+  });
+});
+
+// ─── One reading for every kind ─────────────────────
+
+describe("who an event is for", () => {
+  it.each([
+    ["no tag", [], "public"],
+    ["a space", [["h", "space-1"]], "space"],
+    ["a private one that also names a space", [["h", "space-1"], ["visibility", "private"]], "private"],
+    ["a value this version doesn't know", [["visibility", "friends"]], "private"],
+    ["tags without a value", [["h"], ["visibility", ""]], "public"],
+  ])("%s", (_name, scope, expected) => {
+    const event = (kind: number) =>
+      makeTrackEvent({ kind, content: "words", tags: [["d", "x"], ["title", "X"], ["a", "31683:p:t"], ...scope] });
+    expect(parseTrackEvent(event(31683)).visibility).toBe(expected);
+    expect(parseAlbumEvent(event(33123)).visibility).toBe(expected);
+    expect(parsePlaylistEvent(event(30119)).visibility).toBe(expected);
+    const note = parseAnnotationEvent(event(31686))!;
+    expect([note.isPrivate, note.spaceIds]).toEqual([
+      expected === "private",
+      expected === "space" ? ["space-1"] : undefined,
+    ]);
+  });
+});
+
+describe("a note on a release", () => {
+  const params = { annotationId: "n1", targetRef: `31683:${marcusCole.pubkey}:song`, content: "words" };
+  const roundTrip = (scope: Partial<Parameters<typeof buildAnnotationEvent>[1]>) =>
+    parseAnnotationEvent({ ...makeTrackEvent(), ...buildAnnotationEvent(lunaVega.pubkey, { ...params, ...scope }) })!;
+
+  it("names exactly the people a private one is for", () => {
+    expect(roundTrip({ isPrivate: true, viewers: [felixMoreau.pubkey, lunaVega.pubkey] })).toMatchObject({
+      isPrivate: true,
+      viewers: [felixMoreau.pubkey],
+    });
+    // Not even the release's owner, unless they are one of those people: a
+    // name on a private event lets that person read it.
+    expect(roundTrip({ isPrivate: true }).viewers).toEqual([]);
+  });
+
+  it("is never both private and for a space", () => {
+    const event = buildAnnotationEvent(lunaVega.pubkey, { ...params, isPrivate: true, spaceIds: ["space-1"] });
+    expect(event.tags.some((t) => t[0] === "h")).toBe(false);
+    expect(roundTrip({ spaceIds: ["space-1", "space-2"] })).toMatchObject({
+      isPrivate: false,
+      spaceIds: ["space-1", "space-2"],
+    });
   });
 });
 
@@ -316,7 +366,11 @@ describe("selectProfileTracks visibility filtering", () => {
     expect(tracks).toHaveLength(2);
   });
 
-  it("shows private tracks to featured collaborators", () => {
+  it.each([
+    ["a collaborator", { collaborators: [felixMoreau.pubkey] }, 1],
+    // A credit names someone; it does not open the release to them.
+    ["someone only credited as featured", { featuredArtists: [felixMoreau.pubkey] }, 0],
+  ])("a private track and %s", (_who, people, shown) => {
     const store = createTestStore({
       identity: { pubkey: felixMoreau.pubkey } as any,
       music: {
@@ -328,12 +382,13 @@ describe("selectProfileTracks visibility filtering", () => {
             title: "Collab Track",
             artist: "Luna ft. Felix",
             artistPubkeys: [lunaVega.pubkey],
-            featuredArtists: [felixMoreau.pubkey],
+            featuredArtists: [],
             collaborators: [],
             hashtags: [],
             variants: [],
             createdAt: 1003,
             visibility: "private",
+            ...people,
           },
         } as any,
         tracksByArtist: {
@@ -345,9 +400,7 @@ describe("selectProfileTracks visibility filtering", () => {
     const selector = selectProfileTracks(lunaVega.pubkey);
     const tracks = selector(store.getState());
 
-    // Felix is a featured artist — should see the private track
-    expect(tracks).toHaveLength(1);
-    expect(tracks[0].title).toBe("Collab Track");
+    expect(tracks).toHaveLength(shown);
   });
 });
 

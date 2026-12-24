@@ -9,22 +9,23 @@ import { processIncomingEvent } from "./eventPipeline";
 import { putEvent } from "../db/eventStore";
 import { addLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
-import { devLocalTargets, resolvePublishTargets } from "./gatedTargets";
+import { devLocalTargets, inheritedScopeTags, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 
 /**
  * Where an event goes when the caller named no relays. Public events use the
  * default write relays; a space-scoped or private event (valued `h` /
- * `visibility` tag) is routed to the app relay + the listed spaces' host
- * relays instead, so it can never land on a public relay by omission
- * (docs/MUSIC_VISIBILITY.md). In a dev build, public music stays on the app
- * relay too (devLocalTargets). Host relays are connected on demand; the outbox
- * replays anything un-acked on reconnect.
+ * `visibility` tag), and one about a release that is, go to the app relay +
+ * the listed spaces' host relays instead, so neither can land on a public
+ * relay by omission (docs/MUSIC_VISIBILITY.md). In a dev build, public music
+ * stays on the app relay too (devLocalTargets). Host relays are connected on
+ * demand; the outbox replays anything un-acked on reconnect.
  */
 function targetsFor(kind: number, tags: string[][], targetRelays?: string[]): string[] | undefined {
+  const { music, spaces } = store.getState();
   const resolved =
-    resolvePublishTargets(tags, targetRelays, store.getState().spaces.list) ??
+    resolvePublishTargets([...tags, ...inheritedScopeTags(kind, tags, music)], targetRelays, spaces.list) ??
     devLocalTargets(kind, import.meta.env.DEV);
   if (resolved && !targetRelays) {
     for (const url of resolved) relayManager.connect(url, "read+write");

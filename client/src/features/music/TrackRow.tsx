@@ -3,6 +3,7 @@ import { Play, Pause, MoreHorizontal, HardDriveDownload, Lock } from "lucide-rea
 import type { MusicTrack } from "@/types/music";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { useHoldsProjectKey, useIsMine } from "./sharedKey/ownership";
+import { isGranted } from "./releaseAccess";
 import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { useAudioPlayer } from "./useAudioPlayer";
 import { EditTrackModal } from "./EditTrackModal";
@@ -62,14 +63,9 @@ export const TrackRow = memo(function TrackRow({
   const holdsKey = useHoldsProjectKey(track.pubkey);
   const hasUpdate = useHasPendingUpdate(track.addressableId);
   const isLocal = track.visibility === "local";
-  // A private track the viewer isn't the owner/collaborator/artist for — its media is
-  // server-gated, so mark the row and gate play rather than firing a silent 404.
-  const locked =
-    track.visibility === "private" &&
-    !isOwner &&
-    !track.collaborators.includes(pubkey ?? "") &&
-    !track.artistPubkeys.includes(pubkey ?? "") &&
-    !track.featuredArtists.includes(pubkey ?? "");
+  // A private track the viewer has no access to: the server won't give out its
+  // media, so mark the row and gate play rather than firing a silent 404.
+  const locked = track.visibility === "private" && !isOwner && !isGranted(track, pubkey ?? "");
   const hasError = player.playbackError?.trackId === track.addressableId;
   const isCurrent = player.currentTrackId === track.addressableId;
   const isPlaying = isCurrent && player.isPlaying;
