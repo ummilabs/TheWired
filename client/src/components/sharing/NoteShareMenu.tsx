@@ -5,13 +5,13 @@ import { lazyModal } from "@/components/ui/lazyView";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuItems } from "@/components/ui/PopoverMenu";
 import { useAppSelector } from "@/store/hooks";
 import { sendDM } from "@/features/dm/dmService";
-import { LazySaveMenuItem } from "@/features/saved/LazySaveControls";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { seenOnRelay } from "@/lib/nostr/seenOn";
 import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
+import { LazySaveMenuItem } from "@/features/saved/LazySaveControls";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
