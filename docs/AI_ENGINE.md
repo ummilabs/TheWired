@@ -78,7 +78,7 @@ deltas (~70ms), owns AbortControllers, writes the final message through to IDB.
 - AbortControllers + delta buffers live in `streamRunner` (module state), not Redux. The turn's AbortSignal threads through `ToolContext` into long-running tools (web-search fetches) — Stop/logout actually cancels the tool phase, and skipped calls get **cancelled stub results** so history stays provider-valid (audit #94).
 - Streaming deltas are Redux-only; only the FINAL assistant message is persisted (`putMessage`). Zero-output error bubbles are NEVER persisted, and `buildEngineMessages` filters empty-text/no-toolCalls assistant messages + stubs orphan tool_calls — one empty message otherwise 400-bricks the whole conversation (audit #11/#12).
 - `streamingByConversation` is **TURN-scoped** (set at the first `startAssistantMessage`, cleared only by `endTurn` in `runTurn`'s finally) — it must stay set through tool execution so `evictConversationMessages` can't wipe a conversation mid-turn (audit #12).
-- `llmManager`/`webSearch` async paths re-check their **generation counter after every await**; `resetLLMManager` is called on logout AND feature-flag-off (audit #49/#96).
+- `llmManager`/`webSearch` async paths re-check their **generation counter after every await**; `resetLLMManager` is called on logout, on an account switch AND on feature-flag-off (audit #49/#96). The cleanup of `AIProvider`'s effect calls it, with `abortAllTurns`, `resetWebSearch` and `teardownManagedEngine`. It has to be the cleanup: logging out and switching accounts unmount the whole shell, so a branch for "nobody is signed in" never runs.
 - Untrusted model output: `AIMarkdown` scheme-allowlists URLs (`safeUrl`), no `rehype-raw`/raw HTML.
 
 ---
@@ -222,8 +222,9 @@ needs no entry in any capability file beyond its commands.
   badge, machine summary, runtime row, model list with size and memory guidance, progress/cancel,
   resume/discard, start/stop/delete, and an error box per failure class.
 - `AIProvider` brings the engine module up after the account's providers load, and tears it down
-  (stopping the process) on logout or when the AI feature is turned off. Teardown is a no-op unless
-  the module was brought up in this page, so someone with AI off makes no engine IPC call at all.
+  (stopping the process) on logout, on an account switch or when the AI feature is turned off. The
+  next account starts it again with its first question. Teardown is a no-op unless the module was
+  brought up in this page, so someone with AI off makes no engine IPC call at all.
 - Deleting a model, or discarding a partial download, asks first and names the model and the size.
 - **Web build:** `isManagedEngineAvailable()` is false, nothing is invoked and the section renders
   nothing.

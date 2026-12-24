@@ -284,6 +284,34 @@ describe("the logout question stays out of the startup bundle", () => {
   });
 });
 
+describe("the assistant starts with the feature, not with the app", () => {
+  // It is off until somebody turns it on. Until then the shell needs three
+  // small things of it: AIRoot, the settings the store reads, and the context
+  // the "Ask AI" menus build. One import of anything else brings the engine,
+  // the tools and the providers back into startup, for everybody.
+  const STARTS = /^features\/ai\/(AIRoot|aiPrefs|context\/(aiContext|sendToAI|useAskAI))$/;
+
+  it("the rest of the app imports none of its engine", () => {
+    // The question before direct messages goes to a model, and the check of a
+    // link's address: small, and used only inside lazy views.
+    const inLazyViews = /^features\/ai\/(context\/(dmConsent|DMAIConsentDialog)|markdown\/safeUrl)$/;
+    const heavy = (s: string) => {
+      const part = s.replace(/^(@\/|(\.\.\/)+)(features\/)?ai\//, "features/ai/");
+      return part.startsWith("features/ai/") && !STARTS.test(part) && !inLazyViews.test(part);
+    };
+    // Settings › AI is inside the Settings route.
+    const allowed = (rel: string) => rel.startsWith("features/ai/") || rel === "features/settings/AISettingsTab.tsx";
+    expect(offenders(heavy, allowed)).toEqual([]);
+  });
+
+  it("the parts that start with the app import no other part", () => {
+    const started = FILES.map((f) => f.rel).filter((rel) => STARTS.test(rel.replace(/\.tsx?$/, "")));
+    expect(started).toHaveLength(5);
+    const other = /(^|\/)(engine|tools|gate|artifacts)\/|(^|\/)(AIProvider|conversationActions)$/;
+    expect(offenders((s) => other.test(s), (rel) => !started.includes(rel))).toEqual([]);
+  });
+});
+
 describe("the list of stored keys stays out of the startup bundle", () => {
   // The login screen is in the startup bundle and loads the list with
   // lazyView. Add Account imports it directly, and is itself loaded on demand:

@@ -85,7 +85,6 @@ describe("AIProvider lifecycle (audit #96 probe)", () => {
       () => new Promise<void>((resolve) => (finishLoad = resolve)),
     );
     const { store } = renderWithProviders(<AIProvider />);
-    vi.mocked(teardownManagedEngine).mockClear(); // the logged-out mount quiesces once
     act(() => {
       store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
       store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
@@ -97,6 +96,26 @@ describe("AIProvider lifecycle (audit #96 probe)", () => {
     });
     expect(initManagedEngine).toHaveBeenCalledTimes(1);
     expect(teardownManagedEngine).not.toHaveBeenCalled();
+  });
+
+  it("leaves the built-in engine alone when the feature went off while the providers were loading", async () => {
+    let finishLoad = () => {};
+    vi.mocked(loadProvidersForAccount).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishLoad = resolve)),
+    );
+    const { store } = renderWithProviders(<AIProvider />);
+    act(() => {
+      store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
+      store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
+    });
+    act(() => {
+      store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: false }));
+    });
+    // The teardown has been: whatever starts after it would run on unseen.
+    await act(async () => {
+      finishLoad();
+    });
+    expect(initManagedEngine).not.toHaveBeenCalled();
   });
 
   it("stops the built-in engine when the feature is turned off or the user logs out", () => {

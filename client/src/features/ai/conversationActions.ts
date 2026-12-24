@@ -37,14 +37,23 @@ function account(): string | null {
   return store.getState().identity.pubkey;
 }
 
+/** Somebody else is signed in by now. With nobody signed in there is no list to
+ *  spoil: the next account's own replaces it. */
+function belongToAnother(pubkey: string): boolean {
+  const now = account();
+  return now !== null && now !== pubkey;
+}
+
 /** Load all conversations (and persisted pending writes) for an account into
  *  Redux on login. */
 export async function loadConversationsForAccount(pubkey: string): Promise<void> {
   const conversations = await getConversationsForAccount(pubkey);
+  if (belongToAnother(pubkey)) return;
   store.dispatch(setConversations(conversations));
   // Drafts awaiting approval survive a reload; stale ones hydrate as expired
   // (unsignable) — audit #98.
   const pendingWrites = await loadPendingWritesForAccount(pubkey);
+  if (belongToAnother(pubkey)) return;
   store.dispatch(setPendingWrites(pendingWrites));
 }
 
