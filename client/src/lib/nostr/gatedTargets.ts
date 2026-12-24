@@ -72,7 +72,7 @@ export function resolvePublishTargets(
 }
 
 /** The releases themselves: tracks, projects, folders. */
-const RELEASE_KINDS = new Set<number>([
+export const RELEASE_KINDS: ReadonlySet<number> = new Set<number>([
   EVENT_KINDS.MUSIC_TRACK,
   EVENT_KINDS.MUSIC_ALBUM,
   EVENT_KINDS.MUSIC_PLAYLIST,

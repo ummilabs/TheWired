@@ -141,5 +141,9 @@ export async function publishExisting(
   event: NostrEvent,
   targetRelays?: string[],
 ): Promise<void> {
-  relayManager.publish(event, targetsFor(event.kind, event.tags, targetRelays));
+  const targets = targetsFor(event.kind, event.tags, targetRelays);
+  relayManager.publish(event, targets);
+  // With relays named it is one more copy of something already out. Without,
+  // it goes out for the first time, so it waits for an OK like any other.
+  if (!targetRelays) publishOutbox.record(event, targets);
 }

@@ -58,7 +58,8 @@ import { addAlbum, addTrack } from "@/store/slices/musicSlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
 import { makeAlbum, makeTrack } from "@/__tests__/fixtures/music";
 import { APP_RELAY, PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { signAndPublish } from "@/lib/nostr/publish";
+import { publishExisting, signAndPublish } from "@/lib/nostr/publish";
+import { publishOutbox } from "@/lib/nostr/publishOutbox";
 import { groupByRelays, relaysForRelease } from "@/lib/nostr/releaseRelays";
 import type { Space } from "@/types/space";
 import { getEventsByKind } from "@/lib/db/eventStore";
@@ -96,6 +97,23 @@ const about = (address: string, kind: number): UnsignedEvent => ({
   kind,
   tags: [["a", address]],
   content: "",
+});
+
+describe("a draft that is published later", () => {
+  const draft: NostrEvent = {
+    ...about("", 31683),
+    tags: [["d", "draft"], ["title", "Draft"], ["h", "space-a"]],
+    id: "draft",
+    sig: "sig",
+  };
+
+  it("goes where it belongs and waits for a relay's OK; a copy for one more relay doesn't", async () => {
+    vi.mocked(publishOutbox.record).mockClear();
+    await publishExisting(draft);
+    await publishExisting(draft, [HOST]);
+    expect(h.sent.map((s) => s.to)).toEqual([[APP_RELAY, HOST], [HOST]]);
+    expect(vi.mocked(publishOutbox.record).mock.calls).toEqual([[draft, [APP_RELAY, HOST]]]);
+  });
 });
 
 describe("an event about a release", () => {
