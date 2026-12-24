@@ -21,6 +21,7 @@ import * as webPush from "web-push";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import {
+  BATCH_LIMIT,
   CAP_DM_HEADLESS,
   collapseGroup,
   DISPATCH_KICK_MS,
@@ -861,6 +862,27 @@ describe("running dispatcher: dm kick", () => {
       set.mockRestore();
       warn.mockRestore();
     }
+  });
+});
+
+describe("running dispatcher: backlog", () => {
+  it("a queue longer than one batch drains without waiting for the tick", async () => {
+    await db.insert(notificationQueue).values(
+      Array.from({ length: BATCH_LIMIT + 5 }, (_, i) => ({
+        id: randomUUID(),
+        // Nobody registered: each row is retired, which is progress enough.
+        pubkey: wrap(i),
+        type: "chat",
+        title: "t",
+        body: "b",
+        collapseKey: `space:s:${i}`,
+      })),
+    );
+    running = startNotificationDispatcher({ sender: fakeSender().sender, initialDelayMs: 1, intervalMs: 60_000 });
+    await until(
+      async () => (await db.select().from(notificationQueue).where(eq(notificationQueue.sent, false))).length === 0,
+      20_000,
+    );
   });
 });
 

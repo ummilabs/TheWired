@@ -254,8 +254,10 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   /** `delivered: false` retires a row nothing was sent for (expired,
    *  suppressed, nobody to tell): sent = true so it is never retried, but
    *  sent_at stays NULL so the badge query below doesn't count it. */
+  let cleared = 0;
   const markSent = async (ids: string[], delivered: boolean) => {
     if (ids.length === 0) return;
+    cleared += ids.length;
     await db
       .update(notificationQueue)
       .set({ sent: true, sentAt: delivered ? new Date(now()) : null })
@@ -566,6 +568,12 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       notificationRows.inc({ outcome: "retried" }, ids.length);
     }
   }
+
+  // A full batch means more rows are probably waiting. One `@everyone` queues
+  // up to EVERYONE_FANOUT_MAX of them, and at a batch per 30-s tick the last
+  // member heard minutes later, with every dm queued meanwhile behind them.
+  // Only after progress: a pass that cleared nothing must not spin.
+  if (pending.length === BATCH_LIMIT && cleared > 0) requestDispatchSoon();
 
   notificationRows.inc({ outcome: "sent" }, stats.sent);
   notificationRows.inc({ outcome: "expired" }, stats.expired);
