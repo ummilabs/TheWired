@@ -592,6 +592,12 @@ describe("indexEvent routing, kind by kind", () => {
     `);
   });
 
+  it("kind 6 repost of a reply, with the reply's own e tags in front: counts for the reply", async () => {
+    const repost = ev(6, { tags: [["e", hex64(0x100)], ["e", hex64(0x200)]] });
+    const lines = await route(repost);
+    expect(lines).toContain('dispatch events/indexReposts [{"targetEventId":"#200","eventId":"#1"}]');
+  });
+
   it("kind 9 chat: channel tag, default chat channel, space fallback, and edits", async () => {
     const original = ev(9, { tags: [["h", SPACE], ["channel", "ch1"]] });
     const noChannels = await route(
@@ -1043,17 +1049,10 @@ describe("indexEvent routing, kind by kind", () => {
     take();
     await pipeline.processIncomingEvent(modDelete, WS);
     pipeline.flushEventPipeline();
-    // KNOWN DEFECT ("deferred"): a kind 9005 that is deferred (or not
-    // authorized) is unmarked for a retry, but only after `events/addEvents`
-    // has already put it in the entity store and the relay count has gone up.
-    // The handler's comment says it is dropped. A fix leaves "deferred" with
-    // the verify line only.
     expect({ deferred, redelivered: take() }).toMatchInlineSnapshot(`
       {
         "deferred": [
           "verify("event:#3")",
-          "dispatch events/addEvents ["event:#3"]",
-          "dispatch relays/incrementCounts {"wss://relay.example":1}",
         ],
         "redelivered": [
           "verify("event:#3")",

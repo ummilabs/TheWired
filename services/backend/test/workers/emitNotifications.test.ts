@@ -335,6 +335,8 @@ describe("a repost of my note", () => {
     await processEvent(repost(MARCUS), own);
     // An app that sent its settings, without a word about reposts.
     await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reactions: true });
+    const [prefs] = await db.select().from(notificationPreferences).where(eq(notificationPreferences.pubkey, LUNA.pubkey));
+    expect(prefs.reposts).toBeNull();
     await processEvent(repost(SAGE), own);
     expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
 

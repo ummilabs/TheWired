@@ -127,7 +127,8 @@ and a relay given up on this session never answer.
 
 A zap receipt counts only when its embedded request is validly signed by the
 zapper, the amounts agree, and the receipt is signed by the provider behind
-my own Lightning address. While only a saved copy of my profile is known
+my own Lightning address (`lib/lightning/verifiedZap.ts`, the check behind the
+zap numbers too). While only a saved copy of my profile is known
 (the relays have not answered for it yet), an unclear receipt is held, for at
 most ten minutes, rather than dropped.
 
@@ -239,9 +240,11 @@ from everything above.
   minutes apart; a DM starts at 3 s), and only for the devices that missed it.
   A request that timed out may have arrived, so it is tried once more and no
   further.
-- **Reposts** have their own preference, `reposts`. It is off until a client
-  sends it, because an app may have a switch for them the server was never told
-  about.
+- **Reposts** have their own preference, `reposts`. Nothing is pushed until a
+  client sends it as `true`, because an app may have a switch for them the
+  server was never told about. Until one sends it, the server answers `null`,
+  not `false`: nobody chose it, so a client that adopts the server's
+  preferences keeps its own.
 - **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
 - **Devices.** `POST /push/devices` takes Expo tokens only.
 

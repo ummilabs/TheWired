@@ -192,6 +192,18 @@ function releaseAddress(event: NostrEvent): string | undefined {
   return d ? `${event.kind}:${event.pubkey}:${d}` : undefined;
 }
 
+/**
+ * What a push about a release opens. The last part of an address is free text
+ * (its `d` tag), so it is written the way a link needs it: a "/", "?" or "#"
+ * in it would otherwise end the address early.
+ */
+export function releaseUrl(noun: "track" | "project", address: string): string {
+  const [kind, pubkey, ...d] = address.split(":");
+  // Through UTF-8 first: half a surrogate pair would make the encoder throw.
+  const name = Buffer.from(d.join(":"), "utf8").toString("utf8");
+  return `soot://music/${noun === "track" ? "track" : "album"}/${kind}:${pubkey}:${encodeURIComponent(name)}`;
+}
+
 export function planNotifications(
   event: NostrEvent,
   ctx: IngestContext,
@@ -499,7 +511,7 @@ export function planNotifications(
           type: "release",
           title: name(),
           body: title ? `new ${noun}: ${title}` : `new ${noun}`,
-          url: `soot://music/${noun === "track" ? "track" : "album"}/${address}`,
+          url: releaseUrl(noun, address),
           collapseKey: `release:${watcher}`,
           data: { address, actor: event.pubkey, kind: event.kind },
         });

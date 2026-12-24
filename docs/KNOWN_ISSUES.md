@@ -260,15 +260,36 @@ relays produced 97 fan-out dials in 150 s with no end in sight.
   Subscriptions that go to every read relay ride along on such a socket but do
   not keep it open, and neither do lookups once they are over. Nothing unsent is thrown away, the relay is not marked
   dropped (it is dialed again when something names it), and no other tier is
-  ever closed for being idle. A transient relay we AUTH to is not closed
-  either: each new connection to it costs a signature, and a browser extension
-  asks the person for every one.
+  ever closed for being idle. The search relay is not closed either once we AUTH
+  to it: each new connection costs a signature, and a browser extension asks the
+  person for every one.
+- **No sign-in where nobody chose the relay.** A transient relay, the search relay
+  aside, gets no answer to its AUTH challenge, and the person is not asked
+  (`relayManager.isForeign`): it would learn who is reading. A read that it keeps
+  back for that (`auth-required:`) ends at once, empty. It is signed in to from the
+  moment it becomes a relay of the person's own: one in their relay list or
+  message inbox, the host or a mirror of a space they are in (`pinRelay`, at login
+  and when an admin adds one), the relay of a group they import. What it kept back
+  is asked for again then. A vote reaches a poll's relays as a wrap reaches an
+  inbox (`connectPeer`): nothing else of the person's goes there.
 - **A relay that asked for AUTH is remembered** for the session. Its next
   connection holds the REQs until the AUTH is answered, so the first one is not
   spent on a relay that hides what we may read. A space's REQ (`#h`) that did
-  go out before the AUTH is sent again after it. The signer is asked once per
-  challenge at a time, however many reads the relay refuses meanwhile, and
-  again only if no signature came.
+  go out before the AUTH is sent again after it. The signer gets one question
+  per relay at a time, however many reads the relay refuses and however many
+  challenges it sends meanwhile, and three at most on one connection. After a
+  no nothing is asked any more, and nothing is held.
+- **Few relays per post, and for all posts together.** For what its text refers
+  to, a post gets six, three for one reference (`parseContent`), and one more for
+  the note it quotes in a tag. Embeds and the votes of a poll load by themselves,
+  so all of them together keep twelve connections open to such relays
+  (`relayManager.dialNamed`): one that nothing uses any more makes room, and with
+  none the relay is not asked and nobody waits for it. What the person opens (a
+  profile, an article, a note) is always dialed.
+- **Six of a longer list.** Of an author's write relays, a poll's relays and a
+  recipient's message relays the app uses six: connected ones first, dead ones
+  last, picked again on each visit or message (`pickNamedRelays`). A space has six
+  mirrors at most.
 - A group-import preview dials its relay as transient and hangs up when the
   dialog closes without a join (`relayManager.release`).
 
@@ -286,7 +307,8 @@ then silently went back to "Load more".
 **Shipped:**
 - **"Load more" is the top class** (`page`; `groupSubscriptions.ts`,
   `fetchPage`, and older notes on the profile page), so on a full relay it takes
-  a slot from a lookup or a background sub and gives it back when it closes. The
+  a slot from a lookup or a background sub and gives it back once that relay has
+  answered, however long the others take. The
   classes and who yields to whom are in #8. Refreshes (including the automatic
   first fetch of a feed) rank as the view on screen, one below, so they cannot
   crowd it out.
@@ -357,8 +379,8 @@ says otherwise:
 | `background` | everything else, live reactions and poll votes among it | takes a slot from a lookup, but leaves lookups two |
 | `lookup` | one-shot fetches: reaction history, profiles, quotes, follow lists | takes turns, see below |
 
-- **No starvation.** A lookup the relay has answered (EOSE) is the first to
-  yield, and one that closes passes its slot to the next, so lookups move
+- **No starvation.** A lookup or page the relay has answered (EOSE) is the first
+  to yield, and a lookup that closes passes its slot to the next, so lookups move
   through a slot one after the other. When higher classes
   fill the relay, up to two settled background subs lend their slots to
   lookups; if only alerts and views are live, an alert lends one, at most every

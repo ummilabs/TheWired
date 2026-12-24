@@ -27,4 +27,5 @@ export * from "./nostr/reactions";
 export * from "./nostr/profileSettings";
 export * from "./nostr/profileShowcase";
 export * from "./listenTogether";
+export * from "./voice/identity";
 export * from "./media";

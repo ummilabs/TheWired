@@ -119,15 +119,19 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     expect(onAuth).toHaveBeenCalledTimes(3);
   });
 
-  it("answers a new challenge while the signature for the old one is still open", async () => {
+  it("asks about a new challenge once the question about the old one is answered", async () => {
     const { ws, onAuth } = connect();
-    const next = await onAuth("chal-new");
+    const [old, next] = [await onAuth("chal-old"), await onAuth("chal-new")];
     onAuth.mockClear();
-    onAuth.mockImplementationOnce(() => new Promise(() => {}));
+    let answer!: (e: typeof old) => void;
+    onAuth.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
     ws.receive(["AUTH", "chal-old"]);
-    onAuth.mockResolvedValueOnce(next);
+    ws.receive(["AUTH", "chal-mid"]);
     ws.receive(["AUTH", "chal-new"]);
+    expect(onAuth).toHaveBeenCalledTimes(1); // one prompt on screen
+    answer(old);
     await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth.mock.calls.map(([challenge]) => challenge)).toEqual(["chal-old", "chal-new"]);
     expect(ws.frames().filter((f) => f[0] === "AUTH")).toEqual([["AUTH", next]]);
   });
 

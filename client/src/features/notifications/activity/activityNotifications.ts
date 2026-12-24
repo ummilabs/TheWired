@@ -25,7 +25,7 @@ import { displayNameOf, previewText } from "./preview";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { loadSettings } from "@/features/settings/appSettingsStore";
 import { coveredText } from "@/lib/content/contentWarning";
-import { verifyZapToMe, type VerifiedZap } from "./zapGate";
+import { verifyZap, type VerifiedZap } from "@/lib/lightning/verifiedZap";
 import {
   firstPublishedAt,
   isNotNews,
@@ -237,7 +237,7 @@ export function zapNotification(event: NostrEvent, zap: VerifiedZap, win: FeedWi
     // The zapper is the signer of the request, never the receipt's author.
     actorPubkey: zap.zapper,
     noteId: zap.noteId,
-    detail: zap.sats.toLocaleString("en-US"),
+    detail: Math.floor(zap.msat / 1000).toLocaleString("en-US"),
     body: previewText(zap.comment, 80),
   };
 }
@@ -365,7 +365,7 @@ export function replayEarly(pubkey: string): void {
 }
 
 async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promise<void> {
-  const verdict = await verifyZapToMe(event, me);
+  const verdict = await verifyZap(event, me);
   // The account may have changed while the provider was asked.
   const win = feedWindowFor(me);
   if (!win || store.getState().identity.pubkey !== me) return;
@@ -373,9 +373,8 @@ async function judgeZap(event: NostrEvent, me: string, firstSeen: number): Promi
     hold(event, firstSeen);
     return;
   }
-  // The receipt is my provider's; the person behind the zap is the zapper
-  // (a key may be written in either case; the mute list holds lowercase).
-  if (!verdict || isMuted(verdict.zapper.toLowerCase())) return;
+  // The receipt is my provider's; the person behind the zap is the zapper.
+  if (!verdict || verdict.zapper === me || isMuted(verdict.zapper)) return;
   if (allowed("zap", store.getState().notifications.preferences)) {
     raise(zapNotification(event, verdict, win), event, win);
   }

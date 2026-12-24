@@ -24,6 +24,9 @@ export interface UploadedAttachment {
   result: BlossomUploadResult | null;
   status: "uploading" | "done" | "error";
   error?: string;
+  /** A dropped file that could not be read. `file` has only its name, and is
+   *  never uploaded. */
+  unreadable?: boolean;
   /** Local object URL for preview */
   previewUrl: string;
   /** Set when uploaded encrypted (DMs): the kind-15 metadata to send.
@@ -58,6 +61,8 @@ async function uploadEncrypted(
   };
   return { result, dmFile };
 }
+
+const newId = () => `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
 const MAX_FILE_SIZE = 100 * 1024 * 1024; // 100MB
 
@@ -213,7 +218,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
         }
         if (divertRef.current?.(file)) continue;
 
-        const id = `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const id = newId();
         const previewUrl = URL.createObjectURL(file);
         const attachment: UploadedAttachment = {
           id,
@@ -229,6 +234,15 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     },
     [startUpload],
   );
+
+  /** Show a dropped file that could not be read among the others, with the reason. */
+  const addUnreadable = useCallback((file: File, error: string) => {
+    const contextKey = uploadContextKey(contextRef.current);
+    setAttachments((prev) => [
+      ...prev,
+      { id: newId(), file, result: null, status: "error", error, unreadable: true, previewUrl: "", contextKey },
+    ]);
+  }, []);
 
   /** Remove attachments uploaded under a context other than the current one. */
   const dropStaleAttachments = useCallback(() => {
@@ -250,7 +264,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   const reuploadStaleAttachments = useCallback(() => {
     const key = uploadContextKey(contextRef.current);
     for (const a of attachmentsRef.current) {
-      if (a.contextKey !== key) startUpload(a.id, a.file, a.previewUrl);
+      if (a.contextKey !== key && !a.unreadable) startUpload(a.id, a.file, a.previewUrl);
     }
   }, [startUpload]);
 
@@ -258,7 +272,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   const retryAttachment = useCallback(
     (id: string) => {
       const a = attachmentsRef.current.find((x) => x.id === id);
-      if (a && a.status !== "uploading") startUpload(a.id, a.file, a.previewUrl);
+      if (a && a.status !== "uploading" && !a.unreadable) startUpload(a.id, a.file, a.previewUrl);
     },
     [startUpload],
   );
@@ -303,24 +317,25 @@ export function useFileUpload(opts: UseFileUploadOptions) {
             const paths: string[] = payload.paths;
             if (!paths.length) return;
 
-            try {
-              const { readFile } = await import("@tauri-apps/plugin-fs");
-              const files: File[] = [];
-              for (const path of paths) {
-                const name = path.split(/[\\/]/).pop() || "file";
-                const ext = name.split(".").pop()?.toLowerCase() ?? "";
-                if (!(ext in EXT_TO_MIME)) continue;
+            const { invoke } = await import("@tauri-apps/api/core");
+            const files: File[] = [];
+            for (const path of paths) {
+              const name = path.split(/[\\/]/).pop() || "file";
+              const ext = name.split(".").pop()?.toLowerCase() ?? "";
+              if (!(ext in EXT_TO_MIME)) continue;
+              const type = EXT_TO_MIME[ext];
 
-                const data = await readFile(path);
-                const file = new File([data], name, { type: EXT_TO_MIME[ext] });
-                if (file.size <= MAX_FILE_SIZE) {
-                  files.push(file);
-                }
+              try {
+                // Reads only what was dropped, once (dropped_files.rs).
+                // The bytes come as a list where the webview cannot pass a buffer.
+                const data = await invoke<ArrayBuffer | number[]>("dropped_file_read", { path });
+                files.push(new File([Array.isArray(data) ? Uint8Array.from(data) : data], name, { type }));
+              } catch (reason) {
+                // One unreadable file does not cost the person the others.
+                if (!cancelled) addUnreadable(new File([], name, { type }), String(reason));
               }
-              if (files.length && !cancelled) addFiles(files);
-            } catch (err) {
-              console.error("[Upload] Tauri file read failed:", err);
             }
+            if (files.length && !cancelled) addFiles(files);
           }
         });
 
@@ -337,7 +352,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
       cancelled = true;
       unlisten?.();
     };
-  }, [addFiles]);
+  }, [addFiles, addUnreadable]);
 
   // ---- HTML5 drag-and-drop ----
   useEffect(() => {

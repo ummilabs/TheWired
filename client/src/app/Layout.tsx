@@ -6,7 +6,7 @@ import { TopBar } from "../components/layout/TopBar";
 import { ThemeBackground } from "../components/layout/ThemeBackground";
 import { UserPopoverProvider } from "../features/profile/UserPopoverContext";
 import { WalletProvider } from "../features/wallet/WalletProvider";
-import { AIProvider } from "../features/ai/AIProvider";
+import { AIRoot } from "../features/ai/AIRoot";
 import { IncomingCallBanner } from "../features/calling/IncomingCallBanner";
 import { CallNotice } from "../features/calling/CallNotice";
 import { useAppSelector } from "../store/hooks";
@@ -78,7 +78,7 @@ export function Layout() {
   return (
     <WalletProvider>
       <UserPopoverProvider>
-      <AIProvider />
+      <AIRoot />
       <ThemeBackground />
       <div className="flex h-screen flex-col overflow-hidden bg-background">
         <TopBar

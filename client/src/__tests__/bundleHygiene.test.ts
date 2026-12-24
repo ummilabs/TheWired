@@ -201,12 +201,47 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("nostr-tools is imported by subpath", () => {
+  // The package root is one built file that the bundler cannot take apart. A
+  // single import from it ships all of it, next to the parts that already came
+  // in through their subpaths.
+  it("nothing imports a value from the package root", () => {
+    const isRoot = (s: string) => s === "nostr-tools";
+    expect(offenders(isRoot, () => false)).toEqual([]);
+    expect(dynamicOffenders(isRoot, () => false)).toEqual([]);
+  });
+});
+
 describe("the HTTP plugin stays out of the startup bundle", () => {
   // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
   // their first request long after startup, and load it with import() then.
   // One static import anywhere puts it back in the `vendor` chunk.
   it("@tauri-apps/plugin-http is never imported statically", () => {
     expect(offenders((s) => s === "@tauri-apps/plugin-http", () => false)).toEqual([]);
+  });
+});
+
+describe("a lazy chunk that failed to load can be loaded again", () => {
+  // React keeps a rejected import for good: the view behind it stays broken
+  // until the app is restarted. `lazyWithRetry`, and `lazyView` / `lazyModal`
+  // on top of it, import again when a boundary is retried.
+  it("nothing but lazyWithRetry uses React's own lazy()", () => {
+    const using = FILES.filter(({ rel, text }) => {
+      if (rel === "lib/lazyWithRetry.tsx") return false;
+      return (
+        /\bReact\.lazy\s*[(<]/.test(text) ||
+        staticValueImports(text).some(({ spec, statement }) => spec === "react" && /\blazy\b/.test(statement))
+      );
+    });
+    expect(using.map((file) => file.rel)).toEqual([]);
+  });
+});
+
+describe("the AI engine stays out of the startup bundle", () => {
+  // AIProvider brings the engine, its tools and the key handling with it.
+  // AIRoot (in the shell) loads it once AI is on.
+  it("nothing imports AIProvider statically", () => {
+    expect(offenders((s) => /(^|\/)AIProvider$/.test(s), () => false)).toEqual([]);
   });
 });
 
@@ -228,7 +263,7 @@ describe("the OS notification layer stays out of the startup bundle", () => {
   it("the hooks are imported statically only by OsIntegration", () => {
     expect(
       offenders(
-        (s) => /(^|\/)useOs(Badge|NotificationClicks)$/.test(s),
+        (s) => /(^|\/)use(OsBadge|OsNotificationClicks|OpenedLinks)$/.test(s),
         (rel) => rel === "features/notifications/OsIntegration.tsx",
       ),
     ).toEqual([]);
@@ -352,7 +387,9 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+    // clearOldPresence borrows the relay read, and is a lazy chunk itself (below).
+    const borrows = "features/voice/clearOldPresence.ts";
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === borrows)).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -365,6 +402,17 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("taking back old voice presence stays out of the startup bundle", () => {
+  const isIt = (s: string) => /(^|\/)clearOldPresence$/.test(s);
+
+  it("is loaded only by the sign-in flow, with import()", () => {
+    expect(offenders(isIt, () => false)).toEqual([]);
+    expect(dynamicOffenders(isIt, () => false)).toEqual([
+      'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
+    ]);
   });
 });
 
@@ -471,6 +519,28 @@ describe("project notices stay out of the startup bundle", () => {
     for (const file of FILES.filter((f) => CHUNK(f.rel))) {
       expect(file.text, file.rel).not.toMatch(/addNotification|notificationSlice|osNotify|osBadge/);
     }
+  });
+});
+
+describe("the wallet and zap code stays out of the startup bundle", () => {
+  // The provider in the shell loads the connections (WalletSession) and the
+  // dialog (ZapModal), the event pipeline loads the receipt check with the first
+  // receipt. The settings tab is itself a lazy route.
+  const isWalletCode = (s: string) =>
+    /(^|\/)(lightning\/\w+|WalletSession|ZapModal|walletManager|zapPayments|useWallet)$/.test(s);
+  const LAZY = (rel: string) =>
+    isWalletCode(rel.replace(/\.tsx?$/, "")) ||
+    rel.startsWith("features/notifications/activity/") ||
+    rel === "features/settings/WalletSettingsTab.tsx";
+
+  it("nothing outside the lazy pieces imports it statically", () => {
+    expect(offenders(isWalletCode, LAZY)).toEqual([]);
+  });
+
+  it("it is loaded by the wallet provider and the event pipeline only", () => {
+    const loaders = new Set(["features/wallet/WalletProvider.tsx", "lib/nostr/pipeline/indexEvent.ts"]);
+    expect(dynamicOffenders(isWalletCode, (rel) => loaders.has(rel))).toEqual([]);
+    expect(dynamicOffenders(isWalletCode, () => false).length).toBeGreaterThan(0);
   });
 });
 

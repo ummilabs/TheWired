@@ -16,6 +16,7 @@ import { startTranscodeWorker } from "./workers/transcodeWorker.js";
 import { closeTranscodeQueue } from "./lib/queue.js";
 import { musicService } from "./services/musicService.js";
 import { startAccountDeletionWorker } from "./workers/accountDeletionWorker.js";
+import { startTemporaryChannelSweep } from "./workers/temporaryChannelSweep.js";
 import { parseMetricsAddr, startMetricsServer } from "./metricsServer.js";
 import { startMetricsSampler } from "./workers/metricsSampler.js";
 
@@ -67,6 +68,8 @@ async function main() {
   run("discovery scores", startDiscoveryScoreComputer());
   // Finishes account deletions a failed step or a crash left pending.
   run("account deletions", startAccountDeletionWorker());
+  // Removes temporary voice channels nobody is in any more.
+  run("temporary channels", startTemporaryChannelSweep());
 
   // Internal Prometheus listener + the sampler that keeps its pull-style
   // gauges fresh. Off unless METRICS_ADDR is set.

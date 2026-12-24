@@ -87,6 +87,17 @@ describe("gift wrap round trip", () => {
     expect(Math.abs(dm.createdAt - now)).toBeLessThanOrEqual(5);
   });
 
+  it("draws those timestamps from the secure generator", async () => {
+    const guessable = vi.spyOn(Math, "random");
+    try {
+      const { wrap } = await createGiftWrappedDM(ctxOf(makeTestIdentity()), "when?", makeTestIdentity().pubkey);
+      expect(wrap.kind).toBe(KIND_GIFT_WRAP);
+      expect(guessable).not.toHaveBeenCalled();
+    } finally {
+      guessable.mockRestore();
+    }
+  });
+
   it("a third party cannot unwrap (fails closed)", async () => {
     const alice = makeTestIdentity();
     const bob = makeTestIdentity();

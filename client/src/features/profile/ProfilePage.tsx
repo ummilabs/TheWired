@@ -213,15 +213,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
     setActiveTab(newTab);
   }, [activeTab, pubkey, captureScroll]);
 
-  // Reload the remembered tab when the pubkey changes (the ProfilePage instance
-  // is reused across /profile/:pubkey navigations).
-  const tabPubkeyRef = useRef(pubkey);
-  useEffect(() => {
-    if (tabPubkeyRef.current === pubkey) return;
-    tabPubkeyRef.current = pubkey;
-    setActiveTab(readProfileView(pubkey)?.activeTab ?? "notes");
-  }, [pubkey]);
-
   // Scroll restoration is handled by useAnchoredScrollRestore above (anchor-based,
   // re-pins as media loads) — see containerRef on the scroll container below.
 

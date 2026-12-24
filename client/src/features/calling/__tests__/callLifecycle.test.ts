@@ -189,6 +189,20 @@ describe("outgoing call", () => {
     expect(call()!.connectedAt).toBeTypeOf("number");
   });
 
+  // Call tokens only ever carry the bare pubkey. The rule for reading an
+  // identity has no exceptions all the same (docs/VOICE_CONTRACT.md).
+  it("knows the partner by the person in the identity, whatever device it names", async () => {
+    await initiateCall(PARTNER, "audio");
+    listener().onParticipantConnected?.(`${STRANGER}:phone`);
+    expect(call()!.state).toBe("ringing");
+    listener().onParticipantConnected?.(`${PARTNER}:phone`);
+    expect(call()!.state).toBe("active");
+
+    listener().onParticipantEncryption?.(`${PARTNER}:phone`, false);
+    await vi.waitFor(() => expect(call()).toBeNull());
+    expect(store.getState().call.notice).toMatchObject({ kind: "peer_outdated", pubkey: PARTNER });
+  });
+
   it("refuses to start a second call while one is active", async () => {
     await initiateCall(PARTNER, "audio");
     await expect(initiateCall(PARTNER_B, "audio")).rejects.toThrow(/already/i);
@@ -565,6 +579,16 @@ describe("answering", () => {
     expect(c.roomId).toHaveLength(64);
     expect(h.fetchToken).toHaveBeenCalledWith(PARTNER, c.roomId);
     expect(c.state).toBe("active");
+  });
+
+  it("finds the caller there from another device too, and ends when they leave", async () => {
+    seedIncoming("audio");
+    store.dispatch(acceptCall());
+    h.remoteParticipants.set(`${PARTNER}:desktop`, {});
+    await answerCall();
+    expect(call()!.state).toBe("active");
+    listener().onParticipantDisconnected?.(`${PARTNER}:desktop`);
+    await vi.waitFor(() => expect(call()).toBeNull());
   });
 
   it("waits in connecting until the caller appears", async () => {

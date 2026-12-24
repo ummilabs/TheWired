@@ -3,7 +3,6 @@ import { EVENT_KINDS } from "../../../types/nostr";
 import type { UnknownAction } from "@reduxjs/toolkit";
 import { addEvent, addEvents, indexChatMessage, indexReel, indexLongForm, indexLiveStream, indexNote, indexSpaceFeed, indexMusicTrack, indexMusicAlbum, indexReply, indexRepost, indexRepostByAuthor, indexQuote, removeManyEvents, indexNotes, indexReplies, indexReposts, indexRepostsByAuthor, indexQuotes, indexChatMessages, indexReels, indexLongForms, indexLiveStreams, indexMusicTracks, indexMusicAlbums, indexSpaceFeeds } from "../../../store/slices/eventsSlice";
 import { addReaction, addReactions, type ReactionInput } from "../../../store/slices/reactionsSlice";
-import { addZap, addZaps, type ZapInput } from "../../../store/slices/zapsSlice";
 import { addPollVote, addPollVotes, type PollVoteInput } from "../../../store/slices/pollsSlice";
 import { incrementEventCount, incrementCounts } from "../../../store/slices/relaysSlice";
 import { trackFeedTimestamp, trackFeedTimestamps } from "../../../store/slices/feedSlice";
@@ -39,7 +38,6 @@ export function createBatching(ctx: PipelineContext) {
     counts: Record<string, number>;
     notes: { pubkey: string; eventId: string }[];
     reactions: ReactionInput[];
-    zaps: ZapInput[];
     pollVotes: PollVoteInput[];
     replies: { parentEventId: string; eventId: string }[];
     reposts: { targetEventId: string; eventId: string }[];
@@ -57,7 +55,7 @@ export function createBatching(ctx: PipelineContext) {
 
   function emptyBuffer(): PipelineBuffer {
     return {
-      events: [], counts: {}, notes: [], reactions: [], zaps: [], pollVotes: [], replies: [],
+      events: [], counts: {}, notes: [], reactions: [], pollVotes: [], replies: [],
       reposts: [], repostsByAuthor: [], quotes: [], chatMessages: [], reels: [], longform: [],
       liveStreams: [], musicTracks: [], musicAlbums: [], spaceFeeds: [], feedTimestamps: [],
     };
@@ -84,7 +82,6 @@ export function createBatching(ctx: PipelineContext) {
     }
     if (indexNote.match(action)) { buf.notes.push(action.payload); return; }
     if (addReaction.match(action)) { buf.reactions.push(action.payload); return; }
-    if (addZap.match(action)) { buf.zaps.push(action.payload); return; }
     if (addPollVote.match(action)) { buf.pollVotes.push(action.payload); return; }
     if (indexReply.match(action)) { buf.replies.push(action.payload); return; }
     if (indexRepost.match(action)) { buf.reposts.push(action.payload); return; }
@@ -104,7 +101,7 @@ export function createBatching(ctx: PipelineContext) {
   function bufferHasData(b: PipelineBuffer): boolean {
     return (
       b.events.length > 0 || b.notes.length > 0 || b.reactions.length > 0 ||
-      b.zaps.length > 0 || b.pollVotes.length > 0 ||
+      b.pollVotes.length > 0 ||
       b.replies.length > 0 || b.reposts.length > 0 || b.repostsByAuthor.length > 0 ||
       b.quotes.length > 0 || b.chatMessages.length > 0 || b.reels.length > 0 ||
       b.longform.length > 0 || b.liveStreams.length > 0 || b.musicTracks.length > 0 ||
@@ -186,7 +183,6 @@ export function createBatching(ctx: PipelineContext) {
     if (Object.keys(b.counts).length) dispatch(incrementCounts(b.counts));
     if (b.notes.length) dispatch(indexNotes(b.notes));
     if (b.reactions.length) dispatch(addReactions(b.reactions));
-    if (b.zaps.length) dispatch(addZaps(b.zaps));
     if (b.pollVotes.length) dispatch(addPollVotes(b.pollVotes));
     if (b.replies.length) dispatch(indexReplies(b.replies));
     if (b.reposts.length) dispatch(indexReposts(b.reposts));
