@@ -44,6 +44,9 @@ const PARK_ACK_WINDOW_MS = 10_000;
 /** Wedge-safety: if a challenged relay never completes AUTH (signer offline),
  *  release held REQs after this long so subscriptions don't hang forever. */
 const AUTH_WEDGE_MS = 3000;
+/** The signer could not be reached, so nobody was asked to sign in: when to
+ *  try the same challenge again. */
+const AUTH_RETRY_MS = 30_000;
 
 /** Max times a sub is re-deferred after a server CLOSED "too many subscriptions"
  *  before we give up — bounds the retry even if a relay's real cap is below ours. */
@@ -54,7 +57,7 @@ const MAX_CLOSED_RETRIES = 3;
 const MAX_RETRYABLE_CLOSED = 5;
 const RETRYABLE_CLOSED_BASE_MS = 1_000;
 const RETRYABLE_CLOSED_MAX_MS = 30_000;
-const RETRYABLE_CLOSED_RE = /^(rate-limited|error)\s*:/i;
+const RETRYABLE_CLOSED_RE = /^(rate-limited|error|auth-required)\s*:/i;
 
 interface NegSession {
   neg: Negentropy;
@@ -159,15 +162,20 @@ export class RelayConnection {
   // when an `onAuth` handler exists AND the relay has challenged before, so
   // non-AUTH relays (and tests without onAuth) pay nothing.
   private reqGate: "open" | "holding" = "open";
-  private heldReqs = new Map<string, NostrFilter[]>();
+  /** Subs whose REQ goes out once we are signed in: held by the gate, or
+   *  refused with `auth-required:` while it was open. */
+  private heldReqs = new Set<string>();
   private everChallenged = false;
   private authWedgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private authRetryTimer?: ReturnType<typeof setTimeout>;
   /** The challenge the signer is working on, and whether it was asked for
    *  again meanwhile (see tryAuth). */
   private signingChallenge: string | null = null;
   private authAskedAgain = false;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
+  /** The last socket to open got an AUTH from us. */
+  signedIn = false;
 
   // ── NIP-77 negentropy sessions (docs/DM_WIRE_CONTRACT.md §7.5) ──
   private negSessions = new Map<string, NegSession>();
@@ -271,6 +279,7 @@ export class RelayConnection {
       }, RECONNECT.STABLE_AFTER);
       // Hold REQs until AUTH if this relay is known to require it (see reqGate).
       this.learnedCap = Infinity;
+      this.signedIn = false;
       this.maybeBeginAuthHold();
       this.flushQueue();
       // Re-send our own subs BEFORE announcing "connected": the status callback
@@ -438,12 +447,14 @@ export class RelayConnection {
   /** Send a REQ, or hold it if the AUTH gate is engaged (see reqGate). */
   private sendReq(subId: string, filters: NostrFilter[]): void {
     if (this.reqGate === "holding") {
-      this.heldReqs.set(subId, filters); // last filters win; dedup by subId
+      this.heldReqs.add(subId);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       log.debug(`${this.shortUrl} REQ ${subId}`, filters);
       this.ws.send(JSON.stringify(["REQ", subId, ...filters]));
+      this.heldReqs.delete(subId);
+      this.clearReqRetry(subId);
       this.reqSent.add(subId);
       this.onWire.set(subId, this.onWire.size + (this.onWire.has(subId) ? 0 : 1));
     }
@@ -457,29 +468,24 @@ export class RelayConnection {
       this.reqGate = "open";
       return;
     }
-    this.holdReqs();
-  }
-
-  private holdReqs(): void {
     this.reqGate = "holding";
-    if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
-    this.authWedgeTimer = setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
+    this.startAuthWedge();
   }
 
-  /** Open the gate and flush any held REQs (on AUTH success or the wedge timeout). */
+  /** From here on, held REQs wait for the relay's OK no longer than this. */
+  private startAuthWedge(): void {
+    this.authWedgeTimer ??= setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
+  }
+
+  /** Open the gate and flush any held REQs: signed in, or no point in waiting
+   *  (no AUTH is coming, or its OK is overdue). */
   private releaseReqGate(): void {
-    if (this.reqGate === "open") return;
     this.reqGate = "open";
     if (this.authWedgeTimer) {
       clearTimeout(this.authWedgeTimer);
       this.authWedgeTimer = null;
     }
-    const held = [...this.heldReqs];
-    this.heldReqs.clear();
-    for (const [subId, filters] of held) {
-      // A sub may have been closed while held.
-      if (this.subscriptions.has(subId)) this.sendReq(subId, filters);
-    }
+    for (const subId of [...this.heldReqs]) this.sendReq(subId, this.subscriptions.get(subId)!);
     this.settle();
   }
 
@@ -495,7 +501,8 @@ export class RelayConnection {
    *
    *  One signature per challenge at a time: a bunker or an extension can take
    *  a minute, and every read the relay refuses until then ends up here. A
-   *  call made meanwhile counts only if that signature never comes. */
+   *  call made meanwhile counts only if that signature never comes. Whether
+   *  the person may be asked again is for `onAuth` to decide (relayManager). */
   tryAuth(): void {
     const challenge = this.pendingAuthChallenge;
     const wsOpen = this.ws?.readyState === WebSocket.OPEN;
@@ -512,7 +519,9 @@ export class RelayConnection {
     this.onAuth(challenge, this.url).then((signedEvent) => {
       if (!signedEvent) {
         // Common during cold-start: relay challenged before signer is ready.
-        // Subsequent replayAuth call (post-login) will succeed.
+        // Subsequent replayAuth call (post-login) will succeed. Or the person
+        // declined. No AUTH is coming either way, so nothing waits for it.
+        if (this.reqGate === "holding") this.releaseReqGate();
         return;
       }
       if (this.ws?.readyState !== WebSocket.OPEN) {
@@ -526,10 +535,14 @@ export class RelayConnection {
       }
       this.ws.send(JSON.stringify(["AUTH", signedEvent]));
       this.pendingAuthChallenge = null;
+      this.signedIn = true;
       // Remember the AUTH event id so the matching OK releases the REQ gate.
       this.lastAuthEventId = signedEvent.id;
+      this.startAuthWedge(); // not every relay sends that OK
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
+      clearTimeout(this.authRetryTimer);
+      this.authRetryTimer = setTimeout(() => this.tryAuth(), AUTH_RETRY_MS);
     }).finally(() => {
       if (this.signingChallenge !== challenge) return; // a newer one took over
       this.signingChallenge = null;
@@ -618,6 +631,8 @@ export class RelayConnection {
   /** Queue a sub without a slot behind (or, `first`, ahead of) its own rank. */
   private enqueue(subId: string, first = false): void {
     if (this.waiting.includes(subId)) return;
+    this.heldReqs.delete(subId);
+    this.clearReqRetry(subId);
     const r = this.rank(subId);
     const at = this.waiting.findIndex((id) => (first ? this.rank(id) >= r : this.rank(id) > r));
     this.waiting.splice(at === -1 ? this.waiting.length : at, 0, subId);
@@ -681,7 +696,6 @@ export class RelayConnection {
     }
     this.parked.add(subId);
     this.pendingEOSE.delete(subId);
-    this.clearReqRetry(subId);
     this.enqueue(subId, true);
   }
 
@@ -918,15 +932,19 @@ export class RelayConnection {
         // the retry waits for a slot that exists.
         // MAX_CLOSED_RETRIES bounds it all the same.
         // NIP-42 `auth-required:` (e.g. a kind-1059 REQ sent before AUTH
-        // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked,
-        // hold it until the AUTH OK (or the wedge timeout) and re-send it.
+        // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked and
+        // re-send it after the AUTH OK. Until somebody signs, which may be
+        // never, the relay would only refuse it again.
         if (/^auth-required/i.test(reason) && this.subscriptions.has(subId)) {
           this.everChallenged = true;
           this.pendingEOSE.delete(subId);
-          this.heldReqs.set(subId, this.subscriptions.get(subId)!);
-          if (this.reqGate !== "holding") this.holdReqs();
-          this.tryAuth();
-          break;
+          this.heldReqs.add(subId);
+          if (this.pendingAuthChallenge) {
+            this.tryAuth();
+            break;
+          }
+          // No challenge to answer (signed already, or none came yet): the
+          // bounded retry below.
         }
         if (/too many subscriptions/i.test(reason) && this.subscriptions.has(subId)) {
           const tries = (this.closedRetries.get(subId) ?? 0) + 1;
@@ -946,7 +964,8 @@ export class RelayConnection {
           // out of retries → fall through and drop it
         }
         // `rate-limited:` / `error:` (§7.7; checked after the cap case, whose
-        // text is `error: too many subscriptions`): the REQ was not registered and the
+        // text is `error: too many subscriptions`), or `auth-required:` with
+        // nothing left to sign: the REQ was not registered and the
         // relay is asking for it again later, not refusing it. Keep the sub
         // tracked and re-REQ with backoff (bounded); EOSE resets the counter.
         if (
