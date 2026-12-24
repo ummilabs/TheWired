@@ -80,9 +80,6 @@ const CHECKS_PER_TURN = 5;
  * receipt, in the window: a receipt that repeats somebody's request, today's or
  * last year's, adds nothing. Zaps without a name (their request is signed with
  * a throwaway key) are never from somebody the relay knows, and do not count.
- *
- * The receipt itself is taken as it is. Whether the wallet service of the
- * person who was zapped signed it can only be asked there.
  */
 export async function readZaps({ since, now }: Window): Promise<Zap[]> {
   const receipts = (await db.execute(

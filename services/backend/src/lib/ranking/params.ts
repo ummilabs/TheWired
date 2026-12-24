@@ -9,11 +9,8 @@
  *  - Nobody fills a list alone, however busy or popular they are.
  */
 
-/**
- * A person counts once our relay has known them this long. A crowd of keys made
- * for the occasion then moves nothing, and one prepared in advance has to be
- * kept for days first.
- */
+/** A person counts once our relay has known them this long, so a crowd of keys
+ *  made for the occasion moves nothing. */
 export const ESTABLISHED_AFTER_HOURS = 72;
 
 export const TRENDING = {
@@ -27,11 +24,8 @@ export const TRENDING = {
    * and played beats one that is loud in a single way.
    */
   points: { zap: 10, comment: 5, repost: 4, reaction: 3, play: 2 },
-  /**
-   * The amount adds log2(1 + sats / unit) points, and what one person paid
-   * counts up to a limit: a receipt can be forged, a crowd of established
-   * payers is harder.
-   */
+  /** The amount adds log2(1 + sats / unit) points. What one person paid counts
+   *  up to a limit: one deep pocket is still one person. */
   sats: { unit: 21, perPerson: 10_000 },
   /** Age takes points away: 1 / (1 + age / scale)^power. */
   age: { scaleHours: 24, power: 1.5 },
