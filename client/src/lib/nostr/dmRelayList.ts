@@ -88,6 +88,7 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
     const subId = relayManager.subscribe({
       filters: [{ kinds: [10050], authors: [pubkey], limit: 1 }],
       relayUrls: BOOTSTRAP_RELAYS,
+      priority: "alert",
       onEvent: (event) => {
         if (!bestEvent || event.created_at > bestEvent.created_at) {
           bestEvent = event;
@@ -135,7 +136,11 @@ export async function getDMRelaysForPublish(
   // The platform relay always gets a copy, even when the recipient's list
   // omits it: our push pipeline only ingests wraps from it, and it is the relay
   // that AUTH-gates wraps to their recipient (docs/DM_WIRE_CONTRACT.md §7, §8).
-  const relays = [...new Set([...inbox, APP_RELAY_URL])];
+  // A relay of theirs that refused a wrap in a way that will repeat is left
+  // out, unless that would leave none of their own: then the send must fail
+  // where the person can see it.
+  const taking = inbox.filter((url) => url === APP_RELAY_URL || !relayManager.refusesWraps(url, recipientPubkey));
+  const relays = [...new Set([...(taking.length > 0 ? taking : inbox), APP_RELAY_URL])];
 
   // Dial what isn't connected yet (APP_RELAY is normally already up; dialing
   // it again is a no-op). A relay only the recipient's list names is dialed

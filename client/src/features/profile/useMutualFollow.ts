@@ -60,6 +60,7 @@ export function useMutualFollow(pubkey: string): MutualFollowState {
         { kinds: [EVENT_KINDS.FOLLOW_LIST], authors: [pubkey], limit: 1 },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
       onEvent: (event) => {
         if (cancelled || event.pubkey !== pubkey) return;
         const followsPubkeys = event.tags
