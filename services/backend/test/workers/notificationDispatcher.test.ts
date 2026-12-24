@@ -36,10 +36,13 @@ import {
   DM_SEND_GATE_SEC,
   housekeeping,
   HOUSEKEEPING_KEY,
+  MAX_ATTEMPTS,
   pollReceiptsOnce,
   QUEUE_TTL_MS,
   RECEIPT_DELAY_MS,
   requestDispatchSoon,
+  RETRY_BASE_MS,
+  retryDelayMs,
   startNotificationDispatcher,
   TICKETS_KEY,
 } from "../../src/workers/notificationDispatcher.js";
@@ -78,6 +81,8 @@ async function until(cond: () => Promise<boolean> | boolean, timeoutMs = 4000): 
   }
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The clock `ms` from now: past a retry's wait, or a lapsed send window. */
+const later = (ms: number) => () => Date.now() + ms;
 
 /** A queued dm row as the planner writes it, `ageMs` old. */
 function dmRow(wrapId: string, ageMs = 0, pubkey = LUNA.pubkey) {
@@ -186,7 +191,7 @@ describe("dispatchOnce", () => {
   it("expires stale rows unsent and gives up after MAX_ATTEMPTS", async () => {
     await device();
     await seed({ createdAt: new Date(Date.now() - QUEUE_TTL_MS - 1000) });
-    await seed({ attempts: 3 });
+    await seed({ attempts: MAX_ATTEMPTS });
     const { sender, sent } = fakeSender();
     const stats = await dispatchOnce({ sender });
     expect(stats.expired).toBe(2);
@@ -324,7 +329,7 @@ describe("dispatchOnce", () => {
     // The window lapses: the two that waited go out as one.
     await getRedis().del(gate);
     const third = fakeSender();
-    await dispatchOnce({ sender: third.sender });
+    await dispatchOnce({ sender: third.sender, now: later(GROUP_SEND_GATE_SEC * 1000) });
     expect(third.sent).toHaveLength(1);
     expect(third.sent[0][0].body).toBe("nice\n+1 more");
     expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
@@ -342,7 +347,7 @@ describe("dispatchOnce", () => {
     // The retry goes out even with a window open from some other push.
     await getRedis().set(gate, "1", "EX", GROUP_SEND_GATE_SEC);
     const ok = fakeSender();
-    await dispatchOnce({ sender: ok.sender });
+    await dispatchOnce({ sender: ok.sender, now: later(RETRY_BASE_MS) });
     expect(ok.sent).toHaveLength(1);
   });
 
@@ -540,6 +545,150 @@ describe("dispatchOnce", () => {
     expect(row.attempts).toBe(1);
   });
 
+  it("a failed push waits before each retry, twice as long every time, and is given up after MAX_ATTEMPTS", async () => {
+    await device();
+    await seed();
+    let clock = Date.now();
+    const now = () => clock;
+    const down: ExpoSender = { send: vi.fn(async () => { throw new Error("503"); }), receipts: vi.fn(async () => ({})) };
+    for (let tries = 1; tries < MAX_ATTEMPTS; tries++) {
+      await dispatchOnce({ sender: down, now });
+      expect(down.send).toHaveBeenCalledTimes(tries);
+      const [row] = await rowsFor(LUNA.pubkey);
+      expect(row).toMatchObject({ sent: false, attempts: tries });
+      expect(row.nextAttemptAt!.getTime()).toBe(clock + retryDelayMs(tries));
+      // Any number of passes meanwhile (each new row asks for one) try nothing.
+      clock += retryDelayMs(tries) - 1;
+      await dispatchOnce({ sender: down, now });
+      expect(down.send).toHaveBeenCalledTimes(tries);
+      clock += 1;
+    }
+    expect([1, 2, 3, 4].map((n) => retryDelayMs(n))).toEqual([30_000, 60_000, 120_000, 240_000]);
+    // A dm starts sooner: a call invite is one, and it is over in two minutes.
+    expect([1, 2, 3, 4].map((n) => retryDelayMs(n, "dm"))).toEqual([3_000, 12_000, 48_000, 192_000]);
+    await dispatchOnce({ sender: down, now });
+    expect(down.send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    // The last failure retires it at once: no pass finds it pending again.
+    expect((await rowsFor(LUNA.pubkey))[0]).toMatchObject({ sent: true, sentAt: null });
+  });
+
+  it("a row one device took and another never did stays counted in the badge when it is given up", async () => {
+    await device(LUNA.pubkey, "ExponentPushToken[luna-phone]", new Date(Date.now() - 60_000));
+    await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]", new Date(Date.now() - 60_000));
+    await seed({ attempts: MAX_ATTEMPTS - 1, createdAt: new Date(Date.now() - 1000) });
+    const { sender } = fakeSender((m) =>
+      m.to === "ExponentPushToken[luna-tablet]"
+        ? { status: "error", message: "boom", details: { error: "MessageRateExceeded" } }
+        : { status: "ok", id: randomUUID() },
+    );
+    expect(await dispatchOnce({ sender })).toMatchObject({ sent: 0, expired: 1 });
+    const [row] = await rowsFor(LUNA.pubkey);
+    expect(row.sent).toBe(true);
+    expect(row.sentAt).not.toBeNull();
+    await seed({ collapseKey: `space:s:${LUNA.pubkey}`, type: "chat" });
+    const next = fakeSender();
+    await dispatchOnce({ sender: next.sender });
+    expect(next.sent[0].map((m) => m.badge)).toEqual([2, 2]);
+  });
+
+  it("a target that keeps failing neither turns the send window off nor re-sends to the one that works", async () => {
+    await device(LUNA.pubkey, "ExponentPushToken[luna-phone]");
+    await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]");
+    const broken = () =>
+      fakeSender((m) =>
+        m.to === "ExponentPushToken[luna-tablet]"
+          ? { status: "error", message: "boom", details: { error: "MessageRateExceeded" } }
+          : { status: "ok", id: randomUUID() },
+      );
+    await seed({ type: "reaction", title: "ana liked your note", createdAt: new Date(Date.now() - 2000) });
+    await dispatchOnce({ sender: broken().sender });
+
+    // The next like lands inside the window: it waits, although the group
+    // has a retry in it.
+    await seed({ type: "reaction", title: "ben liked your note" });
+    const second = broken();
+    expect(await dispatchOnce({ sender: second.sender })).toMatchObject({ deferred: 1 });
+    expect(second.sent).toHaveLength(0);
+
+    // Both fall due together. Each device gets what it has not had: the phone
+    // one like, the tablet two.
+    await getRedis().del(`notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`);
+    const third = fakeSender();
+    await dispatchOnce({ sender: third.sender, now: later(RETRY_BASE_MS + 1000) });
+    const bodies = Object.fromEntries(third.sent[0].map((m) => [m.to, m.body]));
+    expect(bodies).toEqual({
+      "ExponentPushToken[luna-phone]": "nice",
+      "ExponentPushToken[luna-tablet]": "nice\n+1 more",
+    });
+    expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("a retry due inside an open window goes out alone, without the new rows", async () => {
+    await device();
+    await getRedis().set(`notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`, "1", "EX", GROUP_SEND_GATE_SEC);
+    await seed({ title: "reply from ana", attempts: 1, createdAt: new Date(Date.now() - 5000) });
+    await seed({ title: "reply from ben" });
+    const { sender, sent } = fakeSender();
+    expect(await dispatchOnce({ sender })).toMatchObject({ sent: 1, deferred: 1 });
+    expect(sent[0][0]).toMatchObject({ title: "reply from ana", body: "nice" });
+  });
+
+  it("after an outage a group comes back as one push, not one per row, and a row taken along loses no try", async () => {
+    await device();
+    const at = (ms: number) => new Date(Date.now() + ms);
+    const waits = { attempts: 2, type: "reaction" };
+    await seed({ ...waits, title: "ana liked your note", createdAt: at(-90_000), nextAttemptAt: at(-1) });
+    await seed({ ...waits, title: "ben liked your note", createdAt: at(-60_000), nextAttemptAt: at(40_000) });
+    await seed({ ...waits, title: "cleo liked your note", createdAt: at(-30_000), nextAttemptAt: at(90_000) });
+    const down: ExpoSender = { send: vi.fn(async () => { throw new Error("503"); }), receipts: vi.fn(async () => ({})) };
+    await dispatchOnce({ sender: down });
+    const byTitle = Object.fromEntries((await rowsFor(LUNA.pubkey)).map((r) => [r.title.split(" ")[0], r.attempts]));
+    expect(byTitle).toEqual({ ana: 3, ben: 2, cleo: 2 });
+
+    const up = fakeSender();
+    await dispatchOnce({ sender: up.sender, now: later(40_000) });
+    expect(up.sent).toHaveLength(1);
+    expect(up.sent[0][0]).toMatchObject({ title: "cleo liked your note", body: "nice\n+2 more" });
+    expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("an account whose only device is of a kind nothing here can send to has nowhere to push", async () => {
+    await db.insert(pushDevices).values({ id: randomUUID(), pubkey: MARCUS.pubkey, provider: "apns", platform: "ios", token: "old" });
+    expect(await pushService.hasTargets(MARCUS.pubkey)).toBe(false);
+    expect(await pushService.devicesFor(MARCUS.pubkey)).toEqual([]);
+  });
+
+  it("each device's badge counts from its own last report, whatever the other one said", async () => {
+    await device(LUNA.pubkey, "ExponentPushToken[luna-phone]", new Date(Date.now() - 3600_000));
+    await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]", new Date(Date.now() - 3600_000));
+    await db
+      .update(pushDevices)
+      .set({ badgeBase: 4, badgeAt: new Date(Date.now() - 30_000) })
+      .where(eq(pushDevices.token, "ExponentPushToken[luna-tablet]"));
+    const old = new Date(Date.now() - 600_000);
+    await seed({ createdAt: old, sent: true, sentAt: old });
+    await seed({ ...dmRow(wrap(60), 600_000), sent: true, sentAt: old });
+    // Somebody else's rows are nobody's business here.
+    await seed({ pubkey: MARCUS.pubkey, createdAt: old, sent: true, sentAt: old });
+    await seed();
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const byToken = new Map(sent[0].map((m) => [m.to, m]));
+    expect(byToken.get("ExponentPushToken[luna-phone]")).toMatchObject({ badge: 3, data: { badgeRows: 2 } });
+    expect(byToken.get("ExponentPushToken[luna-tablet]")).toMatchObject({ badge: 5, data: { badgeRows: 1 } });
+  });
+
+  it("an account with only a device type nothing here can send to is retired as undelivered", async () => {
+    await db.insert(pushDevices).values({
+      id: randomUUID(), pubkey: LUNA.pubkey, provider: "apns", token: "raw-apns-token", platform: "ios",
+    });
+    await seed();
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent).toHaveLength(0);
+    expect((await rowsFor(LUNA.pubkey))[0]).toMatchObject({ sent: true, sentAt: null });
+  });
+
   it("a partial delivery retries only the device that missed it, never the one that got it", async () => {
     await device(LUNA.pubkey, "ExponentPushToken[luna-phone]");
     await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]");
@@ -559,7 +708,7 @@ describe("dispatchOnce", () => {
 
     // The retry goes to the tablet alone; then the row is done.
     tabletFails = false;
-    await dispatchOnce({ sender });
+    await dispatchOnce({ sender, now: later(RETRY_BASE_MS) });
     expect(sent).toHaveLength(2);
     expect(sent[1].map((m) => m.to)).toEqual(["ExponentPushToken[luna-tablet]"]);
     [row] = await rowsFor(LUNA.pubkey);
@@ -603,7 +752,7 @@ describe("dispatchOnce", () => {
       expect(await pushService.lastDeliveryError(LUNA.pubkey)).toMatchObject({ error: "send_failed" });
 
       expoUp = true;
-      await dispatchOnce({ sender });
+      await dispatchOnce({ sender, now: later(RETRY_BASE_MS) });
       expect(sent).toHaveLength(1);
       expect(sent[0].map((m) => m.to)).toEqual([TOKEN]);
       expect(webPushSend).toHaveBeenCalledTimes(1); // not pushed to the browser twice
@@ -740,10 +889,28 @@ describe("dm send gate (defer + fold, never drop)", () => {
     // The gate lapses: ONE push for both, naming both.
     await getRedis().del(`notif:dmsent:${LUNA.pubkey}`);
     const next = fakeSender();
-    expect((await dispatchOnce({ sender: next.sender })).sent).toBe(2);
+    expect((await dispatchOnce({ sender: next.sender, now: later(DM_SEND_GATE_SEC * 1000) })).sent).toBe(2);
     expect(next.sent).toHaveLength(1);
     expect(next.sent[0][0].data!.eventIds).toEqual([wrap(3), wrap(2)]);
     expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("a retry neither waits for the gate nor shuts it: a browser that keeps failing does not slow the phone", async () => {
+    await device(LUNA.pubkey, "ExponentPushToken[luna-phone]");
+    await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]");
+    await seed({ ...dmRow(wrap(1), 1000), attempts: 1 });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent).toHaveLength(1);
+    expect(await getRedis().exists(`notif:dmsent:${LUNA.pubkey}`)).toBe(0);
+    expect(await getRedis().exists(`notif:dmburst:${LUNA.pubkey}`)).toBe(0);
+
+    // Gate shut by a real push: the retry goes, the new message waits.
+    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "EX", DM_SEND_GATE_SEC);
+    await seed({ ...dmRow(wrap(2), 1000), attempts: 1 });
+    await seed(dmRow(wrap(3)));
+    expect(await dispatchOnce({ sender })).toMatchObject({ sent: 1, deferred: 1 });
+    expect(sent[1][0].data!.eventIds).toEqual([wrap(2)]);
   });
 
   it("the gate is per recipient and dm-only", async () => {
@@ -885,7 +1052,57 @@ describe("running dispatcher: backlog", () => {
     const { sender, sent } = fakeSender();
     await dispatchOnce({ sender });
     expect(sent.flat().map((m) => m.to)).toEqual(["ExponentPushToken[marcus]"]);
+
+    // Nor in front of anybody's activity: held rows leave the batch.
+    await seed({ pubkey: MARCUS.pubkey, collapseKey: `activity:${MARCUS.pubkey}` });
+    await dispatchOnce({ sender });
+    expect(sent.flat().map((m) => m.data!.type)).toEqual(["dm", "reply"]);
   });
+
+  it("a waiting row is sent when it falls due, not at the next tick, even past an earlier kick", async () => {
+    await device();
+    await seed({ attempts: 1, nextAttemptAt: new Date(Date.now() + 1200) });
+    const { sender, sent } = fakeSender();
+    running = startNotificationDispatcher({ sender, initialDelayMs: 60_000, intervalMs: 60_000 });
+    requestDispatchSoon(100);
+    await sleep(700);
+    expect(sent).toHaveLength(0);
+    await until(() => sent.length === 1);
+  });
+
+  /** LUNA's dm is held behind her gate; MARCUS's goes out in the same pass. */
+  async function heldNextToMarcus() {
+    await device();
+    await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
+    await seed(dmRow(wrap(1), 2000));
+    await seed(dmRow(wrap(2), 1000, MARCUS.pubkey));
+    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "PX", 1500);
+  }
+
+  it("a dm whose gate lapses while the pass is still sending to others is not left to the tick", async () => {
+    await heldNextToMarcus();
+    const { sender, sent } = fakeSender();
+    const quick = sender.send;
+    const slow: ExpoSender = { ...sender, send: async (m) => (await sleep(2200), quick(m)) };
+    running = startNotificationDispatcher({ sender: slow, initialDelayMs: 1, intervalMs: 60_000 });
+    await until(() => sent.length === 2, 12_000);
+    expect(sent.map((m) => m[0].to)).toEqual(["ExponentPushToken[marcus]", TOKEN]);
+  }, 20_000);
+
+  it("a pass that fails half-way is run again soon, for what it held and what it had not got to", async () => {
+    await heldNextToMarcus();
+    const redis = getRedis();
+    const members = vi.spyOn(redis, "smembers").mockRejectedValueOnce(new Error("redis down"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { sender, sent } = fakeSender();
+      running = startNotificationDispatcher({ sender, initialDelayMs: 1, intervalMs: 60_000 });
+      await until(() => sent.length === 2, 12_000);
+    } finally {
+      members.mockRestore();
+      error.mockRestore();
+    }
+  }, 20_000);
 
   it("a queue longer than one batch drains without waiting for the tick", async () => {
     await db.insert(notificationQueue).values(
@@ -971,7 +1188,7 @@ describe("last delivery error (You → Notifications diagnostics)", () => {
 
     // The row is retried; a working sender clears the remembered error.
     const working = fakeSender();
-    await dispatchOnce({ sender: working.sender });
+    await dispatchOnce({ sender: working.sender, now: later(RETRY_BASE_MS) });
     expect(await pushService.lastDeliveryError(LUNA.pubkey)).toBeNull();
   });
 

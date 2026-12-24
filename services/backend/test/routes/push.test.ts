@@ -56,6 +56,15 @@ describe("POST /push/devices", () => {
     expect(badPlatform.statusCode).toBe(400);
   });
 
+  it("refuses raw APNs and FCM tokens: nothing here can send to one", async () => {
+    for (const provider of ["apns", "fcm"]) {
+      const res = await register(LUNA.pubkey, { provider, token: "a".repeat(64) });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.stringify(res.json())).toContain("provider");
+    }
+    expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(0);
+  });
+
   it("registers once, heartbeats on re-register, and rebinds to a new pubkey", async () => {
     const first = await register(LUNA.pubkey);
     expect(first.statusCode).toBe(200);
