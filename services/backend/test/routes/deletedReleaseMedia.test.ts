@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { seedSpace, sha256Hex, upload } from "../helpers/media.js";
@@ -110,6 +110,11 @@ async function publish(slug: string, shape: "private" | "space" | "public", sha 
   });
 }
 
+/** The upload states came at this second. The files here are from second 1. */
+const uploadStatesSince = (sec: number) =>
+  db.execute(sql`INSERT INTO app.schema_migrations (filename, applied_at)
+                 VALUES ('0035_media_storage.sql', to_timestamp(${sec}::bigint))`);
+
 /** The desktop's private form: NIP-44 content, no file in the tags. */
 async function publishEncrypted(slug: string, author = LUNA.pubkey) {
   await take(slug, author);
@@ -161,6 +166,32 @@ describe("a private or space release that is deleted", () => {
       expect(forOwner.statusCode, `${path} for its owner`).toBe(200);
       expect(forOwner.headers["cache-control"]).toBe("private, max-age=86400");
     }
+  });
+
+  it("a track its owner has also put up openly leaves its audio to the owner", async () => {
+    await db.update(blobOwners).set({ uploadState: "public" }).where(eq(blobOwners.sha256, AUDIO));
+    await publish("both", "private");
+    await recordNewReleases();
+    await take("both");
+    expireCaches();
+    expect(await status(`/${AUDIO}`)).toBe(404);
+    expect(await status(segment)).toBe(404);
+    expect(await status(`/${AUDIO}`, LUNA.pubkey)).toBe(200);
+  });
+
+  it("a cover from before the upload states is left to its owner, whose row says `public` all the same", async () => {
+    await uploadStatesSince(100);
+    await db.update(blobOwners).set({ uploadState: "public" }).where(eq(blobOwners.sha256, COVER));
+    await publish("early", "private");
+    await recordNewReleases();
+    await take("early");
+    expireCaches();
+    expect(await status(`/${COVER}`)).toBe(404);
+    expect(await status(`/${COVER}`, LUNA.pubkey)).toBe(200);
+
+    // Uploading it again says what it is now.
+    await recordBlobOwner(COVER, LUNA.pubkey, { state: "public" });
+    expect(await status(`/${COVER}`)).toBe(200);
   });
 
   it("nobody gets a token for its audio through a release of their own", async () => {
@@ -267,6 +298,27 @@ describe("what stays open", () => {
     await take("shared");
     expireCaches();
     expect(await status(`/${AUDIO}`)).toBe(200);
+  });
+
+  it("a picture its owner put up for everyone, once the upload states tell it from a cover", async () => {
+    await uploadStatesSince(100);
+    await db.update(blobOwners).set({ uploadState: "public" }).where(eq(blobOwners.sha256, COVER));
+    await db.update(blobs).set({ uploaded: 200 }).where(eq(blobs.sha256, COVER));
+    await publish("picture", "private");
+    await recordNewReleases();
+    await take("picture");
+    expireCaches();
+    expect(await status(`/${COVER}`)).toBe(200);
+  });
+
+  it("an old picture of someone else's that a private release used", async () => {
+    await uploadStatesSince(100);
+    await db.insert(blobOwners).values({ sha256: COVER, pubkey: JAYDEE.pubkey, uploadState: "public" });
+    await publish("borrowed", "private");
+    await recordNewReleases();
+    await take("borrowed");
+    expireCaches();
+    expect(await status(`/${COVER}`)).toBe(200);
   });
 
   it("a track that became an encrypted one, which its listeners play by the plain URL", async () => {

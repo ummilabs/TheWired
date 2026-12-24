@@ -250,7 +250,12 @@ all that are there when it starts.
 A noted file that no release names is closed, except when it is still somebody's
 to share by its plain URL (`protectedMedia.ownersOfClosedFile`):
 
-- an owner uploaded the bytes openly (Blossom, no `h`), and not as a track;
+- an owner uploaded the bytes openly (Blossom, no `h`), and not as a track.
+  Files from before the upload states (migration 0035) say `public` for every
+  owner, covers included. For those it does not count for an owner whose own
+  protected release named the file. So a picture that somebody put up for
+  everyone back then, and later used in a private release of their own, closes
+  with that release until they upload it again;
 - the address now holds the encrypted form of the release, which desktop plays by
   the plain URL, or a `moved` stub, whose file belongs to a release under another
   key;

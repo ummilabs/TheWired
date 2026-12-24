@@ -30,6 +30,12 @@ const CURRENT_VERSION = sql`LATERAL (
  *  desktop's private releases, whose files the backend cannot see. */
 const ENCRYPTED = sql`e.content ~ '^A[g-v][A-Za-z0-9+/]{130,}={0,2}$'`;
 
+/** Is the file older than the upload states? The migration that brought them
+ *  wrote `public` on every owner row there was, covers included. */
+const OLDER_THAN_STATES = sql`EXISTS (
+  SELECT 1 FROM app.blobs b JOIN app.schema_migrations s ON s.filename = '0035_media_storage.sql'
+  WHERE b.sha256 = o.sha256 AND to_timestamp(b.uploaded) <= s.applied_at)`;
+
 /** Note the files that protected releases name now; with `since`, only of the
  *  releases the relay stored from then on. */
 export async function recordProtectedMedia(since?: string): Promise<void> {
@@ -56,8 +62,9 @@ export async function recordProtectedMedia(since?: string): Promise<void> {
  * The owners a file is closed to once no release names it: those one of whose
  * protected releases did. Nobody when the file is still somebody's to share by
  * its plain URL:
- *  - an owner put it up for everyone, and not as a track (a track's owner row
- *    may say `public` only because it is older than the upload states);
+ *  - an owner put it up for everyone, and not as a track. A file from before
+ *    the upload states says so of every owner, so there it does not count for
+ *    one whose own protected release named it;
  *  - a release that is still up may need it without saying so: an encrypted one
  *    that took the place of the protected release (from an owner who never
  *    published the file, any encrypted one), or a `moved` stub, whose file
@@ -68,8 +75,10 @@ export async function ownersOfClosedFile(sha256: string): Promise<string[]> {
     WITH m AS (SELECT pubkey, kind, d_tag FROM app.protected_media WHERE sha256 = ${sha256})
     SELECT o.pubkey,
            EXISTS (SELECT 1 FROM m WHERE m.pubkey = o.pubkey) AS closed,
-           (o.upload_state = 'public' AND NOT EXISTS (
-              SELECT 1 FROM app.music_uploads u WHERE u.sha256 = o.sha256 AND u.pubkey = o.pubkey))
+           (o.upload_state = 'public'
+              AND NOT EXISTS (
+                SELECT 1 FROM app.music_uploads u WHERE u.sha256 = o.sha256 AND u.pubkey = o.pubkey)
+              AND NOT (${OLDER_THAN_STATES} AND EXISTS (SELECT 1 FROM m WHERE m.pubkey = o.pubkey)))
            OR EXISTS (
               SELECT 1 FROM m CROSS JOIN ${CURRENT_VERSION}
               WHERE m.pubkey = o.pubkey AND (${ENCRYPTED} OR e.tags @> '[["moved"]]'::jsonb))
