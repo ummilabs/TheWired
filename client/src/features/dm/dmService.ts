@@ -5,7 +5,8 @@
 // Edits, deletes and un-react stay typed kind-14 rumors (no spec form exists).
 // Every message is sent as a recipient wrap + a self-wrap sharing one rumor;
 // rooms fan out one wrap per participant. Self-wrap failures are surfaced on
-// the message (syncWarning) instead of a console line.
+// the message (syncWarning) instead of a console line. A change to a message
+// (edit, delete, reaction, un-react) is followed the same way: sendChange.
 //
 // "Sent" means the message can reach the other side's phone: a recipient wrap
 // counts only when the platform relay (the one relay the backend's push
@@ -45,6 +46,8 @@ import {
   addDMMessage,
   deleteDMMessage,
   dmSendResolved,
+  dmChangeStarted,
+  dmChangeSettled,
   markDMPushMissed,
   editDMMessage,
   remoteDeleteDMMessage,
@@ -54,6 +57,7 @@ import {
   conversationExpireAfter,
   upsertRoom,
   type DMContact,
+  type DMUnsentChange,
 } from "@/store/slices/dmSlice";
 import { setMuteList } from "@/store/slices/identitySlice";
 import { getDMPrefs } from "./dmPrefs";
@@ -282,6 +286,48 @@ function trackSend(partnerPubkey: string, r: PublishResult): void {
   });
 }
 
+/**
+ * Send a change to a message and show it here. It is followed like a message:
+ * the same relays count, with the same time to answer. A change that was not
+ * delivered stays on this device and is marked on the message, where it can be
+ * sent again (`retryDMChange`). Taking it back would be wrong whenever a relay
+ * did take it and only the answer got lost, and would throw away an edit's text.
+ */
+async function sendChange(
+  conversationId: string,
+  rumorId: string,
+  change: Pick<DMUnsentChange, "type" | "emoji">,
+  rumor: { content: string; tags: string[][]; kind?: number; createdAt?: number },
+  /** Show it here. `wrapId` is the self-wrap's, so its echo counts as seen. */
+  apply: (by: { partnerPubkey: string; rumorId: string; wrapId?: string }, myPubkey: string, createdAt: number) => void,
+): Promise<void> {
+  const myPubkey = store.getState().identity.pubkey;
+  if (!myPubkey) throw new Error("Not logged in");
+  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
+  const anchor = { partnerPubkey: target, rumorId };
+  const createdAt = rumor.createdAt ?? nowSec();
+
+  let r: PublishResult | undefined;
+  try {
+    r = await publishRumor(target, rumor.content, rumor.tags, { kind: rumor.kind, createdAt, track: true });
+  } catch (err) {
+    console.error(`DM ${change.type} not sent:`, err);
+  }
+  // Signing can take a while, and the account may have been switched meanwhile:
+  // this store is then another account's.
+  if (store.getState().identity.pubkey !== myPubkey) return;
+
+  const wrapId = r?.selfWrapId;
+  apply({ ...anchor, wrapId }, myPubkey, createdAt);
+  store.dispatch(dmChangeStarted({ ...anchor, change: r ? { ...change, wrapId } : { ...change, failed: true } }));
+  void r?.accepted?.then((relay) => {
+    store.dispatch(dmChangeSettled({ ...anchor, wrapId: r.selfWrapId, ok: relay !== null }));
+  });
+  void r?.selfAccepted?.then((relay) => {
+    if (relay === null && r.selfWrap) publishOutbox.record(r.selfWrap.event, [APP_RELAY_URL]);
+  });
+}
+
 /** Seal/wrap expiration for an ordinary message in this conversation
  *  (disappearing-messages timer from the read-state record). */
 function messageExpiration(conversationId: string, createdAt: number): number | undefined {
@@ -390,9 +436,9 @@ export async function sendDMFile(
 }
 
 /**
- * Send a failed own message again, as the mobile app does: the same text or
- * file, reply anchor and emoji go out as a new message, and the failed row
- * goes once that send is handed to a relay (a throw keeps it).
+ * Send a failed own message again, as the mobile app does: the text the row
+ * shows (or its file), reply anchor and emoji go out as a new message, and the
+ * failed row goes once that send is handed to a relay (a throw keeps it).
  */
 export async function resendDM(conversationId: string, wrapId: string): Promise<void> {
   const msg = store.getState().dm.messages[conversationId]?.find((m) => m.wrapId === wrapId);
@@ -401,7 +447,7 @@ export async function resendDM(conversationId: string, wrapId: string): Promise<
   if (msg.kind === KIND_DM_FILE && msg.attachment) {
     await sendDMFile(conversationId, msg.attachment, { replyTo });
   } else {
-    await sendDM(conversationId, msg.content, replyTo, msg.emojiTags);
+    await sendDM(conversationId, msg.editedContent ?? msg.content, replyTo, msg.emojiTags);
   }
   store.dispatch(deleteDMMessage({ partnerPubkey: conversationId, wrapId }));
 }
@@ -416,73 +462,77 @@ export async function editDM(
   newContent: string,
   originalCreatedAt: number,
 ): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   if (nowSec() - originalCreatedAt > DM_EDIT_WINDOW_SECONDS) throw new Error("Edit window has expired");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
+  await sendEdit(conversationId, originalRumorId, newContent);
+}
 
+async function sendEdit(conversationId: string, rumorId: string, newContent: string): Promise<void> {
   // The newest edit stands everywhere, so this one is dated after the one it
   // replaces, whatever the clock of the device that one came from says.
-  const current = store.getState().dm.messages[target]?.find((m) => (m.rumorId ?? m.wrapId) === originalRumorId);
-  const r = await publishRumor(target, newContent, controlRumorTags("dm_edit", { targetRumorId: originalRumorId }), {
-    createdAt: Math.max(nowSec(), (current?.editedAt ?? 0) + 1),
-  });
-  store.dispatch(
-    editDMMessage({
-      partnerPubkey: target,
-      rumorId: originalRumorId,
-      newContent,
-      editedAt: r.createdAt,
-      senderPubkey: myPubkey,
-      wrapId: r.selfWrapId,
-    }),
+  const current = store.getState().dm.messages[conversationId]?.find((m) => (m.rumorId ?? m.wrapId) === rumorId);
+  await sendChange(
+    conversationId,
+    rumorId,
+    { type: "edit" },
+    {
+      content: newContent,
+      tags: controlRumorTags("dm_edit", { targetRumorId: rumorId }),
+      createdAt: Math.max(nowSec(), (current?.editedAt ?? 0) + 1),
+    },
+    (by, senderPubkey, editedAt) => store.dispatch(editDMMessage({ ...by, senderPubkey, newContent, editedAt })),
   );
 }
 
 /** Delete a DM for everyone (typed `dm_delete` rumor; best-effort). */
 export async function deleteDMForEveryone(conversationId: string, originalRumorId: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, "", controlRumorTags("dm_delete", { targetRumorId: originalRumorId }));
-  store.dispatch(
-    remoteDeleteDMMessage({
-      partnerPubkey: target,
-      rumorId: originalRumorId,
-      senderPubkey: myPubkey,
-      wrapId: r.selfWrapId,
-    }),
+  await sendChange(
+    conversationId,
+    originalRumorId,
+    { type: "delete" },
+    { content: "", tags: controlRumorTags("dm_delete", { targetRumorId: originalRumorId }) },
+    (by, senderPubkey) => store.dispatch(remoteDeleteDMMessage({ ...by, senderPubkey })),
   );
 }
 
 /** React to a DM with a unicode emoji — a kind-7 rumor (spec form). */
 export async function reactToDM(conversationId: string, targetRumorId: string, emoji: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   const content = emoji.trim();
   if (!content) throw new Error("Reaction emoji is required");
   if (!/^[0-9a-f]{64}$/i.test(targetRumorId)) throw new Error("Invalid reaction target");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, content, reactionRumorTags({ targetRumorId }), { kind: KIND_REACTION });
-  store.dispatch(
-    reactDMMessage({ partnerPubkey: target, rumorId: targetRumorId, emoji: content, reactorPubkey: myPubkey, wrapId: r.selfWrapId }),
+  await sendChange(
+    conversationId,
+    targetRumorId,
+    { type: "react", emoji: content },
+    { content, tags: reactionRumorTags({ targetRumorId }), kind: KIND_REACTION },
+    (by, reactorPubkey) => store.dispatch(reactDMMessage({ ...by, emoji: content, reactorPubkey })),
   );
 }
 
 /** Remove our own emoji reaction — typed `dm_reaction_remove` (no spec form). */
 export async function removeDMReaction(conversationId: string, targetRumorId: string, emoji: string): Promise<void> {
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
   const content = emoji.trim();
   if (!content) throw new Error("Reaction emoji is required");
-  const target = roomOf(conversationId) ? conversationId : resolveHexPubkey(conversationId);
-
-  const r = await publishRumor(target, content, controlRumorTags("dm_reaction_remove", { targetRumorId }));
-  store.dispatch(
-    removeDMReactionAction({ partnerPubkey: target, rumorId: targetRumorId, emoji: content, reactorPubkey: myPubkey, wrapId: r.selfWrapId }),
+  await sendChange(
+    conversationId,
+    targetRumorId,
+    { type: "unreact", emoji: content },
+    { content, tags: controlRumorTags("dm_reaction_remove", { targetRumorId }) },
+    (by, reactorPubkey) => store.dispatch(removeDMReactionAction({ ...by, emoji: content, reactorPubkey })),
   );
+}
+
+/** Send a change again that is marked as not delivered. Repeating one is safe:
+ *  the other side applies it once. */
+export async function retryDMChange(conversationId: string, wrapId: string, { type, emoji = "" }: DMUnsentChange): Promise<void> {
+  const msg = store.getState().dm.messages[conversationId]?.find((m) => m.wrapId === wrapId);
+  if (!msg) return;
+  const rumorId = msg.rumorId ?? msg.wrapId;
+  // On its way again: the mark goes at once, and comes back if this fails too.
+  store.dispatch(dmChangeStarted({ partnerPubkey: conversationId, rumorId, change: { type, emoji: emoji || undefined } }));
+  if (type === "edit") await sendEdit(conversationId, rumorId, msg.editedContent ?? msg.content);
+  else if (type === "delete") await deleteDMForEveryone(conversationId, rumorId);
+  else if (type === "react") await reactToDM(conversationId, rumorId, emoji);
+  else await removeDMReaction(conversationId, rumorId, emoji);
 }
 
 // ─── Presence: typing + receipts (best-effort, friends only, opt-out) ───

@@ -8,7 +8,7 @@ import { UnreadDivider } from "@/components/chat/UnreadDivider";
 import { useUnreadDividerFade } from "@/components/chat/useUnreadDividerFade";
 import { VirtualMessageList, type VirtualMessageListHandle } from "@/components/virtual/VirtualMessageList";
 import { useDMConversation } from "./useDMConversation";
-import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, sendTyping, sendReceipt } from "./dmService";
+import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, retryDMChange, sendTyping, sendReceipt } from "./dmService";
 import { useFileUpload, type UploadedAttachment } from "@/hooks/useFileUpload";
 import { useFriends } from "./useFriends";
 import { expireTyping } from "@/store/slices/dmSlice";
@@ -19,7 +19,7 @@ import { isNearBottom } from "@/lib/virtual/bottomPin";
 import { windowInFront } from "@/lib/nostr/notificationEvaluator";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
-import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
+import type { DMMessage as DMMessageType, DMUnsentChange } from "@/store/slices/dmSlice";
 import { markDMNotificationsRead } from "@/store/slices/notificationSlice";
 import { getDisplayName } from "./dmUtils";
 import { ArrowLeft, ChevronDown, Phone, Video, X, Pencil, ArrowDown, Reply, Search, Zap } from "lucide-react";
@@ -308,6 +308,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
     [partnerPubkey],
   );
 
+  /** Send a change to a message again that did not reach the other side. */
+  const handleRetryChange = useCallback(
+    async (message: DMMessageType, change: DMUnsentChange) => {
+      try {
+        await retryDMChange(partnerPubkey, message.wrapId, change);
+      } catch (err) {
+        console.error("Failed to resend a DM change:", err);
+      }
+    },
+    [partnerPubkey],
+  );
+
   /** Add or remove our emoji reaction on a DM (typed NIP-17 rumor). */
   const handleReact = useCallback(
     async (message: DMMessageType, emoji: string, remove: boolean) => {
@@ -366,6 +378,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
             onReply={(m) => { setReplyTo(m); setEditingMessage(null); }}
             onReact={handleReact}
             onResend={handleResend}
+            onRetryChange={handleRetryChange}
             allMessages={messages}
             onJumpToMessage={(targetWrapId) => scrollToMessage(targetWrapId, msg.wrapId)}
           />
@@ -382,6 +395,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       handleDeleteForEveryone,
       handleReact,
       handleResend,
+      handleRetryChange,
       messages,
       scrollToMessage,
     ],

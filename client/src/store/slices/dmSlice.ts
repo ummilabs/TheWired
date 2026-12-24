@@ -21,6 +21,18 @@ import type {
  *  rows from before this field). */
 export type DMSendStatus = "pending" | "sent" | "failed";
 
+/** A change of ours to a message that is not known to have reached the other
+ *  side: an edit, a delete for everyone, a reaction or its removal. */
+export interface DMUnsentChange {
+  type: "edit" | "delete" | "react" | "unreact";
+  /** The reaction. */
+  emoji?: string;
+  /** The self-wrap of the attempt; absent when it was never built. */
+  wrapId?: string;
+  /** No relay that counts took it. Absent while one may still answer. */
+  failed?: boolean;
+}
+
 export interface DMMessage {
   id: string;
   senderPubkey: string;
@@ -74,6 +86,8 @@ export interface DMMessage {
    *  did not: the recipient's phone gets no push for it, and a recipient who
    *  reads only the platform relay never sees it. */
   pushMissed?: boolean;
+  /** Our changes to this message that are not known to have been delivered. */
+  unsent?: DMUnsentChange[];
   /** Friends who acknowledged this rumor (kind-20015 receipts). */
   deliveredTo?: string[];
   readBy?: string[];
@@ -161,7 +175,6 @@ interface DMState {
   contacts: DMContact[];
   messages: Record<string, DMMessage[]>;
   activeConversation: string | null;
-  loading: boolean;
   processedWrapIds: string[];
   /** O(1) lookup mirror of processedWrapIds */
   processedWrapIdSet: Record<string, true>;
@@ -187,7 +200,6 @@ const initialState: DMState = {
   contacts: [],
   messages: {},
   activeConversation: null,
-  loading: false,
   processedWrapIds: [],
   processedWrapIdSet: {},
   unreadDividers: {},
@@ -203,6 +215,21 @@ const initialState: DMState = {
 function truncatePreview(text: string, max = 50): string {
   const summary = summarizeContent(text);
   return summary.length > max ? summary.slice(0, max) + "..." : summary;
+}
+
+/** The message an edit, delete or reaction points at: by rumor id, else by
+ *  wrap id (legacy messages). */
+function findAnchor(state: DMState, partnerPubkey: string, anchor: string): DMMessage | undefined {
+  const msgs = state.messages[partnerPubkey];
+  return msgs?.find((m) => m.rumorId === anchor) ?? msgs?.find((m) => m.wrapId === anchor);
+}
+
+/** Drop the unsent changes this one makes moot: a delete all of them, an edit
+ *  the edit before it, a reaction or its removal the last one of its emoji. */
+function dropUnsent(msg: DMMessage, by: Pick<DMUnsentChange, "type" | "emoji">): void {
+  const left = msg.unsent?.filter((c) => by.type !== "delete" && c.emoji !== by.emoji);
+  if (left?.length) msg.unsent = left;
+  else delete msg.unsent;
 }
 
 /** Record a gift-wrap id as processed. Returns false if it was already seen
@@ -304,14 +331,15 @@ function applyDMControl(msg: DMMessage, c: PendingDMControl): boolean {
     msg.content = "";
     msg.editedContent = undefined;
   }
+  dropUnsent(msg, c);
   return true;
 }
 
 /** Keep the conversation-list preview in step with the latest visible message. */
-function refreshContactPreview(state: DMState, partnerPubkey: string, msgs: DMMessage[]): void {
+function refreshContactPreview(state: DMState, partnerPubkey: string): void {
   const contact = state.contacts.find((c) => c.pubkey === partnerPubkey);
   if (!contact) return;
-  const lastVisible = [...msgs].reverse().find((m) => !m.isDeleted);
+  const lastVisible = [...state.messages[partnerPubkey]].reverse().find((m) => !m.isDeleted);
   if (lastVisible) contact.lastMessagePreview = truncatePreview(lastVisible.editedContent ?? lastVisible.content);
 }
 
@@ -333,10 +361,7 @@ function handleDMReaction(
   // Dedup the reaction wrap (no-op on the self-wrap echo of an optimistic react).
   if (wrapId && !markWrapProcessed(state, wrapId)) return;
 
-  // Match by rumorId first, fall back to wrapId for legacy messages.
-  const msgs = state.messages[partnerPubkey];
-  const msg = msgs?.find((m) => m.rumorId === rumorId)
-    ?? msgs?.find((m) => m.wrapId === rumorId);
+  const msg = findAnchor(state, partnerPubkey, rumorId);
   if (!msg) {
     // Target not here yet (or ever) — keep it so a late-arriving message
     // picks it up instead of losing the reaction for good.
@@ -534,10 +559,6 @@ export const dmSlice = createSlice({
       delete state.unreadDividers[action.payload];
     },
 
-    setDMLoading(state, action: PayloadAction<boolean>) {
-      state.loading = action.payload;
-    },
-
     /** Delete a single message locally by wrapId */
     deleteDMMessage(
       state,
@@ -583,10 +604,7 @@ export const dmSlice = createSlice({
       // Dedup the edit wrap (no-op on the self-wrap echo of an optimistic edit).
       if (wrapId && !markWrapProcessed(state, wrapId)) return;
 
-      const msgs = state.messages[partnerPubkey];
-      // Match by rumorId first, fall back to wrapId for legacy messages
-      const msg = msgs?.find((m) => m.rumorId === rumorId)
-        ?? msgs?.find((m) => m.wrapId === rumorId);
+      const msg = findAnchor(state, partnerPubkey, rumorId);
       if (!msg) {
         // Anchor not here yet (backlog order is random): park it for addDMMessage.
         bufferPendingControl(state, rumorId, { type: "edit", content: newContent, editedAt, sender: senderPubkey });
@@ -596,7 +614,7 @@ export const dmSlice = createSlice({
       if (!applyDMControl(msg, { type: "edit", content: newContent, editedAt, sender: senderPubkey })) return;
 
       // #87: refresh the conversation-list preview when the latest message is edited.
-      refreshContactPreview(state, partnerPubkey, msgs!);
+      refreshContactPreview(state, partnerPubkey);
       state.mutationCounter += 1;
     },
 
@@ -614,17 +632,14 @@ export const dmSlice = createSlice({
       const { partnerPubkey, rumorId, senderPubkey, wrapId } = action.payload;
       if (wrapId && !markWrapProcessed(state, wrapId)) return;
 
-      const msgs = state.messages[partnerPubkey];
-      // Match by rumorId first, fall back to wrapId for legacy messages
-      const msg = msgs?.find((m) => m.rumorId === rumorId)
-        ?? msgs?.find((m) => m.wrapId === rumorId);
+      const msg = findAnchor(state, partnerPubkey, rumorId);
       if (!msg) {
         bufferPendingControl(state, rumorId, { type: "delete", sender: senderPubkey });
         return;
       }
       if (!applyDMControl(msg, { type: "delete", sender: senderPubkey })) return;
 
-      refreshContactPreview(state, partnerPubkey, msgs!);
+      refreshContactPreview(state, partnerPubkey);
       state.mutationCounter += 1;
     },
 
@@ -664,18 +679,6 @@ export const dmSlice = createSlice({
       const { conversationId, pubkey, until } = action.payload;
       const map = state.typing[conversationId] ?? (state.typing[conversationId] = {});
       map[pubkey] = until;
-    },
-
-    clearTyping(state, action: PayloadAction<{ conversationId: string; pubkey?: string }>) {
-      const { conversationId, pubkey } = action.payload;
-      if (!pubkey) {
-        delete state.typing[conversationId];
-        return;
-      }
-      const map = state.typing[conversationId];
-      if (!map) return;
-      delete map[pubkey];
-      if (Object.keys(map).length === 0) delete state.typing[conversationId];
     },
 
     /** Drop typing hints whose `until` has passed. */
@@ -764,6 +767,29 @@ export const dmSlice = createSlice({
       state.mutationCounter += 1;
     },
 
+    /** A change of ours to a message went out, or (`failed`) did not get that
+     *  far. The change itself is applied by its own action, before this one. */
+    dmChangeStarted(state, action: PayloadAction<{ partnerPubkey: string; rumorId: string; change: DMUnsentChange }>) {
+      const { partnerPubkey, rumorId, change } = action.payload;
+      const msg = findAnchor(state, partnerPubkey, rumorId);
+      if (!msg) return;
+      dropUnsent(msg, change);
+      (msg.unsent ??= []).push(change);
+      state.mutationCounter += 1;
+    },
+
+    /** The relays answered, or none did in time. An attempt that a newer one
+     *  has replaced is no longer listed: its answer says nothing. */
+    dmChangeSettled(state, action: PayloadAction<{ partnerPubkey: string; rumorId: string; wrapId: string; ok: boolean }>) {
+      const { partnerPubkey, rumorId, wrapId, ok } = action.payload;
+      const msg = findAnchor(state, partnerPubkey, rumorId);
+      const change = msg?.unsent?.find((c) => c.wrapId === wrapId);
+      if (!msg || !change) return;
+      if (ok) dropUnsent(msg, change);
+      else change.failed = true;
+      state.mutationCounter += 1;
+    },
+
     /** The recipient wrap was accepted by an inbox relay but not by the
      *  platform relay: no push will follow (see DMMessage.pushMissed). */
     markDMPushMissed(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string }>) {
@@ -841,31 +867,6 @@ export const dmSlice = createSlice({
       state.mutationCounter += 1;
     },
 
-    /** Merge relay-synced read timestamps (NIP-78). Takes max per conversation. */
-    applyRelayReadState(state, action: PayloadAction<Record<string, number>>) {
-      const remote = action.payload;
-      for (const [pubkey, ts] of Object.entries(remote)) {
-        const local = state.lastReadTimestamps[pubkey];
-        if (!local || ts > local) {
-          state.lastReadTimestamps[pubkey] = ts;
-        }
-      }
-      // Recompute unread counts based on merged timestamps
-      for (const contact of state.contacts) {
-        const lastRead = state.lastReadTimestamps[contact.pubkey];
-        if (!lastRead) continue;
-        const msgs = state.messages[contact.pubkey];
-        if (!msgs) continue;
-        // Count messages from the other person newer than lastRead
-        // (we don't know myPubkey here, but own messages don't count toward unread
-        //  regardless — they were sent by us and never incremented unread in the first place.
-        //  So just zero out if lastRead >= lastMessageAt.)
-        if (lastRead >= contact.lastMessageAt) {
-          contact.unreadCount = 0;
-        }
-      }
-    },
-
     /** Delete an entire conversation locally */
     deleteDMConversation(state, action: PayloadAction<string>) {
       const pubkey = action.payload;
@@ -908,8 +909,12 @@ export const dmSlice = createSlice({
         for (const [pubkey, msgs] of Object.entries(messages)) {
           const valid = msgs
             .filter((m) => typeof m.content === "string")
-            // A send still pending from a previous session will never resolve.
-            .map((m) => (m.status === "pending" ? { ...m, status: "failed" as const } : m));
+            // What still waited for an answer in the previous session gets none.
+            .map((m) => ({
+              ...m,
+              ...(m.status === "pending" && { status: "failed" as const }),
+              ...(m.unsent && { unsent: m.unsent.map((c) => ({ ...c, failed: true })) }),
+            }));
           if (valid.length > 0) cleaned[pubkey] = valid;
         }
         state.messages = cleaned;
@@ -969,22 +974,21 @@ export const dmSlice = createSlice({
 export const {
   addDMMessage,
   dmSendResolved,
+  dmChangeStarted,
+  dmChangeSettled,
   markDMPushMissed,
   markDMWrapProcessed,
   setActiveConversation,
   markConversationRead,
   clearDMUnreadDivider,
-  setDMLoading,
   deleteDMMessage,
   editDMMessage,
   remoteDeleteDMMessage,
   reactDMMessage,
   removeDMReaction,
-  applyRelayReadState,
   deleteDMConversation,
   restoreDMState,
   setTyping,
-  clearTyping,
   expireTyping,
   applyReceipt,
   applyReadStateRecord,
