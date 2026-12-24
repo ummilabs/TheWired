@@ -5,13 +5,7 @@ import { addSpace, setChannels } from "@/store/slices/spacesSlice";
 import { addEvent, indexChatMessage } from "@/store/slices/eventsSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
-import {
-  buildChannelContext,
-  buildChatMessageContext,
-  buildNoteContext,
-  buildSpaceContext,
-  buildThreadContext,
-} from "../context/aiContext";
+import { buildChannelContext, buildNoteContext, buildSpaceContext, buildThreadContext } from "../context/aiContext";
 import { getActiveTools, runTool } from "../tools/registry";
 
 // Messages of an end-to-end encrypted space are decrypted on this device for
@@ -67,16 +61,14 @@ beforeEach(() => {
 });
 
 describe("AI context of an encrypted space", () => {
-  it("builds no space, channel, message, note or thread context from it", () => {
+  it("builds no space, channel, note or thread context from it", () => {
     expect(buildSpaceContext(SEALED)).toBeNull();
     expect(buildChannelContext(SEALED, "chat")).toBeNull();
     expect(buildNoteContext(chat(1, SEALED, "").id)).toBeNull();
     expect(buildThreadContext(chat(1, SEALED, "").id)).toBeNull();
-    expect(buildChatMessageContext(chat(1, SEALED, ""), "the secret plan")).toBeNull();
     // An ordinary space is unchanged.
     expect(JSON.stringify(buildSpaceContext(PLAIN))).toContain("the public plan");
     expect(buildNoteContext(chat(2, PLAIN, "").id)).not.toBeNull();
-    expect(buildChatMessageContext(chat(2, PLAIN, ""), "the public plan, edited")?.text).toBe("the public plan, edited");
   });
 
   it("keeps it out of the auto-run read tools", async () => {

@@ -8,6 +8,7 @@ import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { ReactionPicker } from "../../components/chat/ReactionPicker";
 import { ReactionPills } from "../../components/chat/ReactionPills";
 import { ChatMessageContextMenu } from "./ChatMessageContextMenu";
+import { isEncryptedSpaceContent } from "../ai/context/aiContext";
 import { useProfile } from "../profile/useProfile";
 import { useIsBlocked } from "../../hooks/useIsBlocked";
 import { useUnblock } from "../../hooks/useUnblock";
@@ -238,11 +239,11 @@ export function ChatMessage({
           open={!!ctxMenu}
           onClose={() => setCtxMenu(null)}
           position={ctxMenu ?? { x: 0, y: 0 }}
-          event={event}
           content={displayContent}
           isOwnMessage={isOwnMessage}
           canModDelete={canModDelete}
           canEdit={canEdit}
+          canAskAI={!isEncryptedSpaceContent(event)}
           onDeleteForMe={() => onDeleteForMe(event.id)}
           onDeleteForEveryone={() => onDeleteForEveryone(event.id, event.kind)}
           onModDelete={() => onModDelete(event.id)}

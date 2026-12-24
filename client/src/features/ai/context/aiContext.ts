@@ -313,11 +313,6 @@ export function buildChannelContext(
   });
 }
 
-/** One chat message. `text` is what it shows, which an edit may have changed. */
-export function buildChatMessageContext(event: NostrEvent, text: string): AIContext | null {
-  return isEncryptedSpaceContent(event) ? null : buildSelectionContext(text, "Space message");
-}
-
 /** Arbitrary selected/quoted text. The caller answers for where it is from. */
 export function buildSelectionContext(text: string, sourceLabel?: string): AIContext {
   return makeContext({

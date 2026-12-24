@@ -28,7 +28,7 @@ import { FEATURE_AI, setFeatureEnabled } from "@/store/slices/featuresSlice";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setActiveSpace, setChannels } from "@/store/slices/spacesSlice";
 import { addEvent, indexChatMessage, indexReply } from "@/store/slices/eventsSlice";
-import { ChatMessageContextMenu } from "@/features/chat/ChatMessageContextMenu";
+import { ChatMessage } from "@/features/chat/ChatMessage";
 import { ChannelContextMenu } from "@/features/spaces/ChannelContextMenu";
 import { SpaceContextMenu } from "@/features/spaces/SpaceContextMenu";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
@@ -65,18 +65,16 @@ const show = (ui: ReactElement) => renderWithProviders(ui, { store: store as nev
 const nothing = () => {};
 const at = { x: 0, y: 0 };
 
-/** Each menu that offers it, opened for a space holding one chat message. */
+/** Each menu that offers it, for a space holding one chat message. */
 const MENUS: [string, string, (spaceId: string, message: NostrEvent) => ReactElement][] = [
   [
     "a chat message",
     "Ask AI",
     (_spaceId, message) => (
-      <ChatMessageContextMenu
-        open
-        onClose={nothing}
-        position={at}
+      <ChatMessage
         event={message}
-        content={message.content}
+        displayContent={message.content}
+        isEdited={false}
         isOwnMessage={false}
         canModDelete={false}
         canEdit={false}
@@ -115,22 +113,31 @@ beforeEach(() => {
   store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
 });
 
+/** The menu of a chat message takes a right click; the others are shown open. */
+async function open(ui: ReactElement): Promise<void> {
+  show(ui);
+  const message = screen.queryByText(/^the plan of/);
+  if (!message) return;
+  fireEvent.contextMenu(message);
+  await screen.findByText("Copy text");
+}
+
 describe.each(MENUS)("the menu of %s", (_what, name, menu) => {
-  it("hands its messages to a new chat", () => {
-    show(menu(PLAIN, enter(PLAIN)));
+  it("hands its messages to a new chat", async () => {
+    await open(menu(PLAIN, enter(PLAIN)));
     fireEvent.click(screen.getByText(name));
     expect(store.getState().ai.pendingContext?.text).toContain("the plan of plainspace");
     expect(store.getState().ui.sidebarMode).toBe("ai");
   });
 
-  it("offers nothing in an encrypted space", () => {
-    show(menu(SEALED, enter(SEALED)));
+  it("offers nothing in an encrypted space", async () => {
+    await open(menu(SEALED, enter(SEALED)));
     expect(screen.queryByText(name)).toBeNull();
   });
 
-  it("offers nothing while the feature is off", () => {
+  it("offers nothing while the feature is off", async () => {
     store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: false }));
-    show(menu(PLAIN, enter(PLAIN)));
+    await open(menu(PLAIN, enter(PLAIN)));
     expect(screen.queryByText(name)).toBeNull();
   });
 });
