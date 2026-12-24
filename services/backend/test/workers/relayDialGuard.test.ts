@@ -99,6 +99,7 @@ afterEach(async () => {
   delete process.env.INGEST_REFRESH_MS;
   delete process.env.INGEST_RECONNECT_MS;
   delete process.env.INGEST_BREAKER_FAILURES;
+  delete process.env.INGEST_LIST_MS;
 });
 
 type Options = Parameters<typeof startRelayIngester>[0];
@@ -320,11 +321,13 @@ describe("oversized frames from an external relay", () => {
   const wantsHuge = (filter: Filter) => filter.kinds.includes(39002) && filter["#d"]!.some((id) => id.startsWith("huge"));
 
   /** A relay with these groups, which answers each request through `answer`.
-   *  `asked` is what each of its connections asked for, in order. */
+   *  `asked` is what each of its connections asked for, in order, `chatSince`
+   *  from when on each asked for the chat. */
   async function groupRelay(groups: string[], answer: (socket: WsConn, subId: string, filter: Filter) => void) {
     process.env.INGEST_RECONNECT_MS = "20";
     const asked: string[][] = [];
     const sockets: WsConn[] = [];
+    const chatSince: number[] = [];
     const relay = await localRelay(
       (_req, res) => res.end("{}"),
       (socket) => {
@@ -334,6 +337,7 @@ describe("oversized frames from an external relay", () => {
         socket.on("message", (raw) => {
           const [, subId, filter] = JSON.parse(String(raw)) as [string, string, Filter];
           mine.push(`${filter.kinds.join("+")} ${(filter["#d"] ?? filter["#h"])!.sort().join(",")}`);
+          if (filter.since !== undefined) chatSince.push(filter.since);
           answer(socket, subId, filter);
         });
       },
@@ -344,7 +348,7 @@ describe("oversized frames from an external relay", () => {
     startReal({ dialGuard: allowAll });
     /** Has the newest connection asked for this last? */
     const settledOn = (request: string) => waitUntil(() => asked.at(-1)?.at(-1) === request, 5000);
-    return { url, asked, sockets, settledOn };
+    return { url, asked, sockets, chatSince, settledOn };
   }
 
   it("then asks for the member lists one by one, and leaves out only the one that is too long", async () => {
@@ -360,6 +364,8 @@ describe("oversized frames from an external relay", () => {
     expect(after).toHaveLength(2); // cut off once more, by the long list
     const lists = after.flatMap((c) => c.filter((r) => r.startsWith("39002 ")));
     expect(lists.slice(0, -1).sort()).toEqual(["39002 a", "39002 huge", "39002 z"]);
+    // The rest waits until the lists are through.
+    expect(after.flat().slice(-3)).toEqual(["9+7 a,huge,z", "39000 a,huge,z", "39002 a,z"]);
 
     // Another list grows too long: the same again, without the one it knows.
     asked.length = 0;
@@ -378,6 +384,58 @@ describe("oversized frames from an external relay", () => {
     // The first frame, before anybody knew what it was, then one per list.
     expect(asked).toHaveLength(1 + huge.length + 1);
     await vi.waitFor(async () => expect((await relayRow(url)).lastError).toMatch(/^member list of huge\d is over the size cap$/));
+  });
+
+  it("goes on with the next list when the relay refuses one", async () => {
+    const { settledOn } = await groupRelay(["a", "huge", "no", "z"], (socket, subId, filter) => {
+      if (wantsHuge(filter)) return overCap(socket);
+      if (filter["#d"]?.join() === "no") return socket.send(JSON.stringify(["CLOSED", subId, "restricted: not for you"]));
+      end(socket, subId);
+    });
+    expect(await settledOn("39002 a,no,z")).toBe(true);
+  });
+
+  it("leaves out a list that does not come in time, and goes on", async () => {
+    process.env.INGEST_LIST_MS = "150";
+    process.env.INGEST_BREAKER_FAILURES = "2";
+    const { url, settledOn } = await groupRelay(["a", "huge", "never", "z"], (socket, subId, filter) => {
+      if (wantsHuge(filter)) return overCap(socket);
+      if (filter["#d"]?.join() !== "never") end(socket, subId);
+    });
+    expect(await settledOn("39002 a,z")).toBe(true);
+    await db.update(spaceRelays).set({ lastError: null }).where(eq(spaceRelays.relayUrl, url));
+    await tick(300); // and the time limit is over once the lists are through
+    expect((await relayRow(url)).lastError).toBeNull();
+  });
+
+  it("does not take a chat message over the cap for somebody's member list", async () => {
+    let messages = 2;
+    const { asked, settledOn } = await groupRelay(["a", "z"], (socket, subId, filter) => {
+      if (filter.kinds.includes(9) && messages > 0) {
+        messages -= 1;
+        return overCap(socket);
+      }
+      end(socket, subId);
+    });
+    // Cut off by each of the two, then all of it once more.
+    expect(await waitUntil(() => messages === 0 && asked.length === 3, 5000)).toBe(true);
+    expect(await settledOn("39002 a,z")).toBe(true);
+  });
+
+  it("does not move on in the chat because of a member list", async () => {
+    const list = (id: string) => ({
+      id: "f".repeat(64), pubkey: "f".repeat(64), kind: 39002, created_at: Math.floor(Date.now() / 1000), tags: [["d", id]], content: "", sig: "",
+    });
+    const { asked, sockets, chatSince } = await groupRelay(["a", "z"], (socket, subId, filter) => {
+      if (filter.kinds.includes(39002)) socket.send(JSON.stringify(["EVENT", subId, list("a")]));
+      end(socket, subId);
+    });
+    expect(await waitUntil(() => asked[0]?.length === 2, 5000)).toBe(true);
+    await tick(100);
+    sockets[0].terminate();
+    expect(await waitUntil(() => chatSince.length === 2, 5000)).toBe(true);
+    // Without any chat yet it still starts an hour back.
+    expect(chatSince[1] - Math.floor(Date.now() / 1000)).toBeLessThan(-3500);
   });
 
   it("still pauses a relay that sends nothing but frames over the cap", async () => {
