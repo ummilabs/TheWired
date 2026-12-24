@@ -280,6 +280,36 @@ describe("relayManager — APP_RELAY stickiness + mid-handshake guard (8fcaf79 r
   });
 });
 
+describe("relayManager — publishWithConfirmation", () => {
+  const event = {
+    id: "f".repeat(64), pubkey: "a".repeat(64), created_at: 1, kind: 9001,
+    tags: [["h", "g"]], content: "", sig: "0".repeat(128),
+  };
+  const events = (ws: MockWebSocket) => ws.sent.map((s) => JSON.parse(s)).filter((m) => m[0] === "EVENT");
+
+  it("answers with what came in time, and nothing goes out after that", async () => {
+    vi.useFakeTimers();
+    try {
+      relayManager.connect("wss://up.relay");
+      const up = mockWsInstances[mockWsInstances.length - 1];
+      up.simulateOpen();
+      relayManager.connect("wss://down.relay");
+      const down = mockWsInstances[mockWsInstances.length - 1];
+
+      const result = relayManager.publishWithConfirmation(event, ["wss://up.relay", "wss://down.relay"], 1_000);
+      up.onmessage?.({ data: JSON.stringify(["OK", event.id, true, ""]) });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toEqual([{ relayUrl: "wss://up.relay", success: true, message: "" }]);
+
+      down.simulateOpen();
+      expect(events(up)).toHaveLength(1);
+      expect(events(down)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("relayManager — publishTracked (own-message send state)", () => {
   const event = {
     id: "e".repeat(64), pubkey: "a".repeat(64), created_at: 1, kind: 1059,

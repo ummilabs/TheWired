@@ -41,8 +41,9 @@ const ANSWERED_LOOKUP = 5;
  *  relay dropping the sub. */
 const PARK_ACK_WINDOW_MS = 10_000;
 
-/** Wedge-safety: if a challenged relay never completes AUTH (signer offline),
- *  release held REQs after this long so subscriptions don't hang forever. */
+/** Wedge-safety: if a challenged relay never completes AUTH (signer offline, or
+ *  no OK), release held REQs and events after this long so they don't hang
+ *  forever. Starts again when the AUTH goes out. */
 const AUTH_WEDGE_MS = 3000;
 
 /** The relay takes this event only from a connection that has signed in. Its
@@ -478,18 +479,31 @@ export class RelayConnection {
 
   private holdReqs(): void {
     this.reqGate = "holding";
+    this.startAuthWedge();
+  }
+
+  private startAuthWedge(): void {
     if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
-    this.authWedgeTimer = setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
+    this.authWedgeTimer = setTimeout(() => {
+      this.releaseReqGate();
+      // The relay does not answer our AUTH: its refusals of our events stand.
+      if (this.lastAuthEventId) this.settleAwaiting(false);
+    }, AUTH_WEDGE_MS);
+  }
+
+  /** An AUTH went out, and the relay still has time to answer it. */
+  private authUnderWay(): boolean {
+    return !!this.lastAuthEventId && !!this.authWedgeTimer;
   }
 
   /** Open the gate and flush any held REQs (on AUTH success or the wedge timeout). */
   private releaseReqGate(): void {
-    if (this.reqGate === "open") return;
-    this.reqGate = "open";
     if (this.authWedgeTimer) {
       clearTimeout(this.authWedgeTimer);
       this.authWedgeTimer = null;
     }
+    if (this.reqGate === "open") return;
+    this.reqGate = "open";
     const held = [...this.heldReqs];
     this.heldReqs.clear();
     for (const [subId, filters] of held) {
@@ -544,14 +558,15 @@ export class RelayConnection {
       this.pendingAuthChallenge = null;
       // Remember the AUTH event id so the matching OK releases the REQ gate.
       this.lastAuthEventId = signedEvent.id;
+      this.startAuthWedge(); // not every relay sends that OK
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
     }).finally(() => {
       if (this.signingChallenge !== challenge) return; // a newer one took over
       this.signingChallenge = null;
-      if (!this.lastAuthEventId) this.settleAwaiting(false); // no AUTH went out
       // Does nothing once the challenge was answered.
       if (this.authAskedAgain) this.tryAuth();
+      if (!this.signingChallenge && !this.authUnderWay()) this.settleAwaiting(false); // no AUTH is coming
     });
   }
 
@@ -560,10 +575,18 @@ export class RelayConnection {
    *  sign-in to wait for: then it is the answer. */
   private retryAfterAuth(event: NostrEvent, reason: string): boolean {
     if (!SIGN_IN_FIRST_RE.test(reason)) return false;
-    if (!this.lastAuthEventId && !(this.pendingAuthChallenge && this.onAuth)) return false;
+    if (!this.authUnderWay() && !(this.pendingAuthChallenge && this.onAuth)) return false;
     this.awaitingAuth.set(event, reason);
     this.tryAuth();
     return true;
+  }
+
+  /** The sender gave up waiting for an answer, and the person was told that it
+   *  failed: a sign-in or a reconnect must not carry it out after that. */
+  takeBack(event: NostrEvent): void {
+    this.unanswered.delete(event.id);
+    this.awaitingAuth.delete(event);
+    this.messageQueue = this.messageQueue.filter((msg) => msg[1] !== event);
   }
 
   /** We have signed in, or will not: send the held events again, in order, or
