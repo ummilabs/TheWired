@@ -226,6 +226,14 @@ describe("a lazy chunk that failed to load can be loaded again", () => {
   });
 });
 
+describe("the AI engine stays out of the startup bundle", () => {
+  // AIProvider brings the engine, its tools and the key handling with it.
+  // AIRoot (in the shell) loads it once AI is on.
+  it("nothing imports AIProvider statically", () => {
+    expect(offenders((s) => /(^|\/)AIProvider$/.test(s), () => false)).toEqual([]);
+  });
+});
+
 describe("the OS notification layer stays out of the startup bundle", () => {
   // osNotify.ts and osBadge.ts are reached through the lazy OsIntegration
   // chunk (hooks) and through import() in the store middleware. The settings
