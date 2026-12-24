@@ -2009,6 +2009,16 @@ describe("account switching", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
   });
 
+  // The onboarding offers to back up a new key, and only a new one.
+  it("only an account that was added with a new key is known as such", async () => {
+    await twoAccounts();
+    h.cfg.generatedPubkey = OTHER;
+    await addGeneratedAccount();
+    expect(store.getState().onboarding.loginMethod).toBe("generate");
+    await switchAccount(ALT);
+    expect(store.getState().onboarding.loginMethod).toBeNull();
+  });
+
   it("addStoredAccount: a key the keystore still holds is switched to, then cleanup, reset and login", async () => {
     await twoAccounts();
     await addStoredAccount(OTHER);

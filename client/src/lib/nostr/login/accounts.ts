@@ -11,6 +11,7 @@ import {
 import { setActivePubkey, clearAccountState } from "../../db/userStateStore";
 import { TauriSigner } from "../tauriSigner";
 import { deleteSecret, nip46SecretKey } from "../secretStore";
+import { setLoginMethod } from "../../../features/onboarding/onboardingSlice";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { performLogin } from "./performLogin";
 import { performCleanup, performLogout } from "./cleanup";
@@ -108,7 +109,7 @@ export async function addAccountFromSecret(nsecOrHex: string): Promise<AddAccoun
 export async function addGeneratedAccount(): Promise<void> {
   await changeToNewAccount(
     () => TauriSigner.generateKey(),
-    (pubkey) => logInAs("tauri", pubkey),
+    (pubkey) => logInAs("tauri", pubkey, true),
   );
 }
 
@@ -137,9 +138,11 @@ export async function addBunkerAccount(bunkerUri: string, clientSecretHex: strin
   );
 }
 
-async function logInAs(type: "tauri", pubkey: string): Promise<void> {
+async function logInAs(type: "tauri", pubkey: string, isNewKey = false): Promise<void> {
   performCleanup();
   store.dispatch(resetAll());
+  // After the reset, which clears it: the onboarding offers to back up a new key.
+  if (isNewKey) store.dispatch(setLoginMethod("generate"));
   await performLogin(type, pubkey);
 }
 

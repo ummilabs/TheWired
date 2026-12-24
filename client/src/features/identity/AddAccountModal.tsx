@@ -100,7 +100,6 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
     setLoading(true);
     setError(null);
     try {
-      dispatch(setLoginMethod("generate"));
       // Explicitly generate a new key (don't reuse existing active key)
       await addGeneratedAccount();
       onClose();
