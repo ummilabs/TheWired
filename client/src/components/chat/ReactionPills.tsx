@@ -6,6 +6,8 @@ interface ReactionPillsProps {
   pills: ReactionPill[];
   /** Tap handler — same emoji you already set = un-react, otherwise add. */
   onToggle?: (content: string) => void;
+  /** Why new reactions can't be added here; your own can still be removed. */
+  addBlocked?: string | null;
   className?: string;
 }
 
@@ -18,33 +20,37 @@ interface ReactionPillsProps {
 export const ReactionPills = memo(function ReactionPills({
   pills,
   onToggle,
+  addBlocked = null,
   className = "",
 }: ReactionPillsProps) {
   if (pills.length === 0) return null;
   return (
     <div className={`flex flex-wrap gap-1 ${className}`}>
-      {pills.map(({ content, count, mine }) => (
-        <button
-          key={content}
-          type="button"
-          onClick={onToggle ? () => onToggle(content) : undefined}
-          disabled={!onToggle}
-          aria-pressed={mine}
-          title={mine ? "Remove your reaction" : "React"}
-          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs border transition-colors ${
-            mine
-              ? "bg-primary/15 border-primary/50 text-heading"
-              : "bg-surface-hover border-border text-body"
-          } ${onToggle ? "cursor-pointer hover:border-primary/40" : "cursor-default"}`}
-        >
-          {content.startsWith(":") && content.endsWith(":") ? (
-            <ReactionEmoji shortcode={content} />
-          ) : (
-            <span>{content}</span>
-          )}
-          {count > 1 && <span className="text-muted">{count}</span>}
-        </button>
-      ))}
+      {pills.map(({ content, count, mine }) => {
+        const toggle = onToggle && (mine || !addBlocked) ? onToggle : undefined;
+        return (
+          <button
+            key={content}
+            type="button"
+            onClick={toggle ? () => toggle(content) : undefined}
+            disabled={!toggle}
+            aria-pressed={mine}
+            title={mine ? "Remove your reaction" : (addBlocked ?? "React")}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs border transition-colors ${
+              mine
+                ? "bg-primary/15 border-primary/50 text-heading"
+                : "bg-surface-hover border-border text-body"
+            } ${toggle ? "cursor-pointer hover:border-primary/40" : "cursor-default"}`}
+          >
+            {content.startsWith(":") && content.endsWith(":") ? (
+              <ReactionEmoji shortcode={content} />
+            ) : (
+              <span>{content}</span>
+            )}
+            {count > 1 && <span className="text-muted">{count}</span>}
+          </button>
+        );
+      })}
     </div>
   );
 });

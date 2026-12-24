@@ -104,6 +104,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -149,6 +150,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -195,6 +197,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -235,7 +238,7 @@ describe("useModeration kick/ban dual-write", () => {
       },
       spaceConfig: {
         roles: {}, members: { "space-1": [makeMember({ pubkey: "pk-admin" }), makeMember({ pubkey: "pk-victim" })] },
-        overrides: {}, myPermissions: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
+        overrides: {}, myPermissions: {}, myAdmin: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
       },
     });
     store.dispatch(login({ pubkey: "pk-admin", signerType: "nip07" }));

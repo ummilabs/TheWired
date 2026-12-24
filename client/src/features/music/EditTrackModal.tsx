@@ -7,6 +7,7 @@ import { uploadCoverArt } from "@/lib/api/music";
 import { buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { CatalogToggle } from "./CatalogToggle";
 import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { spacePublishRelays } from "./spacePublish";
 import { isSharedRelease } from "./sharedKey/members";
 import { useIsMine } from "./sharedKey/ownership";
@@ -147,7 +148,8 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
       } else {
         const targetRelays =
           visibility === "space" ? await spacePublishRelays(spaceId) : undefined;
-        await signAndPublish(unsigned, targetRelays, auth);
+        const signed = await signAndPublish(unsigned, targetRelays, auth);
+        await confirmSpacePost(signed.id);
       }
       onClose();
     } catch (err) {

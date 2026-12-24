@@ -140,6 +140,7 @@ one channel. The relay holds these for every event (`nostr/post_rules.rs`,
   its author put on it. It starts over for someone who left and came back.
 - **Encrypted spaces:** the relay can't tell which channel a post is in, so what a
   channel sets doesn't hold there, only what the roles grant in the whole space.
+  The app keeps to the channel's settings by itself.
 - **Groups the relay runs itself** (NIP-29) have none of these settings.
 - `EMBED_LINKS` is not enforced: it decides what the apps show, not what may be
   sent.

@@ -117,7 +117,7 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     if (wants.has("roles") || wants.has("members")) {
       jobs.push(
         fetchMyChannelPermissions(spaceId).then((result) => {
-          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions }));
+          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions, isAdmin: result.isAdmin }));
           dispatch(setMyChannelOverrides({ spaceId, overrides: result.channelOverrides }));
         }),
       );

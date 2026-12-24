@@ -1,18 +1,19 @@
-import { useEffect, useCallback, useRef } from "react";
+import { useEffect, useCallback, useMemo, useRef } from "react";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { setMyPermissions, setMyChannelOverrides } from "../../store/slices/spaceConfigSlice";
 import * as rolesApi from "../../lib/api/roles";
 import { isNip29Native } from "./spaceType";
 import { nip29MyPermissions } from "./synthesizeNip29Roles";
+import { myRights } from "./postingLimits";
 
 const EMPTY_PERMS: string[] = [];
 const EMPTY_OVERRIDES: Record<string, { allow: string[]; deny: string[] }> = {};
 
 export function usePermissions(spaceId: string | null) {
   const dispatch = useAppDispatch();
-  const permissions = useAppSelector(
-    (s) => (spaceId ? s.spaceConfig.myPermissions[spaceId] : undefined) ?? EMPTY_PERMS,
-  );
+  const answered = useAppSelector((s) => (spaceId ? s.spaceConfig.myPermissions[spaceId] : undefined));
+  const permissions = answered ?? EMPTY_PERMS;
+  const serverAdmin = useAppSelector((s) => (spaceId ? s.spaceConfig.myAdmin[spaceId] : undefined));
   const channelOverrides = useAppSelector(
     (s) => (spaceId ? s.spaceConfig.myChannelOverrides[spaceId] : undefined) ?? EMPTY_OVERRIDES,
   );
@@ -50,7 +51,7 @@ export function usePermissions(spaceId: string | null) {
         // Fetch batch endpoint: space permissions + channel overrides in one call
         const result = await rolesApi.fetchMyChannelPermissions(spaceId);
         if (!cancelled) {
-          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions }));
+          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions, isAdmin: result.isAdmin }));
           dispatch(setMyChannelOverrides({ spaceId, overrides: result.channelOverrides }));
           lastFetchedRef.current = spaceId;
         }
@@ -95,11 +96,17 @@ export function usePermissions(spaceId: string | null) {
     [permissions, isAdmin, channelOverrides],
   );
 
+  /** What the space's settings let me post; null while unknown (postingLimits.ts). */
+  const rights = useMemo(
+    () => myRights(answered, channelOverrides, serverAdmin),
+    [answered, channelOverrides, serverAdmin],
+  );
+
   const refresh = useCallback(async () => {
     if (!spaceId) return;
     try {
       const result = await rolesApi.fetchMyChannelPermissions(spaceId);
-      dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions }));
+      dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions, isAdmin: result.isAdmin }));
       dispatch(setMyChannelOverrides({ spaceId, overrides: result.channelOverrides }));
     } catch {
       try {
@@ -115,6 +122,7 @@ export function usePermissions(spaceId: string | null) {
     can,
     isAdmin,
     permissions,
+    rights,
     channelOverrides,
     isLoading,
     refresh,

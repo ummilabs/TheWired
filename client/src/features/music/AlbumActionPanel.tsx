@@ -22,6 +22,7 @@ import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
 import { buildMusicChannelPostEvent, releaseShareBlockReason } from "./musicChannelPost";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
 import { trackFeedTimestamp } from "@/store/slices/feedSlice";
@@ -221,10 +222,11 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
       if (releaseShareBlockReason(album, space.id)) return;
       // Release + kind-9 shelf post tagged with the music channel (soot wire shape).
       await publishExisting(evt, [space.hostRelay]);
-      await signAndPublish(
+      const post = await signAndPublish(
         buildMusicChannelPostEvent(pubkey, space.id, channel.id, { kind: "album", album }),
         [space.hostRelay],
       );
+      await confirmSpacePost(post.id);
       const contextId = `${space.id}:${channel.id}`;
       dispatch(indexSpaceFeed({ contextId, eventId: album.eventId }));
       dispatch(trackFeedTimestamp({ contextId, createdAt: evt.created_at }));
@@ -234,7 +236,8 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
       const naddr = buildNaddrReference(album.addressableId);
       if (channel.type === "chat") {
         const unsigned = buildChatMessage(pubkey, space.id, naddr, undefined, channel.id);
-        await signAndPublish(unsigned, [space.hostRelay]);
+        const message = await signAndPublish(unsigned, [space.hostRelay]);
+        await confirmSpacePost(message.id);
       } else {
         const unsigned: UnsignedEvent = { pubkey, created_at: Math.floor(Date.now() / 1000), kind: 1, tags: [], content: naddr };
         await signAndPublish(unsigned, [space.hostRelay]);
