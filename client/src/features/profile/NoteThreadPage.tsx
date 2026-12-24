@@ -26,10 +26,10 @@ import type { NostrEvent } from "../../types/nostr";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
-import { parseThreadRef } from "../spaces/noteParser";
-import { ContentWarning } from "@/components/content/ContentWarning";
 import { useAskAI, useCanAskAI } from "@/features/ai/context/useAskAI";
 import { buildThreadContext } from "@/features/ai/context/aiContext";
+import { parseThreadRef } from "../spaces/noteParser";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 function formatTime(unixSeconds: number): string {
   const d = new Date(unixSeconds * 1000);
