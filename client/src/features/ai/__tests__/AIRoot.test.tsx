@@ -1,10 +1,15 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 
-const chunk = vi.hoisted(() => ({ loads: 0 }));
+const chunk = vi.hoisted(() => ({ loads: 0, missing: false }));
 vi.mock("../AIProvider", () => {
   chunk.loads += 1;
-  return { AIProvider: () => <p>provider</p> };
+  return {
+    get AIProvider() {
+      if (chunk.missing) throw new TypeError("Failed to fetch dynamically imported module: /assets/AIProvider.js");
+      return () => <p>provider</p>;
+    },
+  };
 });
 
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
@@ -24,6 +29,7 @@ async function freshAIRoot() {
 
 beforeEach(() => {
   chunk.loads = 0;
+  chunk.missing = false;
 });
 
 describe("AIRoot", () => {
@@ -55,5 +61,25 @@ describe("AIRoot", () => {
 
     renderWithProviders(<AIRoot />);
     expect(await screen.findByText("provider")).toBeInTheDocument();
+  });
+
+  it("says so when it did not load, for as long as AI is on", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    chunk.missing = true;
+    const AIRoot = await freshAIRoot();
+    const { store } = renderWithProviders(<AIRoot />);
+    await turnAI(store, true);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The AI assistant didn't load.");
+    expect(screen.getByRole("button", { name: "Reload app" })).toBeInTheDocument();
+
+    await turnAI(store, false);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await turnAI(store, true);
+    chunk.missing = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("provider")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    vi.restoreAllMocks();
   });
 });
