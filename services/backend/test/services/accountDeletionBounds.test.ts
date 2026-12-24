@@ -241,8 +241,10 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   ],
   [
     "music_uploads",
-    (w) => sql`INSERT INTO app.music_uploads (id, pubkey, original_filename, storage_path, url, sha256, mime_type, file_size, created_at)
-               VALUES (${w}, ${pk}, 'a.mp3', '/a', '/a', ${sha256Hex(`bounds ${w}`)}, 'audio/mpeg', 1, ${ts(w)})`,
+    (w) => sql`WITH file AS (INSERT INTO app.blobs (sha256, size, type, uploaded)
+                             VALUES (${sha256Hex(`bounds ${w}`)}, 1, 'audio/mpeg', ${sec(w)}) RETURNING sha256)
+               INSERT INTO app.music_uploads (id, pubkey, original_filename, storage_path, url, sha256, mime_type, file_size, created_at)
+               SELECT ${w}, ${pk}, 'a.mp3', '/a', '/a', sha256, 'audio/mpeg', 1, ${ts(w)} FROM file`,
     sql`SELECT id FROM app.music_uploads`,
   ],
   [
