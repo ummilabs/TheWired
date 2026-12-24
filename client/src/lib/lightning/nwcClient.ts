@@ -22,7 +22,7 @@ import {
   type Event as NostrToolsEvent,
 } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
-import { nip04 } from "nostr-tools";
+import * as nip04 from "nostr-tools/nip04";
 import { hexToBytes } from "@noble/hashes/utils";
 import { createLogger } from "../debug/logger";
 import { RECONNECT } from "../nostr/constants";

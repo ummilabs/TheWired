@@ -201,6 +201,17 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("nostr-tools is imported by subpath", () => {
+  // The package root is one built file that the bundler cannot take apart. A
+  // single import from it ships all of it, next to the parts that already came
+  // in through their subpaths.
+  it("nothing imports a value from the package root", () => {
+    const isRoot = (s: string) => s === "nostr-tools";
+    expect(offenders(isRoot, () => false)).toEqual([]);
+    expect(dynamicOffenders(isRoot, () => false)).toEqual([]);
+  });
+});
+
 describe("the HTTP plugin stays out of the startup bundle", () => {
   // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
   // their first request long after startup, and load it with import() then.

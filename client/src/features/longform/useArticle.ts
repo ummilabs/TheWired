@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from "react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors, selectEventByAddress } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";

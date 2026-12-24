@@ -1,7 +1,7 @@
 import { useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Send, Pilcrow, Code, Eye } from "lucide-react";
 import { nanoid } from "nanoid";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { useAppSelector } from "@/store/hooks";

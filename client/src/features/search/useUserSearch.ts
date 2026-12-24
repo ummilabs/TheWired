@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { relayManager } from "@/lib/nostr/relayManager";
 import type { Kind0Profile } from "@/types/profile";

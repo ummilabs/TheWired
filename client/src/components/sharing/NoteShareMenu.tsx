@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Link2, Send, Users } from "lucide-react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
 import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";

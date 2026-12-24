@@ -14,7 +14,7 @@
 // self-wrap always goes to the platform relay too and is tracked against it;
 // a miss there is the sync warning (our other devices sync from that relay).
 
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import {
   textRumorTags,
   fileRumorTags,
