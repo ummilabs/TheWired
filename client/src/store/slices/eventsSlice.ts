@@ -7,6 +7,7 @@ import {
 import type { NostrEvent } from "../../types/nostr";
 import { addressOf } from "../../features/music/sharedKey/members";
 import { isNewerEvent, isReplaceable } from "../../lib/nostr/replaceable";
+import { recordOf } from "../recordOf";
 
 // Unsorted on purpose: with a `sortComparer` every flush pays for keeping `ids`
 // in order. `ids` is arrival order; a reader that needs a time order sorts the
@@ -50,16 +51,16 @@ interface EventsExtraState {
 
 const initialState = eventsAdapter.getInitialState<EventsExtraState>({
   addrIndex: {},
-  chatMessages: {},
-  reels: {},
-  longform: {},
-  liveStreams: {},
+  chatMessages: recordOf(),
+  reels: recordOf(),
+  longform: recordOf(),
+  liveStreams: recordOf(),
   notesByAuthor: {},
   spaceFeeds: {},
-  musicTracks: {},
-  musicAlbums: {},
-  replies: {},
-  reposts: {},
+  musicTracks: recordOf(),
+  musicAlbums: recordOf(),
+  replies: recordOf(),
+  reposts: recordOf(),
   repostsByAuthor: {},
   quotes: {},
   deletedMessageIds: {},

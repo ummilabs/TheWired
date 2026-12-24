@@ -25,6 +25,7 @@ import {
   type MusicLibraryRecord,
 } from "@ishtarservices/core";
 import type { MusicLibraryShardWire } from "@ishtarservices/shared-types";
+import { recordOf } from "../recordOf";
 import type { MusicTrack, MusicAlbum, MusicPlaylist, MusicView, RepeatMode, MusicAnnotation, MusicRevision, TrackInsights, MusicProposal, SavedAlbumVersion, TrackSortKey, AlbumSortKey, SortDir, PlaybackError } from "../../types/music";
 
 /** The requester's record of one listen request they sent. */
@@ -190,16 +191,16 @@ const initialState: MusicState = {
   tracks: {},
   albums: {},
   playlists: {},
-  annotations: {},
+  annotations: recordOf(),
   revisions: {},
   insights: {},
   proposals: {},
   savedVersions: {},
-  tracksByArtist: {},
-  tracksByArtistName: {},
+  tracksByArtist: recordOf(),
+  tracksByArtistName: recordOf(),
   tracksByAlbum: {},
-  albumsByArtist: {},
-  albumsByArtistName: {},
+  albumsByArtist: recordOf(),
+  albumsByArtistName: recordOf(),
 
   library: {
     savedTrackIds: [],

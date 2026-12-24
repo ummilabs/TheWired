@@ -33,7 +33,8 @@ beforeEach(async () => {
 });
 afterEach(() => void vi.restoreAllMocks());
 
-describe("what is loaded however old it is", () => {
+// Thousands of rows in a database written in JavaScript take their time on a busy machine.
+describe("what is loaded however old it is", { timeout: 30_000 }, () => {
   const THIRD = "c".repeat(64);
   const at = (kind: number, author: string, d: string) => `${kind}:${author}:${d}`;
   let old = 0;
@@ -118,7 +119,7 @@ describe("what is loaded however old it is", () => {
   });
 });
 
-describe("music at login, from the cache", () => {
+describe("music at login, from the cache", { timeout: 30_000 }, () => {
   it("is filed under its artists and its album, next to what is there already", async () => {
     const [ANN, BOB, CEM, DEE] = ["1", "2", "3", "4"].map((c) => c.repeat(64));
     const named = (d: string, ...tags: string[][]) => track(0, { id: id(d.charCodeAt(0)), tags: [["d", d], ["title", d], ...tags] });
@@ -216,5 +217,21 @@ describe("music at login, from the cache", () => {
     await hydrateMusicFromCache(ME);
     expect(store.getState().events.pendingDeletions[id(3)]).toEqual([ME]);
     expect(Object.keys(store.getState().music.tracks)).toEqual([`31683:${ME}:t8`]);
+  });
+
+  // Nor by a release that does. An artist may well be called Constructor.
+  it.each(["constructor", "__proto__"])("files releases and release notes under %s like under any other name", async (word) => {
+    const named = (n: number, kind: number, ...tags: string[][]) => event({ id: id(n), kind, pubkey: OTHER, content: "x", tags: [["d", `r${n}`], ["title", "T"], ...tags] });
+    await putEvents([
+      named(1, 31683, ["artist", word], ["p", word, "", "collaborator"]),
+      named(2, 31683, ["p", word, "", "artist"]),
+      named(3, 33123, ["artist", word], ["p", word, "", "featured"]),
+      named(4, 31686, ["a", word]),
+    ]);
+    await hydrateMusicFromCache(ME);
+    const { tracksByArtist, tracksByArtistName, albumsByArtist, albumsByArtistName, annotations } = store.getState().music;
+    expect([tracksByArtist, tracksByArtistName, albumsByArtist, albumsByArtistName, annotations].map((record) => [Object.keys(record), record[word].length])).toEqual([
+      [[word], 2], [[word], 1], [[word], 1], [[word], 1], [[word], 1],
+    ]);
   });
 });

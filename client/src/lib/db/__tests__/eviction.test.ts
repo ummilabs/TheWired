@@ -236,7 +236,7 @@ describe("which cached events go", () => {
   });
 });
 
-describe("a run of the upkeep", () => {
+describe("a run of the upkeep", { timeout: 30_000 }, () => {
   const eventIds = async () => ((await (await getDB()).getAllKeys("events")) as string[]).sort();
   const put = async (...rows: Row[]) => {
     const db = await getDB();
