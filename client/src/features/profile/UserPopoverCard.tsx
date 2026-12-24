@@ -30,6 +30,9 @@ import { buildProfileContext } from "../ai/context/aiContext";
 const CARD_WIDTH = 320;
 const GAP = 8;
 const VIEWPORT_PAD = 12;
+/** How far down from the card's top its "…" menu reaches: past the end of a
+ *  short card, so the card must not clip it either. */
+const MENU_REACH = 240;
 
 interface UserPopoverCardProps {
   pubkey: string;
@@ -46,7 +49,7 @@ interface UserPopoverCardProps {
  *  2. Left of anchor  — top-right of card near top-left of anchor
  *  3. Below anchor    — centered horizontally
  *
- * Vertical is clamped so the card stays within the viewport.
+ * Vertical is clamped so the card and its menu stay within the viewport.
  */
 function computePosition(
   anchorRect: DOMRect,
@@ -57,7 +60,7 @@ function computePosition(
 
   // Vertical: align card top with anchor top, then clamp
   const clampTop = (t: number) =>
-    Math.max(VIEWPORT_PAD, Math.min(t, vh - cardHeight - VIEWPORT_PAD));
+    Math.max(VIEWPORT_PAD, Math.min(t, vh - Math.max(cardHeight, MENU_REACH) - VIEWPORT_PAD));
 
   // 1. Try right
   const rightLeft = anchorRect.right + GAP;
@@ -207,7 +210,7 @@ export function UserPopoverCard({
       {/* Card */}
       <div
         ref={cardRef}
-        className="fixed z-[100] w-80 rounded-xl border border-border-light overflow-hidden animate-fade-in-up"
+        className="fixed z-[100] w-80 rounded-xl border border-border-light animate-fade-in-up"
         style={{
           top: position.top,
           left: position.left,
@@ -218,7 +221,7 @@ export function UserPopoverCard({
       >
         {/* Banner */}
         <div
-          className="relative h-20 bg-gradient-to-r from-primary/30 via-primary-soft/20 to-primary/30"
+          className="relative h-20 rounded-t-[11px] bg-gradient-to-r from-primary/30 via-primary-soft/20 to-primary/30"
           style={
             profile?.banner
               ? {
