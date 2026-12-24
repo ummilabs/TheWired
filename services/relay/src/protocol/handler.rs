@@ -425,6 +425,11 @@ async fn handle_event(
         }
     }
 
+    // NIP-62: a request to vanish has a path of its own.
+    if event.kind == crate::nostr::vanish::KIND_VANISH {
+        return crate::nostr::vanish::handle_request(state, broadcast_tx, event).await;
+    }
+
     // Gift-wrap intake (`RELAY_WRAP_INTAKE_GATE`): a public relay with no
     // write auth is otherwise everyone's DM inbox. A kind-1059 lands here only
     // when a recipient has a relay list stored here that admits it (a 10050

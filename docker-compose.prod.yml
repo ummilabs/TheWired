@@ -132,6 +132,13 @@ services:
       # connection a backgrounded phone lost stops holding a per-IP slot.
       RELAY_WS_PING_SECS: ${RELAY_WS_PING_SECS:-30}
       RELAY_WS_IDLE_TIMEOUT_SECS: ${RELAY_WS_IDLE_TIMEOUT_SECS:-90}
+      # Database pool size, then how long one statement may run (ms): on every
+      # pooled connection, and for reads by a client that has not authenticated.
+      # 0 lifts a time limit.
+      RELAY_DB_MAX_CONNECTIONS: ${RELAY_DB_MAX_CONNECTIONS:-20}
+      RELAY_DB_MIN_CONNECTIONS: ${RELAY_DB_MIN_CONNECTIONS:-2}
+      RELAY_DB_STATEMENT_TIMEOUT_MS: ${RELAY_DB_STATEMENT_TIMEOUT_MS:-10000}
+      RELAY_DB_ANON_STATEMENT_TIMEOUT_MS: ${RELAY_DB_ANON_STATEMENT_TIMEOUT_MS:-2000}
       RUST_ENV: production
       RUST_LOG: ${RUST_LOG:-info,thewired_relay=info}
       LOG_FORMAT: json
@@ -274,6 +281,10 @@ services:
       # POST /api/reports per hour: guests by IP, signed-in callers by pubkey.
       RATE_LIMIT_REPORT_ANON_PER_HOUR: ${RATE_LIMIT_REPORT_ANON_PER_HOUR:-5}
       RATE_LIMIT_REPORT_PER_HOUR: ${RATE_LIMIT_REPORT_PER_HOUR:-30}
+      # Per-client-IP ceilings per minute (0 = off).
+      RATE_LIMIT_IP_PER_MIN: ${RATE_LIMIT_IP_PER_MIN:-1200}
+      RATE_LIMIT_BLOB_READ_PER_MIN: ${RATE_LIMIT_BLOB_READ_PER_MIN:-6000}
+      RATE_LIMIT_BLOSSOM_PER_MIN: ${RATE_LIMIT_BLOSSOM_PER_MIN:-300}
       # Whose X-Forwarded-* the gateway believes (the proxy's Docker subnets).
       # Empty = trust nobody: every client is then keyed by the proxy's
       # address, and X-Forwarded-Proto is dropped too, so NIP-98 checks the

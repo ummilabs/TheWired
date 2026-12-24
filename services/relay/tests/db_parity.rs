@@ -645,3 +645,195 @@ async fn deletion_ledger_matches_across_backends() {
         Err(e) => eprintln!("⚠ skipping Postgres arm of the deletion ledger parity test: {e}"),
     }
 }
+
+/// What a NIP-62 request to vanish did (see `vanish_sequence`).
+#[derive(Debug, PartialEq)]
+struct VanishObs {
+    first: Option<(u64, u64)>,
+    replay: Option<(u64, u64)>,
+    earlier_request: Option<(u64, u64)>,
+    /// Labels of what is still stored afterwards.
+    left: Vec<&'static str>,
+    /// Labels `is_deleted` covers, and the ones a re-publish brings back.
+    covered: Vec<&'static str>,
+    came_back: Vec<&'static str>,
+    request_survives_delete: bool,
+    /// The next request removes what was published since.
+    second: Option<(u64, u64)>,
+    swept: Vec<&'static str>,
+}
+
+async fn vanish_sequence(db: &Db, alice: &TestIdentity, bob: &TestIdentity) -> VanishObs {
+    use thewired_relay::nostr::event::Event;
+    let p = |who: &TestIdentity| vec!["p".to_string(), who.pubkey.clone()];
+    let one_time = TestIdentity::from_seed(40);
+    let request = |ts: i64| sign_event(alice, 62, vec![vec!["relay".into(), "ALL_RELAYS".into()]], "", ts);
+    let events: Vec<(&'static str, Event)> = vec![
+        ("note", sign_event(alice, 1, vec![], "old", 100)),
+        ("list", sign_event(alice, 10002, vec![], "", 101)),
+        ("article", sign_event(alice, 30023, vec![vec!["d".into(), "x".into()]], "", 102)),
+        ("kind5", sign_event(alice, 5, vec![vec!["e".into(), "f".repeat(64)]], "", 103)),
+        ("self-wrap", sign_event(alice, 1059, vec![p(alice)], "", 104)),
+        ("at-the-bound", sign_event(alice, 1, vec![], "same second", 200)),
+        ("newer", sign_event(alice, 1, vec![], "new", 201)),
+        ("wrap-in", sign_event(&one_time, 1059, vec![p(alice)], "a", 105)),
+        ("wrap-later", sign_event(&one_time, 1059, vec![p(alice)], "b", 202)),
+        ("wrap-other", sign_event(&one_time, 1059, vec![p(bob)], "c", 106)),
+        ("wrap-out", sign_event(alice, 1059, vec![p(bob)], "d", 107)),
+        ("mention", sign_event(bob, 1, vec![p(alice)], "hi", 108)),
+    ];
+    for (label, e) in &events {
+        assert!(db.store_event(e).await.unwrap(), "{label}");
+    }
+    // Without effect on the request, though dated after it.
+    db.record_deleted_address(62, &alice.pubkey, "", 900, &alice.pubkey).await.unwrap();
+    let count = |o: Option<thewired_relay::nostr::vanish::VanishOutcome>| o.map(|o| (o.authored, o.wraps));
+    let bound = request(200);
+    assert!(db.pending_vanish_requests().await.unwrap().is_empty());
+    let first = count(db.vanish(&bound).await.unwrap());
+    assert!(db.pending_vanish_requests().await.unwrap().is_empty(), "the kept request is honoured");
+    let replay = count(db.vanish(&bound).await.unwrap());
+    let earlier_request = count(db.vanish(&request(150)).await.unwrap());
+
+    let (mut left, mut covered, mut came_back) = (vec![], vec![], vec![]);
+    for (label, e) in &events {
+        let stored = db.get_event_by_id(&e.id).await.unwrap().is_some();
+        if stored {
+            left.push(*label);
+        }
+        if db.is_deleted(e).await.unwrap() {
+            covered.push(*label);
+        }
+        if db.store_event(e).await.unwrap() {
+            came_back.push(*label);
+        }
+    }
+    let deleted = db.delete_event(&bound.id).await.unwrap();
+    let request_survives_delete = !deleted
+        && !db.is_deleted(&bound).await.unwrap()
+        && db.get_event_by_id(&bound.id).await.unwrap().is_some();
+    let second = count(db.vanish(&request(300)).await.unwrap());
+
+    // An insert that was in flight while the request ran: put the row in
+    // under another author, then hand it to the vanished one.
+    let late = sign_event(bob, 1, vec![], "in flight", 110);
+    db.store_event(&late).await.unwrap();
+    match db {
+        Db::Pg(pool) => {
+            sqlx::query("UPDATE relay.events SET pubkey = $1 WHERE id = $2").bind(&alice.pubkey).bind(&late.id).execute(pool).await.unwrap();
+        }
+        Db::Sqlite(pool) => {
+            sqlx::query("UPDATE events SET pubkey = ? WHERE id = ?").bind(&alice.pubkey).bind(&late.id).execute(pool).await.unwrap();
+        }
+    }
+    assert_eq!(db.delete_expired(0).await.unwrap(), 0, "the count is of expired events only");
+    let mut swept = vec![];
+    for (label, id) in [("late", &late.id), ("request", &request(300).id), ("mention", &events[11].1.id)] {
+        if db.get_event_by_id(id).await.unwrap().is_none() {
+            swept.push(label);
+        }
+    }
+    VanishObs { first, replay, earlier_request, left, covered, came_back, request_survives_delete, second, swept }
+}
+
+#[tokio::test]
+async fn request_to_vanish_matches_across_backends() {
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let bob = TestIdentity::from_seed(2);
+    let want = VanishObs {
+        // The self-wrap is counted as a wrap, which are deleted first.
+        first: Some((6, 2)),
+        replay: None,
+        earlier_request: None,
+        left: vec!["newer", "wrap-later", "wrap-other", "mention"],
+        covered: vec!["note", "list", "article", "kind5", "self-wrap", "at-the-bound", "wrap-in", "wrap-out"],
+        came_back: vec![],
+        request_survives_delete: true,
+        // `newer`, the first request, and the wrap that came later.
+        second: Some((2, 1)),
+        swept: vec!["late"],
+    };
+    let sqlite_db = Db::Sqlite(sqlite::connect_memory().await.unwrap());
+    let sqlite_obs = vanish_sequence(&sqlite_db, &alice, &bob).await;
+    assert_eq!(sqlite_obs, want, "SQLite: request to vanish diverged from expected");
+    match common::setup_test_pool().await {
+        Ok(pool) => {
+            let pg_obs = vanish_sequence(&Db::Pg(pool), &alice, &bob).await;
+            assert_eq!(pg_obs, sqlite_obs, "Postgres and SQLite disagree on a request to vanish");
+        }
+        Err(e) => eprintln!("⚠ skipping Postgres arm of the vanish parity test: {e}"),
+    }
+}
+
+/// Single-letter tag filters: both stores return exactly what the live matcher
+/// (`Filter::matches`) lets through.
+#[tokio::test]
+async fn tag_filters_match_the_live_matcher_on_both_backends() {
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let long = "l".repeat(256);
+    let wide = |others: usize| (0..others).map(|i| format!("other{i}")).chain(["nostr".to_string()]).collect::<Vec<_>>();
+    let tag = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let events: Vec<_> = [
+        vec![tag(&["t", "nostr"])],
+        vec![tag(&["t", "Nostr"])],
+        vec![tag(&["t", "music", "nostr"])],
+        vec![tag(&["t", "a"]), tag(&["t", "nostr"]), tag(&["r", "https://example.com/a:b"])],
+        vec![tag(&["T", "nostr"])],
+        vec![tag(&["a", "30023:pk:nostr"])],
+        vec![tag(&["t"])],
+        vec![tag(&["t", ""])],
+        vec![tag(&["topic", "nostr"])],
+        vec![tag(&["r", &format!("{long}one")])],
+        vec![tag(&["r", &format!("{long}two")])],
+        vec![tag(&["r", &long])],
+        vec![tag(&["r", "é\"quoted\\ {brace},"])],
+        vec![tag(&["r", "\" || true) || (@[1] == \""])],
+        vec![tag(&["r", "tab\tnewline\n\u{1}\u{7f}\u{1F3B5}"])],
+        vec![tag(&["nostr", "t"])],
+        vec![],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, tags)| sign_event(&alice, 1, tags, &format!("n{i}"), 1_000 + i as i64))
+    .collect();
+    let filters = [
+        serde_json::json!({ "#t": ["nostr"] }),
+        serde_json::json!({ "#t": ["nostr", "Nostr", "none"] }),
+        serde_json::json!({ "#T": ["nostr"] }),
+        serde_json::json!({ "#t": ["none"] }),
+        serde_json::json!({ "#t": [""] }),
+        serde_json::json!({ "#a": ["30023:pk:nostr"] }),
+        serde_json::json!({ "#t": ["nostr"], "#r": ["https://example.com/a:b"] }),
+        serde_json::json!({ "#t": ["nostr"], "#r": ["other"] }),
+        serde_json::json!({ "#r": [long] }),
+        serde_json::json!({ "#r": [format!("{long}one")] }),
+        serde_json::json!({ "#r": [format!("{long}three")] }),
+        serde_json::json!({ "#r": [format!("{long}two"), long] }),
+        serde_json::json!({ "#r": ["é\"quoted\\ {brace},"] }),
+        serde_json::json!({ "#r": ["\" || true) || (@[1] == \""] }),
+        serde_json::json!({ "#r": ["tab\tnewline\n\u{1}\u{7f}\u{1F3B5}"] }),
+        // The widest filter that uses the index, and one past it.
+        serde_json::json!({ "#t": wide(24) }),
+        serde_json::json!({ "#t": wide(25), "kinds": [1] }),
+        serde_json::json!({ "#t": ["nostr"], "authors": [alice.pubkey], "since": 1_002 }),
+    ];
+    let mut stores = vec![Db::Sqlite(sqlite::connect_memory().await.unwrap())];
+    match common::setup_test_pool().await {
+        Ok(pool) => stores.push(Db::Pg(pool)),
+        Err(e) => eprintln!("⚠ skipping Postgres arm of the tag filter parity test: {e}"),
+    }
+    for db in &stores {
+        for e in &events {
+            assert!(db.store_event(e).await.unwrap());
+        }
+        for f in &filters {
+            let filter = filt(f.clone());
+            let want: Vec<&str> = events.iter().rev().filter(|e| filter.matches(e)).map(|e| e.content.as_str()).collect();
+            let got = db.query_events(&filter, None).await.unwrap();
+            let got: Vec<&str> = got.iter().map(|e| e.content.as_str()).collect();
+            assert_eq!(got, want, "{f} on {}", if matches!(db, Db::Pg(_)) { "Postgres" } else { "SQLite" });
+        }
+    }
+}

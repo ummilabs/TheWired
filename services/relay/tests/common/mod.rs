@@ -230,6 +230,7 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.tombstones,
             relay.deleted_events,
             relay.deleted_addresses,
+            relay.vanished,
             relay.community_authors,
             app.nip05_identities,
             app.push_devices,
