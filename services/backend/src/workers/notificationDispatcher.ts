@@ -4,7 +4,7 @@ import {
   pushSubscriptions,
   pushDevices,
 } from "../db/schema/notifications.js";
-import { eq, and, asc, lt, lte, gt, or, isNull, isNotNull, sql, inArray } from "drizzle-orm";
+import { eq, and, asc, desc, lt, lte, gt, or, isNull, isNotNull, sql, inArray } from "drizzle-orm";
 import { config } from "../config.js";
 import * as webPush from "web-push";
 import { isAllowedPushEndpoint } from "../services/pushService.js";
@@ -18,6 +18,7 @@ import {
 } from "../lib/metrics/index.js";
 import {
   createExpoSender,
+  SEND_TIMEOUT_MS,
   DEVICE_NOT_REGISTERED,
   type ExpoChannel,
   type ExpoPushMessage,
@@ -29,12 +30,16 @@ import {
  *  dropped unsent. Comfortably above the 30 s poll and any transient retry. */
 export const QUEUE_TTL_MS = 15 * 60 * 1000;
 /** Tries per row, the first included. With the waits below the last one comes
- *  about 7½ minutes after the first, well inside QUEUE_TTL_MS. */
+ *  well inside QUEUE_TTL_MS. */
 export const MAX_ATTEMPTS = 5;
-/** The wait after a failed try, doubled each time: 30 s, 1, 2, 4 minutes. */
+/** The wait after a failed try: 30 s, then 1, 2 and 4 minutes. */
 export const RETRY_BASE_MS = 30 * 1000;
-export function retryDelayMs(failedTries: number): number {
-  return RETRY_BASE_MS * 2 ** Math.max(0, failedTries - 1);
+/** A dm starts sooner and spreads faster (3 s, 12 s, 48 s, 3 min): a call
+ *  invite is one, and it is over after two minutes. */
+export const DM_RETRY_BASE_MS = 3 * 1000;
+export function retryDelayMs(failedTries: number, type?: string): number {
+  const n = Math.max(0, failedTries - 1);
+  return type === "dm" ? DM_RETRY_BASE_MS * 4 ** n : RETRY_BASE_MS * 2 ** n;
 }
 export const BATCH_LIMIT = 200;
 export const PUSH_TTL_SEC = 3600;
@@ -129,6 +134,9 @@ const GATE_SLACK_MS = 50;
  *  few times: that pass may have read the queue before the kicking row. */
 const KICK_LOCK_RETRY_MS = 1000;
 const KICK_LOCK_RETRIES = 5;
+/** After a pass that failed (the database or Redis), rows already due are not
+ *  asked for sooner than this. */
+const FAILED_PASS_WAIT_MS = 5000;
 
 type KickScheduler = (delayMs: number) => void;
 let kickScheduler: KickScheduler | null = null;
@@ -273,21 +281,35 @@ async function unreadPerDevice(pubkey: string): Promise<Map<string, { dm: number
 }
 
 /** Ask for a pass when the next waiting row (a retry, or one held by a send
- *  window) falls due, instead of leaving it to the 30 s tick. Asked again at
- *  the end of every pass, so an earlier kick never loses a later one. */
-async function wakeForNextDue(nowMs: number): Promise<void> {
+ *  window) falls due, instead of leaving it to the 30 s tick. Asked at the end
+ *  of every pass, so an earlier kick never loses a later one. A row that fell
+ *  due while the pass was still sending to other people counts too. */
+async function wakeForNextDue(nowMs: number, soonestMs: number): Promise<void> {
   if (!kickScheduler) return;
   const [next] = await db
     .select({ at: notificationQueue.nextAttemptAt })
     .from(notificationQueue)
-    .where(and(eq(notificationQueue.sent, false), gt(notificationQueue.nextAttemptAt, new Date(nowMs))))
+    .where(and(eq(notificationQueue.sent, false), isNotNull(notificationQueue.nextAttemptAt)))
     .orderBy(asc(notificationQueue.nextAttemptAt))
     .limit(1);
-  if (next?.at) requestDispatchSoon(next.at.getTime() - nowMs + GATE_SLACK_MS);
+  if (next?.at) requestDispatchSoon(Math.max(soonestMs, next.at.getTime() - nowMs + GATE_SLACK_MS));
 }
 
 /** One dispatcher pass. Exported so tests drive it with a fake sender. */
 export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
+  const now = deps.now ?? Date.now;
+  let soonestMs = FAILED_PASS_WAIT_MS;
+  try {
+    const stats = await runPass(deps);
+    soonestMs = GATE_SLACK_MS;
+    return stats;
+  } finally {
+    // Also after a pass that threw: the rows it held still need their turn.
+    await wakeForNextDue(now(), soonestMs).catch(() => {});
+  }
+}
+
+async function runPass(deps: DispatchDeps): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
   const redis = getRedis();
   const stats: DispatchStats = { sent: 0, expired: 0, pruned: 0, deferred: 0 };
@@ -306,10 +328,7 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
     )
     .orderBy(sql`(${notificationQueue.type} = 'dm') DESC`, notificationQueue.createdAt)
     .limit(BATCH_LIMIT);
-  if (pending.length === 0) {
-    await wakeForNextDue(now());
-    return stats;
-  }
+  if (pending.length === 0) return stats;
 
   /** `delivered: false` retires a row nothing was sent for (expired,
    *  suppressed, nobody to tell): sent = true so it is never retried, but
@@ -351,13 +370,45 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   const live = pending.filter((r) => !expired.includes(r));
 
   // 2. Group by (pubkey, collapse key).
+  const groupKey = (row: QueueRow) => `${row.pubkey}|${row.collapseKey ?? row.id}`;
   const groups = new Map<string, QueueRow[]>();
   for (const row of live) {
-    const key = `${row.pubkey}|${row.collapseKey ?? row.id}`;
+    const key = groupKey(row);
     const g = groups.get(key);
     if (g) g.push(row);
     else groups.set(key, [row]);
   }
+
+  // 2'. A push that goes out takes along what is still waiting for a retry in
+  //     its group. Otherwise, after an outage, each of ten likes would come
+  //     back on its own schedule as a push of its own, older ones after newer
+  //     ones. Being taken along costs a row no try: if this fails too, it
+  //     keeps its own time.
+  const early = new Set<string>();
+  const waiting =
+    live.length === 0
+      ? []
+      : await db
+          .select()
+          .from(notificationQueue)
+          .where(
+            and(
+              inArray(notificationQueue.pubkey, [...new Set(live.map((r) => r.pubkey))]),
+              eq(notificationQueue.sent, false),
+              gt(notificationQueue.attempts, 0),
+              gt(notificationQueue.nextAttemptAt, new Date(now())),
+            ),
+          )
+          .orderBy(desc(notificationQueue.createdAt))
+          .limit(BATCH_LIMIT);
+  for (const row of waiting) {
+    const g = groups.get(groupKey(row));
+    if (!g || live.some((r) => r.id === row.id)) continue;
+    early.add(row.id);
+    g.push(row);
+  }
+  // Oldest first: a fold shows its last row.
+  for (const g of groups.values()) g.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0));
 
   const webPushReady = ensureVapidConfig();
 
@@ -393,40 +444,42 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       continue;
     }
 
-    // 4'. DM send gate: one dm push per recipient per DM_SEND_GATE_SEC. A
-    //     group that finds it shut waits for it to lapse and folds with
-    //     whatever else arrives into one push.
+    // 4'. Send windows. Rows never tried before wait for an open one and fold
+    //     into one push when it lapses. A retry is not held (it goes only to
+    //     the targets that missed it) and does not shut the dm gate, and it
+    //     does not carry new rows through with it: one browser that keeps
+    //     failing must neither turn a window off for the phone that works nor
+    //     keep it shut.
+    const holdFresh = async (ms: number) => {
+      await hold(group.filter((r) => r.attempts === 0), ms);
+      group = group.filter((r) => r.attempts > 0);
+    };
     const isDmGroup = group[0].collapseKey === `dm:${pubkey}`;
-    if (isDmGroup) {
+    // DMs: one push per recipient per DM_SEND_GATE_SEC.
+    if (isDmGroup && group.some((r) => r.attempts === 0)) {
       const recent = Number(await redis.get(dmBurstKey(pubkey))) || 0;
       const gateSec = recent >= DM_BURST_PUSHES ? DM_SEND_GATE_BUSY_SEC : DM_SEND_GATE_SEC;
       const open = await redis.set(dmSentKey(pubkey), "1", "EX", gateSec, "NX");
       if (open !== "OK") {
         const left = await redis.pttl(dmSentKey(pubkey));
-        await hold(group, left > 0 ? left : gateSec * 1000);
-        continue;
+        await holdFresh(left > 0 ? left : gateSec * 1000);
+      } else {
+        // Sliding: the count only clears after DM_BURST_WINDOW_SEC without a
+        // dm push to this recipient.
+        await redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec();
       }
-      // Sliding: the count only clears after DM_BURST_WINDOW_SEC without a
-      // dm push to this recipient.
-      await redis.multi().incr(dmBurstKey(pubkey)).expire(dmBurstKey(pubkey), DM_BURST_WINDOW_SEC).exec();
     }
-
-    // 4''. Every other collapse group: one push per window. A retry is not
-    //      held (its push already went out once, and goes only to the targets
-    //      that missed it), but it does not carry new rows through with it:
-    //      one browser that keeps failing must not turn the window off.
+    // Every other collapse group: one push per GROUP_SEND_GATE_SEC.
     const windowKey =
       !isDmGroup && group[0].collapseKey && group[0].type !== "test"
         ? groupSentKey(pubkey, group[0].collapseKey)
         : null;
     if (windowKey) {
       const left = await redis.pttl(windowKey);
-      if (left > 0) {
-        await hold(group.filter((r) => r.attempts === 0), left);
-        group = group.filter((r) => r.attempts > 0);
-        if (group.length === 0) continue;
-      }
+      if (left > 0) await holdFresh(left);
     }
+    // Nothing left that is due: the rest keeps waiting for its own time.
+    if (group.every((r) => early.has(r.id))) continue;
 
     // Success is recorded per row and target: each target is sent the rows it
     // has not taken yet, and a row is done once no target is left without it.
@@ -474,8 +527,10 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       try {
         const target = { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } };
         const ttl = wrapTtlSec(missed);
-        if (ttl !== undefined) await webPush.sendNotification(target, payload, { TTL: ttl });
-        else await webPush.sendNotification(target, payload);
+        await webPush.sendNotification(target, payload, {
+          timeout: SEND_TIMEOUT_MS,
+          ...(ttl !== undefined ? { TTL: ttl } : {}),
+        });
         took.push({ target: sub.endpoint, rows: missed });
         notificationPushesSent.inc({ channel: "webpush" });
       } catch (err: any) {
@@ -632,7 +687,7 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
 
     // Some target missed it: try again later, for that target only. The wait
     // grows with each failure, so an outage is not met with every try at once.
-    const missing = group.filter((r) => failed.has(r.id));
+    const missing = group.filter((r) => failed.has(r.id) && !early.has(r.id));
     await retire(missing.filter((r) => r.attempts + 1 >= MAX_ATTEMPTS));
     for (const row of missing.filter((r) => r.attempts + 1 < MAX_ATTEMPTS)) {
       const tries = row.attempts + 1;
@@ -640,7 +695,7 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
       const end = (row.createdAt?.getTime() ?? now()) + QUEUE_TTL_MS;
       await db
         .update(notificationQueue)
-        .set({ attempts: tries, nextAttemptAt: new Date(Math.min(now() + retryDelayMs(tries), end)) })
+        .set({ attempts: tries, nextAttemptAt: new Date(Math.min(now() + retryDelayMs(tries, row.type), end)) })
         .where(eq(notificationQueue.id, row.id));
       notificationRows.inc({ outcome: "retried" });
     }
@@ -651,7 +706,6 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   // member heard minutes later. It cannot spin: every row of this batch was
   // sent, retired, or given a time to wait for.
   if (pending.length === BATCH_LIMIT) requestDispatchSoon();
-  await wakeForNextDue(now());
 
   notificationRows.inc({ outcome: "sent" }, stats.sent);
   notificationRows.inc({ outcome: "expired" }, stats.expired);

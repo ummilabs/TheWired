@@ -74,6 +74,10 @@ export interface ExpoSender {
   receipts(ids: string[]): Promise<Record<string, ExpoReceipt>>;
 }
 
+/** One request to a push service may take this long. Accounts are sent to one
+ *  after another, so a request that hangs holds everyone behind it. */
+export const SEND_TIMEOUT_MS = 15_000;
+
 export function createExpoSender(fetchImpl: typeof fetch = fetch): ExpoSender {
   return {
     async send(messages) {
@@ -84,6 +88,7 @@ export function createExpoSender(fetchImpl: typeof fetch = fetch): ExpoSender {
           method: "POST",
           headers: headers(),
           body: JSON.stringify(chunk),
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         });
         if (!res.ok) throw new Error(`expo push ${res.status}`);
         const json = (await res.json()) as { data?: ExpoTicket[]; errors?: unknown[] };
@@ -103,6 +108,7 @@ export function createExpoSender(fetchImpl: typeof fetch = fetch): ExpoSender {
           method: "POST",
           headers: headers(),
           body: JSON.stringify({ ids: chunk }),
+          signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
         });
         if (!res.ok) throw new Error(`expo receipts ${res.status}`);
         const json = (await res.json()) as { data?: Record<string, ExpoReceipt> };

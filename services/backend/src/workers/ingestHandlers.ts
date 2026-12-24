@@ -446,7 +446,7 @@ async function collectPlanDeps(event: NostrEvent): Promise<PlanDeps> {
         const rows = (await db.execute(sql`
           SELECT m.pubkey FROM app.space_members m
           WHERE m.space_id = ${spaceId}
-            AND (EXISTS (SELECT 1 FROM app.push_devices d WHERE d.pubkey = m.pubkey)
+            AND (EXISTS (SELECT 1 FROM app.push_devices d WHERE d.pubkey = m.pubkey AND d.provider = 'expo')
               OR EXISTS (SELECT 1 FROM app.push_subscriptions s WHERE s.pubkey = m.pubkey))
           LIMIT ${EVERYONE_FANOUT_MAX}
         `)) as unknown as Array<{ pubkey: string }>;
@@ -580,7 +580,8 @@ async function unmutedIntents<I extends { recipient: string; data?: Record<strin
     intents.map((i) => i.recipient),
     {
       actor,
-      threadIds: values("e"),
+      // A chat reply and a quote name their note in `q`, not `e`.
+      threadIds: [...values("e"), ...values("q")],
       hashtags: written ? values("t") : [],
       text: written ? event.content : "",
     },

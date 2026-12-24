@@ -266,7 +266,7 @@ export const pushService = {
       const [device] = await db
         .select({ id: pushDevices.id })
         .from(pushDevices)
-        .where(eq(pushDevices.pubkey, pubkey))
+        .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")))
         .limit(1);
       let has = !!device;
       if (!has) {
@@ -307,8 +307,12 @@ export const pushService = {
     return rows.length > 0;
   },
 
+  /** The account's devices this server can send to. */
   async devicesFor(pubkey: string) {
-    return db.select().from(pushDevices).where(eq(pushDevices.pubkey, pubkey));
+    return db
+      .select()
+      .from(pushDevices)
+      .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")));
   },
 
   /** The account a token is registered to, if any. */

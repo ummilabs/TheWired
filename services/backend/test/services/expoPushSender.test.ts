@@ -52,6 +52,8 @@ describe("send", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const calls = fetchImpl.mock.calls.map((c) => JSON.parse(String((c[1] as RequestInit).body)));
     expect(calls[0]).toHaveLength(EXPO_SEND_CHUNK);
+    // A request that hangs is given up: it would hold everyone behind it.
+    expect((fetchImpl.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
     expect(calls[1]).toHaveLength(50);
     expect(fetchImpl.mock.calls.every((c) => String(c[0]) === EXPO_PUSH_URL)).toBe(true);
     expect(tickets).toHaveLength(150);

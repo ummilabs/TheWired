@@ -66,6 +66,14 @@ describe("whoMuted", () => {
     expect(await muted({ actor: TROLL })).toEqual([]);
   });
 
+  it("a long text is looked through only so far, and every recipient of a large ping is asked about", async () => {
+    await list(ANA, [["word", "airdrop"]]);
+    expect(await muted({ text: `airdrop ${"x".repeat(50_000)}` })).toEqual([ANA]);
+    expect(await muted({ text: `${"x".repeat(50_000)} airdrop` })).toEqual([]);
+    const crowd = Array.from({ length: 450 }, (_, i) => pk(`member-${i}`));
+    expect([...(await whoMuted([...crowd, ANA], { actor: TROLL, text: "airdrop" }))]).toEqual([ANA]);
+  });
+
   it("nobody to ask about is no query; a failed one mutes nobody", async () => {
     const execute = vi.spyOn(db, "execute");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

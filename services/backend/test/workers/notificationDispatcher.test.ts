@@ -563,7 +563,9 @@ describe("dispatchOnce", () => {
       expect(down.send).toHaveBeenCalledTimes(tries);
       clock += 1;
     }
-    expect([1, 2, 3, 4].map(retryDelayMs)).toEqual([30_000, 60_000, 120_000, 240_000]);
+    expect([1, 2, 3, 4].map((n) => retryDelayMs(n))).toEqual([30_000, 60_000, 120_000, 240_000]);
+    // A dm starts sooner: a call invite is one, and it is over in two minutes.
+    expect([1, 2, 3, 4].map((n) => retryDelayMs(n, "dm"))).toEqual([3_000, 12_000, 48_000, 192_000]);
     await dispatchOnce({ sender: down, now });
     expect(down.send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
     // The last failure retires it at once: no pass finds it pending again.
@@ -629,6 +631,31 @@ describe("dispatchOnce", () => {
     const { sender, sent } = fakeSender();
     expect(await dispatchOnce({ sender })).toMatchObject({ sent: 1, deferred: 1 });
     expect(sent[0][0]).toMatchObject({ title: "reply from ana", body: "nice" });
+  });
+
+  it("after an outage a group comes back as one push, not one per row, and a row taken along loses no try", async () => {
+    await device();
+    const at = (ms: number) => new Date(Date.now() + ms);
+    const waits = { attempts: 2, type: "reaction" };
+    await seed({ ...waits, title: "ana liked your note", createdAt: at(-90_000), nextAttemptAt: at(-1) });
+    await seed({ ...waits, title: "ben liked your note", createdAt: at(-60_000), nextAttemptAt: at(40_000) });
+    await seed({ ...waits, title: "cleo liked your note", createdAt: at(-30_000), nextAttemptAt: at(90_000) });
+    const down: ExpoSender = { send: vi.fn(async () => { throw new Error("503"); }), receipts: vi.fn(async () => ({})) };
+    await dispatchOnce({ sender: down });
+    const byTitle = Object.fromEntries((await rowsFor(LUNA.pubkey)).map((r) => [r.title.split(" ")[0], r.attempts]));
+    expect(byTitle).toEqual({ ana: 3, ben: 2, cleo: 2 });
+
+    const up = fakeSender();
+    await dispatchOnce({ sender: up.sender, now: later(40_000) });
+    expect(up.sent).toHaveLength(1);
+    expect(up.sent[0][0]).toMatchObject({ title: "cleo liked your note", body: "nice\n+2 more" });
+    expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("an account whose only device is of a kind nothing here can send to has nowhere to push", async () => {
+    await db.insert(pushDevices).values({ id: randomUUID(), pubkey: MARCUS.pubkey, provider: "apns", platform: "ios", token: "old" });
+    expect(await pushService.hasTargets(MARCUS.pubkey)).toBe(false);
+    expect(await pushService.devicesFor(MARCUS.pubkey)).toEqual([]);
   });
 
   it("each device's badge counts from its own last report, whatever the other one said", async () => {
@@ -868,6 +895,24 @@ describe("dm send gate (defer + fold, never drop)", () => {
     expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
   });
 
+  it("a retry neither waits for the gate nor shuts it: a browser that keeps failing does not slow the phone", async () => {
+    await device(LUNA.pubkey, "ExponentPushToken[luna-phone]");
+    await device(LUNA.pubkey, "ExponentPushToken[luna-tablet]");
+    await seed({ ...dmRow(wrap(1), 1000), attempts: 1 });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent).toHaveLength(1);
+    expect(await getRedis().exists(`notif:dmsent:${LUNA.pubkey}`)).toBe(0);
+    expect(await getRedis().exists(`notif:dmburst:${LUNA.pubkey}`)).toBe(0);
+
+    // Gate shut by a real push: the retry goes, the new message waits.
+    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "EX", DM_SEND_GATE_SEC);
+    await seed({ ...dmRow(wrap(2), 1000), attempts: 1 });
+    await seed(dmRow(wrap(3)));
+    expect(await dispatchOnce({ sender })).toMatchObject({ sent: 1, deferred: 1 });
+    expect(sent[1][0].data!.eventIds).toEqual([wrap(2)]);
+  });
+
   it("the gate is per recipient and dm-only", async () => {
     await device(LUNA.pubkey, TOKEN);
     await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
@@ -1024,6 +1069,40 @@ describe("running dispatcher: backlog", () => {
     expect(sent).toHaveLength(0);
     await until(() => sent.length === 1);
   });
+
+  /** LUNA's dm is held behind her gate; MARCUS's goes out in the same pass. */
+  async function heldNextToMarcus() {
+    await device();
+    await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
+    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "PX", 400);
+    await seed(dmRow(wrap(1), 2000));
+    await seed(dmRow(wrap(2), 1000, MARCUS.pubkey));
+  }
+
+  it("a dm whose gate lapses while the pass is still sending to others is not left to the tick", async () => {
+    await heldNextToMarcus();
+    const { sender, sent } = fakeSender();
+    const quick = sender.send;
+    const slow: ExpoSender = { ...sender, send: async (m) => (await sleep(900), quick(m)) };
+    running = startNotificationDispatcher({ sender: slow, initialDelayMs: 1, intervalMs: 60_000 });
+    await until(() => sent.length === 2, 8000);
+    expect(sent.map((m) => m[0].to)).toEqual(["ExponentPushToken[marcus]", TOKEN]);
+  }, 15_000);
+
+  it("a pass that fails half-way still comes back for the rows it held", async () => {
+    await heldNextToMarcus();
+    const redis = getRedis();
+    const members = vi.spyOn(redis, "smembers").mockRejectedValueOnce(new Error("redis down"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { sender, sent } = fakeSender();
+      running = startNotificationDispatcher({ sender, initialDelayMs: 1, intervalMs: 60_000 });
+      await until(() => sent.length === 2, 12_000);
+    } finally {
+      members.mockRestore();
+      error.mockRestore();
+    }
+  }, 20_000);
 
   it("a queue longer than one batch drains without waiting for the tick", async () => {
     await db.insert(notificationQueue).values(

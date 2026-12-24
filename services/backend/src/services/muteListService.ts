@@ -16,10 +16,19 @@ import { db } from "../db/connection.js";
 
 const KIND_MUTE_LIST = 10000;
 
+/** Bounds on what a stranger's event makes the database do: a list can hold
+ *  thousands of words, and each is looked for in the text of each recipient's
+ *  push. A push shows far less text than this. */
+const MAX_TEXT_CHARS = 2000;
+const MAX_VALUES = 100;
+/** Recipients per query, so an `@everyone` is several short ones. */
+const CHUNK = 200;
+
 export interface MuteSubject {
   /** Who acted (for a zap: who paid). */
   actor: string;
-  /** The notes it points at (`e` tags): thread root, parent, liked note. */
+  /** The notes it points at (`e`, `q`): thread root, parent, quoted or liked
+   *  note. */
   threadIds?: string[];
   hashtags?: string[];
   /** Its text, when it is text somebody wrote. */
@@ -30,8 +39,17 @@ export interface MuteSubject {
  *  nobody: a push too many beats losing everyone's. */
 export async function whoMuted(recipients: string[], subject: MuteSubject): Promise<Set<string>> {
   const asked = [...new Set(recipients)];
-  if (asked.length === 0) return new Set();
-  const lower = (values: string[] = []) => JSON.stringify([...new Set(values.map((v) => v.toLowerCase()))]);
+  const out = new Set<string>();
+  for (let i = 0; i < asked.length; i += CHUNK) {
+    for (const pubkey of await mutedIn(asked.slice(i, i + CHUNK), subject)) out.add(pubkey);
+  }
+  return out;
+}
+
+async function mutedIn(asked: string[], subject: MuteSubject): Promise<string[]> {
+  const lower = (values: string[] = []) =>
+    JSON.stringify([...new Set(values.slice(0, MAX_VALUES).map((v) => v.toLowerCase()))]);
+  const text = (subject.text ?? "").slice(0, MAX_TEXT_CHARS).toLowerCase();
   try {
     const rows = (await db.execute(sql`
       SELECT latest.pubkey
@@ -49,14 +67,14 @@ export async function whoMuted(recipients: string[], subject: MuteSubject): Prom
           WHEN 'p' THEN lower(tag->>1) = ${subject.actor.toLowerCase()}
           WHEN 'e' THEN ${lower(subject.threadIds)}::jsonb ? lower(tag->>1)
           WHEN 't' THEN ${lower(subject.hashtags)}::jsonb ? lower(tag->>1)
-          WHEN 'word' THEN btrim(tag->>1) <> '' AND strpos(${(subject.text ?? "").toLowerCase()}, lower(btrim(tag->>1))) > 0
+          WHEN 'word' THEN btrim(tag->>1) <> '' AND strpos(${text}, lower(btrim(tag->>1))) > 0
           ELSE FALSE
         END
       )
     `)) as unknown as Array<{ pubkey: string }>;
-    return new Set(rows.map((r) => r.pubkey));
+    return rows.map((r) => r.pubkey);
   } catch (err) {
     console.error("[notifications] mute list lookup failed:", (err as Error).message);
-    return new Set();
+    return [];
   }
 }
