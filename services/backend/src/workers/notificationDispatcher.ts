@@ -134,8 +134,8 @@ const GATE_SLACK_MS = 50;
  *  few times: that pass may have read the queue before the kicking row. */
 const KICK_LOCK_RETRY_MS = 1000;
 const KICK_LOCK_RETRIES = 5;
-/** After a pass that failed (the database or Redis), rows already due are not
- *  asked for sooner than this. */
+/** A pass that failed (the database or Redis) is run again after this long:
+ *  what it had not got to is not left to the 30 s tick. */
 const FAILED_PASS_WAIT_MS = 5000;
 
 type KickScheduler = (delayMs: number) => void;
@@ -284,7 +284,7 @@ async function unreadPerDevice(pubkey: string): Promise<Map<string, { dm: number
  *  window) falls due, instead of leaving it to the 30 s tick. Asked at the end
  *  of every pass, so an earlier kick never loses a later one. A row that fell
  *  due while the pass was still sending to other people counts too. */
-async function wakeForNextDue(nowMs: number, soonestMs: number): Promise<void> {
+async function wakeForNextDue(nowMs: number): Promise<void> {
   if (!kickScheduler) return;
   const [next] = await db
     .select({ at: notificationQueue.nextAttemptAt })
@@ -292,20 +292,19 @@ async function wakeForNextDue(nowMs: number, soonestMs: number): Promise<void> {
     .where(and(eq(notificationQueue.sent, false), isNotNull(notificationQueue.nextAttemptAt)))
     .orderBy(asc(notificationQueue.nextAttemptAt))
     .limit(1);
-  if (next?.at) requestDispatchSoon(Math.max(soonestMs, next.at.getTime() - nowMs + GATE_SLACK_MS));
+  if (next?.at) requestDispatchSoon(Math.max(0, next.at.getTime() - nowMs) + GATE_SLACK_MS);
 }
 
 /** One dispatcher pass. Exported so tests drive it with a fake sender. */
 export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
   const now = deps.now ?? Date.now;
-  let soonestMs = FAILED_PASS_WAIT_MS;
   try {
     const stats = await runPass(deps);
-    soonestMs = GATE_SLACK_MS;
+    await wakeForNextDue(now());
     return stats;
-  } finally {
-    // Also after a pass that threw: the rows it held still need their turn.
-    await wakeForNextDue(now(), soonestMs).catch(() => {});
+  } catch (err) {
+    requestDispatchSoon(FAILED_PASS_WAIT_MS);
+    throw err;
   }
 }
 

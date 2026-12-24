@@ -1074,22 +1074,22 @@ describe("running dispatcher: backlog", () => {
   async function heldNextToMarcus() {
     await device();
     await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
-    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "PX", 400);
     await seed(dmRow(wrap(1), 2000));
     await seed(dmRow(wrap(2), 1000, MARCUS.pubkey));
+    await getRedis().set(`notif:dmsent:${LUNA.pubkey}`, "1", "PX", 1500);
   }
 
   it("a dm whose gate lapses while the pass is still sending to others is not left to the tick", async () => {
     await heldNextToMarcus();
     const { sender, sent } = fakeSender();
     const quick = sender.send;
-    const slow: ExpoSender = { ...sender, send: async (m) => (await sleep(900), quick(m)) };
+    const slow: ExpoSender = { ...sender, send: async (m) => (await sleep(2200), quick(m)) };
     running = startNotificationDispatcher({ sender: slow, initialDelayMs: 1, intervalMs: 60_000 });
-    await until(() => sent.length === 2, 8000);
+    await until(() => sent.length === 2, 12_000);
     expect(sent.map((m) => m[0].to)).toEqual(["ExponentPushToken[marcus]", TOKEN]);
-  }, 15_000);
+  }, 20_000);
 
-  it("a pass that fails half-way still comes back for the rows it held", async () => {
+  it("a pass that fails half-way is run again soon, for what it held and what it had not got to", async () => {
     await heldNextToMarcus();
     const redis = getRedis();
     const members = vi.spyOn(redis, "smembers").mockRejectedValueOnce(new Error("redis down"));
