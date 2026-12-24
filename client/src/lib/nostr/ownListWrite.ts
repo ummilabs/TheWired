@@ -20,6 +20,10 @@ import { normalizeRelayUrl } from "./relayUrl";
  *   change its tags → publish it, dated after the copy it replaces, to the
  *   relays that answered.
  *
+ * - Right after the start, the relays known here are the ones kept on this
+ *   computer, and the person may have left them since. A change waits until
+ *   the login has looked for the current ones, and starts over if they turn
+ *   out to be others while it is under way.
  * - The read waits for every relay it needs, not for the first fast, empty
  *   answer.
  * - A relay that did not answer is not written to: its copy is unknown.
@@ -30,11 +34,16 @@ import { normalizeRelayUrl } from "./relayUrl";
  *   first.
  */
 
+/** The login looks for the relay list for 10 s at most. */
+const RELAY_LIST_TIMEOUT_MS = 12_000;
 const READ_TIMEOUT_MS = 6_000;
 /** How often the read looks whether a relay it waits for has failed. */
 const LIVENESS_POLL_MS = 250;
-/** Times a change starts over because the list changed while it was signed. */
+/** Times a change starts over because the list, or the relays it lives on,
+ *  changed meanwhile. */
 const MAX_RESTARTS = 2;
+
+const RELAYS_CHANGED = "Your relay list has just changed. Try again.";
 
 /** Nothing was published. The message is written for the person. */
 export class ListNotSaved extends Error {
@@ -85,6 +94,26 @@ function listRelays(): { asked: string[]; required: string[]; own: string[] } {
   const others = relayManager.getWriteRelays().map((c) => norm(c.url)).filter(usable);
   const asked = [...new Set([...required, ...others])];
   return { asked, required: required.length > 0 ? required : asked, own: listed.filter(usable) };
+}
+
+/** Waits until the login has looked for the person's relay list. */
+function relayListKnown(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const settle = (done: () => void) => {
+      clearTimeout(timer);
+      stop();
+      done();
+    };
+    const look = () => {
+      if (store.getState().identity.relayListCreatedAt !== 0) settle(resolve);
+    };
+    const timer = setTimeout(
+      () => settle(() => reject(new ListNotSaved("Your relay list is still loading. Try again in a moment."))),
+      RELAY_LIST_TIMEOUT_MS,
+    );
+    const stop = store.subscribe(look);
+    look();
+  });
 }
 
 /** Read the list from the relays into ownLists. Answers with the relays that
@@ -140,19 +169,24 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
   const sameAccount = () => {
     if (!stillOwn()) throw new ListNotSaved("Another account is signed in now.");
   };
+  const startOver = (reason: string) => {
+    if (restarts >= MAX_RESTARTS) throw new ListNotSaved(reason);
+    return runChange(c, restarts + 1);
+  };
   sameAccount();
   try {
+    await relayListKnown();
+    sameAccount();
     // Relays can lag behind, or be unreachable: the last copy this computer
     // saw is never older than what the person knows of.
     const kept = await getUserState<NostrEvent>(ownListKey(kind)).catch(() => undefined);
     if (kept?.kind === kind) takeOwnList(kept, pubkey);
 
     const relays = listRelays();
-    if (c.needsOwnRelay && relays.own.length === 0 && store.getState().identity.relayListCreatedAt === 0) {
-      throw new ListNotSaved("Your relay list is still loading. Try again in a moment.");
-    }
+    const relaysChanged = () => listRelays().required.join() !== relays.required.join();
     const answered = await readList(pubkey, kind, relays);
     sameAccount();
+    if (relaysChanged()) return await startOver(RELAYS_CHANGED);
     const heard = (u: string) => answered.has(u);
     if (!relays.required.some(heard)) {
       throw new ListNotSaved("No relay answered. Try again in a moment.");
@@ -183,9 +217,9 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
     if (signed.pubkey !== pubkey) throw new ListNotSaved("Your signer answered for another account.");
     // A signature can take minutes (a remote signer that asks). If another
     // client saved the list meanwhile, start over on that copy.
+    if (relaysChanged()) return await startOver(RELAYS_CHANGED);
     if (newestOwnList(pubkey, kind) !== base) {
-      if (restarts >= MAX_RESTARTS) throw new ListNotSaved("The list keeps changing on another device. Try again.");
-      return await runChange(c, restarts + 1);
+      return await startOver("The list keeps changing on another device. Try again.");
     }
 
     // Only the relays that answered: one that did not may hold a copy this

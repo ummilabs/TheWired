@@ -123,6 +123,8 @@ beforeEach(() => {
   __forgetOwnListsForTest();
   store.dispatch(logout());
   store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+  // The login looked for a relay list and found none.
+  store.dispatch(setRelayList({ entries: [], createdAt: 1 }));
 });
 
 afterEach(() => {
@@ -314,6 +316,19 @@ describe("which relays the read waits for", () => {
     );
     await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
     expect(h.asked).toEqual([["wss://app.test", "wss://mine.test", "wss://other.test"]]);
+  });
+
+  it("the person's own ones, once the login has found out which these are", async () => {
+    vi.useFakeTimers();
+    store.dispatch(logout());
+    store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.asked).toEqual([]);
+    ownWriteRelays("wss://mine.test");
+    await vi.advanceTimersByTimeAsync(100);
+    await run;
+    expect(h.publishTargets[0]).toContain("wss://mine.test");
   });
 
   it("the ones that are left when the person turned off all of the usual ones", async () => {

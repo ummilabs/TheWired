@@ -135,6 +135,14 @@ function ownRelays(...urls: string[]) {
   store.dispatch(setRelayList({ entries: urls.map((url) => ({ url, mode: "read+write" as const })), createdAt: 1 }));
 }
 
+/** The app has just started: the relays are the ones kept on this computer, and
+ *  the login is still looking for the person's list of them. */
+function justStarted(...urls: string[]) {
+  store.dispatch(logout());
+  store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+  store.dispatch(setRelayList({ entries: urls.map((url) => ({ url, mode: "read+write" as const })), createdAt: 0 }));
+}
+
 const shown = () => store.getState().identity.muteList;
 const values = (list: MuteEntry[]) => list.map((m) => m.value);
 const told = () => store.getState().notifications.notifications.map((n) => n.body);
@@ -303,12 +311,15 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(told()[0]).toMatch(/None of your own relays answered/);
   });
 
-  it("the login has not found out yet which relays are the person's", async () => {
-    store.dispatch(logout());
-    store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
-    expect(await setMuted("pubkey", ANA, true)).toBe(false);
+  it("the login does not find out which relays are the person's", async () => {
+    vi.useFakeTimers();
+    justStarted("wss://old.test");
+    const run = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(await run).toBe(false);
+    expect(h.reads).toBe(0);
     expect(h.published).toEqual([]);
-    expect(told()[0]).toMatch(/still loading/);
+    expect(told()).toEqual(["Your relay list is still loading. Try again in a moment."]);
   });
 
   it("relays of their own that the person turned off here are not waited for", async () => {
@@ -454,6 +465,85 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(h.published).toEqual([]);
     expect(shown()).toEqual([]);
     expect(told()).toEqual([]);
+  });
+});
+
+describe("the list is read from the relays the person uses now", () => {
+  /** The person left old.test. The list there is an old one. */
+  beforeEach(() => {
+    h.relayCfg["wss://old.test"] = { events: [muteList([["p", BEN]], "", 500)] };
+    h.relayCfg["wss://new.test"] = { events: [muteList([["p", BEN], ["p", CAT]], "", 900)] };
+  });
+  const moved = (n = 1) =>
+    store.dispatch(setRelayList({ entries: [{ url: `wss://new.test${n > 1 ? `/${n}` : ""}`, mode: "read+write" }], createdAt: 800 + n }));
+
+  function expectOnTheNewList() {
+    expect(h.published).toHaveLength(1);
+    expect(h.published[0].tags).toEqual([["p", BEN], ["p", CAT], ["p", ANA]]);
+    expect(h.publishTargets).toEqual([["wss://app.test", "wss://new.test"]]);
+  }
+
+  it("right after the start a change waits until the login has found them", async () => {
+    vi.useFakeTimers();
+    justStarted("wss://old.test");
+    const run = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(h.reads).toBe(0);
+    expect(values(shown())).toEqual([ANA]); // on screen meanwhile
+    moved();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await run).toBe(true);
+    expectOnTheNewList();
+  });
+
+  it("an account that was left meanwhile is no longer asked about, and holds up nobody", async () => {
+    vi.useFakeTimers();
+    justStarted("wss://old.test");
+    const run = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(100);
+    h.sk = generateSecretKey();
+    h.pk = h.keptFor = getPublicKey(h.sk);
+    store.dispatch(logout());
+    store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+    store.dispatch(setRelayList({ entries: [], createdAt: 1 }));
+    const next = setMuted("word", "gm", true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await run).toBe(false);
+    expect(await next).toBe(true);
+    expect(h.reads).toBe(1);
+    expect(h.published.map((e) => [e.pubkey, e.tags])).toEqual([[h.pk, [["word", "gm"]]]]);
+  });
+
+  it("starts over when they change while the list is read, before the signer is asked", async () => {
+    vi.useFakeTimers();
+    ownRelays("wss://old.test");
+    h.relayCfg["wss://old.test"] = { answer: false };
+    const run = setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    moved();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(await run).toBe(true);
+    expectOnTheNewList();
+    expect(h.signed).toBe(1);
+  });
+
+  it("starts over when they change while the signer is asked", async () => {
+    ownRelays("wss://old.test");
+    h.whileSigning = () => {
+      h.whileSigning = null;
+      moved();
+    };
+    expect(await setMuted("pubkey", ANA, true)).toBe(true);
+    expectOnTheNewList();
+  });
+
+  it("gives up when they change every time", async () => {
+    ownRelays("wss://old.test");
+    h.whileSigning = () => moved(h.signed);
+    expect(await setMuted("pubkey", ANA, true)).toBe(false);
+    expect(h.signed).toBe(3);
+    expect(h.published).toEqual([]);
+    expect(told()).toEqual(["Your relay list has just changed. Try again."]);
   });
 });
 
