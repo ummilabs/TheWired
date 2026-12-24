@@ -8,6 +8,8 @@ export interface ChatMessageView {
   event: NostrEvent;
   isEdited: boolean;
   displayContent: string;
+  /** The edit's own tags: a content warning may have come with the edit. */
+  editTags: string[][] | undefined;
 }
 
 /** Select chat message events for the active channel, sorted by time ascending */
@@ -42,6 +44,7 @@ export const selectChatMessages = createSelector(
           event,
           isEdited: !!editEvent,
           displayContent: editEvent?.content ?? event.content,
+          editTags: editEvent?.tags,
         };
       })
       .filter((e): e is ChatMessageView => !!e)

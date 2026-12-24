@@ -19,11 +19,13 @@ import { useZap } from "../wallet/WalletProvider";
 import { PollCard } from "../polls/PollCard";
 import { useAppSetting } from "../settings/useAppSetting";
 import { ContentWarning } from "../../components/content/ContentWarning";
-import { coveredText } from "../../lib/content/contentWarning";
+import { coveredText, withEditTags } from "../../lib/content/contentWarning";
 
 interface ChatMessageProps {
   event: NostrEvent;
   displayContent: string;
+  /** Tags of the edit being shown, when there is one. */
+  editTags?: string[][];
   isEdited: boolean;
   isOwnMessage: boolean;
   /** May delete other members' messages (admin or MANAGE_MESSAGES). */
@@ -43,6 +45,7 @@ interface ChatMessageProps {
 export function ChatMessage({
   event,
   displayContent,
+  editTags,
   isEdited,
   isOwnMessage,
   canModDelete,
@@ -58,6 +61,7 @@ export function ChatMessage({
 }: ChatMessageProps) {
   const { profile } = useProfile(event.pubkey);
   const isBlocked = useIsBlocked(event.pubkey);
+  const flagged = withEditTags(event, editTags);
   const avatarRef = useRef<HTMLButtonElement>(null);
   const reactionBtnRef = useRef<HTMLButtonElement>(null);
   const { openZap } = useZap();
@@ -138,7 +142,7 @@ export function ChatMessage({
               <span className="text-[13px] font-semibold text-heading">{displayName}</span>
               <span className="text-[11px] text-muted">{timeAgo}</span>
             </div>
-            <ContentWarning event={event}>
+            <ContentWarning event={flagged}>
               <div className="text-sm text-body break-words">
                 <RichContent content={displayContent} emojiTags={event.tags.filter((t) => t[0] === "emoji")} event={event} onMentionClick={onMentionClick} musicShape="poster" layout="message" />
               </div>
@@ -212,7 +216,7 @@ export function ChatMessage({
           </div>
         </div>
         {replyEventId && <InlineReplyPreview eventId={replyEventId} onJump={onJumpToMessage} />}
-        <ContentWarning event={event}>
+        <ContentWarning event={flagged}>
           {event.kind === EVENT_KINDS.POLL ? (
             <PollCard event={event} variant="chat" />
           ) : (
@@ -250,6 +254,7 @@ export function ChatMessage({
 /** Compact inline preview of the message being replied to */
 function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (eventId: string) => void }) {
   const replyEvent = useAppSelector((s) => eventsSelectors.selectById(s.events, eventId));
+  const editTags = useAppSelector((s) => s.events.entities[s.events.editedMessages[eventId]]?.tags);
   const { profile } = useProfile(replyEvent?.pubkey);
   const isBlocked = useIsBlocked(replyEvent?.pubkey ?? "");
   const alwaysShow = useAppSetting("alwaysShowSensitive");
@@ -275,7 +280,7 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
   const name = profile?.display_name || profile?.name || replyEvent.pubkey.slice(0, 8) + "...";
   // Strip nostr: references (npub, nevent, naddr, note) from the preview text
   const cleanContent = replyEvent.content.replace(/nostr:(npub|nevent|naddr|note)1[a-z0-9]+/g, "").replace(/\s{2,}/g, " ").trim();
-  const covered = coveredText(replyEvent, alwaysShow);
+  const covered = coveredText(withEditTags(replyEvent, editTags), alwaysShow);
   const preview = covered ?? (cleanContent.length > 80
     ? cleanContent.slice(0, 80) + "..."
     : cleanContent);

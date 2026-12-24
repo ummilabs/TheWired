@@ -45,7 +45,7 @@ export interface SmartImageProps extends MediaFallbackSources {
  */
 export const SmartImage = memo(function SmartImage(props: SmartImageProps) {
   return (
-    <ClickToLoad url={props.url} what="image">
+    <ClickToLoad url={props.url} also={props.fallbacks} what="image">
       <LoadedImage {...props} />
     </ClickToLoad>
   );

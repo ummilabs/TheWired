@@ -128,7 +128,7 @@ export function AppSettingsTab() {
           />
           <Toggle
             label="Load media automatically"
-            description="When off, pictures, videos and embeds in posts wait for a click"
+            description="When off, pictures, videos and embeds in posts wait for a click. Profile and space pictures, and covers in the music library and player, still load."
             checked={settings.autoLoadMedia}
             onChange={(v) => update("autoLoadMedia", v)}
           />

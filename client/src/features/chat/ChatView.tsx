@@ -249,7 +249,7 @@ export function ChatView() {
           </div>
         );
       }
-      const { event, isEdited, displayContent } = row.view;
+      const { event, isEdited, displayContent, editTags } = row.view;
       return (
         <div
           data-event-id={event.id}
@@ -260,6 +260,7 @@ export function ChatView() {
             <ChatMessage
               event={event}
               displayContent={displayContent}
+              editTags={editTags}
               isEdited={isEdited}
               isOwnMessage={event.pubkey === myPubkey}
               canModDelete={canModDelete}

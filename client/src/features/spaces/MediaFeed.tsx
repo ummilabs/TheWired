@@ -939,7 +939,15 @@ export function MediaFeed() {
       >
         {row.items.map((item) => (
           <ItemBoundary key={item.key} id={item.key} label="media-tile" noun="media">
-            <ContentWarning event={item.event} shape="square">
+            <ContentWarning
+              event={item.event}
+              shape="square"
+              whileCovered={
+                <div className="p-2">
+                  <AuthorBadge pubkey={item.event.pubkey} />
+                </div>
+              }
+            >
               {item.type === "embed" ? (
                 <EmbedThumbnail item={item} onClick={() => handleExpand(item)} />
               ) : item.type === "video" ? (

@@ -3,7 +3,7 @@ import { nip19 } from "nostr-tools";
 import { useAppSelector } from "@/store/hooks";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { loadSettings } from "@/features/settings/appSettingsStore";
-import { coveredText } from "@/lib/content/contentWarning";
+import { coveredText, withEditTags } from "@/lib/content/contentWarning";
 import type { NostrEvent } from "@/types/nostr";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { SpaceChannel } from "@/types/space";
@@ -232,6 +232,7 @@ function searchSpaceMessages(
   chatMessages: Record<string, string[]>,
   spaceFeeds: Record<string, string[]>,
   entities: Record<string, NostrEvent>,
+  editedMessages: Record<string, string>,
 ): MessageSearchResult[] {
   const results: MessageSearchResult[] = [];
   const textLower = filters.text.toLowerCase();
@@ -269,7 +270,9 @@ function searchSpaceMessages(
 
       results.push({
         id: event.id,
-        content: coveredText(event, loadSettings().alwaysShowSensitive) ?? event.content,
+        content:
+          coveredText(withEditTags(event, entities[editedMessages[event.id]]?.tags), loadSettings().alwaysShowSensitive) ??
+          event.content,
         authorPubkey: event.pubkey,
         timestamp: event.created_at,
         channelId: channel.id,
@@ -341,6 +344,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
   const chatMessages = useAppSelector((s) => s.events.chatMessages);
   const entities = useAppSelector((s) => s.events.entities);
   const spaceFeeds = useAppSelector((s) => s.events.spaceFeeds);
+  const editedMessages = useAppSelector((s) => s.events.editedMessages);
   const dmMsgs = useAppSelector((s) => s.dm.messages);
 
   useEffect(() => {
@@ -386,6 +390,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
           chatMessages,
           spaceFeeds,
           entities,
+          editedMessages,
         );
       } else if (mode === "dm") {
         found = searchDMMessages(parsed, dmMsgs, partnerPubkey ?? null);
@@ -399,7 +404,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [query, mode, spaceId, channels, partnerPubkey, chatMessages, entities, spaceFeeds, dmMsgs]);
+  }, [query, mode, spaceId, channels, partnerPubkey, chatMessages, entities, editedMessages, spaceFeeds, dmMsgs]);
 
   // ── History ──
 
