@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { PUBLIC_WEB_ORIGIN, publicWebUrl, resolvePublicWebOrigin } from "../publicLinks";
+import { parsePlatformLink } from "../content/platformLinks";
 import { buildMusicLink } from "../../features/music/musicLinks";
 
 /**
@@ -50,5 +51,23 @@ describe("buildMusicLink", () => {
 
   it("keeps a d-tag that contains colons whole", () => {
     expect(buildMusicLink(`31683:${pk}:a:b`)).toBe(`${PUBLIC_WEB_ORIGIN}/music/track/${pk}/a:b`);
+  });
+
+  it("escapes what would end the path, and the link reads back as the same release", () => {
+    for (const slug of ["what? no #1", "50% off", "été", "a b"]) {
+      expect(parsePlatformLink(buildMusicLink(`31683:${pk}:${slug}`)), slug).toEqual({
+        type: "music",
+        path: `/music/track/${pk}/${encodeURIComponent(slug)}`,
+      });
+    }
+  });
+
+  it("links a release by its naddr when its d-tag can't be one path segment", () => {
+    for (const slug of ["a/b", "a\\b", "..", "x".repeat(101)]) {
+      const link = buildMusicLink(`33123:${pk}:${slug}`);
+      expect(link, slug).toMatch(new RegExp(`^${PUBLIC_WEB_ORIGIN}/naddr1`));
+      expect(parsePlatformLink(link), slug).toMatchObject({ type: "address", kind: 33123, pubkey: pk, identifier: slug });
+    }
+    expect(buildMusicLink(`33123:${pk}:${"x".repeat(100)}`)).toContain("/music/album/");
   });
 });
