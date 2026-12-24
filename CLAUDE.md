@@ -313,6 +313,7 @@ The startup bundle is the shell plus the landing view (space sidebar, chat / not
 
 ### Gateway Auth Flow
 Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway verifies schnorr sig, checks created_at within 60s, validates URL/method tags -> injects `X-Auth-Pubkey` header -> proxies to backend.
+
 - **A route asks `requirePubkey` (401 without a caller) or `callerPubkey` (open to everybody) in `services/backend/src/lib/authz.ts`, never the header**: `middleware/authContext.ts` alone decides whether it holds. `callerIdentity.test.ts` fails on a new reader.
 - An answer to a signed-in request is `no-store` unless its route sets a `Cache-Control` of its own (`middleware/noStore.ts`).
 
