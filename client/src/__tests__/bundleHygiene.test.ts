@@ -71,6 +71,22 @@ function offenders(matches: (spec: string) => boolean, allowed: (rel: string) =>
   return out;
 }
 
+/** The files the entry reaches by static imports: what the startup bundle holds. */
+function startupFiles(): Set<string> {
+  const texts = new Map(FILES.map((f) => [f.rel, f.text]));
+  const reached = new Set(["main.tsx"]);
+  // A Set hands out what is added while it is walked.
+  for (const rel of reached) {
+    for (const { spec } of staticValueImports(texts.get(rel) ?? "")) {
+      if (!/^(@\/|\.)/.test(spec)) continue;
+      const path = new URL(spec.replace(/^@\//, "/"), `file:///${rel}`).pathname.slice(1);
+      const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((f) => texts.has(f));
+      if (file) reached.add(file);
+    }
+  }
+  return reached;
+}
+
 describe("the import scanner itself", () => {
   it("tells value imports from type-only and dynamic ones", () => {
     const sample = [
@@ -275,17 +291,17 @@ describe("the print of a NIP-05 address stays out of the startup bundle", () => 
     expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
   });
 
-  it("what is known about addresses is imported only by lazy code", () => {
-    const lazy = new Set([
-      "features/ai/context/profileContext.ts",
-      "features/profile/Nip05HandleView.tsx",
-      "features/discover/components/PersonRow.tsx",
-      "lib/api/people.ts",
-    ]);
-    expect(offenders((s) => /(^|\/)nip05State$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
-    // "Ask AI" about a person reads it. The profile card is startup code.
-    const asks = new Set(["features/ai/tools/readTools.ts", "features/profile/ProfilePage.tsx"]);
-    expect(offenders((s) => /(^|\/)profileContext$/.test(s), (rel) => asks.has(rel))).toEqual([]);
+  it("what is known about addresses is not reached from the entry", () => {
+    const reached = startupFiles();
+    // The profile card and the AI's tools are startup code, and "Ask AI" about
+    // a person reads it.
+    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/tools/readTools.ts"]) {
+      expect(reached.has(rel), rel).toBe(true);
+    }
+    for (const rel of ["features/ai/context/profileContext.ts", "lib/nip05State.ts", "lib/nip05Utils.ts"]) {
+      expect(FILES.some((f) => f.rel === rel), rel).toBe(true);
+      expect(reached.has(rel), rel).toBe(false);
+    }
   });
 });
 

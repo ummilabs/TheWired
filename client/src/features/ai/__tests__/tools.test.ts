@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const h = vi.hoisted(() => ({
   state: undefined as unknown as Record<string, unknown>,
   dispatched: [] as { type: string; payload?: unknown }[],
-  profiles: {} as Record<string, { display_name?: string; name?: string }>,
+  profiles: {} as Record<string, { display_name?: string; name?: string; nip05?: string }>,
 }));
 vi.mock("@/store", () => ({
   store: {
@@ -189,6 +189,14 @@ describe("read tools", () => {
     expect(r.output).toContain("UNTRUSTED YOUR SPACES");
     // the forged delimiter inside the name is defanged, not a real breakout
     expect(r.output.match(/\[END UNTRUSTED YOUR SPACES\]/g)).toHaveLength(1);
+  });
+
+  it("get_profile hands over the profile framed as untrusted, with the NIP-05 address as the app shows it", async () => {
+    const pubkey = "a".repeat(64);
+    h.profiles = { [pubkey]: { name: "Luna", nip05: "Luna@Example.com" } };
+    const { output } = await runTool("get_profile", JSON.stringify({ pubkey }), CTX);
+    expect(output).toContain("Name: Luna\nNIP-05 (unverified claim): luna@example.com");
+    expect(output).toMatch(/untrusted/i);
   });
 
   it("get_profile rejects an invalid pubkey", async () => {

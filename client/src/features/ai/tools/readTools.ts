@@ -13,7 +13,6 @@ import {
   displayName,
   isEncryptedSpaceContent,
 } from "../context/aiContext";
-import { buildProfileContext } from "../context/profileContext";
 import type { ToolDef } from "./types";
 import { toHexPubkey, asString } from "./validate";
 
@@ -36,9 +35,11 @@ const get_profile: ToolDef = {
     required: ["pubkey"],
   },
   access: "read",
-  run(args) {
+  async run(args) {
     const hex = toHexPubkey(args.pubkey);
     if (!hex) return { output: "Error: invalid pubkey (expected npub or 64-char hex)." };
+    // The tools are in the startup bundle; what this needs is not.
+    const { buildProfileContext } = await import("../context/profileContext");
     return { output: frameUntrustedContext(buildProfileContext(hex)) };
   },
 };
