@@ -1,6 +1,7 @@
 import { db } from "../db/connection.js";
 import { cachedProfiles } from "../db/schema/profiles.js";
 import { eq, inArray, sql } from "drizzle-orm";
+import { nip05CheckService } from "./nip05CheckService.js";
 
 /** Fields we persist from a kind:0 event's content. */
 export interface ParsedProfileContent {
@@ -130,6 +131,8 @@ export const profileCacheService = {
       })
       .returning({ pubkey: cachedProfiles.pubkey });
 
-    return { applied: result.length > 0, profile };
+    const applied = result.length > 0;
+    if (applied && profile.nip05) await nip05CheckService.onProfileStored(input.pubkey, profile.nip05);
+    return { applied, profile };
   },
 };

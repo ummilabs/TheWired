@@ -151,7 +151,7 @@ cd client/src-tauri && cargo build   # Build Rust binary
 - `db/schema/` -- Drizzle ORM table definitions (in `app` PostgreSQL schema)
 - `db/migrations/` -- SQL migrations (currently through `0039`)
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler
-- `lib/` -- Redis client, Meilisearch client, Nostr event verifier, `relayUrlGuard` (SSRF guard for BYO relays)
+- `lib/` -- Redis client, Meilisearch client, Nostr event verifier, `relayUrlGuard` (SSRF guard for BYO relays), `pinnedGet` (GET from a host a stranger chose: use it with the guard's addresses, never a plain `fetch`)
 
 ## Gateway Structure (`services/gateway/internal/`)
 
