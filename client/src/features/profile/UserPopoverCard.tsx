@@ -7,18 +7,11 @@ import {
   MessageCircle,
   ExternalLink,
   MoreHorizontal,
-  VolumeX,
-  EyeOff,
-  Eye,
-  Ban,
-  Flag,
-  Copy,
   HeartHandshake,
   Clock,
   Zap,
   BrainCircuit,
 } from "lucide-react";
-import { npubEncode } from "nostr-tools/nip19";
 import { Avatar } from "@/components/ui/Avatar";
 import { RichContent } from "@/components/content/RichContent";
 import { useProfile } from "./useProfile";
@@ -27,11 +20,8 @@ import { useMutualFollow } from "./useMutualFollow";
 import { useClickOutside } from "@/hooks/useClickOutside";
 import { followUser, unfollowUser } from "@/lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "@/lib/nostr/friendRequest";
-import { useAppSelector, useAppDispatch } from "@/store/hooks";
-import { hideAccount, unhideAccount } from "@/store/slices/feedPrefsSlice";
-import { persistCurrentFeedPrefs } from "@/features/friends/feedPrefsPersistence";
-import { blockAccount, setMuted } from "../mutes/setMuted";
-import { useReport } from "../reports/ReportProvider";
+import { useAppSelector } from "@/store/hooks";
+import { AccountMenuItems, MENU_ITEM } from "./AccountMenuItems";
 import { useZap } from "../wallet/WalletProvider";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
@@ -100,20 +90,15 @@ export function UserPopoverCard({
   const cardRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const { openZap } = useZap();
-  const report = useReport();
   const askAI = useAskAI();
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
-  const dispatch = useAppDispatch();
   const { profile } = useProfile(pubkey);
   const mutualSpaces = useMutualSpaces(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
   const followListLoaded = useAppSelector((s) => s.identity.followListCreatedAt > 0);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
-  const muteList = useAppSelector((s) => s.identity.muteList);
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const isMe = pubkey === myPubkey;
-  const isMuted = muteList.some((m) => m.type === "pubkey" && m.value === pubkey);
-  const isHidden = useAppSelector((s) => s.feedPrefs.hiddenPubkeys.includes(pubkey));
 
   const friendStatus = useMemo(() => {
     const incoming = friendRequests.find(
@@ -131,7 +116,6 @@ export function UserPopoverCard({
   const [showOverflow, setShowOverflow] = useState(false);
   const [showUnfollowConfirm, setShowUnfollowConfirm] = useState(false);
   const [showUnfriendConfirm, setShowUnfriendConfirm] = useState(false);
-  const [copied, setCopied] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number }>({
     top: -9999,
@@ -209,30 +193,6 @@ export function UserPopoverCard({
     onClose();
   }, [pubkey, onClose]);
 
-  const handleMute = useCallback(() => {
-    void setMuted("pubkey", pubkey, !isMuted);
-    setShowOverflow(false);
-  }, [pubkey, isMuted]);
-
-  const handleBlock = useCallback(() => {
-    void (isMuted ? setMuted("pubkey", pubkey, false) : blockAccount(pubkey));
-    onClose();
-  }, [pubkey, isMuted, onClose]);
-
-  const handleToggleHidden = useCallback(() => {
-    dispatch(isHidden ? unhideAccount(pubkey) : hideAccount(pubkey));
-    persistCurrentFeedPrefs();
-    setShowOverflow(false);
-  }, [isHidden, pubkey, dispatch]);
-
-  const handleCopyPubkey = useCallback(() => {
-    const npub = npubEncode(pubkey);
-    navigator.clipboard.writeText(npub);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-    setShowOverflow(false);
-  }, [pubkey]);
-
   return createPortal(
     <>
       {/* Backdrop */}
@@ -302,57 +262,12 @@ export function UserPopoverCard({
                       navigate(`/profile/${pubkey}`);
                       onClose();
                     }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
+                    className={MENU_ITEM}
                   >
                     <ExternalLink size={13} />
                     View Full Profile
                   </button>
-                  <button
-                    onClick={handleCopyPubkey}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                  >
-                    <Copy size={13} />
-                    {copied ? "Copied!" : "Copy Public Key"}
-                  </button>
-
-                  <div className="border-t border-border" />
-
-                  <button
-                    onClick={handleMute}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                  >
-                    <VolumeX size={13} />
-                    {isMuted ? "Unmute" : "Mute"}
-                  </button>
-                  <button
-                    onClick={handleToggleHidden}
-                    title="Hidden only from your Feed on this device — nothing is published"
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                  >
-                    {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                    {isHidden ? "Show in feed" : "Hide from feed"}
-                  </button>
-                  <button
-                    onClick={handleBlock}
-                    className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs transition-colors ${
-                      isMuted
-                        ? "text-heading hover:bg-surface-hover"
-                        : "text-red-400 hover:bg-red-500/10"
-                    }`}
-                  >
-                    <Ban size={13} />
-                    {isMuted ? "Unblock" : "Block"}
-                  </button>
-                  <button
-                    onClick={() => {
-                      report({ pubkey });
-                      onClose();
-                    }}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
-                  >
-                    <Flag size={13} />
-                    Report User
-                  </button>
+                  <AccountMenuItems pubkey={pubkey} onClose={() => setShowOverflow(false)} onLeave={onClose} />
                 </div>
               )}
             </div>

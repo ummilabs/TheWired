@@ -17,11 +17,7 @@ import {
   Copy,
   Check,
   MoreHorizontal,
-  VolumeX,
-  EyeOff,
-  Eye,
   Ban,
-  Flag,
   HeartHandshake,
   Clock,
   FileText,
@@ -51,6 +47,7 @@ import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { ProfileNoteCard } from "./NoteCard";
 import { ArticleCard } from "../longform/ArticleCard";
 import { DraftsList } from "../longform/DraftsList";
+import { AccountMenuItems, MENU_ITEM } from "./AccountMenuItems";
 import { MutedProfile } from "./MutedProfile";
 import { NoteComposer } from "./NoteComposer";
 import { PinnedNotesSection } from "./PinnedNotesSection";
@@ -59,12 +56,10 @@ import { ProfileShowcaseTab } from "./ProfileShowcaseTab";
 import { followUser, unfollowUser } from "../../lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "../../lib/nostr/friendRequest";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
-import { hideAccount, unhideAccount } from "../../store/slices/feedPrefsSlice";
-import { persistCurrentFeedPrefs } from "../friends/feedPrefsPersistence";
 import { addNotification } from "../../store/slices/notificationSlice";
-import { blockAccount, setMuted } from "../mutes/setMuted";
-import { useReport } from "../reports/ReportProvider";
+import { setMuted } from "../mutes/setMuted";
 import { useClickOutside } from "../../hooks/useClickOutside";
+import { selectMuteRules } from "../../lib/content/muted";
 import { RichContent } from "../../components/content/RichContent";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
@@ -88,7 +83,6 @@ interface ProfilePageProps {
 export function ProfilePage({ pubkey }: ProfilePageProps) {
   const { profile } = useProfile(pubkey);
   const { openZap } = useZap();
-  const report = useReport();
   // `?section=music` is the mobile app's shared-catalog link — it beats the
   // remembered view for this first render (profileSection.ts).
   const [searchParams] = useSearchParams();
@@ -99,12 +93,10 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const feed = useProfileFeed(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
-  const muteList = useAppSelector((s) => s.identity.muteList);
   const dispatch = useAppDispatch();
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const isMe = pubkey === myPubkey;
-  const isMuted = muteList.some((m) => m.type === "pubkey" && m.value === pubkey);
-  const isHidden = useAppSelector((s) => s.feedPrefs.hiddenPubkeys.includes(pubkey));
+  const isMuted = useAppSelector((s) => selectMuteRules(s).accounts.has(pubkey));
   const navigate = useNavigate();
   const { scrollPaddingClass } = usePlaybackBarSpacing();
   const { settings: profileDisplaySettings } = useProfileSettings(pubkey);
@@ -291,29 +283,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
     setShowUnfriendConfirm(false);
     await removeFriendAction(pubkey);
   }, [pubkey]);
-
-  const handleMute = useCallback(() => {
-    void setMuted("pubkey", pubkey, !isMuted);
-    setShowOverflow(false);
-  }, [pubkey, isMuted]);
-
-  const handleBlock = useCallback(() => {
-    void (isMuted ? setMuted("pubkey", pubkey, false) : blockAccount(pubkey));
-    setShowOverflow(false);
-  }, [pubkey, isMuted]);
-
-  const handleToggleHidden = useCallback(() => {
-    dispatch(isHidden ? unhideAccount(pubkey) : hideAccount(pubkey));
-    persistCurrentFeedPrefs();
-    setShowOverflow(false);
-  }, [isHidden, pubkey, dispatch]);
-
-  const handleCopyPubkey = useCallback(() => {
-    navigator.clipboard.writeText(npub);
-    setNpubCopied(true);
-    setTimeout(() => setNpubCopied(false), 2000);
-    setShowOverflow(false);
-  }, [npub]);
 
   if (!profile) {
     return (
@@ -577,7 +546,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                             askAI(buildProfileContext(pubkey));
                             setShowOverflow(false);
                           }}
-                          className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
+                          className={MENU_ITEM}
                         >
                           <BrainCircuit size={13} />
                           Ask AI about this account
@@ -586,52 +555,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                       </>
                     )}
 
-                    <button
-                      onClick={handleCopyPubkey}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      <Copy size={13} />
-                      {npubCopied ? "Copied!" : "Copy Public Key"}
-                    </button>
-
-                    <div className="border-t border-border" />
-
-                    <button
-                      onClick={handleMute}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      <VolumeX size={13} />
-                      {isMuted ? "Unmute" : "Mute"}
-                    </button>
-                    <button
-                      onClick={handleToggleHidden}
-                      title="Hidden only from your Feed on this device — nothing is published"
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                      {isHidden ? "Show in feed" : "Hide from feed"}
-                    </button>
-                    <button
-                      onClick={handleBlock}
-                      className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs transition-colors ${
-                        isMuted
-                          ? "text-heading hover:bg-surface-hover"
-                          : "text-red-400 hover:bg-red-500/10"
-                      }`}
-                    >
-                      <Ban size={13} />
-                      {isMuted ? "Unblock" : "Block"}
-                    </button>
-                    <button
-                      onClick={() => {
-                        report({ pubkey });
-                        setShowOverflow(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
-                    >
-                      <Flag size={13} />
-                      Report User
-                    </button>
+                    <AccountMenuItems pubkey={pubkey} onClose={() => setShowOverflow(false)} />
                   </div>
                 )}
               </div>
@@ -644,7 +568,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             <Ban size={14} className="text-red-400 shrink-0" />
             <span className="text-xs text-red-400 font-medium">You have blocked this user</span>
             <button
-              onClick={handleMute}
+              onClick={() => void setMuted("pubkey", pubkey, false)}
               className="ml-auto rounded-md bg-surface-hover px-2.5 py-1 text-[11px] font-medium text-heading hover:bg-surface-hover/80 transition-colors"
             >
               Unblock
