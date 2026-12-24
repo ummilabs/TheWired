@@ -13,7 +13,9 @@ mod common;
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use common::{make_app_state, send_event, setup_test_pool, sign_event, sign_h_tagged, test_db_url, TestIdentity};
+use common::{
+    make_app_state, send_event, setup_test_pool, sign_event, sign_h_tagged, skip_reason, test_db_url, TestIdentity,
+};
 use thewired_relay::db::membership_source;
 use thewired_relay::protocol::handler::handle_message;
 use thewired_relay::protocol::live::LiveSender;
@@ -580,7 +582,7 @@ async fn platform_space_lookup_fails_closed() {
     // A database this role can reach that has no `app.*` (nor `relay.*`).
     let url = test_db_url().rsplit_once('/').map(|(base, _)| format!("{base}/postgres")).unwrap();
     let Ok(bare) = sqlx::PgPool::connect(&url).await else {
-        eprintln!("SKIP: no bare database reachable at {url}");
+        eprintln!("SKIP: {}", skip_reason(format!("no bare database reachable at {url}")));
         return;
     };
     let present: Option<String> = sqlx::query_scalar("SELECT to_regclass('app.spaces')::text")
@@ -588,7 +590,7 @@ async fn platform_space_lookup_fails_closed() {
         .await
         .unwrap();
     if present.is_some() {
-        eprintln!("SKIP: {url} has app.spaces");
+        eprintln!("SKIP: {}", skip_reason(format!("{url} has app.spaces")));
         return;
     }
     assert!(thewired_relay::db::group_store::platform_space_exists(&bare, "x").await.is_err());
