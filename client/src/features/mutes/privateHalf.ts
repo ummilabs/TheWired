@@ -5,8 +5,9 @@ import { nip44Decrypt, nip44Encrypt } from "@/lib/nostr/nip44";
  * only the person's own key opens (NIP-51). Other clients write it.
  */
 
-/** The last half opened, so one ciphertext is not sent to the signer twice. */
-let last: { content: string; tags: Promise<string[][] | null> } | null = null;
+/** The last half opened, so one ciphertext is not sent to the signer twice.
+ *  Kept per account: anybody can put the ciphertext on a list of their own. */
+let last: { key: string; tags: Promise<string[][] | null> } | null = null;
 
 const isTag = (tag: unknown): tag is string[] =>
   Array.isArray(tag) && tag.every((v) => typeof v === "string");
@@ -26,7 +27,8 @@ async function decrypt(pubkey: string, content: string): Promise<string[][] | nu
  *  open it (an older cipher, or a signer that did not answer). */
 export async function openPrivateHalf(pubkey: string, content: string): Promise<string[][] | null> {
   if (!content) return [];
-  if (last?.content !== content) last = { content, tags: decrypt(pubkey, content) };
+  const key = pubkey + content;
+  if (last?.key !== key) last = { key, tags: decrypt(pubkey, content) };
   const opened = last;
   const tags = await opened.tags;
   if (!tags && last === opened) last = null; // ask again next time

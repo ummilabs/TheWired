@@ -579,6 +579,21 @@ describe("the private half", () => {
     expect(told()[0]).toMatch(/private part/);
   });
 
+  it("what was opened for one account is not handed to another one that copied it", async () => {
+    const secret = seal([["p", CAT]]);
+    takeAndShow(muteList([], secret));
+    await vi.waitFor(() => expect(values(shown())).toEqual([CAT]));
+
+    h.sk = generateSecretKey();
+    h.pk = h.keptFor = getPublicKey(h.sk);
+    store.dispatch(logout());
+    store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
+    takeAndShow(muteList([["p", BEN]], secret));
+    await vi.waitFor(() => expect(h.decrypted).toBe(2)); // by its own signer, which cannot open it
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(values(shown())).toEqual([BEN]);
+  });
+
   it("asks the signer once per list, not once per relay or change", async () => {
     const list = muteList([["p", BEN]], seal([["p", CAT]]));
     for (let i = 0; i < 4; i++) takeAndShow({ ...list });
