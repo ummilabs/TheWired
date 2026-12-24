@@ -29,6 +29,7 @@ import type { IngestContext, NostrEvent } from "../../workers/ingestHandlers.js"
 import { parseZapSats } from "../nostr/zapAmount.js";
 import { verifyEvent } from "../nostr/eventVerifier.js";
 import { capLine, noteLine, summarizeNote, targetNoun, type NoteSummary } from "./notePreview.js";
+import { readReactionContent } from "./reactionContent.js";
 
 export type NotificationType =
   | "reply"
@@ -257,10 +258,13 @@ export function planNotifications(
     case 7: {
       const target = [...event.tags].reverse().find((t) => t[0] === "e")?.[1];
       if (!target) return out;
-      // Content is attacker-controlled: treat it as an emoji only when it is
-      // plausibly one, so a kilobyte of text can't become the push title.
-      const emoji =
-        event.content && event.content !== "+" && event.content.length <= 20 ? event.content : "";
+      // NIP-25 content (reactionContent.ts): a downvote tells nobody; an
+      // emoji reaction names its first emoji (content is attacker-controlled,
+      // so nothing else of it reaches a title); a custom :code: emoji is an
+      // image a push can't draw, so it reads as a plain reaction.
+      const reaction = readReactionContent(event.content);
+      if (reaction.kind === "downvote") return out;
+      const emoji = reaction.kind === "emoji" ? reaction.emoji : "";
       const targetAuthor = deps.parentAuthorOf(target);
       // A chat reaction (mobile/web wire contract: kind:7 on a kind:9 carries
       // ["h", spaceId]) is about a space message, not a note — word it and
@@ -294,7 +298,11 @@ export function planNotifications(
         out.push({
           recipient,
           type: "reaction",
-          title: emoji ? `${name()} reacted ${emoji}` : `${name()} liked your ${noun}`,
+          title: emoji
+            ? `${name()} reacted ${emoji}`
+            : reaction.kind === "custom"
+              ? `${name()} reacted to your ${noun}`
+              : `${name()} liked your ${noun}`,
           body: emoji ? words || (liked ? `to your ${noun}` : "") : words || (noun === "link" ? liked!.links[0] : ""),
           url: `soot://note/${target}`,
           collapseKey: `activity:${recipient}`,

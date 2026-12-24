@@ -198,6 +198,8 @@ describe("kind 9 @everyone through processEvent", () => {
     await db
       .insert(spaceMembers)
       .values([MARCUS, LUNA, SAGE, JAYDEE].map((u) => ({ spaceId: SPACE, pubkey: u.pubkey })));
+    // A tagged channel has to be one of the space's own to be shown to anyone.
+    await db.insert(spaceChannels).values({ id: "general", spaceId: SPACE, type: "chat", label: "#general", position: 0, isDefault: true });
     await givePhone(MARCUS.pubkey, LUNA.pubkey, SAGE.pubkey);
   });
 
@@ -306,6 +308,7 @@ describe("kind 9 space mention through processEvent", () => {
 
 describe("space pushes and private channels", () => {
   it("a mention from a channel hidden from the recipient never queues", async () => {
+    await givePhone(LUNA.pubkey);
     await db.insert(spaces).values({ id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", createdAt: Date.now() });
     await db.insert(spaceRoles).values({ id: "emit-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false });
     await db.insert(rolePermissions).values([

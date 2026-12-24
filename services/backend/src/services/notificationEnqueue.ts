@@ -36,6 +36,12 @@ export const WRAP_SEEN_SEC = 3 * 86_400;
  *  replay window. */
 export const EVENT_SEEN_SEC = 3 * 86_400;
 
+/** A person can react to one note with several emoji (clients allow it, as
+ *  chat does): the first reaction pushes, more from the same person on the
+ *  same note inside this window stay in the activity feed. A repost answers
+ *  to the same switch but says something else, so it is not held back. */
+export const REACTION_DEDUPE_SEC = 600;
+
 type Prefs = typeof notificationPreferences.$inferSelect;
 
 /** Pure: does this user's preference row let this notification through?
@@ -182,6 +188,22 @@ export async function enqueueNotification(params: EnqueueParams): Promise<boolea
         "NX",
       );
       if (first !== "OK") return false;
+    }
+
+    if (
+      type === "reaction" &&
+      data?.repost !== true &&
+      typeof data?.actor === "string" &&
+      typeof data?.targetEventId === "string"
+    ) {
+      const ok = await getRedis().set(
+        `notif:reaction:${pubkey}:${data.actor}:${data.targetEventId}`,
+        "1",
+        "EX",
+        REACTION_DEDUPE_SEC,
+        "NX",
+      );
+      if (ok !== "OK") return false;
     }
 
     // Releases AND saved-version updates are addressable: a tag fix republishes
