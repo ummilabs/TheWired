@@ -484,9 +484,11 @@ export function buildAnnotationEvent(
     tags.push(["h", params.spaceId]);
   }
 
-  // If annotating someone else's content, tag the owner
+  // If annotating someone else's content, tag the owner. Not in a private note:
+  // the relay serves a private event to the people it names, and this one is
+  // for its author alone.
   const [, ownerPubkey] = params.targetRef.split(":");
-  if (ownerPubkey && ownerPubkey !== pubkey) {
+  if (ownerPubkey && ownerPubkey !== pubkey && !params.isPrivate) {
     tags.push(["p", ownerPubkey]);
   }
 
