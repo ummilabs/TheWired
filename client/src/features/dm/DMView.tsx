@@ -56,9 +56,9 @@ export function DMView() {
         <div className="flex flex-1 items-center justify-center">
           <div className="text-center">
             <Lock size={32} className="mx-auto mb-3 text-muted" />
-            <h3 className="text-lg font-semibold text-heading">
+            <h2 className="text-lg font-semibold text-heading">
               Direct Messages
-            </h3>
+            </h2>
             <p className="mt-1 text-sm text-muted max-w-sm">
               End-to-end encrypted messages using NIP-17.
             </p>

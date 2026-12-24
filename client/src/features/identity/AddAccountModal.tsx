@@ -118,6 +118,7 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
           <ModalTitle className="text-lg font-bold text-heading">Add Account</ModalTitle>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="text-muted hover:text-heading transition-colors"
           >
             <X size={16} />
