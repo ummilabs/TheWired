@@ -18,6 +18,7 @@ export async function publishToHost(
   const signed = await signWithAccount(unsigned);
   const [host, ...mirrors] = resolveRelaySet(space);
   relayManager.connect(host, "read+write");
+  relayManager.signIn(host); // the person wants this done: ask again if they declined
   const [verdict] = await relayManager.publishWithConfirmation(signed, [host]);
   if (!verdict) throw new Error("The space's relay didn't answer. Try again.");
   const reason = verdict.message ?? ""; // not every relay gives one

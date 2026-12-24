@@ -135,6 +135,32 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     expect(ws.frames().filter((f) => f[0] === "AUTH")).toEqual([["AUTH", next]]);
   });
 
+  it("ends a read that the relay goes on refusing without ever answering our AUTH", async () => {
+    const { conn, ws, onAuth } = connect();
+    const reqs = () => ws.frames().filter((f) => f[0] === "REQ").length;
+    const refuse = () => ws.receive(["CLOSED", "dm", "auth-required: x"]);
+    conn.subscribe("dm", [{ kinds: [1059] }]);
+    ws.receive(["AUTH", "chal-w"]);
+    await vi.advanceTimersByTimeAsync(0);
+    refuse(); // the AUTH went out: its OK sends the read again, no retry of its own
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(reqs()).toBe(1);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(reqs()).toBe(2);
+
+    // No release is coming any more: the bounded retry, and then the end.
+    for (let refused = 1, second = 0; second < 60; second++) {
+      if (reqs() > refused) {
+        refused = reqs();
+        refuse();
+      }
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(conn.hasSubscription("dm")).toBe(false);
+    expect(reqs()).toBe(7);
+    expect(onAuth).toHaveBeenCalledTimes(1);
+  });
+
   it("gives up holding after the wedge timeout so a broken AUTH can't starve the sub", async () => {
     const { conn, ws } = connect();
     conn.subscribe("dm", [{ kinds: [1059] }]);
@@ -225,6 +251,39 @@ describe("OK auth-required → AUTH → the event once more", () => {
     expect(dropped.onOK).toHaveBeenCalledWith("dropped", false, REFUSED, "wss://relay.test");
   });
 
+  it("hands the refusal on where we do not sign in, and asks nobody", () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    conn.setCallbacks({ mayAuth: () => false });
+    conn.publish(event("create"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    expect(onOK.mock.calls).toEqual([["create", false, REFUSED, "wss://relay.test"]]);
+    expect(onAuth).not.toHaveBeenCalled();
+    expect(events()).toEqual(["create"]);
+  });
+
+  it("waits for as long as the person thinks about it, and hands the refusals on when they say no", async () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    let declined = false;
+    let decline!: () => void;
+    conn.setCallbacks({ mayAuth: () => !declined }); // as relayManager does after a no
+    onAuth.mockImplementation(() => new Promise((resolve) => {
+      decline = () => { declined = true; resolve(null as never); };
+    }));
+    conn.publish(event("create"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onOK).not.toHaveBeenCalled();
+    decline();
+    await vi.advanceTimersByTimeAsync(0);
+    conn.publish(event("edit"));
+    ws.receive(["OK", "edit", false, REFUSED]); // the next one at once
+    expect(onOK.mock.calls.map((c) => c.slice(0, 3))).toEqual([["create", false, REFUSED], ["edit", false, REFUSED]]);
+    expect(onAuth).toHaveBeenCalledTimes(1);
+    expect(events()).toEqual(["create", "edit"]);
+  });
+
   it("hands the refusal on when the relay does not answer the sign-in", async () => {
     const { conn, ws, onOK, events } = publisher();
     conn.publish(event("first"));
@@ -285,6 +344,64 @@ describe("OK auth-required → AUTH → the event once more", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(second.onAuth).toHaveBeenCalledTimes(2);
     expect(second.onOK).toHaveBeenCalledWith("create", false, REFUSED, "wss://relay.test");
+  });
+
+  it("keeps it for the next challenge when the signature was for an older one", async () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    const old = await onAuth("old");
+    let answer!: (e: typeof old) => void;
+    onAuth.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    ws.receive(["AUTH", "old"]);
+    conn.publish(event("create"));
+    ws.receive(["OK", "create", false, REFUSED]);
+    ws.receive(["AUTH", "new"]);
+    answer(old);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOK).not.toHaveBeenCalled();
+    ws.receive(["OK", "auth-new", true, ""]);
+    expect(events()).toEqual(["create", "create"]);
+  });
+
+  it("keeps it for the sign-in under way when the relay may not ask once more", async () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    conn.publish(event("create"));
+    ws.receive(["AUTH", "c0"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    for (const challenge of ["c1", "c2", "c3"]) {
+      await vi.advanceTimersByTimeAsync(0);
+      ws.receive(["AUTH", challenge]);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth).toHaveBeenCalledTimes(3);
+    expect(onOK).not.toHaveBeenCalled();
+    ws.receive(["OK", "auth-c2", true, ""]);
+    expect(events()).toEqual(["create", "create"]);
+  });
+
+  it("does not take the answer to a question from before for the one that is open", async () => {
+    const { conn, ws: gone, onAuth, onOK } = publisher();
+    const signed = await onAuth("c2");
+    const answers: ((e: typeof signed | null) => void)[] = [];
+    onAuth.mockImplementation(() => new Promise((resolve) => answers.push(resolve as (typeof answers)[number])));
+    gone.receive(["AUTH", "c1"]);
+    gone.readyState = MockWebSocket.CLOSED;
+    gone.onclose?.();
+    while (MockWebSocket.instances.length < 2) await vi.advanceTimersByTimeAsync(1_000);
+    const ws = MockWebSocket.instances[1];
+    ws.open();
+    ws.receive(["AUTH", "c2"]);
+    conn.publish(event("create"));
+    ws.receive(["OK", "create", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(4 * 60_000); // longer than any signer waits: asked anew
+    expect(answers).toHaveLength(2);
+
+    answers[0](null); // the prompt left over from the first connection
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOK).not.toHaveBeenCalled();
+    answers[1](signed);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive(["OK", "auth-c2", true, ""]);
+    expect(ws.frames().filter((f) => f[0] === "EVENT")).toHaveLength(2);
   });
 
   it("does not send again what its sender took back", async () => {

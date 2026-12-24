@@ -21,8 +21,9 @@ const SIGN_IN_RETRY_MS = 2_000;
  * Publish the signed kind-9007 and wait for the relay's decision: "" when it has
  * the group, its reason when it refused, undefined when it did not answer.
  *
- * A connection repeats its reads after a sign-in, but not its events. So while
- * the relay's sign-in is being answered the same event is sent again, until
+ * A connection sends an event again after a sign-in, but only while somebody
+ * waits for the answer (10 s), and a person can take longer. So while the
+ * relay's sign-in is being answered the same event is sent again, until
  * `gaveUp` says that nobody waits any more. A relay may also say nothing to the
  * event until then, which is not the silence of one that is down.
  */

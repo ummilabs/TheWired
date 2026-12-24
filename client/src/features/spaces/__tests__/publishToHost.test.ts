@@ -26,12 +26,14 @@ beforeEach(() => {
   vi.restoreAllMocks();
   mockPublishExisting.mockReset();
   vi.spyOn(relayManager, "connect").mockImplementation(() => undefined as never);
+  vi.spyOn(relayManager, "signIn").mockImplementation(() => {});
 });
 
 describe("publishToHost", () => {
   it("asks the host relay, and gives the mirrors their copy after its yes", async () => {
     const asked = hostSays({ success: true, message: "" });
     const signed = await publishToHost(order, space);
+    expect(relayManager.signIn).toHaveBeenCalledWith(HOST); // a sign-in declined before is asked again
     expect(asked).toHaveBeenCalledWith(signed, [HOST]);
     expect(mockPublishExisting).toHaveBeenCalledWith(signed, [MIRROR]);
   });
