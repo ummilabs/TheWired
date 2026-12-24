@@ -684,6 +684,7 @@ DMs use NIP-17 triple-layer encryption: **Gift Wrap (kind:1059) → Seal (kind:1
 - `lib/nostr/giftWrap.ts` -- Gift wrap creation and unwrapping
 - `lib/nostr/nip44.ts` -- NIP-44 encrypt/decrypt dispatcher (NIP-07 or Tauri)
 - `lib/nostr/pipeline/giftWrapHandler.ts` -- `handleGiftWrap()` decrypts and routes the rumor; `pipeline/friendWraps.ts` and `pipeline/callWraps.ts` hold the friend-request and call-signalling handlers
+- `lib/nostr/dmPlacement.ts` -- Which conversation a message belongs to: asks core's `placeDM` with the rooms and the keys this account knows
 - `store/slices/dmSlice.ts` -- Redux state: contacts, messages, unread counts, active conversation
 - `features/dm/dmPersistence.ts` -- IndexedDB persistence (200 msgs/conversation, 3000 processedWrapIds cap)
 - `features/dm/dmService.ts` -- Send DM with optimistic local dispatch

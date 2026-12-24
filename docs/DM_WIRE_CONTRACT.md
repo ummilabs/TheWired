@@ -1,6 +1,6 @@
 # DM wire contract — The Wired desktop ↔ soot mobile ↔ relay ↔ backend
 
-**Contract version:** `wire_version = 1` · **Document version:** 1.12.0 (2026-12-24)
+**Contract version:** `wire_version = 1` · **Document version:** 1.14.0 (2026-12-24)
 **Owner:** the TheWiredV1 monorepo (server side + `@ishtarservices/core`). soot implements it; it does not change it.
 **Ships in:** `@ishtarservices/shared-types@0.2.0`, `@ishtarservices/core@0.2.0`, `thewired-relay` ≥ 0.2.0, backend ≥ migration 0029.
 
@@ -92,10 +92,10 @@ Wrap ids differ per holder (recipient wrap ≠ self-wrap). Every reference to an
 | tag | shape | meaning |
 |---|---|---|
 | `p` | `["p", pubkey]` | recipient(s). Room = all participants except sender (§4) |
-| `subject` | `["subject", text]` | conversation title; last one wins per conversation (rooms) |
+| `subject` | `["subject", text]` | title of a room; the newest one stands, by the rumor's date (§4) |
 | `expiration` | `["expiration", unixSeconds]` | on the **seal and wrap** (NIP-17), MAY be mirrored on the rumor. See §5 |
 | `emoji` | `["emoji", shortcode, url]` | NIP-30 custom emoji used in content |
-| `g` | `["g", roomId]` | explicit room id (§4) |
+| `g` | `["g", roomId]` | the room this belongs to, as the sender says. How far that counts: §4.1 |
 
 ### 3.4 Kind 15 file message
 Blob is encrypted **AES-256-GCM** (12-byte nonce, 128-bit tag appended, no AAD) with a fresh random key per file, uploaded as an opaque blob (`application/octet-stream`) to a Blossom server, and referenced from the rumor:
@@ -124,13 +124,33 @@ Voice notes are kind 15 with `file-type` `audio/mp4` or `audio/ogg` and an optio
 
 ## 4. Rooms (small groups, ≤ 10)
 
-Unchanged from `NIP17_GROUP_ROOMS.md`; restated so it is in one place:
-- One rumor per message, `p`-tagging **every participant except the sender**. Receivers compute participants = `sender ∪ p tags`.
-- **conversationId** = `roomIdOf(rumor)`: the `["g", roomId]` value if present, else `roomKeyFromParticipants(participants)` = sorted, de-duplicated pubkeys joined with `,`. For 1:1 (exactly two participants and no `g`) conversationId = the peer pubkey. `conversationIdOf(unwrapped, myPubkey)` in core implements this.
-- Named rooms MUST carry a stable `g` (32-byte random hex chosen by the creator) so membership changes do not fork the conversation; ad-hoc rooms MAY omit it.
-- N wraps to recipients + 1 self-wrap, all sealing the same rumor (`createGroupMessageWraps`).
-- `subject` sets the title. Reactions/edits/deletes/typing/receipts in rooms carry the same `p` set (or the `g` tag) so every member can route them.
+- One rumor per message, `p`-tagging **every participant except the sender**.
+- A named room MUST carry a stable `g` (32 random bytes as hex, chosen by the creator), so that a new member does not fork the conversation. An ad-hoc room MAY omit it.
+- N wraps to recipients + 1 self-wrap, all sealing the same rumor (`createGroupMessageWraps`). A name that is nobody's key stays among the `p` tags and gets no wrap.
+- `subject` sets the title; the newest one stands, by the rumor's `created_at`. A reaction, an edit, a delete, typing and a receipt in a room carry the same `p` set and the same `g` as its messages, so that every member can route them.
 - Relay: no changes; wraps route by `p`.
+
+### 4.1 Which conversation a message belongs to
+*New in 1.14.0.* Every client places a message by the ten rules below, so that it stands in the same conversation everywhere. Whatever goes with a message is placed by them too: a reaction, an edit, a delete, typing, a receipt, a call, a notification and where its click leads, and the ids in the read-state record (§6). "Me" is the account that reads.
+
+1. The sender is the key that signed the seal. The `p` tags say whom the message names. The `g` tag is what the sender claims, no more.
+2. A message that does not name me, or names nobody but me, belongs to the chat with its sender. One of mine to a single person belongs to the chat with that person. `g` is ignored.
+3. A message between several people belongs to the room of exactly these people: its sender, everybody it names, and me. The id is `roomKeyFromParticipants`: their sorted, de-duplicated pubkeys joined with `,`. A `g` of joined keys can only repeat this id.
+4. A message between several people whose `g` is 64 lowercase hex characters, no room I know and nobody's key, opens the room of that id, with its sender and the people it names.
+5. When `g` is a room I know, and the sender is on its stored list or is me, the message belongs there. People it names who are not on the list join it, with the date and who named them. People are only ever added; no message takes somebody off the list.
+6. When `g` is a room I know and the sender is not on its list, the message belongs to the chat with its sender. The room it named is remembered with it, and it moves there when a member names the sender.
+7. The stored list counts, never the last message. It is saved together with the message. A backlog arrives newest first, so it is placed as a batch once it has been read: my own messages first, then the others by date.
+8. An id that turns out to be a person's key goes back to that person. The room goes on under the id of rule 3, with its messages, its unread count and its read position. A key is somebody's when it has signed something, has a profile, is a friend, a follow, a contact, a request or a block, or is my own. A key that others only name in a room opens no room under rule 4; that alone moves no room that is there already.
+9. An answer goes to everybody on the stored list. It carries `g` only when the room has a random id.
+10. A rumor dated more than 120 s ahead counts as sent when it arrived.
+
+**Size.** A message of somebody else that names more than 10 people besides me opens no room and belongs to the chat with its sender. The messages of others do not take the list of a room beyond 10 people besides me either. A room that a client stored with more before 1.14.0 stays readable; nothing can be sent to it.
+
+**Rooms stored before 1.14.0** are sorted once, by every message stored in them and not only by those that are loaded. Nothing is deleted: a message that is not the room's goes to the chat with its sender.
+
+**An id is somebody else's string.** Look a room up as an own property of the record that holds it.
+
+Core: `placeDM(message, rooms, isPerson)` applies rules 1 to 6 and answers `{ kind: "person", id, claims? }` or `{ kind: "room", id, names }`; `addressOf(dm, me)` reads the address off an opened message; `roomAfter(room, message)` gives the room to store after a message and `addedLater(room)` who joined it when, and through whom; `sortDate(sentAt, now, here)` is rule 10. What only the client knows it hands in: the rooms it has stored, and whether a key is somebody's. `conversationIdOf` and the `conversationId` of `parseDMWire` go by the rumor alone, that is by the same rules with no room and nobody's key known; a client that keeps rooms asks `placeDM`.
 
 ## 5. Expiration (NIP-40) defaults
 
@@ -173,6 +193,7 @@ Content = `nip44(self → self, JSON)`; tags `[["d","thewired:dm_read_state"]]`;
   "updatedAt":   <unixSeconds>
 }
 ```
+- A `<conversationId>` is the id a conversation has by §4.1: a person's key, or the id of a room.
 - v1 records (`{ lastRead }`) MUST still be read.
 - `muted` values: a positive stamp is the unix time the mute ENDS (`4102444800` = forever, `MUTED_FOREVER` in core); a negative stamp is an unmute tombstone.
 - **Merge, never overwrite.** On load: `merged = mergeDMReadState(local, remote)`. Before publish: merge again with the newest remote seen. Per-key rule: `lastRead` = max; `pinned`/`archived`/`muted`/`expireAfter` = the entry with the larger timestamp wins, where **removal** is encoded as an explicit tombstone `"<conversationId>": -<unixSeconds>` (negative = removed at that time) so a removal beats an older set. Tombstones older than 30 d are dropped on publish.
@@ -215,7 +236,7 @@ Replaces since-window resync on relays that list 77 (ours; also relay.damus.io, 
 1. Build local storage: for every wrap you hold **from this relay** (or all wraps if you don't track origin), insert `(wrap.created_at, wrap.id)`. Use the wrap's own (randomized) `created_at`, exactly what the relay has.
 2. `["NEG-OPEN", subId, {"kinds":[1059], "#p":[me]}, initialMsgHex]` on an **authenticated** socket. Frame limit 60 000 bytes.
 3. Loop on `["NEG-MSG", subId, hex]` via `reconcile(msg, onHave, onNeed)` until it returns `null`, then `["NEG-CLOSE", subId]`.
-4. `need` ids (relay has, you don't) → `REQ {"ids":[…]}` in chunks of 100 on the same socket, then decrypt as usual.
+4. `need` ids (relay has, you don't) → `REQ {"ids":[…]}` in chunks of 100 on the same socket, then decrypt as usual. Ask for the next chunk when the last one has been opened: a first sign-in fetches the whole inbox this way. The inbox has been *read* when all of `need` has been opened (§9 waits for that).
 5. `have` ids (you have, relay doesn't) that are **self-wraps you published to this relay** → republish them (this repairs silent self-wrap failures). Recipient wraps you sent are never in your own storage, so they are not in `have`.
 6. Persist per relay: `lastReconciledAt`. No `since` cursor is needed for relays that reconcile; keep the since-window path only for relays that answer `NEG-ERR` or a `NOTICE` about NEG-*. Our relay (pre-0.2.0) says `unknown message type: NEG-OPEN`; strfry deployments with the feature off (relay.damus.io, nos.lol as of 2026-09) say `ERROR: bad msg: negentropy disabled` — treat any NOTICE mentioning `NEG-` or `negentropy` while a session is open as "unsupported" and stop retrying on that relay for the session.
 7. Relay limits: ≤ 4 concurrent NEG sessions per connection, ≤ 20 000 ids per session → `["NEG-ERR", subId, "blocked: too many records"]`; idle sessions are closed after 60 s → `NEG-ERR … "closed"`.
@@ -329,7 +350,17 @@ Not a dm, but the same shape. A push about activity — `reply`, `mention`, `rea
 - **Older apps** ignore the fields. **This app against an older backend** reads what it can from `url` alone (rows that open the same note, track or conversation, dated up to the tap); a like on a space message and a folded push about several notes stay unread until the activity list is opened.
 
 ## 9. Friend requests and message requests
-Wire unchanged (`friend_request*` typed rumors, `docs/nips/NIP-XX-Friend-Requests.md`). Client policy, both apps: non-friends land in a **requests** tray; no typing, no receipts, no push preview (the NSE shows the generic text) until accepted; accepting = `friend_request_accept`. Server-side `notification_preferences.friendRequests` is honoured once the planner emits that type (it does not today; tracked separately).
+Wire unchanged (`friend_request*` typed rumors, `docs/nips/NIP-XX-Friend-Requests.md`). Client policy, both apps: non-friends land in a **requests** tray; no typing, no receipts, no push preview (the NSE shows the generic text) until accepted. Server-side `notification_preferences.friendRequests` is honoured once the planner emits that type (it does not today; tracked separately).
+
+**What an accept does (1.14.0).** `friend_request_accept` answers a friend request and nothing else.
+1. An accept that answers no request of mine is a claim. It is kept aside and shown nowhere; it makes no friendship and no notification.
+2. Any request of mine to that person turns the claim into a friendship, whichever of the two came first: the wraps of one backlog arrive in any order.
+3. A removal in between ends it. A claim from before I removed the person counts for nothing.
+4. Their own request that waits for my answer goes on waiting. Their accept does not answer it.
+
+**What a client sends on its own (1.14.0)**, an accept or a follow, waits until the stored wraps have been read, and is then decided from the rows as they stand. Read means opened, not only received: the `EOSE` of a subscription comes before its wraps are decrypted, and a `REQ` with a `limit` does not return everything. A finished reconciliation with the platform relay (§7.5) is enough, since every wrap for this account is published there (§1). Until then nothing is sent; rows, cards and notifications do not wait.
+
+**Message requests (1.14.0).** Taking somebody out of the requests tray who only wrote accepts them for messages, and sends them a `friend_request`. If they had asked, it accepts theirs with `friend_request_accept`.
 
 ## 10. Phase 2 — Marmot (MLS over Nostr); plan only, nothing ships in wire_version 1
 
@@ -360,6 +391,7 @@ Plan: (1) on login publish a 30443 with a signing key distinct from the nsec (ke
 | Marmot | §10 plan only |
 
 ## 12. Change log
+- **1.14.0 (2026-12-24)** — how what arrives is read; no change to any event format. (a) §4.1: which conversation a message belongs to, in ten rules that every client applies alike, with the size limit of a room and what becomes of rooms stored before. (b) §9: what a `friend_request_accept` does, in four rules; it answers a request and nothing else, also in the requests tray. (c) §9: what a client sends on its own waits until the stored wraps have been read. `@ishtarservices/core`, additive: `placeDM`, `addressOf`, `roomAfter`, `addedLater`, `roomOf`, `groupMembers`, `sortDate`, `MAX_ROOM_OTHERS`, `CLOCK_SLACK_SEC`. Changed there: `conversationIdOf` answers with a `g` only where the rules allow one, `createGroupMessageWraps` makes no wrap for a name that is nobody's key, and a rumor is sealed only by the account that wrote it. Compatibility: messages look the same on the wire, so clients from before this version read all of it. Two clients of one account show the same conversations once both follow (a).
 - **1.12.0 (2026-12-24)** — a media key (20016) can belong to one device of a person (§2): `v:2` with `device`. In core, `parseMediaKeyEnvelope` and `parseDMWire` give a `v:2` only to a caller that passes `deviceKeys: true`, one that files keys under sender and device. Any other goes on dropping it, so a newer core alone changes nothing. `v:1` is unchanged and is what every app sends, since none joins a room with a device identity yet. The rules for rooms, tokens and identities are in the new docs/VOICE_CONTRACT.md. A person's own other device in the room gets the envelope too: that wrap goes to the sender's own pubkey, and it is no self-wrap in the sense of §1 (one rumor, one wrap).
 - **1.11.0 (2026-12-24)** — what happens to a message after it was sent; no change to any event format. (a) §2: the newest edit stands, by the edit's own time, whatever order edits arrive in; a delete is final; a sender dates an edit after the one it replaces. Before, the last edit to *arrive* won, so a device that synced a backlog could settle on an older text for good. (b) §5: a reaction, its removal, an edit and a delete expire with the message they refer to (they carried no expiration, so the text of an edit outlived its disappearing message on every relay); what a client deletes at expiry is spelled out. (c) §6: when `lastRead` moves, and what a reader of it counts as unread. (d) §7.3: `POST /push/suppress` is removed. Compatibility: an older receiver reads all of it; it may show an older edit until it follows (a). `@ishtarservices/core`, additive: `createdAt` in the options and the result of a room send, so the sender's copy of an edit carries the time the others see.
 - **1.10.0 (2026-12-23)** — where wraps are published (§1, §2); no change to any event. A media key (20016) goes to the platform relay and the space's host relay instead of the recipient's kind-10050 relays: a room sends one wrap per member on every join, leave, rotation and reconnect, twice, and public relays answered that with rate limits and bans that then hit the same person's messages. Only an accept from the platform relay counts; without one the recipient's list is asked, since a lost key is silence in the call (without a list, the sender's write relays, as §1 says). The repeat 3 s later takes the same route, by decision: a recipient whose own connection to the platform relay is down gets the stored wrap when it reconnects, as long as that is within the wrap's 45 s, while sending every repeat to the inbox relays would bring back one wrap per member per change on relays that limit them, and show their operators who is in a room and when. What this gives up: a recipient cut off from the platform relay alone for longer than 45 s does not hear that sender until the next hand-over (a rejoin, a leave, the 30-minute rotation). Compatibility: receivers have read the platform relay since 1.1.0, so an older one hears a newer sender. Also: a recipient's relay that keeps refusing wraps is left out for a while, as long as another relay on their list is connected, and a socket opened only to deliver wraps is closed when it is done.

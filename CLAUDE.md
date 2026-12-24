@@ -217,6 +217,9 @@ Spaces run in three modes side-by-side, gated by one client predicate (`features
 
 ### Direct Messages (Client)
 `features/dm/` and `dmSlice`. What goes over the wire and when is fixed in `docs/DM_WIRE_CONTRACT.md`; other clients follow it too, so a change of behaviour starts there.
+- **One function says which conversation a message belongs to**: core's `placeDM` (contract §4.1), asked through `placeOf` in `lib/nostr/dmPlacement.ts`. Whatever carries a conversation id (a message, a reaction, a receipt, typing, a call, a notification) asks it; never read a `g` tag or a rumor's `conversationId` instead. Where a person is picked and their chat opens, call `notePerson` first.
+- **A room's id is nobody's key.** A room is called by `roomTitle`, and no profile is looked up for its id. Its stored list says who is in it (`takeRoomMessage`), never the last message.
+- **What the app sends on its own for a friend waits.** An answer or a follow that nobody clicked for goes through `sendWhatIsDue` (`friendRequest.ts`): only when the stored wraps have been read and opened, and by the rows as they stand then. An accept answers a request of mine and nothing else.
 - **A change to a sent message (edit, delete, reaction, its removal) goes out through `sendChange`** (`dmService.ts`). It follows the relays' answers, marks the message when none took the change ("Edit not sent", with Try again), and gives the change the expiration of its message.
 - **Edits are ordered by when they were written, never by when they arrive**, and a delete is final (`applyDMControl`).
 - **A message is read when it can be seen, not when its conversation is open.** Only `DMConversation` dispatches `markConversationRead`: window in front, list at its newest message. The unread count, the bell and read receipts all follow from it. The cursor goes to the newest message *somebody else* wrote: my own says nothing about what I have seen.
