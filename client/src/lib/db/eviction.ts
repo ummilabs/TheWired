@@ -203,26 +203,29 @@ export async function* rowsOf<S extends Stores>(store: S): AsyncGenerator<TheWir
   }
 }
 
-async function removeRows(store: "events" | "profiles", keys: string[]): Promise<void> {
+/** Removes these rows, but not one that was written again since the run began. */
+async function removeRows(store: "events" | "profiles", keys: string[], begun: number): Promise<void> {
   const db = await getDB();
   for (let i = 0; i < keys.length; i += ROWS_PER_DELETE) {
     await idle();
     const tx = db.transaction(store, "readwrite");
-    for (const key of keys.slice(i, i + ROWS_PER_DELETE)) void tx.store.delete(key);
+    const fresh = new Set(await tx.store.index("by_cached_at").getAllKeys(IDBKeyRange.lowerBound(begun)));
+    for (const key of keys.slice(i, i + ROWS_PER_DELETE)) if (!fresh.has(key)) void tx.store.delete(key);
     await tx.done;
   }
 }
 
 async function run(everything: boolean): Promise<void> {
   const now = Date.now();
-  const mustStay = await readWhatMustStay();
   const events: CachedEvent[] = [];
   for await (const rows of rowsOf("events")) events.push(...rows.map(describeEvent));
-  await removeRows("events", eventsToRemove(events, mustStay, now, everything));
+  // After the events, which take a while: something may be saved meanwhile.
+  const mustStay = await readWhatMustStay();
+  await removeRows("events", eventsToRemove(events, mustStay, now, everything), now);
   // A profile past its time is not served any more, so nothing is lost with it.
   const old = IDBKeyRange.upperBound(everything ? now : now - PROFILE_TTL);
   const profiles = await (await getDB()).getAllKeysFromIndex("profiles", "by_cached_at", old);
-  await removeRows("profiles", profiles as string[]);
+  await removeRows("profiles", profiles as string[], now);
 }
 
 let last: Promise<void> = Promise.resolve();

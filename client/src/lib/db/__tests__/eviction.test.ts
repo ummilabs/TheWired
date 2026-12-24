@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getDB, type TheWiredDB } from "../database";
 import { KEPT_DELETIONS, putEvent } from "../eventStore";
 import { addLocalEventId } from "../musicStore";
+import { putProfile } from "../profileStore";
 import { clearAllUserState, saveUserState, setActivePubkey } from "../userStateStore";
 import * as audioCache from "../audioCache";
 import {
@@ -338,6 +339,40 @@ describe("a run of the upkeep", { timeout: 30_000 }, () => {
     await putEvent({ id: "just-now", kind: 1, pubkey: ME, created_at: 1, tags: [], content: "", sig: "" });
     await running;
     expect(await eventIds()).toEqual(["just-now"]);
+  });
+
+  describe("while the app is being used", () => {
+    /** Does this at the first pause of a run, and lets the run go on after it. */
+    const inTheMeantime = (change: () => Promise<unknown>) => {
+      let changed: Promise<unknown> | undefined;
+      vi.stubGlobal("requestIdleCallback", (goOn: () => void) => void (changed ??= change()).then(goOn));
+    };
+    /** More than are read at a time, so that there is a pause between two lots. */
+    const crowd = () => Array.from({ length: 600 }, (_, i) => row(1, 90, { id: `n${String(i).padStart(3, "0")}` }));
+    afterEach(() => void vi.unstubAllGlobals());
+
+    it("looks at what was saved after it had begun", async () => {
+      await put(at("t", TRACK, 90, { id: "a-track" }), ...crowd());
+      inTheMeantime(() => saveUserState("music_library", { savedTrackIds: [address(TRACK, OTHER, "t")] }));
+      await runUpkeep();
+      expect(await eventIds()).toEqual(["a-track"]);
+    });
+
+    it.each([["the upkeep", runUpkeep], ["clearing the cache", clearCache]])("%s leaves an event that came in again", async (_, begin) => {
+      const again = row(1, 90, { id: "a-note" });
+      await put(again, ...crowd());
+      inTheMeantime(() => putEvent(again));
+      await begin();
+      expect(await eventIds()).toEqual(["a-note"]);
+    });
+
+    it.each([["the upkeep", runUpkeep], ["clearing the cache", clearCache]])("%s leaves a profile that came in again", async (_, begin) => {
+      const db = await getDB();
+      for (const pubkey of ["again", "old"]) await db.put("profiles", { pubkey, _cachedAt: daysAgo(2) });
+      inTheMeantime(() => putProfile("again", { name: "Again" }));
+      await begin();
+      expect(await db.getAllKeys("profiles")).toEqual(["again"]);
+    });
   });
 
   it("removes profiles that are past their time, and all of them when the cache is cleared", async () => {
