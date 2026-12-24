@@ -1448,7 +1448,7 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 - Search: `useMusicSearch.ts` (debounced, abort controller, parallel track+album queries) + `SearchInput.tsx` in TopBar
 - Upload: `UploadTrackModal.tsx`, `CreateAlbumModal.tsx` with file upload → event publish; folders (`FolderNameModal.tsx`, `AddToFolderModal.tsx`) replace the old playlist modals
 - Space channel: `SpaceMusicView.tsx` for `#music` channel in spaces, registered in `ChannelPanel` and `ChannelList`
-- Client API module (`lib/api/music.ts`): `uploadAudio()`, `uploadCoverArt()`, `getTrendingTracks()`, `getTrendingAlbums()`, `searchMusic()`
+- Client API module (`lib/api/music.ts`): `uploadAudio()`, `uploadCoverArt()`, `searchMusic()`
 
 **Backend:**
 - `POST /music/upload` (audio, auth-required, multipart, MIME validation, max 100MB) + `POST /music/upload/cover` (images, max 10MB)
