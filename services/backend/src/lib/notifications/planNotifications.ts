@@ -88,6 +88,12 @@ export interface PlanDeps {
  *  in-app badge on the same pattern; keep the three in step. */
 export const EVERYONE_RE = /(^|[^\w@])@everyone(?![\w-])/i;
 
+/** A space message that replaces the text of an earlier one: a new kind 9
+ *  with `["e", <original id>, "", "edit"]`. */
+export function isChatEdit(event: Pick<NostrEvent, "kind" | "tags">): boolean {
+  return event.kind === 9 && event.tags.some((t) => t[0] === "e" && t[3] === "edit");
+}
+
 export const PREVIEW_MAX = 120;
 export const KIND_GIFT_WRAP = 1059;
 /** NIP-18 reposts: kind 6 of a note, kind 16 of anything else. */
@@ -315,8 +321,9 @@ export function planNotifications(
     case 6:
     case 16: {
       // A repost (NIP-18): `e` names the note, `p` its author. Pushed under
-      // the "reaction" type — it answers to the same switch and channel as a
-      // like, and the app lists both under activity. The content (a copy of
+      // the "reaction" type: it uses a like's channel, and the app lists both
+      // under activity. `data.repost` is what the preference gate keys its
+      // own switch on (off until a client sends it). The content (a copy of
       // the reposted event) is never read: the preview comes from our own
       // copy of the note, for its author only. A repost into a space is for
       // the space: its author may not be a member, so nobody is told.
@@ -389,6 +396,9 @@ export function planNotifications(
     }
 
     case 9: {
+      // An edit carries the whole new text: whoever the message was for heard
+      // about it when it was sent.
+      if (isChatEdit(event)) return out;
       const spaceId = tagValue(event, "h");
       if (!spaceId) return out;
       const channel = tagValue(event, "channel");

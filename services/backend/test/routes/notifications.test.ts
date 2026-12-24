@@ -69,6 +69,17 @@ describe("/notifications/preferences", () => {
     expect((await get(LUNA.pubkey)).json().data.dndUntil).toBeNull();
   });
 
+  it("carries the reposts switch: off until a client sends it, and left alone by one that does not", async () => {
+    expect((await get(LUNA.pubkey)).json().data.reposts).toBe(false);
+    // A client that does not know the field makes the row: still off.
+    expect((await put(LUNA.pubkey, { reactions: true })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data.reposts).toBe(false);
+    expect((await put(LUNA.pubkey, { reposts: true })).statusCode).toBe(200);
+    expect((await put(LUNA.pubkey, { reactions: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ reposts: true, reactions: false });
+    expect((await put(LUNA.pubkey, { reposts: "yes" })).statusCode).toBe(400);
+  });
+
   it("carries the musicUpdates switch (default on) and round-trips it", async () => {
     expect((await get(LUNA.pubkey)).json().data.musicUpdates).toBe(true);
     expect((await put(LUNA.pubkey, { musicUpdates: false })).statusCode).toBe(200);
