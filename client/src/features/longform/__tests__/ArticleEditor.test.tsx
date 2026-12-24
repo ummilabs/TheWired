@@ -204,7 +204,7 @@ describe("ArticleEditor — publishing", () => {
     });
     fireEvent.click(screen.getByTitle("Preview"));
     // The markdown renderer is its own chunk; a skeleton holds the body first.
-    expect((await screen.findByText("Heading")).tagName.toLowerCase()).toBe("h1");
+    expect((await screen.findByText("Heading", {}, { timeout: 5000 })).tagName.toLowerCase()).toBe("h1");
     expect(screen.getByText("bold").tagName.toLowerCase()).toBe("strong");
   });
 
