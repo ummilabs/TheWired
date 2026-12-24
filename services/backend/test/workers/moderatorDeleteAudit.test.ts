@@ -12,6 +12,7 @@ import { moderationAuditLog } from "../../src/db/schema/moderation.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { planIngest, processEvent, type IngestContext } from "../../src/workers/ingestHandlers.js";
 import { flushSpaceSignal, resetSpaceSignalForTests, setSpaceSignalPublisherForTests, type SpaceSignalEvent } from "../../src/services/spaceSignalService.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
 import { config } from "../../src/config.js";
 import { DECKARD, LUNA, MARCUS, ZARA } from "../helpers/testUsers.js";
 
@@ -89,6 +90,20 @@ describe("kind 9005 → the space's log", () => {
     await flushSpaceSignal(SPACE);
     expect(nudges).toHaveLength(1);
     expect(nudges[0].tags).toContainEqual(["what", "moderation"]);
+  });
+
+  it("is written for a shadowed moderator too: the message is gone for everyone", async () => {
+    await db.execute(
+      sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by, mode) VALUES (${DECKARD.pubkey}, 'admin', 'shadowed')`,
+    );
+    suspensionService.invalidate();
+    try {
+      await processEvent(deletion([await recorded("shadow", ZARA.pubkey)]), own);
+      expect((await log()).map((e) => [e.actor, e.target])).toEqual([[DECKARD.pubkey, ZARA.pubkey]]);
+    } finally {
+      await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey = ${DECKARD.pubkey}`);
+      suspensionService.invalidate();
+    }
   });
 
   it("says only what the relay did: not a target it left alone, nor one someone else deleted", async () => {

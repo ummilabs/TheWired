@@ -19,7 +19,7 @@ import { spaceChannels } from "../db/schema/channels.js";
 import { timedMutes } from "../db/schema/moderation.js";
 import { livekitService, type TokenGrants } from "./livekitService.js";
 import { permissionService } from "./permissionService.js";
-import { notBanned, nowSeconds } from "./spaceStanding.js";
+import { activeMutesOf, covering, notBanned, nowSeconds } from "./spaceStanding.js";
 import { suspensionService } from "./suspensionService.js";
 
 /** The room of a voice or video channel. */
@@ -36,17 +36,21 @@ interface ChannelRoom {
 
 interface Participant {
   identity: string;
-  permission?: { canPublish?: boolean };
+  permission?: { canPublishData?: boolean };
 }
 
 /**
  * What someone may send in a voice channel. The base role model is an
  * allow-list, so a source is granted only when the permission is actually held
  * and not channel-denied; a mute denies all of them. SCREEN_SHARE maps to two
- * LiveKit sources. Everyone who may connect can listen.
+ * LiveKit sources. Everyone who may connect can listen, and send the room data
+ * ("listen together": what to play, a reaction, a suggestion) unless they are
+ * muted. So `canPublishData` is also how the sweep tells who it has silenced
+ * from who has no right to speak in the first place.
  */
 export async function voiceGrants(spaceId: string, pubkey: string, channelId: string): Promise<TokenGrants> {
-  const [speak, video, screen] = await Promise.all([
+  const [mutes, speak, video, screen] = await Promise.all([
+    activeMutesOf(spaceId, pubkey),
     permissionService.check(spaceId, pubkey, "SPEAK", channelId),
     permissionService.check(spaceId, pubkey, "VIDEO", channelId),
     permissionService.check(spaceId, pubkey, "SCREEN_SHARE", channelId),
@@ -57,7 +61,7 @@ export async function voiceGrants(spaceId: string, pubkey: string, channelId: st
   if (screen.allowed) canPublishSources.push("screen_share", "screen_share_audio");
   return {
     canPublish: canPublishSources.length > 0,
-    canPublishData: true,
+    canPublishData: covering(mutes, channelId) === null,
     canSubscribe: true,
     canPublishSources,
   };
@@ -126,6 +130,16 @@ async function setGrants(room: ChannelRoom, pubkey: string, grants: TokenGrants)
   }
 }
 
+/** Do one part of a pass. A failure is that part's own: the next pass is
+ *  seconds away, and the people after it can't wait for it to succeed. */
+async function attempt(what: string, work: () => Promise<void>): Promise<void> {
+  try {
+    await work();
+  } catch (err) {
+    console.warn(`[voice] ${what} failed:`, (err as Error).message);
+  }
+}
+
 /** In-flight background work, so tests (and shutdown) can wait for it. */
 const inFlight = new Set<Promise<unknown>>();
 
@@ -179,28 +193,27 @@ export const voiceModeration = {
     for (const name of live) {
       const channel = channels.get(name);
       if (!channel && !name.startsWith(DM_ROOM_PREFIX)) continue;
-      const people = (await livekitService.listParticipants(name).catch(() => [])) as unknown as Participant[];
-      if (people.length === 0) continue;
-      result.rooms++;
+      await attempt("checking a room", async () => {
+        const people = (await livekitService.listParticipants(name).catch(() => [])) as unknown as Participant[];
+        if (people.length === 0) return;
+        result.rooms++;
 
-      const members = channel ? await membersAmong(channel.spaceId, people.map((p) => p.identity)) : null;
-      const muted = channel ? await mutedIn(channel) : null;
-      for (const p of people) {
-        const out = (members && !members.has(p.identity)) || (await suspensionService.modeOf(p.identity)) === "suspended";
-        if (out) {
-          if (await remove(name, p.identity)) result.removed++;
-          continue;
+        const members = channel ? await membersAmong(channel.spaceId, people.map((p) => p.identity)) : null;
+        const muted = channel ? await mutedIn(channel) : null;
+        for (const p of people) {
+          await attempt("checking someone in a room", async () => {
+            const out = (members && !members.has(p.identity)) || (await suspensionService.modeOf(p.identity)) === "suspended";
+            if (out) {
+              if (await remove(name, p.identity)) result.removed++;
+              return;
+            }
+            const silenced = p.permission?.canPublishData === false;
+            if (!channel || silenced === muted!.has(p.identity)) return;
+            await setGrants(channel, p.identity, await voiceGrants(channel.spaceId, p.identity, channel.channelId));
+            result.updated++;
+          });
         }
-        if (!channel) continue;
-        const sending = p.permission?.canPublish ?? true;
-        // Only someone who should be silent and isn't, or is silent and
-        // perhaps shouldn't be, needs a closer look.
-        if (sending !== muted!.has(p.identity)) continue;
-        const grants = await voiceGrants(channel.spaceId, p.identity, channel.channelId);
-        if (grants.canPublish === sending) continue;
-        await setGrants(channel, p.identity, grants);
-        result.updated++;
-      }
+      });
     }
     return result;
   },

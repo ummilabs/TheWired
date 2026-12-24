@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { roleService } from "../services/roleService.js";
 import { permissionService } from "../services/permissionService.js";
+import { isMember } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import {
@@ -580,6 +581,11 @@ export const rolesRoutes: FastifyPluginAsync = async (server) => {
       const rank = await getActorRank(params.spaceId, authPubkey);
       if (!canManageRole(rank, assignedRole)) {
         return reply.status(403).send({ error: "Cannot assign a role equal to or above your own", code: "FORBIDDEN" });
+      }
+      // Given to someone who was kicked or banned, it would wait for them: they
+      // would be back in it the moment they came back.
+      if (!(await isMember(params.spaceId, params.pubkey))) {
+        return reply.status(404).send({ error: "Not a member of this space", code: "NOT_A_MEMBER" });
       }
 
       if (await roleService.assignRole(params.spaceId, params.pubkey, body.roleId)) {

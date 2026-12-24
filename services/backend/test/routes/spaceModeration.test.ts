@@ -309,14 +309,44 @@ describe("a mute", () => {
     expect(await isMember(ZARA)).toBe(true);
   });
 
+  it("is lifted only by someone who could have given it", async () => {
+    await roleService.assignRole(SPACE, MARCUS.pubkey, modRole);
+    const { id } = (await mute(LUNA, {}, DECKARD)).json().data;
+    // A moderator of the same rank would free any other from any mute.
+    expect((await mod("DELETE", `mutes/${id}`, MARCUS)).statusCode).toBe(403);
+    expect((await standing(DECKARD)).mutes).toHaveLength(1);
+    expect(await entries("unmute")).toEqual([]);
+
+    const admin = (await roleService.listRoles(SPACE)).find((r) => r.isAdmin)!;
+    await roleService.assignRole(SPACE, SAGE.pubkey, admin.id);
+    expect((await mod("DELETE", `mutes/${id}`, SAGE)).statusCode).toBe(200);
+    expect((await standing(DECKARD)).mutes).toEqual([]);
+  });
+
+  it("in one channel of an encrypted space works for voice only: nobody can tell where a sealed post is", async () => {
+    const sealed = `e2e1-${"0123456789abcdef".repeat(2)}`;
+    await call("POST", "/spaces", LUNA, { id: sealed, name: "sealed", hostRelay: "wss://relay.example.com" });
+    await db.insert(spaceMembers).values({ spaceId: sealed, pubkey: ZARA.pubkey });
+    const channel = async (type: string) =>
+      (await call("POST", `/spaces/${sealed}/channels`, LUNA, { type, label: type })).json().data.id as string;
+    const muted = (body: object) => mod("POST", "mutes", LUNA, { pubkey: ZARA.pubkey, durationSeconds: 600, ...body }, sealed);
+
+    const refused = await muted({ channelId: await channel("chat") });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().code).toBe("CHANNEL_SEALED");
+    expect((await muted({ channelId: await channel("voice") })).statusCode).toBe(200);
+    expect((await muted({})).statusCode).toBe(200);
+  });
+
   it("gives a voice token that can listen and not speak", async () => {
     const token = () => call("POST", "/voice/token", ZARA, { spaceId: SPACE, channelId: voiceId, supportsE2EE: true });
     expect((await token()).statusCode).toBe(200);
     await mute(DECKARD, { channelId: voiceId });
     expect((await token()).statusCode).toBe(200);
-    const [before, after] = lk.generateToken.mock.calls.map((c) => c[3] as { canPublish: boolean; canSubscribe: boolean });
-    expect(before.canPublish).toBe(true);
-    expect(after).toMatchObject({ canPublish: false, canSubscribe: true, canPublishSources: [] });
+    const [before, after] = lk.generateToken.mock.calls.map((c) => c[3] as { canPublish: boolean; canPublishData: boolean });
+    expect(before).toMatchObject({ canPublish: true, canPublishData: true });
+    // Data is how "listen together" reaches a room: invites, what plays, reactions.
+    expect(after).toMatchObject({ canPublish: false, canPublishData: false, canSubscribe: true, canPublishSources: [] });
   });
 
   it("ends on its own", async () => {
@@ -470,6 +500,74 @@ describe("a role made just now", () => {
     expect(after.map(([n]) => n).slice(2, 4).sort()).toEqual(["A", "Mod"]);
     expect(after[4]).toEqual(["Member", 4]);
     expect(a.name).toBe("A");
+  });
+});
+
+describe("a role someone lost", () => {
+  const rolesOf = async (who: Who) => (await roleService.getMemberRoles(SPACE, who.pubkey)).map((r) => r.name);
+  const invite = async (who: Who, roleId: string) =>
+    (await call("POST", "/invites", who, { spaceId: SPACE, autoAssignRole: roleId })).json().data.code as string;
+  const redeem = (who: Who, code: string) => call("POST", `/invites/${code}/redeem`, who);
+  let helper = "";
+  beforeEach(async () => {
+    helper = (await roleService.createRole(SPACE, { name: "Helper", permissions: ["MANAGE_MESSAGES"] })).id;
+  });
+
+  it("doesn't come back through an invite they made while they had it", async () => {
+    const code = await invite(DECKARD, helper);
+    expect((await redeem(JAYDEE, code)).statusCode).toBe(200);
+    expect(await rolesOf(JAYDEE)).toEqual(["Helper"]);
+
+    await mod("POST", `kick/${DECKARD.pubkey}`, LUNA);
+    expect((await redeem(DECKARD, code)).statusCode).toBe(200);
+    expect(await rolesOf(DECKARD)).toEqual(["Member"]);
+  });
+
+  it("isn't handed to a friend by someone who is muted or was demoted", async () => {
+    const code = await invite(DECKARD, helper);
+    await mute(LUNA, {}, DECKARD);
+    await redeem(JAYDEE, code);
+    expect(await rolesOf(JAYDEE)).toEqual(["Member"]);
+
+    await mod("POST", `kick/${JAYDEE.pubkey}`, LUNA);
+    await db.delete(timedMutes);
+    await call("DELETE", `/spaces/${SPACE}/members/${DECKARD.pubkey}/roles/${modRole}`, LUNA);
+    await redeem(JAYDEE, code);
+    expect(await rolesOf(JAYDEE)).toEqual(["Member"]);
+  });
+
+  it("still comes with an invite of someone who may give it", async () => {
+    const code = await invite(LUNA, helper);
+    await redeem(JAYDEE, code);
+    expect(await rolesOf(JAYDEE)).toEqual(["Helper"]);
+  });
+
+  it("can't be left waiting for someone who is out", async () => {
+    const give = (who: Who) => call("POST", `/spaces/${SPACE}/members/${who.pubkey}/roles`, LUNA, { roleId: helper });
+    await mod("POST", `kick/${ZARA.pubkey}`, DECKARD);
+    await ban(DECKARD, {}, MARCUS);
+    for (const who of [ZARA, MARCUS, JAYDEE]) {
+      const res = await give(who);
+      expect(res.statusCode).toBe(404);
+      expect(res.json().code).toBe("NOT_A_MEMBER");
+      expect(await rolesOf(who)).toEqual([]);
+    }
+    expect(await entries("role_assign")).toEqual([]);
+    expect((await give(SAGE)).statusCode).toBe(200);
+    expect(await rolesOf(SAGE)).toContain("Helper");
+  });
+});
+
+describe("a ban and a kick at the same moment", () => {
+  it("both go through", async () => {
+    for (let round = 0; round < 15; round++) {
+      await db.delete(bans);
+      await db.insert(spaceMembers).values({ spaceId: SPACE, pubkey: ZARA.pubkey }).onConflictDoNothing();
+      await roleService.assignRole(SPACE, ZARA.pubkey, modRole);
+      const answers = await Promise.all([ban(LUNA), mod("POST", `kick/${ZARA.pubkey}`, LUNA), ban(LUNA, { reason: "again" })]);
+      expect(answers.map((r) => r.statusCode)).toEqual([200, 200, 200]);
+      expect(await isMember(ZARA)).toBe(false);
+    }
   });
 });
 

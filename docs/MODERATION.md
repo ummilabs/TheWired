@@ -15,8 +15,8 @@ There are two separate layers:
 | Action | Layer | They still… | They can't… | Ends |
 |---|---|---|---|---|
 | **Delete a message** (kind 9005) | space | everything else | get the message back: its id stays refused | never |
-| **Mute in a channel** | space | read the channel, listen in voice, post elsewhere | post, react or speak there | on its own |
-| **Mute in the space** | space | read everything, listen in voice, delete their own messages, report, leave | post, react, speak, or use a role's powers | on its own |
+| **Mute in a channel** | space | read the channel, listen in voice, post elsewhere | post, react, vote or speak there | on its own |
+| **Mute in the space** | space | read everything, listen in voice, delete their own messages, report, leave | post, react, vote, speak, or use a role's powers | on its own |
 | **Kick** | space | come back with an invite, or at once if the space is open | stay in now | at once |
 | **Timed ban** | space | use the rest of the platform | read, post, join, or be in voice | on its own |
 | **Ban** | space | use the rest of the platform | read, post, join, or be in voice | when lifted |
@@ -42,13 +42,21 @@ Two conditions, both checked by the server on every request:
    (delete someone's message). The creator and the Admin role have them all.
 2. **The rank.** The actor's highest role must stand above the target's highest
    role. Nobody acts on the creator, on an equal, or on themselves. The creator
-   acts on everyone.
+   acts on everyone. Lifting a mute counts as acting on someone.
+
+Two actions go by the permission alone. Deleting a message is about the message,
+whoever wrote it. Lifting a ban has no rank to compare: someone who is banned
+holds no role, so whoever may ban may also lift a ban, whoever made it.
 
 Roles are ordered by `position` (0 is the top). The default Member role is always
 last, and a new role is placed directly above it: a role below Member would
 outrank nobody, so its holders could not use the powers it was given.
 
 A muted or banned moderator loses the powers with it. Nobody lifts their own mute.
+
+A role that was taken away stays away. An invite that gives a role does so only
+while the person who made it could still give it themselves, and a role can be
+given only to someone who is in the space.
 
 ### Where it is enforced
 
@@ -64,9 +72,15 @@ question, so a ban holds even while a membership row is still there.
 | A message that @mentions them | not served, no push | unchanged |
 | Relay join request (9021), being added (9000) | refused while banned | – |
 | Join, invite, own space list, member list, space API | refused or left out (banned); open again after a kick | reads open; anything that needs a permission is refused |
-| Voice token | refused | granted, listening only |
+| Voice token | refused | granted, listening only: no microphone, camera, screen or room data ("listen together") |
 | A voice room they are already in | taken out at once | loses the microphone, camera and screen at once |
 | Deleting others' messages (9005) | refused | refused |
+
+A mute in one channel also covers what names no channel itself: untagged chat
+belongs to the default chat channel, and a reaction or a vote to the channel of the
+message it answers (`Posting` in `nostr/channel_gate.rs`). In an
+[encrypted space](./E2EE_SPACES.md) the server can't tell which channel a post is
+in, so there only a voice channel can be muted by itself.
 
 A `p` tag on a chat message, note, reaction, comment, media post or article says
 who is mentioned, not who may read it (`MENTION_KINDS` in `nostr/access.rs`,
@@ -99,13 +113,14 @@ All under `/spaces/:id/moderation`:
 | `GET /bans`, `GET /mutes` | | active ones only |
 | `POST /bans` | `{ pubkey, reason?, durationSeconds?, expiresAt? }` | neither time = until lifted. `durationSeconds` wins. `expiresAt` is unix seconds in the future, else 400 `INVALID_EXPIRY`. At most 3650 days |
 | `DELETE /bans/:pubkey` | | |
-| `POST /mutes` | `{ pubkey, durationSeconds, channelId?, reason? }` | at most 365 days |
-| `DELETE /mutes/:muteId` | | 403 on your own |
+| `POST /mutes` | `{ pubkey, durationSeconds, channelId?, reason? }` | at most 365 days. 409 `CHANNEL_SEALED` for a channel of an encrypted space, unless it is a voice channel |
+| `DELETE /mutes/:muteId` | | 403 on your own, and on someone you don't outrank |
 | `POST /kick/:pubkey` | `{ reason? }` | |
 | `GET /audit-log` | `?limit&cursor&action=ban,mute&target&actor` | `{ data, nextCursor }`, newest first |
 
 A ban or kick also takes away every role the person held: a moderator who is let
-back in starts as a member.
+back in starts as a member. `POST /spaces/:id/members/:pubkey/roles` answers 404
+`NOT_A_MEMBER` for anyone who is out.
 
 ### The space audit log
 
@@ -135,14 +150,16 @@ says nothing.
 
 | | Suspended | Shadowed |
 |---|---|---|
-| Relay writes | refused, except deletions (5) and vanish (62) | accepted with a normal OK, served only to the author |
+| Relay writes | refused, except deletions (5) and vanish (62) | accepted with a normal OK, served only to the author, except a moderator's delete (9005) |
 | Direct messages | refused | answered OK and dropped; their own copy is kept |
 | API writes | 403 `ACCOUNT_SUSPENDED` (`middleware/suspendedWriteGuard.ts`); every read and DELETE stays open, and so do reports, push and notification settings | accepted |
 | API results, search, profiles | hidden | hidden |
 | Voice rooms and calls | taken out, no new token | untouched |
 
 A shadow is only worth something while it isn't noticed, which is why it leaves
-voice and the API alone.
+voice and the API alone. It covers what someone writes, not the spaces they look
+after: their bans, mutes and deletes there take effect for everyone and go into the
+space's log.
 
 An account in `ADMIN_PUBKEYS` can't be suspended or shadowed (409
 `TARGET_IS_ADMIN`). Acting on an account closes every other open report about it
@@ -176,8 +193,10 @@ so a relay report stays in the queue only if there is something to decide:
 
 Anything else is stored closed as `foreign`. A report about an account that is
 already suspended or shadowed, naming nothing that is still here, is stored closed
-as `already_suspended`. Neither sends a push. Reports from the apps, and reports of
-messages and voice rooms, are always kept. When a lookup fails the report is kept.
+as `already_suspended`. Neither sends a push. Three things stay in the queue
+whatever the account's state: a message, a voice room, and a shadowed account
+someone reports from the apps, since they may have met it in a voice room. A report
+from the apps is never `foreign`. When a lookup fails the report is kept.
 
 `triage` on a report holds `{ origin, signals }`: why it was kept or closed.
 
@@ -223,6 +242,9 @@ Platform entries are in the same table with `space_id` NULL: `report_dismiss`,
   what protects the recipient.
 - **Other relays.** Nothing here removes a post from a relay this server doesn't
   run.
+- **Public posts of someone muted.** A space's notes, media and music channels also
+  show what its members post publicly, outside the space. A mute stops what is
+  posted in the space, not that.
 - **What someone already has.** A banned member keeps the messages their app
   stored. In an encrypted space, the key is changed when someone is removed
   ([E2EE_SPACES.md](./E2EE_SPACES.md)).

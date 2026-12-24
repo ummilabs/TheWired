@@ -256,6 +256,15 @@ describe("alreadyAnswered", () => {
     expect(await alreadyAnswered(input({ targetPubkey: target }))).toBe(false);
   });
 
+  it("is false for a shadowed account that someone reports from the apps: they can meet it in a voice room", async () => {
+    const target = pk(29);
+    const fromTheApp = input({ targetPubkey: target, source: "http", targetType: "user", targetEventId: null });
+    await actioned(target, "shadowed");
+    expect(await alreadyAnswered(fromTheApp)).toBe(false);
+    await actioned(target, "suspended");
+    expect(await alreadyAnswered(fromTheApp)).toBe(true);
+  });
+
   it("is false while the post is still stored: it can still be taken down", async () => {
     const target = pk(30);
     await actioned(target, "suspended");

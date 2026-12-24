@@ -7,6 +7,7 @@ import { AUDIT_PAGE_MAX, listSpaceAudit, SPACE_AUDIT_ACTIONS, type SpaceAuditAct
 import { activeBanOf, activeMutesOf, nowSeconds } from "../services/spaceStanding.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { requireChannelInSpace, requirePubkey, requireSpacePermission } from "../lib/authz.js";
+import { isEncryptedSpaceId } from "../lib/encryptedSpace.js";
 import { validate, hexId, limitParam, nonEmptyString } from "../lib/validation.js";
 
 /**
@@ -222,7 +223,15 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
         // A channel the moderator can't see answers like one that isn't there.
         const view = await permissionService.check(params.spaceId, authPubkey, "VIEW_CHANNEL", body.channelId);
         if (!view.allowed) return reply.status(404).send({ error: "Channel not found", code: "NOT_FOUND" });
-        if (!(await requireChannelInSpace(params.spaceId, body.channelId, reply))) return;
+        const channel = await requireChannelInSpace(params.spaceId, body.channelId, reply);
+        if (!channel) return;
+        // It would answer "muted" and stop nothing.
+        if (isEncryptedSpaceId(params.spaceId) && channel.type !== "voice" && channel.type !== "video") {
+          return reply.status(409).send({
+            error: "Posts in an encrypted space don't say which channel they are in. Mute them in the whole space instead.",
+            code: "CHANNEL_SEALED",
+          });
+        }
       }
 
       const mute = await moderationService.muteMember(params.spaceId, {
@@ -237,7 +246,9 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
     },
   );
 
-  /** DELETE /:spaceId/moderation/mutes/:muteId — Unmute */
+  /** DELETE /:spaceId/moderation/mutes/:muteId — Unmute. Whoever could not
+   *  have muted them can't lift it either: two moderators of the same rank
+   *  would free each other from any mute. */
   server.delete<{ Params: { spaceId: string; muteId: string } }>(
     "/:spaceId/moderation/mutes/:muteId",
     async (request, reply) => {
@@ -247,11 +258,14 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       if (!authPubkey) return;
       if (!(await requireSpacePermission(params.spaceId, authPubkey, "MUTE_MEMBERS", reply))) return;
 
-      const result = await moderationService.unmuteMember(params.spaceId, params.muteId, authPubkey);
-      if (result === "not_found") return reply.status(404).send({ error: "Mute not found", code: "NOT_FOUND" });
-      if (result === "own_mute") {
+      const mute = await moderationService.getMute(params.spaceId, params.muteId);
+      if (!mute) return reply.status(404).send({ error: "Mute not found", code: "NOT_FOUND" });
+      if (mute.pubkey === authPubkey) {
         return reply.status(403).send({ error: "You can't lift your own mute", code: "FORBIDDEN" });
       }
+      if (!(await requireOutranks(params.spaceId, authPubkey, mute.pubkey, reply))) return;
+
+      await moderationService.unmuteMember(params.spaceId, params.muteId, authPubkey);
       notifySpaceChanged(params.spaceId, "moderation");
       return { data: { success: true } };
     },

@@ -14,7 +14,7 @@ import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
 import { refreshMemberCount } from "../services/membershipService.js";
 import { config } from "../config.js";
-import { getActorRank, canManageRole, isSpaceCreator } from "../lib/authz.js";
+import { getActorRank, canManageRole } from "../lib/authz.js";
 
 const createInviteBody = z.object({
   spaceId: nonEmptyString,
@@ -36,6 +36,20 @@ class RedeemRefused extends Error {
 }
 
 type InviteRow = typeof invites.$inferSelect;
+
+/**
+ * May `pubkey` give this role out through an invite right now? Anyone with
+ * CREATE_INVITES may hand out the default role (redeem falls back to it
+ * anyway); every other role follows the hierarchy rule, so a member can't mint
+ * an Admin invite and only the creator mints admins. Asked when an invite is
+ * made and again each time it is used: someone who has been removed, demoted or
+ * muted since gives out nothing.
+ */
+async function mayInviteAs(spaceId: string, pubkey: string, role: typeof spaceRoles.$inferSelect): Promise<boolean> {
+  if (role.isDefault) return true;
+  if (!(await permissionService.check(spaceId, pubkey, "CREATE_INVITES")).allowed) return false;
+  return canManageRole(await getActorRank(spaceId, pubkey), role);
+}
 
 /**
  * Why an invite can't be redeemed right now, or null if it can. With
@@ -80,14 +94,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
         .where(and(eq(spaceRoles.id, autoAssignRole), eq(spaceRoles.spaceId, spaceId)))
         .limit(1);
       if (!role) return reply.status(404).send({ error: "Role not found", code: "NOT_FOUND" });
-      // Anyone with CREATE_INVITES may hand out the default role (redeem falls
-      // back to it anyway); every other role follows the hierarchy rule, so a
-      // member can't mint an Admin invite and only the creator mints admins.
-      if (!role.isDefault) {
-        const rank = await getActorRank(spaceId, pubkey);
-        if (!canManageRole(rank, role)) {
-          return reply.status(403).send({ error: "Cannot create an invite for a role equal to or above your own", code: "FORBIDDEN" });
-        }
+      if (!(await mayInviteAs(spaceId, pubkey, role))) {
+        return reply.status(403).send({ error: "Cannot create an invite for a role equal to or above your own", code: "FORBIDDEN" });
       }
     }
 
@@ -194,10 +202,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(409).send({ error: "Already a member of this space", code: "ALREADY_MEMBER" });
     }
 
-    // Honour autoAssignRole only when it still belongs to this space, and an
-    // admin role only when the creator minted the invite (rows predating the
-    // create-time check may name one). Otherwise the space's default role, so
-    // new members get basic permissions (SEND_MESSAGES, etc.).
+    // Honour autoAssignRole only when it still belongs to this space and the
+    // person who made the invite could give it today. Otherwise a moderator who
+    // was removed gets the role back through a link they kept. Everyone else
+    // gets the space's default role, so new members have basic permissions
+    // (SEND_MESSAGES, etc.).
     let roleToAssign: string | null = null;
     if (invite.autoAssignRole) {
       const [role] = await db
@@ -205,9 +214,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
         .from(spaceRoles)
         .where(and(eq(spaceRoles.id, invite.autoAssignRole), eq(spaceRoles.spaceId, invite.spaceId)))
         .limit(1);
-      if (role && (!role.isAdmin || (await isSpaceCreator(invite.spaceId, invite.createdBy)))) {
-        roleToAssign = role.id;
-      }
+      if (role && (await mayInviteAs(invite.spaceId, invite.createdBy, role))) roleToAssign = role.id;
     }
     if (!roleToAssign) {
       const [defaultRole] = await db

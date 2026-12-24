@@ -3,6 +3,7 @@ import { db } from "../db/connection.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceMembers, memberRoles } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
+import { notBanned } from "./spaceStanding.js";
 
 type Db = typeof db;
 /** A drizzle transaction handle, or the pool itself. */
@@ -28,6 +29,16 @@ export async function refreshMemberCount(exec: Executor, spaceId: string): Promi
     .where(and(eq(spaces.id, spaceId), ne(spaces.spaceMode, "nip29")))
     .returning({ memberCount: spaces.memberCount });
   return row?.memberCount ?? null;
+}
+
+/** Is `pubkey` in the space right now: a membership row and no active ban? */
+export async function isMember(spaceId: string, pubkey: string): Promise<boolean> {
+  const [row] = await db
+    .select({ pubkey: spaceMembers.pubkey })
+    .from(spaceMembers)
+    .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
+    .limit(1);
+  return row !== undefined;
 }
 
 /** Current members who are admins: an admin role in this space, or the creator. */

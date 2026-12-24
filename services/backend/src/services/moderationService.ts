@@ -11,7 +11,7 @@
  * permissionService and spaceStanding.ts, voice through voiceModeration.ts.
  * Callers check the actor's permission and rank first (routes/moderation.ts).
  */
-import { and, asc, desc, eq, gt, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { nanoid } from "../lib/id.js";
 import { db } from "../db/connection.js";
 import { bans, timedMutes } from "../db/schema/moderation.js";
@@ -185,19 +185,25 @@ export const moderationService = {
     return mute;
   },
 
-  /** Lift one mute. Scoped to the space: a mute id alone must not reach
-   *  another space's mute (the id is guessable / leakable). Nobody lifts their
-   *  own: a moderator muted in one channel still holds the permission. */
-  async unmuteMember(spaceId: string, muteId: string, actorPubkey: string): Promise<"lifted" | "not_found" | "own_mute"> {
-    const thisMute = and(eq(timedMutes.spaceId, spaceId), eq(timedMutes.id, muteId));
+  /** One mute, ended or not. Scoped to the space: a mute id alone must not
+   *  reach another space's mute (the id is guessable / leakable). */
+  async getMute(spaceId: string, muteId: string): Promise<MuteRow | null> {
+    const [mute] = await db
+      .select()
+      .from(timedMutes)
+      .where(and(eq(timedMutes.spaceId, spaceId), eq(timedMutes.id, muteId)))
+      .limit(1);
+    return mute ?? null;
+  },
+
+  /** Lift one mute, scoped to the space like {@link getMute}. Whether there
+   *  was one. Who may is the route's question. */
+  async unmuteMember(spaceId: string, muteId: string, actorPubkey: string): Promise<boolean> {
     const [lifted] = await db
       .delete(timedMutes)
-      .where(and(thisMute, ne(timedMutes.pubkey, actorPubkey)))
+      .where(and(eq(timedMutes.spaceId, spaceId), eq(timedMutes.id, muteId)))
       .returning();
-    if (!lifted) {
-      const [own] = await db.select({ id: timedMutes.id }).from(timedMutes).where(thisMute).limit(1);
-      return own ? "own_mute" : "not_found";
-    }
+    if (!lifted) return false;
     // One that had already run out is gone either way; lifting it is no action.
     if (lifted.expiresAt > nowSeconds()) {
       await logSpaceAudit({
@@ -209,7 +215,7 @@ export const moderationService = {
       });
     }
     voiceModeration.applySpeaking(spaceId, lifted.pubkey);
-    return "lifted";
+    return true;
   },
 
   /** Active mutes, the ones ending last first. */
@@ -231,8 +237,11 @@ export const moderationService = {
    */
   async kickMember(spaceId: string, pubkey: string, actorPubkey: string, reason?: string): Promise<boolean> {
     const removed = await db.transaction(async (tx) => {
+      // In a ban's order (membership, then roles): the other way round, a ban
+      // and a kick of one person at the same moment would wait for each other.
+      const wasIn = await removeMembership(tx, spaceId, pubkey);
       const rolesRemoved = await stripRoles(tx, spaceId, pubkey);
-      if (!(await removeMembership(tx, spaceId, pubkey))) return false;
+      if (!wasIn) return false;
       const details = { reason, rolesRemoved: rolesRemoved.length > 0 ? rolesRemoved : undefined };
       await logSpaceAudit({ spaceId, actor: actorPubkey, action: "kick", target: pubkey, details }, tx);
       return true;

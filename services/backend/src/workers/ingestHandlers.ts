@@ -293,12 +293,15 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
  *  - a suspended author's (the relay refuses their new writes; an external
  *    relay or a backfill can still replay old ones) or a shadowed author's
  *    (the relay keeps storing those, so they arrive here on every post) —
- *    except kind 5, so the account's own deletions still clean up search;
+ *    except kind 5, so the account's own deletions still clean up search, and
+ *    kind 9005: what a shadowed moderator deletes is gone for everyone, so it
+ *    belongs in the space's log;
  *  - a deleted account's events dated at or before its vanish, and gift wraps
  *    addressed to it (the re-ingest block of the account-deletion tombstone).
  */
 export async function authorBlocked(event: NostrEvent): Promise<boolean> {
-  if (event.kind !== 5 && (await suspensionService.isSuspended(event.pubkey))) return true;
+  const kept = event.kind === 5 || event.kind === KIND_MODERATOR_DELETE;
+  if (!kept && (await suspensionService.isSuspended(event.pubkey))) return true;
   const deleted = await accountDeletionService.deletedVanishTimes();
   if (deleted.size === 0) return false;
   const vanishAt = deleted.get(event.pubkey);

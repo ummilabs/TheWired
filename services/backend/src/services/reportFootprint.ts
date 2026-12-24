@@ -107,11 +107,13 @@ export async function hasContentHere(pubkey: string | null): Promise<boolean> {
  * Has this report already been answered? Its account is suspended or shadowed,
  * and it names nothing that is still stored here, so nothing is left to decide.
  * A message or a voice room is never answered in advance: those would mean the
- * account found a way around it.
+ * account found a way around it. Nor is a shadowed account someone reports from
+ * the apps: it still has voice rooms, so they may have met it here.
  */
 export async function alreadyAnswered(input: ReportInput): Promise<boolean> {
   if (!input.targetPubkey || input.targetType === "dm" || input.targetType === "voice") return false;
-  if ((await suspensionService.modeOf(input.targetPubkey)) === null) return false;
+  const mode = await suspensionService.modeOf(input.targetPubkey);
+  if (mode === null || (mode === "shadowed" && input.source === "http")) return false;
   if (input.targetEventId && (await getRelayEvent(input.targetEventId))) return false;
   if (input.targetCoordinate && (await getEventByCoordinate(input.targetCoordinate))) return false;
   return true;

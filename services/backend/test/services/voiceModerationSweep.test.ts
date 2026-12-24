@@ -30,10 +30,14 @@ import { LUNA, MARCUS, SAGE, ZARA } from "../helpers/testUsers.js";
 const SPACE = "sweep:space";
 const ROOM = `${SPACE}:lounge`;
 const now = () => Math.floor(Date.now() / 1000);
-const inRoom = (people: Record<string, Array<{ pubkey: string; silent?: boolean }>>) => {
+/** `silent`: silenced by a mute. `listener`: may not speak, by their role. */
+const inRoom = (people: Record<string, Array<{ pubkey: string; silent?: boolean; listener?: boolean }>>) => {
   lk.listRooms.mockResolvedValue(Object.keys(people).map((name) => ({ name })));
   lk.listParticipants.mockImplementation(async (name: string) =>
-    (people[name] ?? []).map((p) => ({ identity: p.pubkey, permission: { canPublish: !p.silent } })),
+    (people[name] ?? []).map((p) => ({
+      identity: p.pubkey,
+      permission: { canPublish: !p.silent && !p.listener, canPublishData: !p.silent },
+    })),
   );
 };
 const removed = () => lk.removeParticipant.mock.calls.map(([room, who]) => [room, who]);
@@ -115,6 +119,29 @@ describe("sweep", () => {
     await db.update(timedMutes).set({ expiresAt: now() - 1 });
     await voiceModeration.sweep();
     expect(changed()).toEqual([[MARCUS.pubkey, true]]);
+  });
+
+  it("silences someone who only listens too: what they send isn't only their voice", async () => {
+    inRoom({ [ROOM]: [{ ...MARCUS, listener: true }] });
+    await voiceModeration.sweep();
+    expect(lk.setPermission).not.toHaveBeenCalled(); // not muted: their role is why they are quiet
+
+    await db.insert(timedMutes).values({ id: "m1", spaceId: SPACE, pubkey: MARCUS.pubkey, mutedBy: LUNA.pubkey, expiresAt: now() + 600 });
+    await voiceModeration.sweep();
+    expect(lk.setPermission).toHaveBeenCalledWith(ROOM, MARCUS.pubkey, expect.objectContaining({ canPublish: false, canPublishData: false }));
+  });
+
+  it("goes on when LiveKit fails for one person", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const second = `${SPACE}:stage`;
+    await db.insert(spaceChannels).values({ id: "stage", spaceId: SPACE, type: "voice", label: "Stage", position: 1 });
+    await db.insert(bans).values([MARCUS, SAGE].map((u, i) => ({ id: `b${i}`, spaceId: SPACE, pubkey: u.pubkey, bannedBy: LUNA.pubkey })));
+    inRoom({ [ROOM]: [MARCUS, SAGE], [second]: [SAGE] });
+    lk.removeParticipant.mockRejectedValueOnce(Object.assign(new Error("deadline exceeded"), { status: 503 }));
+    expect(await voiceModeration.sweep()).toEqual({ rooms: 2, removed: 2, updated: 0 });
+    expect(removed()).toEqual([[ROOM, MARCUS.pubkey], [ROOM, SAGE.pubkey], [second, SAGE.pubkey]]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 
   it("asks LiveKit once when nobody is anywhere, and one bad room doesn't stop the rest", async () => {
