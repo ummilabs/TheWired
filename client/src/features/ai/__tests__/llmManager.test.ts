@@ -4,13 +4,13 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 // promise the TEST resolves, so we can interleave account switches with the
 // async gaps exactly where the audit races live.
 const h = vi.hoisted(() => ({
-  pendingGets: [] as { key: string; resolve: (v: string | null) => void }[],
+  pendingGets: [] as { key: string; resolve: (v: string | null) => void; reject: (why: string) => void }[],
   testConnects: [] as { id: string; resolve: (r: { ok: boolean; error?: string }) => void }[],
 }));
 
 vi.mock("@/lib/nostr/secretStore", () => ({
   getSecret: (key: string) =>
-    new Promise<string | null>((resolve) => h.pendingGets.push({ key, resolve })),
+    new Promise<string | null>((resolve, reject) => h.pendingGets.push({ key, resolve, reject })),
   setSecret: vi.fn(async () => {}),
   deleteSecret: vi.fn(async () => {}),
   llmProvidersKey: (pk: string) => `llm_providers_${pk}`,
@@ -40,11 +40,13 @@ vi.mock("../engine/detectLocal", () => ({ detectLocalEngines: async () => [] }))
 
 import { store } from "@/store";
 import { clearProviderStatus } from "@/store/slices/aiSlice";
+import { setSecret } from "@/lib/nostr/secretStore";
 import {
   loadProvidersForAccount,
   resetLLMManager,
   getProvider,
   getProviderConfig,
+  upsertProvider,
 } from "../engine/llmManager";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -56,6 +58,12 @@ function resolveGet(key: string, value: string | null): void {
   if (idx === -1) return;
   const [g] = h.pendingGets.splice(idx, 1);
   g.resolve(value);
+}
+
+/** The keychain is locked. The native command rejects with a string. */
+function failGet(key: string): void {
+  const [g] = h.pendingGets.splice(h.pendingGets.findIndex((g) => g.key === key), 1);
+  g.reject("the keychain could not be read (-25308)");
 }
 
 function blob(providers: unknown[]): string {
@@ -70,6 +78,39 @@ beforeEach(() => {
   store.dispatch(clearProviderStatus());
   h.pendingGets = [];
   h.testConnects = [];
+  vi.mocked(setSecret).mockClear();
+});
+
+describe("a keychain that can't be read", () => {
+  const added = { kind: "openai-compat" as const, label: "C", baseUrl: "http://c", keyRequired: false };
+
+  it("does not have the saved providers replaced by a new one", async () => {
+    const load = loadProvidersForAccount("A");
+    failGet("llm_providers_A");
+    await expect(load).rejects.toBeDefined();
+
+    const refused = upsertProvider(added);
+    failGet("llm_providers_A");
+    await expect(refused).rejects.toThrow("Your saved AI providers can't be read.");
+    expect(setSecret).not.toHaveBeenCalled();
+
+    // Unlocked: the saved one is read, and kept.
+    const saved = upsertProvider(added);
+    resolveGet("llm_providers_A", blob([provB]));
+    await saved;
+    const [, list] = vi.mocked(setSecret).mock.calls[0];
+    expect(JSON.parse(list).providers.map((c: { label: string }) => c.label)).toEqual(["B local", "C"]);
+  });
+
+  it("costs only the provider whose key it is", async () => {
+    const load = loadProvidersForAccount("A");
+    resolveGet("llm_providers_A", blob([provA, provB]));
+    await flush();
+    failGet("llm_apikey_A_pa");
+    await load;
+    expect(getProvider("pa")).toBeDefined();
+    expect(getProvider("pb")).toBeDefined();
+  });
 });
 
 describe("llmManager lifecycle (audit #49/#96 probes)", () => {

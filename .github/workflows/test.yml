@@ -209,7 +209,7 @@ jobs:
           cargo test --locked --lib relaunch::
           cargo test --locked --lib app_update::
           cargo test --locked --lib llm::
-          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
+          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: keystore::secret_tests:: os_auth::
 
   # ── Tauri shell on Windows ─────────────────────
   # The production asset port (localhost.rs) follows Windows' socket rules on
@@ -239,7 +239,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p ../dist
-          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: keystore::secret_tests:: os_auth::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:

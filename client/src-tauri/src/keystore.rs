@@ -473,6 +473,19 @@ mod platform {
         }
     }
 
+    /// Read what `store_secret` stored. Unlike `read_key` this tells "nothing there" from
+    /// "could not look": see `stored_secret`.
+    pub fn read_secret(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        let mut opts = PasswordOptions::new_generic_password(service, account);
+        opts.use_protected_keychain();
+        match generic_password(opts) {
+            Ok(data) => Ok(Some(data)),
+            // A build that cannot use this keychain has never put anything in it.
+            Err(e) if is_not_found(&e) || e.code() == MISSING_ENTITLEMENT => Ok(None),
+            Err(e) => Err(format!("the keychain could not be read ({})", e.code())),
+        }
+    }
+
     /// Store an arbitrary secret WITHOUT biometric protection, so it can be read on every
     /// launch (NIP-46 reconnect) and every use (zap) with no Touch ID prompt. For low-value
     /// transport secrets only — never the identity key.
@@ -637,6 +650,20 @@ mod platform {
     /// A key stored before tiers were recorded: the marker says it's in the OS store.
     pub fn probe_key_tier(service: &str, _key_account: &str, marker_account: &str) -> Option<KeychainTier> {
         matches!(marker_exists(service, marker_account), Ok(true)).then_some(KeychainTier::OsStore)
+    }
+
+    /// Read what `store_secret` stored: `None` when nothing is there, an error when the
+    /// store could not say. See `stored_secret`.
+    pub fn read_secret(service: &str, account: &str) -> Result<Option<Vec<u8>>, String> {
+        let entry = Entry::new(service, account).map_err(|e| e.to_string())?;
+        match entry.get_password() {
+            Ok(pw) => Ok(Some(pw.into_bytes())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            // No Secret Service on this Linux computer. Its secrets are in files, and there
+            // is none for a secret that was never stored. (A locked one is another error.)
+            Err(keyring::Error::PlatformFailure(_)) if cfg!(target_os = "linux") => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
     }
 
     pub fn store_secret(
@@ -1353,12 +1380,12 @@ fn secret_fallback_path(key: &str) -> Option<PathBuf> {
     Some(secret_fallback_path_in(&app_data_dir()?, key))
 }
 
-fn write_secret_fallback(key: &str, value: &str) {
-    if let Some(path) = secret_fallback_path(key) {
-        if let Err(e) = write_private(&path, value.as_bytes()) {
-            log::warn!("Failed to write secret fallback file: {e}");
-        }
-    }
+/// Whether the file has the value now.
+fn write_secret_fallback(key: &str, value: &str) -> bool {
+    let Some(path) = secret_fallback_path(key) else { return false };
+    write_private(&path, value.as_bytes())
+        .inspect_err(|e| log::warn!("Failed to write secret fallback file: {e}"))
+        .is_ok()
 }
 
 fn read_secret_fallback(key: &str) -> Option<String> {
@@ -2476,7 +2503,12 @@ pub fn keystore_set_secret(key: String, value: String) -> Result<(), String> {
         delete_secret_fallback(&key);
     } else {
         log::warn!("keychain unverified for secret '{key}'; keeping owner-only file fallback");
-        write_secret_fallback(&key, &value);
+        if write_secret_fallback(&key, &value) {
+            // The store can still have the value before this one: Windows refuses more than
+            // 2560 bytes, which is a list of five wallets, and keeps what it had. That would
+            // be read first, and the file deleted.
+            let _ = platform::delete_items(SERVICE_NAME, &account, &marker);
+        }
     }
     Ok(())
 }
@@ -2490,32 +2522,62 @@ fn store_secret_verified(account: &str, marker: &str, value: &[u8]) -> bool {
     matches!(platform::read_key(SERVICE_NAME, account), Ok(Some(read)) if read.as_slice() == value)
 }
 
-/// Read a secret stored via keystore_set_secret. Returns None if absent.
+/// A stored transport secret, and which copy of it was found.
+#[derive(Debug, PartialEq)]
+enum StoredSecret {
+    InStore(String),
+    InFile(String),
+}
+
+/// The copy of a transport secret that counts: the OS store's, else the file's.
+///
+/// `None` only if neither has one. A store that could not be read is an error, because
+/// callers write on what they are told: a list that looks empty is stored again with one
+/// entry in it, and the others are gone. The same goes for a key that seems to be missing.
+fn stored_secret(
+    in_store: Result<Option<Vec<u8>>, String>,
+    in_file: impl FnOnce() -> Option<String>,
+) -> Result<Option<StoredSecret>, String> {
+    let (data, failure) = match in_store {
+        Ok(data) => (data, None),
+        Err(e) => (None, Some(e)),
+    };
+    if let Some(s) = data.and_then(|d| String::from_utf8(d).ok()).filter(|s| !s.is_empty()) {
+        return Ok(Some(StoredSecret::InStore(s)));
+    }
+    match (in_file(), failure) {
+        (Some(s), _) => Ok(Some(StoredSecret::InFile(s))),
+        (None, Some(e)) => Err(e),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Read a secret stored via keystore_set_secret. Returns None if absent, and an error if
+/// that could not be found out.
 #[tauri::command]
 pub fn keystore_get_secret(key: String) -> Result<Option<String>, String> {
     let key = validate_secret_key(&key)?;
     let account = get_secret_account_for(&key);
-    if let Ok(Some(data)) = platform::read_key(SERVICE_NAME, &account) {
-        if let Ok(s) = String::from_utf8(data) {
-            if !s.is_empty() {
-                // Keychain is authoritative — clean up any stale plaintext copy
-                // left by the pre-hardening "always write fallback" behavior.
-                delete_secret_fallback(&key);
-                return Ok(Some(s));
-            }
-        }
-    }
-    // Legacy/last-resort plaintext fallback: try to migrate it into the keychain
-    // and delete the file ONLY if the keychain write verifiably round-trips (else
-    // keep the file — see keystore_set_secret).
-    if let Some(s) = read_secret_fallback(&key) {
-        let marker = format!("{}_marker", account);
-        if store_secret_verified(&account, &marker, s.as_bytes()) {
+    let in_store = platform::read_secret(SERVICE_NAME, &account);
+    Ok(match stored_secret(in_store, || read_secret_fallback(&key))? {
+        Some(StoredSecret::InStore(s)) => {
+            // Keychain is authoritative — clean up any stale plaintext copy
+            // left by the pre-hardening "always write fallback" behavior.
             delete_secret_fallback(&key);
+            Some(s)
         }
-        return Ok(Some(s));
-    }
-    Ok(None)
+        // Legacy/last-resort plaintext fallback: try to migrate it into the keychain
+        // and delete the file ONLY if the keychain write verifiably round-trips (else
+        // keep the file — see keystore_set_secret).
+        Some(StoredSecret::InFile(s)) => {
+            let marker = format!("{}_marker", account);
+            if store_secret_verified(&account, &marker, s.as_bytes()) {
+                delete_secret_fallback(&key);
+            }
+            Some(s)
+        }
+        None => None,
+    })
 }
 
 /// Delete a secret stored via keystore_set_secret.
@@ -2922,7 +2984,7 @@ mod secret_tests {
         delete_secret_fallback(key);
         assert_eq!(read_secret_fallback(key), None);
 
-        write_secret_fallback(key, "nostr+walletconnect://example");
+        assert!(write_secret_fallback(key, "nostr+walletconnect://example"));
         assert_eq!(
             read_secret_fallback(key),
             Some("nostr+walletconnect://example".to_string())
@@ -2930,6 +2992,51 @@ mod secret_tests {
 
         delete_secret_fallback(key);
         assert_eq!(read_secret_fallback(key), None);
+    }
+
+    const SAVED: &str = r#"{"wallets":["one","two"]}"#;
+
+    fn unreadable() -> Result<Option<Vec<u8>>, String> {
+        Err("the keychain could not be read (-25308)".to_string())
+    }
+
+    /// The list of wallets, read as empty from a locked keychain, was stored again with
+    /// only the wallet in it that was being added.
+    #[test]
+    fn a_store_that_cannot_be_read_does_not_look_empty() {
+        assert_eq!(stored_secret(unreadable(), || None), Err("the keychain could not be read (-25308)".to_string()));
+        assert_eq!(stored_secret(Ok(None), || None), Ok(None));
+    }
+
+    /// The file is there because the store did not take the secret.
+    #[test]
+    fn the_file_answers_for_a_store_that_has_nothing_or_cannot_say() {
+        let in_file = Ok(Some(StoredSecret::InFile(SAVED.to_string())));
+        for in_store in [unreadable(), Ok(None), Ok(Some(Vec::new())), Ok(Some(vec![0xff, 0xfe]))] {
+            assert_eq!(stored_secret(in_store, || Some(SAVED.to_string())), in_file);
+        }
+    }
+
+    /// With the real Credential Manager: it takes 2560 bytes and no more.
+    #[cfg(windows)]
+    #[test]
+    fn a_secret_too_long_for_the_store_takes_the_place_of_the_one_in_it() {
+        let key = format!("wired_secret_test_too_long_{}", std::process::id());
+        let long = "x".repeat(3000);
+        keystore_set_secret(key.clone(), "short".to_string()).unwrap();
+        keystore_set_secret(key.clone(), long.clone()).unwrap();
+        let read = keystore_get_secret(key.clone());
+        keystore_delete_secret(key.clone()).unwrap();
+        assert_eq!(read, Ok(Some(long)));
+        assert_eq!(keystore_get_secret(key), Ok(None));
+    }
+
+    #[test]
+    fn the_stores_copy_comes_first() {
+        assert_eq!(
+            stored_secret(Ok(Some(SAVED.as_bytes().to_vec())), || panic!("the file must not be read here")),
+            Ok(Some(StoredSecret::InStore(SAVED.to_string())))
+        );
     }
 }
 

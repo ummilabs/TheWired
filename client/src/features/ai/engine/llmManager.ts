@@ -33,6 +33,9 @@ const providers = new Map<string, LLMProvider>();
 const apiKeys = new Map<string, string>(); // id → key (kept here, NEVER in Redux)
 const configs = new Map<string, AIProviderConfig>();
 let activePubkey: string | null = null;
+/** Whether the account's stored list has been read. It is stored as a whole, so before that
+ *  a save would replace it. */
+let listRead = false;
 /**
  * Bumped by every load and reset. Async paths re-check it after EVERY await and
  * bail when superseded — otherwise a load still in flight across an account
@@ -76,16 +79,19 @@ function syncReduxConfigs(): void {
   store.dispatch(setProviders([...configs.values()]));
 }
 
-/** Load every stored provider for the active account (on login / account switch). */
+/** Load every stored provider for the active account (on login / account switch).
+ *  Rejects when the keychain can't be read. */
 export async function loadProvidersForAccount(pubkey: string): Promise<void> {
   const gen = ++generation; // supersede any load still in flight (audit #49)
   activePubkey = pubkey;
+  listRead = false;
   providers.clear();
   apiKeys.clear();
   configs.clear();
 
   const raw = await getSecret(llmProvidersKey(pubkey));
   if (gen !== generation) return; // superseded while reading the blob
+  listRead = true;
   if (raw) {
     try {
       const blob = JSON.parse(raw) as StoredConfig;
@@ -93,7 +99,7 @@ export async function loadProvidersForAccount(pubkey: string): Promise<void> {
         if (config.id === MANAGED_PROVIDER_ID) continue; // reserved id
         configs.set(config.id, config);
         if (config.keyRequired) {
-          const key = await getSecret(llmApiKeySecret(pubkey, config.id));
+          const key = await getSecret(llmApiKeySecret(pubkey, config.id)).catch(() => null);
           if (gen !== generation) return; // superseded mid-keychain-read
           if (key) apiKeys.set(config.id, key);
         }
@@ -116,6 +122,11 @@ export async function upsertProvider(
   if (!activePubkey) throw new Error("Log in before configuring AI providers.");
   if (input.id === MANAGED_PROVIDER_ID) {
     throw new Error("The built-in engine is managed from Settings → AI.");
+  }
+  if (!listRead) {
+    await loadProvidersForAccount(activePubkey).catch(() => {
+      throw new Error("Your saved AI providers can't be read. Unlock your keychain and try again.");
+    });
   }
   const gen = generation;
   const id = input.id ?? nanoid(8);
@@ -302,6 +313,7 @@ export function resetLLMManager(): void {
   apiKeys.clear();
   configs.clear();
   activePubkey = null;
+  listRead = false;
   store.dispatch(setProviders([]));
   store.dispatch(clearProviderStatus());
 }

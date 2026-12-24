@@ -41,7 +41,7 @@ const uris = new Map<string, string>(); // id → URI (kept here, NEVER in Redux
 /** The account whose wallets these are. A new object for every login: work begun under an
  *  earlier one, of the same account too, can tell that its time is over. */
 let session: { readonly pubkey: string } | null = null;
-/** The read of the active account's saved wallets. */
+/** The read of the active account's saved wallets. Rejects when the keychain can't be read. */
 let loading: Promise<void> = Promise.resolve();
 
 const ACCOUNT_CHANGED = "The account changed. Connect the wallet again.";
@@ -209,8 +209,18 @@ export async function addWallet(uri: string, label?: string): Promise<void> {
   if (!mine) throw new Error("Log in before connecting a wallet.");
   const trimmed = uri.trim();
   const parsed = parseNwcUri(trimmed); // throws on malformed
-  // Saving writes the whole list, so the one that is stored has to be known first.
-  await loading;
+  // Saving writes the whole list, so the one that is stored has to be known first. Where it
+  // could not be read, that is tried again: the keychain may be unlocked by now.
+  const read = loading;
+  await read
+    .catch(() => {
+      // Of two that wait here, the first reads for both.
+      if (session === mine && loading === read) loading = loadStoredWallets(mine);
+      return loading;
+    })
+    .catch(() => {
+      throw new Error("Your saved wallets can't be read. Unlock your keychain and try again.");
+    });
   if (session !== mine) throw new Error(ACCOUNT_CHANGED);
   const id = nanoid(8);
   const finalLabel = (label?.trim() || hostFromRelay(parsed.relayUrl)).slice(0, 60);

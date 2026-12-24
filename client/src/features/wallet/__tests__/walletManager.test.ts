@@ -191,6 +191,22 @@ describe("accounts", () => {
     expect(savedIds(ALICE).sort()).toEqual(["added", "saved"]);
   });
 
+  it("does not have the saved wallets replaced by a new one when they can't be read", async () => {
+    save(ALICE, { id: "saved", wallet });
+    vault.broken = true;
+    await loadWalletsForAccount(ALICE).catch(() => {});
+    await expect(addWallet(other.uri, "added")).rejects.toThrow("Your saved wallets can't be read.");
+    expect(savedIds(ALICE)).toEqual(["saved"]);
+    expect(other.sockets).toHaveLength(0);
+
+    vault.broken = false; // unlocked
+    const adding = [addWallet(other.uri, "added"), addWallet(other.uri, "added too")];
+    await pass(1_000);
+    await Promise.all(adding);
+    expect(savedIds(ALICE)).toEqual(["saved", "added", "added too"]);
+    expect(wallet.sockets).toHaveLength(1);
+  });
+
   it("keeps nothing of a wallet that could not be connected", async () => {
     await loadWalletsForAccount(ALICE);
     wallet.answer = () => ({ error: { code: "UNAUTHORIZED", message: "revoked" } });
@@ -403,6 +419,11 @@ describe("payments", () => {
     await pass(1_000);
     expect(await paying).toEqual({ state: "paid" });
     expect(wallet.paid()).toHaveLength(1);
+  });
+
+  it("an invoice that was paid before it was tried was not paid by this", async () => {
+    wallets(says("OTHER", "invoice is already paid"), NO_RECORD);
+    expect(await pay()).toMatchObject({ state: "unknown", reason: "invoice is already paid" });
   });
 
   describe("the same invoice once more", () => {
