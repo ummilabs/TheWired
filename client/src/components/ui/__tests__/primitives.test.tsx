@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Toggle } from "../Toggle";
 import { ColorPicker } from "../ColorPicker";
@@ -108,6 +108,14 @@ describe("Spinner", () => {
 });
 
 describe("Avatar", () => {
+  it("a picture that doesn't load gives way to the placeholder, and a new one is tried", () => {
+    const { rerender } = render(<Avatar src="https://example.test/gone.png" alt="Luna Vega" />);
+    fireEvent.error(screen.getByRole("img", { name: "Luna Vega" }));
+    expect(screen.getByRole("img", { name: "Luna Vega" }).tagName).toBe("DIV");
+    rerender(<Avatar src="https://example.test/new.png" alt="Luna Vega" />);
+    expect(screen.getByRole("img", { name: "Luna Vega" })).toHaveAttribute("src", "https://example.test/new.png");
+  });
+
   it("gives the placeholder the same text alternative as the image", () => {
     const { rerender } = render(<Avatar src="https://example.test/a.png" alt="Luna Vega" />);
     expect(screen.getByRole("img", { name: "Luna Vega" }).tagName).toBe("IMG");

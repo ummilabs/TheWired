@@ -1,14 +1,19 @@
-import { useEffect, useRef, useCallback, useState, useMemo } from "react";
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { DMMessage } from "./DMMessage";
+import type { RetryChange } from "./DMUnsentChanges";
 import { DMInput } from "./DMInput";
 import { UnreadDivider } from "@/components/chat/UnreadDivider";
 import { useUnreadDividerFade } from "@/components/chat/useUnreadDividerFade";
 import { VirtualMessageList, type VirtualMessageListHandle } from "@/components/virtual/VirtualMessageList";
+import { isNearBottom } from "@/lib/virtual/bottomPin";
+import { windowInFront } from "@/lib/nostr/notificationEvaluator";
+import { useWindowInFront } from "@/hooks/useWindowInFront";
 import { useDMConversation } from "./useDMConversation";
-import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, sendTyping, sendReceipt } from "./dmService";
+import { sendDM, sendDMFile, resendDM, editDM, deleteDMForEveryone, reactToDM, removeDMReaction, retryDMChange, sendTyping, sendReceipt } from "./dmService";
 import { useFileUpload, type UploadedAttachment } from "@/hooks/useFileUpload";
 import { useFriends } from "./useFriends";
 import { expireTyping } from "@/store/slices/dmSlice";
@@ -100,13 +105,35 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   }, [typingMap, dispatch]);
   const typingPubkeys = useMemo(() => (typingMap ? Object.keys(typingMap) : []), [typingMap]);
 
-  // Read receipts (kind-20015): once per incoming rumor while this
-  // conversation is open and the window is focused.
+  // Opening a conversation marks it read (setActiveConversation). A message
+  // that arrives later is read once it can be seen: the window is in front and
+  // the list is at its end. The unread count, the synced read cursor, the bell
+  // and the read receipts all wait for that.
+  const inFront = useWindowInFront();
+  const currentUnread = useAppSelector((s) => {
+    const c = s.dm.contacts.find((c) => c.pubkey === partnerPubkey);
+    return c?.unreadCount ?? 0;
+  });
+  const markReadIfSeen = useCallback(() => {
+    const list = listRef.current;
+    const scroller = list?.scroller();
+    // A list too short to scroll never reports reaching its end.
+    const atEnd = !list || !scroller || list.isAtBottom() || isNearBottom(scroller, SCROLL_BOTTOM_THRESHOLD);
+    if (!atEnd || !windowInFront()) return;
+    dispatch(markConversationRead(partnerPubkey));
+    dispatch(markDMNotificationsRead(partnerPubkey));
+  }, [partnerPubkey, dispatch]);
+  // Before the paint, so a message read on arrival never flashes a count. The
+  // count is a trigger of its own: restoreDMState can load a stale one after
+  // this component mounted.
+  useLayoutEffect(markReadIfSeen, [markReadIfSeen, messages, currentUnread, inFront]);
+
+  // Read receipts (kind-20015): once per incoming rumor, when it was read.
   const receiptedRef = useRef<Set<string>>(new Set());
   const receiptInFlightRef = useRef<Set<string>>(new Set());
   const receiptPartnerRef = useRef(partnerPubkey);
   useEffect(() => {
-    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (!inFront || currentUnread > 0) return;
     // Reset only when the conversation actually changes (not on every effect
     // run — StrictMode replays effects, which must not clear the in-flight set).
     if (receiptPartnerRef.current !== partnerPubkey) {
@@ -133,7 +160,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       for (const id of fresh) receiptInFlightRef.current.delete(id);
       if (sent) for (const id of fresh) receiptedRef.current.add(id);
     });
-  }, [messages, partnerPubkey, myPubkey, friends]);
+  }, [messages, partnerPubkey, myPubkey, friends, inFront, currentUnread]);
   // The composer lifts itself above the floating player (DMInput), so the
   // message list needs no extra bottom room of its own.
   const { inputMarginClass } = usePlaybackBarSpacing();
@@ -150,6 +177,16 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const [replyTo, setReplyTo] = useState<DMMessageType | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
+
+  // The reply and edit banners hold a copy of the message, which goes when the
+  // message does. Before the paint: a conversation opened again must not show
+  // it once more.
+  useLayoutEffect(() => {
+    const ifHere = (held: DMMessageType | null) =>
+      held && messages.some((m) => m.wrapId === held.wrapId && !m.isDeleted) ? held : null;
+    setReplyTo(ifHere);
+    setEditingMessage(ifHere);
+  }, [messages, setReplyTo, setEditingMessage]);
 
   // Reply jump navigation state
   const [highlightedWrapId, setHighlightedWrapId] = useState<string | null>(null);
@@ -194,29 +231,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   // the bottom, and attachments decrypting or media loading keep the newest
   // message in view while they are there. Older messages arriving above leave
   // the reader's place untouched.
-  const handleAtBottomChange = useCallback((atBottom: boolean) => {
-    setShowScrollButton(!atBottom);
-  }, []);
+  const handleAtBottomChange = useCallback(
+    (atBottom: boolean) => {
+      setShowScrollButton(!atBottom);
+      if (atBottom) markReadIfSeen();
+    },
+    [markReadIfSeen],
+  );
 
   // Reset scroll tracking when partner changes
   useEffect(() => {
     setShowScrollButton(false);
   }, [partnerPubkey]);
-
-  // Mark as read — sync both DM unread count and notification bell.
-  // Re-runs when messages.length changes so that if restoreDMState loads
-  // contacts with stale unread counts AFTER this component mounts, the
-  // unread badge is cleared immediately.
-  const currentUnread = useAppSelector((s) => {
-    const c = s.dm.contacts.find((c) => c.pubkey === partnerPubkey);
-    return c?.unreadCount ?? 0;
-  });
-
-  useEffect(() => {
-    if (currentUnread > 0) {
-      dispatch(markConversationRead(partnerPubkey));
-    }
-  }, [partnerPubkey, currentUnread, dispatch]);
 
   // Clear notification bell on mount and partner change
   useEffect(() => {
@@ -259,12 +285,13 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
 
   const handleEditSubmit = useCallback(
     async (message: DMMessageType, newContent: string) => {
+      setEditingMessage(null);
       try {
         const rumorId = message.rumorId ?? message.wrapId;
         await editDM(partnerPubkey, rumorId, newContent, message.createdAt);
-        setEditingMessage(null);
       } catch (err) {
         console.error("Failed to edit DM:", err);
+        setEditingMessage((now) => now ?? message);
       }
     },
     [partnerPubkey],
@@ -289,6 +316,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         await resendDM(partnerPubkey, message.wrapId);
       } catch (err) {
         console.error("Failed to resend DM:", err);
+      }
+    },
+    [partnerPubkey],
+  );
+
+  /** Send a change to a message again that did not reach the other side. */
+  const handleRetryChange = useCallback<RetryChange>(
+    async (message, change) => {
+      try {
+        await retryDMChange(partnerPubkey, message.wrapId, change);
+      } catch (err) {
+        console.error("Failed to resend a DM change:", err);
       }
     },
     [partnerPubkey],
@@ -352,6 +391,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
             onReply={(m) => { setReplyTo(m); setEditingMessage(null); }}
             onReact={handleReact}
             onResend={handleResend}
+            onRetryChange={handleRetryChange}
             allMessages={messages}
             onJumpToMessage={(targetWrapId) => scrollToMessage(targetWrapId, msg.wrapId)}
           />
@@ -368,6 +408,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       handleDeleteForEveryone,
       handleReact,
       handleResend,
+      handleRetryChange,
       messages,
       scrollToMessage,
     ],
@@ -422,7 +463,12 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
           ) : isRoom ? (
             <div className="text-xs text-muted truncate">{contact?.participants?.length ?? 0} participants · encrypted room</div>
           ) : (
-            profile?.nip05 && <div className="truncate text-[11px] leading-tight text-muted">{profile.nip05}</div>
+            // One line, and nothing of an address that is too long for it: what
+            // does not fit goes to the next line, out of sight. Cut off, it
+            // would lose the end of its domain.
+            <div className="flex h-4 flex-wrap content-start overflow-hidden before:h-4 before:content-[''] empty:hidden">
+              <Nip05Handle pubkey={partnerPubkey} nip05={profile?.nip05} className="text-[11px] leading-4" />
+            </div>
           )}
         </div>
         <div className="flex items-center gap-1">

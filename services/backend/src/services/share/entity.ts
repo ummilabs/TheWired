@@ -83,8 +83,10 @@ export function neventFor(id: string, author: string, kind: number, relay?: stri
   return nip19.neventEncode({ id, author, kind, relays: hintRelays(relay) });
 }
 
-/** `naddr` for an addressable event. */
-export function naddrFor(kind: number, pubkey: string, d: string, relay?: string): string {
+/** `naddr` for an addressable event, or null when its `d` is longer than the
+ *  255 bytes an naddr can hold. */
+export function naddrFor(kind: number, pubkey: string, d: string, relay?: string): string | null {
+  if (Buffer.byteLength(d) > 255) return null;
   return nip19.naddrEncode({ kind, pubkey, identifier: d, relays: hintRelays(relay) });
 }
 

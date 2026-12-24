@@ -23,7 +23,7 @@ import {
   deleteSecret,
   nwcWalletsKey,
 } from "../../lib/nostr/secretStore";
-import { NwcClient, parseNwcUri } from "../../lib/lightning/nwcClient";
+import { NwcClient, NwcError, parseNwcUri } from "../../lib/lightning/nwcClient";
 
 interface StoredWallet {
   id: string;
@@ -38,7 +38,23 @@ interface StoredConfig {
 
 const clients = new Map<string, NwcClient>();
 const uris = new Map<string, string>(); // id → URI (kept here, NEVER in Redux)
-let activePubkey: string | null = null;
+/** The account whose wallets these are. A new object for every login: work begun under an
+ *  earlier one, of the same account too, can tell that its time is over. */
+let session: { readonly pubkey: string } | null = null;
+/** The read of the active account's saved wallets. */
+let loading: Promise<void> = Promise.resolve();
+
+const ACCOUNT_CHANGED = "The account changed. Connect the wallet again.";
+
+/** How a payment ended, as far as the wallet could be made to say. Paying again is safe
+ *  after `failed`, and only then. */
+export type PaymentResult =
+  | { state: "paid" }
+  | { state: "failed"; reason: string }
+  /** `refusal`: the wallet's own words, when it did answer, but in a way that leaves open
+   *  whether it paid. Hand it back to `checkPayment`.
+   *  `openUntil`: until then (ms) the wallet may still carry the payment out. */
+  | { state: "unknown"; reason: string; refusal?: string; openUntil?: number };
 
 async function loadConfig(pubkey: string): Promise<StoredConfig | null> {
   const raw = await getSecret(nwcWalletsKey(pubkey));
@@ -78,75 +94,69 @@ function hostFromRelay(url: string): string {
   }
 }
 
-/** Wallet-relay drop handler (per wallet). Intentional `client.close()` nulls
- *  `relay.onclose` first in NwcClient, so this only fires on real drops. */
-function handleRelayClose(id: string): void {
-  const entry = store.getState().wallet.wallets[id];
-  if (entry?.status === "connected") {
-    store.dispatch(
-      updateWalletEntry({
-        id,
-        patch: {
-          status: "error",
-          lastError:
-            "Wallet relay disconnected. Reconnect, or it will retry on the next request.",
-        },
-      }),
-    );
-  }
+/** Show a wallet as offline, unless this client is no longer the wallet's client. */
+function setOffline(id: string, client: NwcClient, lastError: string): void {
+  if (clients.get(id) !== client) return;
+  store.dispatch(updateWalletEntry({ id, patch: { status: "error", lastError } }));
 }
 
-/** Build a client and verify it with a get_balance round-trip. Replaces any
- *  existing client for the same id. */
-async function connectAndVerify(id: string, uri: string): Promise<void> {
-  store.dispatch(updateWalletEntry({ id, patch: { status: "connecting" } }));
-  // Tear down a prior client for this id immediately so concurrent refreshBalance
-  // / payInvoice see "not connected" instead of using a stale closed socket.
-  clients.get(id)?.close();
-  clients.delete(id);
+const messageOf = (e: unknown) =>
+  e instanceof Error && e.message ? e.message : "Couldn't reach your wallet.";
 
-  const client = NwcClient.fromUri(uri, {
-    onClose: () => handleRelayClose(id),
-  });
+async function fetchBalance(id: string, client: NwcClient): Promise<void> {
   try {
     const { balance } = await client.getBalance();
-    clients.set(id, client);
+    if (clients.get(id) !== client) return;
     store.dispatch(
       updateWalletEntry({
         id,
         patch: { status: "connected", balanceMsat: balance },
       }),
     );
-    // Push-based balance updates when the wallet advertises notifications.
-    void client.startNotifications(() => {
-      void refreshBalance(id);
-    });
   } catch (e) {
-    client.close();
-    store.dispatch(
-      updateWalletEntry({
-        id,
-        patch: {
-          status: "error",
-          lastError: e instanceof Error ? e.message : "Wallet unreachable",
-        },
-      }),
-    );
+    setOffline(id, client, messageOf(e));
     throw e;
   }
 }
 
-/** Auto-load every stored wallet for the active account (on login / account switch). */
-export async function loadWalletsForAccount(pubkey: string): Promise<void> {
-  activePubkey = pubkey;
-  // Tear down clients from a previous account.
-  for (const client of clients.values()) client.close();
-  clients.clear();
-  uris.clear();
-  store.dispatch(clearWallets());
+/** Connect a wallet, in place of the client it had, and check it with a get_balance
+ *  round trip. The client is in `clients` from the start: one that is still connecting
+ *  has to be closed as well when the wallet or the account goes away. */
+async function connectAndVerify(id: string, uri: string): Promise<void> {
+  store.dispatch(updateWalletEntry({ id, patch: { status: "connecting" } }));
+  clients.get(id)?.close();
+  const client = NwcClient.fromUri(uri, {
+    onClose: () =>
+      setOffline(id, client, "Lost the connection to your wallet's relay. Trying again."),
+    onRestored: () => void refreshBalance(id),
+  });
+  clients.set(id, client);
+  // Balance updates, when the wallet sends notifications. This also keeps the client
+  // connected: from here on it dials a relay that dropped again by itself.
+  client.startNotifications(() => void refreshBalance(id)).catch(() => {});
+  await fetchBalance(id, client);
+}
 
-  const cfg = await loadConfig(pubkey);
-  if (!cfg || cfg.wallets.length === 0) return;
+/** Forget a wallet: its connection, its secret and its entry. */
+function dropWallet(id: string): void {
+  clients.get(id)?.close();
+  clients.delete(id);
+  uris.delete(id);
+  store.dispatch(removeWalletEntry(id));
+}
+
+/** Auto-load every stored wallet for the active account (on login / account switch). */
+export function loadWalletsForAccount(pubkey: string): Promise<void> {
+  resetWalletManager();
+  const mine = (session = { pubkey });
+  loading = loadStoredWallets(mine);
+  return loading;
+}
+
+async function loadStoredWallets(mine: { readonly pubkey: string }): Promise<void> {
+  const cfg = await loadConfig(mine.pubkey);
+  // The account changed while its secrets were read: these are somebody else's wallets.
+  if (session !== mine || !cfg || cfg.wallets.length === 0) return;
 
   for (const stored of cfg.wallets) {
     let parsed;
@@ -169,7 +179,7 @@ export async function loadWalletsForAccount(pubkey: string): Promise<void> {
     );
     // Fire-and-forget per wallet so one slow/offline wallet doesn't block the rest.
     void connectAndVerify(stored.id, stored.uri).catch(() => {
-      /* status was already updated to "error" inside connectAndVerify */
+      /* status was already updated to "error" */
     });
   }
 
@@ -183,9 +193,13 @@ export async function loadWalletsForAccount(pubkey: string): Promise<void> {
 /** Connect a new wallet for the active account. Validates by attempting `get_balance`;
  *  rolls back the slice entry if the connect fails. */
 export async function addWallet(uri: string, label?: string): Promise<void> {
-  if (!activePubkey) throw new Error("Log in before connecting a wallet.");
+  const mine = session;
+  if (!mine) throw new Error("Log in before connecting a wallet.");
   const trimmed = uri.trim();
   const parsed = parseNwcUri(trimmed); // throws on malformed
+  // Saving writes the whole list, so the one that is stored has to be known first.
+  await loading;
+  if (session !== mine) throw new Error(ACCOUNT_CHANGED);
   const id = nanoid(8);
   const finalLabel = (label?.trim() || hostFromRelay(parsed.relayUrl)).slice(0, 60);
   uris.set(id, trimmed);
@@ -202,33 +216,31 @@ export async function addWallet(uri: string, label?: string): Promise<void> {
   );
   try {
     await connectAndVerify(id, trimmed);
+    // Reset meanwhile: what is loaded now is another account's list.
+    if (!clients.has(id)) throw new Error(ACCOUNT_CHANGED);
     // First wallet ever → become default automatically.
     if (!store.getState().wallet.defaultWalletId) {
       store.dispatch(setDefaultWalletId(id));
     }
-    await persistConfig(activePubkey);
+    await persistConfig(mine.pubkey);
   } catch (e) {
     // Roll back so the failed add doesn't litter the list.
-    uris.delete(id);
-    store.dispatch(removeWalletEntry(id));
+    dropWallet(id);
     throw e;
   }
 }
 
 /** Remove a wallet entirely (closes the client + drops the URI from storage). */
 export async function removeWallet(id: string): Promise<void> {
-  clients.get(id)?.close();
-  clients.delete(id);
-  uris.delete(id);
-  store.dispatch(removeWalletEntry(id));
-  if (activePubkey) await persistConfig(activePubkey);
+  dropWallet(id);
+  if (session) await persistConfig(session.pubkey);
 }
 
 /** Mark a wallet as the default ZapModal pick. Persists to the stored config. */
 export async function setDefaultWallet(id: string): Promise<void> {
   if (!store.getState().wallet.wallets[id]) return;
   store.dispatch(setDefaultWalletId(id));
-  if (activePubkey) await persistConfig(activePubkey);
+  if (session) await persistConfig(session.pubkey);
 }
 
 /** Retry connecting a specific wallet (e.g. after the relay came back). */
@@ -238,66 +250,75 @@ export async function reconnectWallet(id: string): Promise<void> {
   await connectAndVerify(id, uri);
 }
 
-/** Pull the current balance for one wallet. Surfaces transport errors as offline
- *  status (with auto-recovery on the next successful fetch). */
+/** Pull the current balance for one wallet, connecting it first if it has to. An offline
+ *  wallet that answers is online again. */
 export async function refreshBalance(id: string): Promise<void> {
   const client = clients.get(id);
-  if (!client) return;
-  try {
-    const { balance } = await client.getBalance();
-    store.dispatch(
-      updateWalletEntry({
-        id,
-        patch: { status: "connected", balanceMsat: balance },
-      }),
-    );
-  } catch (e) {
-    store.dispatch(
-      updateWalletEntry({
-        id,
-        patch: {
-          status: "error",
-          lastError:
-            e instanceof Error && e.message
-              ? e.message
-              : "Couldn't reach your wallet.",
-        },
-      }),
-    );
-  }
+  if (client) await fetchBalance(id, client).catch(() => {}); // shown as the wallet's status
 }
 
-/** Pay an invoice from a specific wallet. Transport/timeout failures flip its status;
- *  wallet-level errors (INSUFFICIENT_BALANCE etc.) pass through unchanged. */
+/** Pay an invoice from a specific wallet. Never rejects: see `PaymentResult`. */
 export async function payInvoice(
   walletId: string,
   invoice: string,
   amountMsat: number,
-): Promise<{ preimage: string; fees_paid?: number }> {
+): Promise<PaymentResult> {
   const client = clients.get(walletId);
-  if (!client) throw new Error("Selected wallet isn't connected.");
+  if (!client) return { state: "failed", reason: "Selected wallet isn't connected." };
   try {
-    const result = await client.payInvoice(invoice, amountMsat);
+    await client.payInvoice(invoice, amountMsat);
     void refreshBalance(walletId);
-    return result;
+    return { state: "paid" };
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes("did not respond") || msg.includes("Failed to send")) {
-      store.dispatch(
-        updateWalletEntry({
-          id: walletId,
-          patch: { status: "error", lastError: msg },
-        }),
-      );
+    const reason = messageOf(e);
+    const { outcome, code, openUntil } =
+      e instanceof NwcError ? e : new NwcError(reason, "unknown");
+    if (outcome === "unknown") {
+      const result = await checkPayment(walletId, invoice, code && reason);
+      return result.state === "unknown" ? { ...result, openUntil } : result;
     }
-    throw e;
+    if (outcome === "not-sent") setOffline(walletId, client, reason);
+    return { state: "failed", reason };
   }
 }
 
-/** Tear down all clients on logout / no active account. */
+/** Ask the wallet what became of a payment whose end is not known. Never rejects. */
+export async function checkPayment(
+  walletId: string,
+  invoice: string,
+  refusal?: string,
+): Promise<PaymentResult> {
+  const client = clients.get(walletId);
+  let reason = "This wallet isn't connected, so it can't be asked.";
+  if (client) {
+    try {
+      const found = await client.lookupInvoice(invoice);
+      if (found === "paid") {
+        void refreshBalance(walletId);
+        return { state: "paid" };
+      }
+      // A wallet that answered with an error and has no record of the invoice did not pay
+      // it. Without an answer, "no record" proves nothing.
+      if (found === "failed" || (found === "not-found" && refusal)) {
+        return { state: "failed", reason: refusal || "Your wallet says that this payment failed." };
+      }
+      reason =
+        found === "pending"
+          ? "Your wallet is still sending this payment."
+          : "Your wallet has no record of this payment.";
+    } catch (e) {
+      reason = refusal || messageOf(e);
+      if (!(e instanceof NwcError && e.code)) setOffline(walletId, client, messageOf(e));
+    }
+  }
+  return { state: "unknown", reason, refusal };
+}
+
+/** Close every client and forget the connection secrets: logout, account switch. */
 export function resetWalletManager(): void {
   for (const client of clients.values()) client.close();
   clients.clear();
   uris.clear();
-  activePubkey = null;
+  session = null;
+  store.dispatch(clearWallets());
 }

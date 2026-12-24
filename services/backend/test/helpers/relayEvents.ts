@@ -32,6 +32,8 @@ export async function ensureRelayEventsTable(): Promise<void> {
   // wraps by p_tags).
   await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS p_tags TEXT[]`);
   await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS e_tags TEXT[]`);
+  // When the relay stored the row (server time).
+  await db.execute(sql`ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
 }
 
 /** Empty the relay moderation tables (not truncated by the global setup). */
@@ -137,6 +139,22 @@ export async function insertRelayEvent(ev: SignedLike): Promise<void> {
                 ${ev.created_at}, ${ev.sig}, ${values("d")[0] ?? null}, ${h[0] ?? null}, ${arr(h)},
                 ${values("visibility")[0] ?? null}, ${arr(values("p"))}, ${arr(values("e"))})
         ON CONFLICT (id) DO NOTHING`,
+  );
+}
+
+/** Store an account's profile (kind 0) in place of the one before, as the relay does. */
+export async function insertProfile(pubkey: string, fields: Record<string, string>): Promise<void> {
+  const content = JSON.stringify(fields);
+  const createdAt = Math.floor(Date.now() / 1000);
+  const id = createHash("sha256").update(JSON.stringify([0, pubkey, createdAt, content])).digest("hex");
+  await deleteProfiles([pubkey]);
+  await insertRelayEvent({ id, pubkey, created_at: createdAt, kind: 0, tags: [], content, sig: "0".repeat(128) });
+}
+
+/** Remove these accounts' profiles. */
+export async function deleteProfiles(pubkeys: string[]): Promise<void> {
+  await db.execute(
+    sql`DELETE FROM relay.events WHERE kind = 0 AND pubkey IN (${sql.join(pubkeys.map((p) => sql`${p}`), sql`, `)})`,
   );
 }
 

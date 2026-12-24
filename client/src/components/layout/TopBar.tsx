@@ -106,11 +106,16 @@ function TopBarInner({
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const activeChannelId = useAppSelector((s) => s.spaces.activeChannelId);
   const spaces = useAppSelector((s) => s.spaces.list);
-  const allChannels = useAppSelector((s) => s.spaces.channels);
+  const spaceChannels = useAppSelector((s) =>
+    activeSpaceId ? s.spaces.channels[activeSpaceId] : undefined,
+  );
   const musicView = useAppSelector((s) => s.music.activeView);
   const musicDetailId = useAppSelector((s) => s.music.activeDetailId);
-  const albums = useAppSelector((s) => s.music.albums);
-  const playlists = useAppSelector((s) => s.music.playlists);
+  // The title only: the catalog maps change with every album that loads.
+  const albumTitle = useAppSelector((s) => (musicDetailId ? s.music.albums[musicDetailId]?.title : undefined));
+  const playlistTitle = useAppSelector((s) =>
+    musicDetailId ? s.music.playlists[musicDetailId]?.title : undefined,
+  );
   const dmPubkey = useAppSelector((s) => s.dm.activeConversation);
 
   // Profile lookups — hooks are called unconditionally, pass null when not needed
@@ -173,9 +178,6 @@ function TopBarInner({
         ?.split(":")
         .slice(1)
         .join(":");
-      const spaceChannels = activeSpaceId
-        ? allChannels[activeSpaceId]
-        : undefined;
       const channel = spaceChannels?.find((c) => c.id === channelPart);
 
       return {
@@ -196,17 +198,15 @@ function TopBarInner({
     if (sidebarMode === "music") {
       let title = musicViewLabels[musicView] || "Music";
 
-      if (musicView === "album-detail" && musicDetailId) {
-        const album = albums[musicDetailId];
-        if (album) title = album.title;
+      if (musicView === "album-detail" && albumTitle !== undefined) {
+        title = albumTitle;
       }
       if (musicView === "artist-detail" && artistProfile) {
         title =
           artistProfile.display_name || artistProfile.name || "Artist";
       }
-      if (musicView === "published-folder" && musicDetailId) {
-        const playlist = playlists[musicDetailId];
-        if (playlist) title = playlist.title;
+      if (musicView === "published-folder" && playlistTitle !== undefined) {
+        title = playlistTitle;
       }
 
       return { icon: <Music2 size={16} />, title };
@@ -229,7 +229,7 @@ function TopBarInner({
   const showPanelToggle = context !== "none";
 
   return (
-    <div
+    <header
       data-tauri-drag-region
       className={cn(
         "relative z-10 flex items-center border-b border-border glass",
@@ -238,7 +238,12 @@ function TopBarInner({
     >
       {/* Left section: sidebar toggle + nav buttons + location title */}
       <div className="flex items-center gap-1 pl-2">
-        <Button variant="ghost" size="sm" onClick={onToggleSidebar}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onToggleSidebar}
+          aria-label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"}
+        >
           {sidebarExpanded ? (
             <PanelLeftClose size={16} />
           ) : (
@@ -270,9 +275,9 @@ function TopBarInner({
         {/* Location indicator */}
         <div className="flex items-center gap-2 text-heading">
           <span className="flex-shrink-0 text-soft">{loc.icon}</span>
-          <span className="text-[13px] font-medium truncate max-w-[220px]">
+          <h1 className="text-[13px] font-medium truncate max-w-[220px]">
             {loc.title}
-          </span>
+          </h1>
           {loc.subtitle && (
             <>
               <span className="text-xs text-faint">/</span>
@@ -297,7 +302,12 @@ function TopBarInner({
         <NotificationBell />
         <ThemeQuickPicker />
         {showPanelToggle && (
-          <Button variant="ghost" size="sm" onClick={toggle}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={toggle}
+            aria-label={isOpen ? "Hide details" : "Show details"}
+          >
             {isOpen ? (
               <PanelRightClose size={16} />
             ) : (
@@ -306,6 +316,6 @@ function TopBarInner({
           </Button>
         )}
       </div>
-    </div>
+    </header>
   );
 }

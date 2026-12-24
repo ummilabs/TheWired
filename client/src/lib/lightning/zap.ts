@@ -1,30 +1,26 @@
 /**
- * NIP-57 zap orchestration: build + sign a kind:9734 zap request, fetch the BOLT11
- * invoice from the recipient's LNURL callback, pay it (via the caller's wallet), and
- * validate/aggregate kind:9735 receipts.
+ * NIP-57 zaps up to the payment: build + sign a kind:9734 zap request, fetch the BOLT11
+ * invoice from the recipient's LNURL callback and check it. Paying it is the wallet's
+ * job (`features/wallet/zapPayments.ts`); receipts are read in `verifiedZap.ts`.
  *
  * Amounts are handled internally in **millisats**; the UI works in sats (× 1000).
  */
-import { makeZapRequest, getSatoshisAmountFromBolt11 } from "nostr-tools/nip57";
-import {
-  generateSecretKey,
-  finalizeEvent,
-  type Event as NostrToolsEvent,
-} from "nostr-tools/pure";
-import type { NostrEvent, NostrFilter } from "../../types/nostr";
+import { generateSecretKey, finalizeEvent } from "nostr-tools/pure";
+import type { NostrEvent } from "../../types/nostr";
 import { getSigner, getSignerTimeoutMs } from "../nostr/loginFlow";
 import { signingQueue } from "../nostr/signingQueue";
 import { relayManager } from "../nostr/relayManager";
 import { fetchRelayList } from "../nostr/nip65";
 import { BOOTSTRAP_RELAYS } from "../nostr/constants";
+import { isReplaceable } from "../nostr/replaceable";
+import { invoiceMsat } from "./bolt11";
 import {
+  commentLimit,
+  commentTooLong,
   resolveZapEndpoint,
   requestZapInvoice,
   requestPlainInvoice,
 } from "./lnurl";
-import { createLogger, shortKey } from "../debug/logger";
-
-const zapLog = createLogger("zap");
 
 const MAX_ZAP_RELAYS = 8;
 const RECIPIENT_RELAY_WAIT_MS = 4000;
@@ -67,22 +63,26 @@ export async function buildAndSignZapRequest(opts: {
   lnurlBech32: string;
   anonymous?: boolean;
 }): Promise<NostrEvent> {
-  const base = opts.event
-    ? makeZapRequest({
-        event: opts.event as unknown as NostrToolsEvent,
-        amount: opts.amountMsat,
-        comment: opts.comment,
-        relays: opts.relays,
-      })
-    : makeZapRequest({
-        pubkey: opts.recipientPubkey,
-        amount: opts.amountMsat,
-        comment: opts.comment,
-        relays: opts.relays,
-      });
-
-  // makeZapRequest omits the (recommended) lnurl tag — add it.
-  const template = { ...base, tags: [...base.tags, ["lnurl", opts.lnurlBech32]] };
+  const { event } = opts;
+  const tags = [
+    ["p", opts.recipientPubkey],
+    ["amount", String(opts.amountMsat)],
+    ["relays", ...opts.relays],
+    ["lnurl", opts.lnurlBech32],
+  ];
+  if (event) {
+    tags.push(["e", event.id], ["k", String(event.kind)]);
+    if (isReplaceable(event.kind)) {
+      const d = event.kind >= 30000 ? event.tags.find((t) => t[0] === "d")?.[1] : "";
+      tags.push(["a", `${event.kind}:${event.pubkey}:${d ?? ""}`]);
+    }
+  }
+  const template = {
+    kind: 9734,
+    created_at: Math.floor(Date.now() / 1000),
+    content: opts.comment ?? "",
+    tags,
+  };
 
   if (opts.anonymous) {
     const sk = generateSecretKey();
@@ -98,33 +98,7 @@ export async function buildAndSignZapRequest(opts: {
   );
 }
 
-export interface ZapValidation {
-  nostrPubkey: string;
-  lnurlBech32: string;
-  expectedMsat: number;
-}
-
-/** Validate a kind:9735 receipt confirming OUR zap (NIP-57 Appendix F). */
-export function validateZapReceipt(receipt: NostrEvent, v: ZapValidation): boolean {
-  if (receipt.pubkey !== v.nostrPubkey) return false;
-  const bolt11 = receipt.tags.find((t) => t[0] === "bolt11")?.[1];
-  if (!bolt11) return false;
-  if (getSatoshisAmountFromBolt11(bolt11) * 1000 !== v.expectedMsat) return false;
-  const lnurlTag = receipt.tags.find((t) => t[0] === "lnurl")?.[1];
-  if (
-    lnurlTag &&
-    v.lnurlBech32 &&
-    lnurlTag.toLowerCase() !== v.lnurlBech32.toLowerCase()
-  ) {
-    return false;
-  }
-  return true;
-}
-
-import { validateReceiptShape, type ReceiptContext } from "./zapReceipt";
-export { validateReceiptShape, type ReceiptContext, type PlausibleReceipt } from "./zapReceipt";
-
-export interface SendZapParams {
+export interface ZapParams {
   recipientPubkey: string;
   amountSats: number;
   comment?: string;
@@ -132,43 +106,22 @@ export interface SendZapParams {
   lud16?: string;
   lnurl?: string;
   anonymous?: boolean;
-  /** Pays the BOLT11 invoice (NWC / WebLN). Resolves with the preimage. */
-  payInvoice: (invoice: string, amountMsat: number) => Promise<{ preimage: string }>;
 }
 
-export interface SendZapResult {
-  invoice: string;
-  preimage?: string;
-  /** True when the recipient supports Nostr zaps (a 9735 receipt is expected). */
-  hasReceipt: boolean;
-  validation?: ZapValidation;
-  receiptRelays: string[];
-}
-
-/** Full NIP-57 zap: resolve endpoint → sign 9734 → fetch invoice → pay. */
-export async function sendZap(params: SendZapParams): Promise<SendZapResult> {
+/**
+ * Resolve the endpoint, sign the 9734, fetch the invoice and check it. This pays
+ * nothing, so when it throws nothing was paid.
+ */
+export async function prepareZap(
+  params: ZapParams,
+): Promise<{ invoice: string; amountMsat: number }> {
+  const { recipientPubkey, comment } = params;
   const amountMsat = Math.round(params.amountSats * 1000);
-  zapLog.info("send", {
-    recipient: shortKey(params.recipientPubkey),
-    sats: params.amountSats,
-    eventKind: params.event?.kind,
-    anonymous: !!params.anonymous,
-    lud16: params.lud16,
-    hasLnurl: !!params.lnurl,
-    hasComment: !!params.comment,
-  });
   if (amountMsat <= 0) throw new Error("Enter an amount greater than zero.");
 
   const endpoint = await resolveZapEndpoint({
     lud16: params.lud16,
     lnurl: params.lnurl,
-  });
-  zapLog.info("endpoint", {
-    callback: endpoint.callback,
-    allowsNostr: endpoint.allowsNostr,
-    nostrPubkey: shortKey(endpoint.nostrPubkey),
-    minSendable: endpoint.minSendable,
-    maxSendable: endpoint.maxSendable,
   });
 
   if (endpoint.minSendable && amountMsat < endpoint.minSendable) {
@@ -177,25 +130,20 @@ export async function sendZap(params: SendZapParams): Promise<SendZapResult> {
   if (endpoint.maxSendable && amountMsat > endpoint.maxSendable) {
     throw new Error(`Maximum is ${Math.floor(endpoint.maxSendable / 1000)} sats.`);
   }
-
-  const receiptRelays = await gatherZapRelays(params.recipientPubkey);
+  // Said, not cut: half a message is not what they wrote.
+  const limit = commentLimit(endpoint);
+  if (comment && comment.length > limit) throw new Error(commentTooLong(limit));
 
   let invoice: string;
-  let validation: ZapValidation | undefined;
-  if (endpoint.allowsNostr && endpoint.nostrPubkey) {
+  if (endpoint.allowsNostr) {
     const zapRequest = await buildAndSignZapRequest({
-      recipientPubkey: params.recipientPubkey,
+      recipientPubkey,
       amountMsat,
-      relays: receiptRelays,
-      comment: params.comment,
+      relays: await gatherZapRelays(recipientPubkey),
+      comment,
       event: params.event,
       lnurlBech32: endpoint.lnurlBech32,
       anonymous: params.anonymous,
-    });
-    zapLog.info("9734 signed", {
-      id: shortKey(zapRequest.id),
-      amountMsat,
-      relayCount: receiptRelays.length,
     });
     invoice = await requestZapInvoice({
       callback: endpoint.callback,
@@ -203,90 +151,24 @@ export async function sendZap(params: SendZapParams): Promise<SendZapResult> {
       zapRequest,
       lnurlBech32: endpoint.lnurlBech32,
     });
-    validation = {
-      nostrPubkey: endpoint.nostrPubkey,
-      lnurlBech32: endpoint.lnurlBech32,
-      expectedMsat: amountMsat,
-    };
   } else {
-    invoice = await requestPlainInvoice(endpoint.callback, amountMsat);
+    invoice = await requestPlainInvoice(endpoint.callback, amountMsat, comment);
   }
-  zapLog.info("invoice", {
-    sats: getSatoshisAmountFromBolt11(invoice),
-    invoice,
-  });
 
   // #10 — amount-tampering guard. The BOLT11 comes from the recipient's LNURL
   // server (untrusted: derived from profile lud16/lud06). NIP-47 pay_invoice pays
   // whatever amount is encoded in the invoice, so a malicious/compromised provider
   // could return an invoice for ANY amount. Verify the invoice encodes exactly what
   // we asked for, and reject zero-amount invoices, BEFORE paying.
-  const invoiceSats = getSatoshisAmountFromBolt11(invoice);
-  if (!invoiceSats || invoiceSats <= 0) {
+  const invoiced = invoiceMsat(invoice);
+  if (!invoiced) {
     throw new Error("The Lightning provider returned a zero-amount invoice. Zap cancelled — nothing was paid.");
   }
-  if (Math.round(invoiceSats * 1000) !== amountMsat) {
-    const requestedSats = Math.round(amountMsat / 1000);
+  if (invoiced !== amountMsat) {
+    const sats = (msat: number) => (msat / 1000).toLocaleString();
     throw new Error(
-      `Invoice amount mismatch: requested ${requestedSats.toLocaleString()} sats but the provider's invoice is for ${invoiceSats.toLocaleString()} sats. Zap cancelled — nothing was paid.`,
+      `Invoice amount mismatch: requested ${sats(amountMsat)} sats but the provider's invoice is for ${sats(invoiced)} sats. Zap cancelled — nothing was paid.`,
     );
   }
-
-  let preimage: string;
-  try {
-    const result = await params.payInvoice(invoice, amountMsat);
-    preimage = result.preimage;
-    zapLog.info("paid", { preimagePrefix: preimage?.slice(0, 16) });
-  } catch (e) {
-    // Log the invoice alongside the error so the wallet's diagnostic (often the
-    // destination node pubkey or amount) can be matched to what we actually sent.
-    zapLog.warn("pay failed", {
-      err: e instanceof Error ? e.message : String(e),
-      invoice,
-      amountMsat,
-    });
-    throw e;
-  }
-
-  return {
-    invoice,
-    preimage,
-    hasReceipt: !!validation,
-    validation,
-    receiptRelays,
-  };
-}
-
-/**
- * Subscribe to kind:9735 zap receipts for an event and sum the amounts of the
- * receipts that pass {@link validateReceiptShape}. When the recipient's LNURL
- * server key is known (`resolveZapEndpoint(...).nostrPubkey`) the filter is
- * pinned to that author, so forged receipts never even arrive.
- * Returns the subscription id; the caller closes it via relayManager.closeSubscription.
- */
-export function fetchZapTotals(
-  eventId: string,
-  relayUrls: string[],
-  onTotal: (total: { msat: number; count: number }) => void,
-  known: Omit<ReceiptContext, "targetEventId"> = {},
-): string {
-  let msat = 0;
-  let count = 0;
-  const seen = new Set<string>();
-  const ctx: ReceiptContext = { targetEventId: eventId, ...known };
-  const filter: NostrFilter = { kinds: [9735], "#e": [eventId] };
-  if (known.zapperPubkey) filter.authors = [known.zapperPubkey];
-  return relayManager.subscribe({
-    filters: [filter],
-    relayUrls: relayUrls.length > 0 ? relayUrls : undefined,
-    onEvent: (event) => {
-      if (seen.has(event.id)) return;
-      seen.add(event.id);
-      const ok = validateReceiptShape(event, ctx);
-      if (!ok) return;
-      msat += ok.msat;
-      count += 1;
-      onTotal({ msat, count });
-    },
-  });
+  return { invoice, amountMsat };
 }

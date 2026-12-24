@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { dmSlice, MAX_DM_REACTION_EMOJI } from "../dmSlice";
+import { login } from "../identitySlice";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
 
@@ -142,6 +143,55 @@ describe("dmSlice", () => {
     expect(contact?.unreadCount).toBe(0);
   });
 
+  it("reads what is in the conversation, not what arrives after it was left", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    const arrives = (id: string, createdAt: number) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ id, wrapId: id, createdAt }) as any, myPubkey: MY_PK }),
+      );
+    arrives("w1", now - 100);
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    store.dispatch(setActiveConversation(null));
+    // Held up on its way, or sent from a device whose clock is slow.
+    arrives("w2", now - 50);
+    expect(store.getState().dm.contacts[0].unreadCount).toBe(1);
+  });
+
+  it.each([
+    ["a chat", undefined],
+    ["a room", { participants: [MY_PK, PARTNER_PK, "c".repeat(64)] }],
+  ])("in %s, a message of my own says nothing about what I have seen", (_kind, room) => {
+    const store = createTestStore();
+    store.dispatch(login({ pubkey: MY_PK, signerType: null }));
+    const now = Math.floor(Date.now() / 1000);
+    const id = "d".repeat(64);
+    const arrives = (wrapId: string, createdAt: number, senderPubkey = PARTNER_PK) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: id, message: makeMessage({ id: wrapId, wrapId, createdAt, senderPubkey }) as any, myPubkey: MY_PK, room }),
+      );
+    arrives("w1", now - 100);
+    arrives("w2", now - 10, MY_PK);
+    store.dispatch(setActiveConversation(id));
+    expect(store.getState().dm.lastReadTimestamps[id]).toBe(now - 100);
+    // Written before mine, and held up on its way.
+    arrives("w3", now - 50);
+    expect(store.getState().dm.contacts[0].unreadCount).toBe(1);
+  });
+
+  it("leaves nothing to save or sync when there is nothing new to read", () => {
+    const store = createTestStore();
+    store.dispatch(addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage() as any, myPubkey: MY_PK }));
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    const { lastReadTimestamps, mutationCounter } = store.getState().dm;
+    const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    store.dispatch(setActiveConversation(null));
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    later.mockRestore();
+    expect(store.getState().dm.lastReadTimestamps).toBe(lastReadTimestamps);
+    expect(store.getState().dm.mutationCounter).toBe(mutationCounter);
+  });
+
   it("clears active conversation when set to null", () => {
     const store = createTestStore();
     store.dispatch(setActiveConversation(PARTNER_PK));
@@ -165,6 +215,43 @@ describe("dmSlice", () => {
       (c) => c.pubkey === PARTNER_PK,
     );
     expect(contact?.unreadCount).toBe(0);
+  });
+
+  it("a message that arrives in the open conversation is unread until it is marked read", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    const arrives = (id: string, createdAt: number) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ id, wrapId: id, createdAt }) as any, myPubkey: MY_PK }),
+      );
+    const unread = () => store.getState().dm.contacts[0].unreadCount;
+    const cursor = () => store.getState().dm.lastReadTimestamps[PARTNER_PK];
+    arrives("w1", now - 100);
+    store.dispatch(setActiveConversation(PARTNER_PK));
+    const saved = store.getState().dm.mutationCounter;
+
+    arrives("w2", now + 10);
+    expect(unread()).toBe(1);
+    store.dispatch(markConversationRead(PARTNER_PK));
+    expect(unread()).toBe(0);
+    // The cursor is the message's own time, so it is saved and synced.
+    expect(cursor()).toBe(now + 10);
+    expect(store.getState().dm.mutationCounter).toBeGreaterThan(saved + 1);
+  });
+
+  it("the read cursor never follows a date from the far future", () => {
+    const store = createTestStore();
+    const now = Math.floor(Date.now() / 1000);
+    for (const createdAt of [now + 86_400, Infinity]) {
+      store.dispatch(
+        addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ wrapId: `w-${createdAt}`, createdAt }) as any, myPubkey: MY_PK }),
+      );
+      store.dispatch(markConversationRead(PARTNER_PK));
+      const { contacts, lastReadTimestamps } = store.getState().dm;
+      expect(contacts[0].unreadCount).toBe(0);
+      expect(lastReadTimestamps[PARTNER_PK]).toBeGreaterThanOrEqual(now);
+      expect(lastReadTimestamps[PARTNER_PK]).toBeLessThan(now + 60);
+    }
   });
 
   // ─── deleteDMMessage ───────────────────────────

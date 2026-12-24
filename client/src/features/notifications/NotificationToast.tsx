@@ -112,13 +112,10 @@ function Toast({
         r.status === "pending",
     );
 
-  // Notifications stay in Redux for the bell dropdown; the toast hides
-  // itself locally. Feedback about the person's own action (ephemeral) and
-  // a friend request's acceptance leave the list with their toast.
-  const isPersistent =
-    !notification.ephemeral &&
-    // "Friend request accepted" is news for the moment, as before.
-    !(notification.type === "friend_request" && !notification.actionType);
+  // A toast that runs out or is closed was not read: only the toast goes, and
+  // the bell keeps the entry unread. Feedback about the person's own action
+  // (ephemeral) is not in the bell, so it goes with its toast.
+  const isPersistent = !notification.ephemeral;
 
   // Actionable notifications (friend req, follow back) get an extended toast
   // so the user has time to act. DMs and others use the short timer.

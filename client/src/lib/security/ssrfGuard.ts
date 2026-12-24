@@ -26,6 +26,12 @@ export class SsrfBlockedError extends Error {
   }
 }
 
+/** The IPv4 address an IPv6 literal leads to: mapped (::ffff:a.b.c.d), compatible
+ *  (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d), or 6to4 (2002:…). The URL parser writes
+ *  the dotted part as two groups of hex. */
+const V4_AT_END = /^(?:::(?:ffff:)?|64:ff9b::)(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})$/;
+const V4_IN_6TO4 = /^2002:([0-9a-f]{1,4}):([0-9a-f]{0,4})/;
+
 const BLOCKED_HOSTNAMES = new Set([
   "localhost",
   "ip6-localhost",
@@ -67,7 +73,10 @@ export function isUnsafeIp(rawHost: string): boolean {
     }
     const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host); // IPv4-mapped
     if (mapped) return isUnsafeIp(mapped[1]);
-    return false;
+    const v4 = V4_AT_END.exec(host) ?? V4_IN_6TO4.exec(host);
+    if (!v4) return false;
+    const [hi, lo] = [v4[1], v4[2]].map((group) => parseInt(group || "0", 16));
+    return isUnsafeIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
   }
 
   return false; // not an IP literal
@@ -75,10 +84,11 @@ export function isUnsafeIp(rawHost: string): boolean {
 
 /** Is a host (any scheme) unsafe to reach with untrusted input? */
 export function isUnsafeHost(rawHost: string): boolean {
-  const host = rawHost.toLowerCase();
+  // "localhost." is the same name as "localhost".
+  const host = rawHost.toLowerCase().replace(/\.$/, "");
   if (!host) return true;
   if (BLOCKED_HOSTNAMES.has(host)) return true;
-  if (host.endsWith(".local") || host.endsWith(".internal")) return true;
+  if (/\.(?:local|localhost|internal)$/.test(host)) return true;
   return isUnsafeIp(host);
 }
 

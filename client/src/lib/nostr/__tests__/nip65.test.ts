@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { parseRelayList, normalizeRelayUrl } from "../nip65";
+import { describe, it, expect, vi } from "vitest";
+import { fetchRelayList, parseRelayList, normalizeRelayUrl } from "../nip65";
+import { relayManager } from "../relayManager";
 import type { NostrEvent } from "@/types/nostr";
 
 function makeRelayListEvent(tags: string[][]): NostrEvent {
@@ -104,6 +105,19 @@ describe("parseRelayList", () => {
     expect(entries).toHaveLength(1);
   });
 
+  it("takes a relay with a tag for reading and one for writing as one entry", () => {
+    const event = makeRelayListEvent([
+      ["r", "wss://relay1.com", "read"],
+      ["r", "wss://relay2.com", "write"],
+      ["r", "wss://relay1.com/", "write"],
+      ["r", "wss://relay2.com", "write"],
+    ]);
+    expect(parseRelayList(event)).toEqual([
+      { url: "wss://relay1.com", mode: "read+write" },
+      { url: "wss://relay2.com", mode: "write" },
+    ]);
+  });
+
   it("skips r-tags without a URL", () => {
     const event = makeRelayListEvent([["r"]]);
     const entries = parseRelayList(event);
@@ -123,5 +137,23 @@ describe("parseRelayList", () => {
     const event = makeRelayListEvent([["r", "wss://relay.com/"]]);
     const entries = parseRelayList(event);
     expect(entries[0].url).toBe("wss://relay.com");
+  });
+});
+
+describe("fetchRelayList — another person's list", () => {
+  it("never hands on an address inside the user's own network", () => {
+    const subscribe = vi.spyOn(relayManager, "subscribe").mockReturnValue("s");
+    const onResult = vi.fn();
+    fetchRelayList("a".repeat(64), onResult);
+    const { onEvent } = subscribe.mock.calls[0][0];
+    const list = (urls: string[]) => ({
+      id: "1", pubkey: "a".repeat(64), created_at: 1, kind: 10002, content: "", sig: "",
+      tags: urls.map((u) => ["r", u]),
+    });
+    onEvent(list(["ws://127.0.0.1:7787", "ws://192.168.1.10", "wss://good.example", "wss://router.local"]), "wss://x");
+    expect(onResult.mock.calls[0][0].map((e: { url: string }) => e.url)).toEqual(["wss://good.example"]);
+    onEvent(list(["ws://10.0.0.1"]), "wss://x");
+    expect(onResult).toHaveBeenCalledTimes(1);
+    subscribe.mockRestore();
   });
 });

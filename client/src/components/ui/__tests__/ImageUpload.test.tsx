@@ -90,6 +90,86 @@ describe("ImageUpload keyboard", () => {
   });
 });
 
+/** An upload the test ends when it wants to. */
+function heldUpload() {
+  let finish!: (url: string) => Promise<void>;
+  let fail!: (message: string) => Promise<void>;
+  const upload = new Promise<{ url: string }>((resolve, reject) => {
+    finish = (url) => act(async () => resolve({ url }));
+    fail = (message) => act(async () => reject(new Error(message)));
+  });
+  mockUpload.mockReturnValueOnce(upload);
+  return { finish, fail };
+}
+
+const png = (name: string) => new File([new Uint8Array([1])], name, { type: "image/png" });
+
+describe("ImageUpload with more than one upload", () => {
+  function setup() {
+    const reported: boolean[] = [];
+    function Field() {
+      const [value, setValue] = useState("");
+      return (
+        <>
+          <ImageUpload value={value} onChange={setValue} onUploadingChange={(on) => reported.push(on)} context={{ kind: "public" }} label="Avatar" />
+          <div data-testid="value">{value}</div>
+        </>
+      );
+    }
+    const { container } = render(<Field />);
+    const pick = async (name: string) => {
+      await userEvent.upload(container.querySelector<HTMLInputElement>('input[type="file"]')!, png(name));
+      await waitFor(() => expect(mockUpload.mock.lastCall?.[0]).toHaveProperty("name", name));
+    };
+    return { pick, value: () => screen.getByTestId("value").textContent, uploading: () => reported[reported.length - 1] };
+  }
+
+  it("the picture chosen last wins, and the field is busy until that one is up", async () => {
+    const field = setup();
+    const first = heldUpload();
+    await field.pick("first.png");
+    const second = heldUpload();
+    await field.pick("second.png");
+
+    await first.finish("https://example.test/first.png");
+    expect(field.uploading()).toBe(true);
+    expect(field.value()).toBe("");
+    await second.finish("https://example.test/second.png");
+    expect(field.uploading()).toBe(false);
+    expect(field.value()).toBe("https://example.test/second.png");
+  });
+
+  it("an earlier upload that ends late, or fails, changes nothing", async () => {
+    const field = setup();
+    const first = heldUpload();
+    await field.pick("first.png");
+    const second = heldUpload();
+    await field.pick("second.png");
+
+    await second.finish("https://example.test/second.png");
+    expect(field.uploading()).toBe(false);
+    await first.fail("Server said no");
+    expect(field.uploading()).toBe(false);
+    expect(field.value()).toBe("https://example.test/second.png");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("can be cancelled: the field is free at once and the picture isn't taken", async () => {
+    const field = setup();
+    const upload = heldUpload();
+    await field.pick("huge.png");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel upload" }));
+    expect(field.uploading()).toBe(false);
+    expect(screen.getByRole("status")).toHaveTextContent("");
+
+    // Back to the way in for a link, which a late upload leaves alone.
+    await userEvent.click(screen.getByRole("button", { name: "Paste URL" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Avatar URL" }), "https://a.test/b.png");
+    await upload.finish("https://example.test/huge.png");
+    expect(field.value()).toBe("https://a.test/b.png");
+  });
+});
+
 describe("ImageUpload upload state", () => {
   it("keeps the drop zone's name stable, marks it busy and announces the upload", async () => {
     let finish!: (r: { url: string }) => void;

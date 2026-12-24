@@ -211,6 +211,34 @@ describe("buildThreadTree", () => {
     expect(ids.sort()).toEqual(["root", "x", "y"]);
   });
 
+  it.each([
+    ["an article", 30023],
+    ["a track", 31683],
+    ["a picture", 20],
+  ])("keeps %s as the root of the replies to it", (_name, kind) => {
+    const other = evt("root", [["d", "x"], ["e", "elsewhere"]], 100, kind);
+    const a = reply("a", "root", "root", 110);
+    const b = reply("b", "root", "a", 120);
+
+    const page = buildThreadTree([other, a, b], { rootId: "root", focusId: "root" });
+    expect(page.root?.event).toBe(other);
+    expect(page.focus).toBe(page.root);
+    expect(page.root?.descendants).toBe(2);
+    expect(page.root?.children[0]).toMatchObject({ orphan: false, event: { id: "a" } });
+
+    const onReply = buildThreadTree([other, a, b], { rootId: "root", focusId: "b" });
+    expect(onReply.ancestors.map((e) => e.id)).toEqual(["root", "a"]);
+    expect(onReply.ancestorsComplete).toBe(true);
+    expect(flattenThread(onReply, { expanded: new Set() })[0]).toMatchObject({ kind: "ancestor", isRoot: true });
+  });
+
+  it("only the root may be of another kind", () => {
+    const reaction = evt("like", [["e", "root", "", "root"]], 110, 7);
+    const tree = buildThreadTree([root, reaction], { rootId: "root", focusId: "root" });
+    expect(tree.root?.children).toEqual([]);
+    expect(buildThreadTree([reaction], { rootId: "root", focusId: "like" }).focus).toBeNull();
+  });
+
   it("builds the focus subtree even when the root event is missing", () => {
     const a = reply("a", "root", "root", 110);
     const b = reply("b", "root", "a", 120);

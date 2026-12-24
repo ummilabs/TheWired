@@ -36,7 +36,14 @@ vi.mock("@/lib/nostr/giftWrap", () => ({
 }));
 vi.mock("@/lib/nostr/publishOutbox", () => ({ publishOutbox: { record: vi.fn() } }));
 
-import { buildSpaceKeyGrants, buildSpaceRumor, committedSpaceId, epochIdOf, generateEpochKey, sealSpaceEvent } from "@ishtarservices/core";
+import {
+  buildSpaceKeyGrants,
+  buildSpaceRumor,
+  committedSpaceId,
+  epochIdOf,
+  generateEpochKey,
+  sealSpaceEvent,
+} from "@ishtarservices/core/space-keys";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setActiveSpace } from "@/store/slices/spacesSlice";

@@ -2,6 +2,7 @@ import type { NostrEvent } from "../../types/nostr";
 import { normalizeRelayUrl } from "./relayUrl";
 import { isSafeRelayUrl } from "../security/ssrfGuard";
 import { relayManager } from "./relayManager";
+import { pickNamedRelays } from "./namedRelays";
 import { BOOTSTRAP_RELAYS, APP_RELAY } from "./constants";
 import { store } from "../../store";
 
@@ -88,6 +89,7 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
     const subId = relayManager.subscribe({
       filters: [{ kinds: [10050], authors: [pubkey], limit: 1 }],
       relayUrls: BOOTSTRAP_RELAYS,
+      priority: "alert",
       onEvent: (event) => {
         if (!bestEvent || event.created_at > bestEvent.created_at) {
           bestEvent = event;
@@ -122,20 +124,24 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
 
 /**
  * Get the relay URLs to publish a gift wrap to a recipient.
- * Fetches their kind:10050, connects to those relays (peer-only unless the user
- * chose them too — see relayManager.connectPeer), and waits briefly for connections.
+ * Fetches their kind:10050, connects to relays on it, six at most (peer-only unless
+ * the user chose them too — see relayManager.connectPeer), and waits briefly for connections.
  * Returns those relays plus APP_RELAY if found, or undefined to fall back to all write relays.
  */
 export async function getDMRelaysForPublish(
   recipientPubkey: string,
 ): Promise<string[] | undefined> {
-  const inbox = await fetchDMRelayList(recipientPubkey);
-  if (inbox.length === 0) return undefined;
+  const list = await fetchDMRelayList(recipientPubkey);
+  if (list.length === 0) return undefined;
 
   // The platform relay always gets a copy, even when the recipient's list
   // omits it: our push pipeline only ingests wraps from it, and it is the relay
   // that AUTH-gates wraps to their recipient (docs/DM_WIRE_CONTRACT.md §7, §8).
-  const relays = [...new Set([...inbox, APP_RELAY_URL])];
+  // A relay of theirs that refused a wrap a moment ago is left out, but only
+  // while another one of their own is connected (see below).
+  const refuses = (url: string) => url !== APP_RELAY_URL && relayManager.refusesWraps(url, recipientPubkey);
+  const inbox = pickNamedRelays(list, refuses);
+  const taking = inbox.filter((url) => !refuses(url));
 
   // Dial what isn't connected yet (APP_RELAY is normally already up; dialing
   // it again is a no-op). A relay only the recipient's list names is dialed
@@ -145,17 +151,23 @@ export async function getDMRelaysForPublish(
   // relay and the account's own DM relays are the user's choice and AUTH as
   // usual; connectPeer treats bootstrap and NIP-65 relays the same way.
   const own = new Set(getOwnDMRelays().map(relayKey));
-  for (const url of relays) {
-    if (url === APP_RELAY_URL || own.has(url)) relayManager.connect(url);
-    else relayManager.connectPeer(url);
-  }
+  /** Dial, and wait briefly. Resolves with the ones that are connected. */
+  const reach = async (urls: string[]): Promise<string[]> => {
+    for (const url of urls) {
+      if (url === APP_RELAY_URL || own.has(url)) relayManager.connect(url);
+      else relayManager.connectPeer(url);
+    }
+    const up = await Promise.all(urls.map((url) => relayManager.waitForConnection(url, 3000)));
+    return urls.filter((_, i) => up[i]);
+  };
 
-  // Wait briefly for connections to establish
-  await Promise.all(
-    relays.map((url) => relayManager.waitForConnection(url, 3000)),
-  );
-
-  return relays;
+  const relays = [...new Set([...taking, APP_RELAY_URL])];
+  const up = await reach(relays);
+  if (taking.length === inbox.length || taking.some((url) => up.includes(url))) return relays;
+  // The rest of their list is dead or empty: a relay that may refuse again
+  // (publishing re-sends after a rate limit) is the only one they read.
+  await reach(inbox.filter((url) => !taking.includes(url)));
+  return [...new Set([...inbox, APP_RELAY_URL])];
 }
 
 /** Get the current user's own DM relay list from Redux state. Empty when the

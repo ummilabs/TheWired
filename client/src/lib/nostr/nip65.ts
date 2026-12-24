@@ -1,4 +1,5 @@
 import type { NostrEvent } from "../../types/nostr";
+import { isSafeRelayUrl } from "../security/ssrfGuard";
 import type { RelayListEntry } from "../../types/relay";
 import type { RelayMode } from "../../types/relay";
 import { relayManager } from "./relayManager";
@@ -23,7 +24,10 @@ export function parseRelayList(event: NostrEvent): RelayListEntry[] {
     if (tag[2] === "read") mode = "read";
     else if (tag[2] === "write") mode = "write";
 
-    entries.push({ url, mode });
+    const listed = entries.find((entry) => entry.url === url);
+    if (!listed) entries.push({ url, mode });
+    // One tag for reading and one for writing.
+    else if (listed.mode !== mode) listed.mode = "read+write";
   }
 
   return entries;
@@ -39,8 +43,11 @@ export function fetchRelayList(
     // Indexers (purplepag.es / user.kindpag.es) specialize in kind:10002 — query them
     // alongside bootstrap so we get the relay list even if bootstrap relays don't have it.
     relayUrls: [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS],
+    priority: "lookup",
     onEvent: (event) => {
-      const entries = parseRelayList(event);
+      // Someone else's list, and callers dial what it names: never an address
+      // inside the person's own network.
+      const entries = parseRelayList(event).filter((e) => isSafeRelayUrl(e.url));
       if (entries.length > 0) {
         onResult(entries);
       }

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/thewired/gateway/internal/config"
 	"github.com/thewired/gateway/internal/gatewayauth"
@@ -163,6 +164,38 @@ func TestServer_ForgedInternalHeadersStrippedOnEveryRoute(t *testing.T) {
 			if _, present := seen[name]; present {
 				t.Errorf("%s: forged %s reached the backend", path, name)
 			}
+		}
+	}
+}
+
+// The identity the gateway verified reaches the backend whatever the client's
+// Connection header lists, on the API and on the blob routes.
+func TestServer_IdentityReachesTheBackendWhateverConnectionLists(t *testing.T) {
+	signer := gatewayauth.NewSigner("test-secret")
+	var gotPubkey, gotMAC, gotOther string
+	h, _ := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPubkey, gotMAC, gotOther = r.Header.Get("X-Auth-Pubkey"), r.Header.Get(gatewayauth.Header), r.Header.Get("X-Other")
+	}), nil)
+	for _, c := range []struct{ path, backendPath string }{
+		{"/api/spaces", "/spaces"},
+		{"/list/" + sha, "/list/" + sha},
+	} {
+		gotPubkey, gotMAC, gotOther = "", "", ""
+		header, pubkey := nip98(t, "GET", "http://gateway"+c.path)
+		req := httptest.NewRequest("GET", "http://gateway"+c.path, nil)
+		req.Header.Set("Authorization", header)
+		req.Header.Set("X-Other", "dropped at this hop")
+		req.Header.Set("Connection", "x-auth-pubkey, X-Gateway-Auth, X-Other")
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		if gotPubkey != pubkey {
+			t.Errorf("%s: backend identity = %q, want the signer", c.path, gotPubkey)
+		}
+		ts, mac, _ := strings.Cut(gotMAC, ".")
+		if !signer.Verify(ts, mac, pubkey, "GET", c.backendPath, "", time.Now()) {
+			t.Errorf("%s: no valid MAC on the identity: %q", c.path, gotMAC)
+		}
+		if gotOther != "" {
+			t.Errorf("%s: a header named by Connection was passed on", c.path)
 		}
 	}
 }
