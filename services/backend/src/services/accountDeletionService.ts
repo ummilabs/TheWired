@@ -261,11 +261,17 @@ const STEPS: Array<[string, StepFn]> = [
               WHERE pubkey = ${pk} AND created_at <= ${row.vanishCreatedAt} AND kind <> ${KIND_VANISH}`,
           tx,
         );
-        const wraps = await affected(
-          sql`DELETE FROM relay.events WHERE kind = 1059 AND p_tags @> ARRAY[${pk}]::text[]`,
-          tx,
-        );
-        return authored + wraps;
+        // A wrap is signed by a one-time key, so the relay cannot tell from
+        // its author that it belonged to this account: each deleted one is
+        // recorded by id, in the same statement, and never stored again.
+        const [wraps] = (await tx.execute(
+          sql`WITH gone AS (DELETE FROM relay.events
+                            WHERE kind = 1059 AND p_tags @> ARRAY[${pk}]::text[] RETURNING id, pubkey),
+                   recorded AS (INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by)
+                                SELECT id, pubkey, ${pk} FROM gone ON CONFLICT DO NOTHING)
+              SELECT COUNT(*)::int AS n FROM gone`,
+        )) as unknown as Array<{ n: number }>;
+        return authored + (wraps?.n ?? 0);
       });
       const ms = getMeilisearchClient();
       const filter = `pubkey = "${escapeMsFilter(pk)}"`;

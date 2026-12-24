@@ -13,7 +13,7 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq, sql } from "drizzle-orm";
-import { finalizeEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
@@ -271,6 +271,40 @@ describe("DELETE /account — the purge", () => {
     const [tomb] = await db.select().from(accountDeletions).where(eq(accountDeletions.pubkey, pk));
     expect(tomb).toMatchObject({ vanishEventId: vanishEvent.id, vanishCreatedAt: vanishEvent.created_at, status: "complete" });
     expect(tomb.vanishEvent).toMatchObject({ id: vanishEvent.id, kind: 62 });
+  });
+
+  it("leaves the relay a record of every wrap it deletes, so none is stored again", async () => {
+    // The relay refuses an event whose (id, author) is in this table. A wrap is
+    // signed by a one-time key, so the account's own vanish does not cover it.
+    const recorded = async (id: string) =>
+      (await db.execute(
+        sql`SELECT pubkey, deleted_by FROM relay.deleted_events WHERE event_id = ${id}`,
+      )) as unknown as Array<{ pubkey: string; deleted_by: string }>;
+    const wrap = (to: string, at: number) =>
+      finalizeEvent({ kind: 1059, created_at: at, tags: [["p", to]], content: "x" }, generateSecretKey());
+    const first = wrap(MARCUS.pubkey, now() - 3600);
+    const second = wrap(MARCUS.pubkey, now() - 7200);
+    const bystander = wrap(LUNA.pubkey, now() - 3600);
+    for (const ev of [first, second, bystander]) await insertRelayEvent(ev);
+    // Already recorded (its sender took it back): that must not stop the rest.
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by)
+          VALUES (${second.id}, ${second.pubkey}, ${second.pubkey})`,
+    );
+
+    const res = await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data).toMatchObject({ status: "complete", deleted: { relayEvents: 2 } });
+    expect(await recorded(first.id)).toEqual([{ pubkey: first.pubkey, deleted_by: MARCUS.pubkey }]);
+    expect(await recorded(second.id)).toHaveLength(1);
+    expect(await recorded(bystander.id)).toEqual([]);
+    const left = (await db.execute(
+      sql`SELECT id FROM relay.events WHERE id IN (${first.id}, ${second.id}, ${bystander.id})`,
+    )) as unknown as Array<{ id: string }>;
+    expect(left.map((r) => r.id)).toEqual([bystander.id]);
+
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${bystander.id}`);
+    await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id IN (${first.id}, ${second.id})`);
   });
 
   it("is idempotent: a repeat returns the recorded deletion", async () => {
