@@ -78,7 +78,8 @@ pub struct Config {
     /// /64 (`protocol::conn_slots`). `RELAY_MAX_CONNS_PER_IP` (32); 0 = off.
     pub max_conns_per_ip: usize,
     /// Concurrent connections in total. One over the cap is refused with HTTP
-    /// 503 before the WebSocket upgrade. `RELAY_MAX_CONNECTIONS` (5000); 0 = off.
+    /// 503 before the WebSocket upgrade; clients on the relay's own network
+    /// have a few places more. `RELAY_MAX_CONNECTIONS` (5000); 0 = off.
     pub max_connections: usize,
     /// Events the relay accepts from one pubkey per window, over all its
     /// connections (`protocol::rate_limit`: what is counted, and why).

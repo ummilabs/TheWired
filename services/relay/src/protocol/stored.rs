@@ -21,8 +21,9 @@ use crate::protocol::outbox::{Outbox, PeerGone};
 /// to the same number.
 pub const MAX_LIMIT: i64 = 500;
 
-/// The most a NIP-50 search returns when the filter names no limit.
-const DEFAULT_SEARCH_LIMIT: i64 = 100;
+/// The most events a NIP-50 search returns, whatever limit it asks for. Ranked
+/// results cannot be read in pages, so they are in memory together.
+const MAX_SEARCH_RESULTS: i64 = 100;
 
 /// How much one [`read_stored`] may read.
 #[derive(Debug, Clone, Copy)]
@@ -53,9 +54,9 @@ impl FilterPages {
     pub fn new(filter: Filter, page_rows: i64) -> Self {
         let page_rows = page_rows.clamp(1, MAX_LIMIT);
         let single_page = filter.search.is_some();
-        let default = if single_page { DEFAULT_SEARCH_LIMIT } else { MAX_LIMIT };
-        let asked = filter.limit.unwrap_or(default).clamp(0, MAX_LIMIT);
-        let remaining = if single_page { asked.min(page_rows) } else { asked };
+        let max = if single_page { MAX_SEARCH_RESULTS } else { MAX_LIMIT };
+        let page_rows = if single_page { max } else { page_rows };
+        let remaining = filter.limit.unwrap_or(max).clamp(0, max);
         Self { filter, remaining, page_rows, at_cursor: HashSet::new(), single_page }
     }
 
@@ -71,6 +72,9 @@ impl FilterPages {
         let exhausted = self.single_page || (events.len() as i64) < want;
 
         events.retain(|e| !self.at_cursor.contains(&e.id));
+        // The store may order events of one second differently each time, so a
+        // page can hold more new ones than were asked for.
+        events.truncate(self.remaining as usize);
         let Some(last) = events.last().map(|e| e.created_at) else {
             self.remaining = 0;
             return Ok(None);

@@ -23,16 +23,35 @@ pub fn client_key(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Places beyond `RELAY_MAX_CONNECTIONS` that only the relay's own network can
+/// take. A crowd that fills the relay from outside must not lock out the
+/// backend, which reads every event through one such connection.
+const INTERNAL_RESERVE: usize = 64;
+
+/// Is this an address of the relay's own host or private network? Behind the
+/// proxy every outside client has its public address here.
+fn is_internal(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+        // fc00::/7: unique local addresses.
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+    }
+}
+
 pub struct ConnSlot {
     state: Arc<AppState>,
     ip_key: Option<IpAddr>,
 }
 
 impl ConnSlot {
-    /// Take one of the relay's `RELAY_MAX_CONNECTIONS` places; `None` when
-    /// they are all taken.
-    pub fn reserve(state: &Arc<AppState>) -> Option<Self> {
-        let max = state.config.max_connections;
+    /// Take one of the relay's `RELAY_MAX_CONNECTIONS` places for the client at
+    /// `ip`; `None` when they are all taken.
+    pub fn reserve(state: &Arc<AppState>, ip: IpAddr) -> Option<Self> {
+        let max = match state.config.max_connections {
+            0 => 0,
+            max if is_internal(ip) => max + INTERNAL_RESERVE,
+            max => max,
+        };
         let taken = state.active_connections.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
             (max == 0 || n < max).then_some(n + 1)
         });
@@ -87,6 +106,16 @@ mod tests {
         assert_eq!(key("2001:db8:1:2:aaaa::1"), "2001:db8:1:2::");
         assert_eq!(key("2001:db8:1:2:aaaa::1"), key("2001:db8:1:2:ffff:ffff:ffff:ffff"));
         assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+    }
+
+    #[test]
+    fn only_the_own_network_is_internal() {
+        for ip in ["127.0.0.1", "::1", "10.1.2.3", "172.18.0.5", "192.168.1.9", "fd00::1", "::ffff:172.18.0.5"] {
+            assert!(is_internal(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["203.0.113.7", "172.32.0.1", "2001:db8::1", "fe80::1", "::ffff:8.8.8.8"] {
+            assert!(!is_internal(ip.parse().unwrap()), "{ip}");
+        }
     }
 
     #[test]

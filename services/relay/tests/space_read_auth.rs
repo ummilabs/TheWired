@@ -89,10 +89,17 @@ async fn a_refused_req_ends_the_subscription_it_was_to_replace() {
     insert_platform_space(&pool, "club", &alice.pubkey).await.unwrap();
     let relay = TestRelay::start(pool, |_| {}).await;
     let mut anonymous = Client::connect(&relay.url()).await;
-    anonymous.req("s", r#"{"kinds":[1]}"#).await;
-    anonymous.answer("s").await;
-    anonymous.req("s", &chat_filter("club")).await;
-    assert_eq!(anonymous.answer("s").await[0][0], "CLOSED");
+    let wraps = r#"{"kinds":[1059]}"#.to_string();
+    let too_many = vec!["{}"; 17].join(",");
+    for (sub, refused) in [("s", chat_filter("club")), ("t", wraps), ("u", too_many)] {
+        anonymous.req(sub, r#"{"kinds":[1]}"#).await;
+        anonymous.answer(sub).await;
+        anonymous.req(sub, &refused).await;
+        assert_eq!(anonymous.answer(sub).await[0][0], "CLOSED", "{refused}");
+    }
+    let long = "x".repeat(257);
+    anonymous.req(&long, r#"{"kinds":[1]}"#).await;
+    assert_eq!(anonymous.answer(&long).await[0][0], "CLOSED", "every REQ is answered");
 
     let mut publisher = Client::connect(&relay.url()).await;
     assert!(publisher.publish(&note(&alice, "public", now())).await.0);

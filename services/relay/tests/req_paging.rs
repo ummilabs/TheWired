@@ -103,6 +103,10 @@ async fn paging_does_not_show(db: &Db) {
     assert_eq!(got.len(), 41);
     assert_newest_first(&got);
 
+    // A search is ranked, not paged: it reads its limit whatever the page size.
+    let search = read(db, vec![filter(r#"{"search":"note","limit":30}"#)], 7, 0).await;
+    assert_eq!(search.len(), 30);
+
     // A reader that allows only so many events stops there.
     let mut buffer = AnswerBuffer::new(usize::MAX);
     let bounds = ReadBounds { page_rows: 7, max_events: 10 };

@@ -219,8 +219,8 @@ pub async fn handle_message_into<O: Outbox>(
 }
 
 /// Ask or charge the budget of `event`'s key (`protocol::rate_limit`). `None`
-/// when the event has none: a gift wrap, or one of the ingest role, which is
-/// the operator's own backend.
+/// when the event has none: a gift wrap, an ephemeral event, or one of the
+/// ingest role, which is the operator's own backend.
 fn with_pubkey_budget<R>(
     state: &AppState,
     event: &Event,
@@ -237,9 +237,9 @@ fn with_pubkey_budget<R>(
 }
 
 /// Charge an event the relay just took from a client to its key's budget and
-/// hand it to the live subscribers. For events that were stored for the first
-/// time, or ephemeral ones: a re-sent event never gets here, so nobody can use
-/// up another person's budget by repeating their events.
+/// hand it to the live subscribers. A re-sent event that is already stored
+/// never gets here, so nobody can use up another person's budget by repeating
+/// their events.
 fn accept_live(state: &AppState, broadcast_tx: &LiveSender, event: Event) {
     with_pubkey_budget(state, &event, |limiter, lane, max, window| {
         limiter.charge(&event.pubkey, lane, max, window, Instant::now())
@@ -916,20 +916,26 @@ async fn wrap_intake_refusal(
     }
 }
 
-/// Longest subscription id accepted. NIP-01 says 64; some clients build longer
-/// ones, and every EVENT frame repeats the id.
-const MAX_SUB_ID_LEN: usize = 256;
+/// Longest subscription id accepted (NIP-11 `max_subid_length`). NIP-01 says
+/// 64; some clients build longer ones, and every EVENT frame repeats the id.
+pub const MAX_SUB_ID_LEN: usize = 256;
 
-/// Read and check a REQ: the sub id and its filters, or the frame that
-/// refuses it.
-fn parse_req(msg: &serde_json::Value) -> Result<(String, Vec<Filter>), String> {
-    let sub_id = match msg.get(1).and_then(|v| v.as_str()) {
-        Some(id) if id.len() > MAX_SUB_ID_LEN => {
-            return Err(r#"["NOTICE","invalid: subscription ID too long"]"#.to_string())
-        }
-        Some(id) => id.to_string(),
-        None => return Err(r#"["NOTICE","missing subscription ID"]"#.to_string()),
+/// Why a REQ was not run.
+enum ReqRefusal {
+    /// Nothing to answer to: the frame has no usable sub id or filter.
+    Notice(&'static str),
+    Closed { sub_id: String, reason: String },
+}
+
+/// Read and check a REQ: the sub id and its filters.
+fn parse_req(msg: &serde_json::Value) -> Result<(String, Vec<Filter>), ReqRefusal> {
+    let Some(sub_id) = msg.get(1).and_then(|v| v.as_str()).map(str::to_string) else {
+        return Err(ReqRefusal::Notice("missing subscription ID"));
     };
+    if sub_id.len() > MAX_SUB_ID_LEN {
+        let reason = format!("invalid: subscription ID too long (max {MAX_SUB_ID_LEN})");
+        return Err(ReqRefusal::Closed { sub_id, reason });
+    }
 
     // NIP-01: a REQ may carry MULTIPLE filters (msg[2..]); an event matches the
     // subscription if it matches ANY of them. Previously only the first was honored
@@ -937,16 +943,16 @@ fn parse_req(msg: &serde_json::Value) -> Result<(String, Vec<Filter>), String> {
     const MAX_FILTERS: usize = 16;
     let items = msg.as_array().map(|a| &a[2..]).unwrap_or_default();
     if items.is_empty() {
-        return Err(r#"["NOTICE","invalid filter"]"#.to_string());
+        return Err(ReqRefusal::Notice("invalid filter"));
     }
     if items.len() > MAX_FILTERS {
-        return Err(closed_frame(&sub_id, "invalid: too many filters"));
+        return Err(ReqRefusal::Closed { sub_id, reason: "invalid: too many filters".to_string() });
     }
     let mut filters = Vec::with_capacity(items.len());
     for item in items {
         match serde_json::from_value::<Filter>(item.clone()) {
             Ok(f) => filters.push(f),
-            Err(_) => return Err(r#"["NOTICE","invalid filter"]"#.to_string()),
+            Err(_) => return Err(ReqRefusal::Notice("invalid filter")),
         }
     }
     // Bound each value list (ids, authors, kinds, every #x): a live
@@ -954,12 +960,21 @@ fn parse_req(msg: &serde_json::Value) -> Result<(String, Vec<Filter>), String> {
     // broadcast event is matched against them.
     if let Some(list) = filters.iter().find_map(Filter::oversized_list) {
         let max = crate::nostr::filter::MAX_FILTER_VALUES;
-        return Err(closed_frame(
-            &sub_id,
-            &format!("invalid: too many values in {list} (max {max})"),
-        ));
+        return Err(ReqRefusal::Closed { sub_id, reason: format!("invalid: too many values in {list} (max {max})") });
     }
     Ok((sub_id, filters))
+}
+
+/// Refuse a REQ. An earlier subscription under the id ends too: the client is
+/// told it is closed, and would otherwise go on getting its events.
+async fn close_req<O: Outbox>(
+    subscriptions: &Mutex<SubscriptionManager>,
+    out: &mut O,
+    sub_id: &str,
+    reason: &str,
+) -> Result<(), PeerGone> {
+    subscriptions.lock().await.remove(sub_id);
+    out.send(closed_frame(sub_id, reason)).await
 }
 
 /// Would an anonymous REQ for these `#h` values come back empty only because
@@ -987,24 +1002,21 @@ async fn handle_req<O: Outbox>(
 ) -> Result<(), PeerGone> {
     let (sub_id, filters) = match parse_req(&msg) {
         Ok(req) => req,
-        Err(refusal) => return out.send(refusal).await,
+        Err(ReqRefusal::Notice(text)) => return out.send(serde_json::json!(["NOTICE", text]).to_string()).await,
+        Err(ReqRefusal::Closed { sub_id, reason }) => return close_req(subscriptions, out, &sub_id, &reason).await,
     };
     drop(msg);
 
     // NIP-42: an anonymous client REQ-ing a members-only group or space gets an
     // explicit `auth-required` CLOSED so it knows to AUTH and retry, rather than
     // an empty EOSE it would take for "no messages". Members and open groups are
-    // unaffected. Checked on the union of all filters' h_tags. An earlier sub
-    // under this id stops too: the client was told it is closed.
+    // unaffected. Checked on the union of all filters' h_tags.
     if authed_pubkey.is_none() {
         let mut h_union: Vec<String> = filters.iter().flat_map(|f| f.h_tags.iter().cloned()).collect();
         h_union.sort_unstable();
         h_union.dedup();
         if needs_auth_to_read(state, &h_union).await {
-            subscriptions.lock().await.remove(&sub_id);
-            return out
-                .send(closed_frame(&sub_id, "auth-required: this group requires authentication"))
-                .await;
+            return close_req(subscriptions, out, &sub_id, "auth-required: this group requires authentication").await;
         }
     }
 
@@ -1016,12 +1028,8 @@ async fn handle_req<O: Outbox>(
     if authed_pubkey.is_none() && wrap_gate::filters_want_wraps(&filters) {
         match state.config.wrap_auth_gate {
             WrapAuthGate::Enforce => {
-                return out
-                    .send(closed_frame(
-                        &sub_id,
-                        "auth-required: gift wraps are served only to their recipient",
-                    ))
-                    .await;
+                let reason = "auth-required: gift wraps are served only to their recipient";
+                return close_req(subscriptions, out, &sub_id, reason).await;
             }
             WrapAuthGate::Warn => {
                 state.metrics.wrap_gate_would_deny_reqs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1040,9 +1048,8 @@ async fn handle_req<O: Outbox>(
         && state.config.report_read_gate
         && report_gate::filters_want_reports(&filters)
     {
-        return out
-            .send(closed_frame(&sub_id, "auth-required: reports are served only to their author"))
-            .await;
+        let reason = "auth-required: reports are served only to their author";
+        return close_req(subscriptions, out, &sub_id, reason).await;
     }
 
     // Register the subscription (all filters) for live events. Before the
@@ -1079,8 +1086,7 @@ async fn handle_req<O: Outbox>(
                 error = %e,
                 "REQ query failed; CLOSED instead of EOSE"
             );
-            subscriptions.lock().await.remove(&sub_id);
-            return out.send(closed_frame(&sub_id, "error: query failed")).await;
+            return close_req(subscriptions, out, &sub_id, "error: query failed").await;
         }
         // Not reachable: this read has no event cap.
         Err(StoredError::TooMany) => Ok(()),

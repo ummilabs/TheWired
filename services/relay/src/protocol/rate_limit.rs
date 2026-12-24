@@ -5,9 +5,10 @@
 //! events the relay actually took from a key, over all its connections.
 //!
 //! An event is public and anyone can send it again, so what counts matters as
-//! much as how many. Only events that were stored for the first time (or, for
-//! ephemeral kinds, relayed) are charged: re-sending someone's notes costs
-//! them nothing. Copying a person's old notes here from another relay does
+//! much as how many. Only events that were stored for the first time are
+//! charged: re-sending someone's notes costs them nothing. An ephemeral event
+//! is not stored, so a repeat cannot be told from the original, and is never
+//! charged: the per-connection limit is the one that holds there. Copying a person's old notes here from another relay does
 //! store them, so events are charged to a [`Lane`] by age, and a backfill never
 //! uses up what the person needs to post now.
 
@@ -32,18 +33,14 @@ const MIN_PRUNE_AT: usize = 1024;
 pub enum Lane {
     Live,
     Backfill,
-    /// Ephemeral events are not stored, so a replay cannot be told from the
-    /// original; it can only use up this lane.
-    Ephemeral,
 }
 
 /// The lane `event` is charged to, or `None` when it is not limited by key: a
-/// gift wrap is signed by a key used once.
+/// gift wrap is signed by a key used once, and an ephemeral event may be a
+/// stranger's repeat.
 pub fn lane_of(event: &Event, now: i64) -> Option<Lane> {
-    if event.kind == KIND_GIFT_WRAP {
+    if event.kind == KIND_GIFT_WRAP || event.is_ephemeral() {
         None
-    } else if event.is_ephemeral() {
-        Some(Lane::Ephemeral)
     } else if event.created_at < now - BACKFILL_AGE_SECS {
         Some(Lane::Backfill)
     } else {
@@ -131,9 +128,7 @@ mod tests {
         let mut l = PubkeyLimiter::default();
         let t0 = Instant::now();
         l.charge("a", Lane::Backfill, 1, W, t0);
-        l.charge("a", Lane::Ephemeral, 1, W, t0);
         assert!(!l.allows("a", Lane::Backfill, 1, W, t0));
-        assert!(!l.allows("a", Lane::Ephemeral, 1, W, t0));
         assert!(l.allows("a", Lane::Live, 1, W, t0));
     }
 
@@ -143,7 +138,7 @@ mod tests {
         assert_eq!(lane_of(&event(1, now), now), Some(Lane::Live));
         assert_eq!(lane_of(&event(1, now - BACKFILL_AGE_SECS), now), Some(Lane::Live));
         assert_eq!(lane_of(&event(1, now - BACKFILL_AGE_SECS - 1), now), Some(Lane::Backfill));
-        assert_eq!(lane_of(&event(20_001, now), now), Some(Lane::Ephemeral));
+        assert_eq!(lane_of(&event(20_001, now), now), None);
         assert_eq!(lane_of(&event(1059, now), now), None);
     }
 

@@ -82,13 +82,15 @@ async fn a_client_that_reads_slowly_gets_the_whole_answer() {
 async fn over_the_relay_wide_cap_the_upgrade_is_refused_until_a_place_is_free() {
     let _serial = SERIAL.lock().await;
     let pool = pg_or_skip!();
-    let relay = TestRelay::start(pool, |c| c.max_connections = 2).await;
-    let mut first = Client::connect(&relay.url()).await;
-    let mut second = Client::connect(&relay.url()).await;
-    first.until("AUTH").await;
-    second.until("AUTH").await;
+    let relay = TestRelay::start(pool, |c| {
+        c.trust_proxy = true;
+        c.max_connections = 2;
+    })
+    .await;
+    let (first, _) = greeting(&relay, "203.0.113.1").await;
+    let (_second, _) = greeting(&relay, "203.0.113.2").await;
 
-    match Client::try_connect(&relay.url(), None).await {
+    match Client::try_connect(&relay.url(), Some("203.0.113.3")).await {
         Err(Error::Http(response)) => {
             assert_eq!(response.status(), 503);
             assert!(response.headers().contains_key("retry-after"));
@@ -98,10 +100,15 @@ async fn over_the_relay_wide_cap_the_upgrade_is_refused_until_a_place_is_free() 
     }
     assert_eq!(relay.metric("relay_connections_refused_total").await, 1);
 
+    // The relay's own network still gets in: that is where the backend is.
+    let (backend, hello) = greeting(&relay, "172.18.0.5").await;
+    assert_eq!(hello[0], "AUTH");
+    drop(backend);
+
     drop(first);
     wait_for_metric(&relay, "relay_connections_active", 1, Duration::from_secs(5)).await;
-    let mut third = Client::connect(&relay.url()).await;
-    third.until("AUTH").await;
+    let (_third, hello) = greeting(&relay, "203.0.113.3").await;
+    assert_eq!(hello[0], "AUTH");
 }
 
 /// The first frame a new connection from `ip` gets.
@@ -197,10 +204,11 @@ async fn other_people_cannot_use_up_a_keys_budget() {
     assert_eq!(own.publish(&note(&alice, "second", now())).await, accepted());
 }
 
-/// The backend publishes for many people with one key, and a gift wrap's key
-/// is used once: neither is counted.
+/// The backend publishes for many people with one key, a gift wrap's key is
+/// used once, and an ephemeral event may be a stranger's repeat: none is
+/// counted.
 #[tokio::test]
-async fn the_ingest_role_and_gift_wraps_have_no_event_budget() {
+async fn the_ingest_role_gift_wraps_and_ephemeral_events_have_no_event_budget() {
     let _serial = SERIAL.lock().await;
     let pool = pg_or_skip!();
     let (backend, bob) = (TestIdentity::from_seed(3), TestIdentity::from_seed(2));
@@ -217,6 +225,11 @@ async fn the_ingest_role_and_gift_wraps_have_no_event_budget() {
         let wrap = sign_event(&one_key, 1059, vec![vec!["p".into(), bob.pubkey.clone()]], &i.to_string(), now());
         assert_ne!(client.publish(&wrap).await.1, PUBKEY_RATE_LIMITED);
     }
+    let hint = sign_event(&bob, 24133, vec![], "", now());
+    for _ in 0..3 {
+        assert_eq!(client.publish(&hint).await, accepted());
+    }
+    assert_eq!(client.publish(&note(&bob, "still has a budget", now())).await, accepted());
 }
 
 // ── What an event may carry ─────────────────────────────────────────────

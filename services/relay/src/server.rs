@@ -761,7 +761,7 @@ async fn root_handler(
         Ok(ws) => {
             // The relay-wide cap, before the upgrade: a refusal costs one HTTP
             // answer and no socket.
-            let Some(slot) = ConnSlot::reserve(&state) else {
+            let Some(slot) = ConnSlot::reserve(&state, client_ip) else {
                 return at_capacity(&state);
             };
             tracing::debug!(remote = %addr, "WebSocket upgrade");
@@ -827,6 +827,7 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
         "version": env!("CARGO_PKG_VERSION"),
         "limitation": {
             "max_subscriptions": 100,
+            "max_subid_length": crate::protocol::handler::MAX_SUB_ID_LEN,
             // Must match the enforced cap in handler.rs (MAX_FILTERS) so clients
             // that respect NIP-11 don't build REQs the relay then rejects.
             "max_filters": 16,
