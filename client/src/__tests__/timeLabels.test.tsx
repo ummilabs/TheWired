@@ -207,6 +207,9 @@ describe("other views that show an age", () => {
     show(<SearchPanel mode="space" spaceId={SPACE} channels={CHANNELS} onClose={() => {}} onJumpToMessage={() => {}} />, store);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "needle" } });
     expect(await screen.findByText("just now")).toBeInTheDocument();
+    // The results arrive outside act: on a slow machine a label is on screen
+    // for a moment before it listens to the clock (its interval).
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
     minutes(store, 5);
     expect(screen.getByText("5 minutes ago")).toBeInTheDocument();
   });
