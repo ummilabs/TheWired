@@ -1361,7 +1361,7 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
 
 ## 12. Wallet Integration
 
-> **Status (v0.5+): shipped.** A hand-rolled NIP-47 NWC client (`client/src/lib/lightning/nwcClient.ts`), NIP-57 zap helpers (`zap.ts` + `lnurl.ts`), `walletSlice`, `walletManager`, `ZapModal`, and live zap totals (`useZapTotals`) are wired into every author surface (notes, chat, articles, video, profiles). Multi-wallet config is stored in the OS-keychain secret store. Remaining: zap splits and music-track zaps (Phase 14).
+> **Status (v0.5+): shipped.** A hand-rolled NIP-47 NWC client (`client/src/lib/lightning/nwcClient.ts`), NIP-57 zap helpers (`zap.ts` + `lnurl.ts`), `walletSlice`, `walletManager`, `ZapModal`, and live zap totals (`zapTotals.ts`) are wired into every author surface (notes, chat, articles, video, profiles). Multi-wallet config is stored in the OS-keychain secret store. Remaining: zap splits and music-track zaps (Phase 14).
 
 ### 12.1 NIP-57 Zap Flow
 
@@ -1370,16 +1370,19 @@ Multiple accounts can be added (`AddAccountModal`), each with its own signer (NI
 2. Construct kind:9734 zap request (NOT published)
 3. Send to lnurl callback: GET <callback>?amount=<msats>&nostr=<event>&lnurl=<bech32>
 4. Receive bolt11 invoice
-5. Pay via NIP-47 NWC or webln
+5. Check that the invoice is for the amount asked, then pay it via NIP-47 NWC
 6. Recipient's server publishes kind:9735 zap receipt
-7. Client validates: 9735 pubkey = recipient's nostrPubkey, amounts match
+7. Client checks it before it counts or announces the zap (verifiedZap.ts):
+   9735 pubkey = recipient's nostrPubkey, 9734 signature valid, amounts match
 ```
+
+A payment can end three ways: paid, failed, or not known (the wallet did not answer, or the connection broke). A payment request expires after 90 seconds, so a wallet that comes back later ignores it. One that ended unknown is looked up with `lookup_invoice`, and it is never offered again before the wallet or the person says that it was not paid (`features/wallet/zapPayments.ts`).
 
 ### 12.2 Real-Time Aggregation
 
-Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client also subscribes to kind:9735 directly on the relay (`useZapTotals`) for real-time zap display.
+Zap receipts flow through the Rust relay -> `relayConnectionManager`/`ingestHandlers` -> Redis counter updates (atomic pipeline). The client requests kind:9735 together with the other engagement of the notes on screen (`engagementCollector`) and adds up the receipts that hold (`zapTotals.ts`).
 
-SAT balance: NIP-47 `get_balance` every 60 seconds.
+SAT balance: NIP-47 `get_balance` on connecting, after a payment and on the wallet's own notifications, and every 30 seconds while the wallet settings are open.
 
 ---
 
@@ -1719,6 +1722,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/lib/webrtc/livekitClient.ts` | The only `livekit-client` value-import site: room lifecycle, device switching, track lookups, room listeners. |
 | `client/src/lib/nostr/nip46Signer.ts` | NIP-46 bunker signer over nostr-tools `BunkerSigner`. |
 | `client/src/lib/lightning/{nwcClient,zap,lnurl}.ts` | NIP-47 NWC client + NIP-57 zap/LNURL helpers. |
+| `client/src/lib/lightning/{verifiedZap,zapTotals}.ts` | The one check for zap receipts, and the zap numbers built on it. |
 | `client/src/lib/relay/embeddedRelay.ts` | Control surface for the in-process Tauri relay. |
 | `client/src/lib/api/` | 25 API modules including `blossom.ts`, `discover.ts`, `voice.ts`, `requestQueue.ts`. |
 | `client/src/store/index.ts` | Redux store with 20 slices (incl. `aiSlice`, `walletSlice`, `featuresSlice`). |
@@ -1736,7 +1740,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/features/onboarding/ProfileWizard.tsx` + `AppTour.tsx` | First-run flow. |
 | `client/src/features/ai/engine/{llmManager,streamRunner}.ts` | AI engine: provider singleton + streaming/tool loop. |
 | `client/src/features/ai/gate/approveWrite.ts` | The only place a tool-originated event is signed (human-gated). |
-| `client/src/features/wallet/walletManager.ts` + `ZapModal.tsx` | NWC wallet lifecycle + zap UI. |
+| `client/src/features/wallet/{walletManager,zapPayments}.ts` + `ZapModal.tsx` | NWC wallet lifecycle, zaps under way + zap UI. |
 | `client/src/features/spaces/spaceType.ts` | Three-mode space discriminant + helpers. |
 
 **Backend:**
