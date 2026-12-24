@@ -28,6 +28,12 @@ const urlTransform: UrlTransform = (url, key) => {
 };
 
 const components: Components = {
+  img: ({ src, alt, node: _node, ...props }) =>
+    typeof src === "string" && src ? (
+      <ClickToLoad url={src} what="image">
+        <img src={src} alt={alt ?? ""} loading="lazy" {...props} />
+      </ClickToLoad>
+    ) : null,
   a: ({ href, children, node: _node, ...props }) =>
     href ? (
       // `dir`: a direction override earlier in the line would turn the label around.
@@ -37,12 +43,6 @@ const components: Components = {
     ) : (
       <span {...props}>{children}</span>
     ),
-  img: ({ src, alt, node: _node, ...props }) =>
-    typeof src === "string" && src ? (
-      <ClickToLoad url={src} what="image">
-        <img src={src} alt={alt ?? ""} loading="lazy" {...props} />
-      </ClickToLoad>
-    ) : null,
 };
 
 const remarkPlugins = [remarkGfm, remarkRealHost];
