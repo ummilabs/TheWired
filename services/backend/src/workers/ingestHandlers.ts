@@ -196,11 +196,44 @@ function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
   }
 }
 
+/** The shape every check below relies on. An external relay's frame is only
+ *  known to be JSON. */
+function isEventShaped(event: NostrEvent): boolean {
+  return (
+    typeof event === "object" &&
+    event !== null &&
+    typeof event.id === "string" &&
+    typeof event.pubkey === "string" &&
+    typeof event.sig === "string" &&
+    typeof event.content === "string" &&
+    Number.isInteger(event.kind) &&
+    Number.isInteger(event.created_at) &&
+    Array.isArray(event.tags) &&
+    event.tags.every((t) => Array.isArray(t) && t.every((v) => typeof v === "string"))
+  );
+}
+
+/** Would anything be done with this event? Decided from its kind, tags and
+ *  source alone, so a relay cannot make us check signatures on events we
+ *  would then ignore. */
+function isWanted(event: NostrEvent, ctx: IngestContext): boolean {
+  const { action, indexSearch } = planIngest(event, ctx);
+  return action !== null || indexSearch || (ctx.isOwnRelay && NOTIFYING_KINDS.has(event.kind));
+}
+
 /**
- * Route a verified event to the right indexer, applying the trust context
- * computed by {@link planIngest}.
+ * Route an event to the right indexer, applying the trust context computed by
+ * {@link planIngest}. Nothing acts on it before its signature is verified.
  */
 export async function processEvent(event: NostrEvent, ctx: IngestContext): Promise<void> {
+  if (!isEventShaped(event)) {
+    ingestEventsRejected.inc({ reason: "malformed" });
+    return;
+  }
+  if (!isWanted(event, ctx)) {
+    ingestEventsRejected.inc({ reason: "unwanted" });
+    return;
+  }
   if (!verifyEvent(event)) {
     ingestEventsRejected.inc({ reason: "invalid_signature" });
     return;
@@ -679,24 +712,31 @@ async function indexGroupMetadata(event: NostrEvent) {
   if (!groupId) return;
 
   // Prefer tags (NIP-29), fall back to a JSON content blob.
-  let name = getTagValue(event, "name");
-  let picture = getTagValue(event, "picture");
-  let about = getTagValue(event, "about");
-  if (!name || !picture || !about) {
-    try {
-      const meta = JSON.parse(event.content);
-      name = name ?? meta.name;
-      picture = picture ?? meta.picture;
-      about = about ?? meta.about;
-    } catch {
-      // not JSON
-    }
+  let meta: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = JSON.parse(event.content);
+    if (parsed && typeof parsed === "object") meta = parsed as Record<string, unknown>;
+  } catch {
+    // not JSON
   }
+  const field = (name: string): string | undefined => {
+    const value = getTagValue(event, name) ?? meta[name];
+    return typeof value === "string" ? value : undefined;
+  };
 
-  await db
-    .update(spaces)
-    .set({ name: name ?? groupId, picture: picture ?? null, about: about ?? null })
-    .where(eq(spaces.id, groupId));
+  // Only what the event states. A 39000 lists the fields its relay knows, and
+  // one it leaves out says nothing about the value stored here; an empty
+  // picture or about is a statement, and clears it. A name is never cleared.
+  const name = field("name");
+  const picture = field("picture");
+  const about = field("about");
+  const changes: { name?: string; picture?: string | null; about?: string | null } = {};
+  if (name) changes.name = name;
+  if (picture !== undefined) changes.picture = picture || null;
+  if (about !== undefined) changes.about = about || null;
+  if (Object.keys(changes).length === 0) return;
+
+  await db.update(spaces).set(changes).where(eq(spaces.id, groupId));
 }
 
 /**

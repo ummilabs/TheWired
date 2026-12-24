@@ -4,26 +4,28 @@
  *  - the dial guard (checkDialTarget by default) runs before every external
  *    WebSocket is opened; a refusal opens nothing, is recorded on the relay
  *    row, and is retried with backoff (a DNS answer can change);
+ *  - the socket and the NIP-11 request go to the addresses that guard vetted,
+ *    never to a second DNS answer;
  *  - the NIP-11 document is fetched without following redirects and with a
  *    body cap;
- *  - a frame larger than MAX_EXTERNAL_FRAME_BYTES from an external relay is
- *    dropped and the socket closed (Node's built-in WebSocket has no
- *    maxPayload), on a mock socket and on a real `ws` server.
+ *  - a frame larger than MAX_EXTERNAL_FRAME_BYTES from an external relay
+ *    closes the socket.
  * The own relay (config.relayUrl, operator-controlled) is exempt, as before.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import { createServer, type RequestListener } from "node:http";
+import { WebSocketServer, type WebSocket as WsConn } from "ws";
 import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceRelays } from "../../src/db/schema/relays.js";
 import { config } from "../../src/config.js";
 import {
-  FRAME_TOO_LARGE_CLOSE_CODE,
   MAX_EXTERNAL_FRAME_BYTES,
   MAX_NIP11_BYTES,
   fetchRelayPubkey,
   startRelayIngester,
+  type IngestSocket,
 } from "../../src/workers/relayConnectionManager.js";
 
 type Listener = (ev?: unknown) => void;
@@ -83,8 +85,6 @@ async function relayRow(url: string) {
 
 beforeEach(() => {
   MockWebSocket.instances = [];
-  vi.stubGlobal("WebSocket", MockWebSocket);
-  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ pubkey: "relaykey" }) })));
   process.env.INGEST_REFRESH_MS = "40";
   process.env.INGEST_RECONNECT_MS = "30";
 });
@@ -92,15 +92,23 @@ beforeEach(() => {
 afterEach(async () => {
   await stopFn?.();
   stopFn = null;
-  vi.unstubAllGlobals();
   delete process.env.INGEST_REFRESH_MS;
   delete process.env.INGEST_RECONNECT_MS;
 });
 
-function start(opts?: Parameters<typeof startRelayIngester>[0]) {
+type Options = Parameters<typeof startRelayIngester>[0];
+/** With the real sockets and the real NIP-11 request. */
+function startReal(opts?: Options) {
   const handle = startRelayIngester(opts);
   stopFn = handle.stop;
   return handle;
+}
+function start(opts?: Options) {
+  return startReal({
+    openSocket: (url) => new MockWebSocket(url) as unknown as IngestSocket,
+    fetchPubkey: async () => "relaykey",
+    ...opts,
+  });
 }
 
 describe("dial guard", () => {
@@ -136,75 +144,165 @@ describe("dial guard", () => {
   });
 });
 
+/** An http server that also speaks WebSocket, on 127.0.0.1. */
+async function localRelay(onRequest: RequestListener, onSocket: (s: WsConn) => void = () => {}) {
+  const http = createServer(onRequest);
+  const wss = new WebSocketServer({ server: http });
+  wss.on("connection", onSocket);
+  await new Promise<void>((r) => http.listen(0, "127.0.0.1", () => r()));
+  const { port } = http.address() as { port: number };
+  return {
+    port,
+    close: async () => {
+      for (const c of wss.clients) c.terminate();
+      http.closeAllConnections();
+      await new Promise<void>((r) => wss.close(() => http.close(() => r())));
+    },
+  };
+}
+/** A name that exists in no DNS: reaching anything through it proves the
+ *  vetted address was used. */
+const HOST = "relay.pinned.invalid";
+const LOOPBACK = [{ address: "127.0.0.1", family: 4 }];
+
+describe("pinned addresses", () => {
+  it("connects and reads NIP-11 at the vetted address, without asking DNS again", async () => {
+    process.env.INGEST_RECONNECT_MS = "10000";
+    const hosts: string[] = [];
+    let asked!: (reqs: string[]) => void;
+    const subscribed = new Promise<string[]>((r) => (asked = r));
+    const relay = await localRelay(
+      (req, res) => {
+        hosts.push(req.headers.host ?? "");
+        res.end(JSON.stringify({ pubkey: "k".repeat(64) }));
+      },
+      (socket) => {
+        const reqs: string[] = [];
+        socket.on("message", (raw) => {
+          reqs.push(JSON.parse(String(raw))[1]);
+          if (reqs.length === 2) asked(reqs);
+        });
+      },
+    );
+    try {
+      const url = `ws://${HOST}:${relay.port}`;
+      await registerRelay("spaceA", url);
+      startReal({ dialGuard: async (u) => ({ ok: true, url: u, addresses: LOOPBACK }) });
+      expect(await subscribed).toEqual(["ext-chat", "ext-meta"]);
+      expect(hosts).toEqual([`${HOST}:${relay.port}`]);
+    } finally {
+      await stopFn?.();
+      stopFn = null;
+      await relay.close();
+    }
+  });
+
+  it("opens nothing when the guard vetted no address", async () => {
+    const connections = vi.fn();
+    const relay = await localRelay((_req, res) => res.end("{}"), connections);
+    try {
+      // A name that does resolve, to prove it is not looked up.
+      await registerRelay("spaceA", `ws://localhost:${relay.port}`);
+      const guard = vi.fn(async (u: string) => ({ ok: true, url: u }));
+      startReal({ dialGuard: guard });
+      expect(await waitUntil(() => guard.mock.calls.length >= 2)).toBe(true); // it failed and was retried
+      expect(connections).not.toHaveBeenCalled();
+    } finally {
+      await stopFn?.();
+      stopFn = null;
+      await relay.close();
+    }
+  });
+});
+
 describe("NIP-11 fetch", () => {
+  const read = async (onRequest: RequestListener) => {
+    const relay = await localRelay(onRequest);
+    try {
+      return await fetchRelayPubkey(`ws://${HOST}:${relay.port}`, LOOPBACK);
+    } finally {
+      await relay.close();
+    }
+  };
+
   it("does not follow redirects and ignores a 3xx", async () => {
-    const calls: Array<{ url: string; init: RequestInit }> = [];
-    const f = vi.fn(async (url: string, init: RequestInit) => {
-      calls.push({ url, init });
-      return new Response(null, { status: 302, headers: { location: "http://169.254.169.254/" } });
+    const paths: string[] = [];
+    const key = await read((req, res) => {
+      paths.push(req.url ?? "");
+      if (req.url === "/") res.writeHead(302, { location: "/internal" }).end();
+      else res.end(JSON.stringify({ pubkey: "k".repeat(64) }));
     });
-    expect(await fetchRelayPubkey("wss://relay.example", f as unknown as typeof fetch)).toBeUndefined();
-    expect(calls).toHaveLength(1);
-    expect(calls[0].url).toBe("https://relay.example");
-    expect(calls[0].init.redirect).toBe("manual");
+    expect(key).toBeUndefined();
+    expect(paths).toEqual(["/"]);
   });
 
   it("reads a normal document", async () => {
-    const f = async () => new Response(JSON.stringify({ pubkey: "k".repeat(64) }), { status: 200 });
-    expect(await fetchRelayPubkey("wss://relay.example", f as unknown as typeof fetch)).toBe("k".repeat(64));
+    const accepts: unknown[] = [];
+    const key = await read((req, res) => {
+      accepts.push(req.headers.accept);
+      res.end(JSON.stringify({ pubkey: "k".repeat(64) }));
+    });
+    expect(key).toBe("k".repeat(64));
+    expect(accepts).toEqual(["application/nostr+json"]);
   });
 
-  it("gives up on a document over the byte cap, by Content-Length or by streamed size", async () => {
+  it("answers nothing for a document that is not JSON, or has no key", async () => {
+    expect(await read((_req, res) => res.end("<html>"))).toBeUndefined();
+    expect(await read((_req, res) => res.end("null"))).toBeUndefined();
+    expect(await read((_req, res) => res.end(JSON.stringify({ pubkey: 5 })))).toBeUndefined();
+  });
+
+  it("gives up on a document over the byte cap", async () => {
     const big = JSON.stringify({ pubkey: "k".repeat(64), padding: "x".repeat(MAX_NIP11_BYTES) });
-    const declared = async () =>
-      new Response("{}", { status: 200, headers: { "content-length": String(MAX_NIP11_BYTES + 1) } });
-    expect(await fetchRelayPubkey("wss://relay.example", declared as unknown as typeof fetch)).toBeUndefined();
-    const streamed = async () => new Response(big, { status: 200 });
-    expect(await fetchRelayPubkey("wss://relay.example", streamed as unknown as typeof fetch)).toBeUndefined();
+    expect(await read((_req, res) => res.end(big))).toBeUndefined();
   });
 });
 
 describe("oversized frames from an external relay", () => {
-  it("drops the frame and closes the mock socket; a frame at the cap passes", async () => {
-    await registerRelay("spaceA", "wss://relay.public.example");
-    start({ dialGuard: allowAll });
-    expect(await waitUntil(() => MockWebSocket.instances.some((w) => w.url === "wss://relay.public.example"))).toBe(true);
-    const ext = MockWebSocket.instances.find((w) => w.url === "wss://relay.public.example")!;
-    ext.simulateOpen();
-    await tick(20);
-
-    ext.simulateRaw(JSON.stringify(["NOTICE", "x".repeat(MAX_EXTERNAL_FRAME_BYTES - 32)]));
-    expect(ext.closed).toBe(false);
-
-    ext.simulateRaw(JSON.stringify(["EVENT", "ext-chat", { content: "x".repeat(MAX_EXTERNAL_FRAME_BYTES) }]));
-    expect(ext.closed).toBe(true);
-    expect(ext.closeCode).toBe(FRAME_TOO_LARGE_CLOSE_CODE);
-    // recordRelayError is fire-and-forget; let the row catch up.
-    expect(await waitUntil(async () => /frame/i.test((await relayRow("wss://relay.public.example")).lastError ?? ""))).toBe(true);
-  });
-
-  it("closes a real socket that sends a frame over the cap", async () => {
-    vi.unstubAllGlobals(); // real WebSocket + real fetch for this one
+  /** A relay that sends one frame of `size` bytes to whoever connects. */
+  async function sending(size: number) {
     process.env.INGEST_RECONNECT_MS = "10000";
-    const wss = new WebSocketServer({ port: 0 });
-    await new Promise<void>((r) => wss.on("listening", () => r()));
-    const url = `ws://127.0.0.1:${(wss.address() as { port: number }).port}`;
-    let serverSawClose = false;
-    wss.on("connection", (socket) => {
-      socket.on("close", () => {
-        serverSawClose = true;
-      });
-      socket.send(JSON.stringify(["EVENT", "ext-chat", { content: "y".repeat(MAX_EXTERNAL_FRAME_BYTES) }]));
-    });
+    let closedWith: number | undefined;
+    let answered = false;
+    const relay = await localRelay(
+      (_req, res) => res.end("{}"),
+      (socket) => {
+        socket.on("close", (code) => (closedWith = code));
+        socket.on("message", () => (answered = true));
+        const envelope = JSON.stringify(["NOTICE", ""]).length;
+        socket.send(JSON.stringify(["NOTICE", "y".repeat(size - envelope)]));
+      },
+    );
+    const url = `ws://127.0.0.1:${relay.port}`;
+    await registerRelay("spaceA", url);
+    startReal({ dialGuard: allowAll });
+    return { relay, url, closedWith: () => closedWith, answered: () => answered };
+  }
+
+  it("closes the socket and records it", async () => {
+    const r = await sending(MAX_EXTERNAL_FRAME_BYTES + 1);
     try {
-      await registerRelay("spaceA", url);
-      start({ dialGuard: allowAll });
-      expect(await waitUntil(() => serverSawClose, 5000)).toBe(true);
-      expect((await relayRow(url)).lastError).toMatch(/frame/i);
+      expect(await waitUntil(() => r.closedWith() !== undefined, 5000)).toBe(true);
+      // The row is written after the socket is cut, so wait for it.
+      expect(await waitUntil(async () => /frame over size cap/.test((await relayRow(r.url)).lastError ?? ""))).toBe(true);
     } finally {
       await stopFn?.();
       stopFn = null;
-      await new Promise<void>((r) => wss.close(() => r()));
+      await r.relay.close();
+    }
+  });
+
+  it("accepts a frame of exactly the cap", async () => {
+    const r = await sending(MAX_EXTERNAL_FRAME_BYTES);
+    try {
+      expect(await waitUntil(r.answered, 5000)).toBe(true); // it went on to subscribe
+      await tick(50);
+      expect(r.closedWith()).toBeUndefined();
+      expect((await relayRow(r.url)).lastError).toBeNull();
+    } finally {
+      await stopFn?.();
+      stopFn = null;
+      await r.relay.close();
     }
   });
 });
