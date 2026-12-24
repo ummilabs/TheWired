@@ -44,11 +44,6 @@ and sounds. The bell and the icon still count what arrives.
 - **Addressed to me** (`activity/`): replies, mentions, reactions, reposts
   and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
   in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
-- **Friend requests and their answers**: one id per request or answer (its
-  rumor id), so a relay that sends one again brings nothing back and the next
-  one is announced. Someone who asks again while the first is unread keeps one
-  entry. An answer more than two days older than the app's start (a new device
-  reading the history) is listed as read.
 - **People I subscribe to**: top-level public notes, and new tracks and
   projects (private and unlisted ones are never announced, nor audio kept off
   the catalogue with `["catalog","none"]`, such as a clip attached to a note:
@@ -100,6 +95,11 @@ and sounds. The bell and the icon still count what arrives.
   are announced and count as unread; both clear when the person is back and
   the list is at its end. An entry that shows the text of a disappearing
   message carries its `expiresAt` and leaves the bell with it.
+- **Friend requests and their answers**: one id per request or answer (its
+  rumor id), so a relay that sends one again brings nothing back and the next
+  one is announced. Someone who asks again while the first is unread keeps one
+  entry. An answer more than two days older than the app's start (a new device
+  reading the history) is listed as read.
 - Music updates of saved items: unchanged.
 
 `notificationEvaluator.ts` (startup bundle) only decides whether an event may

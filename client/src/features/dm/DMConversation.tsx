@@ -174,16 +174,18 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const { openZap } = useZap();
   const [editingMessage, setEditingMessage] = useState<DMMessageType | null>(null);
   const [replyTo, setReplyTo] = useState<DMMessageType | null>(null);
-  // Both hold a copy of the message, which goes when the message does. Before
-  // the paint: a conversation opened again must not show it once more.
+
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  // The reply and edit banners hold a copy of the message, which goes when the
+  // message does. Before the paint: a conversation opened again must not show
+  // it once more.
   useLayoutEffect(() => {
     const ifHere = (held: DMMessageType | null) =>
       held && messages.some((m) => m.wrapId === held.wrapId && !m.isDeleted) ? held : null;
     setReplyTo(ifHere);
     setEditingMessage(ifHere);
   }, [messages, setReplyTo, setEditingMessage]);
-
-  const [searchOpen, setSearchOpen] = useState(false);
 
   // Reply jump navigation state
   const [highlightedWrapId, setHighlightedWrapId] = useState<string | null>(null);
