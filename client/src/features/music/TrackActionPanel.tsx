@@ -11,16 +11,14 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { addToQueue, insertNextInQueue, setActiveDetailId } from "@/store/slices/musicSlice";
 import { selectFeatureEnabled, FEATURE_MUSIC_INSIGHTS } from "@/store/slices/featuresSlice";
 import { fetchAudioFile } from "./audioAddress";
-import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
-import { relayManager } from "@/lib/nostr/relayManager";
-import { indexSpaceFeed } from "@/store/slices/eventsSlice";
-import { trackFeedTimestamp } from "@/store/slices/feedSlice";
-import { store } from "@/store";
-import { buildChatMessage } from "@/lib/nostr/eventBuilder";
-import type { UnsignedEvent } from "@/types/nostr";
+import { signAndPublish } from "@/lib/nostr/publish";
 import { sendDM } from "@/features/dm/dmService";
 import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
-import { buildMusicChannelPostEvent, releaseShareBlockReason } from "./musicChannelPost";
+import { republishTime } from "./accessGrant";
+import { releaseShareBlockReason } from "./musicChannelPost";
+import { shareChannelTypes, shareReleaseToSpace } from "./shareRelease";
+import { signerForRelease } from "./sharedKey/ownership";
+import { NO_PROJECT_KEY_MESSAGE } from "./sharedKey/releaseEdit";
 import type { Space, SpaceChannel } from "@/types/space";
 
 import { PanelHeader } from "./panel/PanelHeader";
@@ -136,8 +134,8 @@ export function TrackActionPanel({
   const [folderOpen, setFolderOpen] = useState(false);
   const [dmPickerOpen, setDmPickerOpen] = useState(false);
   const [spacePickerOpen, setSpacePickerOpen] = useState(false);
-  const [sharingToggling, setSharingToggling] = useState(false);
-  const [listingToggling, setListingToggling] = useState(false);
+  const [policyChange, setPolicyChange] = useState<"sharing" | "catalog" | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
@@ -229,63 +227,7 @@ export function TrackActionPanel({
   };
 
   const handleShareToSpace = async (space: Space, channel: SpaceChannel) => {
-    if (!pubkey) return;
-    const originalEvent = store.getState().events.entities[track.eventId];
-    // Mirroring a space-scoped or private event verbatim onto another space's
-    // host relay would publish it past its audience (and the relay's all-of
-    // gate would reject or mis-file it). Only public releases are mirrored.
-    if (!originalEvent || isGatedTags(originalEvent.tags)) return;
-
-    relayManager.connect(space.hostRelay, "read+write");
-    try {
-      await relayManager.waitForConnection(space.hostRelay, 5000);
-    } catch {
-      // Continue anyway
-    }
-
-    if (channel.type === "music") {
-      // A private / other-space release would be an unplayable card for everyone else.
-      if (releaseShareBlockReason(track, space.id)) return;
-      // The release itself (so members can resolve it) + a kind-9 shelf post
-      // tagged with the music channel — the wire shape soot reads too. A
-      // republish alone never reaches a curated channel on anyone else's device.
-      await publishExisting(originalEvent, [space.hostRelay]);
-      await signAndPublish(
-        buildMusicChannelPostEvent(pubkey, space.id, channel.id, { kind: "track", track }),
-        [space.hostRelay],
-      );
-      const contextId = `${space.id}:${channel.id}`;
-      dispatch(indexSpaceFeed({ contextId, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId, createdAt: originalEvent.created_at }));
-      dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: originalEvent.created_at }));
-    } else {
-      const naddr = buildNaddrReference(track.addressableId);
-      if (channel.type === "chat") {
-        const unsigned = buildChatMessage(pubkey, space.id, naddr, undefined, channel.id);
-        await signAndPublish(unsigned, [space.hostRelay]);
-      } else {
-        const unsigned: UnsignedEvent = {
-          pubkey,
-          created_at: Math.floor(Date.now() / 1000),
-          kind: 1,
-          tags: [],
-          content: naddr,
-        };
-        await signAndPublish(unsigned, [space.hostRelay]);
-      }
-      await publishExisting(originalEvent, [space.hostRelay]);
-      // Also index into "all" mode music channels (curated channels require explicit sharing)
-      const allChannels = store.getState().spaces.channels[space.id] ?? [];
-      const allModeMusic = allChannels.filter((c) => c.type === "music" && c.feedMode !== "curated");
-      for (const musicCh of allModeMusic) {
-        dispatch(indexSpaceFeed({ contextId: `${space.id}:${musicCh.id}`, eventId: track.eventId }));
-        dispatch(trackFeedTimestamp({ contextId: `${space.id}:${musicCh.id}`, createdAt: originalEvent.created_at }));
-      }
-      dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: track.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: originalEvent.created_at }));
-    }
-
+    await shareReleaseToSpace({ kind: "track", track }, space, channel);
     triggerSpaceShared();
   };
 
@@ -297,61 +239,35 @@ export function TrackActionPanel({
     dispatch(addToQueue(track.addressableId));
   };
 
-  const handleToggleSharing = async () => {
-    if (!pubkey || sharingToggling || !originalEvent) return;
-    setSharingToggling(true);
+  /**
+   * Publish the track again with one of its policy tags changed. The signed
+   * event is copied, not rebuilt: the file's hash and size, the `h` tags and
+   * the encrypted content of a private track stay as they are.
+   */
+  const changePolicy = async (tag: "sharing" | "catalog", value: string | null) => {
+    setPolicyChange(tag);
+    setPolicyError(null);
     try {
-      // Clone the original signed event and flip ONLY the export-policy tag.
-      // Rebuilding the event from scratch used to drop the imeta hash/size and
-      // the space `h` tag, and — for private tracks — republish the NIP-44
-      // content in cleartext. Cloning preserves all of that and only re-signs.
-      const nextTags = originalEvent.tags.filter((t) => t[0] !== "sharing");
-      if (!sharingDisabled) {
-        // Currently allowed → disable file export.
-        nextTags.push(["sharing", "disabled"]);
-      }
-
-      const unsigned: UnsignedEvent = {
-        pubkey,
-        kind: originalEvent.kind,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: nextTags,
-        content: originalEvent.content,
-      };
-
-      await signAndPublish(unsigned);
-    } catch {
-      // Silently fail
+      if (!originalEvent) throw new Error("This track isn't loaded yet. Try again in a moment.");
+      const author = await signerForRelease(track.pubkey);
+      if (!author) throw new Error(NO_PROJECT_KEY_MESSAGE);
+      const tags = originalEvent.tags.filter((t) => t[0] !== tag);
+      if (value) tags.push([tag, value]);
+      await signAndPublish(
+        {
+          pubkey: author.pubkey,
+          kind: originalEvent.kind,
+          created_at: republishTime(originalEvent),
+          tags,
+          content: originalEvent.content,
+        },
+        undefined,
+        { signer: author.signer },
+      );
+    } catch (err) {
+      setPolicyError(err instanceof Error ? err.message : "Couldn't change it.");
     } finally {
-      setSharingToggling(false);
-    }
-  };
-
-  const handleToggleListing = async () => {
-    if (!pubkey || listingToggling || !originalEvent) return;
-    setListingToggling(true);
-    try {
-      // Same clone-and-flip pattern as handleToggleSharing: touch ONLY the
-      // catalog tag so imeta hash/size, `h` tags and encrypted content survive.
-      const nextTags = originalEvent.tags.filter((t) => t[0] !== "catalog");
-      if (inCatalog) {
-        // Currently listed → keep it off the catalog.
-        nextTags.push(["catalog", "none"]);
-      }
-
-      const unsigned: UnsignedEvent = {
-        pubkey,
-        kind: originalEvent.kind,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: nextTags,
-        content: originalEvent.content,
-      };
-
-      await signAndPublish(unsigned);
-    } catch {
-      // Silently fail
-    } finally {
-      setListingToggling(false);
+      setPolicyChange(null);
     }
   };
 
@@ -456,10 +372,9 @@ export function TrackActionPanel({
                   downloaded={downloaded}
                   isDownloading={isDownloading}
                   sharingDisabled={sharingDisabled}
-                  sharingToggling={sharingToggling}
                   inCatalog={inCatalog}
-                  listingToggling={listingToggling}
-                  onToggleListing={handleToggleListing}
+                  policyChange={policyChange}
+                  policyError={policyError}
                   exporting={exporting}
                   exportedFlash={exportedFlash}
                   fileError={downloadError ?? exportError}
@@ -475,10 +390,11 @@ export function TrackActionPanel({
                   onAddToFolder={() => setFolderOpen(true)}
                   onCopyLink={handleCopyLink}
                   onSendToDM={() => setDmPickerOpen(true)}
-                  onShareToSpace={() => setSpacePickerOpen(true)}
+                  onShareToSpace={track.visibility !== "private" ? () => setSpacePickerOpen(true) : undefined}
                   onEditTrack={() => { onClose(); onEdit(); }}
                   onMove={() => setMoveOpen(true)}
-                  onToggleSharing={handleToggleSharing}
+                  onToggleSharing={() => changePolicy("sharing", sharingDisabled ? null : "disabled")}
+                  onToggleListing={() => changePolicy("catalog", inCatalog ? "none" : null)}
                   onPublish={onPublish ? () => { onClose(); onPublish(); } : undefined}
                   onInsights={
                     insightsEnabled
@@ -575,7 +491,8 @@ export function TrackActionPanel({
           onClose={() => setSpacePickerOpen(false)}
           onBack={() => setSpacePickerOpen(false)}
           onSelect={handleShareToSpace}
-          channelTypes={["chat", "notes", "music"]}
+          channelTypes={shareChannelTypes(track.visibility)}
+          blockedReason={(space) => releaseShareBlockReason(track, space.id)}
         />
       )}
       {postModalOpen && (

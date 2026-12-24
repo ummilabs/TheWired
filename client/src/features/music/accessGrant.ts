@@ -89,8 +89,8 @@ export function accessStateFor(
   return isEncrypted(event) && !hasCopyFor(event, requester) ? "needs-grant" : "has-access";
 }
 
-function republishTime(prev: Pick<NostrEvent, "created_at">, now: number): number {
-  // A replaceable event only replaces when it's newer.
+/** When to date a new version of `prev`: it only replaces one that is older. */
+export function republishTime(prev: Pick<NostrEvent, "created_at">, now = Math.floor(Date.now() / 1000)): number {
   return Math.max(now, prev.created_at + 1);
 }
 

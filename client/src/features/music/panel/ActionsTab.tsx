@@ -111,9 +111,9 @@ interface ActionsTabProps {
   isLocal: boolean;
   /**
    * Public release (no `h` / `visibility` tag). Only public releases may be
-   * reposted, mirrored into another space, or posted with a note: those embed
-   * or re-publish the event beyond its audience (docs/MUSIC_VISIBILITY.md).
-   * Copy Link and Send to DM share only the address and stay available.
+   * reposted or posted with a note: those embed or name the release beyond its
+   * audience (docs/MUSIC_VISIBILITY.md). Copy Link and Send to DM share only
+   * the address and stay available.
    */
   isPublic: boolean;
   saved: boolean;
@@ -121,10 +121,13 @@ interface ActionsTabProps {
   downloaded: boolean;
   isDownloading: boolean;
   sharingDisabled: boolean;
-  sharingToggling: boolean;
   /** Listed on the owner's catalog (no `["catalog","none"]` tag). */
   inCatalog: boolean;
-  listingToggling: boolean;
+  /** Which of the two is being changed. Each change starts from the signed
+   *  track, so the other one waits for it. */
+  policyChange: "sharing" | "catalog" | null;
+  /** Why the last change of either didn't work. */
+  policyError: string | null;
   exporting: boolean;
   exportedFlash: boolean;
   /** Why the last download or export didn't work. */
@@ -141,7 +144,8 @@ interface ActionsTabProps {
   onAddToFolder: () => void;
   onCopyLink: () => void;
   onSendToDM: () => void;
-  onShareToSpace: () => void;
+  /** Absent for a private release, which no space may have. */
+  onShareToSpace?: () => void;
   onEditTrack: () => void;
   onMove: () => void;
   onToggleSharing: () => void;
@@ -174,9 +178,9 @@ export function ActionsTab({
   downloaded,
   isDownloading,
   sharingDisabled,
-  sharingToggling,
   inCatalog,
-  listingToggling,
+  policyChange,
+  policyError,
   exporting,
   exportedFlash,
   fileError,
@@ -301,7 +305,7 @@ export function ActionsTab({
             confirmed={dmSentFlash}
             onClick={onSendToDM}
           />
-          {isPublic && (
+          {onShareToSpace && (
             <ActionButton
               icon={<Globe size={14} />}
               confirmedIcon={confirmIcon}
@@ -356,11 +360,13 @@ export function ActionsTab({
           <ActionButton icon={<Pencil size={14} />} label="Edit Track" onClick={onEditTrack} />
           {isOwner && <ActionButton icon={<FolderInput size={14} />} label="Move" onClick={onMove} />}
           {onInsights && <ActionButton icon={<BarChart3 size={14} />} label="Insights" onClick={onInsights} />}
-          {!isLocal && (
+          {/* The author's to set: anyone else would sign a copy of the track
+              at an address of their own. */}
+          {isOwner && !isLocal && (
             <ActionButton
               icon={<FileDown size={14} className={sharingDisabled ? "text-muted" : "text-green-400"} />}
               label={
-                sharingToggling
+                policyChange === "sharing"
                   ? "Toggling..."
                   : sharingDisabled
                     ? "File export: Off"
@@ -368,14 +374,14 @@ export function ActionsTab({
               }
               onClick={onToggleSharing}
               active={!sharingDisabled}
-              disabled={sharingToggling}
+              disabled={policyChange !== null}
             />
           )}
           {isOwner && !isLocal && (
             <ActionButton
               icon={<ListMusic size={14} className={inCatalog ? "text-green-400" : "text-muted"} />}
               label={
-                listingToggling
+                policyChange === "catalog"
                   ? "Toggling..."
                   : inCatalog
                     ? "In catalog: Yes"
@@ -383,9 +389,10 @@ export function ActionsTab({
               }
               onClick={onToggleListing}
               active={inCatalog}
-              disabled={listingToggling}
+              disabled={policyChange !== null}
             />
           )}
+          {policyError && <p role="alert" className="col-span-2 px-3 pb-1 text-xs text-red-400">{policyError}</p>}
           {isLocal && onPublish && (
             <ActionButton
               icon={<Upload size={14} />}
