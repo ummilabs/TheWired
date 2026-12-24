@@ -148,12 +148,12 @@
 | NWC Notification | 23196/23197 | NIP-47 | Regular | Push notifications (nip04 legacy / nip44_v2) |
 | Remote Signer | 24133 | NIP-46 | Regular | Bunker request/response (NIP-44 encrypted) |
 | Mute List | 10000 | NIP-51 | Replaceable | `p`/`t`/`word`/`e` tags for spam filtering |
-| Bookmarks | 10003 | NIP-51 | Replaceable | Saved notes and articles (music is NOT stored here — see §5.1) |
+| Bookmarks | 10003 | NIP-51 | Replaceable | Saved notes and articles, encrypted: `docs/SAVED_ITEMS.md` (music is NOT stored here — see §5.1) |
 | User Groups | 10009 | NIP-51 | Replaceable | NIP-29 group memberships |
 | Relay List | 10002 | NIP-65 | Replaceable | `r` tags with read/write markers |
 | Blossom Server List | 10063 | NIP-B7 | Replaceable | `server` tags for file storage |
 | Follow Sets | 30000 | NIP-51 | Addressable | Categorized follow groups |
-| Bookmark Sets | 30003 | NIP-51 | Addressable | Categorized bookmarks |
+| Bookmark Sets | 30003 | NIP-51 | Addressable | Not used: "read later" is the articles of kind 10003 |
 | Curation Sets | 30005 | NIP-51 | Addressable | Video playlists |
 | App-specific Data | 30078 | NIP-78 | Addressable | Client settings, preferences; `wired:layout:<groupId>` channel layout + `wired:relays:<groupId>` relay-set overlays for decentralized spaces; the synced music library (`thewired:music_library:<0-7>`) and folders (`thewired:music_folder:<id>`), see §5.1 |
 | NIP-29 Group Meta | 39000 | NIP-29 | Addressable | Group name, picture, about, access flags |

@@ -205,6 +205,9 @@ An identity key exists nowhere but on the user's computer, so losing its stored 
 ### Toggleable Features
 Optional built-ins (AI, self-hosted spaces) are gated by `featuresSlice` flags (default off, Settings → Features) — NOT downloads. Gate new optional surfaces the same way.
 
+### Saved Items (Client)
+"Save note" / "Save article" and the Saved tab (`features/saved/`) keep the person's kind 10003 list, which other clients write too. Change it only through `setSaved` (`savedStore.ts`): it starts from the newest copy on the relays, keeps what it does not understand, and publishes nothing when the list is unknown (no answer, not decrypted), because unknown is not empty. Format and rules for writers: `docs/SAVED_ITEMS.md`. Import only `LazySaveControls` statically; `bundleHygiene.test.ts` checks it.
+
 ### Three Space Modes
 Spaces run in three modes side-by-side, gated by one client predicate (`features/spaces/spaceType.ts` → `isBackendBacked`): **Platform** (backend `app.*`), **Decentralized A-lite** (Platform space on a creator-chosen `hostRelay`), **NIP-29-native** (relay-only, no backend). `space.id` IS a NIP-29 group id and chat targets an arbitrary `hostRelay`. See `docs/DECENTRALIZED_SPACES.md`.
 

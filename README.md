@@ -481,6 +481,7 @@ TheWiredV1/
 | 10000 | NIP-51 | Mute lists |
 | 10001 | NIP-51 | Pinned notes |
 | 10002 | NIP-65 | Relay lists |
+| 10003 | NIP-51 | Saved notes and articles, encrypted ([docs/SAVED_ITEMS.md](./docs/SAVED_ITEMS.md)) |
 | 10009 | NIP-51 | User group memberships |
 | 10030 / 30030 | NIP-51 / NIP-30 | User emoji list / custom emoji sets |
 | 10063 | NIP-B7 | Blossom server list |
@@ -498,7 +499,6 @@ TheWiredV1/
 | 31685 | Custom | Music proposals + listen (access) requests |
 | 31686 | Custom | Music track notes (timestamped annotations) |
 | 30000 | NIP-51 | Follow sets (favorite artists) |
-| 30003 | NIP-51 | Bookmark sets (liked tracks) |
 
 Music kinds are specified in [docs/nips/NIP-XX-Music-Events.md](./docs/nips/NIP-XX-Music-Events.md). NIP-66 relay monitors (30166), NIP-72 communities (34550) and starter packs (39089) are on the roadmap and not used yet.
 
