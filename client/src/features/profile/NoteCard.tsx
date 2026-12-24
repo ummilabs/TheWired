@@ -4,6 +4,7 @@ import { Avatar } from "../../components/ui/Avatar";
 import { TimeAgo } from "../../components/ui/TimeAgo";
 import { RichContent } from "../../components/content/RichContent";
 import { MusicEmbedCard } from "../../components/content/MusicEmbedCard";
+import { EmbedDepthContext } from "../../components/content/embedDepth";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
 import { PollCard } from "../polls/PollCard";
 import { NoteActionBar } from "../spaces/notes/NoteActionBar";
@@ -560,9 +561,8 @@ function ThreadContext({ parentId }: { parentId: string }) {
 function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollapse: () => void }) {
   const { profile } = useProfile(event.pubkey);
   const name = profile?.display_name || profile?.name || event.pubkey.slice(0, 8) + "...";
-  const truncated = event.content.length > 280
-    ? event.content.slice(0, 280) + "..."
-    : event.content;
+  const { media, text, musicRefs } = useMusicNote(event);
+  const truncated = text.length > 280 ? text.slice(0, 280) + "..." : text;
 
   return (
     <div className="mb-3 rounded-xl border border-border bg-surface p-3">
@@ -580,9 +580,18 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
         </button>
       </div>
       <ContentWarning event={event}>
-        <div className="text-xs leading-relaxed text-body line-clamp-4">
-          <RichContent content={truncated} event={event} />
-        </div>
+        {/* Drawn like a quoted note: what it shares comes out compact, and its
+            media and music sit below the text, which alone is cut short. */}
+        <EmbedDepthContext.Provider value={1}>
+          {truncated && (
+            <div className="text-xs leading-relaxed text-body line-clamp-4">
+              <RichContent content={truncated} event={event} />
+            </div>
+          )}
+          {(media.length > 0 || musicRefs.length > 0) && (
+            <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[15rem]" />
+          )}
+        </EmbedDepthContext.Provider>
       </ContentWarning>
     </div>
   );
