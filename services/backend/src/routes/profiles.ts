@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { profileCacheService } from "../services/profileCacheService.js";
+import { nip05CheckService } from "../services/nip05CheckService.js";
 import { validate, hexId } from "../lib/validation.js";
 import { suspensionService } from "../services/suspensionService.js";
 
@@ -26,7 +27,8 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
     if (!profile) {
       return reply.status(404).send({ error: "Profile not found", code: "NOT_FOUND", statusCode: 404 });
     }
-    return { data: profile };
+    const states = await nip05CheckService.statesFor([profile]);
+    return { data: { ...profile, nip05State: states.get(profile.pubkey) ?? null } };
   });
 
   server.post("/batch", async (request, reply) => {
@@ -37,6 +39,7 @@ export const profilesRoutes: FastifyPluginAsync = async (server) => {
       await profileCacheService.getBatchProfiles(body.pubkeys),
       (p) => p.pubkey,
     );
-    return { data: profiles };
+    const states = await nip05CheckService.statesFor(profiles);
+    return { data: profiles.map((p) => ({ ...p, nip05State: states.get(p.pubkey) ?? null })) };
   });
 };

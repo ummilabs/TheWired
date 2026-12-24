@@ -174,5 +174,7 @@ export interface CachedProfile {
   picture?: string;
   about?: string;
   nip05?: string;
+  /** Whether `nip05` is this person's own address. Without it: unknown. */
+  nip05State?: "confirmed" | "mismatch" | "unknown" | null;
   fetchedAt: number;
 }
