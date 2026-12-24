@@ -340,6 +340,8 @@ describe("what reaches a space", () => {
     const about = await call("POST", "/reports", SAGE, { target: "user", category: "spam", pubkey: ZARA.pubkey, spaceId: SPACE });
     expect(about.statusCode).toBe(201);
     expect((await list(DECKARD)).map((r) => [r.targetType, r.reporters])).toEqual([["user", 1], ["event", 1]]);
+    // Either way the moderators hear of it, after the reporter had an answer.
+    await vi.waitFor(async () => expect(await told()).toEqual(pks(LUNA, DECKARD, LUNA, DECKARD)), { timeout: 5000 });
   });
 
   it("is only reports by our own people: one judged foreign stays closed", async () => {
@@ -443,6 +445,23 @@ describe("who sees a report", () => {
     expect(await mine(ZARA)).toEqual({ review: false, open: 0 });
     expect(await mine(JAYDEE)).toEqual({ review: false, open: 0 });
     expect(await mine(LUNA, "no-such-space")).toEqual({ review: false, open: 0 });
+  });
+
+  it("is what GET /spaces/my-spaces says of each of one's spaces, a mute aside", async () => {
+    const helper = EXTRA[2];
+    const role = await moderator(helper, ["VIEW_CHANNEL"]);
+    const reviews = async (who: Who) =>
+      Object.fromEntries(
+        ((await call("GET", "/spaces/my-spaces", who)).json().data as Array<{ space: { id: string }; reviewsReports: boolean }>).map((row) => [
+          row.space.id,
+          row.reviewsReports,
+        ]),
+      )[SPACE];
+    expect(await Promise.all([LUNA, DECKARD, ZARA, helper].map(reviews))).toEqual([true, true, false, false]);
+    await override(role, basement, "MANAGE_MESSAGES", "allow");
+    expect(await reviews(helper)).toBe(true);
+    expect((await mod("POST", "mutes", LUNA, { pubkey: DECKARD.pubkey, durationSeconds: 600 })).statusCode).toBe(200);
+    expect(await reviews(DECKARD)).toBe(true);
   });
 });
 

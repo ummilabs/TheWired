@@ -203,7 +203,9 @@ opens it again.
 would find it in their list, twenty people at most and the highest rank first. It
 says the space, the kind of thing and the reason. More of them in one space fold
 into one. `spaceReports` in the notification preferences turns it off, and so does
-silencing the space.
+silencing the space. `reviewsReports` on each row of `GET /spaces/my-spaces` says
+where someone's roles let them see reports, so an app can show the switch to those
+people alone.
 
 ## Platform moderation
 

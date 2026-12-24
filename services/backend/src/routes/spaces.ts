@@ -13,6 +13,7 @@ import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/valida
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
+import { reviewerReach } from "../services/spaceReportService.js";
 import { notBanned } from "../services/spaceStanding.js";
 import { checkHostRelayUrl } from "../lib/relayUrlGuard.js";
 import { config } from "../config.js";
@@ -157,6 +158,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
       feedPubkeys: feedsBySpace[s.id] ?? [],
+      // They get to see what members report there (docs/MODERATION.md).
+      reviewsReports: reviewerReach(accessBySpace.get(s.id)!, (channelsBySpace[s.id] ?? []).map((c) => c.id)) !== null,
     }));
 
     return { data: result };

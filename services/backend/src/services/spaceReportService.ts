@@ -18,7 +18,15 @@ import { spaces } from "../db/schema/spaces.js";
 import type { ReportCategory, ReportRow, ReportTargetType, SpaceReportOutcome } from "../db/schema/reports.js";
 import type { ReportInput } from "../lib/reports/reportInput.js";
 import { logSpaceAudit } from "./auditLog.js";
-import { can, channelTagOf, defaultChatChannelId, loadOneSpaceAccess, UNTAGGED_CHAT_KINDS, VIEW_CHANNEL } from "./channelAccess.js";
+import {
+  can,
+  channelTagOf,
+  defaultChatChannelId,
+  loadOneSpaceAccess,
+  UNTAGGED_CHAT_KINDS,
+  VIEW_CHANNEL,
+  type SpaceAccess,
+} from "./channelAccess.js";
 import type { Executor } from "./membershipService.js";
 import { spacesMemberOf } from "./musicVisibility.js";
 import { getEventByCoordinate, getRelayEvent, type RelayEventRow } from "./platformModeration.js";
@@ -233,6 +241,16 @@ export interface Reviewer {
   wholeSpace: boolean;
 }
 
+/** What someone's roles show them of a space's reports, a mute aside; null for
+ *  nothing. `channelIds`: the space's channels. */
+export function reviewerReach(access: SpaceAccess, channelIds: readonly string[]): Omit<Reviewer, "pubkey"> | null {
+  if (access.admin) return { channels: null, wholeSpace: true };
+  if (!access.holdsRoles) return null;
+  const wholeSpace = POWERS.some((p) => can(access, p));
+  const channels = channelIds.filter((id) => can(access, VIEW_CHANNEL, id) && (wholeSpace || can(access, MANAGE_MESSAGES, id)));
+  return wholeSpace || channels.length > 0 ? { channels, wholeSpace } : null;
+}
+
 /** SQL over `sr` (app.space_reports): this reviewer gets to see it. */
 function visibleTo(spaceId: string, who: Reviewer): SQL {
   const inChannel = who.channels?.length ? sql`sr.channel_id IN (${values(who.channels)})` : sql`FALSE`;
@@ -345,13 +363,11 @@ export const spaceReportService = {
       db.select({ id: spaceChannels.id }).from(spaceChannels).where(eq(spaceChannels.spaceId, spaceId)),
     ]);
     if (covering(mutes)) return null;
-    if (access.admin) return { pubkey, channels: null, wholeSpace: true };
-    if (!access.holdsRoles) return null;
-    const wholeSpace = POWERS.some((p) => can(access, p));
-    const moderated = channels
-      .map((c) => c.id)
-      .filter((id) => can(access, VIEW_CHANNEL, id) && (wholeSpace || (can(access, MANAGE_MESSAGES, id) && !covering(mutes, id))));
-    return wholeSpace || moderated.length > 0 ? { pubkey, channels: moderated, wholeSpace } : null;
+    const reach = reviewerReach(access, channels.map((c) => c.id));
+    if (!reach?.channels || reach.wholeSpace) return reach && { pubkey, ...reach };
+    // Whoever moderates single channels doesn't where they are muted.
+    const unmuted = reach.channels.filter((id) => !covering(mutes, id));
+    return unmuted.length > 0 ? { pubkey, channels: unmuted, wholeSpace: false } : null;
   },
 
   /** Who to tell about one report: everyone who would find it in their list,
