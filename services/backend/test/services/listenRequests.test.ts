@@ -6,7 +6,7 @@
  * gates that decide what reaches an owner's inbox.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { musicProposals } from "../../src/db/schema/proposals.js";
 import {
@@ -259,29 +259,37 @@ describe("a request its sender has deleted", () => {
   });
 });
 
-describe("per-requester open cap", () => {
-  it(`drops request ${MAX_OPEN_ACCESS_REQUESTS + 1}`, async () => {
-    for (let i = 0; i < MAX_OPEN_ACCESS_REQUESTS; i++) {
-      await db.insert(musicProposals).values({
+describe("open requests of one person", () => {
+  async function askFor(owner: string, count: number) {
+    await db.insert(musicProposals).values(
+      Array.from({ length: count }, (_, i) => ({
         id: nanoid(16),
         proposalId: `req-cap-${i}`,
-        addressableId: `31685:${ZARA.pubkey}:req-cap-${i}`,
-        targetAlbum: `31683:${MARCUS.pubkey}:cap-${i}`,
+        addressableId: `31685:${ZARA.pubkey}:req-cap-${owner}-${i}`,
+        targetAlbum: `31683:${owner}:cap-${i}`,
         proposerPubkey: ZARA.pubkey,
-        ownerPubkey: MARCUS.pubkey,
+        ownerPubkey: owner,
         title: "listen request",
         changes: [{ type: "grant_access", role: "viewer" }],
         status: "open",
         eventId: nanoid(16),
         createdAt: now(),
-      });
-    }
+      })),
+    );
+  }
+  const askedForTrack = async () => {
     await proposalService.indexProposal(requestEvent({ target: trackRef(PRIVATE_TRACK), proposer: ZARA.pubkey }));
-    const toLuna = await db
-      .select()
-      .from(musicProposals)
-      .where(and(eq(musicProposals.proposerPubkey, ZARA.pubkey), eq(musicProposals.ownerPubkey, LUNA.pubkey)));
-    expect(toLuna).toHaveLength(0);
+    return (await rowsFrom(ZARA.pubkey)).some((r) => r.targetAlbum === trackRef(PRIVATE_TRACK));
+  };
+
+  it(`stop at ${MAX_OPEN_ACCESS_REQUESTS} with one artist`, async () => {
+    await askFor(LUNA.pubkey, MAX_OPEN_ACCESS_REQUESTS);
+    expect(await askedForTrack()).toBe(false);
+  });
+
+  it("to artists who never answered do not count against another artist", async () => {
+    await askFor(MARCUS.pubkey, MAX_OPEN_ACCESS_REQUESTS);
+    expect(await askedForTrack()).toBe(true);
   });
 });
 

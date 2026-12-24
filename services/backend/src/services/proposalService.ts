@@ -26,7 +26,8 @@ interface NostrEvent {
 /** A declined requester may ask again after this long. The apps count with the
  *  shared number; a different one here does not compile. */
 export const ACCESS_REQUEST_COOLDOWN_SEC: typeof LISTEN_REQUEST_COOLDOWN_SEC = 604_800;
-/** Open listen requests one account may have across all owners. */
+/** Open listen requests one account may have with one artist. A request nobody
+ *  answers stays open for good, so a limit over all artists would run out. */
 export const MAX_OPEN_ACCESS_REQUESTS = 25;
 /** Rows the owner's inbox route returns (newest first). */
 export const INCOMING_LIMIT = 200;
@@ -66,8 +67,13 @@ async function admitAccessTarget(targetRef: string, ownerPubkey: string, propose
 }
 
 /** Per-requester state across d-tags: is one already waiting, were they
- *  declined recently, and are they at the open cap? */
-async function accessRequestBlocked(proposer: string, targetRef: string, now: number): Promise<boolean> {
+ *  declined recently, and are they at the open cap with this artist? */
+async function accessRequestBlocked(
+  proposer: string,
+  ownerPubkey: string,
+  targetRef: string,
+  now: number,
+): Promise<boolean> {
   const sameTarget = await db
     .select({ status: musicProposals.status, resolvedAt: musicProposals.resolvedAt })
     .from(musicProposals)
@@ -83,7 +89,14 @@ async function accessRequestBlocked(proposer: string, targetRef: string, now: nu
   const [{ open }] = await db
     .select({ open: sql<number>`count(*)::int` })
     .from(musicProposals)
-    .where(and(eq(musicProposals.proposerPubkey, proposer), eq(musicProposals.status, "open"), isGrantAccessRow));
+    .where(
+      and(
+        eq(musicProposals.proposerPubkey, proposer),
+        eq(musicProposals.ownerPubkey, ownerPubkey),
+        eq(musicProposals.status, "open"),
+        isGrantAccessRow,
+      ),
+    );
   return open >= MAX_OPEN_ACCESS_REQUESTS;
 }
 
@@ -150,7 +163,7 @@ export const proposalService = {
         // Asking again after a decline waits out the cooldown, and a reopen
         // counts against the requester's open cap like a new request.
         if (cooldownLeft(existing, now) > 0) return;
-        if (await accessRequestBlocked(event.pubkey, targetAlbum, now)) return;
+        if (await accessRequestBlocked(event.pubkey, ownerPubkey, targetAlbum, now)) return;
       }
       await db
         .update(musicProposals)
@@ -159,7 +172,7 @@ export const proposalService = {
       return;
     }
 
-    if (access && (await accessRequestBlocked(event.pubkey, targetAlbum, now))) return;
+    if (access && (await accessRequestBlocked(event.pubkey, ownerPubkey, targetAlbum, now))) return;
 
     await db
       .insert(musicProposals)
