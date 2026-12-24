@@ -3,6 +3,7 @@ import { MessageCircle, Users, X, SquarePen, Search, Pin, VolumeX, Archive, Chev
 import { isConversationFlagged } from "@/store/slices/dmSlice";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useRelativeTime } from "@/hooks/useRelativeTime";
 import { useDMContacts } from "./useDMContacts";
 import { useFriends } from "./useFriends";
@@ -376,11 +377,7 @@ const FriendItem = memo(function FriendItem({
         <span className="text-sm font-medium text-heading truncate block">
           {displayName}
         </span>
-        {profile?.nip05 && (
-          <span className="text-[11px] text-muted truncate block">
-            {profile.nip05}
-          </span>
-        )}
+        <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} className="text-[11px]" />
       </div>
       <MessageCircle size={14} className="shrink-0 text-muted" />
     </button>

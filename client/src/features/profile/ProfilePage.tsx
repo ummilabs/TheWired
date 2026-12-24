@@ -9,7 +9,6 @@ import {
   User,
   Globe,
   Zap,
-  AtSign,
   ArrowLeft,
   UserPlus,
   UserCheck,
@@ -40,6 +39,7 @@ import { Avatar } from "../../components/ui/Avatar";
 import { MediaLightbox } from "../../components/ui/MediaLightbox";
 import { Spinner } from "../../components/ui/Spinner";
 import { useProfile } from "./useProfile";
+import { Nip05Handle } from "./Nip05Handle";
 import { initialProfileTab } from "./profileSection";
 import { useZap } from "../wallet/WalletProvider";
 import { useProfileFeed } from "./useProfileNotes";
@@ -681,10 +681,12 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
         </div>
 
         {profile?.nip05 && (
-          <div className="mt-1 flex items-center gap-1 text-sm text-primary">
-            <AtSign size={14} />
-            <span>{profile.nip05}</span>
-          </div>
+          <Nip05Handle
+            pubkey={pubkey}
+            nip05={profile.nip05}
+            className="mt-1 text-sm"
+            fallback={<p className="mt-1 text-sm text-muted">The address in this profile could not be confirmed.</p>}
+          />
         )}
 
         {profile?.about && (

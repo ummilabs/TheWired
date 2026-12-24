@@ -183,13 +183,13 @@ export function buildProfileContext(pubkey: string): AIContext {
 
   const meta = [
     `Name: ${displayName(pubkey)}`,
-    profile?.nip05 ? `NIP-05: ${profile.nip05}` : "",
+    profile?.nip05 ? `NIP-05 (unverified claim): ${profile.nip05}` : "",
     profile?.about ? `Bio: ${clamp(profile.about.replace(/\s+/g, " "), 500)}` : "",
   ];
   return makeContext({
     kind: "profile",
     label: `Profile · ${displayName(pubkey)}`,
-    preview: previewSnippet(profile?.about || profile?.nip05 || `@${pubkey.slice(0, 12)}`),
+    preview: previewSnippet(profile?.about || `@${pubkey.slice(0, 12)}`),
     parts: [
       "Profile metadata:",
       ...meta,

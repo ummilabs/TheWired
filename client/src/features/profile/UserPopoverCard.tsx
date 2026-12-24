@@ -22,6 +22,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { Avatar } from "@/components/ui/Avatar";
 import { RichContent } from "@/components/content/RichContent";
 import { useProfile } from "./useProfile";
+import { Nip05Handle } from "./Nip05Handle";
 import { useMutualSpaces } from "./useMutualSpaces";
 import { useMutualFollow } from "./useMutualFollow";
 import { useClickOutside } from "@/hooks/useClickOutside";
@@ -411,11 +412,7 @@ export function UserPopoverCard({
         </div>
 
         {/* NIP-05 */}
-        {profile?.nip05 && (
-          <div className="px-4 mt-1.5">
-            <span className="text-xs text-primary/70">{profile.nip05}</span>
-          </div>
-        )}
+        <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} className="mt-1.5 px-4 text-xs" />
 
         {/* About */}
         {profile?.about && (

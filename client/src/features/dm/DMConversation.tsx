@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback, useState, useMemo } from "react";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { DMMessage } from "./DMMessage";
@@ -422,7 +423,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
           ) : isRoom ? (
             <div className="text-xs text-muted truncate">{contact?.participants?.length ?? 0} participants · encrypted room</div>
           ) : (
-            profile?.nip05 && <div className="truncate text-[11px] leading-tight text-muted">{profile.nip05}</div>
+            <Nip05Handle pubkey={partnerPubkey} nip05={profile?.nip05} className="text-[11px] leading-tight" />
           )}
         </div>
         <div className="flex items-center gap-1">

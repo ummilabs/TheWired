@@ -11,6 +11,7 @@ import { useZap } from "../wallet/WalletProvider";
 import { QuotedNote } from "../spaces/notes/QuotedNote";
 import { ReplyComposer } from "../spaces/notes/ReplyComposer";
 import { useProfile } from "./useProfile";
+import { Nip05Handle } from "./Nip05Handle";
 import { useProfileNoteActions } from "./useProfileNoteActions";
 import { useNoteEngagement } from "../spaces/useNoteEngagement";
 import { EngagementCollectorProvider, useEngagementReporter } from "./engagementCollector";
@@ -195,9 +196,7 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
           >
             {displayName}
           </button>
-          {profile?.nip05 && (
-            <p className="text-xs text-muted truncate">{profile.nip05}</p>
-          )}
+          <Nip05Handle pubkey={event.pubkey} nip05={profile?.nip05} className="text-xs" />
         </div>
       </div>
 

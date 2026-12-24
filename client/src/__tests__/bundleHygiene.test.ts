@@ -265,6 +265,26 @@ describe("block markdown for messages stays out of the startup bundle", () => {
   });
 });
 
+describe("the print of a NIP-05 address stays out of the startup bundle", () => {
+  // The mention list, the profile card and the search in the top bar show one.
+  // They hold only the lazy wrapper, `Nip05Handle`.
+  const isView = (s: string) => /(^|\/)Nip05HandleView$/.test(s);
+
+  it("its component is loaded in one place: the wrapper", () => {
+    expect(offenders(isView, () => false)).toEqual([]);
+    expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
+  });
+
+  it("what is known about addresses is imported only by lazy code", () => {
+    const lazy = new Set([
+      "features/profile/Nip05HandleView.tsx",
+      "features/discover/components/PersonRow.tsx",
+      "lib/api/people.ts",
+    ]);
+    expect(offenders((s) => /(^|\/)nip05State$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
+  });
+});
+
 describe("the logout question stays out of the startup bundle", () => {
   // The profile menu is in the startup bundle and holds only `useLogoutPrompt`,
   // which loads the dialog with lazyModal the first time it has to ask.
