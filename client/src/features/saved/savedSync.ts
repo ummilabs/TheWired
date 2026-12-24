@@ -32,9 +32,9 @@ import {
  *   after the copy it replaces, to the relays that answered.
  *
  * What was not read is unknown, never empty. Nothing is published when no
- * relay answered, when the encrypted half cannot be opened, or when no list
- * was found but a relay it could be on kept silent. Each of these fails with
- * a reason written for the person.
+ * relay answered, when the encrypted half cannot be opened, when no list was
+ * found but a relay it could be on kept silent, or when the person's relay list
+ * changed meanwhile. Each of these fails with a reason written for the person.
  */
 
 /** Why the list could not be read or changed. The message is for the person. */
@@ -139,12 +139,9 @@ function listRelays(): { own: string[]; home: string[]; others: string[] } {
 }
 
 /** Until login has looked for the person's relay list, nobody knows where the
- *  saved list lives. */
+ *  saved list lives: the relays kept on this computer may be the old ones. */
 function relayListKnown(): Promise<void> {
-  const known = () => {
-    const { relayList, relayListCreatedAt } = store.getState().identity;
-    return relayList.length > 0 || relayListCreatedAt !== 0;
-  };
+  const known = () => store.getState().identity.relayListCreatedAt !== 0;
   if (known()) return Promise.resolve();
   return new Promise((resolve, reject) => {
     const stop = store.subscribe(() => {
@@ -167,6 +164,9 @@ function relayListKnown(): Promise<void> {
 interface Reading {
   /** Home relays that have answered so far. */
   answered: Set<string>;
+  /** The home relays are others by now: the list may be on one that was not
+   *  asked. */
+  isOutdated: () => boolean;
   stop: () => void;
 }
 
@@ -175,6 +175,7 @@ interface Reading {
 async function askRelays(session: ListSession): Promise<Reading> {
   await whileCurrent(session, relayListKnown());
   const { own, home, others } = listRelays();
+  const isOutdated = () => listRelays().home.join() !== home.join();
   const answered = new Set<string>();
   let look = () => {};
 
@@ -210,8 +211,8 @@ async function askRelays(session: ListSession): Promise<Reading> {
     const status = conn?.getStatus();
     return status === "connected" ? !conn!.hasSubscription(subId) : status !== "connecting";
   };
-  // Over early only when it is a success: a relay that is down right now may
-  // be back before the time is up.
+  // Over early only when it is a success, or when other relays must be asked: a
+  // relay that is down right now may be back before the time is up.
   const settled = new Promise<void>((resolve) => {
     const finish = () => {
       clearTimeout(timer);
@@ -220,7 +221,7 @@ async function askRelays(session: ListSession): Promise<Reading> {
       resolve();
     };
     look = () => {
-      if (home.every((url) => answered.has(url) || gaveUp(url)) && !problem()) finish();
+      if (isOutdated() || (home.every((url) => answered.has(url) || gaveUp(url)) && !problem())) finish();
     };
     const timer = setTimeout(finish, READ_TIMEOUT_MS);
     const poll = setInterval(() => look(), LIVENESS_POLL_MS);
@@ -229,13 +230,15 @@ async function askRelays(session: ListSession): Promise<Reading> {
 
   try {
     await whileCurrent(session, settled);
-    const reason = problem();
+    const reason = isOutdated() ? null : problem();
     if (reason) fail(reason);
   } catch (err) {
     stop();
     throw err;
   }
-  return { answered, stop };
+  if (!isOutdated()) return { answered, isOutdated, stop };
+  stop();
+  return askRelays(session);
 }
 
 /** Read the newest copy from the relays into the session. Throws when they did
@@ -336,6 +339,7 @@ export async function changeList(session: ListSession, key: SavedKey, on: boolea
       // A signature can take minutes when the signer asks the person. If the
       // list was saved elsewhere meanwhile, start over on that copy.
       if (session.newest !== base) continue;
+      if (reading.isOutdated()) fail("Your relay list has just changed. Try again.");
 
       // Only to the relays that answered: another one may hold a copy that
       // this change never saw.

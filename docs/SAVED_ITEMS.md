@@ -48,7 +48,8 @@ Publishing replaces the whole event, so what a writer leaves out is erased, on
 every device.
 
 1. **Read right before writing**, from the person's own write relays and the
-   app relay, and start from the newest copy.
+   app relay, and start from the newest copy. Look up their relay list first:
+   one kept from last time may name relays they have left since.
 2. **Unknown is not empty.** No answer, a decryption that failed, or content
    that is not an array of tags means that the list is unknown. Do not publish.
    Without a copy to start from, "there is no list yet" needs an answer from

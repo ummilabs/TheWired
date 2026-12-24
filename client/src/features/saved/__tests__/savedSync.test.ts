@@ -289,15 +289,42 @@ describe("the relays", () => {
     await refusesInTime(() => changeList(session, note(1), true), "None of your own relays answered.");
   });
 
-  it("are waited for until login has found them", async () => {
+  it.each([
+    ["none", []],
+    ["those of last time", [{ url: OWN2, mode: "read+write" as const }]],
+  ])("are waited for until login has looked for them, with %s known", async (_which, entries) => {
     vi.useFakeTimers();
     signIn();
+    store.dispatch(setRelayList({ entries, createdAt: 0 })); // as login loads it from this computer
     const run = changeList(session, note(1), true);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(fake.asked).toEqual([]);
     relayList(OWN);
     await run;
     expect(published().to).toEqual([APP, OWN]);
+  });
+
+  it("are asked again, without waiting for the old ones, when the person's list of them changes", async () => {
+    vi.useFakeTimers();
+    fake.relays = { [OWN]: { answers: false }, [OWN2]: { list: makeList([["e", id(1)]]) } };
+    relayList(OWN);
+    const run = changeList(session, note(2), true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    relayList(OWN2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fake.asked).toEqual([[APP, OWN], [APP, OWN2]]);
+    await run;
+    expect(published()).toMatchObject({ to: [APP, OWN2], privateTags: [["e", id(1)], ["e", id(2)]] });
+  });
+
+  it("must still be the person's when the change is signed", async () => {
+    relayList(OWN);
+    fake.relays[OWN2] = { list: makeList([["e", id(1)]]) };
+    fake.beforeSign = () => relayList(OWN, OWN2);
+    await refuses(changeList(session, note(2), true), "Your relay list has just changed. Try again.");
+    fake.beforeSign = null;
+    await changeList(session, note(2), true);
+    expect(published().privateTags).toEqual([["e", id(1)], ["e", id(2)]]);
   });
 
   it("leave the list alone when login does not find them", async () => {
