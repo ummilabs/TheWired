@@ -788,11 +788,7 @@ Full NIP-57 flow per track:
 4. Send to artist's lnurl callback with `nostr` query param
 5. Receive bolt11 invoice, pay via NIP-47 NWC or external wallet
 6. Artist's lnurl server publishes kind:9735 zap receipt
-7. Backend `relayIngester` picks up receipt, updates Redis zap counters
-
-**Redis Keys:**
-- `zap_total:a:31683:<pubkey>:<d-tag>` -- sum of sats
-- `zap_count:a:31683:<pubkey>:<d-tag>` -- number of zaps
+7. The receipt reaches our relay: the backend notifies the artist, and the rankings (§9) count it
 
 ---
 
@@ -975,13 +971,15 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `moderationService` | Ban/mute/kick, active-ban/mute queries |
 | `permissionService` | RBAC checks (bans → auto-deny all, mutes → auto-deny SEND_MESSAGES, then roles) |
 | `inviteService` | Invite code lifecycle (create, validate, redeem) |
-| `searchService` | Meilisearch index management and query execution (events, profiles, tracks, albums) |
-| `feedService` | Feed composition from precomputed Redis sorted sets, follow-graph personalization |
-| `discoveryService` | Listed spaces, featured, categories, listing request lifecycle, relay directory |
+| `searchService` | Search of posts, people and music |
+| `eventSearchIndex` | The public `events` search index: what goes in and out, and search answers read back from `relay.events` |
+| `spaceSearch` | The search index of listed spaces |
+| `engagement` | What people did lately (zaps, comments, reposts, reactions, plays), as the rankings count it |
+| `feedService` | Trending posts per kind, follow-graph personalization |
+| `discoveryService` | Listed spaces, featured, categories, listing request lifecycle, space scores |
 | `pushService` | Push notification delivery (VAPID) |
 | `notificationEnqueue` | Notification queue writer used by `relayIngester` |
 | `analyticsService` | Event counting, engagement tracking |
-| `spamService` | Reputation scoring, rate anomaly detection (stub -- full model TODO) |
 | `contentService` | Upload handling, file metadata management |
 | `musicService` | Audio/cover upload with MIME validation, SHA-256, Blossom-backed storage |
 | `revisionService` | Track revision history, snapshot/rollback |
@@ -993,19 +991,20 @@ Single Node.js/Fastify service (`@thewired/backend`) that handles all API logic,
 | `relayRegistrationService` | Decentralized-space relay registry, desired-set reconciliation |
 | `cloudflareTunnelService` | Cloudflare API: create tunnel + CNAME, manage connector secrets |
 
-**Background Workers (7 workers + `ingestHandlers`):**
+**Background Workers:**
 
 > **Architecture change (v0.5+):** the single `relayIngester` worker was generalized into **`relayConnectionManager`** (manages WebSocket connections to N relays — the platform relay plus every registered decentralized-space relay) plus **`ingestHandlers`** (the per-kind indexing logic, extracted so it can run against any source connection). The indexing behavior below is unchanged; it just runs per-relay now with a desired-set diff, per-relay collapse, SSRF guard, rate cap, and an `allowedSpaceIds` h-tag guard.
 
 | Worker | Schedule/Trigger | Purpose |
 |--------|-----------------|---------|
-| `relayConnectionManager` + `ingestHandlers` | Continuous (WebSocket, multi-relay) | Subscribes to kinds 0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 across all connected relays. Indexes profiles into `cached_profiles` + Meilisearch, tracks space activity + member engagement, updates Redis zap counters, manages space membership, syncs group metadata, indexes music tracks/albums into Meilisearch. `ingestion_tier` (none → discovery → full) bounds how much each decentralized relay costs. Tracks `since` for reconnect. |
+| `relayConnectionManager` + `ingestHandlers` | Continuous (WebSocket, multi-relay) | Subscribes to `OWN_RELAY_INGEST_KINDS` on our own relay, and to the registered spaces' chat and metadata on the others. Indexes profiles into `cached_profiles` + Meilisearch and public posts into Meilisearch, tracks space activity + member engagement, manages space membership, syncs group metadata, indexes music tracks/albums into Meilisearch. `ingestion_tier` (none → discovery → full) bounds how much each decentralized relay costs. Tracks `since` for reconnect. |
 | `transcodeWorker` | Queue-driven | Transcodes uploaded media (HLS variants); gated by `TRANSCODE_WORKER`/`TRANSCODE_ENQUEUE` env flags. |
-| `trendingComputer` | Every 5 minutes | Scores events using `(zap_count*10 + reaction_count*3 + view_count + comment_count*5 + log2(zap_sats)*2) * time_decay`. 4 periods (1h/6h/24h/7d), top 100 per period to `trending_snapshots` + Redis sorted sets. Includes music kinds 31683/33123 → `trending:music:tracks` and `trending:music:albums`. |
+| `trendingComputer` | Every 30 minutes | What trends (§9): the top 100 of each kind of post (notes, articles, pictures and videos, tracks, albums) by what people did in the last 24 hours. Writes `trending_snapshots`, and the music lists to Redis. |
+| `searchIndexSweep` | Every 24 hours | Holds the `events` search index against `relay.events`: takes out documents of posts that were replaced, deleted, have expired or are not public, adds posts that have none. Small steps, each decided from the two stores as they are, so it can stop anywhere. |
 | `profileRefresher` | Every hour | Finds profiles with `fetched_at > 24h` (limit 50), batch-fetches kind:0 from relay, upserts into `cached_profiles` + Meilisearch. |
 | `notificationDispatcher` | Every 30 seconds | Queries unsent `notification_queue` (limit 100), sends via `web-push` with VAPID, removes 410 Gone subscriptions. |
 | `analyticsAggregator` | Every 24 hours | Aggregates yesterday's relay events by space into `space_activity_daily`. Rolls up per-member engagement. Updates `spaces.messages_last_24h` and `active_members_24h`. |
-| `discoveryScoreComputer` | Every 15 minutes | Computes `discovery_score = members*2 + active24h*5 + messages24h + recency_boost` for listed spaces. Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). |
+| `discoveryScoreComputer` | Every 15 minutes | Counts each space's zaps of the last 24 hours and scores the listed spaces (§9). Auto-delists inactive spaces (0 msgs, 0 active, <3 members, listed 30+ days). Keeps the search index of listed spaces. |
 
 ### 7.4 PostgreSQL Schema Design
 
@@ -1047,7 +1046,6 @@ app.music_proposals         -- Draft proposed edits pending approval
 app.saved_album_versions    -- Fan's saved version per track/project + newest seen (update detection)
 app.music_plays             -- Per-user listening history
 app.listing_requests        -- Space listing request queue for /discover
-app.relay_directory         -- NIP-66/NIP-11 relay metadata (name, NIPs, RTT, user_count)
 app.onboarding_state        -- Profile wizard completion + app tour progress
 app.nip05_identities        -- NIP-05 names (one per pubkey, no domain column): valid on every `NIP05_DOMAINS` host (thewired.app, soot.win), served via `.well-known/nostr.json`
 app.blossom_blobs           -- Content-addressed blob metadata (sha256, owner pubkey, visibility, mime_type, size)
@@ -1070,11 +1068,8 @@ Redis 7 serves two distinct roles:
 - `rate:{pubkey}:search` -- Sliding window counter (10/min)
 
 **Backend (caching and precomputed data):**
-- `trending:reels` / `trending:tracks` / `trending:longform` -- Sorted sets (ZSET)
-- `trending:music:tracks` / `trending:music:albums` -- Music trending sorted sets (ZSET)
-- `personalized:{pubkey}:reels` -- Sorted set, 1hr TTL
-- `featured:artists` -- Sorted set
-- `view_count:{event_id}` / `zap_total:{event_id}` / `zap_count:{event_id}` -- Counters
+- `trending:music:tracks` / `trending:music:albums` / `trending:music:tracks:genre:{genre}` -- What trends in music, sorted sets (ZSET) of event ids
+- `personalized:{pubkey}:feed` -- Sorted set, 1hr TTL
 - `profile:{pubkey}` -- Cached profile JSON, 1hr TTL
 - `space:directory` -- Cached space listings
 
@@ -1082,7 +1077,9 @@ Redis 7 serves two distinct roles:
 
 Meilisearch v1.6 provides full-text search for the API layer:
 
-- **Indexes:** events, profiles, tracks, albums
+- **Indexes:** events, profiles, tracks, albums, spaces
+- **`events` index:** public notes, articles, pictures, videos and playlists. A document is keyed by the event id, or for an addressable event by its address, so a new version takes the place of the old one (`lib/eventSearchDoc.ts`). It only names an event: the answer is read from `relay.events` through the public gate, so a document that lags behind cannot show a deleted or private post
+- **`spaces` index:** name, tags and description of listed spaces. It proposes ids, `app.spaces` decides what is shown
 - **`tracks` index:** searchable (title, artist, genre), filterable (pubkey, genre), sortable (created_at)
 - **`albums` index:** searchable (title, artist, genre), filterable (pubkey, genre), sortable (created_at)
 - **Boosting:** `title` > `artist_name` > `genre` > `content`
@@ -1096,7 +1093,7 @@ Meilisearch v1.6 provides full-text search for the API layer:
 - `nostr.ts` -- Nostr event types, unsigned events, filters, event kind constants
 - `space.ts` -- Space, channel, member types
 - `profile.ts` -- Profile types
-- `api.ts` -- API request/response DTOs (includes `TrendingMusicParams`)
+- `api.ts` -- API request/response DTOs
 - `permissions.ts` -- RBAC permission and role types
 - `music.ts` -- Music upload/search DTOs (`MusicUploadResponse`, `MusicSearchResult`)
 
@@ -1159,12 +1156,11 @@ Two independent real-time paths:
 
 ## 7.10 Discover Subsystem
 
-A directory of public spaces, relays, and communities surfaced via `/discover`.
+A directory of public spaces, music, posts and people surfaced via `/discover`.
 
 **Backend:**
 - `app.listing_requests`: admins submit listing requests with category + tags
 - `app.space_categories`: 11 seeded categories with counts
-- `app.relay_directory`: NIP-66 monitor data + NIP-11 probes (worker TODO)
 - `spaces.listed`, `spaces.listed_at`, `spaces.discovery_score` columns added
 - Auto-approve path: 20+ members AND 7+ days old. Manual review queue otherwise. `ADMIN_PUBKEYS` bypasses.
 - `discoveryScoreComputer` worker (every 15 min) recomputes scores and auto-delists (0 messages, 0 active, <3 members, listed 30+ days ago)
@@ -1174,13 +1170,12 @@ A directory of public spaces, relays, and communities surfaced via `/discover`.
 GET    /discovery/spaces                  # Browse listed spaces (?category &tag &search &sort)
 GET    /discovery/spaces/featured         # Editorial featured list
 GET    /discovery/categories              # Category list with space counts
-GET    /discovery/relays                  # Relay directory (?nip filter)
 POST   /discovery/listing-requests        # Admin submits listing
 GET    /discovery/listing-requests        # Pending queue (admin only)
 PATCH  /discovery/listing-requests/:id    # Approve/reject
 ```
 
-**Client:** Four tabs (Spaces/Relays/Communities/People) in `features/discover/DiscoverPage.tsx`. Spaces tab has featured horizontal scroll + trending grid + category chips + search + paginate. Relays tab is a grid. Communities and People tabs are TODO (read directly from NIP-72 kind:34550 and NIP-51 kind:39089 on bootstrap relays).
+**Client:** Four segments (Spaces, Music, Posts, People) in `features/discover/DiscoverPage.tsx`, sharing one search field. Music and Posts head a list "Trending" only for what people engaged with; the newest entries below it are "Recent". Posts (notes, articles, pictures and videos) go through the event pipeline, signature check included, before they are shown. Communities (NIP-72 kind:34550) are TODO.
 
 ## 7.11 Feed (Virtual Space)
 
@@ -1234,30 +1229,32 @@ For **addressable events** (30000-39999): compare `created_at`, only store the l
 
 ### Trending Algorithm
 
-Computed by the `trendingComputer` background worker every 5 minutes. Scores events from the last 7 days. Writes to Redis sorted sets (`trending:reels`, `trending:tracks`, `trending:longform`).
+Computed by the `trendingComputer` background worker every 30 minutes, one list per kind of post, from what people did in the last 24 hours. The numbers are in `lib/ranking/params.ts` and nowhere else; the reasons are in [RANKING_ANALYSIS.md](./docs/RANKING_ANALYSIS.md) §1.
 
 **Trending Score:**
 ```
-score = (zap_count * 10 + reaction_count * 3 + view_count * 1 + comment_count * 5
-         + log2(zap_sats) * 2) * time_decay(created_at)
+points = 10*√zappers + 5*√commenters + 4*√reposters + 3*√reactors + 2*√listeners
+         + log2(1 + sats / 21)
 
-time_decay(t) = 1 / (1 + hours_since(t) / 24)^1.5
+score  = points / (1 + hours_since(created_at) / 24)^1.5
 ```
+
+Each number counts people, not events: accounts the relay has known for 72 hours, not suspended, and never the author. An author has at most five posts in a list, each worth less than the one before. When little happened, the newest posts fill the list up, marked `engaged: false`.
+
+Listed spaces are scored in the same way every 15 minutes (`lib/ranking/spaces.ts`): members, active members, messages, people who zapped, sats, and how new the space is, without anybody who is banned from it.
 
 ### Personalized Feed
 
 Computed on demand by `feedService`, cached 1 hour in Redis. Based on follow graph (1 hop), social boost multipliers (6x for follows, 3x for follow-of-follows), mute list exclusion. Falls back to trending if insufficient data.
 
 **Redis Keys:**
-- `trending:reels` / `trending:tracks` / `trending:longform` -- ZSET
-- `trending:music:tracks` / `trending:music:albums` -- ZSET (music-specific trending)
-- `personalized:{pubkey}:reels` -- ZSET, 1hr TTL
-- `featured:artists` -- ZSET
+- `trending:music:tracks` / `trending:music:albums` / `trending:music:tracks:genre:{genre}` -- ZSET
+- `personalized:{pubkey}:feed` -- ZSET, 1hr TTL
 
 ### Search
 
 Two complementary search paths:
-1. **API search:** Client -> Gateway -> Fastify -> Meilisearch (full-text, typo-tolerant, fast)
+1. **API search:** Client -> Gateway -> Fastify -> Meilisearch (full-text, typo-tolerant, fast). `GET /search?type=note|article|media` answers whole events, which the client verifies
 2. **Relay NIP-50 search:** Client -> Rust Relay -> PostgreSQL tsvector (protocol-native, for relay-level queries)
 
 Results can be merged and deduplicated by event ID on the client.
@@ -1420,8 +1417,8 @@ SAT balance: NIP-47 `get_balance` every 60 seconds.
 - Docker Compose for local development (postgres, redis, meilisearch, relay, backend, gateway)
 - `@ishtarservices/shared-types` package for shared TypeScript types
 - RBAC enforcement on write routes (CREATE_INVITES, PIN_MESSAGES, MANAGE_MESSAGES)
-- `relayIngester` worker: full indexing pipeline for kind:0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 into PostgreSQL + Redis counters + Meilisearch
-- `trendingComputer` worker: engagement scoring with time decay across 4 periods (1h/6h/24h/7d), Redis sorted sets
+- `relayIngester` worker: full indexing pipeline for kind:0/1/7/9/22/30023/34236/9735/9021/9022/39000/31683/33123/30119 into PostgreSQL + Meilisearch
+- `trendingComputer` worker: what people engaged with in the last 24 hours, one list per kind of post
 - `profileRefresher` worker: stale profile re-fetch (>24h) from relay, Meilisearch sync
 - `notificationDispatcher` worker: WebPush delivery with VAPID auth, expired subscription cleanup
 - `analyticsAggregator` worker: daily rollup of space activity and per-member engagement
@@ -1526,7 +1523,7 @@ Per-user recommendations based on listening history, genre preferences, and soci
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 
-- `/discover` page with Spaces/Relays/Communities/People tabs (Spaces + Relays fully wired)
+- `/discover` page with Spaces, Music, Posts and People segments
 - Listing request flow, category browse, auto-approve + admin bypass
 - `discoveryScoreComputer` worker with auto-delist
 - Profile wizard, app tour, welcome checklist
@@ -1594,7 +1591,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
 - People tab (starter packs kind:39089 + 2-hop suggested follows)
 - "Friends Are In" section (spaces where your follows are members)
 - Command Palette (Cmd+K) with spaces/channels/people/actions
-- Trending/personalized feed UI (backend endpoints already exist)
+- Personalized feed UI (the backend endpoint already exists)
 - Search UI unified local + Meilisearch API + NIP-50 federated
 - NIP-77 Negentropy sync for efficient reconnection
 - NIP-53 live streaming + live chat UI
@@ -1608,10 +1605,8 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
 - Responsive/narrow adaptations, animation polish
 
 **Backend:**
-- `relayDirectoryWorker` (NIP-66 ingestion + NIP-11 probing)
-- `ingestHandlers` extensions for kind:10002 (relay user counts) + kind:34550 (communities)
-- Meilisearch spaces index (replace SQL `ILIKE`)
-- `spamService` full reputation model + rate anomaly detection
+- `ingestHandlers` extension for kind:34550 (communities)
+- Rate anomaly detection
 - Meilisearch search ranking / boosting tuning
 - Monitoring (Prometheus + Grafana)
 
@@ -1731,7 +1726,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `client/src/features/music/MusicRouter.tsx` | Keep-alive router for all music views. |
 | `client/src/features/voice/VoiceChannel.tsx` | LiveKit voice/video channel UI. |
 | `client/src/features/calling/CallController.tsx` | 1:1 DM call state machine. |
-| `client/src/features/discover/DiscoverPage.tsx` | Spaces/Relays/Communities/People browser. |
+| `client/src/features/discover/DiscoverPage.tsx` | Spaces, Music, Posts and People, with one search. |
 | `client/src/features/listenTogether/listenTogetherMiddleware.ts` | Synced playback session coordination. |
 | `client/src/features/onboarding/ProfileWizard.tsx` + `AppTour.tsx` | First-run flow. |
 | `client/src/features/ai/engine/{llmManager,streamRunner}.ts` | AI engine: provider singleton + streaming/tool loop. |
@@ -1746,9 +1741,9 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 | `services/backend/src/workers/relayConnectionManager.ts` + `ingestHandlers.ts` | Multi-relay WebSocket bridge + per-kind indexing (replaced `relayIngester`). |
 | `services/backend/src/services/{relayRegistration,cloudflareTunnel}Service.ts` | Decentralized-space relay registry + Cloudflare tunnel provisioning. |
 | `client/src-tauri/src/{relay,tunnel,cloudflared}.rs` | Embedded relay + Cloudflare tunnel native commands. |
-| `services/backend/src/workers/trendingComputer.ts` + `discoveryScoreComputer.ts` | Ranking pipelines. |
+| `services/backend/src/workers/trendingComputer.ts` + `discoveryScoreComputer.ts` | Ranking pipelines; the numbers are in `lib/ranking/params.ts`. |
 | `services/backend/src/services/musicService.ts` | Audio/cover upload with MIME validation, SHA-256, Blossom-backed. |
-| `services/backend/src/services/discoveryService.ts` | Listing lifecycle, category/tag browse, relay directory. |
+| `services/backend/src/services/discoveryService.ts` | Listing lifecycle, category/tag browse, space scores. |
 | `services/backend/src/services/livekitService.ts` | LiveKit JWT minting. |
 | `services/backend/src/routes/blossom.ts` | BUD-01/02/06/11 blob endpoints. |
 | `services/backend/src/db/schema/` | Drizzle ORM schema for the `app` PostgreSQL schema (20 tables). |

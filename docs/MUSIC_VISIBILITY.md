@@ -73,9 +73,10 @@ Implementation notes:
   blank browse/search; already-indexed clips are purged by
   `POST /music/rebuild-counts` (admin), which also resets genre/tag counts to
   listed-only.
-- **Postgres surfaces** (trending computer, `getListedSpaceMusic`,
-  `fetchPublicCatalogByPubkey`) add `NOT (tags @> '[["catalog","none"]]'::jsonb)`;
-  the relay's GIN index on `tags` covers it. No relay column.
+- **Postgres surfaces** (`getListedSpaceMusic`, `fetchPublicCatalogByPubkey`)
+  add `NOT (tags @> '[["catalog","none"]]'::jsonb)`; the relay's GIN index on
+  `tags` covers it. No relay column. The trending computer checks the events it
+  chose with `isListedPublicMusic`.
 - **Republishing must preserve the tag.** Any client that rebuilds a track from
   parsed fields (desktop edit / replace-audio / move / duplicate) threads
   `inCatalog` through, or an edit silently re-lists the clip.
@@ -203,7 +204,7 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/access` | `{gated:false}` | token minted for authorized viewers only, and only when the blob layer would serve that viewer the sha (see §Blob protection — an author cannot mint for a sha they did not upload) | same | `{gated:false}` |
 | `GET /music/insights/*` | 200 | 404 unless member/author/grantee; **404 when no current event exists** (fail closed) | 404 unless author/grantee | 200 |
 | `GET /music/revisions/*` | 200 | gated by the **current** version like `/music/resolve`: 404 unless member/author/grantee, 404 when no current event | same | 200 |
-| `GET /search` (events index: 1/9/22/30023/34236/30119) | indexed | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
+| `GET /search` (events index: 1/20/21/22/30023/34235/34236/30119) | indexed; every answer is read from `relay.events` through the same gate | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
 | Blossom `GET /list/:pubkey` | owner-only (NIP-98 pubkey must equal `:pubkey`); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
 | OG share pages (`thewired.app/music/*`) | full metadata | generic branded page — **no metadata, indistinguishable from a missing slug** | same | track page: full metadata; **absent from the catalog page** |

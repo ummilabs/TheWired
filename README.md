@@ -296,7 +296,7 @@ TheWiredV1/
 │   │   │   ├── ai/                # Toggleable AI assistant: chat, multi-provider LLM, gated tools, artifacts
 │   │   │   ├── calling/           # 1:1 DM calls over a private LiveKit room (invite, controller, ringtone; frame E2EE)
 │   │   │   ├── chat/              # Kind:9 real-time chat, edits, context menu, GIFs, emoji
-│   │   │   ├── discover/          # /discover page: Spaces, Music, People segments + space preview panel
+│   │   │   ├── discover/          # /discover page: Spaces, Music, Posts, People segments + space preview panel
 │   │   │   ├── dm/                # NIP-17 encrypted DMs + group rooms, contacts, typing/receipts, friend list
 │   │   │   ├── emoji/             # Emoji picker, custom emoji sets
 │   │   │   ├── friends/           # Friends Feed virtual space (follow list aggregation, feed prefs)
@@ -539,7 +539,7 @@ Custom relay, backend API, gateway, infrastructure.
 - RBAC permission system with enforcement on write routes (invites, content, push)
 - Space directory with pagination, invite system, push notification infrastructure
 - `relayIngester` worker: full event indexing pipeline (profiles, chat, reactions, zaps, memberships, group metadata) into PostgreSQL + Redis + Meilisearch
-- `trendingComputer` worker: engagement scoring (zaps, reactions, views, comments, time decay) across 4 periods (1h/6h/24h/7d)
+- `trendingComputer` worker: what people engaged with in the last 24 hours (zaps, comments, reposts, reactions, plays, time decay), one list per kind of post
 - `profileRefresher` worker: stale profile re-fetch from relay every hour
 - `notificationDispatcher` worker: WebPush delivery with VAPID auth
 - `analyticsAggregator` worker: daily rollup of space activity and member engagement
@@ -696,13 +696,13 @@ Content-addressed decentralized file storage built into the Fastify backend.
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 
 **Discover page (`/discover`):**
-- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated.
+- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated. **Posts** (notes, articles, pictures and videos) came later as a fourth segment.
 - Featured spaces (horizontal scroll), trending section, category chip filter, browse-all with search
-- `app.listing_requests`, `app.space_categories` (11 seeded), `app.relay_directory` tables
-- `discoveryService`: browse, featured, categories, listing submission/review, relay directory
-- `discoveryScoreComputer` worker (every 15 min): `members*2 + active24h*5 + messages24h + recency` scoring, auto-delist inactive spaces
+- `app.listing_requests`, `app.space_categories` (11 seeded) tables
+- `discoveryService`: browse, featured, categories, listing submission/review
+- `discoveryScoreComputer` worker (every 15 min): scores spaces by members, activity, zaps and age (`lib/ranking/`), auto-delist inactive spaces
 - `ADMIN_PUBKEYS` bypass, `MIN_LISTING_MEMBERS=5`, auto-approve path for 20+ members & 7+ days
-- `GET /discovery/spaces|spaces/featured|categories|relays`, `POST/PATCH /discovery/listing-requests`
+- `GET /discovery/spaces|spaces/featured|categories`, `POST/PATCH /discovery/listing-requests`
 
 **Onboarding:**
 - `ProfileWizard` (display name, about, picture)
@@ -837,16 +837,14 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Partial**
 - **Join from Discover:** only from the preview panel; list rows have no Join button or joined badge
 - **People segment:** NIP-05 browse, search and follow. No starter packs (kind:39089) or 2-hop follow suggestions.
-- **Trending / personalized feeds:** music trending has UI; the generic `/feeds/trending` and `/feeds/personalized` endpoints have none
+- **Trending / personalized feeds:** trending has UI for music and posts; the `/feeds/personalized` endpoint has none
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
 - **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
 - **NIP-53:** live chat runs inside voice/video channels; there's no live-stream channel or player UI
 
 **Not started**
-- **Meilisearch spaces index:** space search still uses SQL `ILIKE`
-- **Relay directory worker:** NIP-66 monitor ingestion + NIP-11 probing (the table and read route exist; nothing writes to them)
-- **`ingestHandlers`** for kind:10002 (relay usage counts) and kind:34550 (communities)
+- **`ingestHandlers`** for kind:34550 (communities)
 - **Communities:** NIP-72 moderated communities
 - **"Friends Are In":** spaces your follows are members of
 - **Command palette (Cmd+K):** global search overlay
@@ -869,7 +867,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **NIP-89 app handler registration**
 - **Plugin/extension API**
 - **Monitoring** (Prometheus + Grafana; today there are only health endpoints)
-- **`spamService` reputation model** (the table and service exist with no callers) and rate anomaly detection
+- **Rate anomaly detection**
 
 ## License
 

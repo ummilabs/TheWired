@@ -146,12 +146,14 @@ cd client/src-tauri && cargo build   # Build Rust binary
 ## Backend Structure (`services/backend/src/`)
 
 - `routes/` -- Fastify route handlers (spaces, channels, roles, members, moderation, permissions, invites, search, feeds, discovery, push, notifications, analytics, insights, content, profiles, music, proposals, revisions, onboarding, nip05, blossom, gif, voice, **spaceRelays, relayTunnels**, hls, **wellKnown** (mobile universal-links AASA/assetlinks), **linkPreview** (OG share pages for thewired.app/music/* + /profile/*), health)
-- `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, spam, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
-- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `transcodeWorker`.
+- `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
+- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `searchIndexSweep`, `transcodeWorker`.
 - `db/schema/` -- Drizzle ORM table definitions (in `app` PostgreSQL schema)
 - `db/migrations/` -- SQL migrations (currently through `0039`)
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler
 - `lib/` -- Redis client, Meilisearch client, Nostr event verifier, `relayUrlGuard` (SSRF guard for BYO relays)
+- **Post and space search answers come from the tables, never from the index.** A hit only names an event or a space; what is shown is read from `relay.events` through the public gate (`services/eventSearchIndex.ts`) or from `app.spaces` (`services/spaceSearch.ts`). Documents of the public `events` index are built only in `lib/eventSearchDoc.ts`. Do not add a searchable or filterable attribute to an index that has data: the engine then indexes all of it again in one job.
+- **Rankings count people, not events.** What people did, and who counts, is read in `services/engagement.ts` (`notSuspended`, `notBanned`, accounts the relay has known for a while); every number is in `lib/ranking/params.ts`. A list the client heads "Trending" holds only what people engaged with (`engaged` in the answer); what fills it up goes under "Recent".
 
 ## Gateway Structure (`services/gateway/internal/`)
 

@@ -1,9 +1,10 @@
 /**
  * What a zap receipt (kind 9735) says that its payer signed. Anyone can publish
- * a receipt naming any payer, target and amount, so the rankings read none of
- * the receipt's own words: the payer, the target and the amount come from the
- * payer's request (kind 9734) inside it. Pure; the caller checks the request's
- * signature, which costs far more than everything here.
+ * a receipt naming any payer, target and amount, so the rankings go by the
+ * payer's request (kind 9734) inside it: it names the payer and the target, and
+ * the invoice has to be for the amount it asks for (nostr/zapAmount.ts). Pure;
+ * the caller checks the request's signature, which costs far more than
+ * everything here.
  */
 import { parseZapSats } from "../nostr/zapAmount.js";
 
