@@ -563,6 +563,8 @@ export const notificationSlice = createSlice({
         // so a backlog does not list one row per reaction.
         const i = state.notifications.findIndex((n) => n.groupKey === next.groupKey && !!n.read === !!next.read);
         if (i >= 0) {
+          // One person who asks again is still one request, announced already.
+          if (next.type === "friend_request") return rememberDismissed(state, [next.id]);
           const group = state.notifications[i];
           const folded = foldInto(group, next);
           // Ids that no longer fit in the entry are still known.

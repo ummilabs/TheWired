@@ -1,5 +1,6 @@
 import { createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
 import { summarizeContent } from "../../lib/content/contentPreview";
+import { login } from "./identitySlice";
 import {
   emptyDMReadState,
   mergeDMReadState,
@@ -174,6 +175,8 @@ export function conversationExpireAfter(flags: DMFlags, conversationId: string):
 export { MUTED_FOREVER };
 
 interface DMState {
+  /** Who is signed in: tells my messages from other people's. */
+  myPubkey: string | null;
   contacts: DMContact[];
   messages: Record<string, DMMessage[]>;
   activeConversation: string | null;
@@ -199,6 +202,7 @@ interface DMState {
 }
 
 const initialState: DMState = {
+  myPubkey: null,
   contacts: [],
   messages: {},
   activeConversation: null,
@@ -227,20 +231,30 @@ function findAnchor(state: DMState, partnerPubkey: string, anchor: string): DMMe
 }
 
 /** Is this somebody else's message, newer than the read cursor? */
-function isUnread(state: DMState, conversationId: string, m: DMMessage, myPubkey: string): boolean {
+function isUnread(state: DMState, conversationId: string, m: DMMessage, myPubkey: string | null): boolean {
   return m.senderPubkey !== myPubkey && m.createdAt > (state.lastReadTimestamps[conversationId] ?? 0);
+}
+
+/** A conversation counts no more than the messages that are here and unread. */
+function capUnread(state: DMState, contact: DMContact, msgs: DMMessage[], myPubkey: string | null): void {
+  if (!contact.unreadCount) return;
+  const unread = msgs.filter((m) => isUnread(state, contact.pubkey, m, myPubkey)).length;
+  contact.unreadCount = Math.min(contact.unreadCount, unread);
 }
 
 /** All that is in this conversation has been seen: nothing is unread, and the
  *  read cursor covers it. */
 function markAllRead(state: DMState, id: string): void {
   const contact = state.contacts.find((c) => c.pubkey === id);
-  // The newest message's own time, not the clock: what arrives late, or comes
-  // from a device with a slow clock, is still newer than the cursor. A date
-  // further ahead than clocks drift is made up, and must not mark what follows
-  // it as read.
-  const msgs = state.messages[id];
-  const newest = msgs?.[msgs.length - 1]?.createdAt ?? 0;
+  // The time of the newest message somebody else wrote: my own says nothing
+  // about what I have seen. And not the clock: what arrives late, or comes from
+  // a device with a slow clock, is still newer than the cursor. A date further
+  // ahead than clocks drift is made up, and must not mark what follows it as
+  // read.
+  const msgs = state.messages[id] ?? [];
+  let i = msgs.length - 1;
+  while (i >= 0 && msgs[i].senderPubkey === state.myPubkey) i--;
+  const newest = msgs[i]?.createdAt ?? 0;
   const now = Math.floor(Date.now() / 1000);
   const at = newest <= now + CLOCK_SKEW_SEC ? newest : now;
   const moves = at > (state.lastReadTimestamps[id] ?? 0);
@@ -257,6 +271,17 @@ function dropUnsent(msg: DMMessage, by: Pick<DMUnsentChange, "type" | "emoji">):
   else delete msg.unsent;
 }
 
+/** An attempt to send a change got its answer. One that a newer attempt has
+ *  replaced is no longer listed: its answer says nothing. */
+function settleChange(state: DMState, partnerPubkey: string, rumorId: string, wrapId: string, ok: boolean): void {
+  const msg = findAnchor(state, partnerPubkey, rumorId);
+  const change = msg?.unsent?.find((c) => c.wrapId === wrapId);
+  if (!msg || !change) return;
+  if (ok) dropUnsent(msg, change);
+  else change.failed = true;
+  state.mutationCounter += 1;
+}
+
 /** Record a gift-wrap id as processed. Returns false if it was already seen
  *  (so edit/delete wraps — like messages — apply at most once). Bounded-eviction
  *  mirrors addDMMessage. */
@@ -269,6 +294,14 @@ function markWrapProcessed(state: DMState, wrapId: string): boolean {
     for (const id of evicted) delete state.processedWrapIdSet[id];
   }
   return true;
+}
+
+/** Is this change to a message seen for the first time? A relay that gives one
+ *  of ours back has stored it, so it was sent: like a message (addDMMessage). */
+function isNewChange(state: DMState, c: { partnerPubkey: string; rumorId: string; wrapId?: string }): boolean {
+  if (!c.wrapId || markWrapProcessed(state, c.wrapId)) return true;
+  settleChange(state, c.partnerPubkey, c.rumorId, c.wrapId, true);
+  return false;
 }
 
 /** Apply one reaction add/remove to a message. Returns whether anything changed.
@@ -382,11 +415,9 @@ function handleDMReaction(
   },
   remove: boolean,
 ): void {
-  const { partnerPubkey, rumorId, reactorPubkey, wrapId } = payload;
+  const { partnerPubkey, rumorId, reactorPubkey } = payload;
   const emoji = payload.emoji.trim();
-  if (!emoji) return;
-  // Dedup the reaction wrap (no-op on the self-wrap echo of an optimistic react).
-  if (wrapId && !markWrapProcessed(state, wrapId)) return;
+  if (!emoji || !isNewChange(state, payload)) return;
 
   const msg = findAnchor(state, partnerPubkey, rumorId);
   if (!msg) {
@@ -597,9 +628,8 @@ export const dmSlice = createSlice({
         expiresAt?: number;
       }>,
     ) {
-      const { partnerPubkey, rumorId, newContent, editedAt, senderPubkey, wrapId, expiresAt } = action.payload;
-      // Dedup the edit wrap (no-op on the self-wrap echo of an optimistic edit).
-      if (wrapId && !markWrapProcessed(state, wrapId)) return;
+      const { partnerPubkey, rumorId, newContent, editedAt, senderPubkey, expiresAt } = action.payload;
+      if (!isNewChange(state, action.payload)) return;
 
       const msg = findAnchor(state, partnerPubkey, rumorId);
       if (!msg) {
@@ -626,8 +656,8 @@ export const dmSlice = createSlice({
         wrapId?: string;
       }>,
     ) {
-      const { partnerPubkey, rumorId, senderPubkey, wrapId } = action.payload;
-      if (wrapId && !markWrapProcessed(state, wrapId)) return;
+      const { partnerPubkey, rumorId, senderPubkey } = action.payload;
+      if (!isNewChange(state, action.payload)) return;
 
       const msg = findAnchor(state, partnerPubkey, rumorId);
       if (!msg) {
@@ -724,10 +754,9 @@ export const dmSlice = createSlice({
       const merged = mergeDMReadState(flagsToRecord(state.flags, state.lastReadTimestamps), action.payload);
       state.lastReadTimestamps = merged.lastRead;
       state.flags = recordToFlags(merged);
-      for (const contact of state.contacts) {
-        const lastRead = state.lastReadTimestamps[contact.pubkey];
-        if (lastRead !== undefined && lastRead >= contact.lastMessageAt) contact.unreadCount = 0;
-      }
+      // The plain messages: a draft makes a proxy of each one that is read.
+      const { messages } = original(state)!;
+      for (const contact of state.contacts) capUnread(state, contact, messages[contact.pubkey] ?? [], state.myPubkey);
     },
 
     /** Pin / archive / mute (or undo) a conversation. `until` applies to mute
@@ -775,16 +804,10 @@ export const dmSlice = createSlice({
       state.mutationCounter += 1;
     },
 
-    /** The relays answered, or none did in time. An attempt that a newer one
-     *  has replaced is no longer listed: its answer says nothing. */
+    /** The relays answered, or none did in time. */
     dmChangeSettled(state, action: PayloadAction<{ partnerPubkey: string; rumorId: string; wrapId: string; ok: boolean }>) {
       const { partnerPubkey, rumorId, wrapId, ok } = action.payload;
-      const msg = findAnchor(state, partnerPubkey, rumorId);
-      const change = msg?.unsent?.find((c) => c.wrapId === wrapId);
-      if (!msg || !change) return;
-      if (ok) dropUnsent(msg, change);
-      else change.failed = true;
-      state.mutationCounter += 1;
+      settleChange(state, partnerPubkey, rumorId, wrapId, ok);
     },
 
     /** The recipient wrap was accepted by an inbox relay but not by the
@@ -838,10 +861,7 @@ export const dmSlice = createSlice({
         if (kept.length === msgs.length) continue;
         state.messages[id] = kept;
         const contact = refreshContactPreview(state, id);
-        if (contact) {
-          const unread = kept.filter((m) => isUnread(state, id, m, myPubkey)).length;
-          contact.unreadCount = Math.min(contact.unreadCount, unread);
-        }
+        if (contact) capUnread(state, contact, kept, myPubkey);
         state.mutationCounter += 1;
       }
       for (const [rumorId, parked] of Object.entries(pendingControl)) {
@@ -978,6 +998,11 @@ export const dmSlice = createSlice({
         }
       }
     },
+  },
+  extraReducers: (builder) => {
+    builder.addCase(login, (state, action) => {
+      state.myPubkey = action.payload.pubkey;
+    });
   },
 });
 

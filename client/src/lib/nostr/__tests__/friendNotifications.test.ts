@@ -15,7 +15,14 @@ vi.mock("@/features/notifications/osNotify", () => ({ showOsNotification: vi.fn(
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { declineFriendRequest } from "@/store/slices/friendRequestSlice";
-import { attentionOf, markNotificationToastShown, removeNotification } from "@/store/slices/notificationSlice";
+import {
+  attentionOf,
+  markAllNotificationsRead,
+  markNotificationToastShown,
+  removeNotification,
+  setPreferences,
+} from "@/store/slices/notificationSlice";
+import { showOsNotification } from "@/features/notifications/osNotify";
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
 
 const ME = "a".repeat(64);
@@ -49,6 +56,7 @@ const accept = (rumorId: string, opts?: Parameters<typeof arrive>[2]) => arrive(
 const bell = () => store.getState().notifications.notifications;
 
 beforeEach(() => {
+  vi.mocked(showOsNotification).mockClear();
   store.dispatch(resetAll());
   resetEventPipelineCaches();
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
@@ -67,13 +75,37 @@ describe("a friend request in the bell", () => {
     expect(bell()[0].read).toBeFalsy();
   });
 
-  it("keeps one entry for someone who asks again while the first is unread, and shows it again", async () => {
-    await request("r1", { at: NOW - 60, text: "hi" });
+  it("counts somebody who asks again and again once, and announces them once", async () => {
+    store.dispatch(setPreferences({ browserNotifications: true }));
+    await request("r0", { at: NOW - 60, text: "hi" });
     store.dispatch(markNotificationToastShown(bell()[0].id));
-    await request("r2", { text: "me again" });
+    for (let i = 1; i <= 30; i++) await request(`r${i}`, { at: NOW - 60 + i, text: `hi ${i}` });
 
     expect(bell()).toHaveLength(1);
-    expect(bell()[0]).toMatchObject({ body: "me again", toastShown: false });
+    expect(bell()[0]).toMatchObject({ toastShown: true });
+    expect(attentionOf(bell())).toEqual({ count: 1, quiet: false });
+    expect(showOsNotification).toHaveBeenCalledTimes(1);
+    // The request itself is the newest one.
+    expect(store.getState().friendRequests.requests).toMatchObject([{ pubkey: PEER, message: "hi 30" }]);
+  });
+
+  it("does not announce a request again that is still waiting for an answer, also after the bell was read", async () => {
+    await request("r1", { at: NOW - 60 });
+    store.dispatch(markAllNotificationsRead());
+    await request("r2");
+    expect(attentionOf(bell()).count).toBe(0);
+  });
+
+  it("is one entry, counted once, when they ask again after a no and the first was never looked at", async () => {
+    store.dispatch(setPreferences({ browserNotifications: true }));
+    await request("r1", { at: NOW - 60 });
+    store.dispatch(markNotificationToastShown(bell()[0].id));
+    store.dispatch(declineFriendRequest(PEER));
+    await request("r2");
+    expect(bell()).toHaveLength(1);
+    expect(bell()[0]).toMatchObject({ toastShown: true });
+    expect(attentionOf(bell()).count).toBe(1);
+    expect(showOsNotification).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the requests of two people apart", async () => {
