@@ -2,8 +2,9 @@
  * Tier 2 of the engine stack: the built-in engine (a `llama-server` the desktop
  * app downloads, starts and supervises — see `src-tauri/src/llm.rs`).
  *
- * This module is the only caller of the `llm_*` IPC commands. It mirrors what
- * the native side reports into `aiSlice.managed` (non-secret display state) and
+ * This module is the only caller of the `llm_*` IPC commands that run the
+ * engine; requests to it go through `ipcFetch.ts`. It mirrors what the native
+ * side reports into `aiSlice.managed` (non-secret display state) and
  * registers the engine with `llmManager` as an ordinary provider, so chat, tool
  * calls and the model picker go through the same OpenAI-compatible adapter and
  * `ChatChunk` stream as every other tier.
@@ -31,13 +32,12 @@ import type {
   AIModelInfo,
   ManagedEngineError,
   ManagedEngineStatus,
-  ManagedErrorCode,
   ManagedHardware,
   ManagedModel,
 } from "@/types/ai";
-import { nanoid } from "nanoid";
 import { saveAIPrefs } from "../aiPrefs";
 import type { ChatChunk, ChatOptions, EngineChatMessage, LLMProvider } from "./types";
+import { ipcFetch, toManagedError } from "./ipcFetch";
 import { registerManagedProvider, unregisterManagedProvider } from "./llmManager";
 import { makeOpenAICompatProvider } from "./providers/openaiCompat";
 import { MANAGED_PROVIDER_ID } from "./tiers";
@@ -58,49 +58,6 @@ export function isManagedEngineAvailable(): boolean {
 async function ipc<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import("@tauri-apps/api/core");
   return invoke<T>(command, args);
-}
-
-const ERROR_CODES: readonly ManagedErrorCode[] = [
-  "unsupported_platform",
-  "insufficient_memory",
-  "insufficient_disk",
-  "hash_mismatch",
-  "engine_invalid",
-  "network",
-  "cancelled",
-  "not_installed",
-  "unknown_model",
-  "busy",
-  "startup_failed",
-  "port_unavailable",
-  "crashed",
-  "not_running",
-  "model_mismatch",
-  "not_allowed",
-  "unexpected_response",
-  "io",
-];
-
-function num(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
-}
-
-/** Normalize whatever an IPC call rejected with into a typed error. */
-export function toManagedError(e: unknown): ManagedEngineError {
-  if (e && typeof e === "object") {
-    const raw = e as Record<string, unknown>;
-    const code = ERROR_CODES.find((c) => c === raw.code);
-    if (code && typeof raw.message === "string") {
-      return {
-        code,
-        message: raw.message,
-        neededBytes: num(raw.needed_bytes),
-        availableBytes: num(raw.available_bytes),
-      };
-    }
-    if (e instanceof Error) return { code: "io", message: e.message };
-  }
-  return { code: "io", message: typeof e === "string" ? e : "Something went wrong." };
 }
 
 // The native side sends snake_case. Mapping field by field (instead of
@@ -182,11 +139,6 @@ function mapModel(raw: RawModel): ManagedModel {
   };
 }
 
-type RawProxyEvent =
-  | { event: "head"; status: number }
-  | { event: "chunk"; text: string }
-  | { event: "end" };
-
 type RawDownloadEvent =
   | { event: "progress"; downloaded: number; total: number }
   | { event: "verifying" }
@@ -200,105 +152,24 @@ type RawDownloadEvent =
  */
 const ENGINE_BASE_URL = "http://built-in-engine.invalid/v1";
 
-function abortError(): Error {
-  const error = new Error("The request was aborted.");
-  error.name = "AbortError";
-  return error;
-}
-
 /**
  * `fetch` for the built-in engine: the same shape the adapter gets from the
  * HTTP transport (status, streamed body), carried over IPC. The native side
  * adds the address and the key; this side never has either.
  */
-async function ipcEngineFetch(url: string, init?: RequestInit): Promise<Response> {
-  const signal = init?.signal ?? undefined;
-  if (signal?.aborted) throw abortError();
-  const { invoke, Channel } = await import("@tauri-apps/api/core");
-
-  const body = typeof init?.body === "string" ? init.body : null;
+function builtInEngineFetch(url: string, init?: RequestInit): Promise<Response> {
   // The model this chat expects. The native side refuses the request if a
   // different one is loaded, so an answer can never carry the wrong label.
   let modelId: string | null = null;
-  if (body) {
+  if (typeof init?.body === "string") {
     try {
-      const model = (JSON.parse(body) as { model?: unknown }).model;
+      const model = (JSON.parse(init.body) as { model?: unknown }).model;
       if (typeof model === "string") modelId = model;
     } catch {
       /* not JSON: the engine will reject it */
     }
   }
-
-  const requestId = nanoid();
-  const encoder = new TextEncoder();
-  let controller!: ReadableStreamDefaultController<Uint8Array>;
-  const stream = new ReadableStream<Uint8Array>({
-    start(c) {
-      controller = c;
-    },
-  });
-  let finished = false;
-  let resolveHead!: (status: number) => void;
-  let rejectHead!: (error: Error) => void;
-  const head = new Promise<number>((resolve, reject) => {
-    resolveHead = resolve;
-    rejectHead = reject;
-  });
-
-  const channel = new Channel<RawProxyEvent>();
-  channel.onmessage = (event) => {
-    if (finished) return;
-    if (event.event === "head") resolveHead(event.status);
-    else if (event.event === "chunk") controller.enqueue(encoder.encode(event.text));
-    else {
-      finished = true;
-      controller.close();
-    }
-  };
-
-  const onAbort = () => {
-    void invoke("llm_request_cancel", { requestId }).catch(() => {});
-  };
-  signal?.addEventListener("abort", onAbort, { once: true });
-
-  void invoke<void>("llm_request", {
-    requestId,
-    method: (init?.method ?? "GET").toUpperCase(),
-    path: new URL(url).pathname,
-    body,
-    modelId,
-    onEvent: channel,
-  })
-    .catch((e: unknown) => {
-      const error = signal?.aborted ? abortError() : new Error(toManagedError(e).message);
-      rejectHead(error);
-      if (!finished) {
-        finished = true;
-        controller.error(error);
-      }
-    })
-    .finally(() => signal?.removeEventListener("abort", onAbort));
-
-  const status = await head;
-  const readText = async () => {
-    const reader = stream.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += decoder.decode(value, { stream: true });
-    }
-    return text + decoder.decode();
-  };
-  return {
-    ok: status >= 200 && status < 300,
-    status,
-    statusText: "",
-    body: stream,
-    text: readText,
-    json: async () => JSON.parse(await readText()) as unknown,
-  } as unknown as Response;
+  return ipcFetch("llm_request", { modelId }, url, init);
 }
 
 /** The OpenAI-compatible client for the engine, carried over IPC. No key. */
@@ -312,7 +183,7 @@ function buildTransport(): LLMProvider {
       keyRequired: false,
     },
     () => null,
-    ipcEngineFetch,
+    builtInEngineFetch,
   );
 }
 

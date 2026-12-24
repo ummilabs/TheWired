@@ -70,8 +70,8 @@ import {
   startManagedEngine,
   stopManagedEngine,
   teardownManagedEngine,
-  toManagedError,
 } from "../engine/managedEngine";
+import { toManagedError } from "../engine/ipcFetch";
 
 const MODEL = "qwen2.5-1.5b-instruct-q4";
 const BIG = "qwen3-8b-q4";
