@@ -67,7 +67,7 @@ import { addFriendRequest } from "@/store/slices/friendRequestSlice";
 import { login, setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
 import { addAnnotation, addTrack } from "@/store/slices/musicSlice";
 import { setActiveSpace } from "@/store/slices/spacesSlice";
-import { addZap } from "@/store/slices/zapsSlice";
+import { addZaps } from "@/store/slices/zapsSlice";
 import type { SpaceChannel } from "@/types/space";
 
 const ME = "11".repeat(32);
@@ -449,10 +449,12 @@ describe("a list leaves out what is muted", () => {
   it("what was written with a zap: the zap still counts", () => {
     const store = mutingStore();
     const zap = (receiptId: string, zapper: string | null, comment: string, createdAt: number) =>
-      store.dispatch(addZap({ targetEventId: "note", receiptId, zapper, comment, createdAt, msat: 200_000 }));
-    zap("a", FRIEND, "a fine note", 1);
-    zap("b", TROLL, `${SECRET}!`, 2);
-    zap("c", null, SECRET, 3); // nobody's name on it
+      ({ targetEventId: "note", receiptId, zapper, comment, createdAt, msat: 200_000 });
+    store.dispatch(addZaps([
+      zap("a", FRIEND, "a fine note", 1),
+      zap("b", TROLL, `${SECRET}!`, 2),
+      zap("c", null, SECRET, 3), // nobody's name on it
+    ]));
     renderWithProviders(<ZapSummary eventId="note" />, { store });
     const chip = screen.getByTitle("See who zapped");
     expect(chip.textContent).toBe("600a fine note"); // the newest that is left
