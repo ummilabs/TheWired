@@ -220,8 +220,8 @@ export const pushRoutes: FastifyPluginAsync = async (server) => {
    *  authored. Kept for one release so older mobile builds get a 200 instead
    *  of a 404; remove afterwards. Still requires auth so it can't be probed. */
   server.post("/suppress", async (request, reply) => {
-    const pubkey = requirePubkey(request, reply);
-    if (!pubkey) return;
+    const pubkey = (request as any).pubkey;
+    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
     return { data: { success: true, deprecated: true } };
   });
 };
