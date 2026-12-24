@@ -1,4 +1,4 @@
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { musicRefType } from "@/lib/content/musicPost";
 import { parsePlatformLink } from "@/lib/content/platformLinks";
 import { publicWebUrl } from "@/lib/publicLinks";
