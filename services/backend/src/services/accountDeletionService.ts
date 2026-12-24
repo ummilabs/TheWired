@@ -1,6 +1,6 @@
 import { resolve, join } from "node:path";
 import { rm, unlink } from "node:fs/promises";
-import { and, eq, gt, lte, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, gt, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
@@ -24,6 +24,9 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * blob store. Copies on other relays are covered only by the user's
  * ALL_RELAYS NIP-62 request to vanish, which is a request and nothing more.
  *
+ * Two ways in: DELETE /account, and such a request that our relay took from
+ * some other client (relayDeletionRequests.ts).
+ *
  * Idempotent: `app.account_deletions` is the tombstone. Every step is a
  * delete-where, so a repeat call (or the boot-time resume) re-runs the whole
  * purge safely; step counts accumulate across runs. Each one takes only what
@@ -31,7 +34,8 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * account may be in use again.
  *
  * Retained on purpose (and why): the tombstone + kind 62 (proof of the request,
- * blocks re-ingest); bans / timed mutes targeting the pubkey (abuse prevention
+ * blocks re-ingest; the relay has the event of a request that came through it);
+ * bans / timed mutes targeting the pubkey (abuse prevention
  * in surviving spaces); moderation_audit_log, relay.tombstones and
  * relay.suspended_pubkeys (moderation / legal record); reports against the
  * pubkey; aggregate counters. Reports the user FILED keep their row with the
@@ -473,13 +477,17 @@ export const accountDeletionService = {
     // blank kind 0 the client publishes right after (vanish − 1) falls inside
     // the cutoff, so the ingester does not re-create the profile. The choice
     // for the spaces holds until the purge it was made for is through.
-    if (vanishEvent.created_at > row.vanishCreatedAt) {
+    // The same goes for a request that came through the relay first: now the
+    // account asks here, up to this moment, and says what happens to its spaces.
+    if (vanishEvent.created_at > row.vanishCreatedAt || row.fromRelay) {
+      const newest = vanishEvent.created_at >= row.vanishCreatedAt;
       [row] = await db
         .update(accountDeletions)
         .set({
-          vanishEventId: vanishEvent.id,
-          vanishCreatedAt: vanishEvent.created_at,
+          vanishEventId: newest ? vanishEvent.id : row.vanishEventId,
+          vanishCreatedAt: newest ? vanishEvent.created_at : row.vanishCreatedAt,
           vanishEvent: vanishEvent as unknown as Record<string, unknown>,
+          fromRelay: false,
           ownedSpaces: ownedSpaces ?? (row.status === "pending" ? row.ownedSpaces : null),
           status: "pending",
           requestedAt,
@@ -518,17 +526,25 @@ export const accountDeletionService = {
       .update(accountDeletions)
       .set(failed ? { steps } : { steps, status: "complete", completedAt: new Date() })
       // A newer request recorded meanwhile has its own purge to come.
-      .where(and(eq(accountDeletions.pubkey, row.pubkey), eq(accountDeletions.vanishEventId, row.vanishEventId)))
+      .where(
+        and(
+          eq(accountDeletions.pubkey, row.pubkey),
+          eq(accountDeletions.vanishEventId, row.vanishEventId),
+          eq(accountDeletions.fromRelay, row.fromRelay),
+        ),
+      )
       .returning();
     return updated ?? (await this.get(row.pubkey)) ?? row;
   },
 
-  /** Boot-time: finish any deletion a crash or a failed step left pending. */
+  /** Run what is pending: a deletion a crash or a failed step left behind, then
+   *  the requests that came through the relay. */
   async resumePending(): Promise<number> {
     const pending = await db
       .select({ pubkey: accountDeletions.pubkey })
       .from(accountDeletions)
-      .where(eq(accountDeletions.status, "pending"));
+      .where(eq(accountDeletions.status, "pending"))
+      .orderBy(asc(accountDeletions.fromRelay), asc(accountDeletions.requestedAt));
     let n = 0;
     for (const { pubkey } of pending) {
       // A purge can take minutes: go by the request as it is when its turn comes.
@@ -548,6 +564,8 @@ export const accountDeletionService = {
   /**
    * Deleted pubkey → vanish created_at, cached ≤ 30 s, for the ingester's
    * re-ingest block. Fails open to "none" (a schema hiccup must not stop ingest).
+   * Accounts that asked our relay and had nothing here are not in it (no step
+   * ever ran for them): there can be any number of those.
    */
   async deletedVanishTimes(): Promise<Map<string, number>> {
     if (Date.now() - deletedCache.at < DELETED_CACHE_TTL_MS) return deletedCache.map;
@@ -558,7 +576,8 @@ export const accountDeletionService = {
                            WHERE d.pubkey = a.pubkey AND d.last_seen_at > a.requested_at)
                    OR EXISTS (SELECT 1 FROM app.push_subscriptions s
                               WHERE s.pubkey = a.pubkey AND s.created_at > a.requested_at) AS back
-            FROM app.account_deletions a`,
+            FROM app.account_deletions a
+            WHERE NOT (a.from_relay AND a.status = 'complete' AND a.steps = '{}'::jsonb)`,
       )) as unknown as Array<{ pubkey: string; at: string; back: boolean }>;
       deletedCache.map = new Map(rows.map((r) => [r.pubkey, Number(r.at)]));
       deletedCache.back = new Set(rows.filter((r) => r.back).map((r) => r.pubkey));

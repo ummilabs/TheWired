@@ -31,6 +31,7 @@ import { accountDeletions, type OwnedSpacesMode } from "../../src/db/schema/repo
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
 import { cloudflareTunnelService } from "../../src/services/cloudflareTunnelService.js";
+import { relayDeletionRequests } from "../../src/services/relayDeletionRequests.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 
 const pk = MARCUS.pubkey;
@@ -164,7 +165,7 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   [
     "member_roles",
     (w) => sql`WITH role AS (INSERT INTO app.space_roles (id, space_id, name) VALUES (${w}, ${`joined-${w}`}, ${w}))
-               SELECT 1`,
+               INSERT INTO app.member_roles (space_id, pubkey, role_id, assigned_at) VALUES (${`joined-${w}`}, ${pk}, ${w}, ${ts(w)})`,
     sql`SELECT role_id FROM app.member_roles`,
   ],
   [
@@ -202,14 +203,15 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   ],
   [
     "relay.group_members",
-    (w) => sql`WITH g AS (INSERT INTO relay.groups (group_id) VALUES (${`bounds-${w}`}) RETURNING group_id)
-               SELECT 1 FROM g`,
+    (w) => sql`WITH g AS (INSERT INTO relay.groups (group_id) VALUES (${`bounds-${w}`}))
+               INSERT INTO relay.group_members (group_id, pubkey, joined_at) VALUES (${`bounds-${w}`}, ${pk}, ${ts(w)})`,
     sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_members WHERE pubkey = ${pk}`,
   ],
   [
     "relay.group_roles",
-    () => sql`SELECT 1`,
-    sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_roles WHERE pubkey = ${pk}`,
+    (w) => sql`WITH g AS (INSERT INTO relay.groups (group_id) VALUES (${`bounds-role-${w}`}))
+               INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${`bounds-role-${w}`}, ${pk}, 'admin', ${ts(w)})`,
+    sql`SELECT replace(group_id, 'bounds-role-', '') FROM relay.group_roles WHERE pubkey = ${pk}`,
   ],
   [
     "play counts of the account's releases",
@@ -267,13 +269,6 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   ],
 ];
 
-/** Rows that need the ones above: a role and a membership in what they belong to. */
-const DEPENDENT: Array<(when: When) => SQL> = [
-  (w) => sql`INSERT INTO app.member_roles (space_id, pubkey, role_id, assigned_at) VALUES (${`joined-${w}`}, ${pk}, ${w}, ${ts(w)})`,
-  (w) => sql`INSERT INTO relay.group_members (group_id, pubkey, joined_at) VALUES (${`bounds-${w}`}, ${pk}, ${ts(w)})`,
-  (w) => sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${`bounds-${w}`}, ${pk}, 'admin', ${ts(w)})`,
-];
-
 const note = (when: When, over: { content?: string; tags?: string[][]; kind?: number } = {}) =>
   finalizeEvent({ kind: over.kind ?? 1, created_at: sec(when), tags: over.tags ?? [], content: over.content ?? when }, MARCUS.secretKey);
 
@@ -292,7 +287,6 @@ describe("a purge that runs some time after the request", () => {
     for (const when of ["before", "after"] as const) {
       await insertMusicEvent({ kind: 31683, pubkey: pk, slug: `bounds-${when}`, createdAt: sec(when) });
       for (const [, insert] of TABLES) await db.execute(insert(when));
-      for (const insert of DEPENDENT) await db.execute(insert(when));
       await getRedis().mset(`play_count:${release(when)}`, "3", `daily_plays:${release(when)}:2026-12-01`, "3");
       await getRedis().zadd(`listening_history:${pk}`, sec(when), when);
     }
@@ -608,5 +602,38 @@ describe("a request that changes while purges run", () => {
     expect(await accountDeletionService.get(pk)).toMatchObject({ status: "pending", vanishEventId: newer.id, completedAt: null });
     expect(await accountDeletionService.resumePending()).toBe(1);
     expect(await accountDeletionService.get(pk)).toMatchObject({ status: "complete" });
+  });
+});
+
+describe("a request that came through our relay", () => {
+  const ROWS: Array<[name: string, insert: SQL]> = [
+    ...TABLES.map(([table, insert]): [string, SQL] => [table, insert("before")]),
+    ["nip05_identities", sql`INSERT INTO app.nip05_identities (username, pubkey) VALUES ('marcus', ${pk})`],
+    ["cached_profiles", sql`INSERT INTO app.cached_profiles (pubkey, fetched_at) VALUES (${pk}, 1)`],
+    ["reputation", sql`INSERT INTO app.reputation (pubkey) VALUES (${pk})`],
+    ["relay_tunnels", sql`INSERT INTO app.relay_tunnels (owner_pubkey, tunnel_id, hostname) VALUES (${pk}, 't', 'x.relay.test')`],
+    ["notification_preferences", sql`INSERT INTO app.notification_preferences (pubkey) VALUES (${pk})`],
+    ["somebody who watches the account", sql`INSERT INTO app.watched_by (author_pubkey, watcher_pubkey) VALUES (${pk}, ${SAGE.pubkey})`],
+    ["somebody the account watches", sql`INSERT INTO app.watched_by (author_pubkey, watcher_pubkey) VALUES (${SAGE.pubkey}, ${pk})`],
+    [
+      "blob_owners",
+      sql`WITH file AS (INSERT INTO app.blobs (sha256, size, uploaded) VALUES (${sha256Hex("bounds")}, 1, 1))
+          INSERT INTO app.blob_owners (sha256, pubkey) VALUES (${sha256Hex("bounds")}, ${pk})`,
+    ],
+  ];
+
+  beforeEach(async () => {
+    await db.execute(sql`INSERT INTO app.relay_requests_since (since) VALUES (now() - interval '1 day')`);
+    await db.execute(sql`INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
+                         VALUES (${pk}, ${sec("before")}, 'bounds', ${ts("before")})`);
+  });
+
+  it.each(ROWS.map(([name]) => name))("finds an account that has nothing here but %s", async (name) => {
+    await db.execute(ROWS.find(([n]) => n === name)![1]);
+    expect(await relayDeletionRequests.take()).toBe(1);
+  });
+
+  it("finds nothing of an account that has no row in any of them", async () => {
+    expect(await relayDeletionRequests.take()).toBe(0);
   });
 });

@@ -1,4 +1,4 @@
-import { text, integer, bigint, timestamp, jsonb } from "drizzle-orm/pg-core";
+import { text, integer, bigint, boolean, timestamp, jsonb } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
 
 export const REPORT_CATEGORIES = [
@@ -65,6 +65,7 @@ export const accountDeletions = appSchema.table("account_deletions", {
   pubkey: text("pubkey").primaryKey(),
   vanishEventId: text("vanish_event_id").notNull(),
   vanishCreatedAt: bigint("vanish_created_at", { mode: "number" }).notNull(),
+  /** The signed request; `{}` when it came through the relay, which keeps it. */
   vanishEvent: jsonb("vanish_event").$type<Record<string, unknown>>().notNull(),
   ownedSpaces: text("owned_spaces").$type<OwnedSpacesMode>(),
   status: text("status").$type<DeletionStatus>().notNull().default("pending"),
@@ -72,4 +73,7 @@ export const accountDeletions = appSchema.table("account_deletions", {
   steps: jsonb("steps").$type<Record<string, number>>().notNull().default({}),
   requestedAt: timestamp("requested_at", { withTimezone: true }).notNull().defaultNow(),
   completedAt: timestamp("completed_at", { withTimezone: true }),
+  /** Our relay took the request from some client; nobody has called
+   *  DELETE /account for it (migration 0058). */
+  fromRelay: boolean("from_relay").notNull().default(false),
 });

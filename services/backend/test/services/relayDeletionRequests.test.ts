@@ -1,0 +1,371 @@
+/**
+ * Account deletions that start from a request to vanish (kind 62) our relay
+ * took: which requests count, which accounts are purged, and what a call to
+ * DELETE /account does when it comes later.
+ *
+ * What the purge takes is tested in accountDeletionBounds.test.ts, which also
+ * tries each table by itself. Harness TRUNCATEs app.* between tests; relay.*
+ * rows are cleaned here.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance } from "fastify";
+import { eq, sql } from "drizzle-orm";
+import { finalizeEvent } from "nostr-tools";
+import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
+import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
+import { deleteRelayEventsByPubkey, insertRelayEvent } from "../helpers/relayEvents.js";
+import { db } from "../../src/db/connection.js";
+import { getRedis } from "../../src/lib/redis.js";
+import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
+import { spaceMembers } from "../../src/db/schema/members.js";
+import { nip05Identities } from "../../src/db/schema/nip05.js";
+import { accountDeletions } from "../../src/db/schema/reports.js";
+import { spaces } from "../../src/db/schema/spaces.js";
+import { accountDeletionService } from "../../src/services/accountDeletionService.js";
+import { relayDeletionRequests } from "../../src/services/relayDeletionRequests.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
+import { reportOlderRequests, runAccountDeletions } from "../../src/workers/accountDeletionWorker.js";
+
+const pk = MARCUS.pubkey;
+const all = [pk, SAGE.pubkey, LUNA.pubkey, JAYDEE.pubkey];
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+const now = () => Math.floor(Date.now() / 1000);
+
+let server: FastifyInstance;
+beforeAll(async () => {
+  server = await buildTestServer();
+});
+afterAll(async () => {
+  await cleanRelay();
+  await closeTestServer();
+});
+beforeEach(async () => {
+  await cleanRelay();
+  await getRedis().flushdb();
+  vi.clearAllMocks();
+  accountDeletionService.invalidate();
+  // The backend looked for such requests for the first time a week ago.
+  await firstLook(7 * DAY);
+});
+
+async function cleanRelay() {
+  await deleteRelayEventsByPubkey(all);
+  await db.execute(sql`DELETE FROM relay.vanished`);
+  await db.execute(sql`DELETE FROM relay.groups WHERE group_id LIKE 'rdr-%'`);
+  await db.execute(sql`DELETE FROM relay.suspended_pubkeys WHERE pubkey = ${pk}`);
+  suspensionService.invalidate();
+}
+
+const firstLook = (agoSec: number) =>
+  db.execute(sql`INSERT INTO app.relay_requests_since (since) VALUES (to_timestamp(${now() - agoSec}))
+                 ON CONFLICT (only_row) DO UPDATE SET since = excluded.since`);
+
+const request = (createdAt: number, sk = MARCUS.secretKey) =>
+  finalizeEvent({ kind: 62, created_at: createdAt, tags: [["relay", "ALL_RELAYS"]], content: "" }, sk);
+
+/** The relay took a request: dated `dated` seconds ago (or `at`), received `taken` ago. */
+async function relayTook(
+  pubkey = pk,
+  { dated = HOUR, at = now() - dated, taken = dated, id = `rdr-${pubkey}-${dated}` } = {},
+): Promise<number> {
+  await db.execute(sql`
+    INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
+    VALUES (${pubkey}, ${at}, ${id}, to_timestamp(${now() - taken}))
+    ON CONFLICT (pubkey) DO UPDATE SET vanished_upto = excluded.vanished_upto, event_id = excluded.event_id,
+                                       recorded_at = excluded.recorded_at`);
+  return at;
+}
+
+/** A name from `ago` seconds ago: one row that is enough to be known here. */
+const nameOf = (pubkey: string, ago = 2 * DAY) =>
+  db.insert(nip05Identities).values({ username: pubkey.slice(0, 8), pubkey, createdAt: new Date((now() - ago) * 1000) });
+const names = async () => (await db.select({ pubkey: nip05Identities.pubkey }).from(nip05Identities)).map((r) => r.pubkey);
+const deletion = (pubkey = pk) => accountDeletionService.get(pubkey);
+
+const space = (id: string, over: Partial<typeof spaces.$inferInsert> = {}) =>
+  db.insert(spaces).values({
+    id, name: id, hostRelay: "wss://relay.test", creatorPubkey: pk, createdAt: (now() - 2 * DAY) * 1000, memberCount: 1, ...over,
+  });
+/** The spaces there are: `id`, with a `*` while the account is their creator. */
+const spacesNow = async () =>
+  (await db.select({ id: spaces.id, by: spaces.creatorPubkey }).from(spaces)).map((s) => (s.by === pk ? `${s.id}*` : s.id)).sort();
+
+const searchDeletes = () =>
+  vi.mocked(getMeilisearchClient().index("events").deleteDocuments).mock.calls.map(([q]) => (q as { filter: string }).filter);
+
+const del = (vanishEvent: ReturnType<typeof request>, ownedSpaces?: "delete" | "orphan") =>
+  server.inject({
+    method: "DELETE",
+    url: "/account",
+    headers: { "x-auth-pubkey": pk },
+    payload: { confirm: "delete-account", vanishEvent, ...(ownedSpaces ? { ownedSpaces } : {}) },
+  });
+
+describe("which requests count", () => {
+  it("purges the account up to the date of the request, ten minutes after the relay took it", async () => {
+    await nameOf(pk);
+    await relayTook(pk, { dated: 9 * 60 });
+    await runAccountDeletions();
+    expect(await deletion()).toBeNull();
+    expect(await names()).toEqual([pk]);
+
+    const at = await relayTook(pk, { dated: 11 * 60 });
+    await runAccountDeletions();
+    expect(await names()).toEqual([]);
+    expect(await deletion()).toMatchObject({
+      status: "complete", fromRelay: true, vanishCreatedAt: at, vanishEventId: `rdr-${pk}-${11 * 60}`,
+      requestedAt: new Date(at * 1000), ownedSpaces: null, vanishEvent: {},
+    });
+  });
+
+  it("counts one that was signed days before the relay got it, for what was there at its date", async () => {
+    await nameOf(pk, 4 * DAY);
+    await relayTook(pk, { dated: 5 * DAY, taken: HOUR });
+    await runAccountDeletions();
+    expect(await deletion()).toMatchObject({ status: "complete" });
+    expect(await names()).toEqual([pk]);
+
+    await db.delete(nip05Identities);
+    await nameOf(pk, 6 * DAY);
+    await relayTook(pk, { dated: 5 * DAY - 1, taken: HOUR });
+    await runAccountDeletions();
+    expect(await names()).toEqual([]);
+  });
+
+  it("counts one of a suspended account", async () => {
+    await nameOf(pk);
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${pk}, 'admin')`);
+    suspensionService.invalidate();
+    await relayTook();
+    await runAccountDeletions();
+    expect(await names()).toEqual([]);
+  });
+
+  it("leaves those from before the first look alone, also when the relay records them later, and says how many", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await db.execute(sql`DELETE FROM app.relay_requests_since`);
+    for (const known of [pk, SAGE.pubkey, LUNA.pubkey]) await nameOf(known);
+    await relayTook(pk);
+    // Nothing of theirs is here, and one was deleted by DELETE /account.
+    await relayTook(JAYDEE.pubkey);
+    const covered = await relayTook(LUNA.pubkey);
+    await db.insert(accountDeletions).values({
+      pubkey: LUNA.pubkey, vanishEventId: "e", vanishCreatedAt: covered, vanishEvent: {}, status: "complete",
+    });
+
+    await runAccountDeletions();
+    // Stored by the relay some time ago, acted on (and recorded) from now on.
+    await firstLook(30 * 60);
+    await relayTook(SAGE.pubkey, { dated: HOUR, taken: 20 * 60 });
+    await runAccountDeletions();
+    expect((await names()).sort()).toEqual([pk, SAGE.pubkey, LUNA.pubkey].sort());
+    expect(await deletion()).toBeNull();
+    expect(searchDeletes()).toEqual([]);
+
+    await reportOlderRequests();
+    expect(warn.mock.calls.flat().filter((line) => String(line).includes("asked our relay"))).toEqual([
+      expect.stringMatching(/^\[account-deletion\] 2 account\(s\) with data here asked our relay to vanish before 2\d{3}-/),
+    ]);
+
+    // An earlier starting point takes them in.
+    await firstLook(7 * DAY);
+    warn.mockClear();
+    await reportOlderRequests();
+    expect(warn).not.toHaveBeenCalled();
+    await runAccountDeletions();
+    expect(await names()).toEqual([LUNA.pubkey]);
+    warn.mockRestore();
+  });
+
+  it("finds none while the relay keeps no record of them", async () => {
+    await nameOf(pk);
+    await db.insert(accountDeletions).values({ pubkey: pk, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: {} });
+    await db.execute(sql`ALTER TABLE relay.vanished RENAME TO vanished_away`);
+    try {
+      expect(await relayDeletionRequests.take()).toBe(0);
+      expect(await relayDeletionRequests.clearTheRest()).toBe(0);
+      expect(await relayDeletionRequests.older()).toBeNull();
+    } finally {
+      await db.execute(sql`ALTER TABLE relay.vanished_away RENAME TO vanished`);
+    }
+  });
+});
+
+describe("a request after a deletion", () => {
+  it("does nothing when DELETE /account has covered it", async () => {
+    const event = request(now() - 60);
+    expect((await del(event)).statusCode).toBe(200);
+    const done = await deletion();
+    await nameOf(pk, 30);
+    await relayTook(pk, { at: event.created_at, taken: HOUR, id: event.id });
+    await runAccountDeletions();
+    expect(await deletion()).toEqual(done);
+    expect(await names()).toEqual([pk]);
+  });
+
+  it("is purged on its own, and leaves the spaces made since to their members", async () => {
+    await space("first");
+    await db.insert(accountDeletions).values({
+      pubkey: pk, vanishEventId: "e", vanishCreatedAt: now() - 3 * DAY, vanishEvent: { id: "e" },
+      requestedAt: new Date((now() - 3 * DAY) * 1000), ownedSpaces: "delete", status: "complete", steps: { outbound: 1 },
+    });
+    await db.insert(spaceMembers).values([{ spaceId: "first", pubkey: pk }, { spaceId: "first", pubkey: SAGE.pubkey }]);
+    await nameOf(pk);
+    const at = await relayTook();
+    await runAccountDeletions();
+    expect(await names()).toEqual([]);
+    expect(await spacesNow()).toEqual(["first"]);
+    expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at, fromRelay: true, ownedSpaces: null });
+  });
+
+  it("waits until the one before is through, whose choice for the spaces holds", async () => {
+    await space("first", { createdAt: (now() - 4 * DAY) * 1000 });
+    await space("since", { createdAt: (now() - DAY) * 1000 });
+    for (const id of ["first", "since"]) {
+      await db.insert(spaceMembers).values([{ spaceId: id, pubkey: pk }, { spaceId: id, pubkey: SAGE.pubkey }]);
+    }
+    await db.insert(accountDeletions).values({
+      pubkey: pk, vanishEventId: "e", vanishCreatedAt: now() - 3 * DAY, vanishEvent: { id: "e" },
+      requestedAt: new Date((now() - 3 * DAY) * 1000), ownedSpaces: "delete",
+    });
+    const at = await relayTook();
+
+    await runAccountDeletions();
+    expect(await spacesNow()).toEqual(["since*"]);
+    expect(await deletion()).toMatchObject({ status: "complete", vanishEventId: "e", fromRelay: false });
+
+    await runAccountDeletions();
+    expect(await spacesNow()).toEqual(["since"]);
+    expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at, fromRelay: true });
+  });
+});
+
+describe("the order of a pass", () => {
+  it("starts with what was asked for at DELETE /account", async () => {
+    await nameOf(pk);
+    await relayTook(pk, { dated: DAY });
+    await db.insert(accountDeletions).values([SAGE, LUNA].map(({ pubkey }, i) => ({
+      pubkey, vanishEventId: "e", vanishCreatedAt: now(), vanishEvent: { id: "e" }, requestedAt: new Date(Date.now() - i * 60_000),
+    })));
+    const run = vi.spyOn(accountDeletionService, "run");
+    await runAccountDeletions();
+    expect(run.mock.calls.map(([row]) => row.pubkey)).toEqual([LUNA.pubkey, SAGE.pubkey, pk]);
+    run.mockRestore();
+  });
+});
+
+describe("DELETE /account after a request that came through the relay", () => {
+  it("runs the purge up to now, and asks about the spaces made since", async () => {
+    const event = request(now() - 9 * 60);
+    await nameOf(pk);
+    await relayTook(pk, { at: event.created_at, taken: 11 * 60, id: event.id });
+    await runAccountDeletions();
+    expect(await deletion()).toMatchObject({ status: "complete", vanishEventId: event.id });
+
+    await nameOf(pk, 60);
+    await space("since", { createdAt: Date.now() - 60_000 });
+    const ask = await del(event);
+    expect(ask.statusCode).toBe(409);
+    expect(ask.json()).toMatchObject({ code: "OWNS_SPACES", spaces: [{ id: "since" }] });
+    expect((await del(event, "delete")).statusCode).toBe(200);
+    expect(await names()).toEqual([]);
+    expect(await spacesNow()).toEqual([]);
+    const row = await deletion();
+    expect(row).toMatchObject({ status: "complete", fromRelay: false, ownedSpaces: "delete", vanishEvent: { id: event.id } });
+    expect(row?.requestedAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  it("needs a fresh event for it", async () => {
+    const event = request(now() - 20 * 60);
+    await nameOf(pk);
+    await relayTook(pk, { at: event.created_at, id: event.id });
+    await runAccountDeletions();
+    await nameOf(pk, 60);
+    expect((await del(event)).json()).toMatchObject({ code: "STALE_EVENT" });
+    expect(await names()).toEqual([pk]);
+  });
+
+  it("keeps the later date of the two requests", async () => {
+    await nameOf(pk);
+    const at = await relayTook(pk, { dated: 60, taken: HOUR });
+    await runAccountDeletions();
+    await nameOf(pk, 30);
+    expect((await del(request(now() - 5 * 60))).statusCode).toBe(200);
+    expect(await names()).toEqual([]);
+    expect(await deletion()).toMatchObject({ vanishCreatedAt: at, fromRelay: false, status: "complete" });
+  });
+
+  it("stays pending for its own purge when that of the relay's request ends meanwhile", async () => {
+    await nameOf(pk);
+    const event = request(now() - HOUR);
+    await relayTook(pk, { id: event.id });
+    await relayDeletionRequests.take();
+    const asItWas = await deletion();
+    await db.update(accountDeletions).set({ fromRelay: false, requestedAt: new Date() }).where(eq(accountDeletions.pubkey, pk));
+    await accountDeletionService.run(asItWas!);
+    expect(await deletion()).toMatchObject({ status: "pending", completedAt: null });
+  });
+});
+
+describe("accounts that have nothing here", () => {
+  it("lose their search documents and are done", async () => {
+    const step = vi.spyOn(accountDeletionService, "run");
+    const at = await relayTook();
+    await runAccountDeletions();
+    expect(searchDeletes()).toEqual(Array(4).fill(`pubkey IN ["${pk}"]`));
+    expect(step).not.toHaveBeenCalled();
+    step.mockRestore();
+    expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at, steps: {}, fromRelay: true });
+
+    await runAccountDeletions();
+    expect(searchDeletes()).toHaveLength(4);
+  });
+
+  it("get back what they have published since", async () => {
+    const note = finalizeEvent({ kind: 1, created_at: now() - 60, tags: [], content: "since" }, MARCUS.secretKey);
+    await insertRelayEvent(note);
+    await insertRelayEvent(request(now() - HOUR, SAGE.secretKey));
+    await relayTook();
+    await relayTook(SAGE.pubkey);
+    await runAccountDeletions();
+    const added = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls.flatMap(([docs]) => docs);
+    expect(added).toMatchObject([{ id: note.id }]);
+  });
+
+  it("are tried again when the search engine is away", async () => {
+    vi.mocked(getMeilisearchClient().index("events").deleteDocuments).mockRejectedValueOnce(new Error("away"));
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await relayTook();
+    await runAccountDeletions();
+    expect(await deletion()).toBeNull();
+    await runAccountDeletions();
+    expect(await deletion()).toMatchObject({ status: "complete" });
+    error.mockRestore();
+  });
+
+  it("come in any number, after the deletions, and are not kept in memory", async () => {
+    await db.execute(sql`
+      INSERT INTO relay.vanished (pubkey, vanished_upto, event_id, recorded_at)
+      SELECT repeat(md5(i::text), 2), ${now() - 2 * HOUR}, 'rdr-' || i, to_timestamp(${now() - 2 * HOUR})
+      FROM generate_series(1, 1200) AS i`);
+    await nameOf(pk);
+    await relayTook();
+    let whenTheyCame: string | undefined;
+    vi.mocked(getMeilisearchClient().index("events").deleteDocuments).mockImplementation((async (q: { filter: string }) => {
+      if (q.filter.startsWith("pubkey IN")) whenTheyCame ??= (await deletion())?.status;
+      return { taskUid: 0 };
+    }) as never);
+
+    await runAccountDeletions();
+
+    expect(whenTheyCame).toBe("complete");
+    expect(searchDeletes().filter((f) => f.startsWith("pubkey IN"))).toHaveLength(3 * 4);
+    const [{ n }] = (await db.execute(
+      sql`SELECT COUNT(*)::int AS n FROM app.account_deletions WHERE status = 'complete'`,
+    )) as unknown as Array<{ n: number }>;
+    expect(n).toBe(1201);
+    accountDeletionService.invalidate();
+    expect([...(await accountDeletionService.deletedVanishTimes()).keys()]).toEqual([pk]);
+  });
+});

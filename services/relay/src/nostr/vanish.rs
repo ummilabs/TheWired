@@ -15,7 +15,8 @@
 //!
 //! Only events are deleted. Group membership is state the relay keeps for the
 //! group, and operator records (suspensions, removed events) are not the
-//! account's to erase.
+//! account's to erase. The backend reads `relay.vanished` and deletes what it
+//! holds about the account (`services/relayDeletionRequests.ts` there).
 
 use std::sync::Arc;
 

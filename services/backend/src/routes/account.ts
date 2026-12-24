@@ -43,7 +43,10 @@ export const accountRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(deleteBody, request.body ?? {}, reply);
     if (!body) return;
 
-    const existing = await accountDeletionService.get(pubkey);
+    // A request that came through the relay first says nothing about this one:
+    // nobody has called here for it.
+    const onRecord = await accountDeletionService.get(pubkey);
+    const existing = onRecord?.fromRelay ? null : onRecord;
     const nowSec = Math.floor(Date.now() / 1000);
     const rejection = validateVanishEvent(body.vanishEvent, pubkey, nowSec, {
       // A retry of the recorded request may arrive after the 10-minute window.
