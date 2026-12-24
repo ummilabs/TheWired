@@ -10,7 +10,11 @@ import { toggleLike } from "../reactions/reactionToggle";
 import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { removeEvent, removeNote } from "../../store/slices/eventsSlice";
 import { parseThreadRef } from "../spaces/noteParser";
-import { updatePinnedNotes } from "./pinListWrite";
+import type { PinOp } from "./pinListWrite";
+
+/** The write is loaded with the first pin or unpin. */
+const updatePinnedNotes = async (pubkey: string, op: PinOp) =>
+  (await import("./pinListWrite")).updatePinnedNotes(pubkey, op);
 
 /** Profile-context note actions — publishes to user's write relays (no space dependency) */
 export function useProfileNoteActions(event: NostrEvent) {

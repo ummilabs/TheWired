@@ -32,7 +32,10 @@ vi.mock("@/store", async () => {
   const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
   return { store: createTestStore() };
 });
-vi.mock("@/lib/nostr/constants", () => ({ APP_RELAY: "wss://app.test" }));
+vi.mock("@/lib/nostr/constants", () => ({
+  APP_RELAY: "wss://app.test",
+  BOOTSTRAP_RELAYS: ["wss://app.test"],
+}));
 vi.mock("@/lib/nostr/relayManager", () => ({
   INDEXER_URL_SET: new Set(["wss://purplepag.es"]),
   relayManager: {
@@ -78,12 +81,17 @@ vi.mock("@/lib/nostr/relayManager", () => ({
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(unsigned, h.sk),
 }));
-vi.mock("@/lib/db/userStateStore", () => ({ saveUserState: vi.fn(async () => {}) }));
+vi.mock("@/lib/db/userStateStore", () => ({
+  saveUserState: vi.fn(async () => {}),
+  getUserState: vi.fn(async () => undefined),
+  getActivePubkey: () => h.pk,
+}));
 
 import { store } from "@/store";
 import { applyPinnedNoteOp, login, logout, setPinnedNotes, setRelayList } from "@/store/slices/identitySlice";
 import { setDisabledRelays } from "@/store/slices/relaysSlice";
-import { __resetPinListWriteForTest, notePinListSeen, updatePinnedNotes } from "../pinListWrite";
+import { __forgetOwnListsForTest, takeOwnList } from "@/lib/nostr/ownLists";
+import { updatePinnedNotes } from "../pinListWrite";
 
 const id = (c: string) => c.repeat(64);
 
@@ -107,7 +115,7 @@ beforeEach(() => {
   h.asked = [];
   h.status = {};
   store.dispatch(setDisabledRelays([]));
-  __resetPinListWriteForTest();
+  __forgetOwnListsForTest();
   store.dispatch(logout());
   store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
 });
@@ -250,7 +258,7 @@ describe("updatePinnedNotes", () => {
 
   it("builds on the copy seen at login when the write's own read misses it", async () => {
     const seen = pinList([["e", id("7")], ["a", `30023:${"b".repeat(64)}:essay`]], 900, "priv");
-    expect(notePinListSeen(seen as never, h.pk)).toBe(true);
+    expect(takeOwnList(seen as never, h.pk)).toBe(seen);
     h.relayEvents = []; // answers, holds nothing (the copy lives elsewhere)
     await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
     expect(h.published[0].tags).toEqual([
@@ -263,9 +271,9 @@ describe("updatePinnedNotes", () => {
 
   it("does not remember an unverified or foreign copy from login", () => {
     const forged = { ...pinList([["e", id("1")]], 900), tags: [["e", id("9")]] };
-    expect(notePinListSeen(forged as never, h.pk)).toBe(false);
+    expect(takeOwnList(forged as never, h.pk)).toBeNull();
     const other = finalizeEvent({ kind: 10001, created_at: 900, tags: [], content: "" }, generateSecretKey());
-    expect(notePinListSeen(other as never, h.pk)).toBe(false);
+    expect(takeOwnList(other as never, h.pk)).toBeNull();
   });
 
   it("a failed tap does not block the next one", async () => {

@@ -28,11 +28,9 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 import { followUser, unfollowUser } from "@/lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "@/lib/nostr/friendRequest";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
-import { setMuteList } from "@/store/slices/identitySlice";
 import { hideAccount, unhideAccount } from "@/store/slices/feedPrefsSlice";
 import { persistCurrentFeedPrefs } from "@/features/friends/feedPrefsPersistence";
-import { buildMuteListEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
+import { blockAccount, setMuted } from "../mutes/setMuted";
 import { useZap } from "../wallet/WalletProvider";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
@@ -209,19 +207,15 @@ export function UserPopoverCard({
     onClose();
   }, [pubkey, onClose]);
 
-  const handleMute = useCallback(async () => {
-    if (!myPubkey) return;
-    const newMutes = isMuted
-      ? muteList.filter((m) => !(m.type === "pubkey" && m.value === pubkey))
-      : [...muteList, { type: "pubkey" as const, value: pubkey }];
-
-    const now = Math.floor(Date.now() / 1000);
-    dispatch(setMuteList({ mutes: newMutes, createdAt: now }));
-
-    const unsigned = buildMuteListEvent(myPubkey, newMutes);
-    await signAndPublish(unsigned);
+  const handleMute = useCallback(() => {
+    void setMuted("pubkey", pubkey, !isMuted);
     setShowOverflow(false);
-  }, [myPubkey, pubkey, isMuted, muteList, dispatch]);
+  }, [pubkey, isMuted]);
+
+  const handleBlock = useCallback(() => {
+    void (isMuted ? setMuted("pubkey", pubkey, false) : blockAccount(pubkey));
+    onClose();
+  }, [pubkey, isMuted, onClose]);
 
   const handleToggleHidden = useCallback(() => {
     dispatch(isHidden ? unhideAccount(pubkey) : hideAccount(pubkey));
@@ -337,15 +331,7 @@ export function UserPopoverCard({
                     {isHidden ? "Show in feed" : "Hide from feed"}
                   </button>
                   <button
-                    onClick={() => {
-                      if (isMuted) {
-                        handleMute();
-                      } else {
-                        handleMute();
-                        if (iFollow) unfollowUser(pubkey);
-                      }
-                      onClose();
-                    }}
+                    onClick={handleBlock}
                     className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs transition-colors ${
                       isMuted
                         ? "text-heading hover:bg-surface-hover"

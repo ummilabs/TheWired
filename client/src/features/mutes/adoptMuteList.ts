@@ -1,0 +1,34 @@
+import { store } from "@/store";
+import { setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
+import { saveUserState } from "@/lib/db/userStateStore";
+import { muteEntries, sameMute } from "@/lib/nostr/muteList";
+import type { NostrEvent } from "@/types/nostr";
+
+/** The copy on screen. Every relay sends its own; the same one again changes nothing. */
+let shown: NostrEvent | null = null;
+
+/** Show `list`, the newest trusted copy of the person's mute list, in the app. */
+export function adoptMuteList(list: NostrEvent): void {
+  const { pubkey, muteList, muteListCreatedAt } = store.getState().identity;
+  if (list.pubkey !== pubkey || (list === shown && list.created_at === muteListCreatedAt)) return;
+  shown = list;
+
+  const open = muteEntries(list.tags);
+  const show = (hidden: MuteEntry[]) => {
+    const mutes = [...open, ...hidden.filter((m) => !open.some((o) => sameMute(o, m)))];
+    store.dispatch(setMuteList({ mutes, createdAt: list.created_at }));
+    void saveUserState("mute_list", mutes);
+  };
+  if (!list.content) return show([]);
+  // The encrypted half takes a moment. What was known of it holds until then,
+  // and also if the signer cannot open it.
+  show(muteList.filter((m) => m.private));
+  void import("./privateHalf")
+    .then(({ openPrivateHalf }) => openPrivateHalf(pubkey, list.content))
+    .then((tags) => {
+      if (tags && shown === list && store.getState().identity.pubkey === pubkey) {
+        show(muteEntries(tags).map((m) => ({ ...m, private: true as const })));
+      }
+    })
+    .catch(() => {}); // the chunk did not load
+}

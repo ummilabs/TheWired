@@ -1,0 +1,39 @@
+import { nip44Decrypt, nip44Encrypt } from "@/lib/nostr/nip44";
+
+/**
+ * The encrypted half of a mute list: a JSON array of tags in `content`, which
+ * only the person's own key opens (NIP-51). Other clients write it.
+ */
+
+/** The last half opened, so one ciphertext is not sent to the signer twice. */
+let last: { content: string; tags: Promise<string[][] | null> } | null = null;
+
+const isTag = (tag: unknown): tag is string[] =>
+  Array.isArray(tag) && tag.every((v) => typeof v === "string");
+
+async function decrypt(pubkey: string, content: string): Promise<string[][] | null> {
+  // The older NIP-04 form. The app's signers do not offer it.
+  if (content.includes("?iv=")) return null;
+  try {
+    const tags: unknown = JSON.parse(await nip44Decrypt(pubkey, content));
+    return Array.isArray(tags) && tags.every(isTag) ? tags : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The tags in the `content` of `pubkey`'s own list; null when this app cannot
+ *  open it (an older cipher, or a signer that did not answer). */
+export async function openPrivateHalf(pubkey: string, content: string): Promise<string[][] | null> {
+  if (!content) return [];
+  if (last?.content !== content) last = { content, tags: decrypt(pubkey, content) };
+  const opened = last;
+  const tags = await opened.tags;
+  if (!tags && last === opened) last = null; // ask again next time
+  return tags;
+}
+
+/** `tags` as the encrypted half. Nothing left means no half at all. */
+export async function sealPrivateHalf(pubkey: string, tags: string[][]): Promise<string> {
+  return tags.length > 0 ? nip44Encrypt(pubkey, JSON.stringify(tags)) : "";
+}

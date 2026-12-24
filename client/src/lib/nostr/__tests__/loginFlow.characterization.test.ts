@@ -545,11 +545,11 @@ vi.mock("@/features/music/albumParser", async (orig) => {
     },
   };
 });
-vi.mock("@/features/profile/pinListWrite", async (orig) => ({
-  ...(await orig<typeof import("@/features/profile/pinListWrite")>()),
-  notePinListSeen: (event: unknown, pubkey: string) => {
-    h.call("notePinListSeen", event, pubkey);
-    return true;
+vi.mock("@/lib/nostr/ownLists", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nostr/ownLists")>()),
+  takeOwnList: (event: unknown, pubkey: string) => {
+    h.call("takeOwnList", event, pubkey);
+    return event;
   },
 }));
 vi.mock("@/lib/media/mediaPrefs", async (orig) => ({
@@ -1451,9 +1451,10 @@ describe("own user data, followers and the gift-wrap subscription", () => {
         "profileCache.handleProfileEvent("event:#e001")",
         "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
         "saveUserState("follow_list", ["#c4f","#a17"])",
+        "takeOwnList("event:#e004", "#a11")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}],"createdAt":1767225540}",
         "saveUserState("mute_list", [{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}])",
-        "notePinListSeen("event:#e005", "#a11")",
+        "takeOwnList("event:#e005", "#a11")",
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":1767225540}",
         "saveUserState("pinned_notes", ["#91"])",
         "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595}",
