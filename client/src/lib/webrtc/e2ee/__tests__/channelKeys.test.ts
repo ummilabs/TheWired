@@ -697,9 +697,24 @@ describe("keys that were missed", () => {
       expect(h.sends).toHaveLength(FREQUENT_ASKS);
     });
 
-    it("not for errors about frames from before a key that has just come", async () => {
+    it("afresh for another device of theirs, however often we have asked for the first", async () => {
+      const h = await settledWith([A, A_PHONE]);
+      h.mgr.onCannotDecrypt(A);
+      await pass(5 * ASK_EVERY_MS);
+      expect(h.sends).toHaveLength(FREQUENT_ASKS);
+      h.mgr.onCannotDecrypt(A_PHONE);
+      expect(h.sends).toHaveLength(FREQUENT_ASKS + 1);
+    });
+
+    it.each([
+      ["has just come", 0],
+      ["we have just opened, a minute after it came", 60_000],
+    ])("not for errors about frames from before a key that %s", async (_, waited) => {
       const h = await settledWith([A]);
-      h.mgr.onRemoteKey(A, keyFrom());
+      const theirs = keyFrom();
+      const arrivedAt = Date.now();
+      await pass(waited);
+      h.mgr.onRemoteKey(A, theirs, arrivedAt);
       h.sends.length = 0;
       await pass(KEY_SETTLE_MS - 1);
       h.mgr.onCannotDecrypt(A);
