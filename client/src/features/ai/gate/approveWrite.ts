@@ -16,6 +16,7 @@ import {
 } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { sendDM } from "@/features/dm/dmService";
 import { assertArticleFits } from "@/features/longform/articleLimit";
 import type { PendingWrite } from "@/types/ai";
@@ -102,6 +103,8 @@ export async function approvePendingWrite(
       }
       case "dm": {
         if (!write.recipientPubkey) throw new Error("Missing recipient.");
+        // Approved for this one person, whatever goes by the same id by now.
+        notePerson(write.recipientPubkey);
         await sendDM(write.recipientPubkey, content);
         result = `DM sent to ${write.recipientLabel ?? "recipient"}`;
         break;

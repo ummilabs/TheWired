@@ -23,6 +23,7 @@ import {
   setConversationExpireAfter,
   isConversationFlagged,
   conversationExpireAfter,
+  roomTitle,
 } from "@/store/slices/dmSlice";
 import { blockPeer, unblockPeer } from "./dmService";
 import { getDisplayName } from "./dmUtils";
@@ -44,6 +45,7 @@ export function DMContactPanel() {
   const { startCall, isInCall } = useCall();
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const muteList = useAppSelector((s) => s.identity.muteList);
+  const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const flags = useAppSelector((s) => s.dm.flags);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -75,9 +77,7 @@ export function DMContactPanel() {
   const isArchived = isConversationFlagged(flags, "archived", activeId);
   const expireAfter = conversationExpireAfter(flags, activeId);
 
-  const displayName = isRoom
-    ? contact?.subject || `Room · ${contact?.participants?.length ?? 0} people`
-    : getDisplayName(profile, activeId);
+  const displayName = contact?.isRoom ? roomTitle(contact) : getDisplayName(profile, activeId);
 
   const toggleFlag = (field: "pinned" | "archived" | "muted", on: boolean) =>
     dispatch(setConversationFlag({ field, conversationId: activeId, on }));
@@ -141,13 +141,13 @@ export function DMContactPanel() {
       </div>
 
       {/* Room participants */}
-      {isRoom && contact?.participants && (
+      {contact?.isRoom && myPubkey && (
         <div>
           <h4 className="label-caps mb-1.5">
             Participants
           </h4>
           <ul className="space-y-1">
-            {contact.participants.map((pk) => (
+            {[myPubkey, ...(contact.participants ?? [])].map((pk) => (
               <ParticipantRow key={pk} pubkey={pk} />
             ))}
           </ul>

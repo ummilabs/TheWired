@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
+import { addedLater, type DMRoomAdded } from "@ishtarservices/core";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
@@ -20,7 +21,7 @@ import { expireTyping } from "@/store/slices/dmSlice";
 import { Users } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
+import { markConversationRead, clearDMUnreadDivider, roomTitle } from "@/store/slices/dmSlice";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 import { markDMNotificationsRead } from "@/store/slices/notificationSlice";
 import { getDisplayName } from "./dmUtils";
@@ -72,6 +73,28 @@ interface DMRow {
   msg: DMMessageType;
   isGrouped: boolean;
   showDateSeparator: boolean;
+  /** Who was brought into the room with this message. */
+  added: DMRoomAdded[];
+}
+
+function PersonName({ pubkey }: { pubkey: string }) {
+  const { profile } = useProfile(pubkey);
+  return getDisplayName(profile, pubkey);
+}
+
+/** "luna added marcus and zara" */
+function AddedLine({ by, who, me }: { by: string; who: string[]; me: string | null }) {
+  return (
+    <p className="px-6 py-1.5 text-center text-xs text-muted">
+      {by === me ? "You" : <PersonName pubkey={by} />} added{" "}
+      {who.map((pubkey, i) => (
+        <Fragment key={pubkey}>
+          {i > 0 && (i < who.length - 1 ? ", " : " and ")}
+          <PersonName pubkey={pubkey} />
+        </Fragment>
+      ))}
+    </p>
+  );
 }
 
 const dmRowKey = (row: DMRow) => row.msg.wrapId;
@@ -79,7 +102,10 @@ const dmRowKey = (row: DMRow) => row.msg.wrapId;
 export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const dispatch = useAppDispatch();
   const messages = useDMConversation(partnerPubkey);
-  const { profile } = useProfile(partnerPubkey);
+  const contact = useAppSelector((s) => s.dm.contacts.find((c) => c.pubkey === partnerPubkey));
+  const isRoom = !!contact?.isRoom;
+  // The id of a room is nobody's key: relays are not asked for its profile.
+  const { profile } = useProfile(isRoom ? null : partnerPubkey);
   const { openUserPopover } = useUserPopover();
   const headerAvatarRef = useRef<HTMLButtonElement>(null);
   // The message list is virtualized: only the rows around the viewport are
@@ -90,8 +116,6 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   // File upload — owned here so dropZoneRef covers the entire DM view.
   // DM attachments are AES-GCM encrypted before upload (kind 15).
   const upload = useFileUpload({ context: { kind: "dm" }, encrypt: true });
-  const contact = useAppSelector((s) => s.dm.contacts.find((c) => c.pubkey === partnerPubkey));
-  const isRoom = !!contact?.isRoom;
   const friends = useFriends();
   const friendSet = useMemo(() => new Set(friends), [friends]);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
@@ -350,17 +374,20 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   }, []);
 
   // Precompute grouping & date separator info for messages
+  const { since, openedAt } = contact ?? {};
   const messageLayout = useMemo<DMRow[]>(() => {
+    const joined = addedLater({ participants: [], since, openedAt });
     return messages.map((msg, i) => {
       const prev = i > 0 ? messages[i - 1] : null;
-      const isGrouped = !!prev && prev.senderPubkey === msg.senderPubkey && !isDifferentDay(prev.createdAt, msg.createdAt);
+      const added = joined.splice(0, joined.filter((a) => a.at <= msg.createdAt).length);
       const showDateSeparator = !prev || isDifferentDay(prev.createdAt, msg.createdAt);
-      return { msg, isGrouped, showDateSeparator };
+      const isGrouped = !showDateSeparator && !added.length && prev?.senderPubkey === msg.senderPubkey;
+      return { msg, isGrouped, showDateSeparator, added };
     });
-  }, [messages]);
+  }, [messages, since, openedAt]);
 
   const renderRow = useCallback(
-    ({ msg, isGrouped, showDateSeparator }: DMRow) => (
+    ({ msg, isGrouped, showDateSeparator, added }: DMRow) => (
       <div
         data-wrap-id={msg.wrapId}
         className={highlightedWrapId === msg.wrapId ? "animate-highlight-flash rounded" : ""}
@@ -377,6 +404,11 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         )}
         {/* Unread divider */}
         {msg.wrapId === dividerWrapId && <UnreadDivider fadeAfterMs={dividerRemainingMs()} />}
+        {added.map(({ at, by, who }) => (
+          <ItemBoundary key={`${at}:${by}`} id={`${at}:${by}`} label="dm-room-added" noun="line" className="mx-4 my-1">
+            <AddedLine by={by} who={who} me={myPubkey} />
+          </ItemBoundary>
+        ))}
         <ItemBoundary id={msg.wrapId} label="dm-message" noun="message" className="mx-4 my-1">
           <DMMessage
             message={msg}
@@ -401,6 +433,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       dividerWrapId,
       dividerRemainingMs,
       partnerPubkey,
+      myPubkey,
       isRoom,
       friendSet,
       handleDeleteForEveryone,
@@ -452,14 +485,14 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         )}
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-semibold leading-tight text-heading">
-            {isRoom ? contact?.subject || `Room · ${contact?.participants?.length ?? 0} people` : displayName}
+            {contact?.isRoom ? roomTitle(contact) : displayName}
           </div>
           {typingPubkeys.length > 0 ? (
             <div className="text-xs text-primary truncate" data-testid="dm-typing">
               {isRoom ? `${typingPubkeys.length} typing…` : "typing…"}
             </div>
           ) : isRoom ? (
-            <div className="text-xs text-muted truncate">{contact?.participants?.length ?? 0} participants · encrypted room</div>
+            <div className="text-xs text-muted truncate">{(contact?.participants?.length ?? 0) + 1} participants · encrypted room</div>
           ) : (
             profile?.nip05 && <div className="truncate text-[11px] leading-tight text-muted">{profile.nip05}</div>
           )}
