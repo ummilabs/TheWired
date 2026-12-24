@@ -17,7 +17,8 @@ import { isNewerEvent } from "./replaceable";
  * - It is an extra: the event is on its way to the sender's own relays
  *   already. Nobody waits for this, and nobody is told if it fails.
  * - The addresses are somebody else's word: none inside the sender's own
- *   network is dialed, and none they turned off.
+ *   network is dialed.
+ * - A relay the sender turned off is neither asked nor dialed.
  * - Relays are dialed only for people who would otherwise miss it.
  */
 
@@ -37,11 +38,17 @@ const HEX64 = /^[0-9a-f]{64}$/;
 /** Account → the relays it reads from. */
 const inboxes = new LRUCache<string, string[]>({ max: 500, ttl: 10 * 60_000 });
 
+/** The relays the sender turned off. */
+const turnedOff = () => store.getState().relays.disabledRelays.map((url) => normalizeRelayUrl(url) ?? url);
+
 async function lookUp(people: string[]): Promise<void> {
+  const off = turnedOff();
+  const relayUrls = [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS].filter((url) => !off.includes(url));
+  if (relayUrls.length === 0) return;
   const newest = new Map<string, NostrEvent>();
   const subId = relayManager.subscribe({
     filters: [{ kinds: [EVENT_KINDS.RELAY_LIST], authors: people }],
-    relayUrls: [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS],
+    relayUrls,
     priority: "lookup",
     onEvent: (list) => {
       const known = newest.get(list.pubkey);
@@ -82,11 +89,10 @@ export async function sendToInboxes(event: NostrEvent, tags: readonly (readonly 
   const unknown = people.filter((p) => !inboxes.has(p));
   if (unknown.length > 0) await lookUp(unknown);
 
-  const { identity, relays } = store.getState();
-  if (identity.pubkey !== event.pubkey) return; // another account is signed in now
+  if (store.getState().identity.pubkey !== event.pubkey) return; // another account is signed in now
 
   const has = new Set(relayManager.getWriteRelays().map((c) => c.url));
-  const off = new Set([...INDEXER_URL_SET, ...relays.disabledRelays.map((u) => normalizeRelayUrl(u) ?? u)]);
+  const off = new Set([...INDEXER_URL_SET, ...turnedOff()]);
   const more = new Set<string>();
   for (const person of people) {
     const theirs = (inboxes.get(person) ?? []).filter((url) => !off.has(url));

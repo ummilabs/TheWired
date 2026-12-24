@@ -5,7 +5,7 @@ import type { NostrEvent } from "@/types/nostr";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { setDisabledRelays } from "@/store/slices/relaysSlice";
-import { INDEXER_RELAYS } from "../constants";
+import { BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { __forgetInboxesForTest, sendToInboxes } from "../inboxRelays";
 import { relayManager } from "../relayManager";
 
@@ -35,12 +35,14 @@ const net = {
   /** What the asked relays answer with. */
   lists: [] as NostrEvent[],
   asked: [] as string[][],
+  askedRelays: [] as Array<string[] | undefined>,
   /** The sender's connected write relays. */
   mine: [] as string[],
 };
 type Relay = ReturnType<typeof relayManager.connect>;
-vi.spyOn(relayManager, "subscribe").mockImplementation(({ filters, onEvent }) => {
+vi.spyOn(relayManager, "subscribe").mockImplementation(({ filters, relayUrls, onEvent }) => {
   net.asked.push(filters[0].authors ?? []);
+  net.askedRelays.push(relayUrls);
   for (const list of net.lists) onEvent(list, "wss://asked.example");
   return "sub";
 });
@@ -79,7 +81,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("WebSocket", Socket);
   Socket.opened = [];
-  Object.assign(net, { lists: [], asked: [], mine: [] });
+  Object.assign(net, { lists: [], asked: [], askedRelays: [], mine: [] });
   closeSubscription.mockClear();
   for (const use of shared) use.mockClear();
   __forgetInboxesForTest();
@@ -116,6 +118,17 @@ describe("sendToInboxes: which relays", () => {
     ];
     await send(ada.pubkey);
     expect(dialed()).toEqual(["wss://ok.example"]);
+  });
+
+  it("asks no relay for a list that the sender turned off", async () => {
+    const [first, ...rest] = [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS];
+    store.dispatch(setDisabledRelays([`${first}/`]));
+    await send(ada.pubkey);
+    expect(net.askedRelays).toEqual([rest]);
+
+    store.dispatch(setDisabledRelays([first, ...rest]));
+    await send(ada.pubkey);
+    expect(net.askedRelays).toHaveLength(1);
   });
 
   it("goes by the person's own newest list", async () => {
