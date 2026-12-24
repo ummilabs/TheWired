@@ -19,11 +19,13 @@ const h = vi.hoisted(() => ({
   sk: new Uint8Array(32) as Uint8Array,
   pk: "",
   /** Per-relay behaviour (default: answers at once with relayEvents). */
-  relayCfg: {} as Record<string, { delayMs?: number; answer?: boolean; events?: Ev[]; eoses?: number }>,
+  relayCfg: {} as Record<string, { delayMs?: number; now?: boolean; answer?: boolean; events?: Ev[]; eoses?: number }>,
   /** Targets of each publish. */
   publishTargets: [] as (string[] | undefined)[],
   /** Relays each read asked. */
   asked: [] as string[][],
+  /** Subscriptions that are open. */
+  open: new Set<string>(),
   /** Connection status per relay (default connected). */
   status: {} as Record<string, string>,
 }));
@@ -52,6 +54,7 @@ vi.mock("@/lib/nostr/relayManager", () => ({
       const id = `sub-${Math.random()}`;
       const f = opts.filters[0];
       h.asked.push([...opts.relayUrls]);
+      h.open.add(id);
       for (const url of opts.relayUrls) {
         const cfg = h.relayCfg[url] ?? {};
         const deliver = () => {
@@ -64,11 +67,12 @@ vi.mock("@/lib/nostr/relayManager", () => ({
           for (let i = 0; i < (cfg.eoses ?? 1); i++) opts.onEOSE?.(id, url);
         };
         if (cfg.delayMs) setTimeout(deliver, cfg.delayMs);
+        else if (cfg.now) deliver();
         else queueMicrotask(deliver);
       }
       return id;
     },
-    closeSubscription: vi.fn(),
+    closeSubscription: (id: string) => void h.open.delete(id),
     getWriteRelays: () => [{ url: "wss://other.test" }],
     publishWithConfirmation: async (event: Ev, targets?: string[]) => {
       h.published.push(event);
@@ -113,6 +117,7 @@ beforeEach(() => {
   h.relayCfg = {};
   h.publishTargets = [];
   h.asked = [];
+  h.open.clear();
   h.status = {};
   store.dispatch(setDisabledRelays([]));
   __forgetOwnListsForTest();
@@ -276,6 +281,20 @@ describe("updatePinnedNotes", () => {
     expect(takeOwnList(other as never, h.pk)).toBeNull();
   });
 
+  it("one that ends after another account signed in leaves that one's pins alone", async () => {
+    vi.useFakeTimers();
+    h.relayCfg["wss://app.test"] = { delayMs: 1_000, events: [pinList([["e", id("7")]])] };
+    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    const settled = expect(run).rejects.toThrow(/Another account/);
+    await vi.advanceTimersByTimeAsync(10);
+    store.dispatch(logout());
+    store.dispatch(login({ pubkey: "c".repeat(64), signerType: "nip07" }));
+    await vi.advanceTimersByTimeAsync(2_000);
+    await settled;
+    expect(h.published).toEqual([]);
+    expect(store.getState().identity.pinnedNoteIds).toEqual([]);
+  });
+
   it("a failed tap does not block the next one", async () => {
     h.accept = false;
     await expect(updatePinnedNotes(h.pk, { id: id("1"), pin: true })).rejects.toThrow();
@@ -286,6 +305,42 @@ describe("updatePinnedNotes", () => {
 });
 
 describe("which relays the read waits for", () => {
+  it("not one the person only reads from: their list does not live there", async () => {
+    store.dispatch(
+      setRelayList({
+        entries: [{ url: "wss://mine.test", mode: "write" }, { url: "wss://news.test", mode: "read" }],
+        createdAt: 1,
+      }),
+    );
+    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    expect(h.asked).toEqual([["wss://app.test", "wss://mine.test", "wss://other.test"]]);
+  });
+
+  it("the ones that are left when the person turned off all of the usual ones", async () => {
+    store.dispatch(setDisabledRelays(["wss://app.test"]));
+    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    expect(h.publishTargets).toEqual([["wss://other.test"]]);
+  });
+
+  it("one that is just coming back, as long as no relay has answered", async () => {
+    vi.useFakeTimers();
+    h.status["wss://app.test"] = "disconnected";
+    h.relayCfg["wss://app.test"] = { delayMs: 2_000, events: [pinList([["e", id("7")]])] };
+    h.relayCfg["wss://other.test"] = { answer: false };
+    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    await vi.advanceTimersByTimeAsync(2_500);
+    await run;
+    expect(h.published[0].tags).toEqual([["e", id("7")], ["e", id("1"), "wss://app.test"]]);
+  });
+
+  it("and leaves no subscription open, however fast they answer", async () => {
+    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
+    h.relayCfg["wss://app.test"] = { now: true };
+    await updatePinnedNotes(h.pk, { id: id("2"), pin: true });
+    expect(h.asked).toHaveLength(2);
+    expect(h.open.size).toBe(0);
+  });
+
   it("never dials a relay the user turned off", async () => {
     ownWriteRelays("wss://off.test", "wss://on.test");
     store.dispatch(setDisabledRelays(["wss://off.test"]));

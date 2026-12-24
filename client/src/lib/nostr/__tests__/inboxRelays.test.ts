@@ -125,6 +125,7 @@ describe("sendToInboxes: which relays", () => {
       list(ada, ["wss://old.example"], 100),
       forged,
       { ...list(bo, ["wss://trap.example"], 400), pubkey: ada.pubkey },
+      finalizeEvent({ kind: 1, created_at: 600, tags: [["r", "wss://trap.example"]], content: "" }, ada.key) as NostrEvent,
       list(bo, ["wss://not-asked.example"], 500),
     ];
     await send(ada.pubkey);
