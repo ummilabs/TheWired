@@ -289,6 +289,20 @@ describe("GET /discovery/spaces/music", () => {
     expect(tracks[0].space.id).toBe("big-room");
   });
 
+  it("leaves room for others when one member uploads a lot, in either order", async () => {
+    await seedSpace("scene-room", { creator: LUNA.pubkey });
+    await db.insert(spaceMembers).values({ spaceId: "scene-room", pubkey: MARCUS.pubkey });
+    const now = Math.floor(Date.now() / 1000);
+    for (let i = 0; i < 8; i++) await seedMusicEvent({ pubkey: LUNA.pubkey, kind: 31683, createdAt: now - i });
+    const other = await seedMusicEvent({ pubkey: MARCUS.pubkey, kind: 31683, createdAt: now - 9000 });
+
+    for (const sort of ["recent", "trending"]) {
+      const { tracks } = (await guestGet(`/discovery/spaces/music?limit=5&sort=${sort}`)).json().data;
+      expect(tracks, sort).toHaveLength(5);
+      expect(tracks[3].id, sort).toBe(other);
+    }
+  });
+
   it("orders by recency and honours limit", async () => {
     await seedSpace("scene-room", { creator: LUNA.pubkey });
     const now = Math.floor(Date.now() / 1000);

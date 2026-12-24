@@ -25,9 +25,8 @@ const extCtx: IngestContext = {
 };
 
 describe("planIngest — own relay", () => {
-  it("indexes global kinds (profile/zap/music/proposal/deletion)", () => {
+  it("indexes global kinds (profile/music/proposal/deletion)", () => {
     expect(planIngest(ev(0), ownCtx).action).toBe("profile");
-    expect(planIngest(ev(9735, [["e", "x"]]), ownCtx).action).toBe("zap");
     expect(planIngest(ev(31683), ownCtx).action).toBe("musicTrack");
     expect(planIngest(ev(33123), ownCtx).action).toBe("musicAlbum");
     expect(planIngest(ev(31685), ownCtx).action).toBe("proposal");

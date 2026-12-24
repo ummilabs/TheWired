@@ -7,7 +7,6 @@ import { spaceActivityDaily, memberEngagement } from "../db/schema/analytics.js"
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
-import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { enqueueNotification } from "../services/notificationEnqueue.js";
 import { permissionService } from "../services/permissionService.js";
 import { pushService } from "../services/pushService.js";
@@ -108,7 +107,6 @@ export type IngestAction =
   | "profile"
   | "reaction"
   | "chat"
-  | "zap"
   | "join"
   | "leave"
   | "groupMetadata"
@@ -150,11 +148,9 @@ export function planIngest(event: NostrEvent, ctx: IngestContext): IngestPlan {
 function decideAction(event: NostrEvent, ctx: IngestContext): IngestAction {
   switch (event.kind) {
     // Global kinds — own relay ONLY (a foreign relay must not be able to poison
-    // the global profile / music / zap / deletion paths).
+    // the global profile / music / deletion paths).
     case 0:
       return ctx.isOwnRelay ? "profile" : null;
-    case 9735:
-      return ctx.isOwnRelay ? "zap" : null;
     case 31683:
       return ctx.isOwnRelay ? "musicTrack" : null;
     case 33123:
@@ -275,9 +271,6 @@ async function dispatchEvent(event: NostrEvent, ctx: IngestContext): Promise<voi
   switch (action) {
     case "profile":
       await indexProfile(event);
-      break;
-    case "zap":
-      await indexZapReceipt(event);
       break;
     case "musicTrack":
       await indexMusicRelease(event, 31683);
@@ -779,50 +772,6 @@ async function indexReaction(event: NostrEvent) {
         set: { reactionsReceived: sql`${memberEngagement.reactionsReceived} + 1` },
       });
   }
-}
-
-/**
- * Record one zap receipt against its target, exactly once.
- *
- * `zap_total:` / `zap_count:` are all-time counters read by the trending
- * computer, and this handler runs on every kind:9735 the ingester sees — which
- * is not once per receipt. Relays replay on reconnect, a receipt can arrive
- * from more than one connection, and a backfill re-walks history, so a bare
- * INCR permanently inflates the trending score of whatever the receipt paid
- * for. (The space-level path avoids this by recomputing wholesale instead —
- * see `discoveryService.rollupSpaceZaps`.)
- *
- * The guard is a per-target set of receipt ids: SADD reports whether the id was
- * new, and only a genuinely new receipt moves the counters. The set carries no
- * TTL on purpose: it has to live at least as long as the counters it guards,
- * and those are permanent.
- *
- * Marking before counting means a crash between the two undercounts by one
- * receipt. That is the correct way to fail here: an undercount is bounded and
- * self-limiting, whereas the double-count it replaces compounds without limit.
- *
- * Exported for tests: replaying a receipt must leave both counters untouched.
- */
-export async function recordZapReceipt(
-  client: ReturnType<typeof getRedis>,
-  receiptId: string,
-  targetEventId: string,
-  sats: number,
-): Promise<boolean> {
-  const isNew = await client.sadd(`zap_receipts:${targetEventId}`, receiptId);
-  if (isNew === 0) return false;
-
-  await client.incrby(`zap_total:${targetEventId}`, sats);
-  await client.incr(`zap_count:${targetEventId}`);
-  return true;
-}
-
-async function indexZapReceipt(event: NostrEvent) {
-  const targetEventId = getTagValue(event, "e");
-  // It names permanent Redis keys: only a real event id.
-  if (!targetEventId || !HEX64_RE.test(targetEventId)) return;
-
-  await recordZapReceipt(redis, event.id, targetEventId, parseZapSats(event.tags));
 }
 
 /** The backend's mode for a space, or null when the backend doesn't know it. */

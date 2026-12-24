@@ -1,11 +1,15 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { SEARCH_TYPE_KINDS, type SearchType } from "../lib/eventSearchDoc.js";
 import { feedService } from "../services/feedService.js";
 import { validate, limitParam, positiveInt } from "../lib/validation.js";
 
+/** There is one window, the last day. A `period` some client still sends is
+ *  ignored, like any other parameter this route does not know. */
 const trendingQuery = z.object({
-  period: z.enum(["1h", "6h", "24h", "7d"]).optional(),
-  kind: z.coerce.number().int().optional(),
+  /** Notes, articles or media, as in GET /search. */
+  type: z.enum(Object.keys(SEARCH_TYPE_KINDS) as [SearchType, ...SearchType[]]).optional(),
+  kind: z.coerce.number().int().min(0).max(65_535).optional(),
   limit: limitParam(50, 200),
   genre: z.string().optional(),
 });
@@ -20,12 +24,8 @@ export const feedsRoutes: FastifyPluginAsync = async (server) => {
     const query = validate(trendingQuery, request.query, reply);
     if (!query) return;
 
-    const results = await feedService.getTrending({
-      period: query.period ?? "24h",
-      kind: query.kind,
-      limit: query.limit,
-      genre: query.genre,
-    });
+    const kinds = query.type ? SEARCH_TYPE_KINDS[query.type] : query.kind === undefined ? undefined : [query.kind];
+    const results = await feedService.getTrending({ kinds, limit: query.limit, genre: query.genre });
     return { data: results };
   });
 

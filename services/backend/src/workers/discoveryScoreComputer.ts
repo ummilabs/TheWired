@@ -8,14 +8,8 @@ const INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 export function startDiscoveryScoreComputer(): { stop: () => void } {
   async function compute() {
     try {
-      // Zap rollup FIRST — computeDiscoveryScores reads zap_count_24h /
-      // zap_sats_24h, so running it after would score against a stale window.
-      const rollup = await discoveryService.rollupSpaceZaps();
-      if (rollup.receipts > 0) {
-        console.log(
-          `[discoveryScoreComputer] Zap rollup: ${rollup.receipts} receipts → ${rollup.spaces} spaces`,
-        );
-      }
+      // The zaps first: the scores are made from them.
+      await discoveryService.rollupSpaceZaps();
       await discoveryService.computeDiscoveryScores();
       await discoveryService.autoDelistInactive();
       // Last: the search engine may be away, and nothing above needs it.

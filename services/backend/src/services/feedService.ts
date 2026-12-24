@@ -1,8 +1,11 @@
 import { db } from "../db/connection.js";
 import { trendingSnapshots } from "../db/schema/feeds.js";
-import { eq, and, desc, inArray, sql } from "drizzle-orm";
+import { desc, inArray, sql } from "drizzle-orm";
 import { getRedis } from "../lib/redis.js";
+import { publicEventsById } from "./eventSearchIndex.js";
+import type { PublicEvent } from "./publicEvents.js";
 import { suspensionService } from "./suspensionService.js";
+import { listed, readTrendingList, trendingTracksOf, type Listed } from "./trendingLists.js";
 
 /** A viewer's cached feed: a sorted set of event ids, kept for an hour. */
 const personalizedFeedKey = (pubkey: string) => `personalized:${pubkey}:feed`;
@@ -42,36 +45,37 @@ async function withoutSuspendedEvents<T extends { eventId: string }>(items: T[])
   return hidden.size === 0 ? items : items.filter((i) => !hidden.has(i.eventId));
 }
 
+export interface TrendingItem extends Listed {
+  kind: number;
+  event: PublicEvent;
+}
+
 export const feedService = {
-  async getTrending(params: { period: string; kind?: number; limit: number; genre?: string }) {
-    // If genre filter is specified for music tracks, use per-genre Redis sorted sets
-    if (params.genre && (!params.kind || params.kind === 31683)) {
-      const redis = getRedis();
-      const key = `trending:music:tracks:genre:${params.genre.toLowerCase()}`;
-      const ids = await redis.zrevrange(key, 0, params.limit - 1, "WITHSCORES");
-      const results: { eventId: string; score: number }[] = [];
-      for (let i = 0; i < ids.length; i += 2) {
-        results.push({ eventId: ids[i], score: parseFloat(ids[i + 1]) });
-      }
-      return withoutSuspendedEvents(results);
-    }
-
-    // Honour `kind` — the route accepts it, and snapshots are stored per kind,
-    // so an unfiltered read hands a caller asking for one kind a feed of all of
-    // them. (The genre branch above already narrows to 31683 on its own.)
-    const conditions = [eq(trendingSnapshots.period, params.period)];
-    if (params.kind !== undefined) {
-      conditions.push(eq(trendingSnapshots.kind, params.kind));
-    }
-
-    return withoutSuspendedEvents(
-      await db
-        .select()
+  /**
+   * What trends now (workers/trendingComputer.ts), best first, each with its
+   * event. The lists are up to half an hour old, so every event is read again
+   * through the public gate: one that was deleted, replaced or made private
+   * since, or whose author is suspended, is left out.
+   */
+  async getTrending(params: { kinds?: readonly number[]; limit: number; genre?: string }): Promise<TrendingItem[]> {
+    const { kinds, limit, genre } = params;
+    let items: Listed[];
+    if (genre && (!kinds || kinds.includes(31683))) {
+      items = await readTrendingList(trendingTracksOf(genre), 0, limit);
+    } else {
+      const rows = await db
+        .select({ eventId: trendingSnapshots.eventId, score: trendingSnapshots.score })
         .from(trendingSnapshots)
-        .where(and(...conditions))
+        .where(kinds && inArray(trendingSnapshots.kind, [...kinds]))
         .orderBy(desc(trendingSnapshots.score))
-        .limit(params.limit),
-    );
+        .limit(limit);
+      items = rows.map((row) => listed(row.eventId, row.score));
+    }
+    const events = await publicEventsById(items.map((item) => item.eventId));
+    return items.flatMap((item) => {
+      const event = events.get(item.eventId);
+      return event ? [{ ...item, kind: event.kind, event }] : [];
+    });
   },
 
   async getPersonalized(pubkey: string, params: { page: number; pageSize: number }) {
@@ -119,13 +123,7 @@ export const feedService = {
       // ignore
     }
 
-    // Get trending events from last 24h
-    const trending = await db
-      .select()
-      .from(trendingSnapshots)
-      .where(eq(trendingSnapshots.period, "24h"))
-      .orderBy(desc(trendingSnapshots.score))
-      .limit(200);
+    const trending = await db.select().from(trendingSnapshots).orderBy(desc(trendingSnapshots.score)).limit(200);
 
     // Batch fetch all pubkeys in one query instead of N individual queries
     const trendingIds = trending.map((t) => t.eventId);

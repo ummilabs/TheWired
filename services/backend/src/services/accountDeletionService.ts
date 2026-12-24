@@ -31,8 +31,7 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * in surviving spaces); moderation_audit_log, relay.tombstones and
  * relay.suspended_pubkeys (moderation / legal record); reports against the
  * pubkey; aggregate counters. Reports the user FILED keep their row with the
- * reporter nulled, and the reputation row is deleted (owner decision
- * 2026-09-30).
+ * reporter nulled (owner decision 2026-09-30).
  */
 
 export const KIND_VANISH = 62;
@@ -149,7 +148,6 @@ const STEPS: Array<[string, StepFn]> = [
       let n = 0;
       n += await affected(sql`DELETE FROM app.nip05_identities WHERE pubkey = ${pk}`);
       n += await affected(sql`DELETE FROM app.cached_profiles WHERE pubkey = ${pk}`);
-      n += await affected(sql`DELETE FROM app.reputation WHERE pubkey = ${pk}`);
       // Reports this person filed stay (moderation record), reporter removed.
       n += await affected(sql`UPDATE app.reports SET reporter_pubkey = NULL WHERE reporter_pubkey = ${pk}`);
       try {

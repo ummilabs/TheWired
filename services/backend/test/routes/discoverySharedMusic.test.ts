@@ -15,7 +15,9 @@ import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
 import { spaceRoles, channelOverrides } from "../../src/db/schema/permissions.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
+import { ensureRelayEventsTable, insertRelayEvent, resetRelayModeration } from "../helpers/relayEvents.js";
+import { bans } from "../../src/db/schema/moderation.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
 import { SHARE_LOOKBACK_SEC } from "../../src/services/discoveryService.js";
 import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 
@@ -226,6 +228,49 @@ describe("GET /discovery/spaces/music?source=shares", () => {
       by: MARCUS.pubkey, spaceId: "room-a", channelId: "a-music", addr: `31683:${SAGE.pubkey}:never-published`,
     });
     expect((await shares()).tracks).toEqual([]);
+  });
+
+  it("ignores shares by somebody banned from that space, while the ban lasts, or suspended", async () => {
+    await seedSpace("room-a", { musicChannel: "a-music" });
+    await seedSpace("room-b", { musicChannel: "b-music" });
+    const rel = await seedRelease({ pubkey: SAGE.pubkey, slug: "one" });
+    const t = now();
+    await seedShare({ by: MARCUS.pubkey, spaceId: "room-a", channelId: "a-music", addr: rel.addr, createdAt: t });
+    await seedShare({ by: MARCUS.pubkey, spaceId: "room-b", channelId: "b-music", addr: rel.addr, createdAt: t - 50 });
+    const ban = (expiresAt: number | null) =>
+      db.insert(bans).values({ id: `${expiresAt}`, spaceId: "room-a", pubkey: MARCUS.pubkey, bannedBy: LUNA.pubkey, expiresAt });
+
+    await ban(t - 10);
+    expect((await shares()).tracks[0]).toMatchObject({ space: { id: "room-a" }, shareCount: 2 });
+    await ban(null);
+    expect((await shares()).tracks[0]).toMatchObject({ space: { id: "room-b" }, shareCount: 1 });
+
+    // Somebody else's older share still counts once the newer one is out.
+    await seedShare({ by: LUNA.pubkey, spaceId: "room-a", channelId: "a-music", addr: rel.addr, createdAt: t - 90 });
+    await resetRelayModeration();
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${MARCUS.pubkey}, 'test')`);
+    suspensionService.invalidate();
+    try {
+      expect((await shares()).tracks[0]).toMatchObject({ space: { id: "room-a" }, sharedBy: LUNA.pubkey, shareCount: 1 });
+    } finally {
+      await resetRelayModeration();
+      suspensionService.invalidate();
+    }
+  });
+
+  it("leaves room for others when one member shares a lot", async () => {
+    await seedSpace("room-a", { musicChannel: "a-music" });
+    const t = now();
+    const share = async (by: string, slug: string, createdAt: number) => {
+      const rel = await seedRelease({ pubkey: SAGE.pubkey, slug });
+      await seedShare({ by, spaceId: "room-a", channelId: "a-music", addr: rel.addr, createdAt });
+      return rel.id;
+    };
+    for (let i = 0; i < 6; i++) await share(MARCUS.pubkey, `m${i}`, t - i);
+    const other = await share(LUNA.pubkey, "l", t - 500);
+    const { tracks } = await shares("&limit=4");
+    expect(tracks).toHaveLength(4);
+    expect(tracks[3].id).toBe(other);
   });
 
   it("honours limit", async () => {

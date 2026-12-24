@@ -25,7 +25,6 @@ import { spaceMembers } from "../../src/db/schema/members.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
-import { reputation } from "../../src/db/schema/moderation.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
 import {
@@ -160,7 +159,6 @@ describe("DELETE /account — the purge", () => {
       { pubkey: pk, name: "marcus", fetchedAt: Date.now() },
       { pubkey: other, name: "sage", fetchedAt: Date.now() },
     ]);
-    await db.insert(reputation).values({ pubkey: pk, score: 90 });
     await db.insert(relayTunnels).values({ ownerPubkey: pk, tunnelId: "tun", hostname: "x.relay.test" });
 
     // Spaces: one owned (deleted with ownedSpaces=delete), one joined.
@@ -235,7 +233,6 @@ describe("DELETE /account — the purge", () => {
     // Identity
     expect(await db.select().from(nip05Identities)).toHaveLength(0);
     expect((await db.select().from(cachedProfiles)).map((p) => p.pubkey)).toEqual([other]);
-    expect(await db.select().from(reputation)).toHaveLength(0);
     expect(await db.select().from(relayTunnels)).toHaveLength(0);
 
     // Spaces + memberships

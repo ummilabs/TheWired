@@ -2,11 +2,13 @@ import { eq, desc, asc, and, sql, inArray } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { listingRequests, spaceCategories, scenes } from "../db/schema/discovery.js";
-import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { config } from "../config.js";
 import { suspensionService } from "./suspensionService.js";
 import { findSpaces } from "./spaceSearch.js";
+import { notBanned, notSuspended, readSpaceZaps } from "./engagement.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
+import { roomForOthers } from "../lib/ranking/rail.js";
+import { spaceScore } from "../lib/ranking/spaces.js";
 import crypto from "crypto";
 
 /** Shares older than this never reach the "from spaces" rail (bounds the kind-9 scan). */
@@ -23,12 +25,11 @@ export function parseTagList(raw: string | undefined): string[] {
 }
 
 /**
- * Order a candidate pool by its Redis trending score, keeping recency as the
- * tiebreak for anything the trending computer hasn't scored. The pool is already
- * recency-ordered, so an entirely unscored pool degrades to `sort=recent`
- * instead of coming back empty.
+ * Order a candidate pool by its Redis trending score. What the trending
+ * computer hasn't scored keeps the order it came in, so an entirely unscored
+ * pool degrades to `sort=recent` instead of coming back empty.
  */
-async function rankByTrending<T extends { id: string; created_at: number }>(
+async function rankByTrending<T extends { id: string }>(
   pool: T[],
   zsetKey: string,
 ): Promise<T[]> {
@@ -46,8 +47,23 @@ async function rankByTrending<T extends { id: string; created_at: number }>(
     score: parseFloat((results?.[i]?.[1] as string) ?? "0") || 0,
   }));
 
-  scored.sort((a, b) => b.score - a.score || b.item.created_at - a.item.created_at);
+  scored.sort((a, b) => b.score - a.score);
   return scored.map((s) => s.item);
+}
+
+async function railOf<T extends { id: string }>(
+  tracks: T[],
+  albums: T[],
+  sort: "recent" | "trending" | undefined,
+  limit: number,
+) {
+  if (sort === "trending") {
+    [tracks, albums] = await Promise.all([
+      rankByTrending(tracks, "trending:music:tracks"),
+      rankByTrending(albums, "trending:music:albums"),
+    ]);
+  }
+  return { tracks: tracks.slice(0, limit), albums: albums.slice(0, limit) };
 }
 
 /** `%<term>%` for an ILIKE … ESCAPE '\' pattern: the term's own `%`, `_` and
@@ -308,17 +324,11 @@ export const discoveryService = {
       };
     });
 
-    let tracks = decorated.filter((e) => e.kind === 31683);
-    let albums = decorated.filter((e) => e.kind === 33123);
+    const [tracks, albums] = [31683, 33123].map((kind) =>
+      roomForOthers(decorated.filter((e) => e.kind === kind), (e) => e.pubkey),
+    );
 
-    if (opts.sort === "trending") {
-      [tracks, albums] = await Promise.all([
-        rankByTrending(tracks, "trending:music:tracks"),
-        rankByTrending(albums, "trending:music:albums"),
-      ]);
-    }
-
-    return { tracks: tracks.slice(0, limit), albums: albums.slice(0, limit) };
+    return railOf(tracks, albums, opts.sort, limit);
   },
 
   /**
@@ -349,6 +359,7 @@ export const discoveryService = {
     // `share_count` = how many distinct listed spaces the release was shared
     // into (the rail says "shared in 3 spaces"); the row itself is the newest
     // share.
+    const sharer = sql`e.pubkey`;
     const shares = (await db.execute(sql`
       WITH posts AS (
         SELECT ref.addr, e.pubkey AS shared_by, e.created_at AS shared_at,
@@ -365,6 +376,9 @@ export const discoveryService = {
         WHERE e.kind = 9
           AND e.created_at >= ${since}
           AND e.tags @> jsonb_build_array(jsonb_build_array('channel'::text, c.id))
+          -- Nobody who is suspended, or banned from the space, puts anything on
+          -- the rail, or hides that somebody else shared it too.
+          AND ${await notSuspended(sharer)} AND ${notBanned(sql`s.id`, sharer)}
           -- Not a channel hidden from @everyone (channelAccess.ts): its
           -- shares are for the people who may view it, not for the rail.
           AND NOT EXISTS (
@@ -393,8 +407,7 @@ export const discoveryService = {
     }>;
     if (shares.length === 0) return { tracks: [], albums: [] };
 
-    // Sharers under suspension don't get to put anything on the rail.
-    const liveShares = (await suspensionService.withoutSuspended(shares, (r) => r.shared_by))
+    const liveShares = shares
       .map((r) => ({ ...r, shared_at: Number(r.shared_at) }))
       .sort((a, b) => b.shared_at - a.shared_at)
       .slice(0, poolSize);
@@ -450,15 +463,10 @@ export const discoveryService = {
       (a, b) => b.sharedAt - a.sharedAt,
     );
 
-    let tracks = visible.filter((e) => e.kind === 31683);
-    let albums = visible.filter((e) => e.kind === 33123);
-    if (opts.sort === "trending") {
-      [tracks, albums] = await Promise.all([
-        rankByTrending(tracks, "trending:music:tracks"),
-        rankByTrending(albums, "trending:music:albums"),
-      ]);
-    }
-    return { tracks: tracks.slice(0, limit), albums: albums.slice(0, limit) };
+    const [tracks, albums] = [31683, 33123].map((kind) =>
+      roomForOthers(visible.filter((e) => e.kind === kind), (e) => e.sharedBy),
+    );
+    return railOf(tracks, albums, opts.sort, limit);
   },
 
   // ── Listing requests ────────────────────────────────────────────
@@ -674,100 +682,38 @@ export const discoveryService = {
     return { requestId: params.requestId, status: params.status };
   },
 
-  // ── Zap rollup ──────────────────────────────────────────────────
+  // ── Scores ──────────────────────────────────────────────────────
 
   /**
-   * Recompute each listed space's trailing-24h zap totals.
-   *
-   * Zaps are per-event on Nostr; a space's funding signal is the sum over
-   * events h-tagged to that space. An event shared into several spaces (one
-   * `h` tag each, mirrored in the relay's `h_tags` column) counts toward every
-   * listed space. Redis holds all-time per-event totals (`zap_total:<id>`),
-   * which can't answer "last 24 hours", so this reads the receipts themselves
-   * out of relay.events and re-derives the window.
-   *
-   * Wholesale recompute (every space reset to 0 first) rather than an
-   * incremental counter: a replayed or re-ingested receipt then can't inflate a
-   * space permanently, and the window rolls forward on its own.
+   * Set each space's zaps of the last 24 hours: how many people zapped
+   * something in it, and what they paid. Worked out again from the receipts on
+   * every pass, so a receipt that arrives twice changes nothing and the window
+   * moves on by itself.
    */
-  async rollupSpaceZaps(windowHours = 24, maxReceipts = 20_000) {
-    const since = Math.floor(Date.now() / 1000) - windowHours * 3600;
-
-    // Zap receipts in-window, joined to the event they paid for and fanned out
-    // over that event's spaces. `e_tags` / `h_tags` are the indexed array
-    // columns the relay extracts at insert time (GIN), so this avoids unnesting
-    // the tags JSONB. One row per (receipt, space) — `receipts` in the result
-    // counts those pairs. `h_tag IS NULL` (⇔ `h_tags = '{}'`) is the cheap
-    // "not space-scoped" pre-filter.
-    const rows = (await db.execute(sql`
-      SELECT h.space_id AS space_id, zap.tags AS tags
-      FROM relay.events zap
-      JOIN relay.events target ON target.id = ANY(zap.e_tags)
-      CROSS JOIN LATERAL unnest(target.h_tags) AS h(space_id)
-      WHERE zap.kind = 9735
-        AND zap.created_at >= ${since}
-        AND target.h_tag IS NOT NULL
-      LIMIT ${maxReceipts}
-    `)) as unknown as Array<{ space_id: string; tags: string[][] }>;
-
-    const rollup = new Map<string, { count: number; sats: number }>();
-    for (const row of rows) {
-      const entry = rollup.get(row.space_id) ?? { count: 0, sats: 0 };
-      entry.count += 1;
-      entry.sats += parseZapSats(row.tags ?? []);
-      rollup.set(row.space_id, entry);
-    }
-
-    // Reset first so spaces whose zaps aged out of the window fall back to 0.
-    await db.execute(sql`
-      UPDATE app.spaces SET zap_count_24h = 0, zap_sats_24h = 0
-      WHERE zap_count_24h <> 0 OR zap_sats_24h <> 0
-    `);
-
-    if (rollup.size === 0) return { spaces: 0, receipts: rows.length };
-
-    const values = sql.join(
-      [...rollup.entries()].map(
-        ([spaceId, v]) => sql`(${spaceId}, ${v.count}::int, ${v.sats}::bigint)`,
-      ),
-      sql`, `,
-    );
-
+  async rollupSpaceZaps(windowHours = 24): Promise<{ spaces: number }> {
+    const now = Math.floor(Date.now() / 1000);
+    const zapped = await readSpaceZaps({ since: now - windowHours * 3600, now });
     await db.execute(sql`
       UPDATE app.spaces s
-      SET zap_count_24h = v.zap_count, zap_sats_24h = v.zap_sats
-      FROM (VALUES ${values}) AS v(space_id, zap_count, zap_sats)
-      WHERE s.id = v.space_id
+      SET zap_count_24h = COALESCE(z.people, 0), zap_sats_24h = COALESCE(z.sats, 0)
+      FROM app.spaces every
+      LEFT JOIN jsonb_to_recordset(${JSON.stringify(zapped)}::jsonb) AS z("spaceId" text, people int, sats bigint)
+        ON z."spaceId" = every.id
+      WHERE s.id = every.id
+        AND (s.zap_count_24h <> COALESCE(z.people, 0) OR s.zap_sats_24h <> COALESCE(z.sats, 0))
     `);
-
-    return { spaces: rollup.size, receipts: rows.length };
+    return { spaces: zapped.length };
   },
 
-  // ── Discovery score computation ─────────────────────────────────
-
-  async computeDiscoveryScores() {
+  /** Score every listed space from its stats (lib/ranking/spaces.ts). */
+  async computeDiscoveryScores(): Promise<void> {
+    const listed = await db.select().from(spaces).where(eq(spaces.listed, true));
+    const now = Date.now();
+    const scores = listed.map((space) => ({ id: space.id, score: spaceScore(space, now) }));
     await db.execute(sql`
-      UPDATE app.spaces
-      SET discovery_score = ROUND(
-        COALESCE(member_count, 0) * 2 +
-        COALESCE(active_members_24h, 0) * 5 +
-        COALESCE(messages_last_24h, 0) +
-        -- Funding signal. Count is weighted heavily (many small zaps = a room
-        -- full of people who show up), while sats enter logarithmically at the
-        -- same coefficient the trending computer uses — so a single whale zap
-        -- cannot outrank a room that a dozen people funded.
-        COALESCE(zap_count_24h, 0) * 10 +
-        CASE
-          WHEN COALESCE(zap_sats_24h, 0) > 0 THEN LOG(2, zap_sats_24h::numeric) * 2
-          ELSE 0
-        END +
-        CASE
-          WHEN created_at > EXTRACT(epoch FROM NOW() - INTERVAL '7 days') THEN 50
-          WHEN created_at > EXTRACT(epoch FROM NOW() - INTERVAL '30 days') THEN 20
-          ELSE 0
-        END
-      )::int
-      WHERE listed = true
+      UPDATE app.spaces s SET discovery_score = v.score
+      FROM jsonb_to_recordset(${JSON.stringify(scores)}::jsonb) AS v(id text, score int)
+      WHERE s.id = v.id AND s.discovery_score <> v.score
     `);
   },
 
