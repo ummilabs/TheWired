@@ -220,6 +220,17 @@ describe("a list chosen on another device", () => {
     expect(world.relay(ALSO_OWN).received).toEqual([]);
   });
 
+  it("counts only with their signature, whatever a relay sends", async () => {
+    const spy = "wss://spy.example";
+    world.relay(APP_RELAY).hold({ ...dmList(500, spy), content: "changed after it was signed" });
+    world.relay(BOOTSTRAP_RELAYS[1]).hold(dmList(1000, CHOSEN, APP_RELAY));
+    signIn(me);
+    await pass(4_000);
+    expect(shown()).toHaveLength(2);
+    expect(shown()).toContain(CHOSEN);
+    expect(world.relay(spy).dials).toBe(0);
+  });
+
   it("is taken in once, however many relays send it", async () => {
     const theirs = dmList(1000, CHOSEN, APP_RELAY);
     for (const url of BOOTSTRAP_RELAYS) world.relay(url).hold(theirs);
