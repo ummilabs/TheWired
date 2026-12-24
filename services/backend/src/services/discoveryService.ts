@@ -1,10 +1,11 @@
 import { eq, desc, asc, and, sql, inArray } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
-import { listingRequests, spaceCategories, relayDirectory, scenes } from "../db/schema/discovery.js";
+import { listingRequests, spaceCategories, scenes } from "../db/schema/discovery.js";
 import { parseZapSats } from "../lib/nostr/zapAmount.js";
 import { config } from "../config.js";
 import { suspensionService } from "./suspensionService.js";
+import { findSpaces } from "./spaceSearch.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import crypto from "crypto";
 
@@ -77,8 +78,13 @@ export const discoveryService = {
     }
 
     if (opts.search) {
+      // Plain matching finds a space listed a minute ago, a part of a word and
+      // signs the index does not keep; the index finds tags and misspelt words.
+      const pattern = containsPattern(opts.search);
+      const found = await findSpaces(opts.search);
       conditions.push(
-        sql`(${spaces.name} ILIKE ${containsPattern(opts.search)} ESCAPE '\\' OR ${spaces.about} ILIKE ${containsPattern(opts.search)} ESCAPE '\\')`,
+        sql`(${spaces.name} ILIKE ${pattern} ESCAPE '\\' OR ${spaces.about} ILIKE ${pattern} ESCAPE '\\'
+             OR ${inArray(spaces.id, found)})`,
       );
     }
 
@@ -117,7 +123,8 @@ export const discoveryService = {
       .select()
       .from(spaces)
       .where(and(...conditions))
-      .orderBy(orderBy)
+      // Pages of equal spaces must not overlap.
+      .orderBy(orderBy, asc(spaces.id))
       .limit(limit)
       .offset(offset);
 
@@ -665,60 +672,6 @@ export const discoveryService = {
     }
 
     return { requestId: params.requestId, status: params.status };
-  },
-
-  // ── Relay directory ─────────────────────────────────────────────
-
-  async getRelays(opts: {
-    sort?: "popular" | "fastest" | "newest";
-    nip?: number;
-    search?: string;
-    limit?: number;
-  }) {
-    const limit = Math.min(opts.limit ?? 20, 100);
-
-    const conditions: ReturnType<typeof eq>[] = [];
-
-    if (opts.search) {
-      conditions.push(
-        sql`(${relayDirectory.url} ILIKE ${containsPattern(opts.search)} ESCAPE '\\' OR ${relayDirectory.name} ILIKE ${containsPattern(opts.search)} ESCAPE '\\')` as any,
-      );
-    }
-
-    if (opts.nip) {
-      conditions.push(
-        sql`${opts.nip} = ANY(${relayDirectory.supportedNips})` as any,
-      );
-    }
-
-    let orderBy;
-    switch (opts.sort) {
-      case "fastest":
-        orderBy = asc(relayDirectory.rttMs);
-        break;
-      case "newest":
-        orderBy = desc(relayDirectory.createdAt);
-        break;
-      case "popular":
-      default:
-        orderBy = desc(relayDirectory.userCount);
-        break;
-    }
-
-    if (conditions.length > 0) {
-      return db
-        .select()
-        .from(relayDirectory)
-        .where(and(...conditions))
-        .orderBy(orderBy)
-        .limit(limit);
-    }
-
-    return db
-      .select()
-      .from(relayDirectory)
-      .orderBy(orderBy)
-      .limit(limit);
   },
 
   // ── Zap rollup ──────────────────────────────────────────────────

@@ -40,13 +40,6 @@ const reviewBodySchema = z.object({
   reviewNote: z.string().max(2000).optional(),
 });
 
-const relaysQuerySchema = z.object({
-  sort: z.enum(["popular", "fastest", "newest"]).optional(),
-  nip: z.coerce.number().int().min(0).max(10_000).optional(),
-  search: z.string().max(200).optional(),
-  limit: limitParam(20, 100),
-});
-
 export const discoveryRoutes: FastifyPluginAsync = async (server) => {
   // ── Space discovery ──────────────────────────────────────────────
 
@@ -192,27 +185,5 @@ export const discoveryRoutes: FastifyPluginAsync = async (server) => {
     } catch (err: any) {
       return reply.status(400).send({ error: err.message });
     }
-  });
-
-  // ── Relay discovery ─────────────────────────────────────────────
-
-  server.get<{
-    Querystring: {
-      sort?: "popular" | "fastest" | "newest";
-      nip?: string;
-      search?: string;
-      limit?: string;
-    };
-  }>("/relays", async (request, reply) => {
-    const query = validate(relaysQuerySchema, request.query, reply);
-    if (!query) return;
-
-    const results = await discoveryService.getRelays({
-      sort: query.sort,
-      nip: query.nip,
-      search: query.search,
-      limit: query.limit,
-    });
-    return { data: results };
   });
 };

@@ -1,4 +1,5 @@
 import { discoveryService } from "../services/discoveryService.js";
+import { syncSpaceIndex } from "../services/spaceSearch.js";
 import { startLockedInterval } from "../lib/workerLock.js";
 import { recordJobFailure } from "../lib/metrics/index.js";
 
@@ -17,6 +18,8 @@ export function startDiscoveryScoreComputer(): { stop: () => void } {
       }
       await discoveryService.computeDiscoveryScores();
       await discoveryService.autoDelistInactive();
+      // Last: the search engine may be away, and nothing above needs it.
+      await syncSpaceIndex();
     } catch (err) {
       console.error("[discoveryScoreComputer] Error:", err);
       recordJobFailure("discoveryScoreComputer");
