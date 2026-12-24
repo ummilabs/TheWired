@@ -58,6 +58,11 @@ A role that was taken away stays away. An invite that gives a role does so only
 while the person who made it could still give it themselves, and a role can be
 given only to someone who is in the space.
 
+Invites follow the same rule. Whoever may create them (`CREATE_INVITES`) sees and
+revokes their own; everyone's takes `MANAGE_INVITES`. Even then, the list leaves
+out an invite that gives a role the reader could not give, because whoever has
+the code has the role.
+
 ### Where it is enforced
 
 Membership has two sources (`app.space_members` and `relay.group_members`); a

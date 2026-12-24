@@ -52,6 +52,21 @@ async function mayInviteAs(spaceId: string, pubkey: string, role: typeof spaceRo
 }
 
 /**
+ * Leaves out what `pubkey` must not read: someone else's invite that gives a
+ * role they could not give themselves. The code is all it takes to use an
+ * invite, so reading one is as good as handing that role to a second account.
+ */
+async function readableInvites(spaceId: string, pubkey: string, rows: InviteRow[]): Promise<InviteRow[]> {
+  if (!rows.some((i) => i.autoAssignRole && i.createdBy !== pubkey)) return rows;
+  const [rank, roles] = await Promise.all([
+    getActorRank(spaceId, pubkey),
+    db.select().from(spaceRoles).where(eq(spaceRoles.spaceId, spaceId)),
+  ]);
+  const beyond = new Set(roles.filter((r) => !r.isDefault && !canManageRole(rank, r)).map((r) => r.id));
+  return rows.filter((i) => i.createdBy === pubkey || !i.autoAssignRole || !beyond.has(i.autoAssignRole));
+}
+
+/**
  * Why an invite can't be redeemed right now, or null if it can. With
  * `exhaustedIfAvailable`, a row that looks available still reports
  * INVITE_EXHAUSTED: the atomic claim lost a race for its last use.
@@ -301,7 +316,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     };
   });
 
-  // List active invites for a space (admin only)
+  // List a space's active invites: whoever may create them sees their own,
+  // MANAGE_INVITES shows everyone's.
   server.get<{ Params: { spaceId: string } }>("/space/:spaceId", async (request, reply) => {
     const pubkey = (request as any).pubkey;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
@@ -319,9 +335,13 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const activeInvites = await db
       .select()
       .from(invites)
-      .where(and(eq(invites.spaceId, spaceId), eq(invites.revoked, false)));
+      .where(and(
+        eq(invites.spaceId, spaceId),
+        eq(invites.revoked, false),
+        manage.allowed ? undefined : eq(invites.createdBy, pubkey),
+      ));
 
-    return { data: activeInvites };
+    return { data: await readableInvites(spaceId, pubkey, activeInvites) };
   });
 
   // Revoke invite (auth + ownership). Closes #57: previously unauthenticated.
@@ -340,15 +360,13 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     }
 
     // Authorize: the creator of the space, the invite's own creator, or a member
-    // holding MANAGE_INVITES / CREATE_INVITES on that space.
+    // holding MANAGE_INVITES on that space.
     const [space] = await db.select().from(spaces).where(eq(spaces.id, invite.spaceId)).limit(1);
     const isSpaceCreator = !!space?.creatorPubkey && space.creatorPubkey === pubkey;
     const isInviteCreator = invite.createdBy === pubkey;
     let authorized = isSpaceCreator || isInviteCreator;
     if (!authorized) {
-      const manage = await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES");
-      const create = manage.allowed ? manage : await permissionService.check(invite.spaceId, pubkey, "CREATE_INVITES");
-      authorized = manage.allowed || create.allowed;
+      authorized = (await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES")).allowed;
     }
     if (!authorized) {
       return reply.status(403).send({ error: "Not allowed to revoke this invite", code: "FORBIDDEN" });

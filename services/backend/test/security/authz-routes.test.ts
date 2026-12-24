@@ -15,7 +15,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA, MARCUS, JAYDEE } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, JAYDEE, DECKARD, type TestUser } from "../helpers/testUsers.js";
+import { eq } from "drizzle-orm";
+import { db } from "../../src/db/connection.js";
+import { invites } from "../../src/db/schema/invites.js";
+import { memberRoles, spaceMembers } from "../../src/db/schema/members.js";
 
 let server: FastifyInstance;
 
@@ -72,6 +76,29 @@ describe("PROBE #57 — invite revoke authz", () => {
       headers: { "x-auth-pubkey": LUNA.pubkey },
     });
     expect(ok.statusCode).toBe(200);
+  });
+
+  it("someone else's invite takes MANAGE_INVITES; CREATE_INVITES covers your own", async () => {
+    await createSpace("inv-own", LUNA.pubkey);
+    const roles = (await server.inject({ method: "GET", url: "/spaces/inv-own/roles" })).json().data as Array<{ id: string; isAdmin: boolean; isDefault: boolean }>;
+    await db.insert(spaceMembers).values([JAYDEE, DECKARD].map((u) => ({ spaceId: "inv-own", pubkey: u.pubkey })));
+    await db.insert(memberRoles).values([
+      { spaceId: "inv-own", pubkey: JAYDEE.pubkey, roleId: roles.find((r) => r.isDefault)!.id },
+      { spaceId: "inv-own", pubkey: DECKARD.pubkey, roleId: roles.find((r) => r.isAdmin)!.id },
+    ]);
+    await db.insert(invites).values([
+      { code: "of-luna", spaceId: "inv-own", createdBy: LUNA.pubkey },
+      { code: "of-jaydee", spaceId: "inv-own", createdBy: JAYDEE.pubkey },
+      { code: "of-jaydee-2", spaceId: "inv-own", createdBy: JAYDEE.pubkey },
+    ]);
+    const revoke = async (user: TestUser, code: string) =>
+      (await server.inject({ method: "DELETE", url: `/invites/${code}`, headers: { "x-auth-pubkey": user.pubkey } })).statusCode;
+
+    expect(await revoke(JAYDEE, "of-luna")).toBe(403);
+    expect((await db.select().from(invites).where(eq(invites.code, "of-luna")))[0]?.revoked).toBe(false);
+    expect(await revoke(JAYDEE, "of-jaydee")).toBe(200);
+    expect(await revoke(DECKARD, "of-jaydee-2")).toBe(200);
+    expect(await revoke(DECKARD, "of-luna")).toBe(200);
   });
 });
 
