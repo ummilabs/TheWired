@@ -10,9 +10,9 @@ import { SPACE_E2EE_PLAINTEXT_KINDS } from "@ishtarservices/shared-types";
 import { namesEncryptedSpace } from "../../../features/spaces/e2ee/spaceIdFormat";
 import { getSpaceE2eeHooks } from "../spaceE2eeHooks";
 import { noteSeenOn } from "../seenOn";
-import { DELETED_BY_ID } from "./deletionIndex";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
+import { DELETED_BY_ID } from "./deletionIndex";
 
 const log = createLogger("pipeline");
 const latencyLog = createLogger("latency");
