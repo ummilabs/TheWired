@@ -28,7 +28,7 @@
  * I/O (IndexedDB, IPC, network) resolve on a later macrotask, as the real
  * ones do.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 
 // Node's macrotask scheduler (jsdom's DOM typings do not declare it).
 declare function setImmediate(callback: () => void): unknown;
@@ -631,8 +631,11 @@ function ev(kind: number, over: Partial<NostrEvent> = {}): NostrEvent {
   return { id: hex64(0xe000 + seq), pubkey: ME, created_at: NOW - 60, kind, tags: [], content: "", sig: SIG, ...over };
 }
 
-/** Let pending I/O stubs and IndexedDB requests run. */
+/** Let pending I/O stubs and IndexedDB requests run, after the modules that are
+ *  being loaded: on a busy machine these take longer than any number of turns,
+ *  and what waits for them would run in a later test. */
 async function settle(turns = 30): Promise<void> {
+  await vi.dynamicImportSettled();
   for (let i = 0; i < turns; i++) await new Promise<void>((r) => setImmediate(() => r()));
 }
 
@@ -679,6 +682,12 @@ function mySpaceEntry(id: string, over: Record<string, unknown> = {}) {
 
 let dispatchSpy: ReturnType<typeof vi.spyOn>;
 const win = window as unknown as Record<string, unknown>;
+
+// Loaded by a timer some seconds after a login. Here first, once: what `settle`
+// waits for does not include the work of a mock's own factory.
+beforeAll(async () => {
+  await import("@/lib/nostr/dmRelayListEnsure");
+});
 
 beforeEach(async () => {
   seq = 0;
@@ -1410,14 +1419,6 @@ describe("relay list bootstrap (kind 10002)", () => {
 
 describe("DM relay bootstrap (kind 10050)", () => {
   const dmListEvent = (created_at: number, urls: string[]) => ev(10050, { created_at, tags: urls.map((u) => ["relay", u]) });
-  /** Let time go by, and what the timer loads arrive. That can take longer than
-   *  `settle` waits, so this waits for the same module. */
-  async function later(ms: number): Promise<void> {
-    vi.advanceTimersByTime(ms);
-    await import("@/lib/nostr/dmRelayListEnsure");
-    await settle();
-  }
-
   it("a served list is applied, saved and dialled unless a newer one is known", async () => {
     await performLogin("nip07");
     await settle();
@@ -1446,9 +1447,11 @@ describe("DM relay bootstrap (kind 10050)", () => {
     await performLogin("nip07");
     await settle();
     take();
-    await later(4_000);
+    vi.advanceTimersByTime(4_000);
+    await settle();
     expect(take()).toEqual([]);
-    await later(60_000);
+    vi.advanceTimersByTime(60_000);
+    await settle();
     expect(take().filter((l) => l.startsWith("keepOwnDMRelayList"))).toEqual(['keepOwnDMRelayList("#a11")']);
   });
 
@@ -1458,7 +1461,8 @@ describe("DM relay bootstrap (kind 10050)", () => {
     await performLogout();
     await settle();
     take();
-    await later(60_000);
+    vi.advanceTimersByTime(60_000);
+    await settle();
     expect(take()).toEqual([]);
   });
 });
