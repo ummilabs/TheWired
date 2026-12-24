@@ -97,7 +97,7 @@ impl AppState {
 
     /// Every address this relay answers to, for recognising itself in a
     /// stored relay list: the NIP-42 allow-set plus `PUBLIC_RELAY_URL`.
-    fn own_relay_urls(&self) -> Vec<String> {
+    pub(crate) fn own_relay_urls(&self) -> Vec<String> {
         let mut urls = self.auth_relay_urls.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(public) = &self.config.public_relay_url {
             urls.push(public.clone());
@@ -698,7 +698,7 @@ fn nip11_response(state: &AppState) -> impl IntoResponse {
         "pubkey": state.relay_identity.pubkey,
         // 17/44/59: NIP-17 DMs with the kind-1059 recipient gate (§7.1);
         // 40: expiration honoured + swept; 77: negentropy reconciliation.
-        "supported_nips": [1, 2, 9, 11, 17, 29, 40, 42, 44, 50, 59, 77],
+        "supported_nips": [1, 2, 9, 11, 17, 29, 40, 42, 44, 50, 59, 62, 77],
         "software": "thewired-relay",
         "version": env!("CARGO_PKG_VERSION"),
         "limitation": {

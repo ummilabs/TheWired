@@ -107,7 +107,7 @@ Per-connection cache populated from `app.space_members` on AUTH success, consult
 
 | File | Change |
 |---|---|
-| `services/relay/src/db/space_membership.rs` (new) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
+| `services/relay/src/db/space_membership.rs` (since replaced by `db/membership_source.rs`) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
 | `services/relay/src/db/mod.rs` | Registers the new module |
 | `services/relay/src/connection.rs` | Adds `space_memberships: HashSet<String>` per-connection. `is_event_visible_to` takes the set as parameter. For h-tagged events, returns true when `space_memberships.contains(h_tag)`, after the existing author / p-tag checks. Threads the cache through to `handler::handle_message`. |
 | `services/relay/src/protocol/handler.rs` | `handle_message` and `handle_auth` take `&mut HashSet<String>`. On AUTH success, calls `space_membership::query_for_pubkey` and replaces the cache. DB failures are logged at warn level and the cache stays empty (h-tagged broadcasts hide, which is the safe default; REQ history still works because the SQL filter is independent of this cache). |

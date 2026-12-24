@@ -11,12 +11,13 @@
 //! never pulls the SQLite driver.
 
 use sqlx::sqlite::SqlitePoolOptions;
-use sqlx::{QueryBuilder, Sqlite, SqlitePool};
+use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::nostr::access;
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::report_gate::KIND_REPORT;
+use crate::nostr::vanish::{VanishOutcome, KIND_VANISH};
 use crate::nostr::wrap_gate::{event_expiration, ReadCtx, KIND_GIFT_WRAP};
 
 /// Hard cap on rows per query (matches the Postgres store / strfry).
@@ -49,6 +50,8 @@ CREATE INDEX IF NOT EXISTS idx_events_expires_at   ON events (expires_at) WHERE 
 CREATE INDEX IF NOT EXISTS idx_events_pubkey_kind  ON events (pubkey, kind);
 CREATE INDEX IF NOT EXISTS idx_events_htag         ON events (h_tag) WHERE h_tag IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_events_created      ON events (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_pubkey_created ON events (pubkey, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_events_d_tag        ON events (d_tag) WHERE d_tag IS NOT NULL;
 
 -- Replaceable (0,3,10000-19999) and addressable (30000-39999) uniqueness.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_replaceable ON events (pubkey, kind)
@@ -63,6 +66,8 @@ CREATE TABLE IF NOT EXISTS event_tags (
     tag_value TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_event_tags ON event_tags (tag_name, tag_value);
+-- Deleting an event cascades here: without this each one scans the table.
+CREATE INDEX IF NOT EXISTS idx_event_tags_event ON event_tags (event_id);
 
 -- NIP-50 full-text search (tsvector/GIN → FTS5 external-content table).
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(content, content='events', content_rowid='rowid');
@@ -112,6 +117,14 @@ CREATE TABLE IF NOT EXISTS deleted_addresses (
     deleted_by   TEXT NOT NULL,
     deleted_at   INTEGER NOT NULL DEFAULT (unixepoch()),
     PRIMARY KEY (kind, pubkey, d_tag)
+);
+
+-- NIP-62 requests to vanish (mirrors Postgres migration 012).
+CREATE TABLE IF NOT EXISTS vanished (
+    pubkey        TEXT PRIMARY KEY,
+    vanished_upto INTEGER NOT NULL,
+    event_id      TEXT NOT NULL,
+    recorded_at   INTEGER NOT NULL DEFAULT (unixepoch())
 );
 "#;
 
@@ -325,13 +338,6 @@ pub async fn store_event_flagged(
         None if is_addressable(event.kind) => Some(String::new()),
         None => None,
     };
-    // First VALUED h tag (same as Postgres `h_tags[1]`): a value-less leading
-    // ["h"] must not leave a space-scoped row looking public.
-    let h_tag = event.get_tag_values("h").into_iter().next();
-    let visibility = event.get_tag_values("visibility").into_iter().next();
-    let tags_json = serde_json::to_string(&event.tags)?;
-    let expires_at = event_expiration(event);
-
     let mut tx = pool.begin().await?;
 
     // Supersede an older version, or — NIP-01 tie-break — one with the same
@@ -363,6 +369,26 @@ pub async fn store_event_flagged(
         }
     }
 
+    let inserted = insert_event(&mut tx, event, d_tag.as_deref(), self_published).await?;
+    tx.commit().await?;
+    Ok(inserted)
+}
+
+/// Insert one row and its tag index, unless its id is stored or a recorded
+/// deletion covers it. True when the row went in.
+async fn insert_event(
+    conn: &mut SqliteConnection,
+    event: &Event,
+    d_tag: Option<&str>,
+    self_published: bool,
+) -> anyhow::Result<bool> {
+    // First VALUED h tag (same as Postgres `h_tags[1]`): a value-less leading
+    // ["h"] must not leave a space-scoped row looking public.
+    let h_tag = event.get_tag_values("h").into_iter().next();
+    let visibility = event.get_tag_values("visibility").into_iter().next();
+    let tags_json = serde_json::to_string(&event.tags)?;
+    let expires_at = event_expiration(event);
+
     // The NOT EXISTS legs refuse an event a prior deletion covers (security
     // audit 2026-10) — same guard as the Postgres store.
     let inserted = sqlx::query(
@@ -370,7 +396,8 @@ pub async fn store_event_flagged(
          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13 \
          WHERE NOT EXISTS (SELECT 1 FROM deleted_events WHERE event_id = ?1 AND pubkey = ?2) \
            AND NOT EXISTS (SELECT 1 FROM deleted_addresses \
-                           WHERE kind = ?4 AND pubkey = ?2 AND d_tag = COALESCE(?8, '') AND deleted_upto >= ?3)",
+                           WHERE kind = ?4 AND pubkey = ?2 AND d_tag = COALESCE(?8, '') AND deleted_upto >= ?3) \
+           AND (?4 = ?14 OR NOT EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?3))",
     )
     .bind(&event.id)
     .bind(&event.pubkey)
@@ -379,13 +406,14 @@ pub async fn store_event_flagged(
     .bind(&tags_json)
     .bind(&event.content)
     .bind(&event.sig)
-    .bind(&d_tag)
+    .bind(d_tag)
     .bind(&h_tag)
     .bind(&visibility)
     .bind(expires_at)
     .bind(self_published as i64)
     .bind(crate::nostr::wrap_gate::unix_now())
-    .execute(&mut *tx)
+    .bind(KIND_VANISH)
+    .execute(&mut *conn)
     .await?
     .rows_affected()
         > 0;
@@ -400,14 +428,12 @@ pub async fn store_event_flagged(
                         .bind(&event.id)
                         .bind(name)
                         .bind(value)
-                        .execute(&mut *tx)
+                        .execute(&mut *conn)
                         .await?;
                 }
             }
         }
     }
-
-    tx.commit().await?;
     Ok(inserted)
 }
 
@@ -756,29 +782,101 @@ pub async fn record_deleted_address(
     Ok(())
 }
 
-/// Does a recorded deletion cover this event (id for its author, or address
-/// at/before the deletion)?
+/// Honour a NIP-62 request to vanish: the Postgres `event_store::vanish` twin.
+pub async fn vanish(pool: &SqlitePool, request: &Event) -> anyhow::Result<Option<VanishOutcome>> {
+    let mut tx = pool.begin().await?;
+    let advanced = sqlx::query(
+        "INSERT INTO vanished (pubkey, vanished_upto, event_id) VALUES (?, ?, ?) \
+         ON CONFLICT (pubkey) DO UPDATE \
+         SET vanished_upto = excluded.vanished_upto, event_id = excluded.event_id, recorded_at = unixepoch() \
+         WHERE vanished.vanished_upto < excluded.vanished_upto",
+    )
+    .bind(&request.pubkey)
+    .bind(request.created_at)
+    .bind(&request.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if !advanced {
+        return Ok(None);
+    }
+    const WRAPS: &str = "kind = ?1 AND created_at <= ?2 \
+         AND id IN (SELECT event_id FROM event_tags WHERE tag_name = 'p' AND tag_value = ?3)";
+    sqlx::query(&format!(
+        "INSERT OR REPLACE INTO deleted_events (event_id, pubkey, deleted_by) \
+         SELECT id, pubkey, ?3 FROM events WHERE {WRAPS}"
+    ))
+    .bind(KIND_GIFT_WRAP)
+    .bind(request.created_at)
+    .bind(&request.pubkey)
+    .execute(&mut *tx)
+    .await?;
+    let wraps = sqlx::query(&format!("DELETE FROM events WHERE {WRAPS}"))
+        .bind(KIND_GIFT_WRAP)
+        .bind(request.created_at)
+        .bind(&request.pubkey)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    let authored = sqlx::query("DELETE FROM events WHERE pubkey = ? AND created_at <= ?")
+        .bind(&request.pubkey)
+        .bind(request.created_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    sqlx::query("DELETE FROM deleted_addresses WHERE pubkey = ? AND deleted_upto <= ?")
+        .bind(&request.pubkey)
+        .bind(request.created_at)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM deleted_events WHERE event_id = ?")
+        .bind(&request.id)
+        .execute(&mut *tx)
+        .await?;
+    insert_event(&mut tx, request, None, false).await?;
+    tx.commit().await?;
+    Ok(Some(VanishOutcome { authored, wraps }))
+}
+
+/// Delete stored events a request to vanish covers (see the Postgres twin).
+pub async fn delete_vanished(pool: &SqlitePool) -> anyhow::Result<u64> {
+    let r = sqlx::query(
+        "DELETE FROM events WHERE kind <> ? AND EXISTS (SELECT 1 FROM vanished v \
+         WHERE v.pubkey = events.pubkey AND events.created_at <= v.vanished_upto)",
+    )
+    .bind(KIND_VANISH)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected())
+}
+
+/// Does a recorded deletion cover this event (id for its author, address
+/// at/before the deletion, or its author's request to vanish)?
 pub async fn is_deleted(pool: &SqlitePool, event: &Event) -> anyhow::Result<bool> {
     let d_tag = event.get_tag_value("d").unwrap_or_default();
     let (hit,): (bool,) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM deleted_events WHERE event_id = ? AND pubkey = ?) \
-             OR EXISTS (SELECT 1 FROM deleted_addresses WHERE kind = ? AND pubkey = ? AND d_tag = ? AND deleted_upto >= ?)",
+        "SELECT EXISTS (SELECT 1 FROM deleted_events WHERE event_id = ?1 AND pubkey = ?2) \
+             OR EXISTS (SELECT 1 FROM deleted_addresses WHERE kind = ?3 AND pubkey = ?2 AND d_tag = ?4 AND deleted_upto >= ?5) \
+             OR (?3 <> ?6 AND EXISTS (SELECT 1 FROM vanished WHERE pubkey = ?2 AND vanished_upto >= ?5))",
     )
     .bind(&event.id)
     .bind(&event.pubkey)
     .bind(event.kind)
-    .bind(&event.pubkey)
     .bind(&d_tag)
     .bind(event.created_at)
+    .bind(KIND_VANISH)
     .fetch_one(pool)
     .await?;
     Ok(hit)
 }
 
-/// Delete an event by id.
+/// Delete an event by id. A NIP-62 request to vanish stays: a kind 5 against
+/// one has no effect.
 pub async fn delete_event(pool: &SqlitePool, event_id: &str) -> anyhow::Result<bool> {
-    let r = sqlx::query("DELETE FROM events WHERE id = ?")
+    let r = sqlx::query("DELETE FROM events WHERE id = ? AND kind <> ?")
         .bind(event_id)
+        .bind(KIND_VANISH)
         .execute(pool)
         .await?;
     Ok(r.rows_affected() > 0)

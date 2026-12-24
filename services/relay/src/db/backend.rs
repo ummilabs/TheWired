@@ -15,8 +15,8 @@
 //!   - **The `Sqlite` arm encodes the genuine semantic divergence**, not just a
 //!     SQL dialect swap: the embedded relay has no `app.space_members` / `app.spaces`
 //!     schema, so membership is *relay-native only* (`sqlite_groups`, no UNION),
-//!     and visibility gating is handled by the relay-native membership check in
-//!     the handler rather than inline in `query_events`.
+//!     and visibility gating is the same inline predicate over
+//!     the relay-native group tables (`sqlite::push_authed_gate`).
 //!   - The `Sqlite` variant + every SQLite match arm is gated behind the
 //!     `embedded` Cargo feature, so the production binary never links the SQLite
 //!     driver and `match self { Db::Pg(p) => … }` stays exhaustive.
@@ -26,6 +26,7 @@ use crate::nostr::filter::Filter;
 use crate::nostr::membership_gate::SpaceMembership;
 use crate::nostr::channel_gate::ChannelLimits;
 use crate::nostr::mod_delete::{ChannelRef, ManageMessagesFacts};
+use crate::nostr::vanish::VanishOutcome;
 use crate::nostr::wrap_gate::{ReadCtx, StoredRelayList};
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -90,8 +91,17 @@ impl Db {
         }
     }
 
-    /// NIP-40 sweeper: rows removed.
+    /// The periodic sweep: expired events (NIP-40), whose count it returns,
+    /// and any event a request to vanish covers that slipped in beside it.
     pub async fn delete_expired(&self, now: i64) -> anyhow::Result<u64> {
+        let vanished = match self {
+            Db::Pg(p) => event_store::delete_vanished(p).await?,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite::delete_vanished(p).await?,
+        };
+        if vanished > 0 {
+            tracing::info!(removed = vanished, "Swept events of vanished accounts (NIP-62)");
+        }
         match self {
             Db::Pg(p) => event_store::delete_expired(p, now).await,
             #[cfg(feature = "embedded")]
@@ -219,6 +229,16 @@ impl Db {
             Db::Pg(p) => event_store::record_deleted_address(p, kind, pubkey, d_tag, deleted_upto, deleted_by).await,
             #[cfg(feature = "embedded")]
             Db::Sqlite(p) => sqlite::record_deleted_address(p, kind, pubkey, d_tag, deleted_upto, deleted_by).await,
+        }
+    }
+
+    /// Honour a NIP-62 request to vanish (`nostr::vanish`). `None` when the
+    /// same or a later request of the account was honoured before.
+    pub async fn vanish(&self, request: &Event) -> anyhow::Result<Option<VanishOutcome>> {
+        match self {
+            Db::Pg(p) => event_store::vanish(p, request).await,
+            #[cfg(feature = "embedded")]
+            Db::Sqlite(p) => sqlite::vanish(p, request).await,
         }
     }
 
