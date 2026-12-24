@@ -19,6 +19,9 @@ import type { RootState } from "@/store";
  */
 const retained = new LRUCache<string, { value: unknown }>({ max: 2000 });
 
+/** The setters of the components that show a slot right now. */
+const showing = new Map<string, Set<(next: never) => void>>();
+
 /** One account's slot for a key. A pubkey is hex, so the separator is safe. */
 function slotOf(account: string | null, key: string): string {
   return `${account ?? ""}|${key}`;
@@ -33,6 +36,11 @@ export function peekRetained<T>(account: string | null, key: string): T | undefi
 export function retain(account: string | null, key: string, value: unknown): void {
   if (value === undefined) retained.delete(slotOf(account, key));
   else retained.set(slotOf(account, key), { value });
+}
+
+/** Forget what an account that logged out left or, without one, everything. */
+export function forgetRetained(account = ""): void {
+  for (const slot of [...retained.keys()]) if (slot.startsWith(account)) retained.delete(slot);
 }
 
 const noSubscription = () => () => {};
@@ -101,13 +109,25 @@ export function useRetainedState<T>(key: string | null, initial: T): [T, Dispatc
         }
         return { slot, value: resolved };
       };
+      if (!gone.current) setState((prev) => keep(prev.slot === slot ? prev.value : read(slot, first)));
       // React drops the updates of a component that is gone. One that comes
-      // late (a send that failed after its view was left) is kept all the same.
-      if (gone.current) keep(read(slot, first));
-      else setState((prev) => keep(prev.slot === slot ? prev.value : read(slot, first)));
+      // late (a send that failed after its view was left) goes to the view that
+      // has been opened again since, or else is kept until one is.
+      else if (slot !== null && showing.has(slot)) for (const show of showing.get(slot)!) (show as typeof set)(next);
+      else keep(read(slot, first));
     },
     [slot, first],
   );
+
+  useEffect(() => {
+    if (slot === null) return;
+    const here = showing.get(slot) ?? new Set();
+    showing.set(slot, here.add(set));
+    return () => {
+      here.delete(set);
+      if (here.size === 0) showing.delete(slot);
+    };
+  }, [slot, set]);
 
   return [value, set];
 }

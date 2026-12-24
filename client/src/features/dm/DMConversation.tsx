@@ -295,7 +295,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         });
       } catch (err) {
         console.error("Failed to send DM:", err);
-        setSendError(`Message not sent. It is back in the message box. ${err instanceof Error ? err.message : ""}`);
+        const what = files.length < encrypted.length ? "Only a part was sent. The rest" : "Message not sent. It";
+        setSendError(`${what} is back in the message box. ${err instanceof Error ? err.message : ""}`);
         setReplyTo((now) => now ?? replyTo);
         restoreAttachments(files);
         if (text) throw err;

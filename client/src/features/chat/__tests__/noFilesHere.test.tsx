@@ -10,6 +10,7 @@ import { createTestStore, type TestStore } from "@/__tests__/helpers/createTestS
 import { VirtualViewport } from "@/__tests__/helpers/virtualList";
 import { login } from "@/store/slices/identitySlice";
 import { setActiveChannel, setActiveSpace } from "@/store/slices/spacesSlice";
+import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 
 const may = vi.hoisted(() => ({ upload: vi.fn(async (file: File) => ({ url: file.name })), not: [] as string[], drop: null as unknown }));
 vi.mock("@tauri-apps/api/webview", () => ({
@@ -68,6 +69,7 @@ async function dropOnWindow(space: string) {
 
 beforeEach(() => {
   may.drop = null;
+  resetRetainedStateForTests();
   vi.mocked(invoke).mockClear();
   may.not = [];
   may.upload.mockClear();

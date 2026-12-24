@@ -185,6 +185,23 @@ describe("a private message that could not be sent", () => {
     expect(dm.log).toEqual(["text not a reply", "text yes → w1", "text and this is none"]);
   });
 
+  it("is back with its file also when the conversation was left meanwhile", async () => {
+    const { unmount } = render(view(ALICE));
+    await attach("one.pdf");
+    type("see page 2");
+    dm.fail = ["file one.pdf"];
+    press("Enter");
+    unmount();
+    await settled();
+    render(view(ALICE));
+    expect(box()).toHaveValue("see page 2");
+    expect(screen.getByText("one.pdf")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Message not sent. It is back in the message box.");
+    press("Enter");
+    await settled();
+    expect(dm.log).toEqual(["file one.pdf", "text see page 2 → wrap of one.pdf"]);
+  });
+
   it("gives back only the text when its file did go out", async () => {
     render(view(ALICE));
     await attach("one.pdf");
@@ -195,6 +212,7 @@ describe("a private message that could not be sent", () => {
     expect(dm.log).toEqual(["file one.pdf"]);
     expect(box()).toHaveValue("see page 2");
     expect(screen.queryByText("one.pdf")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Only a part was sent. The rest is back in the message box. No write relays connected.");
   });
 
   it("gives back only the files that did not go out", async () => {
@@ -209,6 +227,7 @@ describe("a private message that could not be sent", () => {
     expect(dm.log).toEqual(["file one.pdf", "text three files → wrap of one.pdf"]);
     expect(box()).toHaveValue("");
     expect(screen.queryByText("one.pdf")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Only a part was sent. The rest is back in the message box.");
     press("Enter");
     await settled();
     expect(dm.log.slice(2)).toEqual(["file two.pdf", "file three.pdf"]);

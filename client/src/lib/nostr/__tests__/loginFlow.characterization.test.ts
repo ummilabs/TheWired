@@ -621,6 +621,7 @@ import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
 import { getDB } from "@/lib/db/database";
 import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
+import { peekRetained, retain } from "@/hooks/useRetainedState";
 import { nip46SecretKey } from "../secretStore";
 import { TauriSigner } from "../tauriSigner";
 import type { NostrEvent } from "@/types/nostr";
@@ -1804,12 +1805,14 @@ describe("cleanup and logout — teardown order", () => {
     expect(await getUserState("session")).toBeUndefined();
   });
 
-  it("performLogout: no unsent message is left in memory, where its next save would write it back", async () => {
+  it("performLogout: nothing unsent is left in memory, where the next save would write it back", async () => {
     await performLogin("nip07");
     await settle();
     putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+    retain(ME, "files:chat:space", ["private"]);
     await performLogout();
     expect(draftKeys()).toEqual([]);
+    expect(peekRetained(ME, "files:chat:space")).toBeUndefined();
   });
 });
 
@@ -2147,6 +2150,7 @@ describe("account switching", () => {
       await twoAccounts();
       h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
       putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+      for (const who of [ME, ALT]) retain(who, "files:chat:space", "private");
       const signingIn = vi.spyOn(TauriSigner, "switchAccount").mockReturnValue(new Promise(() => {}));
       void leave(target);
       await vi.waitFor(() => expect(signingIn).toHaveBeenCalled());
@@ -2156,6 +2160,7 @@ describe("account switching", () => {
       expect(rows.includes(`${ME}:dm_state`)).toBe(stays);
       expect(rows.some((key) => key.startsWith(`${ME}:`))).toBe(stays);
       expect(draftKeys()).toEqual(stays ? [draftKey(ME, "chat:space")] : []);
+      expect([ME, ALT].map((who) => peekRetained(who, "files:chat:space"))).toEqual([stays ? "private" : undefined, "private"]);
     },
   );
 

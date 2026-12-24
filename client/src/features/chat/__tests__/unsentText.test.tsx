@@ -65,6 +65,12 @@ const box = () => screen.getByPlaceholderText<HTMLTextAreaElement>(/^(Send a|Edi
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
 const press = (key: string) => fireEvent.keyDown(box(), { key });
 const settled = () => act(async () => {});
+async function attach(name: string) {
+  const file = new File(["x"], name, { type: "application/pdf" });
+  fireEvent.paste(box(), { clipboardData: { items: [{ kind: "file", getAsFile: () => file }] } });
+  await settled();
+  expect(screen.getByText(name)).toBeInTheDocument();
+}
 
 function ownMessage(id: string, minutesOld = 1) {
   const event = { id, pubkey: ME, kind: 9, tags: [], content: `text of ${id}`, sig: "", created_at: Math.floor(Date.now() / 1000) - minutesOld * 60 };
@@ -123,19 +129,18 @@ describe("a message that is not sent yet", () => {
   });
 
   it("keeps the files that were added to it, and shows them in no other channel", async () => {
-    show();
+    const view = show();
     type("look at this");
-    fireEvent.paste(box(), {
-      clipboardData: { items: [{ kind: "file", getAsFile: () => new File(["x"], "pic.pdf", { type: "application/pdf" }) }] },
-    });
-    await settled();
-    expect(screen.getByText("pic.pdf")).toBeInTheDocument();
+    await attach("pic.pdf");
     open("space", "random");
     expect(screen.queryByText("pic.pdf")).toBeNull();
     type("no file here");
     press("Enter");
     await settled();
     open("space", "general");
+    expect(screen.getByText("pic.pdf")).toBeInTheDocument();
+    view.unmount();
+    show();
     expect(screen.getByText("pic.pdf")).toBeInTheDocument();
     press("Enter");
     await settled();
@@ -175,10 +180,7 @@ describe("a message that could not be sent", () => {
     ownMessage("m1");
     show();
     fireEvent.click(await screen.findByText("reply to m1"));
-    fireEvent.paste(box(), {
-      clipboardData: { items: [{ kind: "file", getAsFile: () => new File(["x"], "pic.pdf", { type: "application/pdf" }) }] },
-    });
-    await settled();
+    await attach("pic.pdf");
     type("important");
     const refuse = heldSigner();
     press("Enter");
@@ -218,20 +220,23 @@ describe("a message that could not be sent", () => {
     expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 
-  it("is back also when the chat was left while it was being sent", async () => {
+  it.each(["left", "left and opened again"])("is back also when the chat was %s while it was being sent", async (how) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     ownMessage("m1");
     const view = show();
     fireEvent.click(await screen.findByText("reply to m1"));
+    await attach("pic.pdf");
     type("slow one");
     const refuse = heldSigner();
     press("Enter");
     view.unmount();
+    if (how === "left and opened again") show();
     await refuse();
-    show();
+    if (how === "left") show();
     expect(box()).toHaveValue("slow one");
+    expect(screen.getByText("pic.pdf")).toBeInTheDocument();
     expect(screen.getByText(/Replying to/)).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("Message not sent. It is back in the message box.");
   });
 
   it("says why for six seconds in which the chat can be seen", async () => {

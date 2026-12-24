@@ -47,7 +47,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
+import { blossomUpload } from "@/lib/api/blossom";
 import { useFileUpload, dropZoneContains } from "../useFileUpload";
+import { resetRetainedStateForTests } from "../useRetainedState";
 
 function wrapper({ children }: { children: ReactNode }) {
   return <Provider store={createTestStore()}>{children}</Provider>;
@@ -63,6 +65,7 @@ beforeEach(() => {
   readable.clear();
   vi.mocked(invoke).mockClear();
   failNext = false;
+  resetRetainedStateForTests();
   vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => "blob:preview", revokeObjectURL: () => {} }));
 });
 
@@ -197,15 +200,77 @@ describe("one composer, several conversations", () => {
     });
     act(() => result.current.addFiles([png("one.png")]));
     await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
-    const sent = result.current.attachments;
+    const { attachments: sent, restoreAttachments } = result.current;
     act(() => result.current.clearAttachments());
     act(() => result.current.addFiles([png("two.png")]));
     rerender({ scope: "bob" });
-    act(() => result.current.restoreAttachments(sent));
+    act(() => restoreAttachments(sent));
     expect(result.current.attachments).toEqual([]);
     rerender({ scope: "alice" });
     expect(names(result.current)).toEqual(["one.png", "two.png"]);
     expect(result.current.attachments[0].previewUrl).not.toBe(sent[0].previewUrl);
+  });
+
+  describe("after the composer was left and opened again", () => {
+    const open = (scope = "alice", context: UploadContext = { kind: "dm" }) =>
+      renderHook(() => useFileUpload({ context, scope }), { wrapper });
+
+    it("a file is still there, and its upload ends where it can be seen", async () => {
+      let arrive!: (result: { url: string; sha256: string; size: number; mimeType: string }) => void;
+      vi.mocked(blossomUpload).mockReturnValueOnce(new Promise((resolve) => { arrive = resolve; }));
+      const first = open();
+      act(() => first.result.current.addFiles([png("slow.png")]));
+      first.unmount();
+      expect(open("bob").result.current.attachments).toEqual([]);
+      const { result } = open();
+      expect(names(result.current)).toEqual(["slow.png"]);
+      expect(result.current.isUploading).toBe(true);
+      await act(async () => arrive({ url: "u", sha256: "s", size: 1, mimeType: "image/png" }));
+      expect(result.current.attachments[0]).toMatchObject({ status: "done", result: { url: "u" } });
+    });
+
+    it("what was tried again meanwhile counts, not the upload that was given up", async () => {
+      let refuse!: () => void;
+      vi.mocked(blossomUpload).mockReturnValueOnce(new Promise((_, reject) => { refuse = () => reject(new Error("late")); }));
+      const space = (gateable: boolean): UploadContext => ({ kind: "space", spaceId: "s", gateable });
+      const { result, rerender } = renderHook(
+        ({ context }) => useFileUpload({ context, onContextChange: "reupload", scope: "s" }),
+        { wrapper, initialProps: { context: space(false) } },
+      );
+      act(() => result.current.addFiles([png()]));
+      rerender({ context: space(true) });
+      await waitFor(() => expect(result.current.attachments[0].status).toBe("done"));
+      await act(async () => refuse());
+      expect(result.current.attachments[0]).toMatchObject({ status: "done", contextKey: "space:g:s" });
+    });
+
+    it("the files of a message that did not go out come back, whichever came first", async () => {
+      const first = open();
+      act(() => first.result.current.addFiles([png("one.png")]));
+      await waitFor(() => expect(first.result.current.attachments[0].status).toBe("done"));
+      const { attachments, clearAttachments, restoreAttachments } = first.result.current;
+      act(() => clearAttachments());
+      first.unmount();
+      act(() => restoreAttachments(attachments));
+      const second = open();
+      expect(names(second.result.current)).toEqual(["one.png"]);
+      act(() => second.result.current.clearAttachments());
+      act(() => restoreAttachments(attachments));
+      expect(names(second.result.current)).toEqual(["one.png"]);
+    });
+
+    it.each(["when it is opened", "while it is open"])("a file is dropped %s if it no longer fits its conversation", async (when) => {
+      const space = (gateable: boolean): UploadContext => ({ kind: "space", spaceId: "s", gateable });
+      const first = open("s", space(false));
+      act(() => first.result.current.addFiles([png("public copy.png")]));
+      await waitFor(() => expect(first.result.current.attachments[0].status).toBe("done"));
+      const { attachments, clearAttachments, restoreAttachments } = first.result.current;
+      if (when === "while it is open") act(() => clearAttachments());
+      first.unmount();
+      const second = open("s", space(true));
+      if (when === "while it is open") act(() => restoreAttachments(attachments));
+      expect(second.result.current.attachments).toEqual([]);
+    });
   });
 });
 

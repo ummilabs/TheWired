@@ -47,6 +47,22 @@ describe("useRetainedState", () => {
     expect(again.map(([value]) => value)).toEqual(["to Ana", "not sent, sorry"]);
   });
 
+  it("shows what comes that late in a component that has taken its place", () => {
+    const first = renderHook(() => useRetainedState<string[]>("files", []));
+    act(() => first.result.current[1](["a"]));
+    const lateSet = first.result.current[1];
+    first.unmount();
+    const second = renderHook(() => useRetainedState<string[]>("files", []));
+    const elsewhere = renderHook(() => useRetainedState<string[]>("other files", []));
+    act(() => second.result.current[1]((now) => [...now, "b"]));
+    act(() => lateSet((now) => [...now, "c"]));
+    expect(second.result.current[0]).toEqual(["a", "b", "c"]);
+    expect(elsewhere.result.current[0]).toEqual([]);
+    second.unmount();
+    act(() => lateSet((now) => [...now, "d"]));
+    expect(renderHook(() => useRetainedState<string[]>("files", [])).result.current[0]).toEqual(["a", "b", "c", "d"]);
+  });
+
   it("keeps values apart by key", () => {
     const a = renderHook(() => useRetainedState("note:1:thread", false));
     act(() => a.result.current[1](true));

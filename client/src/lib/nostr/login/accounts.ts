@@ -13,6 +13,7 @@ import { TauriSigner } from "../tauriSigner";
 import { deleteSecret, nip46SecretKey } from "../secretStore";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { forgetDrafts } from "../../../features/drafts/messageDrafts";
+import { forgetRetained } from "../../../hooks/useRetainedState";
 import { performLogin } from "./performLogin";
 import { performCleanup, performLogout, tidyCache } from "./cleanup";
 import { loadNip46Connection, type Nip46Connection } from "./signerSession";
@@ -24,6 +25,7 @@ import type { MultiAccountSession } from "./sessionStore";
 async function forgetAccount(pubkey: string): Promise<void> {
   // Unsent messages leave the memory first, or their next save would write them back.
   forgetDrafts(pubkey);
+  forgetRetained(pubkey);
   await clearAccountState(pubkey).catch(() => {});
 }
 
