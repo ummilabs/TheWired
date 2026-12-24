@@ -84,6 +84,9 @@ const pick = async (name: string) => {
   fireEvent.click(item);
 };
 
+/** A picked name or emoji puts the cursor behind itself in the next frame. */
+const cursorPlaced = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => done())));
+
 beforeEach(() => {
   forgetDrafts();
   resetRetainedStateForTests();
@@ -145,6 +148,31 @@ describe.each([chat, dm])("the message box of $where", ({ show, sent, message, e
     await waitFor(() => expect(typed()).toBe("up🎈 :parrot: | and away"));
     press("Enter");
     expect(sent()).toMatchObject({ content: "up🎈 :parrot:  and away", emojiTags: [["emoji", "parrot", PARROT]] });
+  });
+
+  it.each([
+    ["a person", "@al", "Alice", { content: `nostr:${npubEncode(ALICE)}`, emojiTags: undefined }, { content: "@Alice" }],
+    [
+      "a custom emoji", ":pa", ":parrot:",
+      { content: ":parrot:", emojiTags: [["emoji", "parrot", PARROT]] },
+      { content: ":parrot:", emojiTags: undefined },
+    ],
+  ])("still knows %s after everything was deleted and that was undone", async (_, half, item, known, unknown) => {
+    show();
+    type(half);
+    await pick(item);
+    await cursorPlaced();
+    const written = box().value;
+    type("");
+    type(written);
+    press("Enter");
+    expect(sent()).toMatchObject(known);
+
+    // That one is out: the same words in the next message are only words.
+    onSend.mockClear();
+    type(written);
+    press("Enter");
+    expect(sent()).toMatchObject(unknown);
   });
 
   it("sends the GIF that was picked below the text, or alone", async () => {

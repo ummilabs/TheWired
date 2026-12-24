@@ -45,7 +45,9 @@ export const unsentAt = (key: string): MessageDraft =>
   [...leaving].filter((m) => m.key === key).reduceRight((rest, m) => joined(m.draft, rest), draftAt(key));
 
 export function putDraft(key: string, draft: MessageDraft): void {
-  if (isEmptyDraft(draft)) drafts.delete(key);
+  // A text that was deleted can be brought back by undo, and then still names
+  // the same people and emojis.
+  if (isEmptyDraft(draft) && !draft.mentions.size && !draft.emojis.size) drafts.delete(key);
   else drafts.set(key, draft);
   for (const listener of listeners) listener(key);
 }
