@@ -96,7 +96,7 @@ inline where they changed the design.
 - Composer seeds the instruction + shows a dismissible chip; the user bubble shows the chip in history (`AIMessageBubble`). `sendUserMessage(id, text, context?)` attaches it; only the final assistant message yields artifacts.
 - **Surfaces wired:** `dm/DMMessageContextMenu`, `dm/DMConversationContextMenu`, `chat/ChatMessageContextMenu`, `spaces/notes/NoteActionBar` (+ parents `spaces/NotesFeed`, `profile/NoteCard`), `profile/UserPopoverCard`, `profile/ProfilePage` (overflow), `spaces/SpaceContextMenu` ("Catch me up"), `spaces/ChannelContextMenu` ("Summarize channel"), `profile/NoteThreadPage` (the whole thread, on the root note's action bar).
 - **Not offered in an encrypted space.** A control about a chat message, a channel or a space is shown through `useCanAskAI(event or space id)`, and the builder behind it takes the event or the id too, so that it can refuse. Never give a builder bare text: a decrypted message looks like any other.
-- **Direct messages ask first** when the model that will get them is not on this computer (`context/dmConsent.ts`). Which model that is comes from `pickDefaultProvider`, the same choice a new chat makes.
+- **Direct messages ask first** when the model that will get them is not on this computer (`context/dmConsent.ts`). An address on the same network is another computer too. Which model that is comes from `pickDefaultProvider`, the same choice a new chat makes.
 - **Chip preview:** `AIContext.preview` shows the actual content (truncated; image-only URLs → `🖼 image`) with the category as a caption; chips render content, not just a category label.
 
 ### 1b. Artifacts panel (OUT / rich rendering) — `features/ai/artifacts/` + right-panel wiring
@@ -350,8 +350,9 @@ What it can do **without the command**, so that nobody takes the list above for 
 - `engine/httpFetch.ts` picks the way by the address: `http` on this computer goes over IPC, `https` to
   the HTTP plugin as before, and anything else gets an error that says which addresses work. (Plain
   `http` to another computer was never in the scope.)
-- `engine/ipcFetch.ts` makes the answer look like `fetch`'s, for this command and for `llm_request`.
-  Stop takes effect on this side at once, whatever the native side is doing.
+- `engine/ipcFetch.ts` hands the answer back as the `Response` a `fetch` gives, its body filled as the
+  pieces arrive, for this command and for `llm_request`. Stop takes effect on this side at once,
+  whatever the native side is doing.
 - The address is the port and `/v1`, as in the presets; the error for any other path says so.
 - Settings have no field for the key of a local engine, so a server that asks for one is not supported.
 - **Web build:** there is no native side. The browser asks the engine itself, which must allow the
@@ -365,8 +366,9 @@ permissions) with a stand-in for Ollama on port 11434. The HTTP plugin is refuse
 detect, list, test connection, a streamed chat, Stop (the engine sees the hang-up) and an engine that
 refuses tools. Another route, a path with a host in it, two lines of body, a program that is no engine,
 a closed port and a 17th port are refused. An engine that allows no web page answers the command and
-not the page's own `fetch`. **Not exercised:** a real Ollama or LM Studio in a release build, Linux,
-Windows.
+not the page's own `fetch`. `ipcFetch.ts` was made simpler after that, and checked again on its own in
+WebKit, with a scripted native side. **Not exercised:** a real Ollama or LM Studio in a release build,
+Linux, Windows.
 
 ---
 
