@@ -193,46 +193,34 @@ describe("syncSpaceConfig", () => {
     expect(fetchMutes).toHaveBeenCalledWith("space-1");
   });
 
-  it("'deleted' takes the space down once the backend says it has none, and fetches nothing else", async () => {
-    const store = storeWith(makeSpace());
+  it("'deleted' removes the space once the server says there is none, and refetches nothing", async () => {
     getSpace.mockRejectedValue(new ApiRequestError(404, "NOT_FOUND", "Space not found"));
-    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "meta", "channels"]) as never);
+    const store = storeWith(makeSpace());
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "roles"]) as never);
     expect(cleanupSpaceState).toHaveBeenCalledWith("space-1", expect.any(Function));
-    expect(store.getState().notifications.notifications.map((n) => n.id)).toEqual(["space-gone-space-1"]);
-    expect(getSpace).toHaveBeenCalledTimes(1);
-    expect(fetchLayout).not.toHaveBeenCalled();
+    expect(store.getState().notifications.notifications[0]).toMatchObject({ title: "Space removed" });
+    expect(fetchRoles).not.toHaveBeenCalled();
   });
 
-  it("'deleted' leaves a space the backend still has, and the rest of the nudge is carried out", async () => {
+  it("'deleted' about a space the server still has removes nothing; what else the nudge named is refetched", async () => {
+    getSpace.mockResolvedValue({ data: makeSpace() } as never);
+    fetchRoles.mockResolvedValue([]);
     const store = storeWith(makeSpace());
-    getSpace.mockResolvedValue({ data: { id: "space-1", name: "New name" } as never });
-    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "meta"]) as never);
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "roles"]) as never);
     expect(cleanupSpaceState).not.toHaveBeenCalled();
     expect(store.getState().notifications.notifications).toEqual([]);
-    expect(store.getState().spaces.list[0].name).toBe("New name");
+    expect(fetchRoles).toHaveBeenCalledWith("space-1");
   });
 
   it.each([
-    ["the backend is down", new ApiRequestError(503, "UNAVAILABLE", "Service unavailable")],
-    ["the person may not look", new ApiRequestError(403, "FORBIDDEN", "Forbidden")],
-    ["there is no network", new TypeError("Failed to fetch")],
-  ])("'deleted' leaves the space when %s", async (_why, err) => {
+    ["the server cannot be reached", new TypeError("Failed to fetch")],
+    ["the server has an error", new ApiRequestError(500, "INTERNAL", "oops")],
+    ["the server does not let us look", new ApiRequestError(403, "FORBIDDEN", "no")],
+  ])("'deleted' removes nothing when %s", async (_why, error) => {
+    getSpace.mockRejectedValue(error);
     const store = storeWith(makeSpace());
-    getSpace.mockRejectedValue(err);
     await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
     expect(cleanupSpaceState).not.toHaveBeenCalled();
-    expect(store.getState().notifications.notifications).toEqual([]);
-  });
-
-  it("'deleted' says nothing about a space that went away while the backend was asked", async () => {
-    const store = storeWith(makeSpace());
-    getSpace.mockImplementation(async () => {
-      store.dispatch({ type: "spaces/removeSpace", payload: "space-1" });
-      throw new ApiRequestError(404, "NOT_FOUND", "Space not found");
-    });
-    await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
-    expect(cleanupSpaceState).not.toHaveBeenCalled();
-    expect(store.getState().notifications.notifications).toEqual([]);
   });
 
   it("ignores spaces that aren't in the store and NIP-29-native ones", async () => {

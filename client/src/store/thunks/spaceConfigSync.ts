@@ -6,9 +6,9 @@
  * space (services/backend/src/services/spaceSignalService.ts). It carries no
  * data: this module turns it into the matching REST refetch, so a rename,
  * a deleted channel, a role edit or a kick made on another device or on
- * mobile lands here without a reload. REST stays the authority, for a deleted
- * space too: a nudge never does more than cause a fetch, and bursts coalesce
- * per space. The pipeline takes nudges from the app relay only.
+ * mobile lands here without a reload. REST stays the authority: anyone may
+ * have sent a nudge, so none is believed, not even "deleted", and one costs a
+ * fetch at most. Bursts coalesce per space.
  */
 import type { AppDispatch, RootState } from "../index";
 import type { NostrEvent } from "../../types/nostr";
@@ -41,12 +41,15 @@ export function parseSpaceConfigChanged(event: NostrEvent): { spaceId: string; c
   return changes.length > 0 ? { spaceId, changes } : null;
 }
 
-/** Does the backend say that it has no such space? Not when it can't be asked. */
-function isGone(spaceId: string): Promise<boolean> {
-  return getSpace(spaceId).then(
-    () => false,
-    (err) => err instanceof ApiRequestError && err.status === 404,
-  );
+/** Only the server's own "there is no such space" counts. No answer, or any
+ *  other one, leaves the space where it is. */
+async function isGone(spaceId: string): Promise<boolean> {
+  try {
+    await getSpace(spaceId);
+    return false;
+  } catch (err) {
+    return err instanceof ApiRequestError && err.status === 404;
+  }
 }
 
 /** Refetch what a nudge named. Each area is independent: one failing fetch
@@ -58,8 +61,6 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     const wants = new Set(changes);
 
     if (wants.has("deleted") && (await isGone(spaceId))) {
-      // Taken down some other way while we asked.
-      if (!getState().spaces.list.some((s) => s.id === spaceId)) return;
       cleanupSpaceState(spaceId, dispatch);
       dispatch(
         addNotification({

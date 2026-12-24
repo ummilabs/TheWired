@@ -137,6 +137,10 @@ export class RelayConnection {
   private closedRetries = new Map<string, number>();
   /** subId → pending re-REQ timer after a retryable CLOSED (§7.7). */
   private reqRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Events written to this socket that have no OK yet. */
+  private unanswered = new Map<string, NostrEvent>();
+  /** Events this relay wants again once we have signed in, with its refusal. */
+  private awaitingAuth = new Map<NostrEvent, string>();
 
   // Callbacks
   private onEvent: InternalEventCallback | null = null;
@@ -176,10 +180,6 @@ export class RelayConnection {
   private authAskedAgain = false;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
-  /** Events written to this socket that have no OK yet. */
-  private unanswered = new Map<string, NostrEvent>();
-  /** Events this relay wants again once we have signed in, with its refusal. */
-  private awaitingAuth = new Map<NostrEvent, string>();
 
   // ── NIP-77 negentropy sessions (docs/DM_WIRE_CONTRACT.md §7.5) ──
   private negSessions = new Map<string, NegSession>();
