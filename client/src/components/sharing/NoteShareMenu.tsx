@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Link2, Send, Users } from "lucide-react";
 import { nip19 } from "nostr-tools";
-import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { lazyModal } from "@/components/ui/lazyView";
+import { PopoverMenu, PopoverMenuItem, PopoverMenuItems } from "@/components/ui/PopoverMenu";
 import { useAppSelector } from "@/store/hooks";
 import { sendDM } from "@/features/dm/dmService";
+import { LazySaveMenuItem } from "@/features/saved/LazySaveControls";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
@@ -14,6 +14,15 @@ import { seenOnRelay } from "@/lib/nostr/seenOn";
 import { eventNostrRef, eventShareLink, hasWebPage } from "@/lib/share/webLinks";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
+
+const RecipientPickerModal = lazyModal(
+  () => import("./RecipientPickerModal").then((m) => ({ default: m.RecipientPickerModal })),
+  "recipient-picker",
+);
+const SpacePickerModal = lazyModal(
+  () => import("./SpacePickerModal").then((m) => ({ default: m.SpacePickerModal })),
+  "space-picker",
+);
 
 interface NoteShareMenuProps {
   /** The note/event being shared. */
@@ -30,6 +39,7 @@ interface NoteShareMenuProps {
  * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
  * page doesn't show), copy its `nostr:` id, forward it to a DM,
  * or post it into a space chat channel (where it renders as an embed card).
+ * Signed in, the note can also be saved for later.
  * Reused across the spaces feed, profile notes, and inline embeds.
  */
 export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMenuProps) {
@@ -105,6 +115,11 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
           label="Share to a space"
           onClick={() => setSpaceOpen(true)}
         />
+        {pubkey && (
+          <PopoverMenuItems>
+            <LazySaveMenuItem event={event} open={menuOpen} />
+          </PopoverMenuItems>
+        )}
       </PopoverMenu>
 
       {dmOpen && (

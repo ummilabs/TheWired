@@ -3,6 +3,7 @@ import { ArrowLeft, Zap, Pencil, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Avatar } from "../../components/ui/Avatar";
 import { useProfile } from "../profile/useProfile";
+import { LazySaveButton } from "../saved/LazySaveControls";
 import { useZap } from "../wallet/WalletProvider";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
 import { ContentWarning } from "../../components/content/ContentWarning";
@@ -54,11 +55,12 @@ export function ArticleReader({ article, onBack, onEdit, onDelete }: ArticleRead
 
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="flex items-center justify-between border-b border-border px-6 py-3">
+      <div className="flex items-center justify-between gap-2 border-b border-border px-6 py-3">
         <Button variant="ghost" size="sm" onClick={onBack} className="gap-1">
           <ArrowLeft size={16} />
           Back
         </Button>
+        <LazySaveButton eventId={article.eventId} />
         {(onEdit || onDelete) && (
           <div className="flex items-center gap-2">
             {onEdit && (
