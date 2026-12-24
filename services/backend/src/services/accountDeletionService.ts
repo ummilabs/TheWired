@@ -9,6 +9,7 @@ import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { failureReason } from "../lib/failureReason.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
 import { removeCoverVariants } from "../lib/coverVariants.js";
 import { musicService } from "./musicService.js";
@@ -548,7 +549,7 @@ export const accountDeletionService = {
         steps[name] = (steps[name] ?? 0) + (await step(row.pubkey, until));
       } catch (err) {
         failed = true;
-        console.error(`[account-deletion] step ${name} failed for ${row.pubkey.slice(0, 12)}…:`, (err as Error).message);
+        console.error(`[account-deletion] step ${name} failed for ${row.pubkey.slice(0, 12)}…:`, failureReason(err));
       }
       await db.update(accountDeletions).set({ steps }).where(eq(accountDeletions.pubkey, row.pubkey));
     }

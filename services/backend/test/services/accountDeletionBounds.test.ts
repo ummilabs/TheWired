@@ -683,6 +683,24 @@ describe("a space the account created before the request and has used since", ()
   });
 });
 
+describe("a step that fails", () => {
+  it("is logged with what the database said, and not with the statement and the key in it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await pendingRequest();
+    await db.execute(sql`ALTER TABLE app.push_devices RENAME TO push_devices_away`);
+    try {
+      await accountDeletionService.resumePending();
+    } finally {
+      await db.execute(sql`ALTER TABLE app.push_devices_away RENAME TO push_devices`);
+    }
+    expect(error.mock.calls).toEqual([
+      [`[account-deletion] step outbound failed for ${pk.slice(0, 12)}…:`, 'relation "app.push_devices" does not exist'],
+    ]);
+    error.mockRestore();
+    await purge();
+  });
+});
+
 describe("a request that changes while purges run", () => {
   const nameOf = (pubkey: string) => ({ username: pubkey.slice(0, 8), pubkey, createdAt: new Date(sec("before") * 1000) });
 
