@@ -980,7 +980,7 @@ class RelayManagerImpl {
   }
 
   /** Replace the set of locally-disabled relays (normalized). No side effects —
-   *  callers decide whether to disconnect (setRelayDisabled in relayList.ts). */
+   *  callers decide whether to disconnect (setRelayDisabled in relayListEdit.ts). */
   setUserDisabledRelays(urls: string[]): void {
     this.userDisabled = new Set(urls.map((u) => this.key(u)));
   }

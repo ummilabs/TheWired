@@ -203,8 +203,8 @@ export function wouldReplaceForeignServerList(next: MediaPrefs): boolean {
 }
 
 /**
- * Save the prefs: optimistic Redux update, publish, roll back on failure
- * (the publishRelayList pattern). `next` is the whole doc as edited from the
+ * Save the prefs: optimistic Redux update, publish, roll back on failure.
+ * `next` is the whole doc as edited from the
  * currently loaded one, normalized again here. With sharing on, also publishes
  * kind 10063 — never an empty list, and never over a foreign list unless
  * `replaceServerList` (the user confirmed).
