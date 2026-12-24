@@ -1283,9 +1283,9 @@ Use negentropy-wasm for efficient reconnect. Instead of `since`-based re-fetch (
 - Initial load of space with cached data
 - Periodic sync every 30 min for active subscriptions
 
-### 10.3 CDN Edge Caching
+### 10.3 CDN Edge Caching (Future)
 
-See Section 6.3 for full cache rule table. Key principle: media segments are immutable and content-addressed, cache aggressively (30 days). API responses are never edge-cached.
+There is no CDN: the proxy serves media itself, with the cache headers of Section 6.3. Public blobs and HLS segments are content-addressed and marked `immutable`, so an edge cache could keep them for good. Media that needs a grant is marked `private`, and API responses must never be edge-cached.
 
 ---
 
