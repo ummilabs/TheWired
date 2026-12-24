@@ -39,7 +39,6 @@ export const NoteFooter = memo(function NoteFooter({ event }: { event: NostrEven
   const handleReply = useCallback(() => setShowReplyComposer((v) => !v), []);
   // For now, Quote toggles the reply composer — future: dedicated quote modal.
   const handleQuote = useCallback(() => setShowReplyComposer((v) => !v), []);
-  const handleRepost = useCallback(() => actions.repost(), [actions]);
   const handleLike = useCallback(() => actions.like(), [actions]);
   const handleSendReply = useCallback(
     (content: string) => {
@@ -69,7 +68,7 @@ export const NoteFooter = memo(function NoteFooter({ event }: { event: NostrEven
         canInteract={actions.canInteract}
         canWrite={actions.canWrite}
         onReply={handleReply}
-        onRepost={handleRepost}
+        onRepost={actions.repost}
         onLike={handleLike}
         onQuote={handleQuote}
         onShare={setShareAnchor}

@@ -5,6 +5,7 @@ import { setThreadFollow } from "../../store/slices/notificationSlice";
 import { store } from "../../store";
 import type { NostrEvent } from "../../types/nostr";
 import { buildRepost, buildReply, buildQuoteNote, buildDeletionEvent } from "../../lib/nostr/eventBuilder";
+import { isGatedTags } from "../../lib/nostr/gatedTargets";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { tellNotSaved } from "../../lib/nostr/tellNotSaved";
 import { toggleLike } from "../reactions/reactionToggle";
@@ -120,5 +121,7 @@ export function useProfileNoteActions(event: NostrEvent) {
     await signAndPublish(unsigned, undefined, { notify: event.tags });
   }, [pubkey, event.pubkey, event.tags, pinnedNoteIds, dispatch]);
 
-  return { like, repost, reply, quote, togglePin, deleteNote, canInteract, canWrite };
+  // A repost is for public notes (publish.ts).
+  const repostIfPublic = isGatedTags(event.tags) ? undefined : repost;
+  return { like, repost: repostIfPublic, reply, quote, togglePin, deleteNote, canInteract, canWrite };
 }

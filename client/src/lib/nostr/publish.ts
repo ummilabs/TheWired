@@ -9,7 +9,7 @@ import { processIncomingEvent } from "./eventPipeline";
 import { putEvent } from "../db/eventStore";
 import { addLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
-import { devLocalTargets, isGatedTags, resolvePublishTargets } from "./gatedTargets";
+import { devLocalTargets, isGatedTags, keepsGatesOfOriginal, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 
@@ -68,8 +68,17 @@ function assertSealedForEncryptedSpace(unsigned: UnsignedEvent): void {
   }
 }
 
+/** Refuse to sign a repost of anything but a public note, unless it stays
+ *  where the original is. Here for the same reason: every repost passes. */
+function assertRepostOfPublicNote({ kind, tags, content }: UnsignedEvent): void {
+  if ((kind === 6 || kind === 16) && !keepsGatesOfOriginal({ tags, content })) {
+    throw new Error("Only public notes can be reposted.");
+  }
+}
+
 async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
   assertSealedForEncryptedSpace(unsigned);
+  assertRepostOfPublicNote(unsigned);
   if (opts?.signer) return opts.signer.signEvent(unsigned);
   const signer = getSigner();
   if (!signer) throw new Error("No signer available");

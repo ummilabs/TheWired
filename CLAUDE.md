@@ -355,6 +355,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - Adding a new kind has many touch-points (`EVENT_KINDS`, routes, filterBuilder, the `indexEvent` switch in `lib/nostr/pipeline/indexEvent.ts`, slices, render components) — load the `nostr-kind-rendering` skill; a missed step means the event silently never appears.
 - Bootstrap relays: `wss://relay.damus.io`, `wss://nos.lol`
 - **A note or repost also goes to the people it names.** When a kind 1, 6 or 16 goes to the default relays, `signAndPublish` hands it to `lib/nostr/inboxRelays.ts` (lazy), which brings a copy to relays those people read from (their kind 10002). Nobody waits for that and nobody is told if it fails. Each copy gets a short connection of its own, never one from `relayManager.connectPeer`: those carry gift wraps, and nothing on them may name the sender. An event for named relays or a space, or a private one, is never brought anywhere. A deletion passes the tags of what it deletes as `notify`, so that it reaches the same relays.
+- **A repost is for public notes.** It has the whole original inside, so `publish.ts` signs a kind 6 or 16 only when the original has no valued `h` or `visibility` tag, or when the repost carries the same ones itself. Offer no Repost where the original has one: the note-action hooks give no `repost` there, and `NoteActionBar` then shows no button.
 - Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`
 
 ## Dependencies of Note
