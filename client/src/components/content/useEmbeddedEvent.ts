@@ -3,6 +3,7 @@ import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors, selectEventByAddress } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
+import { MAX_REF_HINTS } from "../../lib/content/parseContent";
 import { isSafeRelayUrl } from "../../lib/security/ssrfGuard";
 import type { NostrEvent, NostrFilter } from "../../types/nostr";
 
@@ -34,22 +35,14 @@ interface Resolved {
   address?: string;
 }
 
-/** Hints dialed at most. An embed loads by itself for everybody who sees the
- *  post, so its author must not get to pick a hundred hosts for them. */
-const MAX_HINTS = 3;
-
-/** Merge sanitized untrusted relay hints with the default profile relays. */
+/** Merge sanitized untrusted relay hints, a few at most, with the default
+ *  profile relays. parseContent bounds the hints of a whole post, relayManager
+ *  the connections they lead to. */
 export function withHints(relays?: string[]): string[] {
   if (!relays || relays.length === 0) return PROFILE_RELAYS;
   // Relay hints ride along inside attacker-authored events; drop anything that
   // points at a private/loopback address (SSRF) before we dial it.
-  const safe = relays.filter((u) => {
-    try {
-      return isSafeRelayUrl(u);
-    } catch {
-      return false;
-    }
-  }).slice(0, MAX_HINTS);
+  const safe = relays.filter((u) => isSafeRelayUrl(u)).slice(0, MAX_REF_HINTS);
   return safe.length ? [...PROFILE_RELAYS, ...safe] : PROFILE_RELAYS;
 }
 

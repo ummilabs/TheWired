@@ -48,6 +48,8 @@ export function isIndexerSafe(filters: NostrFilter[]): boolean {
 const PEER_RATE_LIMITED_MS = 60_000;
 /** Gift wraps whose relay answers are still matched to their recipient. */
 const MAX_TRACKED_WRAPS = 500;
+/** Open connections to relays that only a post names, for what loads by itself. */
+const MAX_HINT_RELAYS = 12;
 
 /** Indexer-relay URL set (frozen — used by callers to mirror the strip). */
 export const INDEXER_URL_SET = INDEXER_SET;
@@ -83,6 +85,8 @@ class RelayManagerImpl {
   /** Fan-out relays that struck out: not dialed again this session (until the
    *  browser reports `online`, or the relay is explicitly chosen). */
   private sessionDropped = new Set<string>();
+  /** Relays dialed for something that loads by itself, oldest first (dialNamed). */
+  private hinted = new Set<string>();
 
   /** Dials waiting their turn while a burst is being spaced out. */
   private dialQueue: RelayConnection[] = [];
@@ -477,7 +481,7 @@ class RelayManagerImpl {
   private closeIdle(only?: string): void {
     const now = Date.now();
     for (const [k, conn] of [...this.connections]) {
-      if (this.tierOf(k) !== "transient" || (only && k !== only)) continue;
+      if ((only && k !== only) || this.tierOf(k) !== "transient") continue;
       if (this.authRelays.has(k) && !this.peerOnly.has(k)) continue;
       const users = [...this.pendingSubscriptions.values()].filter((p) => p.intendedUrls.includes(k));
       const unsent = conn.hasUnsent();
@@ -561,19 +565,38 @@ class RelayManagerImpl {
    *  priority order — and give dropped fan-out relays another chance where a
    *  live subscription still wants them. Connected sockets are left alone. */
   private handleNetworkRestored(): void {
-    const dropped = [...this.sessionDropped];
+    const dropped = new Set(this.sessionDropped);
     this.sessionDropped.clear();
     for (const conn of this.connections.values()) {
       if (conn.resetBackoff()) this.enqueueDial(conn);
     }
-    if (dropped.length === 0) return;
-    const wanted = new Set<string>();
-    for (const pending of this.pendingSubscriptions.values()) {
-      for (const url of pending.intendedUrls) wanted.add(url);
+    if (dropped.size === 0) return;
+    for (const { intendedUrls, priority } of this.pendingSubscriptions.values()) {
+      for (const url of intendedUrls) {
+        if (dropped.has(url) && !this.connections.has(url)) this.dialNamed(url, priority);
+      }
     }
-    for (const url of dropped) {
-      if (wanted.has(url) && !this.connections.has(url)) this.connect(url, "read", { transient: true });
+  }
+
+  /** Dial a relay because a subscription names it. Not a relay anyone chose
+   *  (unless tierOf says otherwise): if it turns out to be dead it is dropped
+   *  for the session, not retried forever. Embeds and the votes of a poll load
+   *  by themselves for everybody who sees the post, so all of them together
+   *  keep MAX_HINT_RELAYS open. One that nothing uses any more makes room;
+   *  with none, nothing is dialed. */
+  private dialNamed(url: string, priority?: SubClass): RelayConnection | undefined {
+    if (priority !== "view" && priority !== "page" && this.tierOf(url) === "transient") {
+      const open = [...this.hinted].filter((k) => this.tierOf(k) === "transient");
+      let room = MAX_HINT_RELAYS - open.length;
+      for (const k of open) {
+        if (room > 0) break;
+        this.closeIdle(k);
+        if (!this.hinted.has(k)) room++;
+      }
+      if (room <= 0) return undefined;
+      this.hinted.add(url);
     }
+    return this.connect(url, "read", { transient: true });
   }
 
   /** Dial a relay only because a DM recipient's kind-10050 list names it
@@ -616,6 +639,7 @@ class RelayManagerImpl {
     if (conn) {
       conn.disconnect();
       this.connections.delete(k);
+      this.hinted.delete(k);
       this.peerOnly.delete(k);
       // `pinned` is kept: once chosen, a relay stays chosen for the session.
       this.nip11Requested.delete(k);
@@ -728,9 +752,13 @@ class RelayManagerImpl {
           // (purplepag.es / user.kindpag.es) that nothing else connects, so kind:0
           // REQs had nowhere to go. Dial it read-only now; forwardPendingSubscriptions
           // (re)sends the REQ once the socket opens.
-          // Not a relay anyone chose (unless tierOf says otherwise): if it turns
-          // out to be dead it is dropped for the session, not retried forever.
-          conn = this.connect(url, "read", { transient: true });
+          conn = this.dialNamed(url, priority);
+        }
+        if (!conn) {
+          notConnected.push(`${shortRelay(url)}:no room`);
+          // Nobody waits for it. Later, when the caller has the id.
+          queueMicrotask(() => this.onEOSECallbacks.get(subId)?.(subId, url));
+          continue;
         }
         if (priority !== "lookup") conn.lastUsedAt = Date.now();
         conn.subscribe(subId, filters, { priority }); // queues internally until WS opens
