@@ -206,6 +206,31 @@ one every two seconds.
 `bundleHygiene.test.ts` fails on a static import that would pull them into
 startup.
 
+## Server pushes
+
+What the backend sends to a phone or a closed browser is planned in
+`services/backend` (`planNotifications.ts`, `notificationDispatcher.ts`), apart
+from everything above.
+
+- **Mute list.** A push is not queued for someone whose NIP-51 mute list (kind
+  10000) names the person who acted (`p`), a note it points at (`e`), one of
+  its hashtags (`t`) or a word in its text or a zap's comment (`word`). Only the
+  public tags of a list published to our relay count: the server cannot read
+  the encrypted part.
+  A DM is never held back by it, because the server does not know who wrote it.
+  If the lookup fails, the push goes out.
+- **Retries.** A failed push is tried five times at most (30 s, then 1, 2 and 4
+  minutes apart; a DM starts at 3 s), and only for the devices that missed it.
+  A request that timed out may have arrived, so it is tried once more and no
+  further.
+- **Reposts** have their own preference, `reposts`. Nothing is pushed until a
+  client sends it as `true`, because an app may have a switch for them the
+  server was never told about. Until one sends it, the server answers `null`,
+  not `false`: nobody chose it, so a client that adopts the server's
+  preferences keeps its own.
+- **Edits.** Editing a space message pushes nobody, by name or by `@everyone`.
+- **Devices.** `POST /push/devices` takes Expo tokens only.
+
 ## Known gaps
 
 - The push server's copy of `watchedPubkeys` carries no stamp: a late retry

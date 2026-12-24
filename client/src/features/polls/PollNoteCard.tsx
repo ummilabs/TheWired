@@ -8,6 +8,7 @@ import { useUnblock } from "../../hooks/useUnblock";
 import { NoteFooter } from "../spaces/notes/NoteFooter";
 import { PollCard } from "./PollCard";
 import type { NostrEvent } from "../../types/nostr";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 /** A kind:1068 poll in a notes feed: note-card chrome (author header +
  *  engagement footer) around the interactive poll. */
@@ -48,8 +49,9 @@ export const PollNoteCard = memo(function PollNoteCard({ event }: { event: Nostr
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
 
-      <PollCard event={event} variant="feed" />
-
+      <ContentWarning event={event}>
+        <PollCard event={event} variant="feed" />
+      </ContentWarning>
       <NoteFooter event={event} />
     </div>
   );

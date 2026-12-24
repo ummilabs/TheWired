@@ -46,6 +46,9 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 200);
   const [saving, setSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const uploading = avatarUploading || bannerUploading;
   const [error, setError] = useState<string | null>(null);
   // The domains this server serves NIP-05 names on (thewired.app until it answers).
   const nip05Domains = useNip05Domains();
@@ -99,6 +102,7 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
           <ImageUpload
             value={form.picture ?? ""}
             onChange={(url) => updateField("picture", url)}
+            onUploadingChange={setAvatarUploading}
             context={{ kind: "public" }}
             label="Avatar"
             placeholder="Drop avatar image or click to upload"
@@ -108,6 +112,7 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
           <ImageUpload
             value={form.banner ?? ""}
             onChange={(url) => updateField("banner", url)}
+            onUploadingChange={setBannerUploading}
             context={{ kind: "public" }}
             label="Banner"
             placeholder="Drop banner image or click to upload"
@@ -167,8 +172,8 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={saving || !profileChecked}>
-            {saving ? <Spinner size="sm" /> : "Save"}
+          <Button onClick={handleSave} disabled={saving || uploading || !profileChecked}>
+            {saving ? <Spinner size="sm" /> : uploading ? "Uploading…" : "Save"}
           </Button>
         </div>
       </div>

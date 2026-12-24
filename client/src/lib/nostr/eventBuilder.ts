@@ -1,5 +1,6 @@
 import type { UnsignedEvent } from "../../types/nostr";
 import type { RelayListEntry } from "../../types/relay";
+import { cleanReason } from "@/lib/content/contentWarning";
 
 // buildProfileEvent lives in @ishtarservices/core (shared with mobile). Re-exported
 // below alongside buildFollowListEvent so existing desktop import sites are
@@ -151,6 +152,14 @@ export function articleSlugFromTitle(title: string): string {
     : `article-${Math.floor(Date.now() / 1000).toString(36)}-${rand}`;
 }
 
+/** The NIP-36 tag for a post its author put a content warning on.
+ *  `undefined` = no warning; an empty reason is a warning without one. */
+export function contentWarningTags(reason: string | undefined): string[][] {
+  if (reason === undefined) return [];
+  const text = cleanReason(reason);
+  return [text ? ["content-warning", text] : ["content-warning"]];
+}
+
 /** Build an unsigned kind:30023 long-form article (NIP-23, addressable).
  *  `slug` becomes the `d` tag; a fresh one is derived from the title when omitted
  *  so each publish is a new article rather than overwriting an existing
@@ -171,6 +180,8 @@ export function buildArticle(
     publishedAt?: number;
     spaceId?: string;
     channelId?: string;
+    /** See `contentWarningTags`. An edit passes the article's own on. */
+    contentWarning?: string;
   },
 ): UnsignedEvent {
   const now = Math.floor(Date.now() / 1000);
@@ -186,6 +197,7 @@ export function buildArticle(
     const t = tag.trim().replace(/^#/, "");
     if (t) tags.push(["t", t.toLowerCase()]);
   }
+  tags.push(...contentWarningTags(params.contentWarning));
   // Space-exclusive scoping (same shape as music's addVisibilityTags).
   if (params.spaceId) {
     tags.push(["h", params.spaceId]);
@@ -578,6 +590,8 @@ export function buildPollEvent(
     relays?: string[];
     spaceId?: string;
     channelId?: string;
+    /** See `contentWarningTags`. */
+    contentWarning?: string;
   } = {},
 ): UnsignedEvent {
   const tags: string[][] = [];
@@ -603,7 +617,9 @@ export function buildPollEvent(
       tags.push(["channel", opts.channelId]);
     }
   }
-  tags.push(["alt", `Poll: ${question}`]);
+  tags.push(...contentWarningTags(opts.contentWarning));
+  // `alt` is what clients without polls print: not the words under a warning.
+  tags.push(["alt", opts.contentWarning === undefined ? `Poll: ${question}` : "Poll with a content warning"]);
 
   return {
     pubkey,

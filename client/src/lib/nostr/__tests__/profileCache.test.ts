@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
 import type { NostrEvent } from "../../../types/nostr";
 
 // --- Mocks (hoisted before profileCache imports them) ---
@@ -256,5 +256,53 @@ describe("profileCache IDB read coalescing", () => {
     profileCache.subscribe(PK.b, () => {});
     profileCache.subscribe(PK.a, () => {}); // duplicate — coalesced
     expect(getProfileMock).toHaveBeenCalledTimes(2); // a, b
+  });
+});
+
+describe("profileCache — more profiles than one REQ may ask for", () => {
+  const pks = Array.from({ length: 1_100 }, (_, i) => i.toString(16).padStart(64, "0"));
+  const authorsOf = (call: number) => subscribeMock.mock.calls[call][0].filters[0].authors as string[];
+  const eose = (call: number) => {
+    const opts = subscribeMock.mock.calls[call][0];
+    for (const url of opts.relayUrls) opts.onEOSE("sub_test", url);
+  };
+  beforeEach(() => {
+    // Every relay asked is connected, so a batch ends when all have answered.
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue({ get: () => ({ getStatus: () => "connected" }) });
+  });
+  afterEach(() => {
+    (relayManager.getAllConnections as unknown as Mock).mockReturnValue(new Map());
+  });
+  const askAll = async () => {
+    const stops = pks.map((pk) => profileCache.subscribe(pk, () => {}));
+    await vi.waitFor(() => expect(subscribeMock).toHaveBeenCalled(), { timeout: 5_000 });
+    return () => stops.forEach((stop) => stop());
+  };
+
+  it("asks for 500 at a time, one REQ after the other, and for everyone in the end", async () => {
+    const stop = await askAll();
+    expect(subscribeMock).toHaveBeenCalledTimes(1);
+    expect(authorsOf(0)).toHaveLength(500);
+    eose(0);
+    expect(subscribeMock).toHaveBeenCalledTimes(2);
+    eose(1);
+    expect(subscribeMock).toHaveBeenCalledTimes(3);
+    expect(authorsOf(2)).toHaveLength(100);
+    eose(2);
+    expect(subscribeMock).toHaveBeenCalledTimes(3);
+    expect(new Set([0, 1, 2].flatMap(authorsOf)).size).toBe(1_100);
+    stop();
+  });
+
+  it("skips a later profile that arrived meanwhile, and asks nothing more after a logout", async () => {
+    const stop = await askAll();
+    const later = pks.find((pk) => !authorsOf(0).includes(pk))!;
+    profileCache.handleProfileEvent(kind0(later, 10, "early"));
+    eose(0);
+    expect(authorsOf(1)).not.toContain(later);
+    profileCache.clear();
+    eose(1);
+    expect(subscribeMock).toHaveBeenCalledTimes(2);
+    stop();
   });
 });

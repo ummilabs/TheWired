@@ -11,6 +11,7 @@ import { useNoteThread } from "../useNoteThread";
 import { ReplyIndicator } from "./ReplyIndicator";
 import { parseThreadRef } from "../noteParser";
 import type { NostrEvent } from "../../../types/nostr";
+import { ContentWarning } from "@/components/content/ContentWarning";
 
 interface ThreadViewProps {
   eventId: string;
@@ -60,9 +61,11 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
         <span className="text-xs font-medium text-heading">{name}</span>
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
-      <div className="text-sm leading-relaxed text-body">
-        <RichContent content={event.content} event={event} onMentionClick={openUserPopover} />
-      </div>
+      <ContentWarning event={event}>
+        <div className="text-sm leading-relaxed text-body">
+          <RichContent content={event.content} event={event} onMentionClick={openUserPopover} />
+        </div>
+      </ContentWarning>
     </div>
   );
 });
