@@ -14,8 +14,9 @@ interface ChatMessageContextMenuProps {
   isOwnMessage: boolean;
   canModDelete: boolean;
   canEdit: boolean;
-  /** False in an encrypted space: nothing of it reaches the assistant. */
-  canAskAI: boolean;
+  /** Said by the caller, who knows the space: nothing of an encrypted one
+   *  reaches the assistant. */
+  canAskAI?: boolean;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
   onModDelete: () => void;

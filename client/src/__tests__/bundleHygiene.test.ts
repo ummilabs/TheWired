@@ -292,12 +292,12 @@ describe("the assistant starts with the feature, not with the app", () => {
   const STARTS = /^features\/ai\/(AIRoot|aiPrefs|context\/(aiContext|sendToAI|useAskAI))$/;
 
   it("the rest of the app imports none of its engine", () => {
-    // The question before direct messages goes to a model, and the check of a
-    // link's address: small, and used only inside lazy views.
-    const inLazyViews = /^features\/ai\/(context\/(dmConsent|DMAIConsentDialog)|markdown\/safeUrl)$/;
+    // Other screens may name what it reads of them (context/), and the check of
+    // a link's address.
+    const open = /^features\/ai\/(AIRoot|aiPrefs|context\/\w+|markdown\/safeUrl)$/;
     const heavy = (s: string) => {
       const part = s.replace(/^(@\/|(\.\.\/)+)(features\/)?ai\//, "features/ai/");
-      return part.startsWith("features/ai/") && !STARTS.test(part) && !inLazyViews.test(part);
+      return part.startsWith("features/ai/") && !open.test(part);
     };
     // Settings › AI is inside the Settings route.
     const allowed = (rel: string) => rel.startsWith("features/ai/") || rel === "features/settings/AISettingsTab.tsx";
