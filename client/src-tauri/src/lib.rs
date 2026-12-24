@@ -257,6 +257,11 @@ pub fn run() {
             // older builds (permissions only; never touches contents).
             keystore::harden_on_startup();
 
+            // Versions up to 0.8.3 kept the cookies of the servers they talked to here.
+            if let Ok(dir) = tauri::Manager::path(app).app_cache_dir() {
+                let _ = std::fs::remove_file(dir.join(".cookies"));
+            }
+
             // An AI engine process left over from a previous run must not keep
             // holding memory.
             llm::reap_on_startup(app.handle());

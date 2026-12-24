@@ -30,7 +30,9 @@ hkdf = "0.13"
 hmac = "0.13"
 base64 = "0.23"
 tauri-plugin-opener = "2"
-tauri-plugin-http = "2.5.7"
+# The default features without `cookies`: that one keeps the cookies of every server the app
+# talks to in a file, so a server could tell that two accounts use the same computer.
+tauri-plugin-http = { version = "2.5.7", default-features = false, features = ["rustls-tls", "http2", "charset", "system-proxy"] }
 tauri-plugin-fs = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
