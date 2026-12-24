@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useMemo, useState, type MouseEvent } from "react";
+import { memo, useCallback, useMemo, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { MoreHorizontal, Pause, Play } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
@@ -14,12 +14,8 @@ import type { MusicRef } from "@/lib/content/musicPost";
 import { MediaGallery, MediaBackdrop, type MediaDensity } from "../media";
 import { useMediaFallback } from "../media/useMediaFallback";
 import { MediaLightbox } from "../ui/MediaLightbox";
-import { MusicEmbedCard, formatTrackDuration } from "./MusicEmbedCard";
+import { LazyMusicEmbedMenu, MusicEmbedCard, formatTrackDuration } from "./MusicEmbedCard";
 import { coverKey, NoteMediaContext } from "./musicEmbedContext";
-
-const LazyMusicEmbedMenu = lazy(() =>
-  import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
-);
 
 interface MusicPostMediaProps {
   /** The note's media, as `useMusicNote` returns it. */
@@ -251,9 +247,7 @@ function HeroCard({
         <MediaLightbox srcs={images.map((m) => m.url)} startIndex={lightbox} onClose={() => setLightbox(null)} />
       )}
       {menuOpen && (
-        <Suspense fallback={null}>
-          <LazyMusicEmbedMenu track={track} onClose={() => setMenuOpen(false)} />
-        </Suspense>
+        <LazyMusicEmbedMenu track={track} onClose={() => setMenuOpen(false)} />
       )}
     </>
   );

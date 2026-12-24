@@ -210,6 +210,22 @@ describe("the HTTP plugin stays out of the startup bundle", () => {
   });
 });
 
+describe("a lazy chunk that failed to load can be loaded again", () => {
+  // React keeps a rejected import for good: the view behind it stays broken
+  // until the app is restarted. `lazyWithRetry`, and `lazyView` / `lazyModal`
+  // on top of it, import again when a boundary is retried.
+  it("nothing but lazyWithRetry uses React's own lazy()", () => {
+    const using = FILES.filter(({ rel, text }) => {
+      if (rel === "lib/lazyWithRetry.tsx") return false;
+      return (
+        /\bReact\.lazy\s*[(<]/.test(text) ||
+        staticValueImports(text).some(({ spec, statement }) => spec === "react" && /\blazy\b/.test(statement))
+      );
+    });
+    expect(using.map((file) => file.rel)).toEqual([]);
+  });
+});
+
 describe("the OS notification layer stays out of the startup bundle", () => {
   // osNotify.ts and osBadge.ts are reached through the lazy OsIntegration
   // chunk (hooks) and through import() in the store middleware. The settings
