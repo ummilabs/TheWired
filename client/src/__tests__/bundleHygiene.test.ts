@@ -488,9 +488,10 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/discover/SpacePreviewPanel",
     "features/spaces/JoinSpaceModal",
     "features/settings/AppSettingsTab",
-    // Desktop background mode and the cache upkeep: loaded by `App` after the
-    // first paint.
+    // Desktop background mode, the cache upkeep and the saving of unsent
+    // messages: loaded by `App` after the first paint.
     "/afterStart",
+    "/draftStorage",
     "features/settings/backgroundStartup",
     "features/settings/backgroundMode",
     // Project notices: loaded through `ProjectNotices` in lazyRoutes.
@@ -506,13 +507,17 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     expect(bad).toEqual([]);
   });
 
-  // Nothing fails when this import is gone: the cache just grows again, as it
-  // did for as long as nobody called the upkeep.
-  it("the cache upkeep is started, after the first paint", () => {
+  // Nothing else fails when one of these calls is gone: the cache just grows
+  // again, as it did for as long as nobody called the upkeep, and an unsent
+  // message is lost on a restart.
+  it.each([
+    ["the cache upkeep", "startUpkeep", "/eviction"],
+    ["the saving of unsent messages", "startDraftStorage", "/draftStorage"],
+  ])("%s is started, after the first paint", (_what, start, module) => {
     const text = (rel: string) => FILES.find((f) => f.rel === rel)!.text;
     expect(dynamicImports(text("app/App.tsx"))).toContain("./afterStart");
-    expect(text("app/afterStart.ts")).toMatch(/^\s*startUpkeep\(\);/m);
-    const isUpkeep = (spec: string) => spec.endsWith("/eviction");
-    expect(offenders(isUpkeep, (rel) => rel === "app/afterStart.ts" || rel.startsWith("features/settings/"))).toEqual([]);
+    expect(text("app/afterStart.ts")).toMatch(new RegExp(`^\\s*${start}\\(\\);`, "m"));
+    const isIt = (spec: string) => spec.endsWith(module);
+    expect(offenders(isIt, (rel) => rel === "app/afterStart.ts" || rel.startsWith("features/settings/"))).toEqual([]);
   });
 });

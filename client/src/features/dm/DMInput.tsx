@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
+import { useState, useCallback, useRef, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
 import { Send, Paperclip, Check, Smile } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Button } from "@/components/ui/Button";
@@ -12,6 +12,7 @@ import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { registerGifShare } from "@/lib/api/gif";
+import { useComposer } from "@/features/drafts/messageDrafts";
 import type { UploadedAttachment } from "@/hooks/useFileUpload";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { GifItem } from "@/types/emoji";
@@ -25,9 +26,12 @@ const LazyEmojiPicker = lazy(() =>
 );
 
 interface DMInputProps {
+  /** Who the message goes to: what is typed here is kept under it. */
+  conversation: string;
   /** `encrypted` = attachments uploaded as kind-15 ciphertext (their URLs are
-   *  NOT appended to the text). */
-  onSend: (content: string, emojiTags?: string[][], encrypted?: UploadedAttachment[]) => void;
+   *  NOT appended to the text). Rejects when the text did not go out: it then
+   *  comes back here. */
+  onSend: (content: string, emojiTags?: string[][], encrypted?: UploadedAttachment[]) => Promise<void>;
   disabled?: boolean;
   /** Fired (throttled upstream) while the user types — typing indicator. */
   onTyping?: () => void;
@@ -64,6 +68,7 @@ function detectEmojiQuery(value: string, cursorPos: number): string | null {
 }
 
 export function DMInput({
+  conversation,
   onSend,
   disabled,
   onTyping,
@@ -81,8 +86,13 @@ export function DMInput({
   onEditSubmit,
   onEditCancel,
 }: DMInputProps) {
-  const [value, setValue] = useState("");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { draft, changeDraft, value, setValue, handOver } = useComposer(
+    conversation,
+    editingMessage,
+    editingMessage?.editedContent ?? editingMessage?.content,
+    textareaRef,
+  );
   const gifBtnRef = useRef<HTMLButtonElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
   useAutoResize(textareaRef, value, 150);
@@ -95,191 +105,157 @@ export function DMInput({
   const [emojiQuery, setEmojiQuery] = useState<string | null>(null);
   const [showGifPicker, setShowGifPicker] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
-  const [pendingGif, setPendingGif] = useState<GifItem | null>(null);
-  const mentionMapRef = useRef<Map<string, string>>(new Map());
-  const customEmojiMapRef = useRef<Map<string, string>>(new Map());
 
-  // Pre-fill input when entering edit mode
-  useEffect(() => {
-    if (editingMessage) {
-      setValue(editingMessage.editedContent ?? editingMessage.content);
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    }
-  }, [editingMessage]);
-
-  const updateAutocompleteState = useCallback((val: string, cursor: number) => {
+  const updateAutocompleteState = (val: string, cursor: number) => {
     setMentionQuery(detectMentionQuery(val, cursor));
     setEmojiQuery(detectEmojiQuery(val, cursor));
-  }, []);
+  };
 
-  const handleSelect = useCallback(
-    (pubkey: string, displayName: string) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
+  const handleSelect = (pubkey: string, displayName: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
 
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
 
-      const match = before.match(/(^|\s)@\w*$/);
-      if (!match) return;
+    const match = before.match(/(^|\s)@\w*$/);
+    if (!match) return;
 
-      const prefix = before.slice(0, match.index! + match[1].length);
+    const prefix = before.slice(0, match.index! + match[1].length);
+    const token = `@${displayName}`;
+    const newValue = `${prefix}${token} ${after}`;
+
+    setValue(newValue, { mentions: new Map(draft.mentions).set(displayName, pubkey) });
+    setMentionQuery(null);
+
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = prefix.length + token.length + 1;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
+
+  const handleEmojiAutocompleteSelect = (shortcode: string, url: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
+
+    const match = before.match(/(^|\s):([a-zA-Z0-9_]{2,})$/);
+    if (!match) return;
+
+    const prefix = before.slice(0, match.index! + match[1].length);
+    const token = `:${shortcode}: `;
+    const newValue = `${prefix}${token}${after}`;
+
+    setValue(newValue, { emojis: new Map(draft.emojis).set(shortcode, url) });
+    setEmojiQuery(null);
+
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = prefix.length + token.length;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
+
+  const handleEmojiPickerSelect = (emoji: EmojiSelectResult) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
+    let insertion: string;
+    let emojis = draft.emojis;
+
+    if (emoji.isCustom && emoji.shortcode && emoji.src) {
+      insertion = `:${emoji.shortcode}: `;
+      emojis = new Map(emojis).set(emoji.shortcode, emoji.src);
+    } else if (emoji.native) {
+      insertion = `${emoji.native} `;
+    } else {
+      return;
+    }
+
+    setValue(`${before}${insertion}${after}`, { emojis });
+    setShowEmojiPicker(false);
+
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = before.length + insertion.length;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
+
+  const handleGifSelect = (gif: GifItem) => {
+    changeDraft({ gif });
+    setShowGifPicker(false);
+
+    registerGifShare(gif.id).catch(() => {});
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const hasContent = value.trim().length > 0;
+
+    // Edit mode
+    if (isEditMode && editingMessage && onEditSubmit) {
+      if (hasContent) onEditSubmit(editingMessage, value.trim());
+      return;
+    }
+
+    const hasDoneAttachments = attachments.some((a) => a.status === "done");
+
+    if ((!hasContent && !hasDoneAttachments && !draft.gif) || disabled || isUploading) return;
+
+    let content = value.trim();
+
+    // Replace @displayName tokens with nostr:npub format
+    for (const [displayName, pubkey] of draft.mentions) {
       const token = `@${displayName}`;
-      const newValue = `${prefix}${token} ${after}`;
-
-      mentionMapRef.current.set(displayName, pubkey);
-      setValue(newValue);
-      setMentionQuery(null);
-
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = prefix.length + token.length + 1;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
-
-  const handleEmojiAutocompleteSelect = useCallback(
-    (shortcode: string, url: string) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
-
-      const match = before.match(/(^|\s):([a-zA-Z0-9_]{2,})$/);
-      if (!match) return;
-
-      const prefix = before.slice(0, match.index! + match[1].length);
-      const token = `:${shortcode}: `;
-      const newValue = `${prefix}${token}${after}`;
-
-      customEmojiMapRef.current.set(shortcode, url);
-      setValue(newValue);
-      setEmojiQuery(null);
-
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = prefix.length + token.length;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
-
-  const handleEmojiPickerSelect = useCallback(
-    (emoji: EmojiSelectResult) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
-      let insertion: string;
-
-      if (emoji.isCustom && emoji.shortcode && emoji.src) {
-        insertion = `:${emoji.shortcode}: `;
-        customEmojiMapRef.current.set(emoji.shortcode, emoji.src);
-      } else if (emoji.native) {
-        insertion = `${emoji.native} `;
-      } else {
-        return;
+      if (content.includes(token)) {
+        const npub = npubEncode(pubkey);
+        content = content.replaceAll(token, `nostr:${npub}`);
       }
+    }
 
-      const newValue = `${before}${insertion}${after}`;
-      setValue(newValue);
-      setShowEmojiPicker(false);
-
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = before.length + insertion.length;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
-
-  const handleGifSelect = useCallback(
-    (gif: GifItem) => {
-      setPendingGif(gif);
-      setShowGifPicker(false);
-
-      registerGifShare(gif.id).catch(() => {});
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    },
-    [],
-  );
-
-  const handleSubmit = useCallback(
-    (e: FormEvent) => {
-      e.preventDefault();
-      const hasContent = value.trim().length > 0;
-
-      // Edit mode
-      if (isEditMode && editingMessage && onEditSubmit) {
-        if (!hasContent) return;
-        onEditSubmit(editingMessage, value.trim());
-        setValue("");
-        return;
+    const encrypted: UploadedAttachment[] = [];
+    for (const att of attachments) {
+      if (att.status !== "done" || !att.result) continue;
+      if (att.dmFile) {
+        encrypted.push(att);
+        continue;
       }
+      if (content.length > 0) content += "\n";
+      content += att.result.url;
+    }
 
-      const hasDoneAttachments = attachments.some((a) => a.status === "done");
+    // Append pending GIF URL
+    if (draft.gif) {
+      if (content.length > 0) content += "\n";
+      content += draft.gif.url;
+    }
 
-      if ((!hasContent && !hasDoneAttachments && !pendingGif) || disabled || isUploading) return;
-
-      let content = value.trim();
-
-      // Replace @displayName tokens with nostr:npub format
-      for (const [displayName, pubkey] of mentionMapRef.current) {
-        const token = `@${displayName}`;
-        if (content.includes(token)) {
-          const npub = npubEncode(pubkey);
-          content = content.replaceAll(token, `nostr:${npub}`);
-        }
+    // Build NIP-30 emoji tags from custom emojis used in the message
+    const emojiTags: string[][] = [];
+    const shortcodeRe = /:([a-zA-Z0-9_]+):/g;
+    let m: RegExpExecArray | null;
+    while ((m = shortcodeRe.exec(content)) !== null) {
+      const url = draft.emojis.get(m[1]);
+      if (url) {
+        emojiTags.push(["emoji", m[1], url]);
       }
+    }
 
-      const encrypted: UploadedAttachment[] = [];
-      for (const att of attachments) {
-        if (att.status !== "done" || !att.result) continue;
-        if (att.dmFile) {
-          encrypted.push(att);
-          continue;
-        }
-        if (content.length > 0) content += "\n";
-        content += att.result.url;
-      }
-
-      // Append pending GIF URL
-      if (pendingGif) {
-        if (content.length > 0) content += "\n";
-        content += pendingGif.url;
-      }
-
-      // Build NIP-30 emoji tags from custom emojis used in the message
-      const emojiTags: string[][] = [];
-      const shortcodeRe = /:([a-zA-Z0-9_]+):/g;
-      let m: RegExpExecArray | null;
-      while ((m = shortcodeRe.exec(content)) !== null) {
-        const url = customEmojiMapRef.current.get(m[1]);
-        if (url) {
-          emojiTags.push(["emoji", m[1], url]);
-        }
-      }
-
-      onSend(content, emojiTags.length > 0 ? emojiTags : undefined, encrypted.length > 0 ? encrypted : undefined);
-      setValue("");
-      setMentionQuery(null);
-      setEmojiQuery(null);
-      setPendingGif(null);
-      mentionMapRef.current.clear();
-      customEmojiMapRef.current.clear();
-      onClearAttachments();
-    },
-    [value, disabled, isUploading, attachments, pendingGif, onSend, onClearAttachments, isEditMode, editingMessage, onEditSubmit],
-  );
+    handOver(onSend(content, emojiTags.length > 0 ? emojiTags : undefined, encrypted.length > 0 ? encrypted : undefined));
+    setMentionQuery(null);
+    setEmojiQuery(null);
+    onClearAttachments();
+  };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Let autocompletes handle navigation keys when open
@@ -291,7 +267,6 @@ export function DMInput({
 
     if (e.key === "Escape" && isEditMode) {
       e.preventDefault();
-      setValue("");
       onEditCancel?.();
       return;
     }
@@ -393,8 +368,8 @@ export function DMInput({
       <AttachmentPreview attachments={attachments} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
 
       {/* GIF preview */}
-      {pendingGif && (
-        <GifPreview gif={pendingGif} onRemove={() => setPendingGif(null)} />
+      {draft.gif && (
+        <GifPreview gif={draft.gif} onRemove={() => changeDraft({ gif: null })} />
       )}
 
       <div className="rounded-xl bg-field ring-1 ring-border transition-shadow duration-150 focus-within:ring-primary/45">
@@ -474,7 +449,7 @@ export function DMInput({
             type="submit"
             variant="ghost"
             size="sm"
-            disabled={(!value.trim() && !hasAttachments && !pendingGif) || disabled || isUploading}
+            disabled={(!value.trim() && !hasAttachments && !draft.gif) || disabled || isUploading}
           >
             {isEditMode ? <Check size={16} /> : <Send size={16} />}
           </Button>

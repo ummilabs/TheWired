@@ -6,6 +6,7 @@ import { ensureDMAIConsent } from "@/features/ai/context/dmConsent";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "@/features/ai/context/useAskAI";
+import { draftKey, forgetDrafts } from "@/features/drafts/messageDrafts";
 import { buildDMConversationContext } from "@/features/ai/context/aiContext";
 
 interface DMConversationContextMenuProps {
@@ -30,6 +31,7 @@ export function DMConversationContextMenu({
   const askAI = useAskAI();
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
   const flags = useAppSelector((s) => s.dm.flags);
+  const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const pinned = isConversationFlagged(flags, "pinned", partnerPubkey);
   const archived = isConversationFlagged(flags, "archived", partnerPubkey);
   const muted = isConversationFlagged(flags, "muted", partnerPubkey);
@@ -48,6 +50,7 @@ export function DMConversationContextMenu({
       return;
     }
     dispatch(deleteDMConversation(partnerPubkey));
+    forgetDrafts(draftKey(myPubkey, `dm:${partnerPubkey}`));
     onClose();
     onDeleted?.();
   }

@@ -12,6 +12,7 @@ import { setActivePubkey, clearAccountState } from "../../db/userStateStore";
 import { TauriSigner } from "../tauriSigner";
 import { deleteSecret, nip46SecretKey } from "../secretStore";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
+import { forgetDrafts } from "../../../features/drafts/messageDrafts";
 import { performLogin } from "./performLogin";
 import { performCleanup, performLogout } from "./cleanup";
 import { loadNip46Connection, type Nip46Connection } from "./signerSession";
@@ -229,6 +230,7 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
   } finally {
     // Leaving the account saved its state on the way out, so what was cleared
     // above is back on the disk, decrypted messages included.
+    forgetDrafts(pubkeyToRemove);
     await clearAccountState(pubkeyToRemove).catch(() => {});
     await forgetKey();
   }

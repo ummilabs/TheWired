@@ -1,3 +1,4 @@
+import { startDraftStorage } from "@/features/drafts/draftStorage";
 import { startBackgroundMode } from "@/features/settings/backgroundStartup";
 import { startUpkeep } from "@/lib/db/eviction";
 import { isTauri } from "@/lib/platform";
@@ -7,6 +8,7 @@ import { isTauri } from "@/lib/platform";
  * after the first paint, so none of it is in the startup bundle.
  */
 export function afterStart(): void {
+  startDraftStorage();
   startUpkeep();
   if (!isTauri) return;
   // The native close handler only knows the "keep running in the background"

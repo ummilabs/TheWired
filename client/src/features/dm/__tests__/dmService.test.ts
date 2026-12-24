@@ -9,6 +9,15 @@ const wrapSpy = vi.fn();
 const selfWrapSpy = vi.fn();
 /** The stub's self-wrap id — a resend needs a fresh one. */
 let selfWrapId = "w2".padEnd(64, "0");
+/** A signer that gives up on the self-wrap. */
+let selfWrapFails = false;
+vi.mock("@/lib/nostr/nip17Room", async (original) => ({
+  ...(await original<typeof import("@/lib/nostr/nip17Room")>()),
+  createGroupMessageWraps: async (_content: string, participants: string[], me: string) => ({
+    rumorId: "r".repeat(64),
+    wraps: [me, ...participants].map((to) => ({ to, wrap: { id: to === me ? selfWrapId : `to ${to}`, kind: 1059 } })),
+  }),
+}));
 vi.mock("@/lib/nostr/giftWrap", () => ({
   buildRumor: async (...a: unknown[]) => {
     buildRumorSpy(...a);
@@ -21,6 +30,7 @@ vi.mock("@/lib/nostr/giftWrap", () => ({
   },
   createSelfWrap: async (...a: unknown[]) => {
     selfWrapSpy(...a);
+    if (selfWrapFails) throw new Error("The signer did not answer.");
     return { wrap: { id: selfWrapId, kind: 1059, pubkey: "e".repeat(64), created_at: 1, tags: [], content: "", sig: "" }, rumorId: "r".repeat(64) };
   },
   giftWrapContext: () => ({ myPubkey: "a".repeat(64), signer: {} }),
@@ -73,7 +83,7 @@ import { APP_RELAY } from "@/lib/nostr/constants";
 import { store, resetAll } from "@/store";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { addFriendRequest } from "@/store/slices/friendRequestSlice";
-import { setConversationExpireAfter } from "@/store/slices/dmSlice";
+import { addDMMessage, setConversationExpireAfter } from "@/store/slices/dmSlice";
 import { sendDM, sendDMFile, resendDM, reactToDM, removeDMReaction, sendTyping, sendReceipt, editDM } from "../dmService";
 import { setDMPrefs, __resetDMPrefsForTest } from "../dmPrefs";
 
@@ -100,6 +110,7 @@ beforeEach(() => {
   recipientOutcome = async () => ({ acceptedBy: "wss://peer", byRelay: { "wss://peer": "accepted", [APP]: "accepted" } });
   peerInbox = ["wss://peer", APP];
   selfWrapId = "w2".padEnd(64, "0");
+  selfWrapFails = false;
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
 });
 
@@ -132,7 +143,7 @@ describe("dmService — wire v1 write shapes", () => {
   });
 
   it("sendDMFile is a kind-15 rumor whose content is the URL and whose tags carry the key", async () => {
-    await sendDMFile(PEER, {
+    const sent = await sendDMFile(PEER, {
       url: "https://blossom/x.bin",
       fileType: "image/png",
       key: "1".repeat(64),
@@ -141,6 +152,8 @@ describe("dmService — wire v1 write shapes", () => {
       ox: "4".repeat(64),
       size: 10,
     });
+    // What a text that goes with the file replies to.
+    expect(sent).toEqual({ wrapId: selfWrapId, rumorId: "r".repeat(64) });
     expect(optsOf(buildRumorSpy)?.kind).toBe(15);
     expect(lastCall(buildRumorSpy)[2]).toBe("https://blossom/x.bin");
     const tags = tagsOf(buildRumorSpy);
@@ -188,6 +201,51 @@ describe("dmService — wire v1 write shapes", () => {
     publishSpy.mockClear();
     await sendReceipt(PEER, "read", [TARGET]);
     expect(publishSpy).not.toHaveBeenCalled();
+  });
+});
+
+// The composer keeps the text of a message that did not go out, so "failed"
+// has to mean that nobody received it: neither the other side, nor the
+// author's own devices, which would show it as sent.
+describe("dmService — a send that fails has sent nothing", () => {
+  const publishedIds = () => publishSpy.mock.calls.map((c) => (c[0] as { id: string }).id);
+  const ROOM = "d".repeat(64);
+  const makeRoom = () =>
+    store.dispatch(
+      addDMMessage({
+        partnerPubkey: ROOM,
+        myPubkey: ME,
+        message: { id: "m", senderPubkey: PEER, content: "hi", createdAt: 1, wrapId: "m" },
+        room: { participants: [PEER, TARGET] },
+      }),
+    );
+
+  it("when the signer gives up on our own copy", async () => {
+    selfWrapFails = true;
+    await expect(sendDM(PEER, "hello")).rejects.toThrow("The signer did not answer.");
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(store.getState().dm.messages[PEER]).toBeUndefined();
+  });
+
+  it("when no relay of the other side could be reached", async () => {
+    publishSpy.mockImplementationOnce(() => 0);
+    await expect(sendDM(PEER, "hello")).rejects.toThrow(/Failed to publish/);
+    expect(publishedIds()).toEqual(["w1".padEnd(64, "0")]);
+    expect(store.getState().dm.messages[PEER]).toBeUndefined();
+  });
+
+  it("in a group: when nobody could be reached", async () => {
+    makeRoom();
+    publishSpy.mockImplementationOnce(() => 0).mockImplementationOnce(() => 0);
+    await expect(sendDM(ROOM, "hello")).rejects.toThrow(/Failed to publish/);
+    expect(publishedIds()).toEqual([`to ${PEER}`, `to ${TARGET}`]);
+  });
+
+  it("in a group that was reached, our own copy goes out too", async () => {
+    makeRoom();
+    publishSpy.mockImplementationOnce(() => 0);
+    await sendDM(ROOM, "hello");
+    expect(publishedIds()).toEqual([`to ${PEER}`, `to ${TARGET}`, selfWrapId]);
   });
 });
 

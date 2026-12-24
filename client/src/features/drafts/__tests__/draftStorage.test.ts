@@ -1,0 +1,248 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+
+const ME = "a".repeat(64);
+const OTHER = "b".repeat(64);
+const SEALED_SPACE = `e2e1-${"0123456789abcdef".repeat(2)}`;
+
+/** The running app's own database module, so that a read here waits its turn. */
+let database: typeof import("@/lib/db/database");
+
+/** The app started again: new modules, the same disk. */
+async function start(account: string | null) {
+  vi.resetModules();
+  // Who is signed in is all the storage reads from the store. Mocked here and
+  // not at the top, so that every start gets a store of its own.
+  vi.doMock("@/store", async () => {
+    const { configureStore } = await import("@reduxjs/toolkit");
+    const { identitySlice } = await import("@/store/slices/identitySlice");
+    return { store: configureStore({ reducer: { identity: identitySlice.reducer } }) };
+  });
+  database = await import("@/lib/db/database");
+  const { store } = await import("@/store");
+  const { login } = await import("@/store/slices/identitySlice");
+  const drafts = await import("../messageDrafts");
+  const storage = await import("../draftStorage");
+  const signIn = (pubkey: string) => void store.dispatch(login({ pubkey, signerType: "nip07" }));
+  if (account) signIn(account);
+  const at = (conversation: string, who = ME) => drafts.draftKey(who, conversation);
+  const write = (conversation: string, text: string, who = ME) =>
+    drafts.putDraft(at(conversation, who), { ...drafts.draftAt(""), text });
+  const read = (conversation: string, who = ME) => drafts.draftAt(at(conversation, who)).text;
+  return { ...drafts, ...storage, store, signIn, at, write, read };
+}
+
+/** What is on the disk, once everything asked of it before has been done. */
+const rows = async () => (await (await database.getDB()).getAll("user_state")) as { key: string; data: { text: string } }[];
+const texts = async () => Object.fromEntries((await rows()).map((r) => [r.key.replace(ME, "me").replace(OTHER, "other"), r.data.text]));
+/** Long enough for a save to come round. */
+const aMoment = async () => {
+  await rows();
+  vi.advanceTimersByTime(500);
+  await rows();
+};
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  localStorage.clear();
+  await start(null);
+  await (await database.getDB()).clear("user_state");
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+describe("unsent messages across restarts", () => {
+  it("are there again, each in its conversation, with their mentions, emojis and GIF", async () => {
+    const first = await start(ME);
+    first.startDraftStorage();
+    const gif = { id: "g", title: "", url: "https://gif.test/g", previewUrl: "https://gif.test/p", width: 1, height: 1 };
+    first.putDraft(first.at("chat:space:general"), {
+      text: "hi @Ana :wave:",
+      mentions: new Map([["Ana", OTHER]]),
+      emojis: new Map([["wave", "https://emoji.test/wave"]]),
+      gif,
+    });
+    first.write("dm:" + OTHER, "for you");
+    await aMoment();
+
+    const second = await start(ME);
+    second.startDraftStorage();
+    await rows();
+    expect(second.draftAt(second.at("chat:space:general"))).toEqual({
+      text: "hi @Ana :wave:",
+      mentions: new Map([["Ana", OTHER]]),
+      emojis: new Map([["wave", "https://emoji.test/wave"]]),
+      gif,
+    });
+    expect(second.read("dm:" + OTHER)).toBe("for you");
+  });
+
+  it("come in front of what was typed before they were read", async () => {
+    const first = await start(ME);
+    first.startDraftStorage();
+    first.write("chat:space", "from yesterday");
+    await aMoment();
+
+    const second = await start(ME);
+    second.write("chat:space", "from now");
+    second.startDraftStorage();
+    await rows();
+    expect(second.read("chat:space")).toBe("from yesterday\nfrom now");
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "from yesterday\nfrom now" });
+  });
+
+  it("typed before the saving started are saved too", async () => {
+    const app = await start(ME);
+    app.write("chat:space", "early");
+    app.startDraftStorage();
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "early" });
+  });
+
+  it("are read when an account signs in later, and only that account's", async () => {
+    const first = await start(ME);
+    first.startDraftStorage();
+    first.write("chat:space", "mine");
+    first.write("chat:space", "theirs", OTHER);
+    await aMoment();
+
+    const second = await start(null);
+    second.startDraftStorage();
+    await rows();
+    expect(second.draftKeys()).toEqual([]);
+    second.signIn(ME);
+    await rows();
+    expect(second.draftKeys()).toEqual([second.at("chat:space")]);
+    expect(second.read("chat:space")).toBe("mine");
+  });
+
+  it("are not saved over and over, but never more than a moment behind", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    await rows();
+    const saves = vi.spyOn(IDBDatabase.prototype, "transaction");
+    const saved = () => saves.mock.calls.filter(([, mode]) => mode === "readwrite").length;
+    for (let i = 0; i < 12; i++) {
+      app.write("chat:space", "x".repeat(i + 1));
+      vi.advanceTimersByTime(50);
+    }
+    expect(await texts()).toEqual({ "me:draft:chat:space": "x".repeat(10) });
+    expect(saved()).toBe(1);
+    app.flushDrafts();
+    await rows();
+    expect(saved()).toBe(2);
+    app.flushDrafts();
+    await rows();
+    expect(saved()).toBe(2);
+    expect(await texts()).toEqual({ "me:draft:chat:space": "x".repeat(12) });
+  });
+
+  it("are saved when the page goes away", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "last words");
+    window.dispatchEvent(new Event("beforeunload"));
+    // The apps of the tests before this one save what they had as well.
+    expect(await texts()).toMatchObject({ "me:draft:chat:space": "last words" });
+  });
+
+  it("leave the disk when the text is deleted", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "never mind");
+    await aMoment();
+    app.write("chat:space", "");
+    await aMoment();
+    expect(await rows()).toEqual([]);
+  });
+
+  it("for an encrypted space stay in memory: nothing of them reaches the disk", async () => {
+    const app = await start(ME);
+    app.write(`chat:${SEALED_SPACE}:general`, "sealed secret");
+    app.startDraftStorage();
+    app.write(`chat:${SEALED_SPACE}`, "sealed secret");
+    app.write("chat:space", "open");
+    app.flushDrafts();
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "open" });
+    expect(JSON.stringify({ ...localStorage })).not.toContain("sealed secret");
+    expect(app.read(`chat:${SEALED_SPACE}:general`)).toBe("sealed secret");
+  });
+
+  it("written by nobody are not kept: no logout would ever clear them", async () => {
+    const app = await start(null);
+    app.startDraftStorage();
+    app.putDraft(app.draftKey(null, "dm:" + OTHER), { ...app.draftAt(""), text: "signed out" });
+    await aMoment();
+    expect(await rows()).toEqual([]);
+  });
+});
+
+describe("a message on its way out", () => {
+  /** Press send in `conversation`; the test decides how it ends. */
+  async function send(app: Awaited<ReturnType<typeof start>>, conversation: string) {
+    const { createElement } = await import("react");
+    const { Provider } = await import("react-redux");
+    let end!: { arrive: () => void; fail: () => void };
+    const sent = new Promise<void>((resolve, reject) => { end = { arrive: resolve, fail: () => reject(new Error("no")) }; });
+    const { result, unmount } = renderHook(() => app.useComposer(conversation, null, undefined, { current: null }), {
+      wrapper: ({ children }) => createElement(Provider, { store: app.store, children }),
+    });
+    act(() => result.current.handOver(sent));
+    expect(result.current.value).toBe("");
+    unmount();
+    return end;
+  }
+
+  it("is on the disk until it is known to be out, so quitting meanwhile loses nothing", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "first");
+    const first = await send(app, "chat:space");
+    app.write("chat:space", "second");
+    const second = await send(app, "chat:space");
+    app.write("chat:space", "third");
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "first\nsecond\nthird" });
+
+    first.arrive();
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "second\nthird" });
+    expect(app.read("chat:space")).toBe("third");
+
+    second.fail();
+    await aMoment();
+    expect(app.read("chat:space")).toBe("second\nthird");
+    expect(await texts()).toEqual({ "me:draft:chat:space": "second\nthird" });
+  });
+
+  it("is off the disk as soon as it is out, so quitting then does not bring it back", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "good night");
+    await aMoment();
+    const end = await send(app, "chat:space");
+    await aMoment();
+    expect(await texts()).toEqual({ "me:draft:chat:space": "good night" });
+    end.arrive();
+    await rows();
+    expect(await rows()).toEqual([]);
+  });
+
+  it("does not come back for an account that logged out", async () => {
+    const app = await start(ME);
+    app.startDraftStorage();
+    app.write("chat:space", "private");
+    app.write("dm:" + OTHER, "private too");
+    app.write("chat:space", "someone else's", OTHER);
+    const end = await send(app, "chat:space");
+    app.forgetDrafts(ME);
+    end.fail();
+    await aMoment();
+    expect(app.draftKeys()).toEqual([app.at("chat:space", OTHER)]);
+    expect(await texts()).toEqual({ "other:draft:chat:space": "someone else's" });
+  });
+});

@@ -106,8 +106,9 @@ export async function signAndPublish(
     });
   }
 
-  // Persist to IndexedDB so events survive page refresh
-  await putEvent(signed);
+  // Persist to IndexedDB so events survive page refresh. It is out by now, so
+  // a full disk must not make it look unsent: it would be sent a second time.
+  await putEvent(signed).catch(() => {});
 
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)

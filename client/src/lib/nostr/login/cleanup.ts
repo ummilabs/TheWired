@@ -31,6 +31,7 @@ import { clearMediaGrant } from "../../media/mediaGrant";
 import { musicTokenCache } from "../../cache/tokenCache";
 import { abandonMediaSessions } from "../../webrtc/mediaSession";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
+import { forgetDrafts } from "../../../features/drafts/messageDrafts";
 import { loginState } from "./state";
 import { closeSignerIfRemote } from "./signerSession";
 
@@ -178,7 +179,9 @@ export async function performLogout(): Promise<void> {
   // persistent across logins).
   purgeWebSecrets();
 
-  // 7. Clear IndexedDB — AWAIT so data is gone before next login
+  // 7. Clear IndexedDB — AWAIT so data is gone before next login. Unsent
+  //    messages leave the memory first, or their next save would write them back.
+  forgetDrafts();
   await Promise.all([
     clearAllUserState().catch(() => {}),
   ]);

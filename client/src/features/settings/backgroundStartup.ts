@@ -23,6 +23,7 @@ import {
   selectActiveMediaSession,
 } from "@/features/calling/accountChangeMedia";
 import { flushIfPending as flushDMs } from "@/features/dm/dmPersistence";
+import { flushDrafts } from "@/features/drafts/draftStorage";
 import { drainMusicLibrarySync, flushMusicLibrarySync } from "@/features/music/librarySync";
 import { flushIfPending as flushNotifications } from "@/features/notifications/notificationPersistence";
 import { onWindowHidden } from "@/lib/windowHidden";
@@ -43,6 +44,7 @@ function liveSession(): LiveSessionKind | null {
  *  nothing is pending. */
 function saveWhatIsWaiting(): void {
   flushDMs();
+  flushDrafts();
   flushNotifications();
   // Publish library edits still inside their debounce, then persist the rows.
   void drainMusicLibrarySync();

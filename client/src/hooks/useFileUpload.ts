@@ -34,6 +34,8 @@ export interface UploadedAttachment {
   /** `uploadContextKey` of the context this was uploaded under. An attachment
    *  is only ever sent under that same context (docs/MEDIA_STORAGE.md §1). */
   contextKey: string;
+  /** `scope` of the hook when it was added. */
+  scope?: string;
 }
 
 /** Encrypt (AES-256-GCM, docs/DM_WIRE_CONTRACT.md §3.4) and upload as an opaque blob. */
@@ -121,6 +123,13 @@ export interface UseFileUploadOptions {
    */
   onContextChange?: "drop" | "reupload" | "manual";
   /**
+   * The conversation the files are for, where one composer serves many in
+   * turn. Files are shown, sent and cleared only in the one they were added
+   * to, and wait there: a file meant for one person is never offered to the
+   * next. `context` cannot tell two people, or two channels of a space, apart.
+   */
+  scope?: string;
+  /**
    * Offered every accepted file (picked, pasted or dropped) before it uploads;
    * return true to take it instead. The note composer takes audio this way:
    * audio on a note becomes a track, never a blob.
@@ -143,7 +152,11 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   const divertRef = useRef(opts.divert);
   divertRef.current = opts.divert;
 
-  const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
+  const { scope } = opts;
+  const scopeRef = useRef(scope);
+  scopeRef.current = scope;
+  const [all, setAttachments] = useState<UploadedAttachment[]>([]);
+  const attachments = useMemo(() => all.filter((a) => a.scope === scope), [all, scope]);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const [dragOver, setDragOver] = useState(false);
@@ -222,6 +235,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
           status: "uploading",
           previewUrl,
           contextKey: uploadContextKey(contextRef.current),
+          scope: scopeRef.current,
         };
         setAttachments((prev) => [...prev, attachment]);
         startUpload(id, file, previewUrl);
@@ -230,13 +244,11 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     [startUpload],
   );
 
-  /** Remove attachments uploaded under a context other than the current one. */
-  const dropStaleAttachments = useCallback(() => {
-    const key = uploadContextKey(contextRef.current);
+  const removeWhere = useCallback((goes: (a: UploadedAttachment) => boolean) => {
     setAttachments((prev) => {
       const keep: UploadedAttachment[] = [];
       for (const a of prev) {
-        if (a.contextKey === key) keep.push(a);
+        if (!goes(a)) keep.push(a);
         else {
           attemptRef.current.delete(a.id);
           URL.revokeObjectURL(a.previewUrl);
@@ -245,6 +257,13 @@ export function useFileUpload(opts: UseFileUploadOptions) {
       return keep.length === prev.length ? prev : keep;
     });
   }, []);
+
+  /** Remove attachments uploaded under a context other than the current one. */
+  const dropStaleAttachments = useCallback(() => {
+    const key = uploadContextKey(contextRef.current);
+    const here = scopeRef.current;
+    removeWhere((a) => a.scope === here && a.contextKey !== key);
+  }, [removeWhere]);
 
   /** Upload stale attachments again under the current context. */
   const reuploadStaleAttachments = useCallback(() => {
@@ -264,13 +283,16 @@ export function useFileUpload(opts: UseFileUploadOptions) {
   );
 
   // Context changed: never let an attachment ride along under the new target.
-  const prevKeyRef = useRef(contextKey);
+  // Also on the way back to a conversation, whose context may have changed
+  // while another one was open.
+  const prevPlaceRef = useRef(`${scope}|${contextKey}`);
   useEffect(() => {
-    if (prevKeyRef.current === contextKey) return;
-    prevKeyRef.current = contextKey;
+    const place = `${scope}|${contextKey}`;
+    if (prevPlaceRef.current === place) return;
+    prevPlaceRef.current = place;
     if (policy === "drop") dropStaleAttachments();
     else if (policy === "reupload") reuploadStaleAttachments();
-  }, [contextKey, policy, dropStaleAttachments, reuploadStaleAttachments]);
+  }, [scope, contextKey, policy, dropStaleAttachments, reuploadStaleAttachments]);
 
   // ---- Tauri native file drop ----
   useEffect(() => {
@@ -395,21 +417,17 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     };
   }, [addFiles]);
 
-  const removeAttachment = useCallback((id: string) => {
-    attemptRef.current.delete(id);
-    setAttachments((prev) => {
-      const att = prev.find((a) => a.id === id);
-      if (att) URL.revokeObjectURL(att.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
-  }, []);
+  const removeAttachment = useCallback((id: string) => removeWhere((a) => a.id === id), [removeWhere]);
 
   const clearAttachments = useCallback(() => {
-    attemptRef.current.clear();
-    setAttachments((prev) => {
-      for (const a of prev) URL.revokeObjectURL(a.previewUrl);
-      return [];
-    });
+    const here = scopeRef.current;
+    removeWhere((a) => a.scope === here);
+  }, [removeWhere]);
+
+  /** Put back the attachments of a message that did not go out, where they were. */
+  const restoreAttachments = useCallback((gone: UploadedAttachment[]) => {
+    const back = gone.map((a) => ({ ...a, previewUrl: URL.createObjectURL(a.file) }));
+    setAttachments((prev) => [...back, ...prev]);
   }, []);
 
   const openFilePicker = useCallback(() => {
@@ -438,6 +456,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     addFiles,
     removeAttachment,
     clearAttachments,
+    restoreAttachments,
     retryAttachment,
     dropStaleAttachments,
     reuploadStaleAttachments,

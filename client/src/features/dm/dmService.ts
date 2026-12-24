@@ -168,6 +168,9 @@ async function publishRumor(
   }
   const wrapOpts = opts.expiration !== undefined ? { expiration: opts.expiration } : undefined;
   const room = roomOf(conversationId);
+  // A message that reached no relay of the other side goes back to its author.
+  // Our own copy must not go out then: our devices would show it as sent.
+  const unsent = (sent: number) => !!opts.track && sent === 0;
 
   if (room) {
     const participants = room.participants ?? [];
@@ -186,8 +189,11 @@ async function publishRumor(
     let selfWrapOut: PublishResult["selfWrap"];
     const acceptances: Promise<string | null>[] = [];
     const outcomes: Promise<PublishOutcome>[] = [];
-    for (const { to, wrap } of result.wraps) {
+    // Our own copy last: see `unsent`.
+    const wraps = [...result.wraps].sort((a, b) => Number(a.to === myPubkey) - Number(b.to === myPubkey));
+    for (const { to, wrap } of wraps) {
       if (to === myPubkey) {
+        if (unsent(sent)) continue;
         const self = publishSelfWrap(wrap, opts.track);
         selfSent = self.sent;
         selfAccepted = self.accepted;
@@ -222,6 +228,9 @@ async function publishRumor(
     kind: opts.kind ?? KIND_DM_MESSAGE,
   });
   const { wrap: recipientWrap } = await createGiftWrappedDM(content, peer, extraTags, sharedRumor, wrapOpts);
+  // Signed before anything is published: when the signer gives up here, nothing
+  // went out, and trying again does not deliver the message twice.
+  const selfWrap = opts.noSelfWrap ? null : (await createSelfWrap(content, peer, extraTags, sharedRumor, wrapOpts)).wrap;
   const { targets, countAs } = await recipientTargets(peer);
   let sent: number;
   let accepted: Promise<string | null> | undefined;
@@ -235,8 +244,7 @@ async function publishRumor(
   let selfWrapId = "";
   let selfAccepted: Promise<string | null> | undefined;
   let selfWrapOut: PublishResult["selfWrap"];
-  if (!opts.noSelfWrap) {
-    const { wrap: selfWrap } = await createSelfWrap(content, peer, extraTags, sharedRumor, wrapOpts);
+  if (selfWrap && !unsent(sent)) {
     const self = publishSelfWrap(selfWrap, opts.track);
     selfSent = self.sent;
     selfAccepted = self.accepted;
@@ -337,14 +345,14 @@ export async function sendDM(
 
 /**
  * Send an encrypted file message (kind 15). `meta` comes from
- * `encryptDMFile` + the Blossom upload; the caption (if any) follows as a
- * text reply to the file rumor.
+ * `encryptDMFile` + the Blossom upload. Answers with the anchor for a text
+ * that goes with the file, sent as a reply to it.
  */
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
-  opts: { caption?: string; replyTo?: { wrapId: string; rumorId?: string } } = {},
-): Promise<void> {
+  opts: { replyTo?: { wrapId: string; rumorId?: string } } = {},
+): Promise<{ wrapId: string; rumorId: string }> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const room = roomOf(conversationId);
@@ -381,10 +389,7 @@ export async function sendDMFile(
     }),
   );
   trackSend(target, r);
-
-  if (opts.caption && opts.caption.trim()) {
-    await sendDM(target, opts.caption.trim(), { wrapId: r.selfWrapId, rumorId: r.rumorId });
-  }
+  return { wrapId: r.selfWrapId, rumorId: r.rumorId };
 }
 
 /**

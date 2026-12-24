@@ -33,6 +33,20 @@ describe("useRetainedState", () => {
     expect(second.result.current[0]).toBe("half a reply");
   });
 
+  // A send that fails after its view was left: React drops the updates of a
+  // component that is gone, all but the first.
+  it("keeps what is set after the component is gone, several values too", () => {
+    const useBoth = () => [useRetainedState("reply", ""), useRetainedState("error", "")] as const;
+    const first = renderHook(useBoth);
+    const [[, setReply], [, setError]] = first.result.current;
+    first.unmount();
+    setReply((now) => now || "to Ana");
+    setError("not sent");
+    setError((now) => `${now}, sorry`);
+    const again = renderHook(useBoth).result.current;
+    expect(again.map(([value]) => value)).toEqual(["to Ana", "not sent, sorry"]);
+  });
+
   it("keeps values apart by key", () => {
     const a = renderHook(() => useRetainedState("note:1:thread", false));
     act(() => a.result.current[1](true));

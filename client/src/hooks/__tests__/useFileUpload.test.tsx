@@ -139,6 +139,71 @@ describe("useFileUpload context", () => {
   });
 });
 
+// A chat or DM composer is one hook for many conversations. The upload context
+// is the same for every DM and every channel of a space, so it cannot keep a
+// file meant for one person away from the next.
+describe("one composer, several conversations", () => {
+  const names = (hook: { attachments: { file: File }[] }) => hook.attachments.map((a) => a.file.name);
+
+  it("a file stays with the conversation it was added to", async () => {
+    const { result, rerender } = renderHook(({ scope }) => useFileUpload({ context: { kind: "dm" }, scope }), {
+      wrapper,
+      initialProps: { scope: "alice" },
+    });
+    act(() => result.current.addFiles([png("for alice.png")]));
+    // The switch happens while it still uploads.
+    rerender({ scope: "bob" });
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.isUploading).toBe(false);
+    act(() => result.current.addFiles([png("for bob.png")]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    expect(names(result.current)).toEqual(["for bob.png"]);
+    act(() => result.current.clearAttachments());
+    expect(result.current.attachments).toEqual([]);
+
+    rerender({ scope: "alice" });
+    expect(names(result.current)).toEqual(["for alice.png"]);
+    await waitFor(() => expect(result.current.attachments[0].status).toBe("done"));
+  });
+
+  it("a file whose upload no longer fits its conversation is dropped on the way back", async () => {
+    const space = (spaceId: string, gateable: boolean): UploadContext => ({ kind: "space", spaceId, gateable });
+    const { result, rerender } = renderHook(
+      ({ scope, context }) => useFileUpload({ context, onContextChange: "drop", scope }),
+      { wrapper, initialProps: { scope: "a", context: space("a", false) } },
+    );
+    act(() => result.current.addFiles([png()]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    rerender({ scope: "b", context: space("b", true) });
+    rerender({ scope: "a", context: space("a", false) });
+    expect(result.current.attachments).toHaveLength(1);
+    rerender({ scope: "b", context: space("b", true) });
+    // Back in a space that keeps its files private now: the public copy must not go out there.
+    rerender({ scope: "a", context: space("a", true) });
+    expect(result.current.attachments).toEqual([]);
+  });
+
+  it("files of a message that did not go out come back where they were, with a preview that works", async () => {
+    let n = 0;
+    vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: () => `blob:${++n}` }));
+    const { result, rerender } = renderHook(({ scope }) => useFileUpload({ context: { kind: "dm" }, scope }), {
+      wrapper,
+      initialProps: { scope: "alice" },
+    });
+    act(() => result.current.addFiles([png("one.png")]));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe("done"));
+    const sent = result.current.attachments;
+    act(() => result.current.clearAttachments());
+    act(() => result.current.addFiles([png("two.png")]));
+    rerender({ scope: "bob" });
+    act(() => result.current.restoreAttachments(sent));
+    expect(result.current.attachments).toEqual([]);
+    rerender({ scope: "alice" });
+    expect(names(result.current)).toEqual(["one.png", "two.png"]);
+    expect(result.current.attachments[0].previewUrl).not.toBe(sent[0].previewUrl);
+  });
+});
+
 describe("Tauri native drop hit-test", () => {
   function rect(left: number, top: number, width: number, height: number): DOMRect {
     return { left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} } as DOMRect;

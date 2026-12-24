@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useEffect, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
+import { useState, useRef, useCallback, lazy, Suspense, type FormEvent, type KeyboardEvent } from "react";
 import { Send, Paperclip, Check, Smile, BarChart3 } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Button } from "../../components/ui/Button";
@@ -13,6 +13,7 @@ import { useMarkdownShortcuts } from "../../hooks/useMarkdownShortcuts";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
 import { registerGifShare } from "../../lib/api/gif";
 import type { UploadedAttachment } from "../../hooks/useFileUpload";
+import { useComposer } from "../drafts/messageDrafts";
 import { gifAttachment, type AttachmentMeta } from "../../lib/nostr/eventBuilder";
 import type { NostrEvent } from "../../types/nostr";
 import type { GifItem } from "../../types/emoji";
@@ -29,7 +30,10 @@ const LazyPollComposer = lazy(() =>
 );
 
 interface ChatInputProps {
-  onSend: (content: string, mentionPubkeys: string[], attachments?: AttachmentMeta[], emojiTags?: string[][]) => void;
+  /** Where the message goes: what is typed here is kept under it. */
+  conversation: string;
+  /** Rejects when the message did not go out: it then comes back here. */
+  onSend: (content: string, mentionPubkeys: string[], attachments?: AttachmentMeta[], emojiTags?: string[][]) => Promise<void>;
   /** When provided, shows the poll button (NIP-88) next to the GIF/emoji pickers */
   onCreatePoll?: (draft: import("../polls/PollComposer").PollDraft) => void;
   disabled?: boolean;
@@ -73,6 +77,7 @@ function detectEmojiQuery(value: string, cursorPos: number): string | null {
 }
 
 export function ChatInput({
+  conversation,
   onSend,
   onCreatePoll,
   disabled,
@@ -94,29 +99,19 @@ export function ChatInput({
   canAttachFiles = true,
   canEmbedLinks = true,
 }: ChatInputProps) {
-  const [value, setValue] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { draft, changeDraft, value, setValue, handOver } = useComposer(
+    conversation,
+    editingMessage,
+    editingMessage?.displayContent,
+    textareaRef,
+  );
   const isEditMode = !!editingMessage;
-
-  // Pre-fill input when entering edit mode, clear when leaving
-  useEffect(() => {
-    if (editingMessage) {
-      setValue(editingMessage.displayContent);
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    } else {
-      setValue("");
-    }
-  }, [editingMessage]);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
   const [emojiQuery, setEmojiQuery] = useState<string | null>(null);
   const [showGifPicker, setShowGifPicker] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
   const [showPollComposer, setShowPollComposer] = useState(false);
-  const [pendingGif, setPendingGif] = useState<GifItem | null>(null);
-  // Map display tokens to pubkeys: "Alice" → hex pubkey
-  const mentionMapRef = useRef<Map<string, string>>(new Map());
-  // Map custom emoji shortcodes to URLs for NIP-30 tags
-  const customEmojiMapRef = useRef<Map<string, string>>(new Map());
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const gifBtnRef = useRef<HTMLButtonElement>(null);
   const pollBtnRef = useRef<HTMLButtonElement>(null);
   const emojiBtnRef = useRef<HTMLButtonElement>(null);
@@ -124,114 +119,100 @@ export function ChatInput({
   useMarkdownShortcuts({ textareaRef, value, setValue });
   const { inputMarginClass } = usePlaybackBarSpacing();
 
-  const updateAutocompleteState = useCallback((val: string, cursor: number) => {
+  const updateAutocompleteState = (val: string, cursor: number) => {
     setMentionQuery(detectMentionQuery(val, cursor));
     setEmojiQuery(detectEmojiQuery(val, cursor));
-  }, []);
+  };
 
-  const handleSelect = useCallback(
-    (pubkey: string, displayName: string) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
+  const handleSelect = (pubkey: string, displayName: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
 
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
 
-      const match = before.match(/(^|\s)@\w*$/);
-      if (!match) return;
+    const match = before.match(/(^|\s)@\w*$/);
+    if (!match) return;
 
-      const prefix = before.slice(0, match.index! + match[1].length);
-      const token = `@${displayName}`;
-      const newValue = `${prefix}${token} ${after}`;
+    const prefix = before.slice(0, match.index! + match[1].length);
+    const token = `@${displayName}`;
+    const newValue = `${prefix}${token} ${after}`;
 
-      mentionMapRef.current.set(displayName, pubkey);
-      setValue(newValue);
-      setMentionQuery(null);
+    setValue(newValue, { mentions: new Map(draft.mentions).set(displayName, pubkey) });
+    setMentionQuery(null);
 
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = prefix.length + token.length + 1;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = prefix.length + token.length + 1;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
 
-  const handleEmojiAutocompleteSelect = useCallback(
-    (shortcode: string, url: string) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
+  const handleEmojiAutocompleteSelect = (shortcode: string, url: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
 
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
 
-      // Find the :query pattern and replace it
-      const match = before.match(/(^|\s):([a-zA-Z0-9_]{2,})$/);
-      if (!match) return;
+    // Find the :query pattern and replace it
+    const match = before.match(/(^|\s):([a-zA-Z0-9_]{2,})$/);
+    if (!match) return;
 
-      const prefix = before.slice(0, match.index! + match[1].length);
-      const token = `:${shortcode}: `;
-      const newValue = `${prefix}${token}${after}`;
+    const prefix = before.slice(0, match.index! + match[1].length);
+    const token = `:${shortcode}: `;
+    const newValue = `${prefix}${token}${after}`;
 
-      customEmojiMapRef.current.set(shortcode, url);
-      setValue(newValue);
-      setEmojiQuery(null);
+    setValue(newValue, { emojis: new Map(draft.emojis).set(shortcode, url) });
+    setEmojiQuery(null);
 
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = prefix.length + token.length;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = prefix.length + token.length;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
 
-  const handleEmojiPickerSelect = useCallback(
-    (emoji: EmojiSelectResult) => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
+  const handleEmojiPickerSelect = (emoji: EmojiSelectResult) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
 
-      const cursor = textarea.selectionStart;
-      const before = value.slice(0, cursor);
-      const after = value.slice(cursor);
-      let insertion: string;
+    const cursor = textarea.selectionStart;
+    const before = value.slice(0, cursor);
+    const after = value.slice(cursor);
+    let insertion: string;
+    let emojis = draft.emojis;
 
-      if (emoji.isCustom && emoji.shortcode && emoji.src) {
-        insertion = `:${emoji.shortcode}: `;
-        customEmojiMapRef.current.set(emoji.shortcode, emoji.src);
-      } else if (emoji.native) {
-        insertion = `${emoji.native} `;
-      } else {
-        return;
-      }
+    if (emoji.isCustom && emoji.shortcode && emoji.src) {
+      insertion = `:${emoji.shortcode}: `;
+      emojis = new Map(emojis).set(emoji.shortcode, emoji.src);
+    } else if (emoji.native) {
+      insertion = `${emoji.native} `;
+    } else {
+      return;
+    }
 
-      const newValue = `${before}${insertion}${after}`;
-      setValue(newValue);
-      setShowEmojiPicker(false);
+    setValue(`${before}${insertion}${after}`, { emojis });
+    setShowEmojiPicker(false);
 
-      requestAnimationFrame(() => {
-        textarea.focus();
-        const newCursor = before.length + insertion.length;
-        textarea.setSelectionRange(newCursor, newCursor);
-      });
-    },
-    [value],
-  );
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const newCursor = before.length + insertion.length;
+      textarea.setSelectionRange(newCursor, newCursor);
+    });
+  };
 
-  const handleGifSelect = useCallback(
-    (gif: GifItem) => {
-      setPendingGif(gif);
-      setShowGifPicker(false);
+  const handleGifSelect = (gif: GifItem) => {
+    changeDraft({ gif });
+    setShowGifPicker(false);
 
-      // Register share for API TOS compliance
-      registerGifShare(gif.id).catch(() => {});
+    // Register share for API TOS compliance
+    registerGifShare(gif.id).catch(() => {});
 
-      requestAnimationFrame(() => textareaRef.current?.focus());
-    },
-    [],
-  );
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -239,20 +220,18 @@ export function ChatInput({
 
     // Edit mode: submit edit
     if (isEditMode && editingMessage && onEditSubmit) {
-      if (!hasContent) return;
-      onEditSubmit(editingMessage.event, value.trim());
-      setValue("");
+      if (hasContent) onEditSubmit(editingMessage.event, value.trim());
       return;
     }
 
     const hasDoneAttachments = attachments.some((a) => a.status === "done");
 
-    if ((!hasContent && !hasDoneAttachments && !pendingGif) || disabled || isUploading) return;
+    if ((!hasContent && !hasDoneAttachments && !draft.gif) || disabled || isUploading) return;
 
     let content = value.trim();
     const mentionPubkeys: string[] = [];
 
-    for (const [displayName, pubkey] of mentionMapRef.current) {
+    for (const [displayName, pubkey] of draft.mentions) {
       const token = `@${displayName}`;
       if (content.includes(token)) {
         const npub = npubEncode(pubkey);
@@ -277,10 +256,10 @@ export function ChatInput({
     }
 
     // Append pending GIF URL (its size rides along in an imeta)
-    if (pendingGif) {
+    if (draft.gif) {
       if (content.length > 0) content += "\n";
-      content += pendingGif.url;
-      attachmentMetas.push(gifAttachment(pendingGif));
+      content += draft.gif.url;
+      attachmentMetas.push(gifAttachment(draft.gif));
     }
 
     // Build NIP-30 emoji tags from custom emojis used in the message
@@ -288,24 +267,22 @@ export function ChatInput({
     const shortcodeRe = /:([a-zA-Z0-9_]+):/g;
     let m: RegExpExecArray | null;
     while ((m = shortcodeRe.exec(content)) !== null) {
-      const url = customEmojiMapRef.current.get(m[1]);
+      const url = draft.emojis.get(m[1]);
       if (url) {
         emojiTags.push(["emoji", m[1], url]);
       }
     }
 
-    onSend(
-      content,
-      mentionPubkeys,
-      attachmentMetas.length > 0 ? attachmentMetas : undefined,
-      emojiTags.length > 0 ? emojiTags : undefined,
+    handOver(
+      onSend(
+        content,
+        mentionPubkeys,
+        attachmentMetas.length > 0 ? attachmentMetas : undefined,
+        emojiTags.length > 0 ? emojiTags : undefined,
+      ),
     );
-    setValue("");
     setMentionQuery(null);
     setEmojiQuery(null);
-    setPendingGif(null);
-    mentionMapRef.current.clear();
-    customEmojiMapRef.current.clear();
     onClearAttachments();
   };
 
@@ -318,7 +295,6 @@ export function ChatInput({
 
     if (e.key === "Escape" && isEditMode) {
       e.preventDefault();
-      setValue("");
       onEditCancel?.();
       return;
     }
@@ -444,8 +420,8 @@ export function ChatInput({
       <AttachmentPreview attachments={attachments} onRemove={onRemoveAttachment} onRetry={onRetryAttachment} />
 
       {/* GIF preview */}
-      {pendingGif && (
-        <GifPreview gif={pendingGif} onRemove={() => setPendingGif(null)} />
+      {draft.gif && (
+        <GifPreview gif={draft.gif} onRemove={() => changeDraft({ gif: null })} />
       )}
 
       <div className="rounded-xl bg-field ring-1 ring-border transition-shadow duration-150 focus-within:ring-primary/45">
@@ -551,7 +527,7 @@ export function ChatInput({
             type="submit"
             variant="ghost"
             size="sm"
-            disabled={(!value.trim() && !hasAttachments && !pendingGif) || disabled || isUploading}
+            disabled={(!value.trim() && !hasAttachments && !draft.gif) || disabled || isUploading}
           >
             {isEditMode ? <Check size={16} /> : <Send size={16} />}
           </Button>

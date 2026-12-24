@@ -610,6 +610,7 @@ import { store, resetAll } from "@/store";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
 import { getDB } from "@/lib/db/database";
+import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
 import { nip46SecretKey } from "../secretStore";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -682,6 +683,7 @@ beforeEach(async () => {
   performCleanup();
   setActivePubkey(null);
   await clearAllUserState();
+  forgetDrafts();
   store.dispatch(resetAll());
 
   Object.assign(h.cfg, {
@@ -1724,6 +1726,14 @@ describe("cleanup and logout — teardown order", () => {
     expect(store.getState().identity.pubkey).toBeNull();
     expect(await getUserState("session")).toBeUndefined();
   });
+
+  it("performLogout: no unsent message is left in memory, where its next save would write it back", async () => {
+    await performLogin("nip07");
+    await settle();
+    putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+    await performLogout();
+    expect(draftKeys()).toEqual([]);
+  });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2039,10 +2049,12 @@ describe("account switching", () => {
     await saveUserState("dm_state", { messages: "of the other account" });
     setActivePubkey(ME);
     h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
+    for (const who of [ME, ALT]) putDraft(draftKey(who, "chat:space"), { ...draftAt(""), text: "private" });
     await removeAccount(ME);
     await settle();
     const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
     expect(rows.filter((key) => key.startsWith(`${ME}:`))).toEqual([]);
+    expect(draftKeys()).toEqual([draftKey(ALT, "chat:space")]);
     expect(rows).toContain(`${ALT}:dm_state`);
   });
 

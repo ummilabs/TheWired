@@ -1,4 +1,13 @@
-import { useCallback, useContext, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { ReactReduxContext } from "react-redux";
 import { LRUCache } from "lru-cache";
 import type { RootState } from "@/store";
@@ -74,17 +83,28 @@ export function useRetainedState<T>(key: string | null, initial: T): [T, Dispatc
     setState({ slot, value });
   }
 
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
   const set = useCallback<Dispatch<SetStateAction<T>>>(
     (next) => {
-      setState((prev) => {
-        const current = prev.slot === slot ? prev.value : read(slot, first);
+      const keep = (current: T) => {
         const resolved = typeof next === "function" ? (next as (p: T) => T)(current) : next;
         if (slot !== null) {
           if (Object.is(resolved, first)) retained.delete(slot);
           else retained.set(slot, { value: resolved });
         }
         return { slot, value: resolved };
-      });
+      };
+      // React drops the updates of a component that is gone. One that comes
+      // late (a send that failed after its view was left) is kept all the same.
+      if (gone.current) keep(read(slot, first));
+      else setState((prev) => keep(prev.slot === slot ? prev.value : read(slot, first)));
     },
     [slot, first],
   );
