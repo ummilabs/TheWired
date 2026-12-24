@@ -37,7 +37,6 @@ import "../subscriptionManager";
 import "../kickHandler";
 import "../relayList";
 import "../dmRelayList";
-import "../../../features/profile/pinListWrite";
 import "../../../features/friends/feedPrefsPersistence";
 import "../../../store/thunks/spaceMembers";
 import "../../../features/music/libraryFill";

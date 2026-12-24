@@ -15,6 +15,7 @@ import { MediaGallery, MediaBackdrop, type MediaDensity } from "../media";
 import { useMediaFallback } from "../media/useMediaFallback";
 import { MediaLightbox } from "../ui/MediaLightbox";
 import { LazyMusicEmbedMenu, MusicEmbedCard, formatTrackDuration } from "./MusicEmbedCard";
+import { MutedRelease } from "./MutedRelease";
 import { coverKey, NoteMediaContext } from "./musicEmbedContext";
 
 interface MusicPostMediaProps {
@@ -86,7 +87,9 @@ function MusicRows({ refs }: { refs: MusicRef[] }) {
   return (
     <div className="flex flex-col">
       {refs.map((r) => (
-        <MusicEmbedCard key={r.addressableId} kind={r.kind} pubkey={r.pubkey} identifier={r.identifier} />
+        <MutedRelease key={r.addressableId} address={r.addressableId}>
+          <MusicEmbedCard kind={r.kind} pubkey={r.pubkey} identifier={r.identifier} />
+        </MutedRelease>
       ))}
     </div>
   );
@@ -135,7 +138,9 @@ function MusicPostHero({
   const rest = media.filter((m) => m.type !== "image");
   return (
     <div className="mt-2 flex flex-col gap-2">
-      <HeroCard musicRef={musicRef} track={track} images={images} height={height} />
+      <MutedRelease address={musicRef.addressableId}>
+        <HeroCard musicRef={musicRef} track={track} images={images} height={height} />
+      </MutedRelease>
       {rest.length > 0 && <MediaGallery media={rest} density={density} />}
     </div>
   );
@@ -189,7 +194,7 @@ function HeroCard({
     // The picture is gone: the track still plays from its row.
     return (
       <NoteMediaContext.Provider value={NO_PICTURES}>
-        <MusicRows refs={[musicRef]} />
+        <MusicEmbedCard kind={musicRef.kind} pubkey={musicRef.pubkey} identifier={musicRef.identifier} />
       </NoteMediaContext.Provider>
     );
   }

@@ -33,6 +33,7 @@ import type { Space, SpaceChannel } from "@/types/space";
 import { NotesTab } from "./panel/NotesTab";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { useArtistZap } from "./ArtistZapButton";
+import { useAnnotationCount } from "./useAnnotations";
 import { HistoryTab } from "./panel/HistoryTab";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
 import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
@@ -120,11 +121,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   const isPublic = album.visibility === "public";
   const originalEvent = useAppSelector((s) => s.events.entities[album.eventId]);
 
-  const annotationCount = useAppSelector((s) => {
-    const anns = s.music.annotations[album.addressableId];
-    if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
-  });
+  const annotationCount = useAnnotationCount(album.addressableId);
 
   const tracks = useAppSelector((s) => s.music.tracks);
   const tracksByAlbum = useAppSelector((s) => s.music.tracksByAlbum[album.addressableId]);
@@ -199,7 +196,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(album.addressableId));
+    copyToClipboard(buildMusicLink(album.addressableId, album.eventId));
     triggerLink();
   };
 

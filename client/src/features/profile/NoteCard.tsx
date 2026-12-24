@@ -38,15 +38,10 @@ import { deleteEvent as deleteEventFromDB } from "../../lib/db/eventStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { ProfileFeedItem } from "./useProfileNotes";
 import { ContentWarning } from "@/components/content/ContentWarning";
-
-function formatRelativeTime(unixSeconds: number): string {
-  const diff = Math.floor(Date.now() / 1000) - unixSeconds;
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 2592000) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(unixSeconds * 1000).toLocaleDateString();
-}
+import { Muted } from "@/components/content/Muted";
+import { useReplyFold } from "@/components/content/ReplyFold";
+import { replyFilters } from "@/lib/content/replies";
+import { formatAgo } from "@/hooks/useRelativeTime";
 
 interface NoteCardProps {
   item: ProfileFeedItem;
@@ -89,15 +84,15 @@ export const ProfileNoteCard = memo(function ProfileNoteCard({
     dispatch(removeEvent(repostEventId));
     dispatch(removeRepost({ pubkey: myPubkey, eventId: repostEventId }));
     deleteEventFromDB(repostEventId).catch(() => {});
-    // Publish kind:5 deletion targeting the kind:6 repost
+    // Publish kind:5 deletion targeting the kind:6 repost, also to where that was brought
     const unsigned = buildDeletionEvent(
       myPubkey,
       { eventIds: [repostEventId] },
       undefined,
       ["6"],
     );
-    await signAndPublish(unsigned);
-  }, [myPubkey, item.event.id, item.reposterPubkey, dispatch]);
+    await signAndPublish(unsigned, undefined, { notify: item.event.tags });
+  }, [myPubkey, item.event.id, item.event.tags, item.reposterPubkey, dispatch]);
 
   // Fetch engagement for this card when it scrolls into view (see collector).
   // Inside a virtualized feed there is no collector in context: the feed
@@ -129,10 +124,12 @@ export const ProfileNoteCard = memo(function ProfileNoteCard({
       className={animate ? "animate-fade-in-up" : undefined}
       style={animate && animationDelay ? { animationDelay: `${animationDelay}ms` } : undefined}
     >
-      <NoteCardInner
-        event={item.event}
-        showThreadContext={showThreadContext}
-      />
+      <Muted event={item.event}>
+        <NoteCardInner
+          event={item.event}
+          showThreadContext={showThreadContext}
+        />
+      </Muted>
     </div>
   );
 });
@@ -149,6 +146,14 @@ function RepostedNoteInner({ repostEvent }: { repostEvent: NostrEvent }) {
     );
   }
 
+  return (
+    <Muted event={originalEvent}>
+      <RepostedCard originalEvent={originalEvent} />
+    </Muted>
+  );
+}
+
+function RepostedCard({ originalEvent }: { originalEvent: NostrEvent }) {
   // Music event reposts: render as MusicEmbedCard instead of NoteCardInner
   if (
     originalEvent.kind === EVENT_KINDS.MUSIC_TRACK ||
@@ -224,8 +229,8 @@ function NoteCardInner({
 
   // Pin detection: only show on own root notes (kind:1 with no reply)
   const isOwnNote = event.pubkey === myPubkey;
-  const isRootNote = useMemo(() => parseThreadRef(event).rootId === null, [event]);
-  const showPin = isOwnNote && isRootNote;
+  const rootId = useMemo(() => parseThreadRef(event).rootId, [event]);
+  const showPin = isOwnNote && rootId === null;
   const isPinned = pinnedNoteIds.includes(event.id);
 
   const displayName = profile?.display_name || profile?.name || event.pubkey.slice(0, 12) + "...";
@@ -259,7 +264,7 @@ function NoteCardInner({
             className="ml-2 text-xs text-muted"
             title={new Date(event.created_at * 1000).toLocaleString()}
           >
-            <TimeAgo at={event.created_at} format={formatRelativeTime} />
+            <TimeAgo at={event.created_at} format={formatAgo} />
           </span>
         </div>
 
@@ -442,7 +447,7 @@ function NoteCardInner({
           {engagement.replyCount === 1 ? "reply" : "replies"}
         </button>
       )}
-      {showReplies && <InlineReplies noteId={event.id} />}
+      {showReplies && <InlineReplies noteId={event.id} rootId={rootId} author={event.pubkey} />}
 
       <NoteShareMenu
         event={event}
@@ -462,7 +467,7 @@ const EMPTY_IDS: string[] = [];
  * (kind:1 `#e`) while expanded and renders each as a (recursively expandable)
  * note card, so likes/zaps/replies and nested threads all work in place.
  */
-function InlineReplies({ noteId }: { noteId: string }) {
+function InlineReplies({ noteId, rootId, author }: { noteId: string; rootId: string | null; author: string }) {
   // Only this thread's events: the store gets a new entity map with every event,
   // and engagement REQs stream kind:7/6/1 constantly.
   const replyIds = useAppSelector(
@@ -471,31 +476,30 @@ function InlineReplies({ noteId }: { noteId: string }) {
   );
   const replyEvents = useEventsByIds(replyIds);
 
-  const items = useMemo(() => {
-    const out: ProfileFeedItem[] = [];
-    for (const ev of replyEvents) {
-      // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
-      // (each reply is indexed under both its root and its parent), so without
-      // this filter every nested reply would also render under each ancestor.
-      if (isDirectReply(ev, noteId)) {
-        out.push({ event: ev, repostedEventId: null, reposterPubkey: null });
-      }
-    }
-    out.sort((a, b) => a.event.created_at - b.event.created_at);
-    return out;
-  }, [replyEvents, noteId]);
+  // DIRECT replies only: `replies[noteId]` is the whole flattened subtree
+  // (each reply is indexed under both its root and its parent), so without
+  // this filter every nested reply would also render under each ancestor.
+  const direct = useMemo(
+    () => replyEvents.filter((ev) => isDirectReply(ev, noteId)).sort((a, b) => a.created_at - b.created_at),
+    [replyEvents, noteId],
+  );
+  const { list, button } = useReplyFold(noteId, author, direct);
+  const items = useMemo(
+    () => list.map((event): ProfileFeedItem => ({ event, repostedEventId: null, reposterPubkey: null })),
+    [list],
+  );
 
   // Fetch the full thread + stream new replies for as long as it's open.
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
-      filters: [{ kinds: [EVENT_KINDS.SHORT_TEXT], "#e": [noteId], limit: 100 }],
+      filters: replyFilters(noteId, rootId, 100),
       relayUrls: PROFILE_RELAYS,
       priority: "view",
     });
     return () => subscriptionManager.close(subId);
-  }, [noteId]);
+  }, [noteId, rootId]);
 
-  if (items.length === 0) {
+  if (direct.length === 0) {
     return <p className="mt-2 pl-3 text-xs text-muted">Loading replies…</p>;
   }
 
@@ -507,6 +511,7 @@ function InlineReplies({ noteId }: { noteId: string }) {
           <ProfileNoteCard key={item.event.id} item={item} index={i} />
         ))}
       </EngagementCollectorProvider>
+      {button}
     </div>
   );
 }
@@ -552,7 +557,9 @@ function ThreadContext({ parentId }: { parentId: string }) {
   }
 
   return (
-    <ParentNotePreview event={parentEvent} onCollapse={() => setExpanded(false)} />
+    <Muted event={parentEvent} className="mb-3">
+      <ParentNotePreview event={parentEvent} onCollapse={() => setExpanded(false)} />
+    </Muted>
   );
 }
 
@@ -570,7 +577,7 @@ function ParentNotePreview({ event, onCollapse }: { event: NostrEvent; onCollaps
         <div className="flex items-center gap-1.5">
           <Avatar src={profile?.picture} alt={name} size="xs" />
           <span className="text-xs font-medium text-heading">{name}</span>
-          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
+          <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatAgo} /></span>
         </div>
         <button
           onClick={onCollapse}

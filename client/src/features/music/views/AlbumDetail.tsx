@@ -18,6 +18,7 @@ import { copyToClipboard } from "@/lib/clipboard";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useUserSearch } from "@/features/search/useUserSearch";
 import { useSavedVersions, useHasPendingUpdate } from "../useSavedVersions";
 import { ReleaseNotesModal } from "../ReleaseNotesModal";
@@ -415,7 +416,7 @@ export function AlbumDetail() {
                 {album.visibility !== "local" && (
                   <button
                     onClick={async () => {
-                      const link = buildMusicLink(album.addressableId);
+                      const link = buildMusicLink(album.addressableId, album.eventId);
                       const ok = await copyToClipboard(link);
                       if (ok) {
                         setCopied(true);
@@ -726,7 +727,6 @@ function AddCollaboratorSearch({
             )}
             {filteredResults.map((r) => {
               const name = r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "...";
-              const secondary = r.profile.nip05 || r.pubkey.slice(0, 12) + "...";
               return (
                 <button
                   key={r.pubkey}
@@ -738,7 +738,7 @@ function AddCollaboratorSearch({
                   <Avatar src={r.profile.picture} size="sm" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-heading">{name}</p>
-                    <p className="truncate text-xs text-muted">{secondary}</p>
+                    <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                   </div>
                 </button>
               );

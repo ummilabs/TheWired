@@ -16,6 +16,7 @@ import { isEncryptedSpaceId } from "../../features/spaces/e2ee/spaceIdFormat";
 import type { SpaceChannel } from "../../types/space";
 import { loadSettings } from "@/features/settings/appSettingsStore";
 import { coveredText } from "@/lib/content/contentWarning";
+import { mutedBy, selectMuteRules } from "@/lib/content/muted";
 
 /** Kinds that are activity on my notes when they tag me: replies and
  *  mentions (1), reposts (6, 16), reactions (7), zap receipts (9735). */
@@ -68,11 +69,7 @@ export function evaluateNotification(event: NostrEvent): void {
   // and the unread counts still take everything in.
   if (!prefs.enabled) return;
 
-  // Check user-level mute list
-  const muteList = state.identity.muteList;
-  if (muteList.some((m) => m.type === "pubkey" && m.value === event.pubkey)) {
-    return;
-  }
+  if (mutedBy(event, selectMuteRules(state))) return;
 
   // Replies, note mentions, reactions, reposts and zaps that name me: decided
   // in a chunk loaded on first use, which also owns the subscription that
@@ -132,10 +129,7 @@ export function evaluateDMNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.dms) return;
 
-  // Check mute list
-  if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
-    return;
-  }
+  if (messageMuted(state, senderPubkey, content)) return;
 
   const preview = content.length > 80 ? content.slice(0, 80) + "..." : content;
 
@@ -171,9 +165,7 @@ export function evaluateFriendRequestNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
 
-  if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
-    return;
-  }
+  if (messageMuted(state, senderPubkey, message)) return;
 
   store.dispatch(
     addNotification({
@@ -206,7 +198,7 @@ export function evaluateFriendAcceptNotification(
   if (!myPubkey || senderPubkey === myPubkey) return;
 
   const prefs = state.notifications.preferences;
-  if (!prefs.enabled) return;
+  if (!prefs.enabled || messageMuted(state, senderPubkey)) return;
 
   store.dispatch(
     addNotification({
@@ -242,9 +234,7 @@ export function evaluateCollaboratorNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
 
-  if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === event.pubkey)) {
-    return;
-  }
+  if (messageMuted(state, event.pubkey, contentTitle)) return;
 
   // Include event version (created_at) so re-publishes with updated collaborator
   // lists generate new notifications. Same-version re-deliveries are deduped.
@@ -368,6 +358,11 @@ function evaluateChatMessage(
 }
 
 type RootState = ReturnType<typeof store.getState>;
+
+/** The mute check for what reaches this file as a sender and their words. */
+function messageMuted(state: RootState, pubkey: string, content = ""): boolean {
+  return mutedBy({ id: "", pubkey, tags: [], content }, selectMuteRules(state)) !== null;
+}
 
 /** When the app started (unix seconds), and how far back a message still
  *  gets a bell entry of its own. */

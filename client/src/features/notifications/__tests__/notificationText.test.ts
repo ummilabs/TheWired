@@ -28,6 +28,11 @@ describe("describeNotification", () => {
     [{ type: "friend_request" }, "Ada accepted your friend request", ""],
     [{ type: "chat", groupKey: "chat:s:c", detail: "#general" }, "Ada in #general", "the text"],
     [{ type: "chat", groupKey: "chat:s:c", detail: "#general", count: 3 }, "3 new messages in #general", "Ada: the text"],
+    [{ type: "space_post", detail: "Neon", count: 2 }, "2 new posts in Neon", "Ada: the text"],
+    [{ type: "reply", count: 3, body: "" }, "3 replies to your note", ""],
+    [{ type: "thread_reply", count: 5, body: "" }, "5 new replies in a thread you follow", ""],
+    [{ type: "chat", groupKey: "chat:s:c", detail: "#general", count: 3, body: "" }, "3 new messages in #general", ""],
+    [{ type: "space_post", detail: "Neon", count: 2, body: "" }, "2 new posts in Neon", ""],
   ])("%o reads %s", (overrides, title, body) => {
     expect(describeNotification(n(overrides), "Ada")).toEqual({ title, body });
   });

@@ -12,6 +12,7 @@ import { ApiRequestError } from "../../lib/api/client";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { useUserSearch } from "../search/useUserSearch";
 import { useProfile } from "../profile/useProfile";
+import { Nip05Handle } from "../profile/Nip05Handle";
 import {
   FEATURE_DECENTRALIZED_SPACES,
   FEATURE_E2EE_SPACES,
@@ -835,9 +836,7 @@ function CreateSpaceModalInner({
                           <p className="truncate text-heading">
                             {r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "..."}
                           </p>
-                          <p className="truncate text-xs text-muted">
-                            {r.profile.nip05 || r.pubkey.slice(0, 12) + "..."}
-                          </p>
+                          <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                         </div>
                         <Plus size={14} className="text-muted shrink-0" />
                       </button>

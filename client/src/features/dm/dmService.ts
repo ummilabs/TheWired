@@ -39,8 +39,6 @@ import { relayManager, type PublishOutcome } from "@/lib/nostr/relayManager";
 import { recipientTargets, selfWrapTargets, APP_RELAY_URL } from "@/lib/nostr/dmRelayList";
 import { publishOutbox } from "@/lib/nostr/publishOutbox";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
-import { buildMuteListEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
 import { store } from "@/store";
 import {
   addDMMessage,
@@ -60,7 +58,7 @@ import {
   type DMMessage,
   type DMUnsentChange,
 } from "@/store/slices/dmSlice";
-import { setMuteList } from "@/store/slices/identitySlice";
+import { setMuted } from "../mutes/setMuted";
 import { getDMPrefs } from "./dmPrefs";
 
 export { DM_EDIT_WINDOW_SECONDS };
@@ -632,37 +630,14 @@ export function createRoom(participants: string[], subject?: string): string {
 
 // ─── Block ───
 
-/**
- * Block a pubkey: add it to the public kind-10000 mute list (NIP-51) and drop
- * its wraps locally (the pipeline checks the mute list before rendering).
- */
-export async function blockPeer(pubkey: string): Promise<void> {
-  const s = store.getState();
-  const myPubkey = s.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = resolveHexPubkey(pubkey);
-  if (s.identity.muteList.some((m) => m.type === "pubkey" && m.value === target)) return;
-  const mutes = [...s.identity.muteList, { type: "pubkey" as const, value: target }];
-  const unsigned = buildMuteListEvent(myPubkey, mutes);
-  store.dispatch(setMuteList({ mutes, createdAt: unsigned.created_at }));
-  try {
-    await signAndPublish(unsigned);
-  } catch (err) {
-    store.dispatch(setMuteList({ mutes: s.identity.muteList, createdAt: unsigned.created_at + 1 }));
-    throw err;
-  }
+/** Block a pubkey: it goes on the mute list, and its wraps are dropped before
+ *  anything renders (giftWrapHandler). False when that was not saved; the
+ *  person has been told then (setMuted). */
+export function blockPeer(pubkey: string): Promise<boolean> {
+  return setMuted("pubkey", resolveHexPubkey(pubkey), true);
 }
 
 /** Undo `blockPeer`. */
-export async function unblockPeer(pubkey: string): Promise<void> {
-  const s = store.getState();
-  const myPubkey = s.identity.pubkey;
-  if (!myPubkey) throw new Error("Not logged in");
-  const target = resolveHexPubkey(pubkey);
-  const mutes = s.identity.muteList.filter((m) => !(m.type === "pubkey" && m.value === target));
-  if (mutes.length === s.identity.muteList.length) return;
-  const unsigned = buildMuteListEvent(myPubkey, mutes);
-  store.dispatch(setMuteList({ mutes, createdAt: unsigned.created_at }));
-  await signAndPublish(unsigned);
+export function unblockPeer(pubkey: string): Promise<boolean> {
+  return setMuted("pubkey", resolveHexPubkey(pubkey), false);
 }
-

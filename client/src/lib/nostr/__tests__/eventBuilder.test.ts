@@ -12,7 +12,6 @@ import {
   buildModDeletionEvent,
   buildChatEditEvent,
   buildFollowListEvent,
-  buildMuteListEvent,
   buildPollEvent,
   buildPollVote,
   gifAttachment,
@@ -456,26 +455,6 @@ describe("buildFollowListEvent", () => {
 
   it("throws on empty follow list", () => {
     expect(() => buildFollowListEvent(PK, [])).toThrow("empty follow list");
-  });
-});
-
-// ─── buildMuteListEvent ──────────────────────────────────
-
-describe("buildMuteListEvent", () => {
-  it("builds a kind:10000 event with correct tag types", () => {
-    const ev = buildMuteListEvent(PK, [
-      { type: "pubkey", value: PK2 },
-      { type: "tag", value: "nsfw" },
-      { type: "word", value: "spam" },
-      { type: "event", value: "evt1" },
-    ]);
-    expect(ev.kind).toBe(10000);
-    expect(ev.tags).toEqual([
-      ["p", PK2],
-      ["t", "nsfw"],
-      ["word", "spam"],
-      ["e", "evt1"],
-    ]);
   });
 });
 

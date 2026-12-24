@@ -73,3 +73,63 @@ export function withNip05Domain(value: string, domain: string, fallbackLocal = "
   const local = (at >= 0 ? trimmed.slice(0, at) : trimmed) || fallbackLocal;
   return local ? `${local}@${domain}` : "";
 }
+
+/** The rules the server checks by (`parseNip05` in its lib/nip05Check.ts). */
+const MAX_ADDRESS = 320;
+const LOCAL_PART = /^[a-z0-9._-]+$/i;
+/** Nothing a URL parser would drop, decode or stop at. */
+const DOMAIN_LETTERS = /^[\p{L}\p{M}\p{N}.-]+$/u;
+const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+
+/** Longest address a row prints whole. Every one on our own domains is: a name
+ *  there has up to 30 letters. */
+const LONGEST_SHOWN = 43;
+/** What a very long domain leaves for the name. */
+const ROOM_FOR_NAME = 12;
+
+export interface Nip05Text {
+  /** The whole address. `_@domain` stands for the domain itself. */
+  address: string;
+  /** The address for a row in a list. A very long one is cut where a "…"
+   *  stands: in the middle of the name, since names of one kind differ at
+   *  their ends, and at the start of the domain, whose end says whose it is. */
+  shown: string;
+}
+
+/**
+ * The `nip05` of a profile as text, or null when no domain could confirm it.
+ * It is whatever its sender typed, so it can turn the line around, imitate
+ * another name with look-alike letters or push the domain out of sight. What
+ * comes back is ASCII: a domain in another script in the form it has on the
+ * network (`xn--…`), as the host after a link is printed.
+ */
+export function nip05Text(claim: string): Nip05Text | null {
+  if (claim.length > MAX_ADDRESS) return null;
+  const parts = claim.trim().split("@");
+  if (parts.length === 1) parts.unshift("_");
+  if (parts.length !== 2 || !LOCAL_PART.test(parts[0]) || !DOMAIN_LETTERS.test(parts[1])) return null;
+  const local = parts[0].toLowerCase();
+  const domain = asciiHost(parts[1]);
+  if (!DOMAIN.test(domain)) return null;
+
+  const named = local !== "_";
+  const forName = named ? Math.min(local.length, ROOM_FOR_NAME) + 1 : 0; // with the "@"
+  const forDomain = LONGEST_SHOWN - forName;
+  const host = domain.length > forDomain ? `…${domain.slice(1 - forDomain)}` : domain;
+  if (!named) return { address: domain, shown: host };
+  return { address: `${local}@${domain}`, shown: `${cutMiddle(local, LONGEST_SHOWN - 1 - host.length)}@${host}` };
+}
+
+function cutMiddle(text: string, room: number): string {
+  if (text.length <= room) return text;
+  const half = Math.floor((room - 1) / 2);
+  return `${text.slice(0, half)}…${text.slice(-half)}`;
+}
+
+function asciiHost(name: string): string {
+  try {
+    return new URL(`https://${name}`).hostname;
+  } catch {
+    return "";
+  }
+}

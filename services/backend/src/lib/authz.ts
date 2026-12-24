@@ -23,9 +23,19 @@ type RoleRow = typeof spaceRoles.$inferSelect;
  * call sites stay one-liners.
  */
 
+/**
+ * The caller the gateway verified, or null for an anonymous request: for a
+ * route that answers everybody and shows the caller more. Routes take the
+ * identity from here or from `requirePubkey` and never read the header:
+ * middleware/authContext.ts is the one place that decides whether it holds.
+ */
+export function callerPubkey(request: FastifyRequest): string | null {
+  return (request as { pubkey?: string }).pubkey ?? null;
+}
+
 /** 401 unless the gateway verified a pubkey. Returns the pubkey or null. */
 export function requirePubkey(request: FastifyRequest, reply: FastifyReply): string | null {
-  const pubkey = (request as { pubkey?: string }).pubkey;
+  const pubkey = callerPubkey(request);
   if (!pubkey) {
     reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
     return null;

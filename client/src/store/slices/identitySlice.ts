@@ -1,6 +1,7 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 import type { Kind0Profile } from "../../types/profile";
 import type { RelayListEntry } from "../../types/relay";
+import { sameMute } from "../../lib/nostr/muteList";
 
 export type SignerType = "nip07" | "tauri_keystore" | "nip46" | null;
 
@@ -13,6 +14,20 @@ export interface AccountEntry {
 export interface MuteEntry {
   type: "pubkey" | "tag" | "word" | "event";
   value: string;
+  /** From the encrypted half of the list, which only the person can read. */
+  private?: true;
+}
+
+/** One mute (`on`) or unmute. */
+export interface MuteOp {
+  entry: MuteEntry;
+  on: boolean;
+}
+
+function applyMute(list: MuteEntry[], { entry, on }: MuteOp): MuteEntry[] {
+  const others = list.filter((m) => !sameMute(m, entry));
+  if (!on) return others;
+  return others.length < list.length ? list : [...list, entry];
 }
 
 interface IdentityState {
@@ -27,6 +42,9 @@ interface IdentityState {
   followList: string[];
   knownFollowers: string[];
   muteList: MuteEntry[];
+  /** Mutes shown but not saved yet, oldest first. A list that arrives
+   *  meanwhile gets them applied again, so it does not undo them on screen. */
+  pendingMutes: MuteOp[];
   pinnedNoteIds: string[];
   profileCreatedAt: number;
   followListCreatedAt: number;
@@ -55,6 +73,7 @@ const initialState: IdentityState = {
   followList: [],
   knownFollowers: [],
   muteList: [],
+  pendingMutes: [],
   pinnedNoteIds: [],
   profileCreatedAt: 0,
   followListCreatedAt: 0,
@@ -130,8 +149,23 @@ export const identitySlice = createSlice({
       action: PayloadAction<{ mutes: MuteEntry[]; createdAt: number }>,
     ) {
       if (action.payload.createdAt < state.muteListCreatedAt) return;
-      state.muteList = action.payload.mutes;
+      state.muteList = state.pendingMutes.reduce(applyMute, action.payload.mutes);
       state.muteListCreatedAt = action.payload.createdAt;
+    },
+    /** Show a mute or unmute while it is being saved (features/mutes/setMuted). */
+    startMuteOp(state, action: PayloadAction<MuteOp>) {
+      state.pendingMutes.push(action.payload);
+      state.muteList = applyMute(state.muteList, action.payload);
+    },
+    /** It was saved, or not: then it is undone. */
+    endMuteOp(state, action: PayloadAction<MuteOp & { saved: boolean }>) {
+      const { entry, on, saved } = action.payload;
+      const i = state.pendingMutes.findIndex((op) => op.on === on && sameMute(op.entry, entry));
+      if (i < 0) return;
+      state.pendingMutes.splice(i, 1);
+      if (!saved) {
+        state.muteList = state.pendingMutes.reduce(applyMute, applyMute(state.muteList, { entry, on: !on }));
+      }
     },
     setPinnedNotes(
       state,
@@ -189,6 +223,8 @@ export const {
   setDMRelayList,
   setFollowList,
   setMuteList,
+  startMuteOp,
+  endMuteOp,
   setPinnedNotes,
   applyPinnedNoteOp,
   setKnownFollowers,

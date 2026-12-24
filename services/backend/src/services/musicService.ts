@@ -374,8 +374,9 @@ export const musicService = {
   /**
    * Move the signer's ownership of `shas` to `to` (key rotation). Per sha:
    * the signer's blob_owners row becomes `to`'s (merged with a row `to`
-   * already has: public > scoped > neutral), its blob_scopes rows move with it,
-   * and music_uploads rows the signer holds for that sha are re-attributed.
+   * already has: public > scoped > neutral), its blob_scopes and protected_media
+   * rows move with it, and music_uploads rows the signer holds for that sha are
+   * re-attributed.
    * Shas the signer does not own are skipped, so a replay changes nothing.
    */
   async transferBlobs(signer: string, to: string, shas: string[]): Promise<{ moved: string[]; skipped: string[] }> {
@@ -399,6 +400,12 @@ export const musicService = {
         await tx.execute(
           sql`INSERT INTO app.blob_scopes (sha256, space_id, pubkey, created_at)
               SELECT sha256, space_id, ${to}, created_at FROM app.blob_scopes
+              WHERE sha256 = ${sha} AND pubkey = ${signer}
+              ON CONFLICT DO NOTHING`,
+        );
+        await tx.execute(
+          sql`INSERT INTO app.protected_media (sha256, pubkey, kind, d_tag)
+              SELECT sha256, ${to}, kind, d_tag FROM app.protected_media
               WHERE sha256 = ${sha} AND pubkey = ${signer}
               ON CONFLICT DO NOTHING`,
         );

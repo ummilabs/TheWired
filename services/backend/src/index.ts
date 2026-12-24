@@ -8,8 +8,10 @@ import { createProcessSafety } from "./lib/processSafety.js";
 import { startSingleIngester } from "./workers/ingesterLock.js";
 import { startTrendingComputer } from "./workers/trendingComputer.js";
 import { startProfileRefresher } from "./workers/profileRefresher.js";
+import { startNip05Checker } from "./workers/nip05Checker.js";
 import { startProfileStatsComputer } from "./workers/profileStatsComputer.js";
 import { startNotificationDispatcher } from "./workers/notificationDispatcher.js";
+import { startProtectedMediaRecorder } from "./workers/protectedMediaRecorder.js";
 import { startAnalyticsAggregator } from "./workers/analyticsAggregator.js";
 import { startDiscoveryScoreComputer } from "./workers/discoveryScoreComputer.js";
 import { startTranscodeWorker } from "./workers/transcodeWorker.js";
@@ -62,8 +64,11 @@ async function main() {
   run("ingester", startSingleIngester());
   run("trending", startTrendingComputer());
   run("profile refresher", startProfileRefresher());
+  run("nip05 checker", startNip05Checker());
   run("profile stats", startProfileStatsComputer());
   run("notification dispatcher", startNotificationDispatcher());
+  // Keeps the files of a deleted private release closed.
+  run("protected media", startProtectedMediaRecorder());
   run("analytics", startAnalyticsAggregator());
   run("discovery scores", startDiscoveryScoreComputer());
   // Finishes account deletions a failed step or a crash left pending.

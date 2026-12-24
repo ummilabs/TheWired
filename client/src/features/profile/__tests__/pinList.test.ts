@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
-import { applyPinOps, isNewerEvent, newerOf, pinnedIdsFromTags, sameTags } from "../pinList";
+import { isNewerEvent } from "@/lib/nostr/replaceable";
+import { sameTags } from "@/lib/nostr/ownListWrite";
+import { pinnedIdsFromTags } from "../pinList";
+import { applyPinOps } from "../pinListWrite";
 import type { NostrEvent } from "@/types/nostr";
 
 const id = (c: string) => c.repeat(64);
@@ -38,8 +41,6 @@ describe("replaceable order", () => {
     expect(isNewerEvent(tieLow, old)).toBe(true);
     expect(isNewerEvent(tieLow, tieHigh)).toBe(true);
     expect(isNewerEvent(tieHigh, tieLow)).toBe(false);
-    expect(newerOf(null, old)).toBe(old);
-    expect(newerOf(old, tieLow)).toBe(tieLow);
   });
 });
 
