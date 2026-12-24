@@ -15,13 +15,15 @@
  *    EVERY relay asked has answered, to EOSE, that it holds no deletion of it
  *    from its author. A relay that held the deletion has usually dropped the
  *    event itself, so the relays that returned the event are not enough; a
- *    relay that doesn't answer in time counts as a deletion. Deletions are
+ *    relay that doesn't answer in time counts as a deletion. An address has
+ *    versions, so there every relay must also have said which one it holds:
+ *    the newest decides, and it may be one that isn't public. Deletions are
  *    asked for by author (`authors: [pubkey]`), so other people's kind 5s
  *    can't crowd the real one out of a relay's `limit`: in the first request
  *    when the link names the author, otherwise in a second one once any
  *    relay has returned the event.
- *  - Callers only fetch when the database holds no trace of the event
- *    (`hasLocalTrace`), so a copy elsewhere never undoes a deletion here.
+ *  - Callers check what the database knows about the version found
+ *    (`hasLocalTraceOf`), so a copy elsewhere never undoes a deletion here.
  *  - Results are cached in memory: hits for 10 minutes, misses for 1 minute,
  *    8 MB in all, and concurrent lookups for the same thing share one fetch.
  *    What can change here within that time (expiry, a suspended author) is
@@ -41,7 +43,9 @@ import { suspensionService } from "../suspensionService.js";
 
 export type FetchTarget =
   | { type: "event"; id: string; relays?: string[]; author?: string }
-  | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[] };
+  /** `inHand` is a version found another way, its signature checked. It counts
+   *  as one of the answers. */
+  | { type: "address"; kind: number; pubkey: string; d: string; relays?: string[]; inHand?: PublicEvent };
 
 const BUDGET_MS = 2000;
 /** The first request (find the event) ends by here, so the second one (its
@@ -75,7 +79,9 @@ export function relaysBusy(): boolean {
 }
 
 function keyOf(t: FetchTarget): string {
-  return t.type === "event" ? `e:${t.id}` : `a:${t.kind}:${t.pubkey}:${t.d}`;
+  if (t.type === "event") return `e:${t.id}`;
+  // A version in hand can be newer than the answer kept for its address.
+  return t.inHand ? `v:${t.inHand.id}` : `a:${t.kind}:${t.pubkey}:${t.d}`;
 }
 
 function remember(key: string, event: PublicEvent | null): void {
@@ -175,7 +181,8 @@ function isEventShape(v: unknown): v is PublicEvent {
 interface RelayAnswer {
   /** Verified events the relay sent for the request. */
   events: PublicEvent[];
-  /** Whether the relay ended the request with EOSE (not CLOSED, not silence). */
+  /** Whether the relay ended the request with EOSE (not CLOSED, not silence)
+   *  and everything before it was read. */
   complete: boolean;
 }
 
@@ -221,7 +228,12 @@ function askRelay(url: string, filters: Array<Record<string, unknown>>, deadline
     ws.onerror = () => finish();
     ws.onclose = () => finish();
     ws.onmessage = (msg: MessageEvent) => {
-      if (done || typeof msg.data !== "string" || msg.data.length > MAX_MESSAGE_CHARS) return;
+      if (done) return;
+      // Left unread, so what this relay holds stays unknown.
+      if (typeof msg.data !== "string" || msg.data.length > MAX_MESSAGE_CHARS) {
+        finish();
+        return;
+      }
       let data: unknown;
       try {
         data = JSON.parse(msg.data);
@@ -276,7 +288,8 @@ async function lookup(t: FetchTarget): Promise<PublicEvent | null> {
 
   // 1. The event (and its author's deletions, when the link names the author).
   const first = await Promise.all(relays.map((url) => ask(url, filtersFor(t), started + FIND_MS)));
-  let best: PublicEvent | null = null;
+  if (t.type === "address" && first.some((a) => !a.complete)) return null;
+  let best: PublicEvent | null = (t.type === "address" && t.inHand) || null;
   for (const { events } of first) {
     for (const ev of events) {
       if (ev.kind !== 5 && matches(t, ev) && (!best || ev.created_at > best.created_at)) best = ev;

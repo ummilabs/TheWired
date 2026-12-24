@@ -34,6 +34,8 @@ interface FakeRelay {
   reqs: number;
   filters: Array<Record<string, unknown>>;
   silent: boolean;
+  /** Leave this many REQs without an answer, then answer again. */
+  ignoreNext: number;
   /** Answer a REQ that asks for kind 5s with CLOSED instead of EOSE. */
   refuseDeletions: boolean;
   close(): Promise<void>;
@@ -49,6 +51,7 @@ async function fakeRelay(): Promise<FakeRelay> {
     reqs: 0,
     filters: [],
     silent: false,
+    ignoreNext: 0,
     refuseDeletions: false,
     close: () => new Promise<void>((r) => { for (const c of wss.clients) c.terminate(); wss.close(() => r()); }),
   };
@@ -58,6 +61,10 @@ async function fakeRelay(): Promise<FakeRelay> {
       if (msg[0] !== "REQ") return;
       relay.reqs += 1;
       if (relay.silent) return;
+      if (relay.ignoreNext > 0) {
+        relay.ignoreNext -= 1;
+        return;
+      }
       const [, sub, ...filters] = msg as [string, string, ...Array<Record<string, unknown>>];
       relay.filters.push(...filters);
       if (relay.refuseDeletions && filters.some((f) => Array.isArray(f.kinds) && (f.kinds as number[]).includes(5))) {
@@ -104,6 +111,7 @@ beforeEach(() => {
   relay.reqs = 0;
   relay.filters = [];
   relay.silent = false;
+  relay.ignoreNext = 0;
   relay.refuseDeletions = false;
   stranger.reqs = 0;
 });
@@ -239,6 +247,13 @@ describe("fetch-on-miss", () => {
     expect(html).not.toContain("unconfirmed");
   });
 
+  it("an answer too large to read is no answer", async () => {
+    const ev = mk(1, [], "deleted with thousands of others");
+    const others = Array.from({ length: 4000 }, (_, i) => ["e", String(i).padStart(64, "0")]);
+    relay.events.push(ev, mk(5, [["e", ev.id], ...others], ""));
+    expect((await page(`/e/${nip19.noteEncode(ev.id)}`)).payload).toBe(await missing());
+  });
+
   it("a stranger's deletion doesn't hide a note", async () => {
     const ev = mk(1, [], "still here");
     const strangerSk = generateSecretKey();
@@ -255,6 +270,24 @@ describe("fetch-on-miss", () => {
     expect(html).not.toContain("demo");
     // Looked up, like an address this server never saw, so the two take as long.
     expect(relay.filters.some((f) => Array.isArray(f["#d"]) && (f["#d"] as string[]).includes("held-privately"))).toBe(true);
+  });
+
+  it("refuses an address when a relay was too slow to say which version it holds", async () => {
+    const track = (title: string, ago: number, extra: string[][] = []) =>
+      mk(31683, [["d", "answered-late"], ["title", title], ...extra], "", SK, now() - ago);
+    const other = await fakeRelay();
+    cfg.shareFetchRelays = [relay.url, other.url];
+    try {
+      const generic = await missing();
+      relay.events.push(track("Older public title", 500));
+      other.events.push(track("Private title", 400, [["visibility", "private"]]));
+      // Too late for the first question, in time for the one about deletions.
+      other.ignoreNext = 1;
+      expect((await page(`/music/track/${PK}/answered-late`)).payload).toBe(generic);
+    } finally {
+      cfg.shareFetchRelays = [relay.url];
+      await other.close();
+    }
   });
 
   describe("a link by id to one version of an addressable event", () => {
@@ -291,6 +324,59 @@ describe("fetch-on-miss", () => {
           expect(html).toContain("Final title");
           expect(html).not.toContain("Working title");
         }
+      }
+    });
+
+    /** An older version stored here, and a newer one published in another app. */
+    const editedElsewhere = async (slug: string) => {
+      await insertRelayEvent(version(slug, "Old title", 500));
+      return version(slug, "New title", 400);
+    };
+
+    it("shows the newer version when the one stored here is older", async () => {
+      const newer = await editedElsewhere("edited-elsewhere");
+      relay.events.push(newer);
+      for (const url of [byId(newer), await repostOf(newer)]) {
+        const html = (await page(url)).payload;
+        expect(html).toContain("New title");
+        expect(html).not.toContain("Old title");
+      }
+    });
+
+    it("shows the newer version a repost carries when no relay has a newer one or a deletion", async () => {
+      const newer = await editedElsewhere("only-in-the-repost");
+      expect((await page(await repostOf(newer))).payload).toContain("New title");
+    });
+
+    it("shows the newer version when the relays gave an older one a moment ago", async () => {
+      const [older, newer] = [version("edited-just-now", "Old title", 500), version("edited-just-now", "New title", 400)];
+      relay.events = [older];
+      const address = nip19.naddrEncode({ kind: 31683, pubkey: PK, identifier: "edited-just-now" });
+      expect((await page(`/e/${address}`)).payload).toContain("Old title");
+      relay.events = [newer];
+      expect((await page(byId(newer))).payload).toContain("New title");
+    });
+
+    it("shows neither version once the newer one is private or deleted", async () => {
+      const other = await fakeRelay();
+      const since: Array<[string, (newer: PublicEvent, slug: string) => unknown]> = [
+        ["private-elsewhere", (_, slug) => other.events.push(version(slug, "Private title", 300, [["visibility", "private"]]))],
+        ["deleted-elsewhere", (_, slug) => other.events.push(mk(5, [["a", `31683:${PK}:${slug}`]], ""))],
+        ["deleted-here", (newer) => insertRelayEvent(mk(5, [["e", newer.id]], ""))],
+      ];
+      cfg.shareFetchRelays = [relay.url, other.url];
+      try {
+        for (const [slug, happens] of since) {
+          const newer = await editedElsewhere(slug);
+          relay.events.push(newer);
+          await happens(newer, slug);
+          for (const url of [byId(newer), await repostOf(newer)]) {
+            expect((await page(url)).payload, slug).toBe(await missing());
+          }
+        }
+      } finally {
+        cfg.shareFetchRelays = [relay.url];
+        await other.close();
       }
     });
 
@@ -383,10 +469,13 @@ describe("fetch-on-miss", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const note = mk(1, [], "on a relay only");
     const article = mk(30023, [["d", "reads-elsewhere"], ["title", "On a relay only"]], "Words.");
-    relay.events.push(note, article);
+    const older = mk(30023, [["d", "edited-elsewhere-since"], ["title", "Stored here"]], "Old words.");
+    const newer = mk(30023, [["d", "edited-elsewhere-since"], ["title", "On a relay only"]], "New words.");
+    await insertRelayEvent(older);
+    relay.events.push(note, article, newer);
     const address = nip19.naddrEncode({ kind: 30023, pubkey: PK, identifier: "reads-elsewhere" });
     try {
-      for (const url of [`/e/${nip19.noteEncode(note.id)}`, `/e/${address}`]) {
+      for (const url of [`/e/${nip19.noteEncode(note.id)}`, `/e/${address}`, `/e/${nip19.noteEncode(newer.id)}`]) {
         await suspensionService.suspendedSet();
         const cachedFor = async () => (await page(url)).headers["cache-control"];
         const { result: usual, queries } = await withFailingQuery(0, cachedFor);

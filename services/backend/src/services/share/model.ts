@@ -353,9 +353,11 @@ type AddressTarget = { kind: number; pubkey: string; d: string; relays?: string[
  * doesn't already have the id.
  *
  * An addressable event has one page, its current version's. The relay stores
- * no other version, so a row found here is that one; a copy from elsewhere may
+ * no other version, so a row found here is that one. A copy from elsewhere may
  * be an older one, public then and private or deleted since, so it only says
- * which address to resolve.
+ * which address to resolve. Or it is newer than the one stored here, when its
+ * author went on in another app: then the relays say which one is current, and
+ * if they can't, neither is shown.
  */
 async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null): Promise<PublicEvent | null> {
   const ev = await getPublicEvent(t.id);
@@ -370,10 +372,12 @@ async function resolveEvent(t: EventTarget, embedded: PublicEvent | null = null)
     found = await fetchPublicFromRelays({ type: "event", id: t.id, relays: t.relays, author: t.author });
   }
   if (!found) return null;
-  if (ADDRESSABLE_KINDS.has(found.kind)) {
-    return resolveAddress({ kind: found.kind, pubkey: found.pubkey, d: tagValue(found.tags, "d") ?? "", relays: t.relays });
-  }
-  return (await hasLocalTraceOf(found)) ? null : found;
+  if (!ADDRESSABLE_KINDS.has(found.kind)) return (await hasLocalTraceOf(found)) ? null : found;
+  const address = { kind: found.kind, pubkey: found.pubkey, d: tagValue(found.tags, "d") ?? "", relays: t.relays };
+  const current = await resolveAddress(address);
+  if (!current || current.created_at >= found.created_at) return current;
+  const newest = await fetchPublicFromRelays({ type: "address", ...address, inHand: found });
+  return newest && !(await hasLocalTraceOf(newest)) ? newest : null;
 }
 
 /**
