@@ -5,15 +5,15 @@
  *
  * Only the target's author gets that. For an `e` tag the proof is the relay's
  * row while the relay still has it, else the public search doc (the relay
- * drops the row before it broadcasts the kind 5); for an `a` tag it is the
- * address itself. A target whose author cannot be shown stays listed.
+ * drops the row before it broadcasts the kind 5), else the relay's own record
+ * of the deletion; for an `a` tag it is the address itself. A target whose author cannot be shown stays listed.
  *
  * Meilisearch is an in-memory fake. Postgres (app.* and relay.events) and
  * ioredis-mock as usual.
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 const meili = vi.hoisted(() => {
   type Doc = Record<string, unknown>;
@@ -57,6 +57,7 @@ const meili = vi.hoisted(() => {
 vi.mock("../../src/lib/meilisearch.js", () => ({ getMeilisearchClient: () => meili.client }));
 
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
+import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { pinnedMessages } from "../../src/db/schema/content.js";
@@ -83,6 +84,7 @@ const CLEARED = { pins: 0, trending: 0, feeds: 0 };
 
 /** Authors with relay.events rows to remove (that table is not truncated). */
 const relayAuthors: string[] = [];
+const recorded: string[] = [];
 
 function signed(
   sk: Uint8Array,
@@ -103,7 +105,7 @@ function signed(
 async function listEverywhere(...ids: string[]) {
   await db
     .insert(spaces)
-    .values({ id: SPACE, hostRelay: "wss://relay.example", name: "Deletion references", createdAt: T })
+    .values({ id: SPACE, hostRelay: `${config.publicRelayUrl}/`, name: "Deletion references", createdAt: T })
     .onConflictDoNothing();
   for (const viewer of VIEWERS) await redis.zadd(`personalized:${viewer}:feed`, 1, ANCHOR);
   for (const id of ids) {
@@ -138,6 +140,7 @@ afterEach(() => {
 
 afterAll(async () => {
   await deleteRelayEventsByPubkey(relayAuthors);
+  for (const id of recorded) await db.execute(sql`DELETE FROM relay.deleted_events WHERE event_id = ${id}`);
 });
 
 describe("kind 5 with an e tag → pins, trending, personalized feeds", () => {
@@ -206,20 +209,52 @@ describe("kind 5 with an e tag → pins, trending, personalized feeds", () => {
     expect(await redis.zrange(`personalized:${VIEWERS[0]}:feed`, 0, -1)).toEqual([ANCHOR]);
   });
 
-  it("takes the relay's row as proof for a target that was never search-indexed", async () => {
+  /** What the relay leaves behind when it accepts a kind 5 for an id it does
+   *  not hold from anyone else (handle_deletion): the row gone, a record kept. */
+  const relayDeleted = async (id: string, sender: string) => {
+    await db.execute(sql`DELETE FROM relay.events WHERE id = ${id}`);
+    await db.execute(
+      sql`INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES (${id}, ${sender}, ${sender}) ON CONFLICT DO NOTHING`,
+    );
+    recorded.push(id);
+  };
+
+  it("clears a space message, which only the relay's deletion record still knows", async () => {
     const author = generateSecretKey();
-    // A space message is h-tagged, so it never enters the public search index.
+    // h-tagged, so it never enters the public search index.
     const message = signed(author, { kind: 9, tags: [["h", SPACE]], content: "pinned, then deleted" });
     await insertRelayEvent(message);
     relayAuthors.push(message.pubkey);
     await listEverywhere(message.id);
     expect(meili.docs("events").has(message.id)).toBe(false);
 
+    // The relay holds it as somebody else's: it records nothing for a stranger.
     await processEvent(signed(generateSecretKey(), { kind: 5, tags: [["e", message.id]] }), own);
     expect(await listedIn(message.id)).toEqual(LISTED);
 
+    await relayDeleted(message.id, message.pubkey);
     await processEvent(signed(author, { kind: 5, tags: [["e", message.id]] }), own);
     expect(await listedIn(message.id)).toEqual(CLEARED);
+  });
+
+  it("keeps the pin of a message on another relay, whose deletion our relay's record cannot prove", async () => {
+    const message = signed(generateSecretKey(), { kind: 9, tags: [["h", SPACE]], content: "never on our relay" });
+    await listEverywhere(message.id);
+    await db.update(spaces).set({ hostRelay: "wss://their.relay" }).where(eq(spaces.id, SPACE));
+    const stranger = generateSecretKey();
+    await relayDeleted(message.id, getPublicKey(stranger));
+    await processEvent(signed(stranger, { kind: 5, tags: [["e", message.id]] }), own);
+    expect((await listedIn(message.id)).pins).toBe(1);
+  });
+
+  it("does not take the record over a search doc that names another author", async () => {
+    const note = signed(generateSecretKey(), { kind: 1, content: "indexed" });
+    await processEvent(note, own);
+    await listEverywhere(note.id);
+    const stranger = generateSecretKey();
+    await relayDeleted(note.id, getPublicKey(stranger));
+    await processEvent(signed(stranger, { kind: 5, tags: [["e", note.id]] }), own);
+    expect(await listedIn(note.id)).toEqual(LISTED);
   });
 
   it("clears nothing for a target whose author it cannot show", async () => {

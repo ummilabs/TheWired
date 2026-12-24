@@ -956,8 +956,7 @@ async function indexProposal(event: NostrEvent) {
  * The author of a kind 5's `e` target, from the two places that can still
  * say. The relay hard-deletes the target before it broadcasts the kind 5, so
  * relay.events usually no longer has the row; a public event's search doc
- * carries its author too. Undefined when neither knows the event: the
- * sender's word alone proves nothing, and that target is left as it is.
+ * carries its author too. Undefined when neither knows the event.
  */
 async function deletionTargetAuthor(targetId: string): Promise<string | undefined> {
   try {
@@ -973,6 +972,24 @@ async function deletionTargetAuthor(targetId: string): Promise<string | undefine
     return doc?.pubkey;
   } catch {
     return undefined; // no such doc
+  }
+}
+
+/**
+ * Did the relay record `targetId` as deleted by `sender`? It does so for the
+ * sender's own events and for ids it does not hold, never for an event it
+ * holds from someone else. So for whatever our relay held this proves the
+ * author (a space message is in no search index, and this is the only trace
+ * left of one); for an event that lives on another relay it proves nothing.
+ */
+async function relayRecordedDeletion(targetId: string, sender: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.deleted_events WHERE event_id = ${targetId} AND pubkey = ${sender} LIMIT 1`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    return false; // relay schema unavailable
   }
 }
 
@@ -1008,13 +1025,19 @@ async function indexedAddressEventIds(
  * Take deleted events out of the stores that list events by id: pinned
  * messages, the trending snapshots and every cached personalized feed. Each
  * is attempted even when another fails; none may stop the deletion.
+ *
+ * `recorded` ids rest on relayRecordedDeletion alone. Trending and the feeds
+ * list only what our relay held; a pin can also be of a message on a space's
+ * own relay, so those ids are unpinned only in spaces our relay hosts.
  */
-async function clearDeletedEventReferences(deletion: NostrEvent, eventIds: string[]) {
-  if (eventIds.length === 0) return;
+async function clearDeletedEventReferences(deletion: NostrEvent, proven: string[], recorded: string[]) {
+  const all = [...proven, ...recorded];
+  if (all.length === 0) return;
   const results = await Promise.allSettled([
-    contentService.unpinEvents(eventIds),
-    feedService.removeFromTrending(eventIds),
-    feedService.removeFromPersonalizedFeeds(eventIds),
+    contentService.unpinEvents(proven),
+    contentService.unpinEventsOnOwnRelay(recorded),
+    feedService.removeFromTrending(all),
+    feedService.removeFromPersonalizedFeeds(all),
   ]);
   for (const result of results) {
     if (result.status === "fulfilled") continue;
@@ -1035,6 +1058,7 @@ async function processDeletion(event: NostrEvent) {
   // an `a` tag, by deletionTargetAuthor for an `e` tag. Their references are
   // cleared once, after every tag is read.
   const deletedIds = new Set<string>();
+  const recordedIds = new Set<string>();
   // d-tags of the deleted addresses whose events live in the `events` index.
   const searchableAddresses = new Map<number, Set<string>>();
 
@@ -1104,7 +1128,9 @@ async function processDeletion(event: NostrEvent) {
   }
 
   for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
-    if ((await deletionTargetAuthor(tag[1])) !== event.pubkey) continue;
+    const author = await deletionTargetAuthor(tag[1]);
+    if (author === undefined && (await relayRecordedDeletion(tag[1], event.pubkey))) recordedIds.add(tag[1]);
+    if (author !== event.pubkey) continue;
     deletedIds.add(tag[1]);
     try {
       await ms.index("events").deleteDocument(tag[1]);
@@ -1113,7 +1139,7 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  await clearDeletedEventReferences(event, [...deletedIds]);
+  await clearDeletedEventReferences(event, [...deletedIds], [...recordedIds]);
 }
 
 const HEX64_RE = /^[0-9a-f]{64}$/;
