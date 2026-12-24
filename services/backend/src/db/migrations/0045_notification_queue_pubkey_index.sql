@@ -1,3 +1,4 @@
+-- migrate:no-transaction
 -- Every push counts its account's unread rows for the badge
 -- (WHERE pubkey = $1 AND created_at > $2). The queue keeps a week of rows and
 -- had no index on pubkey, so each count read the whole table.
