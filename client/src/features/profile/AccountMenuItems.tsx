@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Ban, Copy, Eye, EyeOff, Flag, VolumeX } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { persistCurrentFeedPrefs } from "@/features/friends/feedPrefsPersistence";
+import { copyToClipboard } from "@/lib/clipboard";
 import { selectMuteRules } from "@/lib/content/muted";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { hideAccount, unhideAccount } from "@/store/slices/feedPrefsSlice";
@@ -32,10 +33,7 @@ export function AccountMenuItems({ pubkey, onClose, onLeave = onClose }: Account
   return (
     <>
       <button
-        onClick={() => {
-          void navigator.clipboard.writeText(npubEncode(pubkey));
-          setCopied(true);
-        }}
+        onClick={() => void copyToClipboard(npubEncode(pubkey)).then(setCopied)}
         className={MENU_ITEM}
       >
         <Copy size={13} />

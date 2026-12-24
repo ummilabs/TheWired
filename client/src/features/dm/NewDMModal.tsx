@@ -330,11 +330,12 @@ const SearchResultItem = memo(function SearchResultItem({
   );
 });
 
-/* ── Person item (fetches profile by pubkey) ── */
+/* ── Recent conversation ── */
 function RecentItem({ contact, ...rest }: { contact: DMContact; selected?: boolean; onClick: () => void }) {
   return <PersonItem {...rest} pubkey={contact.pubkey} subtitle={useLastMessagePreview(contact)} />;
 }
 
+/* ── Person item (fetches profile by pubkey) ── */
 const PersonItem = memo(function PersonItem({
   pubkey,
   subtitle,

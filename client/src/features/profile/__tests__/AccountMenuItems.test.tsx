@@ -1,6 +1,6 @@
 /** The part of an account's "…" menu that the popover card and the profile page share. */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { npubEncode } from "nostr-tools/nip19";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
@@ -65,13 +65,16 @@ describe("AccountMenuItems", () => {
     expect(onLeave).toHaveBeenCalledTimes(1);
   });
 
-  it("copies the key and says so", () => {
-    const writeText = vi.fn(async () => {});
+  it("copies the key, and says so once it is copied", async () => {
+    const writeText = vi.fn().mockRejectedValueOnce(new Error("not allowed")).mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const { click, onClose } = open();
     click("Copy Public Key");
-    expect(writeText).toHaveBeenCalledWith(npubEncode(ADA));
-    expect(screen.getByRole("button", { name: "Copied!" })).toBeTruthy();
+    await act(async () => {});
+    expect(screen.queryByRole("button", { name: "Copied!" })).toBeNull();
+    click("Copy Public Key");
+    expect(await screen.findByRole("button", { name: "Copied!" })).toBeTruthy();
+    expect(writeText).toHaveBeenLastCalledWith(npubEncode(ADA));
     expect(onClose).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
