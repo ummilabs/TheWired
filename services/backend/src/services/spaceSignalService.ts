@@ -14,8 +14,10 @@
  *   content ""
  *
  * It carries NO data — only "this space's <what> changed". Clients treat it
- * as a refetch hint and go back to REST, which stays the authority; a forged
- * nudge can at worst cause one extra fetch (clients debounce per space).
+ * as a refetch hint and go back to REST, which stays the authority: for
+ * "deleted" too, they ask before they take a space down. The relay accepts
+ * this kind from the keys in its RELAY_INGEST_PUBKEYS only, and passes it on
+ * to the members of the space only.
  *
  * The `d` tag (not `h`) is deliberate: the relay's membership gate rejects
  * any `h`-tagged publish from a non-member, and the ingest identity is a

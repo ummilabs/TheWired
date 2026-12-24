@@ -814,6 +814,28 @@ async function spaceModeOf(spaceId: string): Promise<string | null> {
   return space?.spaceMode ?? null;
 }
 
+/** Is this person in the relay's own group right now? */
+async function inRelayGroup(groupId: string, pubkey: string): Promise<boolean> {
+  const rows = (await db.execute(
+    sql`SELECT 1 FROM relay.group_members WHERE group_id = ${groupId} AND pubkey = ${pubkey}`,
+  )) as unknown as unknown[];
+  return rows.length > 0;
+}
+
+/** Did this person join the space after the relay took their leave request?
+ *  Both times are the server's own, so nobody's clock matters. */
+async function joinedSince(request: NostrEvent, spaceId: string): Promise<boolean> {
+  const rows = (await db.execute(
+    sql`SELECT 1 FROM app.space_members m JOIN relay.events e ON e.id = ${request.id}
+         WHERE m.space_id = ${spaceId} AND m.pubkey = ${request.pubkey} AND m.joined_at > e.first_seen`,
+  )) as unknown as unknown[];
+  return rows.length > 0;
+}
+
+// The ingester reads events again after a restart, from its last cursor or,
+// without one, from the beginning. A join or a leave that comes back must not
+// undo what the person did since, so both handlers ask how things stand now.
+
 async function indexJoin(event: NostrEvent) {
   const spaceId = getTagValue(event, "h");
   if (!spaceId) return;
@@ -824,6 +846,8 @@ async function indexJoin(event: NostrEvent) {
   // mirror into.
   if ((await spaceModeOf(spaceId)) !== "nip29") return;
 
+  // The relay decides: in a closed group a request waits for an admin.
+  if (!(await inRelayGroup(spaceId, event.pubkey))) return;
   await db.insert(spaceMembers).values({ spaceId, pubkey: event.pubkey }).onConflictDoNothing();
 }
 
@@ -834,6 +858,7 @@ async function indexLeave(event: NostrEvent) {
   const mode = await spaceModeOf(spaceId);
   if (mode === null) return;
   if (mode !== "nip29") {
+    if (await joinedSince(event, spaceId)) return;
     // Same rules as DELETE /spaces/:id/members/me: the last admin stays,
     // a departing creator hands over ownership, the counter is recounted.
     const result = await leaveSpace(spaceId, event.pubkey);
@@ -845,6 +870,7 @@ async function indexLeave(event: NostrEvent) {
     return;
   }
 
+  if (await inRelayGroup(spaceId, event.pubkey)) return;
   await db
     .delete(spaceMembers)
     .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, event.pubkey)));

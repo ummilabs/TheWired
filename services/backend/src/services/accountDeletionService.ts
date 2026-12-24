@@ -197,6 +197,7 @@ const STEPS: Array<[string, StepFn]> = [
       n += await affected(sql`DELETE FROM app.scheduled_messages WHERE scheduled_by = ${pk}`);
       n += await affected(sql`DELETE FROM relay.group_members WHERE pubkey = ${pk}`);
       n += await affected(sql`DELETE FROM relay.group_roles WHERE pubkey = ${pk}`);
+      n += await affected(sql`DELETE FROM relay.group_member_changes WHERE pubkey = ${pk}`);
       return n;
     },
   ],
