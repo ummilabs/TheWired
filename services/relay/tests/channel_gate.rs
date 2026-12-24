@@ -334,6 +334,11 @@ mod live {
 
     /// Connect, AUTH as `who`, and open a live `#h` subscription `sub`.
     async fn reader(url: &str, who: &TestIdentity, sub: &str) -> (Tx, Rx) {
+        reader_of(url, who, sub, &[serde_json::json!({ "#h": [SPACE], "since": now() - 5 })]).await
+    }
+
+    /// The same with other filters.
+    async fn reader_of(url: &str, who: &TestIdentity, sub: &str, filters: &[serde_json::Value]) -> (Tx, Rx) {
         let (ws, _) = connect_async(url).await.expect("connect");
         let (mut tx, mut rx) = ws.split();
         let auth = read_until(&mut rx, |v| typ(v) == "AUTH", Duration::from_secs(5)).await.expect("AUTH challenge");
@@ -342,8 +347,9 @@ mod live {
         tx.send(Message::Text(format!(r#"["AUTH",{}]"#, serde_json::to_string(&ev).unwrap()).into())).await.unwrap();
         let ok = read_until(&mut rx, |v| typ(v) == "OK", Duration::from_secs(5)).await.expect("OK for AUTH");
         assert_eq!(ok[2].as_bool(), Some(true), "AUTH rejected: {ok}");
-        let filter = serde_json::json!({ "#h": [SPACE], "since": now() - 5 });
-        tx.send(Message::Text(serde_json::json!(["REQ", sub, filter]).to_string().into())).await.unwrap();
+        let mut req = vec![serde_json::json!("REQ"), serde_json::json!(sub)];
+        req.extend_from_slice(filters);
+        tx.send(Message::Text(serde_json::Value::from(req).to_string().into())).await.unwrap();
         read_until(&mut rx, |v| typ(v) == "EOSE", Duration::from_secs(5)).await.expect("EOSE");
         (tx, rx)
     }
@@ -487,5 +493,77 @@ mod live {
         let general = chat(&w.author, GENERAL, "general, later");
         publish(&mut a_tx, &mut a_rx, &general).await;
         assert_eq!(next_live(&mut n_rx, "n").await.as_deref(), Some(general.id.as_str()));
+    }
+
+    /// A join or a removal in a relay group counts from the next event on. The
+    /// socket's space view is otherwise re-read only every 30 s, and nothing
+    /// tells it about these groups: the backend's nudge is for its own spaces.
+    #[tokio::test]
+    async fn joining_and_being_removed_from_a_relay_group_count_at_once() {
+        const GROUP: &str = "cg-native";
+        let _serial = SERIAL.lock().await;
+        let w = world(pool_or_skip!()).await;
+        let url = boot(w.pool.clone(), &TestIdentity::from_seed(0x6f).pubkey).await;
+        let (admin, guest) = (TestIdentity::from_seed(0x69), TestIdentity::from_seed(0x6a));
+        // The guest also follows the admin's public notes: they mark the end
+        // of what a step can have sent, so nothing has to wait for silence.
+        let filters = [
+            serde_json::json!({ "#h": [GROUP], "since": now() - 5 }),
+            serde_json::json!({ "kinds": [1], "authors": [admin.pubkey] }),
+        ];
+        let (mut a_tx, mut a_rx) = reader_of(&url, &admin, "a", &filters).await;
+        let (mut g_tx, mut g_rx) = reader_of(&url, &guest, "g", &filters).await;
+        let h = |extra: &[&str]| {
+            let mut tags = vec![vec!["h".to_string(), GROUP.to_string()]];
+            if !extra.is_empty() {
+                tags.push(extra.iter().map(|x| x.to_string()).collect());
+            }
+            tags
+        };
+        let say = |text: &str| sign_event(&admin, 9, h(&[]), text, now());
+        /// What the guest was sent up to the marker, as (id, kind).
+        async fn sent_until(rx: &mut Rx, marker: &str) -> Vec<(String, i64)> {
+            let mut out = Vec::new();
+            loop {
+                let v = read_until(rx, |v| typ(v) == "EVENT", Duration::from_secs(5)).await.expect("the marker");
+                let id = v[2]["id"].as_str().unwrap().to_string();
+                if id == marker {
+                    return out;
+                }
+                out.push((id, v[2]["kind"].as_i64().unwrap()));
+            }
+        }
+        let kinds = |sent: &[(String, i64)]| sent.iter().map(|(_, k)| *k).collect::<Vec<_>>();
+
+        publish(&mut a_tx, &mut a_rx, &sign_event(&admin, 9007, h(&[]), "group", now())).await;
+        sqlx::query("UPDATE relay.groups SET is_private = true WHERE group_id = $1")
+            .bind(GROUP)
+            .execute(&w.pool)
+            .await
+            .unwrap();
+
+        // Before: nothing of it. This also makes the socket read its view.
+        publish(&mut a_tx, &mut a_rx, &say("members only")).await;
+        let mark = sign_event(&admin, 1, vec![], "one", now());
+        publish(&mut a_tx, &mut a_rx, &mark).await;
+        assert!(!kinds(&sent_until(&mut g_rx, &mark.id).await).contains(&9), "someone outside got a group message");
+
+        // They join: the member list that names them, and the next message.
+        publish(&mut g_tx, &mut g_rx, &sign_event(&guest, 9021, h(&[]), "", now())).await;
+        let hello = say("hello");
+        publish(&mut a_tx, &mut a_rx, &hello).await;
+        let mark = sign_event(&admin, 1, vec![], "two", now());
+        publish(&mut a_tx, &mut a_rx, &mark).await;
+        let sent = sent_until(&mut g_rx, &mark.id).await;
+        assert!(kinds(&sent).contains(&39002), "the new member list: {sent:?}");
+        assert!(sent.iter().any(|(id, _)| *id == hello.id), "the first message after joining: {sent:?}");
+
+        // They are removed: they are told so, and that is the last of it.
+        let removal = sign_event(&admin, 9001, h(&["p", &guest.pubkey]), "", now());
+        publish(&mut a_tx, &mut a_rx, &removal).await;
+        publish(&mut a_tx, &mut a_rx, &say("without them")).await;
+        let mark = sign_event(&admin, 1, vec![], "three", now());
+        publish(&mut a_tx, &mut a_rx, &mark).await;
+        assert_eq!(sent_until(&mut g_rx, &mark.id).await, vec![(removal.id.clone(), 9001)]);
     }
 }

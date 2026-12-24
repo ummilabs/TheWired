@@ -189,9 +189,15 @@ describe("a ban", () => {
   it("lifting one that isn't there is no action", async () => {
     expect((await mod("DELETE", `bans/${ZARA.pubkey}`, LUNA)).statusCode).toBe(200);
     expect(await entries("unban")).toEqual([]);
-    await ban(LUNA);
-    await mod("DELETE", `bans/${ZARA.pubkey}`, DECKARD);
-    expect(await entries("unban")).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, details: null }]);
+    // Neither is one that is over: its row can still be there.
+    await ban(LUNA, { durationSeconds: DAY });
+    await db.update(bans).set({ expiresAt: now() - 1 }).where(eq(bans.pubkey, ZARA.pubkey));
+    expect((await mod("DELETE", `bans/${ZARA.pubkey}`, DECKARD)).statusCode).toBe(200);
+    expect(await entries("unban")).toEqual([]);
+
+    await ban(DECKARD);
+    await mod("DELETE", `bans/${ZARA.pubkey}`, LUNA);
+    expect(await entries("unban")).toEqual([{ actor: LUNA.pubkey, target: ZARA.pubkey, details: null }]);
   });
 
   it("holds against a membership row a racing join left behind", async () => {
@@ -311,14 +317,17 @@ describe("a mute", () => {
 
   it("is lifted only by someone who could have given it", async () => {
     await roleService.assignRole(SPACE, MARCUS.pubkey, modRole);
-    const { id } = (await mute(LUNA, {}, DECKARD)).json().data;
-    // A moderator of the same rank would free any other from any mute.
-    expect((await mod("DELETE", `mutes/${id}`, MARCUS)).statusCode).toBe(403);
+    const admin = (await roleService.listRoles(SPACE)).find((r) => r.isAdmin)!;
+    for (const u of [SAGE, ZARA]) await roleService.assignRole(SPACE, u.pubkey, admin.id);
+    const { id } = (await mute(ZARA, {}, DECKARD)).json().data;
+    // A moderator of the same rank would free any other from any mute, whoever
+    // gave it: even once that person is no longer above them.
+    await db.delete(memberRoles).where(and(eq(memberRoles.pubkey, ZARA.pubkey), eq(memberRoles.roleId, admin.id)));
+    const res = await mod("DELETE", `mutes/${id}`, MARCUS);
+    expect([res.statusCode, res.json().code]).toEqual([403, "FORBIDDEN"]);
     expect((await standing(DECKARD)).mutes).toHaveLength(1);
     expect(await entries("unmute")).toEqual([]);
 
-    const admin = (await roleService.listRoles(SPACE)).find((r) => r.isAdmin)!;
-    await roleService.assignRole(SPACE, SAGE.pubkey, admin.id);
     expect((await mod("DELETE", `mutes/${id}`, SAGE)).statusCode).toBe(200);
     expect((await standing(DECKARD)).mutes).toEqual([]);
   });
@@ -568,6 +577,86 @@ describe("a ban and a kick at the same moment", () => {
       expect(answers.map((r) => r.statusCode)).toEqual([200, 200, 200]);
       expect(await isMember(ZARA)).toBe(false);
     }
+  });
+});
+
+describe("what someone above you decided", () => {
+  const lift = (who: Who, target: Who = ZARA) => mod("DELETE", `bans/${target.pubkey}`, who);
+  const refused = async (res: Awaited<ReturnType<typeof ban>>, what: string) => {
+    expect([res.statusCode, res.json().code], what).toEqual([403, "DECIDED_ABOVE"]);
+    expect(res.json().error, what).toMatch(/above you/);
+  };
+  let boss = "";
+  beforeEach(async () => {
+    boss = (await roleService.listRoles(SPACE)).find((r) => r.isAdmin)!.id;
+    await roleService.assignRole(SPACE, SAGE.pubkey, boss);
+    await roleService.assignRole(SPACE, MARCUS.pubkey, modRole);
+  });
+
+  it("a ban by the creator or an admin is neither lifted nor cut short by a moderator", async () => {
+    for (const above of [LUNA, SAGE]) {
+      expect((await ban(above, { reason: "for good" })).statusCode).toBe(200);
+      await refused(await lift(DECKARD), "lift");
+      await refused(await ban(DECKARD, { durationSeconds: 1 }), "cut short");
+      await refused(await ban(DECKARD, { reason: "mine now" }), "take over");
+      const [row] = (await mod("GET", "bans", LUNA)).json().data;
+      expect(row).toMatchObject({ bannedBy: above.pubkey, reason: "for good", expiresAt: null });
+      expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).json().code).toBe("BANNED");
+      // The creator can undo anyone's.
+      expect((await lift(LUNA)).statusCode).toBe(200);
+    }
+    // A refusal is no action, so the log knows nothing of them.
+    expect((await entries("ban")).map((e) => e.actor)).toEqual([SAGE.pubkey, LUNA.pubkey]);
+    expect((await entries("unban")).map((e) => e.actor)).toEqual([LUNA.pubkey, LUNA.pubkey]);
+
+    // An admin is above a moderator, not above the creator.
+    await ban(LUNA);
+    await refused(await lift(SAGE), "an admin, the creator's");
+    await refused(await ban(SAGE, { durationSeconds: 1 }), "an admin, over the creator's");
+  });
+
+  it("their own, an equal's and a lower one's are theirs to change", async () => {
+    await ban(DECKARD);
+    expect((await ban(DECKARD, { durationSeconds: DAY })).statusCode).toBe(200);
+    expect((await ban(MARCUS, { durationSeconds: 2 * DAY })).statusCode).toBe(200);
+    expect((await lift(DECKARD)).statusCode).toBe(200);
+    await ban(DECKARD);
+    expect((await lift(SAGE)).statusCode).toBe(200);
+  });
+
+  it("holds only while they are above: not after they left or lost the role", async () => {
+    await ban(SAGE);
+    await refused(await lift(DECKARD), "while an admin");
+    await db.delete(memberRoles).where(and(eq(memberRoles.pubkey, SAGE.pubkey), eq(memberRoles.roleId, boss)));
+    expect((await lift(DECKARD)).statusCode).toBe(200);
+  });
+
+  it("a ban that is over holds nobody back", async () => {
+    await ban(LUNA, { durationSeconds: DAY });
+    await db.update(bans).set({ expiresAt: now() - 1 }).where(eq(bans.pubkey, ZARA.pubkey));
+    expect((await ban(DECKARD, { durationSeconds: DAY })).statusCode).toBe(200);
+    expect((await mod("GET", "bans", LUNA)).json().data[0].bannedBy).toBe(DECKARD.pubkey);
+  });
+
+  it("the same for a mute, where it was given", async () => {
+    const { id } = (await mute(LUNA, { durationSeconds: DAY })).json().data;
+    await refused(await mod("DELETE", `mutes/${id}`, DECKARD), "lift");
+    await refused(await mute(DECKARD, { durationSeconds: 1 }), "cut short");
+    // One in a channel is another place, and theirs to give and to lift.
+    const own = await mute(DECKARD, { channelId });
+    expect(own.statusCode).toBe(200);
+    expect((await mod("DELETE", `mutes/${own.json().data.id}`, MARCUS)).statusCode).toBe(200);
+    expect((await standing(ZARA)).mutes).toEqual([{ channelId: null, expiresAt: expect.any(Number) }]);
+
+    await db.update(timedMutes).set({ expiresAt: now() - 1 }).where(eq(timedMutes.id, id));
+    expect((await mute(DECKARD, { durationSeconds: 60 })).statusCode).toBe(200);
+  });
+
+  it("someone they muted can still be banned: that is a decision of its own", async () => {
+    await mute(LUNA, { durationSeconds: DAY });
+    expect((await ban(DECKARD)).statusCode).toBe(200);
+    expect((await lift(DECKARD)).statusCode).toBe(200);
+    expect((await standing(ZARA)).mutes).toHaveLength(1);
   });
 });
 

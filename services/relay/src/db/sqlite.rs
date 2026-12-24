@@ -605,11 +605,11 @@ fn push_visibility_gate(qb: &mut QueryBuilder<Sqlite>, ctx: &ReadCtx<'_>) {
 /// `"e."`).
 fn push_authed_gate(qb: &mut QueryBuilder<Sqlite>, pk: &str, table: &str, p: &str, all_spaces: bool) {
     let roles = access::sql_granting_roles();
-    let mention_kinds = access::sql_mention_kinds();
+    let can_grant = access::sql_p_tags_can_grant(p);
     qb.push(format!(" AND ({p}pubkey = "))
         .push_bind(pk.to_string())
         .push(format!(
-            " OR ({p}kind NOT IN ({mention_kinds}) AND {p}id IN (SELECT event_id FROM event_tags WHERE tag_name = 'p' AND tag_value = "
+            " OR ({can_grant} AND {p}id IN (SELECT event_id FROM event_tags WHERE tag_name = 'p' AND tag_value = "
         ))
         .push_bind(pk.to_string())
         .push(format!(

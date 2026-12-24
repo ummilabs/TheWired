@@ -363,9 +363,9 @@ message carries:
 Serialized rumor JSON MUST be ≤ 65535 bytes.
 
 **Sender** MUST: use the newest epoch held; put its own pubkey in the rumor; include
-`["h", spaceId]` in the rumor; add no other tags to the outer event (in particular no `p`: on
-our relay a `p` tag grants that pubkey read access to the event). NIP-40 `expiration` on the
-outer event is allowed.
+`["h", spaceId]` in the rumor; add no other tags to the outer event (in particular no `p`: it
+would show in the clear whom the message names). NIP-40 `expiration` on the outer event is
+allowed.
 
 **Receiver** MUST, failing closed at each step:
 

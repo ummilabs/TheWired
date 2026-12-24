@@ -22,9 +22,9 @@ use crate::server::AppState;
 /// How long the per-connection space view (memberships + channel limits,
 /// [`SpaceViewCache`]) is trusted before we re-query it. The publish-side gate
 /// (handler.rs) enforces membership authoritatively per-EVENT, so this cache
-/// only governs *receiving*. A 30 s
-/// staleness window means a kicked user keeps reading their old channels for
-/// at most 30 s before they're cut off, even if they hold an open WebSocket.
+/// only governs *receiving*. A 30 s staleness window means someone who was
+/// removed keeps receiving for at most 30 s; the events that announce it end
+/// the view at once ([`ends_space_caches`], [`moves_reader`]).
 /// Refresh is *lazy* — only triggered when an h-tagged event is about to be
 /// forwarded — so idle connections do not poll the DB.
 const MEMBERSHIP_TTL: Duration = Duration::from_secs(30);
@@ -106,6 +106,18 @@ fn ends_space_caches(state: &AppState, event: &Event, memberships: &HashSet<Stri
     event.kind == SPACE_CONFIG_CHANGED_KIND
         && state.config.is_ingest(&event.pubkey)
         && event.get_tag_values("d").iter().any(|d| memberships.contains(d))
+}
+
+/// Did this event put `reader` into a relay group or take them out of one
+/// (NIP-29: added, removed, joined, left)? The relay applies such an event
+/// before it broadcasts it, so the reader's space view is out of date from
+/// here on. The nudge above is for the backend's own spaces only.
+fn moves_reader(event: &Event, reader: Option<&str>) -> bool {
+    match (event.kind, reader) {
+        (9000 | 9001, Some(pk)) => event.get_tag_values("p").iter().any(|p| p == pk),
+        (9021 | 9022, Some(pk)) => event.pubkey == pk,
+        _ => false,
+    }
 }
 
 /// Maximum incoming WebSocket message size (128 KiB). Enforced at the upgrade
@@ -500,7 +512,7 @@ const CLOSE_HANDSHAKE_WAIT: Duration = Duration::from_secs(1);
 ///   1. Public events (no visibility, no h-tag) → visible to everyone.
 ///   2. Unauthenticated clients → never see protected events.
 ///   3. Author always sees own events.
-///   4. Explicit p-tagged collaborators always see the event.
+///   4. People an event is shared with by name see it (`nostr::access`).
 ///   5. h-tagged (space-scoped) events: visible if the authed pubkey is a
 ///      member of ANY listed space, per the cached set populated on AUTH from
 ///      `app.space_members`. Without this, members of a space never receive
@@ -807,10 +819,13 @@ pub async fn handle_connection(
                         if broadcast_rx.is_empty() {
                             last_kept_up_at = wrap_gate::unix_now();
                         }
-                        // The backend's nudge for one of the reader's spaces
-                        // ends their space view early.
+                        // The backend's nudge for one of the reader's spaces,
+                        // or their own move in or out of a relay group, ends
+                        // their space view early.
                         let memberships_now = space_view.known().map_or(&space_memberships, |(m, _)| m);
-                        if ends_space_caches(&state, &event, memberships_now) {
+                        if ends_space_caches(&state, &event, memberships_now)
+                            || moves_reader(&event, authed_pubkey.as_deref())
+                        {
                             space_view.end();
                         }
                         let ctx = handler::read_ctx(&state, &authed_pubkey);
@@ -1023,6 +1038,25 @@ mod tests {
         let chat = event_with(9, "alice", tags());
         assert!(!is_event_visible_to(&chat, &Some("bob".into()), &empty_set()));
         assert!(is_event_visible_to(&chat, &Some("bob".into()), &set_with(&["space_x"])));
+    }
+
+    /// Being added, removed, joining and leaving move one person: the one named
+    /// in the first two, the author of the last two.
+    #[test]
+    fn a_membership_event_moves_only_the_person_it_is_about() {
+        for kind in [9000, 9001] {
+            let evt = event_with(kind, "admin", vec![vec!["h".into(), "g".into()], vec!["p".into(), "bob".into()]]);
+            let moved = ["bob", "admin", "carol"].map(|pk| moves_reader(&evt, Some(pk)));
+            assert_eq!(moved, [true, false, false], "kind {kind}");
+        }
+        for kind in [9021, 9022] {
+            let evt = event_with(kind, "bob", vec![vec!["h".into(), "g".into()], vec!["p".into(), "carol".into()]]);
+            let moved = ["bob", "carol"].map(|pk| moves_reader(&evt, Some(pk)));
+            assert_eq!(moved, [true, false], "kind {kind}");
+        }
+        let chat = event_with(9, "bob", vec![vec!["h".into(), "g".into()], vec!["p".into(), "bob".into()]]);
+        assert!(!moves_reader(&chat, Some("bob")));
+        assert!(!moves_reader(&event_with(9021, "bob", vec![]), None));
     }
 
     /// THE PHASE 2 FIX: h-tagged events reach members of the space via broadcast.

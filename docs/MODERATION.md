@@ -29,7 +29,8 @@ still in), a **kick** (out, free to return), a **timed ban** (out for a while), 
 for the platform a **shadow** (posting to nobody).
 
 A second ban on the same person replaces the first, so a ban can be made shorter
-or longer. The same goes for a mute in the same place.
+or longer. The same goes for a mute in the same place. Not by someone below the
+person who made the first one, though (see [Who may act](#who-may-act)).
 
 ## Space moderation
 
@@ -44,9 +45,14 @@ Two conditions, both checked by the server on every request:
    role. Nobody acts on the creator, on an equal, or on themselves. The creator
    acts on everyone. Lifting a mute counts as acting on someone.
 
-Two actions go by the permission alone. Deleting a message is about the message,
-whoever wrote it. Lifting a ban has no rank to compare: someone who is banned
-holds no role, so whoever may ban may also lift a ban, whoever made it.
+**What someone above you decided stays.** A ban or a mute is lifted or replaced
+only by the person who made it, by an equal of theirs or by someone above them.
+The rank of the target can't settle this, because someone who is banned holds no
+role. It goes by the roles of today: whoever left the space or lost their role
+stands above nobody. The refusal is `403 DECIDED_ABOVE`.
+
+One action goes by the permission alone: deleting a message is about the message,
+whoever wrote it.
 
 Roles are ordered by `position` (0 is the top). The default Member role is always
 last, and a new role is placed directly above it: a role below Member would
@@ -73,7 +79,7 @@ question, so a ban holds even while a membership row is still there.
 |---|---|---|
 | Publish to the relay | refused (`nostr/membership_gate.rs`) | refused, except kinds 5, 9022 and 1984 |
 | Read from the relay (REQ, search) | nothing of the space (`db/membership_source.rs`) | unchanged |
-| Live subscription already open | stops as soon as the backend's kind 20900 nudge clears the membership cache; 30 s at worst | unchanged |
+| Live subscription already open | stops with the backend's kind 20900 nudge, in a relay group with the removal itself (9001); 30 s at worst | unchanged |
 | A message that @mentions them | not served, no push | unchanged |
 | Relay join request (9021), being added (9000) | refused while banned | – |
 | Join, invite, own space list, member list, space API | refused or left out (banned); open again after a kick | reads open; anything that needs a permission is refused |
@@ -87,9 +93,10 @@ message it answers (`Posting` in `nostr/channel_gate.rs`). In an
 [encrypted space](./E2EE_SPACES.md) the server can't tell which channel a post is
 in, so there only a voice channel can be muted by itself.
 
-A `p` tag on a chat message, note, reaction, comment, media post or article says
-who is mentioned, not who may read it (`MENTION_KINDS` in `nostr/access.rs`,
-[MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md)).
+A `p` tag in a space says who is mentioned, answered or added, not who may read
+the event. Only a few kinds are shared by name, such as a track (`SHARED_KINDS` in
+`nostr/access.rs`, [MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md)). A removal is one of
+them, so that the person removed can tell.
 
 **Voice.** LiveKit checks a token only when someone joins, and a token stays good
 for its hour even after its holder was removed. So each action is applied to the

@@ -837,3 +837,59 @@ async fn tag_filters_match_the_live_matcher_on_both_backends() {
         }
     }
 }
+
+/// Who a `p` tag lets into a protected event: the live rule in memory
+/// (`nostr::access`) and the stored-query predicate of each backend have to
+/// give one answer. Bob is named by every event and is in none of the groups.
+#[tokio::test]
+async fn a_p_tag_lets_the_same_people_in_live_and_on_both_backends() {
+    use thewired_relay::nostr::access::is_visible_to;
+    let _serial = SERIAL.lock().await;
+    let alice = TestIdentity::from_seed(1);
+    let bob = TestIdentity::from_seed(2);
+
+    // Shared with people by name, so naming someone lets them in. Everything
+    // else in a space is for its members, whoever it names.
+    let shared = [4291, 9001, 30119, 31683, 33123];
+    let named_only = [
+        1, 6, 7, 9, 16, 20, 21, 22, 1018, 1063, 1068, 1111, 1222, 1244, 1311, 4290, 9000, 9021, 9022, 9735, 30023,
+        30311, 30312, 31685, 31686, 31922, 31923, 34235, 34236, 39001, 39002, 39999,
+    ];
+    let t = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut events = Vec::new();
+    let mut want = Vec::new();
+    for kind in shared.into_iter().chain(named_only) {
+        let by_name = shared.contains(&kind);
+        for (shape, scope, role, opens) in [
+            ("space", vec![t(&["h", "g-p"])], "", by_name),
+            ("space, with a role", vec![t(&["h", "g-p"])], "collaborator", by_name),
+            ("space, as a credit", vec![t(&["h", "g-p"])], "featured", false),
+            // Private means private to the people it names, whatever it is.
+            ("private", vec![t(&["visibility", "private"])], "", true),
+            ("private, in a space", vec![t(&["h", "g-p"]), t(&["visibility", "private"])], "", true),
+            ("private, as a credit", vec![t(&["visibility", "private"])], "featured", false),
+        ] {
+            let mut tags = scope;
+            tags.push(t(&["d", &format!("{kind} {shape}")]));
+            tags.push(t(&["p", &bob.pubkey, "", role]));
+            let event = sign_event(&alice, kind, tags, shape, 700);
+            want.push((kind, shape, opens));
+            assert_eq!(is_visible_to(&event, Some(&bob.pubkey), |_| false), opens, "live: kind {kind}, {shape}");
+            events.push(event);
+        }
+    }
+
+    let mut backends = vec![("SQLite", Db::Sqlite(sqlite::connect_memory().await.unwrap()))];
+    match common::setup_test_pool().await {
+        Ok(pool) => backends.push(("Postgres", Db::Pg(pool))),
+        Err(e) => eprintln!("⚠ skipping the Postgres arm of the p-tag test: {e}"),
+    }
+    for (name, db) in backends {
+        for (event, (kind, shape, opens)) in events.iter().zip(&want) {
+            assert!(db.store_event(event).await.unwrap(), "{name}: kind {kind}, {shape} not stored");
+            let by_id = filt(serde_json::json!({ "ids": [event.id] }));
+            let served = !db.query_events(&by_id, Some(&bob.pubkey)).await.unwrap().is_empty();
+            assert_eq!(served, *opens, "{name}: kind {kind}, {shape}");
+        }
+    }
+}

@@ -144,12 +144,14 @@ and media (`blobAccess.ts` `authorizeProtectedRef`):
 1. No valued `visibility` tag and no valued `h` tag → **public**, anyone.
 2. Anonymous (un-AUTHed / no NIP-98) → **denied**.
 3. The **author** → allowed.
-4. An **access-granting `p` tag** (role table below) → allowed, for every
-   protected shape — including a space-scoped release (a grant is how a
-   non-member is let into a space exclusive; WIR-76). Not on the conversation
-   kinds (`MENTION_KINDS` in `access.rs`: chat, notes, reactions, comments,
-   media posts, articles): there a `p` tag names who is mentioned or answered,
-   and mentioning someone in a space must not let them read it.
+4. An **access-granting `p` tag** (role table below) → allowed on an event with
+   a `visibility` tag, whatever its kind, and in a space on the kinds that are
+   shared by name (`SHARED_KINDS` in `access.rs`): the three releases (a grant is
+   how a non-member is let into a space exclusive; WIR-76), the key grant of an
+   encrypted space, and a removal. On every other kind in a space a `p` tag names
+   who is mentioned, answered or added, and mentioning someone must not let them
+   read it. The list says what is shared, so a kind nobody thought of stays with
+   the members; a new kind that is shared by name has to be added to it.
 5. Any valued `visibility` tag → **denied** (private is private even when it
    also carries `h`: a space never widens a private event to its members).
 6. `h` only → allowed iff the reader is a member of **any** listed space and,
