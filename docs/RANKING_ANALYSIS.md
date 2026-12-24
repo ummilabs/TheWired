@@ -62,8 +62,8 @@ Every number is in `lib/ranking/params.ts`. The rules behind them:
 - **A zap is what its payer signed**: the zap request inside the receipt names the payer and the post,
   its signature is checked, and it counts once, however many receipts carry it.
 - **Nobody fills a list.** An author has at most five posts in one. Their second post keeps 62% of
-  its points, the third 44%, and none less than 25%. On the music rails that are ordered by date,
-  three by one person come before the first ones of everybody else (`lib/ranking/rail.ts`).
+  its points, the third 44%, and none less than 25%. On the music rails, which are ordered by date,
+  what one person has beyond three goes to the end (`lib/ranking/rail.ts`).
 - **New posts fill up, and say so.** Below what people engaged with come the newest posts, marked
   `engaged: false`. The client puts those under "Recent", never under "Trending".
 - **Every pass reads what happened again** from `relay.events` and `app.music_play_listeners`. There

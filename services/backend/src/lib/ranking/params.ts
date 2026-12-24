@@ -60,6 +60,6 @@ export const SPACE_SCORE = {
   newness: { points: 50, scaleHours: 7 * 24, power: 1.5 },
 } as const;
 
-/** On a rail that is ordered by date: how many by one person come before the
- *  first ones of everybody else. */
+/** On a rail that is ordered by date: how many by one person keep their place.
+ *  What they have beyond that goes to the end. */
 export const RAIL_PER_PERSON = 3;
