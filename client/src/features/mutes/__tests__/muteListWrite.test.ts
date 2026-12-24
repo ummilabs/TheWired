@@ -100,7 +100,6 @@ vi.mock("@/lib/nostr/follow", () => ({ unfollowUser: vi.fn(async () => {}) }));
 
 import { store } from "@/store";
 import { login, logout, setFollowList, setMuteList, setRelayList, type MuteEntry } from "@/store/slices/identitySlice";
-import { clearAllNotifications } from "@/store/slices/notificationSlice";
 import { __forgetOwnListsForTest, takeOwnList } from "@/lib/nostr/ownLists";
 import { unfollowUser } from "@/lib/nostr/follow";
 import { adoptMuteList } from "../adoptMuteList";
@@ -137,8 +136,7 @@ beforeEach(() => {
   });
   __forgetOwnListsForTest();
   vi.mocked(unfollowUser).mockClear();
-  store.dispatch(logout());
-  store.dispatch(clearAllNotifications());
+  store.dispatch({ type: "store/RESET_ALL" });
   store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
   // The login looked for a relay list and found none.
   store.dispatch(setRelayList({ entries: [], createdAt: 1 }));
@@ -308,16 +306,22 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(open(h.published[0].content)).toEqual([["p", CAT]]);
   });
 
-  it("no relay takes the change: a mute goes, an unmute comes back", async () => {
+  it("no relay takes a mute: it goes again", async () => {
     takeAndShow((h.relayEvents = [muteList([["p", BEN]])])[0]);
     h.accept = false;
     expect(await setMuted("pubkey", ANA, true)).toBe(false);
     expect(values(shown())).toEqual([BEN]);
+    expect(told()).toHaveLength(1);
+  });
+
+  it("no relay takes an unmute: the entry comes back", async () => {
+    takeAndShow((h.relayEvents = [muteList([["p", BEN]])])[0]);
+    h.accept = false;
     const undo = setMuted("pubkey", BEN, false);
     expect(shown()).toEqual([]);
     expect(await undo).toBe(false);
     expect(values(shown())).toEqual([BEN]);
-    expect(told()).toHaveLength(2);
+    expect(told()).toHaveLength(1);
   });
 
   it("the signer says no", async () => {
