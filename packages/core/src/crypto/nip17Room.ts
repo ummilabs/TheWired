@@ -150,7 +150,9 @@ export function isGroupDM(unwrapped: RumorView): boolean {
   return participantsOf(unwrapped).length >= 3;
 }
 
-/** Resolve the room id of a received message (explicit `g` tag or derived). */
+/** The room id the tags of a message give (explicit `g` tag or derived). That
+ *  is what the sender says: which conversation the message belongs to is for
+ *  `placeDM` (nostr/dmConversation) to decide. */
 export function roomIdOf(unwrapped: RumorView): string {
   const g = unwrapped.tags.find((t) => t[0] === "g")?.[1];
   return g || roomKeyFromParticipants(participantsOf(unwrapped));

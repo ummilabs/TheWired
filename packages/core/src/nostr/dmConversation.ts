@@ -1,0 +1,224 @@
+// Which conversation a direct message belongs to (docs/DM_WIRE_CONTRACT.md §4).
+//
+// The seal proves who sent a message. Everything else is the sender's word: the
+// people its `p` tags name, and the room its `g` tag names. The functions here
+// say how far each of these counts, so that every app files a message in the
+// same place. They keep nothing themselves: the caller hands in the rooms it
+// knows, and saves the room it gets back together with the message.
+
+import type { UnwrappedDM } from "../crypto/giftWrap";
+import { roomKeyFromParticipants } from "../crypto/nip17Room";
+
+const KEY_RE = /^[0-9a-f]{64}$/;
+
+/** The most people a room has besides me. Each message is encrypted and sent
+ *  once for every one of them; NIP-17 advises against larger groups. */
+export const MAX_ROOM_OTHERS = 10;
+
+/** What an app keeps about a conversation of several people. */
+export interface DMRoom {
+  /** Everybody but me. This list says who may write here and who gets an
+   *  answer, not the last message. */
+  participants: string[];
+  subject?: string;
+  /** The date of the message `subject` came with. */
+  subjectAt?: number;
+  /** The date of the oldest message. */
+  openedAt?: number;
+  /** For each person the oldest message that names them, and who sent it.
+   *  Absent for people who were noted before this was. */
+  since?: Record<string, { at: number; by: string }>;
+  /** Everybody but me who has written here. Absent when nobody kept track. */
+  writers?: string[];
+}
+
+/** The room that goes by this id. Ids are other people's strings, so only an
+ *  entry of the record itself counts. */
+export function roomOf(rooms: Readonly<Record<string, DMRoom>>, id: string): DMRoom | undefined {
+  return Object.prototype.hasOwnProperty.call(rooms, id) ? rooms[id] : undefined;
+}
+
+/** The people whose keys an id is made of (`roomKeyFromParticipants`), me
+ *  included; null for an id that is not made of keys. */
+export function groupMembers(id: string): string[] | null {
+  const keys = id.split(",");
+  return keys.length > 1 && keys.every((key) => KEY_RE.test(key)) ? keys : null;
+}
+
+/** What a message says about where it belongs. */
+export interface DMAddress {
+  me: string;
+  /** The key that signed the seal. */
+  sender: string;
+  /** Its `p` tags. The sender may be among them. */
+  named: readonly string[];
+  /** Its `g` tag. */
+  roomTag?: string;
+}
+
+/** The address an opened message carries. */
+export function addressOf(dm: Pick<UnwrappedDM, "sender" | "tags">, me: string): DMAddress {
+  const values = (name: string) => dm.tags.filter((t) => t[0] === name && t[1]).map((t) => t[1]);
+  return { me, sender: dm.sender, named: values("p"), roomTag: values("g")[0] };
+}
+
+export type DMPlace =
+  /** The chat with one person. `claims` is the room the message named although
+   *  its sender is not in it: it moves there once a member names them. */
+  | { kind: "person"; id: string; claims?: string }
+  /** `names`: the people this message shows in the room, except me. */
+  | { kind: "room"; id: string; names: string[] };
+
+/**
+ * Where a message belongs.
+ *
+ *  - It names nobody but me, or not even me: the chat with its sender. One of
+ *    mine that names one person: the chat with that person.
+ *  - It names several people: the room of exactly these people. The id is made
+ *    of their keys, so a `g` tag can only repeat it.
+ *  - It names several people and a random id. A room I know by that id takes
+ *    what its members and I write; from anybody else it is a chat with them. An
+ *    id I do not know opens a room, unless it is somebody's key.
+ *
+ * `isPerson` tells whether an id is known to be somebody's key. A random id
+ * looks just like one, so nothing in the id itself can tell.
+ */
+export function placeDM(
+  msg: DMAddress,
+  rooms: Readonly<Record<string, DMRoom>>,
+  isPerson: (id: string) => boolean,
+): DMPlace {
+  const { me } = msg;
+  const sender = msg.sender.toLowerCase();
+  const mine = sender === me;
+  const named = msg.named.map((p) => String(p).toLowerCase()).filter((p) => KEY_RE.test(p));
+  if (!mine && !named.includes(me)) return { kind: "person", id: sender };
+
+  const names = [...new Set([sender, ...named])].filter((p) => p !== me);
+  if (names.length < 2) {
+    const id = names[0] ?? me;
+    // An answer in a room used to be addressed to the room's id. It says
+    // nothing about who is in there.
+    return mine && roomOf(rooms, id) ? { kind: "room", id, names: [] } : { kind: "person", id };
+  }
+
+  const tag = msg.roomTag && KEY_RE.test(msg.roomTag) ? msg.roomTag : undefined;
+  const room = tag && roomOf(rooms, tag);
+  if (tag && room) {
+    return mine || room.participants.includes(sender)
+      ? { kind: "room", id: tag, names }
+      : { kind: "person", id: sender, claims: tag };
+  }
+  if (!mine && names.length > MAX_ROOM_OTHERS) return { kind: "person", id: sender };
+  const opens = tag && tag !== me && !names.includes(tag) && !isPerson(tag);
+  return { kind: "room", id: opens ? tag : roomKeyFromParticipants([me, ...names]), names };
+}
+
+/** A message in a room, as far as it says something about the room. */
+export interface DMRoomMessage {
+  me: string;
+  /** Who sent it. */
+  by: string;
+  /** Whom it shows in the room (`DMPlace.names`). */
+  names: readonly string[];
+  subject?: string;
+  at: number;
+}
+
+/**
+ * The room after a message in it, or the room a message opens. It is the same
+ * object when the message tells nothing new.
+ *
+ * People only ever join: no message can put somebody out. What is kept is the
+ * oldest or the newest date seen, never the last arrival, so the order in which
+ * messages come in makes no difference.
+ */
+export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom {
+  const { me, by, names, subject, at } = msg;
+  const participants = [...(room?.participants ?? [])];
+  const since = { ...room?.since };
+  let news = !room;
+
+  for (const who of names) {
+    const first = since[who];
+    if (!participants.includes(who)) {
+      // Somebody else cannot make a room so large that I could not answer in it.
+      if (by !== me && participants.length >= MAX_ROOM_OTHERS) continue;
+      participants.push(who);
+    } else if (
+      !first ||
+      at > first.at ||
+      // The message that brought somebody in and their first one can be of the
+      // same second. Then it was the other person who brought them in.
+      (at === first.at && (first.by !== who || by === who))
+    ) {
+      continue;
+    }
+    since[who] = { at, by };
+    news = true;
+  }
+
+  const next: DMRoom = { ...room, participants, since, openedAt: Math.min(room?.openedAt ?? at, at) };
+  const writers = room ? room.writers : [];
+  if (writers && by !== me && !writers.includes(by)) {
+    next.writers = [...writers, by];
+    news = true;
+  } else if (writers) {
+    next.writers = writers;
+  }
+  if (subject && at >= (room?.subjectAt ?? 0) && (subject !== room?.subject || at !== room?.subjectAt)) {
+    next.subject = subject;
+    next.subjectAt = at;
+    news = true;
+  }
+  return room && !news && next.openedAt === room.openedAt ? room : next;
+}
+
+/** Somebody brought people into a room that was there already. */
+export interface DMRoomAdded {
+  at: number;
+  by: string;
+  who: string[];
+}
+
+/** Who joined a room later, oldest first. Whoever the oldest message names was
+ *  there from the start, and whoever wrote before anybody named them joined
+ *  without our seeing how. */
+export function addedLater(room: DMRoom): DMRoomAdded[] {
+  const added: DMRoomAdded[] = [];
+  for (const [who, { at, by }] of Object.entries(room.since ?? {})) {
+    if (by === who || at <= (room.openedAt ?? Infinity)) continue;
+    const same = added.find((a) => a.at === at && a.by === by);
+    if (same) same.who.push(who);
+    else added.push({ at, by, who: [who] });
+  }
+  return added.sort((a, b) => a.at - b.at);
+}
+
+/** How far ahead of ours another clock may be, in seconds. */
+export const CLOCK_SLACK_SEC = 120;
+/** Messages that arrived within this time of each other may be one backlog. */
+const BACKLOG_SEC = 600;
+
+/**
+ * The date a message is sorted by. That is the date it carries, unless this is
+ * further ahead than clocks differ: then it is the time it arrived, or it would
+ * stay below everything that is written after it.
+ *
+ * When it is our own clock that is slow, a whole backlog can be ahead, and the
+ * newest message of it comes first. So a message never goes below one that is
+ * `here` already and was sent after it. Among equal dates `sentAt`, the date a
+ * message came with, decides.
+ */
+export function sortDate(
+  sentAt: number,
+  now: number,
+  here: readonly { createdAt: number; sentAt?: number }[],
+): number {
+  if (sentAt >= 0 && sentAt <= now + CLOCK_SLACK_SEC) return sentAt;
+  let at = now;
+  for (const m of here) {
+    if (m.sentAt !== undefined && m.sentAt > sentAt && m.createdAt > now - BACKLOG_SEC) at = Math.min(at, m.createdAt);
+  }
+  return at;
+}
