@@ -20,7 +20,7 @@ use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 const SPACE: &str = "mod-space";
 const GENERAL: &str = "mod-general";
@@ -62,7 +62,8 @@ impl Conn {
     }
 
     async fn send(&mut self, relay: &Relay, msg: &str) -> Vec<serde_json::Value> {
-        handle_message(msg, &relay.state, &self.subs, &mut self.authed, &mut self.memberships, "c", &relay.tx)
+        let live = &relay.state.broadcast_tx;
+        handle_message(msg, &relay.state, &self.subs, &mut self.authed, &mut self.memberships, "c", live)
             .await
             .into_iter()
             .map(|r| serde_json::from_str(&r).expect("json frame"))
@@ -90,13 +91,12 @@ impl Conn {
 
 struct Relay {
     state: Arc<AppState>,
-    tx: broadcast::Sender<Event>,
     pool: PgPool,
 }
 
 fn relay(pool: PgPool) -> Relay {
-    let (state, tx) = make_app_state(pool.clone());
-    Relay { state, tx, pool }
+    let (state, _) = make_app_state(pool.clone());
+    Relay { state, pool }
 }
 
 /// A platform space with two chat channels (`general` is the default) and the
@@ -515,7 +515,7 @@ async fn a_shadowed_moderators_delete_is_seen_by_everyone() {
     assert!(as_bob.publish(&r, &spam).await.0);
     assert!(as_mia.publish(&r, &words).await.0);
 
-    let mut live = r.tx.subscribe();
+    let mut live = r.state.broadcast_tx.subscribe();
     let (ok, why) = as_mia.publish(&r, &remove).await;
     assert!(ok, "{why}");
     assert!(!stored(&r.pool, &spam.id).await);
