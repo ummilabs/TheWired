@@ -14,7 +14,21 @@
 //   reconnect → re-install our key locally and re-send it (a full LiveKit
 //               reconnect can reset the worker's current index).
 //
+// An envelope lives 45 s on the relay, so whoever is cut off from it for longer
+// misses what the others hand out meanwhile. Three rules make up for that
+// (docs/DM_WIRE_CONTRACT.md §2; other apps in the room follow the same ones):
+//
+//   gap       → our connection to the app relay is back after a long time:
+//               hand our key to everyone again.
+//   their key → answer with ours, unless we handed it to them just now. That is
+//               what brings the one who was away the keys of the others.
+//   no key    → a member's media cannot be decrypted, or their key has not come
+//               since they joined: hand them ours again, which they answer.
+//
 // Received envelopes are bound to THIS room and ordered per sender by `ts`.
+// An envelope proves who wrote it, not that they are in the room: anybody who
+// knows its name can write one. So an answer goes to nobody but `members`, the
+// people LiveKit lists at that moment.
 //
 // Members are LiveKit identities: `<pubkey>`, or `<pubkey>:<device>` for a person
 // here with more than one device (docs/VOICE_CONTRACT.md). Every device encrypts
@@ -59,6 +73,20 @@ export const PERIODIC_ROTATE_MS = 30 * 60 * 1000;
  *  mid-publish — seen live with the mobile app) no longer leaves a
  *  participant undecryptable until the next rotation. */
 export const RESEND_DELAY_MS = 3000;
+/** A key is answered with ours if the last we handed that person is older than
+ *  this. A younger one is still on the relay, where they read it when they are
+ *  back. It also ends the exchange: the other side has just handed out its own. */
+export const ANSWER_AFTER_MS = 40_000;
+/** How long after we last handed somebody our key we may do it again to get
+ *  theirs. Longer than ANSWER_AFTER_MS: before that they would not answer. */
+export const ASK_EVERY_MS = 45_000;
+/** ...and how often, until a key of theirs comes. */
+export const MAX_ASKS = 5;
+/** After a gap we wait a random part of this first: when the relay was
+ *  restarted, everyone in the room is back in the same moment. */
+export const GAP_SPREAD_MS = 2000;
+/** Decrypt errors this soon after a key came are about frames from before it. */
+export const KEY_SETTLE_MS = 2000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -71,6 +99,7 @@ export interface ChannelKeyDeps {
   send: (to: string, envelope: DMMediaKeyEnvelope) => Promise<void>;
   /** Injection points for tests. */
   random32?: () => Uint8Array;
+  random?: () => number;
   now?: () => number;
   warn?: (msg: string, data?: unknown) => void;
   info?: (msg: string, data?: unknown) => void;
@@ -79,6 +108,12 @@ export interface ChannelKeyDeps {
 interface KeySlot {
   idx: number;
   key: Uint8Array;
+}
+
+interface MissingKeys {
+  from: Set<string>;
+  asks: number;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** "own": what we sent to our own other device, read back. */
@@ -98,13 +133,23 @@ export class ChannelKeyManager {
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private readonly resendTimers = new Set<ReturnType<typeof setTimeout>>();
   private rotateQueued = false;
+  private gapTimer: ReturnType<typeof setTimeout> | null = null;
   /** Identities in the room, ours excepted. */
   private readonly members = new Set<string>();
-  private readonly lastTs = new Map<string, number>();
+  /** The newest envelope from each identity since it joined: its `ts`, and when
+   *  it came. */
+  private readonly lastFrom = new Map<string, { ts: number; at: number }>();
+  /** When we last handed our key to each person, or tried to. Per person, not
+   *  per device: all their devices read the same envelope. */
+  private readonly handed = new Map<string, { at: number; failed?: boolean }>();
+  /** People whose key we lack: for which of their devices, and how often we have
+   *  asked. */
+  private readonly missing = new Map<string, MissingKeys>();
   private disposed = false;
 
   private readonly myIdentity: string;
   private readonly random32: () => Uint8Array;
+  private readonly random: () => number;
   private readonly now: () => number;
   private readonly warn: (msg: string, data?: unknown) => void;
   private readonly info: (msg: string, data?: unknown) => void;
@@ -112,6 +157,7 @@ export class ChannelKeyManager {
   constructor(private readonly deps: ChannelKeyDeps) {
     this.myIdentity = voiceIdentity(deps.myPubkey, deps.myDevice);
     this.random32 = deps.random32 ?? defaultRandom32;
+    this.random = deps.random ?? Math.random;
     this.now = deps.now ?? (() => Date.now());
     this.warn = deps.warn ?? (() => {});
     this.info = deps.info ?? (() => {});
@@ -135,22 +181,26 @@ export class ChannelKeyManager {
     this.current = { idx: 0, key: this.random32() };
     await this.deps.sink.setSenderKey(this.myIdentity, this.current.key, 0);
     for (const m of initialMembers) if (this.isPeer(m)) this.members.add(m);
-    await this.sendTo([...this.members], this.currentKeys());
-    this.scheduleResend([...this.members]);
+    await this.handOver([...this.members]);
+    if (this.disposed) return;
+    for (const m of this.members) this.expectKey(m);
     this.periodicTimer = setInterval(() => this.scheduleRotate(), PERIODIC_ROTATE_MS);
   }
 
   async onParticipantJoined(identity: string): Promise<void> {
     if (this.disposed || !this.isPeer(identity)) return;
     this.members.add(identity);
-    await this.sendTo([identity], this.currentKeys());
-    this.scheduleResend([identity]);
+    await this.handOver([identity]);
+    this.expectKey(identity);
   }
 
   onParticipantLeft(identity: string): void {
     if (this.disposed) return;
     if (!this.members.delete(identity)) return;
-    this.lastTs.delete(identity);
+    // They come back with a new key at index 0. Nothing here may take the old
+    // one for it.
+    this.lastFrom.delete(identity);
+    this.stopAsking(identity);
     // Someone still here with another device goes on reading our envelopes: a new
     // key would shut nobody out.
     const person = voiceIdentityPubkey(identity);
@@ -168,16 +218,36 @@ export class ChannelKeyManager {
     if (!this.isPeer(identity)) return "bad_sender";
     if (env.room !== this.deps.roomName) return "wrong_room";
     if (Math.abs(this.now() - env.ts) > MEDIA_KEY_MAX_SKEW_MS) return "skew";
-    const last = this.lastTs.get(identity);
-    if (last !== undefined && env.ts < last) return "stale";
-    this.lastTs.set(identity, env.ts);
+    const last = this.lastFrom.get(identity);
+    if (last && env.ts < last.ts) return "stale";
+    this.lastFrom.set(identity, { ts: env.ts, at: this.now() });
     for (const k of env.keys) {
       void this.deps.sink
         .setSenderKey(identity, hexToBytes(k.key), k.idx)
         .catch((err) => this.warn(`could not install key idx=${k.idx} from ${sender.slice(0, 8)}`, err));
     }
     this.info(`installed ${env.keys.length} key(s) from ${sender.slice(0, 8)} idx=${env.keys.map((k) => k.idx).join(",")}`);
+    this.stopAsking(identity);
+    this.answer(identity);
     return "installed";
+  }
+
+  /** The cryptor cannot decrypt a member's media. It says so a few times and is
+   *  then quiet for a minute, so the asking runs on a timer of ours. */
+  onCannotDecrypt(identity: string): void {
+    const last = this.lastFrom.get(identity);
+    if (last && this.now() - last.at < KEY_SETTLE_MS) return;
+    this.missKey(identity);
+  }
+
+  /** The app relay is back after being out of reach for so long that keys may
+   *  have gone there and expired, in either direction. */
+  onRelayBack(): void {
+    if (this.disposed || !this.current || this.gapTimer) return;
+    this.gapTimer = setTimeout(() => {
+      this.gapTimer = null;
+      void this.handOver([...this.members]);
+    }, this.random() * GAP_SPREAD_MS);
   }
 
   /** After a LiveKit reconnect: re-assert our key and re-share it. */
@@ -192,15 +262,20 @@ export class ChannelKeyManager {
     if (this.rotateTimer) clearTimeout(this.rotateTimer);
     if (this.switchTimer) clearTimeout(this.switchTimer);
     if (this.periodicTimer) clearInterval(this.periodicTimer);
+    if (this.gapTimer) clearTimeout(this.gapTimer);
     for (const t of this.resendTimers) clearTimeout(t);
+    for (const lack of this.missing.values()) clearTimeout(lack.timer);
     this.resendTimers.clear();
     this.rotateTimer = null;
     this.switchTimer = null;
     this.periodicTimer = null;
+    this.gapTimer = null;
     this.current = null;
     this.next = null;
     this.members.clear();
-    this.lastTs.clear();
+    this.lastFrom.clear();
+    this.handed.clear();
+    this.missing.clear();
   }
 
   // ── internals ────────────────────────────────────────────────────
@@ -230,16 +305,81 @@ export class ChannelKeyManager {
       this.warn(`media-key fan-out to ${recipients.length} people (one signed wrap each)`);
     }
     const env = this.envelope(keys);
-    const results = await Promise.allSettled(recipients.map((to) => this.deps.send(to, env)));
-    results.forEach((r, i) => {
-      if (r.status === "rejected") this.warn(`media-key send to ${recipients[i].slice(0, 8)} failed`, r.reason);
-    });
+    await Promise.all(recipients.map((to) => this.deliver(to, env)));
+  }
+
+  private async deliver(to: string, env: DMMediaKeyEnvelope): Promise<void> {
+    // From here on it is on its way: a key of theirs that comes now needs no answer.
+    const handed: { at: number; failed?: boolean } = { at: this.now() };
+    this.handed.set(to, handed);
+    try {
+      await this.deps.send(to, env);
+    } catch (err) {
+      handed.failed = true;
+      this.warn(`media-key send to ${to.slice(0, 8)} failed`, err);
+    }
+    // A wrap lives from when it was built, and that can wait for the signer.
+    handed.at = this.now();
+  }
+
+  /** Hand our keys to these identities, and once more RESEND_DELAY_MS later. */
+  private async handOver(identities: string[]): Promise<void> {
+    await this.sendTo(identities, this.currentKeys());
+    this.scheduleResend(identities);
+  }
+
+  /** A key of a member came: hand them ours once, unless the last one is still
+   *  there for them to read, or everyone is about to get one. */
+  private answer(identity: string): void {
+    if (!this.current || !this.members.has(identity) || this.rotateTimer || this.gapTimer) return;
+    const handed = this.handed.get(voiceIdentityPubkey(identity));
+    if (handed && !handed.failed && this.now() - handed.at < ANSWER_AFTER_MS) return;
+    void this.sendTo([identity], this.currentKeys());
+  }
+
+  /** Their key is usually here before we have handed out ours, or right after. */
+  private expectKey(identity: string): void {
+    if (!this.lastFrom.has(identity)) this.missKey(identity);
+  }
+
+  private missKey(identity: string): void {
+    if (!this.current || !this.members.has(identity)) return;
+    const person = voiceIdentityPubkey(identity);
+    const lack: MissingKeys = this.missing.get(person) ?? { from: new Set(), asks: 0 };
+    if (lack.from.has(identity)) return;
+    lack.from.add(identity);
+    lack.asks = 0;
+    this.missing.set(person, lack);
+    this.ask(person, lack);
+  }
+
+  /** Hand somebody our key to get theirs. Whatever we last handed it to them
+   *  for, they would have answered it, so the next time counts from then. */
+  private ask(person: string, lack: MissingKeys): void {
+    clearTimeout(lack.timer);
+    const wait = (this.handed.get(person)?.at ?? -Infinity) + ASK_EVERY_MS - this.now();
+    if (wait <= 0) {
+      lack.asks++;
+      void this.sendTo([person], this.currentKeys());
+    }
+    if (lack.asks < MAX_ASKS) {
+      lack.timer = setTimeout(() => this.ask(person, lack), wait > 0 ? wait : ASK_EVERY_MS);
+    }
+  }
+
+  /** A key of this device came, or it left. */
+  private stopAsking(identity: string): void {
+    const person = voiceIdentityPubkey(identity);
+    const lack = this.missing.get(person);
+    if (!lack?.from.delete(identity) || lack.from.size > 0) return;
+    clearTimeout(lack.timer);
+    this.missing.delete(person);
   }
 
   /** Repeat the current keys to `recipients` once, RESEND_DELAY_MS later
    *  (only to those still present). */
   private scheduleResend(recipients: string[]): void {
-    if (recipients.length === 0) return;
+    if (this.disposed || recipients.length === 0) return;
     const timer = setTimeout(() => {
       this.resendTimers.delete(timer);
       if (this.disposed) return;

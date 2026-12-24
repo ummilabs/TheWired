@@ -14,7 +14,7 @@ const h = vi.hoisted(() => {
       set.push({ identity: identity!, keyIndex: keyIndex! });
     }
   }
-  return { set, BaseKeyProvider, supported: true };
+  return { set, BaseKeyProvider, supported: true, relayBack: null as (() => void) | null };
 });
 vi.mock("livekit-client", () => ({
   BaseKeyProvider: h.BaseKeyProvider,
@@ -31,6 +31,13 @@ vi.mock("../mediaKeySender", () => ({ sendMediaKey: vi.fn() }));
 vi.mock("../e2eeWorker", () => ({
   createE2EEWorker: () => {
     throw new Error("real worker must not be created in tests");
+  },
+}));
+// The real one follows the whole store (appRelayGap.test.ts).
+vi.mock("../appRelayGap", () => ({
+  watchAppRelayGap: (onBack: () => void) => {
+    h.relayBack = onBack;
+    return () => (h.relayBack = null);
   },
 }));
 
@@ -60,6 +67,7 @@ function fakeWorker() {
 beforeEach(() => {
   h.set.length = 0;
   h.supported = true;
+  h.relayBack = null;
   resetMediaKeyInbox();
 });
 
@@ -84,8 +92,10 @@ describe("call session", () => {
     expect(h.set).toEqual(expect.arrayContaining([{ identity: ME, keyIndex: 0 }, { identity: PEER, keyIndex: 0 }]));
     await s.start([PEER]);
     await s.onParticipantJoined(PEER);
+    s.onCannotDecrypt(PEER);
     s.onParticipantLeft(PEER);
     expect(send).not.toHaveBeenCalled();
+    expect(h.relayBack).toBeNull(); // no key of a call goes over a relay
   });
 
   it("re-asserts the keys on reconnect and terminates the worker once on dispose", async () => {
@@ -164,6 +174,35 @@ describe("channel session", () => {
       expect(worker.terminate).toHaveBeenCalledTimes(1);
       // After dispose the inbox no longer reaches this session.
       expect(deliverMediaKey(B, { ...env, ts: Date.now() }, "w3")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("a channel session in which keys were missed", () => {
+  it("hands ours to a member it cannot decrypt, and to everyone when the app relay is back", async () => {
+    vi.useFakeTimers();
+    try {
+      const to: string[] = [];
+      const s = createE2EESession({ kind: "channel", roomName: "space:chan" }, ME, {
+        worker: fakeWorker(),
+        send: async (person) => void to.push(person),
+      });
+      await s.start([PEER, B]);
+      for (const peer of [PEER, B]) {
+        const keys = [{ idx: 0, key: "0a".repeat(32) }];
+        deliverMediaKey(peer, { v: 1, room: "space:chan", keys, ts: Date.now() }, `w-${peer}`);
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      to.length = 0;
+      s.onCannotDecrypt(PEER);
+      expect(to).toEqual([PEER]);
+      h.relayBack!();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(to).toEqual([PEER, PEER, B, PEER, B]);
+      s.dispose();
+      expect(h.relayBack).toBeNull();
     } finally {
       vi.useRealTimers();
     }
