@@ -1,14 +1,16 @@
 // "Summarize with AI" / "Ask AI" on a DM ships DECRYPTED end-to-end-encrypted
 // messages to whichever LLM provider is active. That is a confidentiality
 // boundary the feature flag alone does not communicate, so the first use per
-// session (per provider) asks. Loopback providers (Ollama / LM Studio on this
-// machine) skip the prompt: nothing leaves the device.
+// session (per provider) asks. The built-in engine and loopback providers
+// (Ollama / LM Studio on this machine) skip the prompt: nothing leaves the device.
 //
 // The dialog is rendered by <DMAIConsentDialog/> (mounted once in the DM view);
 // this module is the promise/state bridge so any menu can request consent.
 
 import { useEffect, useState } from "react";
 import { store } from "@/store";
+import type { AIProviderConfig } from "@/types/ai";
+import { pickDefaultProvider } from "../engine/tiers";
 
 export interface DMAIConsentRequest {
   providerLabel: string;
@@ -43,17 +45,11 @@ export function isLocalProviderUrl(baseUrl: string | undefined): boolean {
   }
 }
 
-/** The provider the AI composer will send to, as the aiSlice knows it. */
-function activeProvider(): { id: string; label: string; baseUrl: string } | null {
-  const ai = store.getState().ai as {
-    providers: Record<string, { id: string; label: string; baseUrl: string }>;
-    activeProviderId?: string | null;
-    selectedProviderId?: string | null;
-    defaultProviderId?: string | null;
-  };
-  const id = ai.activeProviderId ?? ai.selectedProviderId ?? ai.defaultProviderId ?? null;
-  const provider = id ? ai.providers[id] : Object.values(ai.providers)[0];
-  return provider ? { id: provider.id, label: provider.label, baseUrl: provider.baseUrl } : null;
+/** The provider "Ask AI" will send to: it opens a new chat, which gets the default. */
+function activeProvider(): AIProviderConfig | null {
+  const { providers, providerStatus, prefs } = store.getState().ai;
+  const choice = pickDefaultProvider(Object.values(providers), providerStatus, prefs);
+  return choice && providers[choice.providerId];
 }
 
 /**
@@ -63,7 +59,7 @@ function activeProvider(): { id: string; label: string; baseUrl: string } | null
 export function ensureDMAIConsent(): Promise<boolean> {
   const provider = activeProvider();
   if (!provider) return Promise.resolve(true); // the composer will complain about no provider itself
-  if (isLocalProviderUrl(provider.baseUrl)) return Promise.resolve(true);
+  if (provider.kind === "local-llama" || isLocalProviderUrl(provider.baseUrl)) return Promise.resolve(true);
   if (grantedProviders.has(provider.id)) return Promise.resolve(true);
   if (pending) return Promise.resolve(false); // one prompt at a time
   return new Promise<boolean>((resolve) => {
