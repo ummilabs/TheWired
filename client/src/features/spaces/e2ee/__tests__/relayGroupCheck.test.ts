@@ -1,11 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { NostrEvent } from "@/types/nostr";
 import { relayManager } from "@/lib/nostr/relayManager";
-import { RELAY_CANNOT_HOST_MESSAGE, createGroupConfirmed, relayServesGroup } from "../relayGroupCheck";
+import { createGroup, relayServesGroup } from "../relayGroupCheck";
 
-// An encrypted space must exist under exactly its committed id. A relay that
-// refuses the id, or creates the group under one of its own, can't host one
-// (docs/E2EE_SPACES.md §5.4): creation fails clearly.
+// A group exists only if its relay took it, and an encrypted space must exist
+// under exactly its committed id (docs/E2EE_SPACES.md §5.4).
 
 const RELAY = "wss://groups.example";
 const RELAY_KEY = "f".repeat(64);
@@ -29,22 +28,62 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-describe("creating a group for an encrypted space", () => {
-  it("fails when the relay refuses the create", async () => {
-    vi.spyOn(relayManager, "publishWithConfirmation").mockResolvedValue([
-      { relayUrl: RELAY, success: false, message: "invalid: group id" },
-    ]);
-    await expect(createGroupConfirmed(metadata({ kind: 9007 }), RELAY)).rejects.toThrow(RELAY_CANNOT_HOST_MESSAGE);
+describe("asking a relay to create a group", () => {
+  const event = metadata({ kind: 9007 });
+  const answer = (success: boolean, message = "") => [{ relayUrl: RELAY, success, message }];
+  const publish = () => vi.spyOn(relayManager, "publishWithConfirmation");
+
+  it("tells a relay that took it from one that refused and one that is silent", async () => {
+    publish().mockResolvedValueOnce(answer(true)).mockResolvedValueOnce(answer(false, "invalid: group id")).mockResolvedValueOnce([]);
+    expect(await createGroup(event, RELAY)).toBe("");
+    expect(await createGroup(event, RELAY)).toBe("invalid: group id");
+    expect(await createGroup(event, RELAY)).toBeUndefined();
   });
 
-  it("fails when the relay doesn't answer", async () => {
-    vi.spyOn(relayManager, "publishWithConfirmation").mockResolvedValue([]);
-    await expect(createGroupConfirmed(metadata({ kind: 9007 }), RELAY)).rejects.toThrow(RELAY_CANNOT_HOST_MESSAGE);
-  });
+  describe("on a relay that wants a sign-in first", () => {
+    let refused: boolean;
+    let sent: ReturnType<typeof publish>;
+    beforeEach(() => {
+      vi.useFakeTimers();
+      refused = false;
+      vi.spyOn(relayManager, "isSignInRefused").mockImplementation(() => refused);
+      sent = publish().mockResolvedValue(answer(false, "auth-required: sign in first"));
+    });
+    afterEach(() => { vi.useRealTimers(); });
 
-  it("passes when the relay accepts it", async () => {
-    vi.spyOn(relayManager, "publishWithConfirmation").mockResolvedValue([{ relayUrl: RELAY, success: true, message: "" }]);
-    await expect(createGroupConfirmed(metadata({ kind: 9007 }), RELAY)).resolves.toBeUndefined();
+    it("sends it again until the person has signed in", async () => {
+      const done = createGroup(event, RELAY);
+      await vi.advanceTimersByTimeAsync(9_000);
+      sent.mockResolvedValue(answer(true));
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await done).toBe("");
+      expect(new Set(sent.mock.calls.map(([e]) => e))).toEqual(new Set([event]));
+    });
+
+    it("stops once they have declined", async () => {
+      const done = createGroup(event, RELAY);
+      await vi.advanceTimersByTimeAsync(5_000);
+      refused = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await done).toMatch(/^auth-required/);
+      const before = sent.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sent).toHaveBeenCalledTimes(before);
+    });
+
+    it("stops when nobody waits any more, and after a minute", async () => {
+      let closed = false;
+      const first = createGroup(event, RELAY, () => closed);
+      await vi.advanceTimersByTimeAsync(5_000);
+      closed = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await first).toMatch(/^auth-required/);
+
+      const second = createGroup(event, RELAY);
+      await vi.advanceTimersByTimeAsync(62_000);
+      expect(await second).toMatch(/^auth-required/);
+      expect(sent.mock.calls.length).toBeLessThan(40);
+    });
   });
 });
 
