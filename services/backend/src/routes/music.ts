@@ -427,16 +427,6 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     return { data: results };
   });
 
-  // GET /music/underground -- TODO: Phase 4
-  server.get("/underground", async () => {
-    return { data: [] };
-  });
-
-  // GET /music/recommended -- TODO: Phase 5
-  server.get("/recommended", async () => {
-    return { data: [] };
-  });
-
   // POST /music/play -- Record a play
   server.post("/play", async (request, reply) => {
     const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;

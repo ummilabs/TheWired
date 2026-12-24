@@ -315,16 +315,6 @@ export async function browseAlbums(params: {
   return res.json();
 }
 
-export async function getUnderground(_opts?: { genre?: string; limit?: number }) {
-  // TODO: Phase 4
-  return { data: [] };
-}
-
-export async function getRecommended(_opts?: { limit?: number }) {
-  // TODO: Phase 5
-  return { data: [] };
-}
-
 /**
  * Delete a music item (track or album) from the backend.
  * The backend verifies that the authenticated pubkey matches the content author.

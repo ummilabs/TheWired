@@ -642,3 +642,10 @@ describe("browse route defensive listing filter", () => {
     expect(res.json().data.tracks.map((t: { id: string }) => t.id)).toEqual([listed.id]);
   });
 });
+
+describe("lists nothing computes yet", () => {
+  it.each(["/music/underground", "/music/recommended"])("%s is not found, not an empty list", async (url) => {
+    const res = await server.inject({ url });
+    expect(res.statusCode).toBe(404);
+  });
+});

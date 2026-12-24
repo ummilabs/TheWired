@@ -1492,7 +1492,7 @@ Per-user recommendations based on listening history, genre preferences, and soci
 - **Follow graph scoring:** Boost tracks from followed artists and artists followed by follows (2-hop)
 - **Collaborative filtering:** Users with similar listening histories surface each other's favorites
 - **Redis keys:** `personalized:music:{pubkey}` (ZSET, 1hr TTL), `listening_history:{pubkey}` (ZSET)
-- **Endpoint:** `GET /music/recommended?limit=20` returns personalized track list
+- **Endpoint:** none yet. Add it together with the list it returns.
 
 ---
 
