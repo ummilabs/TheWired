@@ -9,7 +9,7 @@ import { musicUploads } from "../db/schema/music.js";
 import { blobs, blobOwners } from "../db/schema/blobs.js";
 import { nanoid } from "../lib/id.js";
 import { config } from "../config.js";
-import { getTranscodeQueue } from "../lib/queue.js";
+import { enqueueTranscode } from "../lib/queue.js";
 import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
@@ -266,6 +266,22 @@ export const musicService = {
     await db.insert(blobs).values({ sha256, size, type: mimeType, uploaded }).onConflictDoNothing();
     await recordBlobOwner(sha256, pubkey, { state: "neutral" });
 
+    // The same bytes may have been transcoded for an earlier upload. That
+    // ladder serves this one too, so there is nothing left to queue.
+    const [transcoded] = await db
+      .select({
+        transcodeStatus: musicUploads.transcodeStatus,
+        hlsMasterPath: musicUploads.hlsMasterPath,
+        loudnessI: musicUploads.loudnessI,
+        loudnessTp: musicUploads.loudnessTp,
+        transcodedAt: musicUploads.transcodedAt,
+      })
+      .from(musicUploads)
+      .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.transcodeStatus, "ready")))
+      .limit(1);
+    const ladder =
+      transcoded?.hlsMasterPath && existsSync(join(BLOB_DIR, transcoded.hlsMasterPath)) ? transcoded : undefined;
+
     // Insert into music_uploads for music-specific metadata
     const id = nanoid(16);
     await db.insert(musicUploads).values({
@@ -278,17 +294,12 @@ export const musicService = {
       mimeType,
       fileSize: size,
       duration: duration ?? null,
+      ...ladder,
     });
 
-    // Enqueue transcode job if the pipeline is enabled. `jobId: sha256` dedupes:
-    // re-uploads of the same audio by different users produce one job.
-    if (config.transcodeEnqueue) {
+    if (config.transcodeEnqueue && !ladder) {
       try {
-        await getTranscodeQueue().add(
-          "transcode",
-          { sha256, mimeType, storagePath },
-          { jobId: sha256 },
-        );
+        await enqueueTranscode({ sha256, mimeType, storagePath });
       } catch (err) {
         console.warn("[transcode] enqueue failed:", (err as Error).message);
       }
