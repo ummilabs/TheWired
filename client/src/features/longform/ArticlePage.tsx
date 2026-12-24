@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { nip19 } from "nostr-tools";
 import { useAppSelector } from "@/store/hooks";
@@ -11,12 +11,28 @@ import { signAndPublish } from "@/lib/nostr/publish";
 
 /** Route component for `/article/:id` — accepts a hex event id or an naddr/nevent/note. */
 export function ArticlePage() {
-  const { id } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
+  // Keyed, so that a link to another article does not leave the question about
+  // deleting this one open over it.
+  return <Article key={id} id={id} />;
+}
+
+function Article({ id }: { id: string }) {
   const navigate = useNavigate();
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
-  const { article, raw, loading, notFound } = useArticle(id ?? "");
+  const { article, raw, loading, notFound } = useArticle(id);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // A remote signer can take minutes to answer. A link may have led to another
+  // page by then, and that one is not the one to go back from.
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -56,7 +72,7 @@ export function ArticlePage() {
     const addr = `30023:${article.pubkey}:${article.dTag}`;
     const unsigned = buildDeletionEvent(myPubkey, { addressableIds: [addr] });
     await signAndPublish(unsigned, host ? [host] : undefined);
-    navigate(-1);
+    if (isShown.current) navigate(-1);
   };
 
   return (
@@ -70,7 +86,7 @@ export function ArticlePage() {
 
       <ConfirmDialog
         open={confirmDelete}
-        title="Delete this article?"
+        title={`Delete "${article.title.trim() || "Untitled"}"?`}
         body="This publishes a deletion request to relays. It can't be guaranteed to remove every copy, but compliant relays and clients will drop it."
         confirmLabel="Delete article"
         danger
