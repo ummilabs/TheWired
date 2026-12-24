@@ -60,18 +60,6 @@ export interface InviteInfo {
   label?: string;
 }
 
-/** Feed DTOs */
-export interface TrendingFeedParams {
-  period?: "1h" | "6h" | "24h" | "7d";
-  kind?: number;
-  limit?: number;
-}
-
-export interface PersonalizedFeedParams {
-  page?: number;
-  pageSize?: number;
-}
-
 /** Push notification DTOs */
 export interface PushSubscribeRequest {
   endpoint: string;
@@ -153,13 +141,6 @@ export interface ScheduleMessageRequest {
   channelId: string;
   scheduledAt: number;
   kind?: number;
-}
-
-/** Trending music params */
-export interface TrendingMusicParams {
-  period?: "1h" | "6h" | "24h" | "7d";
-  kind?: 31683 | 33123;
-  limit?: number;
 }
 
 /** Profile cache DTOs */

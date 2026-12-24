@@ -194,36 +194,6 @@ export async function reportPlay(addressableId: string): Promise<void> {
   });
 }
 
-export async function getTrendingTracks(
-  opts?: { period?: string; limit?: number },
-): Promise<{ data: unknown[] }> {
-  const params = new URLSearchParams();
-  params.set("kind", "31683");
-  if (opts?.period) params.set("period", opts.period);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-
-  const res = await fetch(
-    `${getApiBaseUrl()}/feeds/trending?${params.toString()}`,
-  );
-  if (!res.ok) throw new Error("Failed to fetch trending tracks");
-  return res.json();
-}
-
-export async function getTrendingAlbums(
-  opts?: { period?: string; limit?: number },
-): Promise<{ data: unknown[] }> {
-  const params = new URLSearchParams();
-  params.set("kind", "33123");
-  if (opts?.period) params.set("period", opts.period);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-
-  const res = await fetch(
-    `${getApiBaseUrl()}/feeds/trending?${params.toString()}`,
-  );
-  if (!res.ok) throw new Error("Failed to fetch trending albums");
-  return res.json();
-}
-
 interface ResolveAlbumResponse {
   event: unknown;
   tracks?: unknown[];
@@ -277,13 +247,15 @@ export async function getPopularTags(
   return res.json();
 }
 
+/** With `sort: "trending"`, `engaged` says how many of the first items people
+ *  played, zapped or talked about; the rest are the newest, to fill the page. */
 export async function browseMusic(params: {
   genre?: string;
   tag?: string;
   sort?: "trending" | "recent" | "plays";
   limit?: number;
   offset?: number;
-}): Promise<{ data: { tracks: unknown[]; total: number } }> {
+}): Promise<{ data: { tracks: unknown[]; total: number; engaged?: number } }> {
   const qs = new URLSearchParams();
   if (params.genre) qs.set("genre", params.genre);
   if (params.tag) qs.set("tag", params.tag);
@@ -302,7 +274,7 @@ export async function browseAlbums(params: {
   sort?: "trending" | "recent" | "plays";
   limit?: number;
   offset?: number;
-}): Promise<{ data: { albums: unknown[]; total: number } }> {
+}): Promise<{ data: { albums: unknown[]; total: number; engaged?: number } }> {
   const qs = new URLSearchParams();
   if (params.genre) qs.set("genre", params.genre);
   if (params.tag) qs.set("tag", params.tag);

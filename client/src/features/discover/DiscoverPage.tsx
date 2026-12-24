@@ -14,6 +14,7 @@ import {
 } from "./discoverSegment";
 import { SpacesSegment } from "./SpacesSegment";
 import { MusicSegment } from "./MusicSegment";
+import { PostsSegment } from "./PostsSegment";
 import { PeopleSegment } from "./PeopleSegment";
 
 /**
@@ -67,7 +68,7 @@ export function DiscoverPage() {
 
   return (
     <div data-tour="discover-page" className="flex flex-1 flex-col overflow-hidden">
-      {/* One line: the page, its three scopes, and the search they share.
+      {/* One line: the page, its scopes, and the search they share.
           Scopes read before search, the same order as Explore's header. */}
       <header className="flex flex-wrap items-center gap-x-6 gap-y-3 border-b border-border-light px-8 pb-5 pt-7">
         <h1 className="text-2xl font-semibold tracking-[-0.02em] text-heading">Discover</h1>
@@ -106,6 +107,7 @@ export function DiscoverPage() {
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-8 py-7">
         {segment === "spaces" && <SpacesSegment query={query} scrollRef={scrollRef} />}
         {segment === "music" && <MusicSegment query={query} />}
+        {segment === "posts" && <PostsSegment query={query} />}
         {segment === "people" && <PeopleSegment query={query} />}
       </div>
     </div>

@@ -1,31 +1,16 @@
+import type { NostrEvent } from "@/types/nostr";
 import { api } from "./client";
+import type { PostType } from "./search";
 
-interface TrendingItem {
-  id: string;
-  eventId: string;
-  period: string;
-  kind: number | null;
-  score: number;
+export interface TrendingPost {
+  /** People zapped, commented on, reposted or reacted to it in the last day.
+   *  False for the newest posts, which end the list when there are few. */
+  engaged: boolean;
+  event: NostrEvent;
 }
 
-interface PersonalizedItem {
-  eventId: string;
-  score: number;
-}
-
-export async function getTrending(opts?: { period?: string; kind?: number; limit?: number }) {
-  const params = new URLSearchParams();
-  if (opts?.period) params.set("period", opts.period);
-  if (opts?.kind != null) params.set("kind", String(opts.kind));
-  if (opts?.limit) params.set("limit", String(opts.limit));
-  const qs = params.toString();
-  return api<TrendingItem[]>(`/feeds/trending${qs ? `?${qs}` : ""}`, { auth: false });
-}
-
-export async function getPersonalized(opts?: { page?: number; pageSize?: number }) {
-  const params = new URLSearchParams();
-  if (opts?.page) params.set("page", String(opts.page));
-  if (opts?.pageSize) params.set("pageSize", String(opts.pageSize));
-  const qs = params.toString();
-  return api<PersonalizedItem[]>(`/feeds/personalized${qs ? `?${qs}` : ""}`);
+/** What trends now, best first. */
+export async function getTrending(opts: { type: PostType; limit: number }) {
+  const params = new URLSearchParams({ type: opts.type, limit: String(opts.limit) });
+  return api<TrendingPost[]>(`/feeds/trending?${params}`, { auth: false });
 }

@@ -20,9 +20,8 @@ const DAY_S = 86_400;
 
 // ─── Spaces ────────────────────────────────────────────────────────────
 
-/** How the directory is ordered. `zapped` is only honest because the backend's
- *  zap rollup landed — discoveryScore carries a real zap term, so ordering by
- *  it is ordering by what the room actually funded. */
+/** How the directory is ordered. `zapped` counts the people who zapped, not the
+ *  sats: one deep pocket is one person. */
 export type SpaceRankMode = "zapped" | "active" | "new" | "big";
 
 /** The `sort` the backend understands for each mode. The backend does the real
@@ -47,8 +46,8 @@ export function rankSpaces(spaces: DiscoverSpace[], mode: SpaceRankMode): Discov
   scored.sort((a, b) => {
     let delta = 0;
     if (mode === "zapped") {
-      delta = b.zapSats24h - a.zapSats24h;
-      if (delta === 0) delta = b.zapCount24h - a.zapCount24h;
+      delta = b.zapCount24h - a.zapCount24h;
+      if (delta === 0) delta = b.zapSats24h - a.zapSats24h;
       if (delta === 0) delta = b.discoveryScore - a.discoveryScore;
     } else if (mode === "active") {
       delta = activityScore(b) - activityScore(a);
@@ -70,12 +69,12 @@ export function rankSpaces(spaces: DiscoverSpace[], mode: SpaceRankMode): Discov
  *  already shows member count and category on its own, so repeating those here
  *  would be noise dressed up as a reason. */
 export function spaceSignalLabel(space: DiscoverSpace, nowMs = Date.now()): string | null {
-  // Money first when there is any: it is the least gameable signal we have.
+  // People who paid come first: they cost the most to make up.
   if (space.zapCount24h > 0) {
-    const zaps = `${space.zapCount24h} ${space.zapCount24h === 1 ? "zap" : "zaps"}`;
+    const people = `${space.zapCount24h} ${space.zapCount24h === 1 ? "person" : "people"} zapped`;
     return space.zapSats24h > 0
-      ? `${zaps} · ${formatSats(space.zapSats24h)} today`
-      : `${zaps} today`;
+      ? `${people} ${formatSats(space.zapSats24h)} today`
+      : `${people} today`;
   }
   if (space.activeMembers24h > 0) {
     return `${space.activeMembers24h} active today`;

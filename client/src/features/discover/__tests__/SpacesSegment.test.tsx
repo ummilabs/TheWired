@@ -183,7 +183,7 @@ describe("SpacesSegment", () => {
     });
     renderWithProviders(<SpacesSegment query="" />);
     await waitFor(() => expect(screen.getByText("Funded")).toBeInTheDocument());
-    expect(screen.getByText("3 zaps · 12.4k sats today")).toBeInTheDocument();
+    expect(screen.getByText("3 people zapped 12.4k sats today")).toBeInTheDocument();
     // "Quiet" has member count and a category, which the row already prints;
     // it earns no why-line rather than an invented one.
     expect(screen.getAllByTestId("signal-line")).toHaveLength(1);

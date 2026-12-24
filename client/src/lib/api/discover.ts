@@ -28,9 +28,9 @@ export interface DiscoverSpace {
   listed: boolean;
   /** The backend's blended rank; carries a zap term since the zap rollup landed. */
   discoveryScore: number;
-  /** Zap receipts against this space's events in the last 24h (rolling window). */
+  /** People who zapped this space's events in the last 24h (rolling window). */
   zapCount24h: number;
-  /** Sats behind those receipts. */
+  /** Sats they sent. */
   zapSats24h: number;
   /** BCP-47-ish hint from the backend, or null when unset. */
   language: string | null;
@@ -73,17 +73,6 @@ export interface Scene {
   /** Listed spaces currently matching (upper bound). 0 = "offer no chip for this". */
   spaceCount: number;
   position: number;
-}
-
-export interface DiscoverRelay {
-  url: string;
-  name: string | null;
-  description: string | null;
-  supportedNips: number[] | null;
-  isPaid: boolean;
-  requiresAuth: boolean;
-  rttMs: number | null;
-  userCount: number;
 }
 
 export interface ListingRequest {
@@ -288,21 +277,4 @@ export async function reviewListingRequest(
     `/discovery/listing-requests/${encodeURIComponent(id)}`,
     { method: "PATCH", body: params },
   );
-}
-
-// ── Relay discovery ─────────────────────────────────────────────
-
-export async function discoverRelays(opts?: {
-  sort?: "popular" | "fastest" | "newest";
-  nip?: number;
-  search?: string;
-  limit?: number;
-}) {
-  const params = new URLSearchParams();
-  if (opts?.sort) params.set("sort", opts.sort);
-  if (opts?.nip) params.set("nip", String(opts.nip));
-  if (opts?.search) params.set("search", opts.search);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-  const qs = params.toString();
-  return api<DiscoverRelay[]>(`/discovery/relays${qs ? `?${qs}` : ""}`, { auth: false });
 }
