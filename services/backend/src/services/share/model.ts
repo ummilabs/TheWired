@@ -240,11 +240,14 @@ function ourRelay(): string | undefined {
   return /^wss:\/\//.test(config.publicRelayUrl) ? config.publicRelayUrl : undefined;
 }
 
+/** An addressable event goes by its address, unless that is too long to write:
+ *  then, like any other event, by its id. */
 function entityOf(ev: PublicEvent): string {
-  if (ev.kind >= 30000 && ev.kind < 40000) {
-    return naddrFor(ev.kind, ev.pubkey, tagValue(ev.tags, "d") ?? "", ourRelay());
-  }
-  return neventFor(ev.id, ev.pubkey, ev.kind, ourRelay());
+  const naddr =
+    ev.kind >= 30000 && ev.kind < 40000
+      ? naddrFor(ev.kind, ev.pubkey, tagValue(ev.tags, "d") ?? "", ourRelay())
+      : null;
+  return naddr ?? neventFor(ev.id, ev.pubkey, ev.kind, ourRelay());
 }
 
 /** The longest slug the music page's route takes: Fastify's limit for one
@@ -253,7 +256,8 @@ const MAX_SLUG_CHARS = 100;
 
 /** The /music page of a release, or null when its slug can't be one segment
  *  of a path: empty, too long, a dot segment, or with a slash in it, which the
- *  edge refuses (services/proxy/Caddyfile). Such a release has its naddr. */
+ *  edge refuses (services/proxy/Caddyfile). Such a release is linked by its
+ *  entity. */
 export function musicPath(type: MusicType, pubkey: string, slug: string): string | null {
   if (!slug || slug.length > MAX_SLUG_CHARS || /^\.{1,2}$|[/\\\p{Cs}]/u.test(slug)) return null;
   return `/music/${type}/${pubkey}/${encodeURIComponent(slug)}`;

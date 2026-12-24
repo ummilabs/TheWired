@@ -316,24 +316,26 @@ describe("music via naddr", () => {
     expect(t1.id && t3.id).toBeTruthy();
   });
 
-  it("links a release by its naddr when its slug can't be one path segment", async () => {
-    const slugs = ["odd/slash", "odd\\backslash", `odd-${"long".repeat(30)}`];
-    const tracks = [];
+  it("links a release by its entity when its slug can't be one path segment", async () => {
+    const slugs = ["odd/slash", "odd\\backslash", `odd-${"long".repeat(30)}`, `odd-${"longest".repeat(50)}`];
+    const tracks: PublicEvent[] = [];
     for (const [i, slug] of slugs.entries()) tracks.push(await put(mk(31683, [["d", slug], ["title", `Odd ${i}`]], "")));
+    // The last slug doesn't fit an naddr either: that release goes by its id.
+    const entity = (ev: PublicEvent) => (ev === tracks[3] ? nevent(ev) : naddr(ev));
     const plain = await put(mk(31683, [["d", "odd but fine?"], ["title", "Fine"]], ""));
     const album = await put(mk(33123, [["d", "odd-album"], ["title", "Odd ones"], ...[...tracks, plain].map((t) => ["a", `31683:${KAI}:${t.tags[0][1]}`])], ""));
 
     const html = (await get(`/e/${naddr(album)}`)).payload;
     for (const [i, track] of tracks.entries()) {
-      expect(html).toContain(`href="/${naddr(track)}">Odd ${i}</a>`);
-      const page = (await get(`/e/${naddr(track)}`)).payload;
+      expect(html).toContain(`href="/${entity(track)}">Odd ${i}</a>`);
+      const page = (await get(`/e/${entity(track)}`)).payload;
       expect(meta(page, "og:title")).toBe(`Odd ${i}`);
-      expect(page).toContain(`<link rel="canonical" href="https://thewired.app/${naddr(track)}">`);
+      expect(page).toContain(`<link rel="canonical" href="https://thewired.app/${entity(track)}">`);
     }
     expect(html).toContain(`href="/music/track/${KAI}/odd%20but%20fine%3F">Fine</a>`);
 
     const listed = (await get(`/profile/${KAI}?section=music`)).payload;
-    for (const track of tracks) expect(listed).toContain(`href="/${naddr(track)}"`);
+    for (const track of tracks) expect(listed).toContain(`href="/${entity(track)}"`);
   });
 });
 
@@ -1105,6 +1107,8 @@ describe("GET /oembed", () => {
     expect((await server.inject({ method: "GET", url: `/oembed?url=${encodeURIComponent("https://evil.example/nevent1x")}` })).statusCode).toBe(404);
     expect((await server.inject({ method: "GET", url: `/oembed?url=${encodeURIComponent("https://soot.win/space/sp-ridge")}` })).statusCode).toBe(404);
     expect((await server.inject({ method: "GET", url: "/oembed?url=nope" })).statusCode).toBe(404);
+    const long = `https://soot.win/music/track/${KAI}/${"x".repeat(300)}`;
+    expect((await server.inject({ method: "GET", url: `/oembed?url=${encodeURIComponent(long)}` })).statusCode).toBe(404);
     expect((await server.inject({ method: "GET", url: `/oembed?url=x&format=xml` })).statusCode).toBe(501);
   });
 });
