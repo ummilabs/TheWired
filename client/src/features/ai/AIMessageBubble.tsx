@@ -18,7 +18,7 @@ import { selectMessageById, selectAIPrefs, selectIsStreaming } from "@/store/sli
 import type { AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
 import { AIMarkdown } from "./markdown/AIMarkdown";
-import { AIContextChip } from "./context/AIContextChip";
+import { AIUserMessage } from "./AIUserMessage";
 import { ArtifactChip } from "./artifacts/ArtifactChip";
 import { artifactId } from "./artifacts/artifactSync";
 import { parseArtifactSegments } from "./artifacts/parseArtifacts";
@@ -56,7 +56,7 @@ function noticesFor(message: AIMessage): string[] {
 }
 
 /**
- * One chat bubble. User turns render plain text; assistant turns render markdown
+ * One chat bubble. User turns are AIUserMessage; assistant turns render markdown
  * once complete (parse-once) and stream as plain text. Reasoning is shown in a
  * collapsible panel (gated by the Show-reasoning pref); a hover footer offers
  * copy / regenerate and, when enabled, token stats.
@@ -73,12 +73,12 @@ export const AIMessageBubble = memo(function AIMessageBubble({
   const message = useAppSelector(selectMessageById(messageId));
   const prefs = useAppSelector(selectAIPrefs);
   // TURN-scoped (set through tool execution, not just while a message streams):
-  // gates Regenerate so it can't remove the message the tool loop is writing
-  // into (audit #12).
+  // gates Regenerate and editing so they can't remove the message the tool loop
+  // is writing into (audit #12).
   const turnInFlight = useAppSelector(selectIsStreaming(conversationId));
   if (!message || message.role === "system") return null;
+  if (message.role === "user") return <AIUserMessage message={message} turnInFlight={turnInFlight} />;
 
-  const isUser = message.role === "user";
   const text = partsToText(message.parts);
   const isStreaming = message.status === "streaming";
   const reasoning = message.reasoning;
@@ -88,28 +88,12 @@ export const AIMessageBubble = memo(function AIMessageBubble({
   const showDots = thinking && !showReasoningPanel;
 
   return (
-    <div className={cn("group flex gap-3 px-4 py-3", isUser && "flex-row-reverse")}>
-      {!isUser && (
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-          <BrainCircuit size={15} />
-        </div>
-      )}
-      <div className={cn("min-w-0 max-w-[80%]", isUser && "flex flex-col items-end")}>
-        {isUser && message.context && (
-          <div className="mb-1.5 flex max-w-full justify-end">
-            <AIContextChip
-              kind={message.context.kind}
-              label={message.context.label}
-              preview={message.context.preview}
-            />
-          </div>
-        )}
-        <div
-          className={cn(
-            "rounded-2xl px-4 py-2.5 text-sm",
-            isUser ? "bg-primary/15 text-heading" : "bg-panel ring-1 ring-border",
-          )}
-        >
+    <div className="group flex gap-3 px-4 py-3">
+      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+        <BrainCircuit size={15} />
+      </div>
+      <div className="min-w-0 max-w-[80%]">
+        <div className="rounded-2xl bg-panel px-4 py-2.5 text-sm ring-1 ring-border">
           {showReasoningPanel && (
             <ReasoningBlock
               messageId={messageId}
@@ -119,9 +103,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             />
           )}
 
-          {isUser ? (
-            <p className="whitespace-pre-wrap break-words text-body">{text}</p>
-          ) : text ? (
+          {text ? (
             isStreaming ? (
               <AIMarkdown content={text} streaming />
             ) : (
@@ -135,15 +117,14 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             <ThinkingDots />
           ) : null}
 
-          {!isUser && !isStreaming && message.toolCalls && message.toolCalls.length > 0 && (
+          {!isStreaming && message.toolCalls && message.toolCalls.length > 0 && (
             <div className={cn("flex items-center gap-1.5 text-xs text-muted", text && "mt-2")}>
               <Wrench size={12} />
               <span>Used {message.toolCalls.map((t) => t.name).join(", ")}</span>
             </div>
           )}
 
-          {!isUser &&
-            !isStreaming &&
+          {!isStreaming &&
             noticesFor(message).map((notice) => (
               <div
                 key={notice}
@@ -162,7 +143,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
           )}
         </div>
 
-        {!isUser && !isStreaming && !turnInFlight && (text || message.status === "error") && (
+        {!isStreaming && !turnInFlight && (text || message.status === "error") && (
           <MessageFooter
             text={text}
             message={message}

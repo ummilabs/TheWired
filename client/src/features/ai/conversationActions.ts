@@ -17,6 +17,7 @@ import {
   setConversationModel,
   setPendingWrites,
   removeMessage,
+  removePendingWrite,
 } from "@/store/slices/aiSlice";
 import {
   putConversation,
@@ -26,7 +27,7 @@ import {
   getConversationsForAccount,
   getMessagesForConversation,
 } from "@/lib/db/aiConversationStore";
-import { loadPendingWritesForAccount } from "@/lib/db/aiPendingWriteStore";
+import { deletePendingWrite, loadPendingWritesForAccount } from "@/lib/db/aiPendingWriteStore";
 import type { AIContext, AIConversation, AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
 import { runTurn, stopTurn } from "./engine/streamRunner";
@@ -194,6 +195,33 @@ export async function regenerateLastTurn(conversationId: string): Promise<void> 
     void dbDeleteMessage(lastId);
   }
   await runTurn(conversationId);
+}
+
+/**
+ * Send a message again with new words. The message and everything after it are
+ * replaced, with the drafts that were proposed there. A draft that is out, or on
+ * its way, stays listed: it cannot be taken back.
+ */
+export async function resendUserMessage(message: AIMessage, text: string): Promise<void> {
+  const { ai } = store.getState();
+  const { conversationId } = message;
+  const ids = ai.messagesByConversation[conversationId] ?? [];
+  const from = ids.indexOf(message.id);
+  // A running turn still writes into the messages that would go.
+  if (from < 0 || !text.trim() || ai.streamingByConversation[conversationId]) return;
+
+  const replaced = ids.slice(from);
+  for (const id of ai.pendingWriteIdsByConversation[conversationId] ?? []) {
+    const { messageId, status } = ai.pendingWrites[id];
+    if (!replaced.includes(messageId) || status === "publishing" || status === "done") continue;
+    store.dispatch(removePendingWrite(id));
+    void deletePendingWrite(id);
+  }
+  for (const messageId of replaced) {
+    store.dispatch(removeMessage({ conversationId, messageId }));
+    void dbDeleteMessage(messageId);
+  }
+  await sendUserMessage(conversationId, text, message.context);
 }
 
 export async function renameConversationEverywhere(

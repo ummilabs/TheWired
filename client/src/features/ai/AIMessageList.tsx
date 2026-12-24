@@ -110,6 +110,14 @@ export function AIMessageList({ conversationId }: { conversationId: string }) {
     requestAnimationFrame(scrollToBottom);
   }, [conversationId, scrollToBottom]);
 
+  // A turn has started: its answer comes at the end, wherever the reader was
+  // (editing an older message, for one).
+  useEffect(() => {
+    if (!isStreaming) return;
+    stick.current = true;
+    scrollToBottom();
+  }, [isStreaming, scrollToBottom]);
+
   const jumpToBottom = () => {
     stick.current = true;
     scrollToBottom();

@@ -95,7 +95,14 @@ export async function runTurn(conversationId: string): Promise<void> {
     model = fallback.model;
   }
   const provider = getProvider(providerId);
-  if (!provider) return;
+  if (!provider) {
+    // Not the default instead: that could send a chat with a local model to the cloud.
+    failTurnImmediately(
+      conversationId,
+      "The provider this chat uses is no longer set up. Choose another model below the message box.",
+    );
+    return;
+  }
 
   if (conversation.providerId !== providerId || conversation.model !== model) {
     const updated = { ...conversation, providerId, model };

@@ -30,6 +30,7 @@ vi.mock("../gate/PendingWriteCard", () => ({
   PendingWriteCard: ({ id }: { id: string }) => <div data-testid="write-row">{id}</div>,
 }));
 
+import { startAssistantMessage } from "@/store/slices/aiSlice";
 import { AIMessageList } from "../AIMessageList";
 
 const CONV = "conv-1";
@@ -193,6 +194,24 @@ describe("AIMessageList (virtualized)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Scroll to latest" }));
     expect(scroller.scrollTop).toBe(2000);
     expect(screen.queryByRole("button", { name: "Scroll to latest" })).toBeNull();
+    grow(scroller, 2600);
+    expect(scroller.scrollTop).toBe(2600);
+  });
+
+  it("goes to the end when a turn starts, wherever the reader was, and follows it", async () => {
+    const store = makeStore(20);
+    const { container } = renderList(store);
+    await virtualListSettled();
+    const scroller = scrollerOf(container);
+    setGeometry(scroller, { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 });
+    grow(scroller, 2000);
+    await nextFrame();
+    userScroll(scroller, 300);
+
+    act(() => {
+      store.dispatch(startAssistantMessage({ conversationId: CONV, messageId: "ai-20", createdAt: 1 }));
+    });
+    expect(scroller.scrollTop).toBe(2000);
     grow(scroller, 2600);
     expect(scroller.scrollTop).toBe(2600);
   });

@@ -9,12 +9,13 @@ const h = vi.hoisted(() => ({
   chatCalls: [] as EngineChatMessage[][], // engineMessages seen per call
   toolResults: {} as Record<string, string>,
   needsKey: false, // toggles the keyless-provider preflight
+  gone: false, // the conversation's provider was removed
   runToolCalls: [] as string[], // tool names actually EXECUTED (not stubbed)
   onRunTool: undefined as undefined | ((name: string, ctx: unknown) => void | Promise<void>),
 }));
 
 vi.mock("../engine/llmManager", () => ({
-  getProvider: () => ({
+  getProvider: () => h.gone ? undefined : ({
     id: "p",
     kind: "openai-compat",
     async *chat(messages: EngineChatMessage[], _opts: ChatOptions) {
@@ -96,6 +97,7 @@ beforeEach(() => {
   h.chatCalls = [];
   h.toolResults = {};
   h.needsKey = false;
+  h.gone = false;
   h.runToolCalls = [];
   h.onRunTool = undefined;
   vi.mocked(putMessage).mockClear();
@@ -165,6 +167,18 @@ describe("streamRunner tool loop (integration)", () => {
     expect(assistants).toHaveLength(1);
     expect(assistants[0].status).toBe("error");
     expect(assistants[0].error).toMatch(/API key/i);
+    expect(store.getState().ai.streamingByConversation[convId]).toBeUndefined();
+  });
+
+  it("says so when the provider of the chat was removed, instead of asking another one", async () => {
+    const convId = "loop-gone";
+    setup(convId);
+    h.gone = true;
+    await runTurn(convId);
+    expect(h.chatCalls).toHaveLength(0);
+    expect(assistantMessages(convId).map((m) => m.error)).toEqual([expect.stringMatching(/no longer set up/)]);
+    // The chat keeps its provider: what it holds may not be meant for another.
+    expect(store.getState().ai.conversations.entities[convId]?.providerId).toBe("p");
     expect(store.getState().ai.streamingByConversation[convId]).toBeUndefined();
   });
 

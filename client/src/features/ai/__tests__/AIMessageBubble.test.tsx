@@ -5,7 +5,7 @@ import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { addMessage } from "@/store/slices/aiSlice";
 import type { AIMessage } from "@/types/ai";
 
-vi.mock("../conversationActions", () => ({ regenerateLastTurn: vi.fn() }));
+vi.mock("../conversationActions", () => ({ regenerateLastTurn: vi.fn(), resendUserMessage: vi.fn() }));
 
 import { AIMessageBubble } from "../AIMessageBubble";
 
