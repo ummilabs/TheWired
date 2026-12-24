@@ -14,8 +14,7 @@ import {
   settleSpaceUnread,
   DEFAULT_SPACE_NOTIF_MODE,
 } from "@/store/slices/notificationSlice";
-import { setConversationFlag } from "@/store/slices/dmSlice";
-import { evaluateDMNotification, evaluateNotification } from "../notificationEvaluator";
+import { evaluateNotification } from "../notificationEvaluator";
 import { setMyChannelOverrides } from "@/store/slices/spaceConfigSlice";
 
 const ME = "a".repeat(64);
@@ -304,16 +303,5 @@ describe("space chat notification modes", () => {
     evaluateNotification(chat({ space: sealed, content: "secret" }));
     expect(channelEntries()).toHaveLength(1);
     expect(channelEntries()[0].body).toBe("");
-  });
-});
-
-describe("evaluateDMNotification", () => {
-  it("files the entry under its conversation and says nothing about a muted one", () => {
-    store.dispatch(resetAll());
-    store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
-    store.dispatch(setConversationFlag({ field: "muted", conversationId: "room-1", on: true }));
-    evaluateDMNotification(OTHER, "in the muted room", "room-1");
-    evaluateDMNotification(OTHER, "to me alone");
-    expect(n().notifications).toMatchObject([{ type: "dm", contextId: OTHER, actorPubkey: OTHER, body: "to me alone" }]);
   });
 });

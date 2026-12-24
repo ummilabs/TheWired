@@ -120,6 +120,12 @@ export function evaluateDMNotification(
   const myPubkey = state.identity.pubkey;
   if (!myPubkey || senderPubkey === myPubkey) return;
 
+  // On screen already. A conversation left open behind another app, or in a
+  // window closed to the background, is not.
+  if (state.dm.activeConversation === conversationId && windowInFront()) return;
+  // A muted conversation still counts its unread messages, and says nothing.
+  if (isConversationFlagged(state.dm.flags, "muted", conversationId)) return;
+
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.dms) return;
 
@@ -127,8 +133,6 @@ export function evaluateDMNotification(
   if (state.identity.muteList.some((m) => m.type === "pubkey" && m.value === senderPubkey)) {
     return;
   }
-  // A muted conversation still counts its unread messages, and says nothing.
-  if (isConversationFlagged(state.dm.flags, "muted", conversationId)) return;
 
   const preview = content.length > 80 ? content.slice(0, 80) + "..." : content;
 

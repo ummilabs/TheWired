@@ -8,7 +8,7 @@ import { GiftWrapRejectedError } from "@ishtarservices/core";
 import { GIFT_WRAP_ACCEPT_KINDS, KIND_DM_PROJECT_KEY, parseProjectKeyDM } from "../../../features/music/sharedKey/projectKeyDM";
 import { receiveProjectKey } from "../../../features/music/sharedKey/projectKeys";
 import { isSecretPersistEnabled } from "../secretStore";
-import { evaluateDMNotification, windowInFront } from "../notificationEvaluator";
+import { evaluateDMNotification } from "../notificationEvaluator";
 import { deliverMediaKey } from "../../webrtc/e2ee/mediaKeyInbox";
 import type { PipelineContext } from "./types";
 import type { createFriendWrapHandlers } from "./friendWraps";
@@ -255,14 +255,9 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       if (!isOwnMessage && !alreadyProcessed) {
         // Delivered receipt (friends only, batched; docs/DM_WIRE_CONTRACT.md §2).
         queueDeliveredReceipt(partnerPubkey, dm.rumorId);
-        // Only fire notification for genuinely new incoming messages that we're
-        // not currently viewing. Prevents spurious notifications on app reload
-        // when old wraps are re-fetched from relays. A conversation left open
-        // behind another app, or in a window closed to the background, is not
-        // being viewed.
-        if (!(dmState.activeConversation === partnerPubkey && windowInFront())) {
-          evaluateDMNotification(dm.sender, w.type === "text" ? w.content : "Sent an attachment", partnerPubkey, dm.createdAt);
-        }
+        // Only for genuinely new incoming messages: no spurious notifications on
+        // app reload when old wraps are re-fetched from relays.
+        evaluateDMNotification(dm.sender, w.type === "text" ? w.content : "Sent an attachment", partnerPubkey, dm.createdAt);
       }
     } catch {
       // Routing failed on a decrypted wrap — a malformed rumor, not a transient.
