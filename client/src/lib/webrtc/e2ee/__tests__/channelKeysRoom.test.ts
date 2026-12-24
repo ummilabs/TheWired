@@ -5,6 +5,7 @@
  *  - the relay keeps a wrap for 45 s and gives it once to every device of the
  *    person it names, at once or when that device is connected again;
  *  - LiveKit tells everyone who joins and leaves;
+ *  - a remote signer takes its time, and wraps queue up behind it;
  *  - the cryptor reports media it has no working key for a few times, and is
  *    then quiet for a minute (`sdkDecryptErrors.test.ts` checks the real one).
  *
@@ -25,6 +26,13 @@ const B = "b".repeat(64);
 const C = "c".repeat(64);
 const D = "d".repeat(64);
 
+const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+/** Runs what it is given one after the other. */
+function queue() {
+  let last = Promise.resolve();
+  return (job: () => Promise<void>) => (last = last.then(job));
+}
+
 interface App {
   person: string;
   identity: string;
@@ -36,6 +44,7 @@ interface App {
   /** Since when the app relay is out of reach, or null. */
   goneSince: number | null;
   read: Set<number>;
+  open: (w: Wrap) => void;
 }
 interface Wrap {
   id: number;
@@ -61,13 +70,22 @@ function room() {
       if (app.goneSince !== null || w.to !== app.person || app.read.has(w.id)) continue;
       if (Date.now() - w.at >= WRAP_LIFE_MS) continue;
       app.read.add(w.id);
-      app.mgr.onRemoteKey(w.from, w.env);
+      app.open(w);
     }
   };
   const hears = (a: App, b: App) => a.keys.get(`${b.identity}#${b.mine.idx}`) === b.mine.key;
 
-  /** `keys`: what this person's cryptor still has from before. */
-  function join(person: string, opts: { device?: string; keys?: Map<string, string> } = {}): App {
+  /** `keys`: what this person's cryptor still has from before. `signerMs`: how
+   *  long their signer takes for one request, if it is a slow one. */
+  function join(person: string, opts: { device?: string; keys?: Map<string, string>; signerMs?: number } = {}): App {
+    // As signingQueue and decryptQueue do it for a remote signer: one request at a
+    // time, two for a wrap in either direction, and one wrap opened at a time.
+    const { signerMs } = opts;
+    const requests = queue();
+    const wraps = queue();
+    const twoRequests = async () => {
+      for (let i = 0; i < 2; i++) await requests(() => wait(signerMs!));
+    };
     const app: App = {
       person,
       identity: opts.device ? `${person}:${opts.device}` : person,
@@ -75,6 +93,12 @@ function room() {
       mine: { idx: -1, key: "" },
       goneSince: null,
       read: new Set(),
+      open(w) {
+        const arrivedAt = Date.now();
+        const hand = () => void app.mgr.onRemoteKey(w.from, w.env, arrivedAt);
+        if (signerMs) void wraps(() => twoRequests().then(hand));
+        else hand();
+      },
       mgr: new ChannelKeyManager({
         roomName: ROOM,
         myPubkey: person,
@@ -87,6 +111,7 @@ function room() {
           },
         },
         send: async (to, env) => {
+          if (signerMs) await twoRequests();
           const wrap = { id: made.length, at: Date.now(), from: person, to, env };
           made.push(wrap);
           if (app.goneSince !== null || loses(person)) return;
@@ -296,6 +321,42 @@ describe("somebody is cut off from the app relay", () => {
     // phone answer. The phone reads A's answer too and answers that; there it
     // ends, as A has just handed out its own.
     expect(r.count()).toEqual({ "b>a": 3, "b>b": 3, "a>b": 1 });
+  });
+});
+
+describe("a remote signer is slow", () => {
+  // Wraps wait behind it for longer than the 40 s after which a key is answered.
+  // Nobody may take the answer to their own key for a new one to answer.
+  const PEOPLE = [..."123456789abcdef"].map((digit) => digit.repeat(64));
+
+  /** Fifteen people. These many come last, all at once, and their signers need a
+   *  second for each request. */
+  async function comeLast(slow: number) {
+    for (const person of PEOPLE.slice(slow)) r.join(person);
+    await r.pass(60_000);
+    r.count();
+    for (const person of PEOPLE.slice(0, slow)) r.join(person, { signerMs: 1000 });
+  }
+
+  it("that of one person: they hand out their key twice, get one answer from each, and that is all", async () => {
+    await comeLast(1);
+    await r.pass(90_000);
+    expect(r.deaf()).toEqual([]);
+    const each = r.count();
+    for (const other of "23456789abcdef") {
+      expect([each[`1>${other}`], each[`${other}>1`]], other).toEqual([2, 3]);
+    }
+    await r.pass(20 * 60_000);
+    expect(r.count()).toEqual({});
+  });
+
+  it("those of three people: everyone hears everyone after two minutes, and it ends", async () => {
+    await comeLast(3);
+    await r.pass(125_000);
+    expect(r.deaf()).toEqual([]);
+    r.count();
+    await r.pass(20 * 60_000);
+    expect(r.count()).toEqual({});
   });
 });
 

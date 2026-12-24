@@ -126,10 +126,14 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
     connection status in the store, so it counts from when the app noticed the loss.
     A socket that is dead without anybody noticing gives too short a gap; the third
     rule covers that.
-  - *Their key.* A member's envelope arrives and we have not handed that person ours
-    in the last 40 s → we send it to them, once, without a repeat. This is what brings
-    somebody who was away the keys of the others. Not while a key for everyone is due
-    anyway: after a leave, or in the wait after a gap.
+  - *Their key.* A member's envelope arrives and we have handed that person ours
+    neither in the 40 s before nor since → we send it to them, once, without a repeat.
+    This is what brings somebody who was away the keys of the others. Not while a key
+    for everyone is due anyway: after a leave, or in the wait after a gap. The 40 s end
+    when the wrap arrived (`decryptQueue` notes the time), not when it was opened.
+    Behind a remote signer it can wait for more than a minute, and each answer would
+    then look like a new key to answer, for as long as both are in the room. A
+    hand-over of ours that still waits for the signer counts as just made.
   - *No working key.* A member's media can't be decrypted, or no key of theirs has
     arrived since they joined → we hand them ours, 45 s after they last got it, then
     every 45 s, five times at most, until a key of theirs arrives. They answer it by

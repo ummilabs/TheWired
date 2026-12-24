@@ -110,8 +110,8 @@ export function createE2EESession(
   // Listen from the moment the session exists: a peer sees our
   // ParticipantConnected while we are still inside `room.connect()` and sends
   // its key right away; the manager installs remote keys before `start()`.
-  let unregister: (() => void) | null = registerMediaKeyReceiver((sender, env) => {
-    const outcome = manager.onRemoteKey(sender, env);
+  let unregister: (() => void) | null = registerMediaKeyReceiver((sender, env, arrivedAt) => {
+    const outcome = manager.onRemoteKey(sender, env, arrivedAt);
     if (outcome === "installed") deps.onRemoteKeyInstalled?.(voiceIdentity(sender, env.device));
     else if (outcome !== "own") log.warn(`media key from ${sender.slice(0, 8)} dropped: ${outcome}`);
   });

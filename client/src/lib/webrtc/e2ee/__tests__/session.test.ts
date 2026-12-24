@@ -209,6 +209,30 @@ describe("a channel session in which keys were missed", () => {
   });
 });
 
+describe("a key that waited for our signer", () => {
+  it("is judged by when it arrived: needing no answer then, it gets none a minute later", async () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn(async () => {});
+      const s = createE2EESession({ kind: "channel", roomName: "space:chan" }, ME, { worker: fakeWorker(), send });
+      const keyMadeAt = (ts: number) => ({ v: 1 as const, room: "space:chan", keys: [{ idx: 0, key: "0a".repeat(32) }], ts });
+      await s.start([PEER]);
+      deliverMediaKey(PEER, keyMadeAt(Date.now()), "first");
+      await vi.advanceTimersByTimeAsync(10_000);
+      const arrivedAt = Date.now();
+      await vi.advanceTimersByTimeAsync(60_000);
+      send.mockClear();
+      deliverMediaKey(PEER, keyMadeAt(arrivedAt), "waited", arrivedAt);
+      expect(send).not.toHaveBeenCalled();
+      deliverMediaKey(PEER, keyMadeAt(Date.now()), "did not");
+      expect(send).toHaveBeenCalledTimes(1);
+      s.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("a participant's second device", () => {
   it("is reported by its own identity, and our own envelope read back is not reported at all", async () => {
     const installedFrom: string[] = [];

@@ -501,6 +501,18 @@ describe("keys that were missed", () => {
       expect(h.sentTo()).toEqual([A, A]);
     });
 
+    it("the 40 s end when theirs arrived, however much later our signer had opened it", async () => {
+      const h = await settledWith([A]);
+      h.mgr.onRemoteKey(A, keyFrom());
+      expect(h.sentTo()).toEqual([A]);
+      const handedOut = Date.now();
+      await pass(600_000);
+      expect(h.mgr.onRemoteKey(A, keyFrom(), handedOut + ANSWER_AFTER_MS - 1)).toBe("installed");
+      expect(h.sentTo()).toEqual([A]);
+      h.mgr.onRemoteKey(A, keyFrom(), handedOut + ANSWER_AFTER_MS);
+      expect(h.sentTo()).toEqual([A, A]);
+    });
+
     it("not for one we drop", async () => {
       const h = await settledWith([A]);
       h.mgr.onRemoteKey(A, { ...keyFrom(), room: "other:room" });
@@ -563,12 +575,15 @@ describe("keys that were missed", () => {
       expect(h.sends).toHaveLength(2);
     });
 
-    it("counting from when the signer was done with it", async () => {
+    it("not while the last one still waits for our signer, and 40 s from when it was done", async () => {
       const send = vi.fn(async () => {});
       const h = await settledWith([A], { send });
-      send.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 20_000)));
+      send.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 100_000)));
       h.mgr.onRemoteKey(A, keyFrom());
-      await pass(20_000 + ANSWER_AFTER_MS - 1);
+      await pass(99_999);
+      h.mgr.onRemoteKey(A, keyFrom());
+      expect(h.sends).toHaveLength(1);
+      await pass(ANSWER_AFTER_MS);
       h.mgr.onRemoteKey(A, keyFrom());
       expect(h.sends).toHaveLength(1);
       await pass(1);
@@ -670,6 +685,17 @@ describe("keys that were missed", () => {
       expect(h.sends).toHaveLength(3);
       await pass(1);
       expect(h.sends).toHaveLength(4);
+    });
+
+    it("not while the last one still waits for our signer, and 45 s from when it was done", async () => {
+      const send = vi.fn(async () => {});
+      const h = await settledWith([A], { send });
+      send.mockImplementationOnce(() => new Promise((resolve) => setTimeout(resolve, 100_000)));
+      h.mgr.onCannotDecrypt(A);
+      await pass(100_000 + ASK_EVERY_MS - 1);
+      expect(h.sends).toHaveLength(1);
+      await pass(1);
+      expect(h.sends).toHaveLength(2);
     });
 
     it("not if they are not in the room, have left, or are ourselves", async () => {

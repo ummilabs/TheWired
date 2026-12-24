@@ -6,7 +6,9 @@
 import type { DMMediaKeyEnvelope } from "@ishtarservices/shared-types";
 import { LRUCache } from "lru-cache";
 
-export type MediaKeyReceiver = (senderPubkey: string, envelope: DMMediaKeyEnvelope) => void;
+/** `arrivedAt` (unix ms) is when the wrap reached us, not when the signer had
+ *  opened it: behind a slow one that is a minute later. */
+export type MediaKeyReceiver = (senderPubkey: string, envelope: DMMediaKeyEnvelope, arrivedAt: number) => void;
 
 let receiver: MediaKeyReceiver | null = null;
 /** Wrap ids already delivered — a relay replay must never re-install keys. */
@@ -30,11 +32,12 @@ export function deliverMediaKey(
   senderPubkey: string,
   envelope: DMMediaKeyEnvelope,
   wrapId: string,
+  arrivedAt: number = Date.now(),
 ): boolean {
   if (seenWrapIds.has(wrapId)) return false;
   if (!receiver) return false;
   seenWrapIds.set(wrapId, true);
-  receiver(senderPubkey, envelope);
+  receiver(senderPubkey, envelope, arrivedAt);
   return true;
 }
 

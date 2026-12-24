@@ -73,9 +73,10 @@ export const PERIODIC_ROTATE_MS = 30 * 60 * 1000;
  *  mid-publish — seen live with the mobile app) no longer leaves a
  *  participant undecryptable until the next rotation. */
 export const RESEND_DELAY_MS = 3000;
-/** A key is answered with ours if the last we handed that person is older than
- *  this. A younger one is still on the relay, where they read it when they are
- *  back. It also ends the exchange: the other side has just handed out its own. */
+/** A key is answered with ours if the last we handed that person was older than
+ *  this when theirs arrived. A younger one was still on the relay, where they read
+ *  it when they are back. It also ends the exchange: the other side has just handed
+ *  out its own. */
 export const ANSWER_AFTER_MS = 40_000;
 /** How long after we last handed somebody our key we may do it again to get
  *  theirs. Longer than ANSWER_AFTER_MS: before that they would not answer. */
@@ -139,8 +140,9 @@ export class ChannelKeyManager {
   /** The newest envelope from each identity since it joined: its `ts`, and when
    *  it came. */
   private readonly lastFrom = new Map<string, { ts: number; at: number }>();
-  /** When we last handed our key to each person, or tried to. Per person, not
-   *  per device: all their devices read the same envelope. */
+  /** When we last handed our key to each person, or tried to; Infinity while it
+   *  waits for the signer. Per person, not per device: all their devices read the
+   *  same envelope. */
   private readonly handed = new Map<string, { at: number; failed?: boolean }>();
   /** People whose key we lack: for which of their devices, and how often we have
    *  asked. */
@@ -210,8 +212,10 @@ export class ChannelKeyManager {
   }
 
   /** A kind-20016 envelope from `sender` (seal-verified upstream). The seal says
-   *  whose keys these are, the envelope only which of that person's devices. */
-  onRemoteKey(sender: string, env: DMMediaKeyEnvelope): RemoteKeyOutcome {
+   *  whose keys these are, the envelope only which of that person's devices.
+   *  `arrivedAt` is when the relay gave it to us: behind a slow signer that can be
+   *  a minute before it is opened and gets here. */
+  onRemoteKey(sender: string, env: DMMediaKeyEnvelope, arrivedAt = this.now()): RemoteKeyOutcome {
     if (this.disposed) return "disposed";
     const identity = voiceIdentity(sender, env.device);
     if (identity === this.myIdentity) return "own";
@@ -228,7 +232,7 @@ export class ChannelKeyManager {
     }
     this.info(`installed ${env.keys.length} key(s) from ${sender.slice(0, 8)} idx=${env.keys.map((k) => k.idx).join(",")}`);
     this.stopAsking(identity);
-    this.answer(identity);
+    this.answer(identity, arrivedAt);
     return "installed";
   }
 
@@ -309,8 +313,7 @@ export class ChannelKeyManager {
   }
 
   private async deliver(to: string, env: DMMediaKeyEnvelope): Promise<void> {
-    // From here on it is on its way: a key of theirs that comes now needs no answer.
-    const handed: { at: number; failed?: boolean } = { at: this.now() };
+    const handed: { at: number; failed?: boolean } = { at: Infinity };
     this.handed.set(to, handed);
     try {
       await this.deps.send(to, env);
@@ -322,18 +325,24 @@ export class ChannelKeyManager {
     handed.at = this.now();
   }
 
+  /** When we last handed this person our key. One that still waits for the signer
+   *  counts as just made: it is on its way to them. */
+  private lastHanded(person: string): number {
+    return Math.min(this.handed.get(person)?.at ?? -Infinity, this.now());
+  }
+
   /** Hand our keys to these identities, and once more RESEND_DELAY_MS later. */
   private async handOver(identities: string[]): Promise<void> {
     await this.sendTo(identities, this.currentKeys());
     this.scheduleResend(identities);
   }
 
-  /** A key of a member came: hand them ours once, unless the last one is still
-   *  there for them to read, or everyone is about to get one. */
-  private answer(identity: string): void {
+  /** A key of a member came: hand them ours once, unless the last one was still
+   *  there for them to read when theirs arrived, or everyone is about to get one. */
+  private answer(identity: string, arrivedAt: number): void {
     if (!this.current || !this.members.has(identity) || this.rotateTimer || this.gapTimer) return;
-    const handed = this.handed.get(voiceIdentityPubkey(identity));
-    if (handed && !handed.failed && this.now() - handed.at < ANSWER_AFTER_MS) return;
+    const person = voiceIdentityPubkey(identity);
+    if (!this.handed.get(person)?.failed && arrivedAt - this.lastHanded(person) < ANSWER_AFTER_MS) return;
     void this.sendTo([identity], this.currentKeys());
   }
 
@@ -357,7 +366,7 @@ export class ChannelKeyManager {
    *  for, they would have answered it, so the next time counts from then. */
   private ask(person: string, lack: MissingKeys): void {
     clearTimeout(lack.timer);
-    const wait = (this.handed.get(person)?.at ?? -Infinity) + ASK_EVERY_MS - this.now();
+    const wait = this.lastHanded(person) + ASK_EVERY_MS - this.now();
     if (wait <= 0) {
       lack.asks++;
       void this.sendTo([person], this.currentKeys());
