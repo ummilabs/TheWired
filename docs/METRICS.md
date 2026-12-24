@@ -172,10 +172,10 @@ one more every interval. The queue samples below work the same way.
 
 ### Periodic jobs
 
-`job` is the job's lock name: `trendingComputer`, `profileRefresher`,
+`job` is the job's lock name: `trendingComputer`, `searchIndexSweep`, `profileRefresher`,
 `profileStatsComputer`, `analyticsDailyAggregation`, `analyticsRollingStats`,
 `discoveryScoreComputer`, `notificationDispatcher`, `expoReceiptPoller`,
-`accountDeletionWorker`, `searchIndexSweep`.
+`accountDeletionWorker`.
 
 Each job runs on at most one replica per tick, so with several replicas take
 `max` across instances before comparing a timestamp to `time()`.

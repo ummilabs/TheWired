@@ -1591,7 +1591,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
 - People tab (starter packs kind:39089 + 2-hop suggested follows)
 - "Friends Are In" section (spaces where your follows are members)
 - Command Palette (Cmd+K) with spaces/channels/people/actions
-- Personalized feed UI (the backend endpoint already exists)
+- Trending/personalized feed UI (backend endpoints already exist)
 - Search UI unified local + Meilisearch API + NIP-50 federated
 - NIP-77 Negentropy sync for efficient reconnection
 - NIP-53 live streaming + live chat UI
@@ -1605,8 +1605,10 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md).
 - Responsive/narrow adaptations, animation polish
 
 **Backend:**
-- `ingestHandlers` extension for kind:34550 (communities)
-- Rate anomaly detection
+- `relayDirectoryWorker` (NIP-66 ingestion + NIP-11 probing)
+- `ingestHandlers` extensions for kind:10002 (relay user counts) + kind:34550 (communities)
+- Meilisearch spaces index (replace SQL `ILIKE`)
+- `spamService` full reputation model + rate anomaly detection
 - Meilisearch search ranking / boosting tuning
 - Monitoring (Prometheus + Grafana)
 

@@ -73,10 +73,11 @@ Implementation notes:
   blank browse/search; already-indexed clips are purged by
   `POST /music/rebuild-counts` (admin), which also resets genre/tag counts to
   listed-only.
-- **Postgres surfaces** (`getListedSpaceMusic`, `fetchPublicCatalogByPubkey`)
-  add `NOT (tags @> '[["catalog","none"]]'::jsonb)`; the relay's GIN index on
-  `tags` covers it. No relay column. The trending computer checks the events it
-  chose with `isListedPublicMusic`.
+- **Postgres surfaces** (trending computer, `getListedSpaceMusic`,
+  `fetchPublicCatalogByPubkey`) leave it out too: the first asks
+  `isListedPublicMusic` about each event it chose, the others add
+  `NOT (tags @> '[["catalog","none"]]'::jsonb)`, which the relay's GIN index on
+  `tags` covers. No relay column.
 - **Republishing must preserve the tag.** Any client that rebuilds a track from
   parsed fields (desktop edit / replace-audio / move / duplicate) threads
   `inCatalog` through, or an edit silently re-lists the clip.

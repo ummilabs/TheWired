@@ -152,8 +152,6 @@ cd client/src-tauri && cargo build   # Build Rust binary
 - `db/migrations/` -- SQL migrations (currently through `0039`)
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler
 - `lib/` -- Redis client, Meilisearch client, Nostr event verifier, `relayUrlGuard` (SSRF guard for BYO relays)
-- **Post and space search answers come from the tables, never from the index.** A hit only names an event or a space; what is shown is read from `relay.events` through the public gate (`services/eventSearchIndex.ts`) or from `app.spaces` (`services/spaceSearch.ts`). Documents of the public `events` index are built only in `lib/eventSearchDoc.ts`. Do not add a searchable or filterable attribute to an index that has data: the engine then indexes all of it again in one job.
-- **Rankings count people, not events.** What people did, and who counts, is read in `services/engagement.ts` (`notSuspended`, `notBanned`, accounts the relay has known for a while); every number is in `lib/ranking/params.ts`. A list the client heads "Trending" holds only what people engaged with (`engaged` in the answer); what fills it up goes under "Recent".
 
 ## Gateway Structure (`services/gateway/internal/`)
 
@@ -318,6 +316,10 @@ Client sends `Authorization: Nostr <base64(signed-kind-27235-event)>` -> Gateway
 
 ### Backend Database
 Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay's `relay` schema (both in same Postgres instance).
+
+### Search and Rankings (Backend)
+- **Post and space search answers come from the tables, never from the index.** A hit only names an event or a space; what is shown is read from `relay.events` through the public gate (`services/eventSearchIndex.ts`) or from `app.spaces` (`services/spaceSearch.ts`). Documents of the public `events` index are built only in `lib/eventSearchDoc.ts`. Do not add a searchable or filterable attribute to an index that has data: the engine then indexes all of it again in one job.
+- **Rankings count people, not events.** What people did, and who counts, is read in `services/engagement.ts` (`notSuspended`, `notBanned`, accounts the relay has known for a while); every number is in `lib/ranking/params.ts`. A list the client heads "Trending" holds only what people engaged with (`engaged` in the answer); what fills it up goes under "Recent".
 
 ### Tauri IPC Commands
 Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
