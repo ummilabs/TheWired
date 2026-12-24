@@ -61,7 +61,7 @@ const open = (space: string, channel: string) =>
     store.dispatch(setActiveChannel(`${space}:${channel}`));
   });
 const show = () => renderWithProviders(<VirtualViewport><ChatView /></VirtualViewport>, { store });
-const box = () => screen.getByPlaceholderText<HTMLTextAreaElement>("Send a message...");
+const box = () => screen.getByPlaceholderText<HTMLTextAreaElement>(/^(Send a|Edit) message\.\.\.$/);
 const type = (text: string) => fireEvent.change(box(), { target: { value: text } });
 const press = (key: string) => fireEvent.keyDown(box(), { key });
 const settled = () => act(async () => {});

@@ -691,7 +691,8 @@ DMs use NIP-17 triple-layer encryption: **Gift Wrap (kind:1059) → Seal (kind:1
 - `store/slices/dmSlice.ts` -- Redux state: contacts, messages, unread counts, active conversation
 - `features/dm/dmPersistence.ts` -- IndexedDB persistence (200 msgs/conversation, 3000 processedWrapIds cap)
 - `features/dm/dmService.ts` -- Send DM with optimistic local dispatch
-- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation (DMs and space chat), in memory and across restarts
+- `features/drafts/MessageComposer.tsx` -- The message box of DMs and space chat (`DMInput` and `ChatInput` wrap it and say how a message is sent)
+- `features/drafts/messageDrafts.ts` + `draftStorage.ts` -- Unsent messages, per account and conversation, in memory and across restarts
 
 **Self-wraps:** Every sent DM publishes two gift wraps (one to recipient, one to self) so sent messages survive app reload.
 
