@@ -147,7 +147,8 @@ sizes/timing. Does not defend against a compromised **client** (keys live in the
 worker; the app sees plaintext) or a dishonest roster: the backend mints tokens,
 so it controls who is *listed*; E2EE ensures an unauthorized participant gets
 ciphertext, and `/voice/dm-token` additionally binds a `dm:<roomId>` to its first
-two parties (403 for anyone else). Server-side recording, egress, HLS,
+two parties (403 for anyone else, and no token at all, 503, while that binding
+cannot be recorded). Server-side recording, egress, HLS,
 transcription or agents are **impossible** on encrypted rooms — by design.
 
 ## 6. Rollout: mandatory, with a gate and an update path
