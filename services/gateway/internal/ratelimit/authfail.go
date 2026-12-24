@@ -2,7 +2,6 @@ package ratelimit
 
 import (
 	"net/http"
-	"sync"
 	"time"
 
 	"github.com/thewired/gateway/internal/metrics"
@@ -12,54 +11,25 @@ import (
 // process (no Redis). It guards the schnorr-verification CPU cost: an attacker
 // recomputing a valid event id once per 60s window still reaches the (expensive)
 // signature verify on every request, and those requests 401 inside the NIP-98
-// middleware — which runs AFTER the Redis limiter, so they were never counted
-// (#111). This guard wraps OUTSIDE auth and counts 401s per IP.
+// middleware, before the per-pubkey limiter sees them (#111). This guard wraps
+// OUTSIDE auth and counts 401s per client. IPLimit is the ceiling on all
+// attempts, good or bad.
 type AuthFailGuard struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	buckets map[string][]time.Time
+	limit  int
+	window *window
 }
 
-const maxAuthFailIPs = 10_000
-
 func NewAuthFailGuard(limitPerMin int) *AuthFailGuard {
-	return &AuthFailGuard{
-		limit:   limitPerMin,
-		window:  time.Minute,
-		buckets: make(map[string][]time.Time),
-	}
+	return &AuthFailGuard{limit: limitPerMin, window: newWindow()}
 }
 
 // blocked reports whether `ip` has exceeded the failure budget in the window.
-func (g *AuthFailGuard) blocked(ip string, now time.Time) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	cutoff := now.Add(-g.window)
-	times := g.buckets[ip]
-	kept := times[:0]
-	for _, t := range times {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	if len(kept) == 0 {
-		delete(g.buckets, ip)
-	} else {
-		g.buckets[ip] = kept
-	}
-	return len(kept) >= g.limit
+func (g *AuthFailGuard) blocked(ip string, now time.Time) (bool, time.Duration) {
+	return g.window.full(ip, g.limit, now)
 }
 
 func (g *AuthFailGuard) recordFailure(ip string, now time.Time) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	// Cheap bound on the map: if it grows huge, drop it (the worst case is a brief
-	// reset of failure counts under a distributed scan — acceptable).
-	if len(g.buckets) > maxAuthFailIPs {
-		g.buckets = make(map[string][]time.Time)
-	}
-	g.buckets[ip] = append(g.buckets[ip], now)
+	g.window.add(ip, now)
 }
 
 // Middleware enforces the guard. Only requests that CARRY an Authorization header
@@ -71,10 +41,11 @@ func (g *AuthFailGuard) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ip := clientIP(r)
+		ip := clientBucket(r)
 		now := time.Now()
-		if g.blocked(ip, now) {
+		if blocked, wait := g.blocked(ip, now); blocked {
 			metrics.RateLimitRejection(metrics.BucketAuthFail)
+			setRetryAfter(w, wait)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusTooManyRequests)
 			w.Write([]byte(`{"error":"too many failed auth attempts","code":"AUTH_RATE_LIMITED"}`))

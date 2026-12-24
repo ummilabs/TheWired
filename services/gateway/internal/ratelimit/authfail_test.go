@@ -102,10 +102,10 @@ func TestAuthFailGuard_PerIPIsolation(t *testing.T) {
 	g.recordFailure("10.0.0.1", now)
 	g.recordFailure("10.0.0.1", now)
 
-	if !g.blocked("10.0.0.1", now) {
+	if blocked, _ := g.blocked("10.0.0.1", now); !blocked {
 		t.Errorf("IP A should be blocked after 2 failures with limit 2")
 	}
-	if g.blocked("10.0.0.2", now) {
+	if blocked, _ := g.blocked("10.0.0.2", now); blocked {
 		t.Errorf("IP B must not be affected by IP A's failures")
 	}
 }
@@ -118,13 +118,13 @@ func TestAuthFailGuard_WindowExpiry(t *testing.T) {
 
 	g.recordFailure("10.0.0.3", base)
 	g.recordFailure("10.0.0.3", base)
-	if !g.blocked("10.0.0.3", base) {
+	if blocked, _ := g.blocked("10.0.0.3", base); !blocked {
 		t.Fatalf("expected block immediately after 2 failures")
 	}
 
 	// 61s later the failures are outside the 60s window -> unblocked.
 	later := base.Add(61 * time.Second)
-	if g.blocked("10.0.0.3", later) {
+	if blocked, _ := g.blocked("10.0.0.3", later); blocked {
 		t.Errorf("failures should have aged out of the window after 61s")
 	}
 }

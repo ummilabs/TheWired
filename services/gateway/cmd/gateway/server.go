@@ -42,36 +42,51 @@ func buildHandler(cfg *config.Config, limiter *ratelimit.Limiter, replay auth.Re
 		w.Write([]byte(`{"status":"ok","service":"gateway"}`))
 	})))
 
-	// Blossom endpoints (no auth at gateway -- backend handles kind 24242)
-	// PUT /upload, HEAD /upload, GET /list/<pubkey>
-	blossom := func(route string) http.Handler {
-		return edge(route, cors.BlossomCORSMiddleware(authFail.Middleware(blossomProxy)))
+	// Per-client budgets, kept in process. ipLimit is the ceiling on work that
+	// costs a signature verification, shared by every route; the other two are
+	// for the public blob routes, which nothing else limits.
+	ipLimit := ratelimit.NewIPLimit(metrics.BucketIP, cfg.RateLimitIP)
+	blobReads := ratelimit.NewIPLimit(metrics.BucketBlobRead, cfg.RateLimitBlobRead)
+	blossomOps := ratelimit.NewIPLimit(metrics.BucketBlossom, cfg.RateLimitBlossom)
+
+	// Everything outside /api: edge -> CORS -> route budget -> per-IP ceiling
+	// (requests with an Authorization header only) -> auth-fail guard.
+	public := func(route string, budget *ratelimit.IPLimit, next http.Handler) http.Handler {
+		return edge(route, cors.BlossomCORSMiddleware(
+			budget.Middleware(ipLimit.WithAuthOnly(authFail.Middleware(next)))))
 	}
-	mux.Handle("/upload", blossom(metrics.RouteUpload))
-	mux.Handle("/list/", blossom(metrics.RouteList))
 
-	// HLS adaptive audio streams (public, GET-only, no auth, no rate limit).
-	// Segments are immutable + CDN-cached so rate-limiting would just burn
-	// Redis for no benefit. Same CORS policy as Blossom GETs. The auth-fail
-	// guard only engages when a request carries Authorization.
-	mux.Handle("/hls/", blossom(metrics.RouteHLS))
+	// PUT/HEAD /upload: the backend verifies the kind-24242 token.
+	mux.Handle("/upload", public(metrics.RouteUpload, blossomOps, blossomProxy))
 
-	// API routes: edge -> internal-path guard -> CORS -> body cap -> auth-fail
-	// guard -> auth -> rate limit -> proxy. The internal-path guard 404s
-	// /api/metrics before anything else runs. The auth-fail guard sits OUTSIDE NIP-98 so it can count
-	// 401s and throttle per-IP brute-force of the (expensive) signature verify.
+	// GET /list/<pubkey>: a kind-24242 token goes through to the backend, a
+	// NIP-98 one is verified here and becomes the caller's identity.
+	mux.Handle("/list/", public(metrics.RouteList, blossomOps,
+		auth.BlossomOrNIP98(auth.Options{Replay: replay, ReplayFailClosed: !failOpen}, blossomProxy)))
+
+	// HLS adaptive audio streams (public, GET-only, no auth). Segments are
+	// immutable and CDN-cached.
+	mux.Handle("/hls/", public(metrics.RouteHLS, blobReads, blossomProxy))
+
+	// API routes: edge -> internal-path guard -> CORS -> per-IP ceiling -> body
+	// cap -> auth-fail guard -> auth -> rate limit -> proxy. The internal-path
+	// guard 404s /api/metrics before anything else runs. The per-IP ceiling and
+	// the auth-fail guard sit OUTSIDE NIP-98: the first bounds how many
+	// signatures one client can make us verify, the second counts its 401s.
 	apiHandler := edge(metrics.RouteAPI,
 		proxy.InternalPathGuard(
 			cors.CORSMiddleware(cfg.AllowedOrigins)(
-				proxy.BodyLimitMiddleware(cfg.MaxAPIBodyBytes,
-					authFail.Middleware(
-						auth.NIP98MiddlewareWithOptions(auth.Options{
-							Replay:           replay,
-							ReplayFailClosed: !failOpen,
-							PayloadMode:      cfg.NIP98RequirePayload,
-						},
-							ratelimit.RateLimitMiddleware(limiter, failOpen,
-								router.Handler(),
+				ipLimit.Middleware(
+					proxy.BodyLimitMiddleware(cfg.MaxAPIBodyBytes,
+						authFail.Middleware(
+							auth.NIP98MiddlewareWithOptions(auth.Options{
+								Replay:           replay,
+								ReplayFailClosed: !failOpen,
+								PayloadMode:      cfg.NIP98RequirePayload,
+							},
+								ratelimit.RateLimitMiddleware(limiter, failOpen,
+									router.Handler(),
+								),
 							),
 						),
 					),
@@ -83,22 +98,25 @@ func buildHandler(cfg *config.Config, limiter *ratelimit.Limiter, replay auth.Re
 
 	// Blossom blob retrieval/deletion catch-all: /<sha256>[.<ext>]
 	// Registered as "/" so it catches paths not matched by /upload, /list/, /api/, /hls/, /health
-	// NIP-98 auth is optional here — allows backend to check access for protected blobs
-	defaultHandler := edge(metrics.RouteBlob,
-		cors.BlossomCORSMiddleware(
-			authFail.Middleware(
-				auth.NIP98Middleware(
-					http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if proxy.IsBlossomPath(r.URL.Path) {
-							blossomProxy.ServeHTTP(w, r)
-							return
-						}
-						http.NotFound(w, r)
-					}),
-				),
-			),
-		),
-	)
+	// Auth is optional: a NIP-98 identity lets the backend serve protected blobs,
+	// a kind-24242 token (DELETE, BUD-01 GET) is the backend's to verify.
+	blob := auth.BlossomOrNIP98(auth.Options{},
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if proxy.IsBlossomPath(r.URL.Path) {
+				blossomProxy.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+	readBlob := public(metrics.RouteBlob, blobReads, blob)
+	changeBlob := public(metrics.RouteBlob, blossomOps, blob)
+	defaultHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			readBlob.ServeHTTP(w, r)
+			return
+		}
+		changeBlob.ServeHTTP(w, r)
+	})
 	mux.Handle("/", defaultHandler)
 
 	// Strip forgeable internal headers on EVERY route before routing (#108).
