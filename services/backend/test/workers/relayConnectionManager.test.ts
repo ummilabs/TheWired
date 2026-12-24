@@ -161,6 +161,8 @@ describe("relay manager — regression (own relay)", () => {
     ]);
     // Main sub carries the full legacy kind set; backfill is music-only.
     expect((reqs[0][2] as { kinds: number[] }).kinds).toContain(9);
+    // A moderator's deletions: not asked for, they'd never reach the space's log.
+    expect((reqs[0][2] as { kinds: number[] }).kinds).toContain(9005);
     expect((reqs[1][2] as { kinds: number[] }).kinds).toEqual([31683, 33123]);
 
     // Gift wraps (dm pushes) get their own REQ: they backdate created_at up to

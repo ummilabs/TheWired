@@ -14,6 +14,8 @@ const lk = vi.hoisted(() => ({
 }));
 vi.mock("../../src/services/livekitService.js", () => ({ livekitService: lk }));
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { sql } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { bans, timedMutes } from "../../src/db/schema/moderation.js";
@@ -156,5 +158,12 @@ describe("sweep", () => {
     });
     lk.removeParticipant.mockRejectedValueOnce(Object.assign(new Error("gone"), { code: "not_found", status: 404 }));
     expect(await voiceModeration.sweep()).toEqual({ rooms: 1, removed: 0, updated: 0 });
+  });
+
+  it("starts with the backend", () => {
+    // Nothing else notices when it doesn't: bans still take people out at once,
+    // and only someone who comes back on an old token stays.
+    const boot = readFileSync(resolve(process.cwd(), "src/index.ts"), "utf-8");
+    expect(boot).toMatch(/startVoiceModerationSweep\(\)/);
   });
 });
