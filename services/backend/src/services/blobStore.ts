@@ -9,8 +9,9 @@ import { db } from "../db/connection.js";
 import { blobDenylist, blobs, blobScopes } from "../db/schema/blobs.js";
 import { config } from "../config.js";
 import { removeCoverVariants } from "../lib/coverVariants.js";
-import { clearBlobAccessCache } from "./blobAccess.js";
+import { clearBlobAccessCache, invalidateBlobStatus } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { forgetGoneReleases } from "./protectedMedia.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
@@ -46,8 +47,10 @@ export async function recordBlobOwner(sha256: string, pubkey: string, upload: Ow
             ON CONFLICT (sha256, pubkey) DO NOTHING`,
       );
     }
+    await forgetGoneReleases(sha256, pubkey, tx);
   });
   invalidateBlobScope(sha256);
+  invalidateBlobStatus(sha256);
 }
 
 /** Has a moderator removed this sha? */

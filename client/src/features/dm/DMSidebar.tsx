@@ -3,8 +3,10 @@ import { MessageCircle, Users, X, SquarePen, Search, Pin, VolumeX, Archive, Chev
 import { isConversationFlagged, roomTitle } from "@/store/slices/dmSlice";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useRelativeTime } from "@/hooks/useRelativeTime";
-import { useDMContacts } from "./useDMContacts";
+import { useMutedBy } from "@/hooks/useMutedBy";
+import { useDMContacts, useLastMessagePreview } from "./useDMContacts";
 import { useFriends } from "./useFriends";
 import { useAppSelector } from "@/store/hooks";
 import { selectPendingIncomingRequests } from "./dmSelectors";
@@ -303,6 +305,7 @@ const DMContactItem = memo(function DMContactItem({
   const { profile } = useProfile(isRoom ? null : contact.pubkey);
   const displayName = isRoom ? roomTitle(contact) : getDisplayName(profile, contact.pubkey);
   const timeAgo = useRelativeTime(contact.lastMessageAt);
+  const preview = useLastMessagePreview(contact);
 
   // Hide if contact filter is active and doesn't match
   if (filter) {
@@ -341,7 +344,7 @@ const DMContactItem = memo(function DMContactItem({
         </div>
         <div className="flex items-center justify-between">
           <span className="text-xs text-muted truncate">
-            {contact.lastMessagePreview}
+            {preview}
           </span>
           {contact.unreadCount > 0 && (
             <span className={`ml-2 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold ${muted ? "bg-surface text-muted" : "bg-primary text-white"}`}>
@@ -378,11 +381,7 @@ const FriendItem = memo(function FriendItem({
         <span className="text-sm font-medium text-heading truncate block">
           {displayName}
         </span>
-        {profile?.nip05 && (
-          <span className="text-[11px] text-muted truncate block">
-            {profile.nip05}
-          </span>
-        )}
+        <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} orKey className="text-[11px]" />
       </div>
       <MessageCircle size={14} className="shrink-0 text-muted" />
     </button>
@@ -396,6 +395,7 @@ const PendingRequestItem = memo(function PendingRequestItem({
 }) {
   const { profile } = useProfile(request.pubkey);
   const displayName = getDisplayName(profile, request.pubkey);
+  const mutedBy = useMutedBy({ id: request.id, pubkey: request.pubkey, tags: [], content: request.message });
 
   return (
     <div className="flex w-full items-center gap-3 px-4 py-2.5">
@@ -404,7 +404,7 @@ const PendingRequestItem = memo(function PendingRequestItem({
         <span className="text-sm font-medium text-heading truncate block">
           {displayName}
         </span>
-        {request.message && (
+        {request.message && !mutedBy && (
           <span className="text-[11px] text-muted truncate block">
             {request.message}
           </span>

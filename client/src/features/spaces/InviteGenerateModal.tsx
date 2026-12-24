@@ -12,6 +12,7 @@ import { notePerson } from "../../lib/nostr/dmPlacement";
 import { sendDM } from "../dm/dmService";
 import { useUserSearch } from "../search/useUserSearch";
 import { useProfile } from "../profile/useProfile";
+import { Nip05Handle } from "../profile/Nip05Handle";
 import { useAppSelector } from "../../store/hooks";
 import { isNip29Native } from "./spaceType";
 import { nativeInvitePlan } from "./nativeInvitePlan";
@@ -520,7 +521,6 @@ function DmTargetPicker({
                 )}
                 {results.map((r) => {
                   const name = r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "...";
-                  const secondary = r.profile.nip05 || r.pubkey.slice(0, 12) + "...";
                   return (
                     <button
                       key={r.pubkey}
@@ -532,7 +532,7 @@ function DmTargetPicker({
                       <Avatar src={r.profile.picture} size="sm" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-heading">{name}</p>
-                        <p className="truncate text-xs text-muted">{secondary}</p>
+                        <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                       </div>
                     </button>
                   );

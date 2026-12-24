@@ -15,8 +15,10 @@ import { spaces } from "../../db/schema/spaces.js";
 import { spaceChannels } from "../../db/schema/channels.js";
 import { channelOverrides } from "../../db/schema/permissions.js";
 import { invites } from "../../db/schema/invites.js";
+import type { Nip05State } from "../../db/schema/nip05.js";
 import { config } from "../../config.js";
 import { fetchPublicCatalogByPubkey, isListedPublicMusic } from "../musicVisibility.js";
+import { nip05CheckService } from "../nip05CheckService.js";
 import {
   ADDRESSABLE_KINDS,
   countPublicReplies,
@@ -58,7 +60,8 @@ export interface AuthorView {
   pubkey: string;
   npub: string;
   name: string;
-  /** The domain of the profile's nip05, as claimed (not verified). */
+  /** The domain of the profile's nip05, only once it has confirmed the
+   *  address: a claim could put any domain beside the name. */
   nip05Domain: string | null;
   picture: string | null;
   initial: string;
@@ -288,14 +291,14 @@ export function shortNpub(npub: string): string {
 }
 
 /** An account by its public profile, or by its key alone. */
-function authorView(pubkey: string, profile?: PublicProfile): AuthorView {
+function authorView(pubkey: string, profile?: PublicProfile, nip05State?: Nip05State): AuthorView {
   const npub = npubFor(pubkey);
   const name = cap(profile?.displayName || profile?.name, 64);
   return {
     pubkey,
     npub,
     name: name ?? shortNpub(npub),
-    nip05Domain: nip05Domain(profile?.nip05),
+    nip05Domain: nip05State === "confirmed" ? nip05Domain(profile?.nip05) : null,
     picture: safeHttpsUrl(profile?.picture),
     initial: name ? [...name][0].toLowerCase() : npub.slice(5, 6),
     color: AVATAR_COLORS[parseInt(pubkey.slice(0, 2), 16) % AVATAR_COLORS.length],
@@ -305,8 +308,10 @@ function authorView(pubkey: string, profile?: PublicProfile): AuthorView {
 /** Views for the accounts on a page, the ones it must name first. */
 async function authorViews(pubkeys: Array<string | null | undefined>): Promise<Map<string, AuthorView>> {
   const wanted = [...new Set(pubkeys.filter((p): p is string => !!p && HEX64.test(p)))];
-  const profiles = new Map((await getPublicProfiles(wanted)).map((p) => [p.pubkey, p]));
-  return new Map(wanted.map((pk) => [pk, authorView(pk, profiles.get(pk))]));
+  const found = await getPublicProfiles(wanted);
+  const profiles = new Map(found.map((p) => [p.pubkey, p]));
+  const known = await nip05CheckService.statesFor(found);
+  return new Map(wanted.map((pk) => [pk, authorView(pk, profiles.get(pk), known.get(pk)?.state)]));
 }
 
 function authorOf(views: Map<string, AuthorView>, pubkey: string): AuthorView {

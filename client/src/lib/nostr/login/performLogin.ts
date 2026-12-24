@@ -121,8 +121,8 @@ export async function performLogin(
   // event (NIP-29 chat) on both query and broadcast paths.
   relayManager.replayAuth();
 
-  // Step 5 (5–5e): cached relay, DM relay, follow, pin and mute lists
-  await hydrateCachedUserLists();
+  // Step 5 (5–5f): cached relay, DM relay, follow, pin and mute lists
+  await hydrateCachedUserLists(pubkey);
 
   // Step 6: relay list (kind:10002)
   subscribeRelayList(pubkey);
