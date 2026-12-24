@@ -124,6 +124,7 @@ export function channelFor(type: string): ExpoChannel {
     case "dm":
       return "dms";
     case "chat":
+    case "space_report":
       return "spaces";
     case "post":
     case "release":
@@ -149,6 +150,7 @@ const NOUN: Record<string, string> = {
   release: "releases",
   music_update: "music updates",
   report: "reports",
+  space_report: "reports",
 };
 
 /** Pure: fold a collapse group into one title/body. Exported for tests. */
@@ -390,9 +392,10 @@ export async function dispatchOnce(deps: DispatchDeps): Promise<DispatchStats> {
         // it (docs/DM_WIRE_CONTRACT.md §8). eventIds names every wrap the
         // push folds (newest first; eventId stays the newest for older
         // apps). A report push carries its reportId (soot's admin inbox
-        // opens it; services/reportNotifier).
-        const newestData =
-          isDm || folded.type === "report" ? (parseData(group[group.length - 1]) ?? {}) : {};
+        // opens it; services/reportNotifier), a space's reports the space and
+        // the account it is for (services/spaceReportNotifier).
+        const carriesData = isDm || folded.type === "report" || folded.type === "space_report";
+        const newestData = carriesData ? (parseData(group[group.length - 1]) ?? {}) : {};
         if (isDm && dmIds.length > 0) newestData.eventIds = dmIds;
         const data: Record<string, unknown> = { ...newestData, type: folded.type, url: folded.url ?? undefined };
         const ttl = wrapTtlSec !== undefined ? Math.min(PUSH_TTL_SEC, wrapTtlSec) : PUSH_TTL_SEC;

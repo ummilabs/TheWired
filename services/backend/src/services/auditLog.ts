@@ -6,11 +6,12 @@
  * An entry holds ids and what a moderator typed as a reason, never the text of
  * a message.
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { moderationAuditLog } from "../db/schema/moderation.js";
 import { nanoid } from "../lib/id.js";
 import type { Executor } from "./membershipService.js";
+import { outranks } from "./spaceRank.js";
 
 export const SPACE_AUDIT_ACTIONS = [
   "ban",
@@ -21,6 +22,7 @@ export const SPACE_AUDIT_ACTIONS = [
   "message_delete",
   "voice_kick",
   "voice_mute",
+  "report_settle",
   "role_create",
   "role_update",
   "role_delete",
@@ -68,6 +70,8 @@ export async function logSpaceAudit(entry: SpaceAuditEntry, exec?: Executor): Pr
 }
 
 export interface SpaceAuditQuery {
+  /** Who is reading. */
+  viewer: string;
   limit?: number;
   /** The id of the last entry already shown; older ones follow. */
   before?: string;
@@ -78,8 +82,10 @@ export interface SpaceAuditQuery {
 
 export const AUDIT_PAGE_MAX = 100;
 
-/** Newest first. `nextBefore` is null on the last page. */
-export async function listSpaceAudit(spaceId: string, query: SpaceAuditQuery = {}) {
+/** Newest first. `nextBefore` is null on the last page. A settled report shows
+ *  only to those who could have seen it open: nobody learns here that they, or
+ *  someone who ranks with them or above, had been reported. */
+export async function listSpaceAudit(spaceId: string, query: SpaceAuditQuery) {
   const limit = Math.min(Math.max(query.limit ?? 50, 1), AUDIT_PAGE_MAX);
   const rows = await db
     .select()
@@ -90,6 +96,11 @@ export async function listSpaceAudit(spaceId: string, query: SpaceAuditQuery = {
         query.actions?.length ? inArray(moderationAuditLog.action, query.actions) : undefined,
         query.target ? eq(moderationAuditLog.targetPubkey, query.target) : undefined,
         query.actor ? eq(moderationAuditLog.actorPubkey, query.actor) : undefined,
+        or(
+          ne(moderationAuditLog.action, "report_settle"),
+          isNull(moderationAuditLog.targetPubkey),
+          outranks(spaceId, query.viewer, moderationAuditLog.targetPubkey),
+        ),
         // Compared in the database: created_at is finer than a JS Date, and
         // entries written together share it. An id of another space's entry
         // matches nothing.

@@ -107,9 +107,12 @@ when its mute runs out.
 
 ### What clients can read
 
-- `GET /spaces/:id/moderation/me` → `{ member, ban: { expiresAt } | null, mutes: [{ channelId, expiresAt }] }`.
+- `GET /spaces/:id/moderation/me` → `{ member, ban: { expiresAt } | null, mutes: [{ channelId, expiresAt }], reports: { review, open } }`.
   Your own standing, for anyone signed in, banned people included. It never says
-  who did it or the reason they wrote.
+  who did it or the reason they wrote. `reports.review`: you are one of those who
+  see [what is reported here](#reports-in-a-space), and `reports.open` is how much
+  of it is open for you. A server that doesn't pass reports on to moderators has
+  no `reports` in the answer.
 - The relay's refusals: `auth-required: not a member of this group` (with
   ` (banned)` after a ban) and `restricted: you are muted in this space until <unix seconds>`.
 - A join refused by a ban answers 403 `BANNED`.
@@ -128,6 +131,8 @@ All under `/spaces/:id/moderation`:
 | `POST /mutes` | `{ pubkey, durationSeconds, channelId?, reason? }` | at most 365 days. 409 `CHANNEL_SEALED` for a channel of an encrypted space, unless it is a voice channel |
 | `DELETE /mutes/:muteId` | | 403 on your own, and on someone you don't outrank |
 | `POST /kick/:pubkey` | `{ reason? }` | |
+| `GET /reports` | `?limit&cursor` | `{ data, open, nextCursor }`: what is still open, the latest reported first, one entry per thing. `open` counts all of them |
+| `POST /reports/:reportId/settle` | `{ outcome }`: `dismissed`, `deleted`, `muted` | closes the thing for the space. 404 when you don't see it, 409 `ALREADY_SETTLED`, `STILL_THERE`, `NOT_MUTED` |
 | `GET /audit-log` | `?limit&cursor&action=ban,mute&target&actor` | `{ data, nextCursor }`, newest first |
 
 A ban or kick also takes away every role the person held: a moderator who is let
@@ -141,8 +146,8 @@ back in starts as a member. `POST /spaces/:id/members/:pubkey/roles` answers 404
 never the text of a message.
 
 `ban`, `unban`, `mute`, `unmute`, `kick`, `message_delete`, `voice_kick`,
-`voice_mute`, `role_create`, `role_update`, `role_delete`, `role_assign`,
-`role_remove`.
+`voice_mute`, `report_settle`, `role_create`, `role_update`, `role_delete`,
+`role_assign`, `role_remove`.
 
 - A moderator's delete goes straight to the relay, so the backend records it from
   the kind 9005 it ingests, once per author. Deleting your own message is not
@@ -150,6 +155,55 @@ never the text of a message.
 - Changes to who may see a channel are deliberately not recorded: the entry would
   tell people about a channel they can't see. For the same reason a client must
   expect a `channelId` it can't resolve.
+- `report_settle` shows only to those who outrank the person it is about: nobody
+  learns from the log that they, an equal or someone above them was reported.
+
+### Reports in a space
+
+What members report in a space reaches the people who look after it, besides the
+[platform's admins](#reports). Each side has a copy of its own (`app.space_reports`
+is the space's) and decides for itself: what the moderators settle stays open for
+the admins, and the other way round.
+
+**What reaches the space.** The reporter has to be a member of it. Then:
+
+- a post, message or release that was sent there. The stored event says whose it
+  is, and in which channel, whatever the report claims. One sent to several spaces
+  reaches each of them;
+- a person or a voice room, reported from the space (`["space", <id>]` on the kind
+  1984, `spaceId` on `POST /reports`);
+- a message this relay doesn't have, because the space's messages live on another
+  relay or because its author took it back, by the reporter's word.
+
+Never a private message, a report about the space itself or about whoever created
+it, one from a guest, one judged `foreign`, or one by an account that is suspended
+or shadowed. Those stay with the platform's admins.
+
+**Who sees it.** The creator, admins, and whoever may delete messages, mute, kick
+or ban, in the channels they can see; someone who may delete messages in one
+channel only sees that channel's. In every case only what is about people they
+[outrank](#who-may-act), so nobody sees a report about themselves. A message in an
+encrypted space names no channel, and shows to those who moderate the whole space.
+
+**What it says.** What was reported, the reasons, and how many people gave them.
+Not who they are, nor the note they wrote: that is for the platform's admins. The
+server has no text to show; a client opens the message by its id. `gone` says that
+it isn't there any more.
+
+**What settles it.** `dismissed` (nothing to do), `deleted` or `muted`, at a
+moderator's request and only when it is so. A kick or a ban closes everything about
+that person in the space by itself, and deleting the message everything about that
+message. Whatever way it went, the log gets a `report_settle` with the outcome.
+
+A decision holds. The same person can't bring back a post that was settled, or
+within a day someone the moderators saw nothing wrong with. Someone else's report
+opens it again.
+
+**The push.** `space_report`, once per thing however many report it, to those who
+would find it in their list, twenty people at most and the highest rank first. It
+says the space, the kind of thing and the reason. More of them in one space fold
+into one. `spaceReports` in the notification preferences turns it off, and so does
+silencing the space.
 
 ## Platform moderation
 
@@ -190,6 +244,9 @@ holds for this one id, for a minute after the restore (`put_back` in
 second time.
 
 ### Reports
+
+This is the platform's queue. What happened in a space reaches its moderators as
+well ([Reports in a space](#reports-in-a-space)).
 
 Reports arrive two ways: through the apps (`POST /reports`), and as kind 1984
 events that any Nostr client publishes to every relay it is connected to. The

@@ -29,6 +29,7 @@ import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { KIND_REPORT, parseReportEvent } from "../lib/reports/reportInput.js";
 import { reportService } from "../services/reportService.js";
+import { spaceReportService } from "../services/spaceReportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
@@ -324,11 +325,12 @@ async function indexReport(event: NostrEvent) {
 }
 
 /**
- * Record a kind 9005 in its space's audit log, one entry per author whose
- * messages went: who removed them, whose they were, and their ids (never the
- * text). The authors come from the relay's own deletion record, written before
- * the 9005 is served, so an entry says only what the relay actually did. The
- * entry's id is derived from the event, so a replay adds nothing.
+ * Record a kind 9005 in its space's audit log, and close the reports it answers
+ * there. One entry per author whose messages went: who removed them, whose they
+ * were, and their ids (never the text). The authors come from the relay's own
+ * deletion record, written before the 9005 is served, so an entry says only
+ * what the relay actually did. The entry's id is derived from the event, so a
+ * replay adds nothing.
  */
 async function auditModeratorDelete(event: NostrEvent) {
   const spaceId = getTagValue(event, "h");
@@ -361,7 +363,8 @@ async function auditModeratorDelete(event: NostrEvent) {
     });
     written ||= isNew;
   }
-  if (written) {
+  const settled = await spaceReportService.settleDeleted(spaceId, [...byAuthor.values()].flat(), event.pubkey);
+  if (written || settled) {
     // Dynamic import: spaceSignalService → relayConnectionManager → this file.
     const { notifySpaceChanged } = await import("../services/spaceSignalService.js");
     notifySpaceChanged(spaceId, "moderation");

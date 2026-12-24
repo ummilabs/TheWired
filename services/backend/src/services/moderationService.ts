@@ -20,6 +20,7 @@ import { spaceRoles } from "../db/schema/permissions.js";
 import { refreshMemberCount, type Executor } from "./membershipService.js";
 import { logSpaceAudit } from "./auditLog.js";
 import { activeBan, activeBanOf, nowSeconds, type BanRow, type MuteRow } from "./spaceStanding.js";
+import { spaceReportService } from "./spaceReportService.js";
 import { voiceModeration } from "./voiceModeration.js";
 
 export interface BanParams {
@@ -110,6 +111,7 @@ export const moderationService = {
         },
         tx,
       );
+      await spaceReportService.settleAbout(tx, spaceId, params.pubkey, "banned", params.bannedBy);
       return row;
     });
     voiceModeration.removeFromSpace(spaceId, params.pubkey);
@@ -246,6 +248,7 @@ export const moderationService = {
       if (!wasIn) return false;
       const details = { reason, rolesRemoved: rolesRemoved.length > 0 ? rolesRemoved : undefined };
       await logSpaceAudit({ spaceId, actor: actorPubkey, action: "kick", target: pubkey, details }, tx);
+      await spaceReportService.settleAbout(tx, spaceId, pubkey, "kicked", actorPubkey);
       return true;
     });
     voiceModeration.removeFromSpace(spaceId, pubkey);

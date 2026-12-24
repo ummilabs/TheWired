@@ -5,6 +5,8 @@ import { permissionService } from "../services/permissionService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { AUDIT_PAGE_MAX, listSpaceAudit, SPACE_AUDIT_ACTIONS, type SpaceAuditAction } from "../services/auditLog.js";
 import { activeBanOf, activeMutesOf, nowSeconds } from "../services/spaceStanding.js";
+import { REPORT_ID_PATTERN } from "../services/reportService.js";
+import { SETTLE_OUTCOMES, spaceReportService } from "../services/spaceReportService.js";
 import { spacesMemberOf } from "../services/musicVisibility.js";
 import { requireChannelInSpace, requirePubkey, requireSpacePermission } from "../lib/authz.js";
 import { isEncryptedSpaceId } from "../lib/encryptedSpace.js";
@@ -13,7 +15,8 @@ import { validate, hexId, limitParam, nonEmptyString } from "../lib/validation.j
 /**
  * Moderating a space's members (docs/MODERATION.md). Every action needs its
  * permission AND a higher rank than its target; none works on the creator.
- * A ban or a mute made by someone above the actor is not theirs to undo.
+ * A ban or a mute made by someone above the actor is not theirs to undo. The
+ * same ranks decide who sees a report.
  */
 
 const DAY = 86_400;
@@ -60,6 +63,19 @@ const muteBodySchema = z.object({
 });
 
 const kickBodySchema = z.object({ reason });
+
+const spaceAndReportIdParamsSchema = z.object({
+  spaceId: nonEmptyString,
+  reportId: z.string().regex(REPORT_ID_PATTERN),
+});
+
+const reportsQuerySchema = z.object({
+  limit: limitParam(50, 100),
+  /** The `nextCursor` of the page before. */
+  cursor: z.string().regex(REPORT_ID_PATTERN).optional(),
+});
+
+const settleBodySchema = z.object({ outcome: z.enum(SETTLE_OUTCOMES) });
 
 const auditQuerySchema = z.object({
   limit: limitParam(50, AUDIT_PAGE_MAX),
@@ -128,6 +144,9 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
    * why the space is gone. Never who did it, nor the reason they wrote: that is
    * for the moderators. A space that doesn't exist answers like one you were
    * never in.
+   *
+   * `reports` says that what members report here reaches the space's
+   * moderators, whether you are one who gets to see it, and how much is open.
    */
   server.get<{ Params: { spaceId: string } }>("/:spaceId/moderation/me", async (request, reply) => {
     const pubkey = requirePubkey(request, reply);
@@ -135,16 +154,18 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
     const params = validate(spaceIdParamsSchema, request.params, reply);
     if (!params) return;
 
-    const [ban, mutes, spaces] = await Promise.all([
+    const [ban, mutes, spaces, reviewer] = await Promise.all([
       activeBanOf(params.spaceId, pubkey),
       activeMutesOf(params.spaceId, pubkey),
       spacesMemberOf([params.spaceId], pubkey),
+      spaceReportService.reviewerOf(params.spaceId, pubkey),
     ]);
     return {
       data: {
         member: spaces.has(params.spaceId),
         ban: ban ? { expiresAt: ban.expiresAt } : null,
         mutes: mutes.map((m) => ({ channelId: m.channelId, expiresAt: m.expiresAt })),
+        reports: { review: reviewer !== null, open: reviewer ? await spaceReportService.countOpen(params.spaceId, reviewer) : 0 },
       },
     };
   });
@@ -322,10 +343,62 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
     },
   );
 
+  // ── Reports ─────────────────────────────────────────────────
+
+  /**
+   * GET /:spaceId/moderation/reports — What was reported in this space and is
+   * still open, the latest first, one entry per thing. For anyone who may
+   * delete messages, mute, kick or ban here, and only what is about people they
+   * outrank, in channels they see. Never who reported it. `?limit=&cursor=`;
+   * `open` counts everything there is, `nextCursor` is null on the last page.
+   */
+  server.get<{ Params: { spaceId: string } }>(
+    "/:spaceId/moderation/reports",
+    async (request, reply) => {
+      const params = validate(spaceIdParamsSchema, request.params, reply);
+      if (!params) return;
+      const query = validate(reportsQuerySchema, request.query ?? {}, reply);
+      if (!query) return;
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
+      const reviewer = await spaceReportService.reviewerOf(params.spaceId, pubkey);
+      if (!reviewer) return reply.status(403).send({ error: "Missing permission", code: "FORBIDDEN" });
+
+      const { reports, open, nextCursor } = await spaceReportService.list(params.spaceId, reviewer, query);
+      return { data: reports, open, nextCursor };
+    },
+  );
+
+  /**
+   * POST /:spaceId/moderation/reports/:reportId/settle — Close it for the space.
+   * Body: { outcome: "dismissed" | "deleted" | "muted" }, which has to be so. A
+   * kick, a ban and a moderator's delete settle what they answer by themselves.
+   * The platform admins' copy stays as it is.
+   */
+  server.post<{ Params: { spaceId: string; reportId: string } }>(
+    "/:spaceId/moderation/reports/:reportId/settle",
+    async (request, reply) => {
+      const params = validate(spaceAndReportIdParamsSchema, request.params, reply);
+      if (!params) return;
+      const body = validate(settleBodySchema, request.body, reply);
+      if (!body) return;
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
+      const reviewer = await spaceReportService.reviewerOf(params.spaceId, pubkey);
+      if (!reviewer) return reply.status(403).send({ error: "Missing permission", code: "FORBIDDEN" });
+
+      const result = await spaceReportService.settle(params.spaceId, params.reportId, reviewer, body.outcome);
+      if (!result.ok) return reply.status(result.status).send({ error: result.error, code: result.code });
+      notifySpaceChanged(params.spaceId, "moderation");
+      return { data: { settled: result.settled } };
+    },
+  );
+
   // ── Audit Log ───────────────────────────────────────────────
 
   /**
-   * GET /:spaceId/moderation/audit-log — What moderators did, newest first.
+   * GET /:spaceId/moderation/audit-log — What moderators did, newest first. A
+   * settled report shows only to those who could have seen it open.
    * `?limit=&cursor=&action=ban,mute&target=<pubkey>&actor=<pubkey>`.
    * `nextCursor` is null on the last page.
    */
@@ -349,6 +422,7 @@ export const moderationRoutes: FastifyPluginAsync = async (server) => {
       if (!query) return;
 
       const { entries, nextBefore } = await listSpaceAudit(params.spaceId, {
+        viewer: pubkey,
         limit: query.limit,
         before: query.cursor,
         actions: query.action as SpaceAuditAction[] | undefined,

@@ -38,7 +38,9 @@ export type NotificationType =
   | "friend_request"
   | "follow"
   /** A saved track / project has a newer version (savedVersionService). */
-  | "music_update";
+  | "music_update"
+  /** Something was reported in a space they moderate (spaceReportNotifier). */
+  | "space_report";
 
 export interface NotificationIntent {
   recipient: string;

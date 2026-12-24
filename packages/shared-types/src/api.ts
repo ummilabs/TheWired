@@ -119,6 +119,8 @@ export interface NotificationPreferencesDto {
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;
+  /** Something was reported in a space they moderate. */
+  spaceReports: boolean;
   spaceModes: Record<string, SpaceNotifMode>;
   watchedPubkeys: string[];
   /** unix ms; null = off. */

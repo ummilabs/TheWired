@@ -335,6 +335,26 @@ describe("dispatchOnce", () => {
     expect(sent[0][0].categoryId).toBeUndefined();
   });
 
+  it("reports in a space fold into one push that names the space and whom it is for", async () => {
+    await device();
+    const row = (body: string, over: Record<string, unknown> = {}) => ({
+      type: "space_report", title: "cellar tapes", body, url: "soot://space/s1", collapseKey: "space-reports:s1",
+      data: JSON.stringify({ spaceId: "s1", recipient: LUNA.pubkey }), ...over,
+    });
+    await seed(row("a message was reported for spam"));
+    await seed(row("a member was reported"));
+    await seed(row("a post was reported", { title: "the annex", url: "soot://space/s2", collapseKey: "space-reports:s2" }));
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const messages = sent.flat();
+    expect(messages.map((m) => [m.title, m.body, m.channelId]).sort()).toEqual([
+      ["cellar tapes", "2 new reports", "spaces"], ["the annex", "a post was reported", "spaces"],
+    ]);
+    expect(messages.find((m) => m.title === "cellar tapes")!.data).toMatchObject({
+      type: "space_report", url: "soot://space/s1", spaceId: "s1", recipient: LUNA.pubkey,
+    });
+  });
+
   it("deletes a device on DeviceNotRegistered and still marks the row sent", async () => {
     await device();
     await seed();

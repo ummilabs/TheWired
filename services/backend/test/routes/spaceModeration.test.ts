@@ -113,7 +113,7 @@ describe("a ban", () => {
     expect(await entries("ban")).toEqual([
       { actor: DECKARD.pubkey, target: ZARA.pubkey, details: { reason: "spam links" } },
     ]);
-    expect(await standing(ZARA)).toEqual({ member: false, ban: { expiresAt: null }, mutes: [] });
+    expect(await standing(ZARA)).toEqual({ member: false, ban: { expiresAt: null }, mutes: [], reports: { review: false, open: 0 } });
   });
 
   it("takes them out of the relay's own group of the same id too", async () => {
@@ -218,7 +218,7 @@ describe("a kick", () => {
     expect(res.statusCode).toBe(200);
     expect(await isMember(ZARA)).toBe(false);
     expect(await entries("kick")).toEqual([{ actor: DECKARD.pubkey, target: ZARA.pubkey, details: { reason: "cool off" } }]);
-    expect(await standing(ZARA)).toEqual({ member: false, ban: null, mutes: [] });
+    expect(await standing(ZARA)).toEqual({ member: false, ban: null, mutes: [], reports: { review: false, open: 0 } });
     expect((await call("POST", `/spaces/${SPACE}/members/me`, ZARA, {})).statusCode).toBe(200);
   });
 
@@ -268,6 +268,7 @@ describe("a mute", () => {
       member: true,
       ban: null,
       mutes: [{ channelId, expiresAt: expect.any(Number) }],
+      reports: { review: false, open: 0 },
     });
     // The whole space on top: both are listed, the wider one decides.
     await mute(DECKARD);
@@ -411,7 +412,7 @@ describe("your own standing", () => {
     const res = await mod("GET", "me", ZARA);
     expect(res.body).not.toContain("private note");
     expect(res.body).not.toContain(DECKARD.pubkey);
-    const out = { member: false, ban: null, mutes: [] };
+    const out = { member: false, ban: null, mutes: [], reports: { review: false, open: 0 } };
     expect(await standing(JAYDEE)).toEqual(out);
     expect((await mod("GET", "me", JAYDEE, undefined, "no-such-space")).json().data).toEqual(out);
     expect((await server.inject({ method: "GET", url: `/spaces/${SPACE}/moderation/me` })).statusCode).toBe(401);

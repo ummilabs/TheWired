@@ -341,7 +341,7 @@ export async function defaultChatChannelId(spaceId: string): Promise<string | un
 
 /** Kinds that clients file under the default chat channel when they carry no
  *  channel tag: chat and polls (the relay's `UNTAGGED_CHAT_KINDS`). */
-const UNTAGGED_CHAT_KINDS = new Set([9, 1068]);
+export const UNTAGGED_CHAT_KINDS = new Set([9, 1068]);
 
 /** The channel an event belongs to: its first `channel` tag's value. An empty
  *  one counts as none, as clients file it. */

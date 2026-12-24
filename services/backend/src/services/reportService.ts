@@ -18,6 +18,8 @@ import {
   type RelayEventRow,
 } from "./platformModeration.js";
 import { notifyNewReport } from "./reportNotifier.js";
+import { spaceReportService, type SpaceReportNews } from "./spaceReportService.js";
+import { notifyModerators } from "./spaceReportNotifier.js";
 import { nameSpaceOwner, reportPlace, reportSpaces, type ReportSpaceDTO } from "./reportPlace.js";
 import { suspensionService } from "./suspensionService.js";
 import { accountFootprint, alreadyAnswered, classifyOrigin, isAppUser, reporterFootprint } from "./reportFootprint.js";
@@ -218,7 +220,8 @@ export type FileResult =
       limited: false;
       report: ReportRow;
       created: boolean;
-      /** Settles when the operator notification (push enqueue + webhook) is done. */
+      /** Settles when everyone has been told: the operators (push enqueue +
+       *  webhook) and the moderators of the space it happened in. */
       notified: Promise<void>;
     }
   | {
@@ -254,6 +257,23 @@ async function findExisting(input: ReportInput): Promise<ReportRow | null> {
   return byEvent ?? (await findOpenDuplicate(input));
 }
 
+/** Tell the operators of a new report, and moderators of what is new to them. */
+async function announce(report: ReportRow | null, news: readonly SpaceReportNews[]): Promise<void> {
+  const told = await Promise.allSettled([report ? notifyNewReport(report) : undefined, notifyModerators(news)]);
+  for (const t of told) {
+    if (t.status === "rejected") console.error("[reports] notify failed:", (t.reason as Error)?.message ?? t.reason);
+  }
+}
+
+/** A repeat of a report that is already here is nothing new to the operators,
+ *  but may be to a space: the same person reported from a second one, or again
+ *  after its moderators had decided. */
+async function repeated(report: ReportRow, input: ReportInput): Promise<FileResult> {
+  const replayed = input.reportEventId !== null && report.reportEventId === input.reportEventId;
+  const news = report.status === "open" ? await spaceReportService.take(report, input, replayed) : [];
+  return { limited: false, report, created: false, notified: announce(null, news) };
+}
+
 export interface FileOptions {
   /** The ingest path's origin verdict (lib/reports/foreignReport.ts). A
    *  foreign report is stored closed — dismissed, resolution "foreign" — and
@@ -264,7 +284,9 @@ export interface FileOptions {
 export const reportService = {
   /**
    * File a report. Deduped on (reporter, target) while open — a repeat (or a
-   * re-ingested kind 1984) returns the existing row and notifies nobody.
+   * re-ingested kind 1984) returns the existing row and notifies no operator.
+   * The space it happened in gets a copy of its own (spaceReportService), over
+   * the cap too: that one only protects the operators' queue.
    */
   async file(filed: ReportInput, opts: FileOptions = {}, attempt = 0): Promise<FileResult> {
     const input = await nameSpaceOwner(filed);
@@ -283,7 +305,7 @@ export const reportService = {
       !foreign && cap > 0 && !!input.reporterPubkey && (await reporterAtCap(input.reporterPubkey, cap));
     if (limited) {
       const existing = await findExisting(input);
-      if (existing) return { limited: false, report: existing, created: false, notified: NOT_NOTIFIED };
+      if (existing) return repeated(existing, input);
       if (input.source === "http") return { limited: true, report: null, created: false, notified: NOT_NOTIFIED };
     }
     // An account that is already suspended keeps being reported from other
@@ -322,11 +344,8 @@ export const reportService = {
     if (inserted[0]) {
       const report = inserted[0];
       if (foreign || answered) return { limited: false, report, created: true, notified: NOT_NOTIFIED };
-      if (limited) return { limited: true, report, created: true, notified: NOT_NOTIFIED };
-      const notified = notifyNewReport(report).catch((err) => {
-        console.error("[reports] notify failed:", (err as Error).message);
-      });
-      return { limited: false, report, created: true, notified };
+      const news = await spaceReportService.take(report, input);
+      return { limited, report, created: true, notified: announce(limited ? null : report, news) };
     }
 
     const existing = await findExisting(input);
@@ -336,7 +355,7 @@ export const reportService = {
       if (attempt === 0) return this.file(input, opts, 1);
       throw new Error("report conflicted but no matching row was found");
     }
-    return { limited: false, report: existing, created: false, notified: NOT_NOTIFIED };
+    return repeated(existing, input);
   },
 
   /**

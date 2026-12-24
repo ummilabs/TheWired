@@ -35,7 +35,7 @@ const TARGET_NOUN: Record<ReportRow["targetType"], string> = {
 };
 
 /** The reason as the report form words it; nothing for "something else". */
-const REASON: Record<ReportCategory, string | null> = {
+export const REASON: Record<ReportCategory, string | null> = {
   spam: "spam",
   harassment: "harassment or hate",
   nudity: "nudity or sexual content",
