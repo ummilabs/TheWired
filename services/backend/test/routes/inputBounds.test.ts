@@ -8,8 +8,9 @@
  * The harness TRUNCATEs app.* before every test, so each test seeds its own
  * space / directory rows.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, onTestFinished } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { relayDirectory } from "../../src/db/schema/discovery.js";
@@ -74,6 +75,22 @@ describe("POST /spaces bounds", () => {
       payload: { picture: "https://cdn.example.com/new.png" },
     });
     expect(ok.statusCode).toBe(200);
+  });
+
+  it("a picture stored on this server is fine too, on a development machine whose address is http", async () => {
+    const { publicUrl } = config;
+    onTestFinished(() => void Object.assign(config, { publicUrl }));
+    Object.assign(config, { publicUrl: "http://localhost:9080" });
+    const id = freshId();
+    const stored = `http://localhost:9080/${"a".repeat(64)}.png`;
+    expect((await createSpace({ picture: stored }, id)).statusCode).toBe(200);
+    const welcome = (welcomeImage: string) =>
+      server.inject({ method: "PUT", url: `/spaces/${id}/onboarding/config`, headers: auth, payload: { welcomeImage } });
+    expect((await welcome(stored)).statusCode).toBe(200);
+    for (const other of ["http://localhost:9080@evil.example/p.png", "http://localhost:90801/p.png", "http://localhost/p.png"]) {
+      expect((await createSpace({ picture: other })).statusCode, other).toBe(400);
+      expect((await welcome(other)).statusCode, other).toBe(400);
+    }
   });
 });
 
