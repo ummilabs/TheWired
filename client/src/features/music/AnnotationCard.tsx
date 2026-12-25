@@ -217,7 +217,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
             onKeyDown={(e) => { if (e.key === "Enter") handleQuoteSubmit(); if (e.key === "Escape") setQuoting(false); }}
             placeholder="Add your thoughts..."
             autoFocus
-            className="flex-1 rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 outline-none focus:border-primary/30"
+            className="flex-1 rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 light:placeholder-muted outline-none focus:border-primary/30"
           />
           <button
             onClick={handleQuoteSubmit}

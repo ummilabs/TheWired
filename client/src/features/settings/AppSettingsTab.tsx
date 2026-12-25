@@ -519,7 +519,7 @@ function UpdateSection() {
           <p>
             {/* Opens in the system browser (`useExternalLinkHandler`). */}
             You can also{" "}
-            <a href={DOWNLOADS_URL} target="_blank" rel="noreferrer" className="text-primary light:text-primary-soft hover:underline">
+            <a href={DOWNLOADS_URL} target="_blank" rel="noreferrer" className="text-primary hover:underline">
               download the installer
             </a>{" "}
             and run it yourself.

@@ -1,18 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   applyDerivedVars,
+  applyTokens,
   blendRGB,
   contrastRatio,
   deriveTokens,
   hslToRGB,
   isDarkTheme,
+  lerpL,
+  MIN_LARGE_CONTRAST,
   MIN_TEXT_CONTRAST,
   parseHSL,
   shiftL,
   toCSS,
 } from "../themeEngine";
 import { PRESETS } from "../themePresets";
-import type { DerivedTokens } from "../themeTypes";
 
 type RGB = ReturnType<typeof hslToRGB>;
 
@@ -64,15 +66,30 @@ function fromOklch([L, C, h]: RGB): RGB {
   }) as RGB;
 }
 
-/** Every surface accent text is put on, plain and under an accent tint. */
-function surfaces(t: DerivedTokens): [string, RGB][] {
-  return (["background", "panel", "card", "field", "popover"] as const).flatMap((name) =>
-    [0, 0.1, 0.15].map((tint): [string, RGB] => [
+/** What text rests on: the opaque surfaces, and a glass dialog over the
+ *  strongest scrim a dialog has (`bg-black/70`). */
+function surfaces(preset: (typeof presets)[number]): [string, RGB][] {
+  const t = tokensOf(preset);
+  const { background, primary } = preset.colors;
+  applyDerivedVars(background, primary, isDarkTheme(background), 0.5);
+  const glass = /^hsl\((.+) \/ ([\d.]+)\)$/.exec(document.documentElement.style.getPropertyValue("--glass-bg"));
+  expect(glass?.[1]).toBe(background);
+  const scrim = blendRGB([0, 0, 0], rgb(t.background), 0.7);
+  return [
+    ...(["background", "panel", "card", "field", "popover"] as const).map((name): [string, RGB] => [name, rgb(t[name])]),
+    ["dialog", blendRGB(rgb(t.background), scrim, Number(glass?.[2]))],
+  ];
+}
+
+/** Those surfaces, plain and under the tints that selected options, chips and
+ *  quiet buttons have. */
+const tintedSurfaces = (preset: (typeof presets)[number]): [string, RGB][] =>
+  surfaces(preset).flatMap(([name, behind]) =>
+    [0, 0.1, 0.15, 0.2].map((tint): [string, RGB] => [
       `${name} + ${tint * 100}% accent`,
-      blendRGB(rgb(t.primary), rgb(t[name]), tint),
+      blendRGB(rgb(tokensOf(preset).primary), behind, tint),
     ]),
   );
-}
 
 describe("contrastRatio", () => {
   it("matches the reference values", () => {
@@ -82,41 +99,100 @@ describe("contrastRatio", () => {
   });
 });
 
-describe("accent text (primary-soft)", () => {
-  it("covers light and dark presets", () => {
+describe("the presets", () => {
+  it("cover light and dark themes", () => {
     expect(light.length).toBeGreaterThanOrEqual(7);
     expect(dark.length).toBeGreaterThanOrEqual(14);
   });
+});
 
+describe("accent text", () => {
   it.each(light.map((p) => [p.key, p] as const))("reads on every surface of %s", (_key, preset) => {
     const t = tokensOf(preset);
-    for (const [name, behind] of surfaces(t)) {
-      expect(contrastRatio(rgb(t.primarySoft), behind), name).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+    for (const [name, behind] of tintedSurfaces(preset)) {
+      expect(contrastRatio(rgb(t.primaryText), behind), `text-primary on ${name}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      expect(contrastRatio(rgb(t.primarySoft), behind), `text-primary-soft on ${name}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
     }
   });
 
-  it.each(dark.map((p) => [p.key, p] as const))("is the accent 10 points lighter on %s, and reads", (_key, preset) => {
+  it.each(dark.map((p) => [p.key, p] as const))("is the accent, and the accent 10 points lighter, on %s", (_key, preset) => {
     const t = tokensOf(preset);
+    expect(t.primaryText).toBe(t.primary);
     expect(t.primarySoft).toBe(toCSS(shiftL(parseHSL(preset.colors.primary), 10)));
     expect(contrastRatio(rgb(t.primarySoft), rgb(t.background))).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+  });
+
+  it("leaves fills and borders in the accent itself", () => {
+    for (const preset of presets) expect(tokensOf(preset).primary, preset.key).toBe(toCSS(preset.colors.primary));
   });
 
   it("reads on light themes people make themselves, down to a pale accent", () => {
     for (const primary of ["50 95% 60%", "180 90% 85%", "0 0% 100%", "120 100% 5%", "300 70% 40%"]) {
       const t = deriveTokens("40 30% 88%", "0 0% 10%", primary);
-      expect(contrastRatio(rgb(t.primarySoft), rgb(t.background)), primary).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      for (const text of [t.primaryText, t.primarySoft]) {
+        expect(contrastRatio(rgb(text), rgb(t.background)), primary).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
     }
   });
 });
 
-describe("links drawn in the accent itself", () => {
-  it("switch to the readable accent on light themes", () => {
+describe("body, soft, muted and faint text", () => {
+  it.each(light.map((p) => [p.key, p] as const))("reads on every surface of %s", (_key, preset) => {
+    const t = tokensOf(preset);
+    for (const [name, behind] of surfaces(preset)) {
+      for (const text of ["heading", "body", "soft", "muted"] as const) {
+        expect(contrastRatio(rgb(t[text]), behind), `${text} on ${name}`).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+      }
+    }
+    // The darkest of them is the card, which is what themeEngine measures on.
+    const onBlack = (behind: RGB) => contrastRatio(behind, [0, 0, 0]);
+    expect(Math.min(...surfaces(preset).map(([, behind]) => onBlack(behind)))).toBe(onBlack(rgb(t.card)));
+    // The quietest step: separators, times and hints. 4.5 would make it `muted`.
+    expect(contrastRatio(rgb(t.faintText), rgb(t.card)), "faint on card").toBeGreaterThanOrEqual(MIN_LARGE_CONTRAST);
+  });
+
+  it.each(light.map((p) => [p.key, p] as const))("keeps its order on %s, each step apart from the next", (_key, preset) => {
+    const t = tokensOf(preset);
+    const steps = [t.heading, t.body, t.soft, t.muted, t.faintText].map((c) => contrastRatio(rgb(c), rgb(t.background)));
+    for (let i = 1; i < steps.length; i++) expect(steps[i - 1] / steps[i], `step ${i}`).toBeGreaterThan(1.12);
+  });
+
+  it.each(dark.map((p) => [p.key, p] as const))("is the even mix of text and background on %s", (_key, preset) => {
+    const t = tokensOf(preset);
+    const mix = (amount: number) => toCSS(lerpL(parseHSL(preset.colors.foreground), parseHSL(preset.colors.background), amount));
+    expect([t.body, t.soft, t.muted, t.faint, t.faintText]).toEqual([mix(0.15), mix(0.3), mix(0.5), mix(0.65), mix(0.65)]);
+  });
+
+  it("is never darker than the body text on a light theme with weak text of its own", () => {
+    const t = deriveTokens("0 0% 90%", "0 0% 50%", "220 60% 50%");
+    const l = (css: string) => parseHSL(css.slice(4, -1)).l;
+    expect(l(t.muted)).toBeGreaterThanOrEqual(l(t.body));
+    expect(l(t.soft)).toBeGreaterThanOrEqual(l(t.body));
+    expect(l(t.faintText)).toBeGreaterThanOrEqual(l(t.muted));
+  });
+});
+
+describe("the text classes", () => {
+  it("take the readable colours, and leave the background classes alone", () => {
+    const t = tokensOf(light.find((p) => p.key === "sunset") ?? light[0]);
+    applyTokens(t);
+    const { style } = document.documentElement;
+    expect(style.getPropertyValue("--text-color-primary")).toBe(t.primaryText);
+    expect(style.getPropertyValue("--text-color-faint")).toBe(t.faintText);
+    expect(style.getPropertyValue("--color-primary")).toBe(t.primary);
+    expect(style.getPropertyValue("--color-faint")).toBe(t.faint);
+    expect(t.primaryText).not.toBe(t.primary);
+  });
+
+  it("are not faded on light themes where they carry words", () => {
     expect(Object.keys(COMPONENTS).length).toBeGreaterThan(100);
+    // A size or a weight marks words; icons have neither and may stay faded.
+    const words = /(?<![\w:-])(text-(xs|sm|base|lg|\[\d+px\])|font-(medium|semibold|bold))(?![\w-])/;
+    const faded = /(?<![\w:-])text-(primary|primary-soft|muted)\/[1-9]\d*(?![\w-])/;
     const missing = Object.entries(COMPONENTS).flatMap(([file, text]) =>
       [...text.matchAll(/"[^"\n]*"/g)]
         .map((m) => m[0])
-        .filter((s) => /(?<![\w:-])text-primary(?![\w-])/.test(s) && s.includes("hover:underline"))
-        .filter((s) => !s.includes("light:text-primary-soft"))
+        .filter((s) => faded.test(s) && words.test(s) && !s.includes("light:text-"))
         .map((s) => `${file}: ${s}`),
     );
     expect(missing).toEqual([]);

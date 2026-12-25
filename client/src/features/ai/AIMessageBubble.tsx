@@ -232,7 +232,7 @@ function MessageFooter({
   };
 
   return (
-    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
+    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 light:opacity-100 transition-opacity group-hover:opacity-100">
       <span className="tabular-nums" title="When this reply was generated">
         {time}
       </span>

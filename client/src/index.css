@@ -56,9 +56,11 @@
   --color-soft: hsl(220 12% 67%);
   --color-muted: hsl(220 12% 50%);
   --color-faint: hsl(220 12% 37%);
+  --text-color-faint: var(--color-faint);
 
   /* Primary accent */
   --color-primary: hsl(236 62% 63%);
+  --text-color-primary: var(--color-primary);
   --color-primary-soft: hsl(236 62% 73%);
   --color-primary-dim: hsl(236 62% 63% / 0.15);
   --color-primary-fg: hsl(0 0% 100%);
@@ -258,12 +260,6 @@ h1, h2, h3, h4 {
   box-shadow: var(--glow-primary-strong);
 }
 
-/* Legacy aliases */
-.glow-neon { box-shadow: var(--glow-primary); }
-.glow-neon-strong { box-shadow: var(--glow-primary-strong); }
-.glow-accent { box-shadow: var(--glow-primary); }
-.glow-dual { box-shadow: var(--glow-primary); }
-
 /* ═══════════════════════════════════════════════════
    Ambient Background
    ═══════════════════════════════════════════════════ */
@@ -319,38 +315,6 @@ h1, h2, h3, h4 {
 }
 
 /* ═══════════════════════════════════════════════════
-   Active Bar (sidebar active items)
-   ═══════════════════════════════════════════════════ */
-
-.active-bar-left {
-  position: relative;
-}
-
-.active-bar-left::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 15%;
-  bottom: 15%;
-  width: 2px;
-  background: var(--color-primary);
-  border-radius: 2px;
-}
-
-/* Legacy alias */
-.neon-bar-left { position: relative; }
-.neon-bar-left::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 15%;
-  bottom: 15%;
-  width: 2px;
-  background: var(--color-primary);
-  border-radius: 2px;
-}
-
-/* ═══════════════════════════════════════════════════
    Primary Border Utility
    ═══════════════════════════════════════════════════ */
 
@@ -361,10 +325,6 @@ h1, h2, h3, h4 {
 .border-primary-glow:hover {
   border-color: var(--primary-border-hover);
 }
-
-/* Legacy aliases */
-.border-neon-glow { border: 1px solid var(--primary-border); }
-.border-neon-glow:hover { border-color: var(--primary-border-hover); }
 
 /* ═══════════════════════════════════════════════════
    Focus Ring
@@ -386,15 +346,6 @@ h1, h2, h3, h4 {
 
 .animate-pulse-glow {
   animation: pulse-glow 2s ease-in-out infinite;
-}
-
-@keyframes neon-breathe {
-  0%, 100% { box-shadow: var(--glow-primary); }
-  50% { box-shadow: var(--glow-primary-strong); }
-}
-
-.animate-neon-breathe {
-  animation: neon-breathe 3s ease-in-out infinite;
 }
 
 @keyframes fade-in {
@@ -464,15 +415,6 @@ h1, h2, h3, h4 {
 
 .animate-slide-up {
   animation: slide-up 0.25s ease-out both;
-}
-
-@keyframes gradient-shift {
-  0%, 100% { background-position: 0% 50%; }
-  50% { background-position: 100% 50%; }
-}
-
-.animate-gradient-shift {
-  animation: gradient-shift 15s ease-in-out infinite;
 }
 
 @keyframes shimmer-slide {

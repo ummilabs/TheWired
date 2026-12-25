@@ -171,7 +171,7 @@ export function MediaTile({
           )}
           {lock}
           {tile.handRaised && <Hand size={10} className="text-amber-400" />}
-          {isPinned && <Pin size={10} className="text-primary" />}
+          {isPinned && <Pin size={10} className="text-primary light:text-white" />}
           {!isShare &&
             (tile.isMuted ? (
               <MicOff size={compact ? 9 : 11} className="text-red-400" />
