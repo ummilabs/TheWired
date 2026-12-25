@@ -1,4 +1,13 @@
-import { Editor, Node as NodeExtension, type Extensions, type JSONContent, type Mark as MarkExtension } from "@tiptap/react";
+import {
+  Editor,
+  markInputRule,
+  Node as NodeExtension,
+  type Extensions,
+  type InputRule,
+  type JSONContent,
+  type Mark as MarkExtension,
+  type PasteRule,
+} from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
@@ -32,12 +41,47 @@ const textAttribute = (name: string) => ({
   parseHTML: (element: HTMLElement) => element.getAttribute(name),
 });
 
-/** Code may also be bold or a link. It has the lowest priority so that it is written inside those. */
+/** Typed signs and pasted addresses become marks, but not in code: there "*" is only a star. */
+function spareCode<Rule extends InputRule | PasteRule>(rule: Rule): Rule {
+  const apply: PasteRule["handler"] = rule.handler;
+  const handler: PasteRule["handler"] = (props) => {
+    const { doc, schema } = props.state;
+    const isCode = (pos: number) => doc.rangeHasMark(pos, pos + 1, schema.marks.code);
+    const start = props.range.from + props.match[0].search(/\S/);
+    return isCode(start) || isCode(props.range.to - 1) ? undefined : apply(props);
+  };
+  return Object.assign(rule, { handler });
+}
+
+/** Tiptap does this itself only for marks that code excludes. */
+const sparingCode = <Options, Storage>(mark: MarkExtension<Options, Storage>) =>
+  mark.extend({
+    addInputRules() {
+      return (this.parent?.() ?? []).map(spareCode);
+    },
+    addPasteRules() {
+      return (this.parent?.() ?? []).map(spareCode);
+    },
+  });
+
+/** Code may also be bold or a link. */
+const withOtherMarks = (code: MarkExtension) =>
+  code.extend({
+    excludes: "",
+    // Tiptap's own rule takes the character in front of the code with it, and
+    // finds "`a`" again with every letter that is typed after it.
+    addInputRules() {
+      return [markInputRule({ find: /(?<!`)`([^`]+)`$/, type: this.type })];
+    },
+  });
+
 const Kit = StarterKit.extend({
   addExtensions() {
-    return (this.parent?.() ?? []).map((extension) =>
-      extension.name === "code" ? (extension as MarkExtension).extend({ excludes: "", priority: 10 }) : extension,
-    );
+    return (this.parent?.() ?? []).map((extension) => {
+      if (extension.type !== "mark") return extension;
+      const mark = extension as MarkExtension;
+      return sparingCode(mark.name === "code" ? withOtherMarks(mark) : mark);
+    });
   },
 });
 
@@ -145,7 +189,7 @@ const waitingPicture = (shown: Set<string>) => {
  */
 export const articleExtensions = (shownPictures?: Set<string>): Extensions => [
   Kit.configure({ heading: { levels: [1, 2, 3, 4, 5, 6] } }),
-  Link.extend({
+  sparingCode(Link).extend({
     addAttributes() {
       return { ...this.parent?.(), title: textAttribute("title") };
     },

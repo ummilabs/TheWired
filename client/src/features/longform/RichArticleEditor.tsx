@@ -110,6 +110,8 @@ export function RichArticleEditor({
     immediatelyRender: false,
     extensions,
     content: "doc" in opened ? opened.doc : null,
+    // Pasted Markdown is read before these run. In other text "2 * 3 * 4" is not italic.
+    enablePasteRules: ["link"],
     editorProps: {
       attributes: { class: EDITOR_CLASS },
       handlePaste: (_view, event) => {

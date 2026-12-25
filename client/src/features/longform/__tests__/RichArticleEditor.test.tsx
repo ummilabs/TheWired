@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import type { Editor } from "@tiptap/react";
@@ -9,19 +10,28 @@ vi.mock("@/lib/media/uploadPlan", () => ({
 
 const TABLE = "| a |\n| - |\n| 1 |";
 
-function setup(value: string) {
+/** The editor in a parent that keeps the text, as `ArticleEditor` does. */
+function setup(initial: string) {
   const onChange = vi.fn();
   const onNotKept = vi.fn();
-  const element = (text: string) => (
-    <RichArticleEditor
-      value={text}
-      onChange={onChange}
-      onNotKept={onNotKept}
-      uploadContext={{ kind: "public" }}
-    />
-  );
-  const { container, rerender } = render(element(value));
-  return { container, onChange, onNotKept, setValue: (text: string) => rerender(element(text)) };
+  let setValue = (_text: string) => {};
+  function Parent() {
+    const [value, set] = useState(initial);
+    setValue = (text) => act(() => set(text));
+    return (
+      <RichArticleEditor
+        value={value}
+        onChange={(text) => {
+          onChange(text);
+          set(text);
+        }}
+        onNotKept={onNotKept}
+        uploadContext={{ kind: "public" }}
+      />
+    );
+  }
+  const { container } = render(<Parent />);
+  return { container, onChange, onNotKept, setValue: (text: string) => setValue(text) };
 }
 
 /** The editor behind the text on screen. */
@@ -40,6 +50,21 @@ async function type(editor: Editor, letter: string, pos: number) {
   await act(async () => {});
 }
 
+/** Types at the end of the text, letter by letter. */
+async function typeAtEnd(editor: Editor, text: string) {
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+  for (const letter of text) await type(editor, letter, editor.state.selection.from);
+}
+
+/** Pastes what a browser finds in the clipboard. */
+function paste(editor: Editor, data: Record<string, string>) {
+  const clipboardData = { getData: (type: string) => data[type] ?? "", items: [], files: [] };
+  fireEvent.paste(editor.view.dom, { clipboardData });
+}
+
+// The editor asks where the cursor is on screen. jsdom does not know.
+Range.prototype.getClientRects ??= () => [] as unknown as DOMRectList;
+
 beforeEach(() => vi.clearAllMocks());
 
 describe("RichArticleEditor", () => {
@@ -51,6 +76,14 @@ describe("RichArticleEditor", () => {
     await type(editor, "x", 2);
     expect(onChange).toHaveBeenLastCalledWith("#### ax\n\n![1](https://example.com/1.png)\n\n## b");
     expect(onNotKept).not.toHaveBeenCalled();
+  });
+
+  it("keeps every letter while the text goes to the parent and back", async () => {
+    const { container, onChange } = setup("a\n\nb");
+    const editor = await editorIn(container);
+    for (const [i, letter] of [..." cd e"].entries()) await type(editor, letter, 2 + i);
+    expect(editor.getHTML()).toBe("<p>a cd e</p><p>b</p>");
+    expect(onChange).toHaveBeenLastCalledWith("a cd e\n\nb");
   });
 
   it("turns away an article it would lose a part of, and never touches it", () => {
@@ -89,5 +122,53 @@ describe("RichArticleEditor", () => {
     // Writing goes on below it.
     editor.commands.insertContent("b");
     expect(onChange).toHaveBeenLastCalledWith("## a\n\n![cat](https://example.com/new.png)\n\nb");
+  });
+});
+
+describe("signs that are pasted or typed", () => {
+  it.each([
+    ["Markdown", { "text/plain": "Run `SELECT * FROM a`, `SELECT * FROM b`, `__init__` or `curl https://example.com`." }],
+    ["a page", { "text/html": "<p>Run <code>SELECT * FROM a</code>, <code>SELECT * FROM b</code>, <code>__init__</code> or <code>curl https://example.com</code>.</p>" }],
+  ])("leaves code from %s as it is", async (_from, data) => {
+    const { container, onChange } = setup("a ");
+    const editor = await editorIn(container);
+    editor.commands.setTextSelection(2);
+    paste(editor, data);
+    expect(onChange).toHaveBeenLastCalledWith(
+      "aRun `SELECT * FROM a`, `SELECT * FROM b`, `__init__` or `curl https://example.com`.",
+    );
+  });
+
+  it.each([
+    ["a nostr link", "[Alice](nostr:npub1abc) b"],
+    ["descriptions and titles that are numbers", '![1](https://example.com/1.png "2") [b](https://example.com "3")'],
+  ])("keeps %s when a passage is moved", async (_what, markdown) => {
+    const { container, onChange } = setup(markdown);
+    const editor = await editorIn(container);
+    const html = editor.getHTML();
+    editor.commands.clearContent(true);
+    paste(editor, { "text/html": html });
+    expect(onChange).toHaveBeenLastCalledWith(markdown);
+  });
+
+  it("makes links of pasted addresses, but nothing of stars in a page", async () => {
+    const { container, onChange } = setup("a");
+    const editor = await editorIn(container);
+    editor.commands.setTextSelection(2);
+    paste(editor, { "text/html": "<p>: 2 * 3 * 4, see https://example.com/b.</p>" });
+    expect(editor.getHTML()).toContain('href="https://example.com/b"');
+    expect(onChange).toHaveBeenLastCalledWith("a: 2 \\* 3 \\* 4, see <https://example.com/b>.");
+  });
+
+  it.each([
+    ["makes marks of signs", "a", " **b** and `c`", "a **b** and `c`"],
+    ["takes no sign out of code before it", "`__init`x", " is__ `SELECT *` FROM a* b", "`__init`x is\\_\\_ `SELECT *` FROM a\\* b"],
+    ["leaves what stands in front of code", "a", " (`b`)", "a (`b`)"],
+    ["does not take backticks in the text for new code", "\\`a\\` hello", " you", "\\`a\\` hello you"],
+  ])("%s while typing", async (_what, before, typed, after) => {
+    const { container, onChange } = setup(before);
+    const editor = await editorIn(container);
+    await typeAtEnd(editor, typed);
+    expect(onChange).toHaveBeenLastCalledWith(after);
   });
 });
