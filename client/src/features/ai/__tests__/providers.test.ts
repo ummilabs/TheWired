@@ -123,6 +123,40 @@ describe("openaiCompat.chat — SSE → ChatChunk", () => {
     expect(chunks[0].type).toBe("error");
     expect((chunks[0] as { message: string }).message).toContain("429");
   });
+
+  /** What goes wrong after the answer has begun comes with the status 200. */
+  describe("an error in the stream", () => {
+    const provider = makeOpenAICompatProvider(OAI_CONFIG, () => null);
+    const ask = () => collect(provider.chat([{ role: "user", content: "x" }], { model: "m", stream: true }));
+
+    it.each([
+      ["an object, as LM Studio and Ollama send it", { error: { message: "The chat is too long.", type: "api_error" } }, "The chat is too long."],
+      ["just the text", { error: "The chat is too long." }, "The chat is too long."],
+      ["nothing that says what it was", { error: { code: 500 } }, "The engine reported an error."],
+    ])("is the answer when nothing came before it: %s", async (_what, event, message) => {
+      fx.sse = [ev(event), "[DONE]"];
+      expect(await ask()).toEqual([{ type: "error", message }]);
+    });
+
+    it("ends half an answer, which keeps its words", async () => {
+      fx.sse = [
+        // The end of it could have been the start of a tag, so it was held back.
+        ev({ choices: [{ delta: { content: "If a <" } }] }),
+        // As OpenRouter sends it.
+        ev({ error: { code: 502, message: "Provider disconnected" }, choices: [{ delta: { content: "" }, finish_reason: "error" }] }),
+      ];
+      expect(await ask()).toEqual([
+        { type: "text", delta: "If a " },
+        { type: "text", delta: "<" },
+        { type: "error", message: "Provider disconnected" },
+      ]);
+    });
+
+    it("is cut when it is long", async () => {
+      fx.sse = [ev({ error: "x".repeat(5000) })];
+      expect((await ask())[0]).toEqual({ type: "error", message: "x".repeat(300) });
+    });
+  });
 });
 
 const ANT_CONFIG = {

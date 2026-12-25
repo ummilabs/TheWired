@@ -2,7 +2,7 @@ import { nanoid } from "nanoid";
 import type { AIModelInfo, AIProviderConfig } from "@/types/ai";
 import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
-import { createThinkSplitter } from "../thinkSplitter";
+import { createThinkSplitter, type ThinkPiece } from "../thinkSplitter";
 import { extraHeadersForBaseUrl } from "../providerCatalog";
 import { describeError, contentToText, toolArguments } from "../providerUtil";
 import type {
@@ -90,6 +90,13 @@ export function makeOpenAICompatProvider(
         } catch {
           continue;
         }
+        // What goes wrong once the answer has begun can't be told by the HTTP
+        // status any more. The words that came before it are still shown.
+        if (json.error) {
+          yield* splitter.flush().map(asChunk);
+          yield { type: "error", message: errorText(json.error) };
+          return;
+        }
         if (json.usage) {
           yield {
             type: "usage",
@@ -105,11 +112,7 @@ export function makeOpenAICompatProvider(
         const reasoningField = delta?.reasoning_content ?? delta?.reasoning;
         if (reasoningField) yield { type: "reasoning", delta: reasoningField };
         if (delta?.content) {
-          for (const piece of splitter.push(delta.content)) {
-            yield piece.kind === "reasoning"
-              ? { type: "reasoning", delta: piece.text }
-              : { type: "text", delta: piece.text };
-          }
+          yield* splitter.push(delta.content).map(asChunk);
         }
         if (delta?.tool_calls) {
           for (const tc of delta.tool_calls) {
@@ -123,11 +126,7 @@ export function makeOpenAICompatProvider(
         }
         if (choice.finish_reason) finishReason = choice.finish_reason;
       }
-      for (const piece of splitter.flush()) {
-        yield piece.kind === "reasoning"
-          ? { type: "reasoning", delta: piece.text }
-          : { type: "text", delta: piece.text };
-      }
+      yield* splitter.flush().map(asChunk);
     } catch (e) {
       yield { type: "error", message: describeError(e) };
       return;
@@ -164,6 +163,16 @@ export function makeOpenAICompatProvider(
   }
 
   return { id: config.id, kind: config.kind, chat, listModels, testConnection };
+}
+
+const asChunk = (piece: ThinkPiece): ChatChunk => ({ type: piece.kind, delta: piece.text });
+
+/** Engines send an object with a `message`, or just the text. */
+function errorText(error: unknown): string {
+  const message = typeof error === "string" ? error : (error as { message?: unknown }).message;
+  return typeof message === "string" && message
+    ? message.slice(0, 300)
+    : "The engine reported an error.";
 }
 
 function toOpenAIMessages(
@@ -205,6 +214,7 @@ function toOpenAITools(tools: ToolDefinition[]): unknown[] {
 }
 
 interface OpenAIStreamChunk {
+  error?: unknown;
   usage?: { prompt_tokens?: number; completion_tokens?: number };
   choices?: {
     delta?: {
