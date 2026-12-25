@@ -714,27 +714,29 @@ describe("a step that fails", () => {
   it("is logged with what the database said, and not with the statement and the key in it", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     await pendingRequest();
-    await db.execute(sql`ALTER TABLE app.push_devices RENAME TO push_devices_away`);
-    try {
-      await accountDeletionService.resumePending();
-    } finally {
-      await db.execute(sql`ALTER TABLE app.push_devices_away RENAME TO push_devices`);
-    }
+    // Nothing can be taken out of a list that is none.
+    await db.insert(notificationPreferences).values({
+      pubkey: SAGE.pubkey, watchedPubkeys: pk as never, updatedAt: new Date(sec("before") * 1000),
+    });
+    await accountDeletionService.resumePending();
     expect(error.mock.calls).toEqual([
-      [`[account-deletion] step outbound failed for ${pk.slice(0, 12)}…:`, 'relation "app.push_devices" does not exist'],
+      [`[account-deletion] step outbound failed for ${pk.slice(0, 12)}…:`, "cannot delete from scalar"],
     ]);
     error.mockRestore();
+    await db.delete(notificationPreferences);
     await purge();
   });
 
   it.each([
-    ["the profile goes", "deleteDocument"],
-    ["the posts since go back", "addDocuments"],
-    ["the profile since goes back", "updateDocuments"],
-  ] as const)("runs again when the search engine fails as %s", async (_what, call) => {
+    ["the profile goes", "deleteDocument", 1],
+    ["a post since goes back", "addDocuments", 1],
+    ["a track since goes back", "addDocuments", 31683],
+    ["an album since goes back", "addDocuments", 33123],
+    ["the profile since goes back", "updateDocuments", 1],
+  ] as const)("runs again when the search engine fails as %s", async (_what, call, kind) => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     await pendingRequest();
-    await insertRelayEvent(note("after"));
+    await insertRelayEvent(note("after", { kind, tags: [["d", "since"], ["title", "since"]] }));
     if (call === "updateDocuments") {
       await db.insert(cachedProfiles).values({ pubkey: pk, name: "marcus", createdAt: now(), fetchedAt: Date.now() });
     }
