@@ -10,6 +10,7 @@ import { normalizeRelayUrl } from "../relayUrl";
 import { EVENT_KINDS, type NostrEvent, type NostrFilter } from "../../../types/nostr";
 import { getActivePubkey, saveUserState, getUserState } from "../../db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "../constants";
+import { withoutTurnedOff } from "../relayList";
 import { startGiftWrapReconciliation } from "../../../features/dm/dmSync";
 import { startListener } from "./state";
 
@@ -28,9 +29,10 @@ const PAGE_TIMEOUT_MS = 30_000;
 const MAX_PAGES = 100;
 
 /** Our DM relays (if known) plus bootstrap for transition coverage. */
-const inboxRelays = () => [
-  ...new Set([...store.getState().identity.dmRelayList, ...BOOTSTRAP_RELAYS].map((url) => normalizeRelayUrl(url) ?? url)),
-];
+const inboxRelays = () => {
+  const urls = [...store.getState().identity.dmRelayList, ...withoutTurnedOff(BOOTSTRAP_RELAYS)];
+  return [...new Set(urls.map((url) => normalizeRelayUrl(url) ?? url))];
+};
 
 /** Open these wraps. The decrypt queue turns away what is too much for it: that
  *  goes there again once the queue is empty. True when none is left. */

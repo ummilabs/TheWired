@@ -12,11 +12,12 @@ const decrypt = vi.hoisted(() => vi.fn(async (_pubkey: string, content: string) 
 vi.mock("@/lib/nostr/nip44", () => ({ nip44Encrypt: async (_pubkey: string, text: string) => text, nip44Decrypt: decrypt }));
 const signAndPublish = vi.hoisted(() => vi.fn<(unsigned: UnsignedEvent) => Promise<NostrEvent>>());
 vi.mock("@/lib/nostr/publish", () => ({ signAndPublish }));
-const relays = vi.hoisted(() => ({ onEOSE: () => {}, close: vi.fn() }));
+const relays = vi.hoisted(() => ({ onEOSE: () => {}, asked: [] as string[], close: vi.fn() }));
 vi.mock("@/lib/nostr/subscriptionManager", () => ({
   subscriptionManager: {
-    subscribe: (opts: { onEOSE: () => void }) => {
+    subscribe: (opts: { onEOSE: () => void; relayUrls: string[] }) => {
       relays.onEOSE = opts.onEOSE;
+      relays.asked = opts.relayUrls;
       return "sub";
     },
     close: relays.close,
@@ -24,7 +25,9 @@ vi.mock("@/lib/nostr/subscriptionManager", () => ({
 }));
 
 import { store, resetAll } from "@/store";
-import { login } from "@/store/slices/identitySlice";
+import { login, setDMRelayList } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
+import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
 import { addEvent } from "@/store/slices/eventsSlice";
 import { addDMMessage, markConversationRead, setConversationFlag } from "@/store/slices/dmSlice";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
@@ -86,6 +89,14 @@ afterEach(() => {
 });
 
 describe("the shared read state", () => {
+  it("lives on the message relays and on every default relay that is not turned off", () => {
+    const [app, off, ...others] = BOOTSTRAP_RELAYS;
+    store.dispatch(setDMRelayList({ relays: ["wss://inbox.example"], createdAt: 1 }));
+    store.dispatch(setDisabledRelays([off]));
+    loadDMReadState();
+    expect(relays.asked).toEqual(["wss://inbox.example", app, ...others]);
+  });
+
   it("takes along what another device published while this one was running", async () => {
     deliver({ lastRead: { [ALICE]: 100 } });
     relays.onEOSE();

@@ -19,6 +19,10 @@ const h = vi.hoisted(() => ({
   /** Relays accept publishes. */
   accept: true,
   relayCfg: {} as Record<string, { delayMs?: number; answer?: boolean; events?: Ev[] }>,
+  /** It is known which relays are the person's. */
+  relaysKnown: Promise.resolve() as Promise<void>,
+  /** The list that was for. */
+  knownFor: null as unknown,
   sk: new Uint8Array(32) as Uint8Array,
   pk: "",
   /** What IndexedDB holds, for the account whose keys it uses. */
@@ -85,6 +89,13 @@ vi.mock("@/lib/nostr/relayManager", () => ({
     },
   },
 }));
+// How they are found: ownListRelays, and its tests.
+vi.mock("@/lib/nostr/ownListRelays", () => ({
+  ownRelaysKnown: (list: unknown) => {
+    h.knownFor = list;
+    return h.relaysKnown;
+  },
+}));
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => {
     h.signed++;
@@ -146,11 +157,18 @@ function ownRelays(...urls: string[]) {
 }
 
 /** The app has just started: the relays are the ones kept on this computer, and
- *  the login is still looking for the person's list of them. */
+ *  the search for the person's list of them is under way. */
 function justStarted(...urls: string[]) {
   store.dispatch(logout());
   store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
   store.dispatch(setRelayList({ entries: urls.map((url) => ({ url, mode: "read+write" as const })), createdAt: 0 }));
+  let found!: () => void;
+  let notFound!: (reason: string) => void;
+  h.relaysKnown = new Promise((resolve, reject) => {
+    found = resolve;
+    notFound = (reason) => reject(Object.assign(new Error(reason), { name: "ListNotSaved" }));
+  });
+  return { found, notFound };
 }
 
 const shown = () => store.getState().identity.muteList;
@@ -167,6 +185,7 @@ beforeEach(() => {
   h.pk = getPublicKey(h.sk);
   Object.assign(h, {
     relayEvents: [], published: [], publishTargets: [], answer: true, accept: true, relayCfg: {},
+    relaysKnown: Promise.resolve(),
     kept: {}, keptFor: h.pk, whileSigning: null, whileOpening: null, whilePublishing: null,
     signs: true, otherKey: null, nip44: true, seals: true, reads: 0, signed: 0, decrypted: 0, encrypted: 0,
   });
@@ -228,6 +247,15 @@ describe("a mute made here keeps what other clients saved", () => {
     h.relayEvents = [muteList([["p", BEN]], "", ahead)];
     await setMuted("pubkey", ANA, true);
     expect(h.published[0].created_at).toBe(ahead + 1);
+  });
+
+  it("is dated from before the relays were read, by which another device knows what it has seen", async () => {
+    vi.useFakeTimers();
+    const began = Math.floor(Date.now() / 1000);
+    h.relayCfg["wss://default.test"] = { delayMs: 5_000 };
+    void setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(h.published.map((list) => list.created_at)).toEqual([began]);
   });
 
   it("two quick mutes both land, and both stay on screen meanwhile", async () => {
@@ -329,15 +357,14 @@ describe("a list that could not be read is left alone, and the person is told", 
     expect(told()[0]).toMatch(/None of your own relays answered/);
   });
 
-  it("the login does not find out which relays are the person's", async () => {
-    vi.useFakeTimers();
-    justStarted("wss://old.test");
+  it("nobody says which relays are the person's", async () => {
+    const { notFound } = justStarted("wss://old.test");
     const run = setMuted("pubkey", ANA, true);
-    await vi.advanceTimersByTimeAsync(13_000);
+    notFound("No answer from silent.test about your relay list.");
     expect(await run).toBe(false);
     expect(h.reads).toBe(0);
     expect(h.published).toEqual([]);
-    expect(told()).toEqual(["Your relay list is still loading. Try again in a moment."]);
+    expect(told()).toEqual(["No answer from silent.test about your relay list."]);
   });
 
   it("relays of their own that the person turned off here are not waited for", async () => {
@@ -527,14 +554,16 @@ describe("the list is read from the relays the person uses now", () => {
     expect(h.publishTargets).toEqual([["wss://app.test", "wss://new.test"]]);
   }
 
-  it("right after the start a change waits until the login has found them", async () => {
+  it("right after the start a change waits until they are known", async () => {
     vi.useFakeTimers();
-    justStarted("wss://old.test");
+    const { found } = justStarted("wss://old.test");
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(8_000);
     expect(h.reads).toBe(0);
+    expect(h.knownFor).toMatchObject({ pubkey: h.pk, kind: 10000, protectsPerson: true });
     expect(values(shown())).toEqual([ANA]); // on screen meanwhile
     moved();
+    found();
     await vi.advanceTimersByTimeAsync(100);
     expect(await run).toBe(true);
     expectOnTheNewList();
@@ -542,7 +571,7 @@ describe("the list is read from the relays the person uses now", () => {
 
   it("an account that was left meanwhile is no longer asked about, and holds up nobody", async () => {
     vi.useFakeTimers();
-    justStarted("wss://old.test");
+    const { notFound } = justStarted("wss://old.test");
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(100);
     h.sk = generateSecretKey();
@@ -550,6 +579,8 @@ describe("the list is read from the relays the person uses now", () => {
     store.dispatch(logout());
     store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
     store.dispatch(setRelayList({ entries: [], createdAt: 1 }));
+    h.relaysKnown = Promise.resolve();
+    notFound("Another account is signed in now.");
     const next = setMuted("word", "gm", true);
     await vi.advanceTimersByTimeAsync(100);
     expect(await run).toBe(false);

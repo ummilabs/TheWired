@@ -66,6 +66,7 @@ export function writeMute(pubkey: string, entry: MuteEntry, on: boolean): Promis
     pubkey,
     kind: EVENT_KINDS.MUTE_LIST,
     needsOwnRelay: true,
+    protectsPerson: true,
     change: async (base, silent) => changed(pubkey, base ?? (await firstList(pubkey, silent)), entry, on),
     adopt: (list) => adoptMuteList(list, true),
   });
