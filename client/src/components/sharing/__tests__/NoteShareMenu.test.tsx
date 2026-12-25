@@ -4,7 +4,7 @@
  * carries a ws:// dev relay.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { nip19 } from "nostr-tools";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { NoteShareMenu } from "../NoteShareMenu";
@@ -104,5 +104,19 @@ describe("NoteShareMenu", () => {
     fireEvent.click(screen.getByText("Copy note ID"));
     const decoded = decodeLast("nostr:");
     expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, relays: [PUBLIC_RELAY_HINT] });
+  });
+
+  it.each([
+    ["Forward to DM", "Forward to"],
+    ["Share to a space", "Share to Space"],
+  ])("%s brings its dialog, which loads then, and Escape ends the whole thing", async (item, title) => {
+    const onClose = vi.fn();
+    openMenu({ onClose });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByText(item));
+    expect(await screen.findByRole("dialog", { name: title })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onClose).toHaveBeenCalled();
   });
 });

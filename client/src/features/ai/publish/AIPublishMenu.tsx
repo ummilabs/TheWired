@@ -17,8 +17,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { RecipientPickerModal, SpacePickerModal } from "@/components/sharing/lazyModals";
 import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { buildRootNote, buildChatMessage } from "@/lib/nostr/eventBuilder";

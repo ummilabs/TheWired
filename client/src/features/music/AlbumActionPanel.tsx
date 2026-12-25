@@ -35,8 +35,7 @@ import { NotesTab } from "./panel/NotesTab";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { useArtistZap } from "./ArtistZapButton";
 import { HistoryTab } from "./panel/HistoryTab";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { RecipientPickerModal, SpacePickerModal } from "@/components/sharing/lazyModals";
 import { MusicPostModal } from "./MusicPostModal";
 import { AddToFolderModal } from "./AddToFolderModal";
 
