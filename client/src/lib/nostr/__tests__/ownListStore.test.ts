@@ -38,6 +38,15 @@ describe("the copy kept on this computer", () => {
     expect(await kept()).toEqual(newer);
   });
 
+  it("counts for every copy that arrives while the disk is still being read", async () => {
+    const newest = list(300, "ann", "bob");
+    await takeOwnList(newest, me.pubkey);
+    const tab = await anotherTab();
+    const copies = [list(200, "ann"), list(100)];
+    const shown = await Promise.all(copies.map((copy) => tab.takeOwnList(copy, me.pubkey)));
+    expect(shown).toEqual([newest, newest]);
+  });
+
   it("is replaced by a newer one from a relay", async () => {
     await takeOwnList(list(100, "ann"), me.pubkey);
     const tab = await anotherTab();

@@ -22,6 +22,8 @@ const MAX_AHEAD_S = 15 * 60;
 
 /** By storage key: the newest copy known, null when the disk has none. */
 const newest = new Map<string, NostrEvent | null>();
+/** Keys that have been looked up on the disk. */
+const read = new Set<string>();
 
 /** The account's own row: it goes when the account is removed. */
 const keyOf = (pubkey: string, kind: number) => `${pubkey}:own_list:${kind}`;
@@ -50,6 +52,7 @@ async function sync(pubkey: string, kind: number): Promise<NostrEvent | null> {
     // Without the disk, what is in memory still counts.
   }
   if (!newest.has(key)) newest.set(key, null);
+  read.add(key);
   return newestOwnList(pubkey, kind);
 }
 
@@ -65,8 +68,10 @@ export function newestOwnList(pubkey: string, kind: number): NostrEvent | null {
  *  Answers with the newest one known, which is the one to show, or null when
  *  there is none. */
 export async function takeOwnList(event: NostrEvent, pubkey: string): Promise<NostrEvent | null> {
+  const key = keyOf(pubkey, event.kind);
   const known = newestOwnList(pubkey, event.kind);
-  if ((known && !isNewerEvent(event, known)) || !isOwn(event, pubkey)) return known;
-  newest.set(keyOf(pubkey, event.kind), event);
+  if ((!known || isNewerEvent(event, known)) && isOwn(event, pubkey)) newest.set(key, event);
+  // Until the disk was read once, memory alone does not tell.
+  else if (read.has(key)) return known;
   return sync(pubkey, event.kind);
 }
