@@ -14,7 +14,7 @@ import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
 import { adoptFollowList } from "../follow";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
-import { getActivePubkey, getUserState } from "../../db/userStateStore";
+import { getUserState } from "../../db/userStateStore";
 import { keptOwnList, takeOwnList } from "../ownListStore";
 import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
 import { adoptPinList } from "../../../features/profile/adoptPinList";
@@ -22,18 +22,20 @@ import { profileCache } from "../profileCache";
 import { parseProfile } from "../../../features/profile/profileParser";
 import { createLogger } from "../../debug/logger";
 import { loginState } from "./state";
+import { unlessLeft } from "./unlessLeft";
 
 // The logged-in user's own data: profile, follows, mutes and pins from
 // relays, and the cached copies hydrated at login.
 
 const idLog = createLogger("identity");
 
-/** Show a version of the person's own profile (kind:0). Only one with their
- *  signature gets here (ownListStore): the next save is made on what is shown. */
-function showOwnProfile(pubkey: string, newest: NostrEvent | null, isKept: boolean): void {
-  // The account may have been left meanwhile.
-  if (!newest || store.getState().identity.pubkey !== pubkey) return;
-  const profile = parseProfile(newest);
+/** Show the newest version of the person's own profile (kind:0). Only one with
+ *  their signature gets here (ownListStore): the next save is made on what is
+ *  shown. */
+async function showOwnProfile(pubkey: string, newest: Promise<NostrEvent | null>, isKept: boolean): Promise<void> {
+  const event = await unlessLeft(pubkey, newest);
+  if (!event) return;
+  const profile = parseProfile(event);
   if (!profile) {
     idLog.warn(`own kind:0 had invalid JSON content — profile not updated`);
     return;
@@ -42,19 +44,19 @@ function showOwnProfile(pubkey: string, newest: NostrEvent | null, isKept: boole
   idLog.info(
     `own kind:0 ${isKept ? "kept here" : "received"} → "${profile.display_name || profile.name || "unnamed"}" ${latency} — dispatching to identity slice`,
   );
-  store.dispatch(setProfile({ profile, createdAt: newest.created_at, isKept }));
-  profileCache.handleProfileEvent(newest);
+  store.dispatch(setProfile({ profile, createdAt: event.created_at, isKept }));
+  profileCache.handleProfileEvent(event);
 }
 
 /** performLogin: the copy kept on this computer, before a relay has answered. */
-export async function showKeptProfile(pubkey: string): Promise<void> {
-  showOwnProfile(pubkey, await keptOwnList(pubkey, EVENT_KINDS.METADATA), true);
+export function showKeptProfile(pubkey: string): Promise<void> {
+  return showOwnProfile(pubkey, keptOwnList(pubkey, EVENT_KINDS.METADATA), true);
 }
 
 /** Take in a copy that a relay has sent, or that was just saved, and show the
  *  newest one. */
 export async function takeOwnProfile(pubkey: string, event: NostrEvent): Promise<void> {
-  if (event.kind === EVENT_KINDS.METADATA) showOwnProfile(pubkey, await takeOwnList(event, pubkey), false);
+  if (event.kind === EVENT_KINDS.METADATA) await showOwnProfile(pubkey, takeOwnList(event, pubkey), false);
 }
 
 /** A relay has sent all it has of the profile. */
@@ -64,12 +66,10 @@ export async function ownProfileAnswered(pubkey: string): Promise<void> {
   if (store.getState().identity.pubkey === pubkey) store.dispatch(markProfileChecked());
 }
 
-/** Show the newest copy of the person's follow, mute or pin list. Finding it
- *  takes a look at the disk. The account may have been left by then, and the list
- *  is neither for the next one's screen nor for what is kept for that one. */
+/** Show the newest copy of the person's follow, mute or pin list. */
 async function showOwnList(pubkey: string, newest: Promise<NostrEvent | null>): Promise<void> {
-  const list = await newest;
-  if (!list || store.getState().identity.pubkey !== pubkey || getActivePubkey() !== pubkey) return;
+  const list = await unlessLeft(pubkey, newest);
+  if (!list) return;
   if (list.kind === EVENT_KINDS.FOLLOW_LIST) adoptFollowList(list);
   else if (list.kind === EVENT_KINDS.MUTE_LIST) adoptMuteList(list);
   else adoptPinList(list);

@@ -648,6 +648,7 @@ import { getDB } from "@/lib/db/database";
 import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
 import { peekRetained, retain } from "@/hooks/useRetainedState";
 import { nip46SecretKey } from "../secretStore";
+import { subscriptionManager } from "../subscriptionManager";
 import { TauriSigner } from "../tauriSigner";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -2021,6 +2022,36 @@ describe("account switching", () => {
     await settle();
     expect(store.getState().identity.pubkey).toBe(ME);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ME, ALT]);
+  });
+
+  // Whether a copy is the newest one is looked up on the disk. When that is
+  // over, the relays may be hung up already, and the store still names the
+  // account: a logout has more to clear, a switch waits for the keystore.
+  describe.each([
+    ["relay list", relayListSub, { kind: 10002, tags: [["r", "wss://late.example"]] }],
+    ["list of message relays", dmRelaySub, { kind: 10050, tags: [["relay", "wss://late.example"]] }],
+    ["profile", ownProfileSub, { kind: 0, content: JSON.stringify({ name: "late.example" }) }],
+  ])("a %s that arrives right before the account is left", (_name, question, { kind, ...late }) => {
+    it.each([
+      ["a logout", () => performLogout()],
+      ["a switch", () => {
+        // It asks for a finger first.
+        vi.spyOn(TauriSigner, "switchAccount").mockImplementationOnce(async (pubkey) => {
+          await settle();
+          h.cfg.signerPubkey = pubkey;
+        });
+        return switchAccount(ALT);
+      }],
+    ])("by %s is not shown, saved or dialed any more", async (_how, leave) => {
+      await twoAccounts();
+      const { onEvent } = question();
+      vi.spyOn(subscriptionManager, "closeAll").mockImplementationOnce(() => onEvent!(ev(kind, { created_at: NOW + 60, ...late })));
+      await leave();
+      await settle();
+      const lines = take();
+      expect(lines).toContain("relayManager.disconnectAll()");
+      expect(lines.filter((line) => line.includes("late.example"))).toEqual([]);
+    });
   });
 
   it("switchAccount rejects an unknown account before touching anything, and always clears the switching flag", async () => {
