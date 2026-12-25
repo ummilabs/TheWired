@@ -51,6 +51,32 @@ export const selectActiveSpace = createSelector(
 );
 
 /**
+ * Whose posts the active space's feeds show: its members', or in a read-only
+ * space its chosen sources'. Null in the friends feed, which has its own rule.
+ *
+ * The index behind the feeds only grows: it holds whatever arrived while its
+ * author belonged here. Asking again at the end takes someone who was banned,
+ * removed or left out of a feed that is already open, and brings their posts
+ * back with them.
+ */
+export const selectActiveFeedAuthors = createSelector(
+  [selectActiveSpace],
+  (space): ReadonlySet<string> | null =>
+    space ? new Set(space.mode === "read" ? space.feedPubkeys : space.memberPubkeys) : null,
+);
+
+/** The events behind `ids` that are loaded and by someone in `authors`. */
+function eventsBy(
+  ids: readonly string[],
+  entities: Record<string, NostrEvent>,
+  authors: ReadonlySet<string> | null,
+): NostrEvent[] {
+  return ids
+    .map((id) => entities[id])
+    .filter((e): e is NostrEvent => !!e && (authors === null || authors.has(e.pubkey)));
+}
+
+/**
  * Memoized selector: returns NostrEvent[] for a space feed context.
  * Only recomputes when the specific contextId's event ID array changes
  * or when the entities map changes.
@@ -66,14 +92,11 @@ export const selectSpaceFeedEvents = createSelector(
 
 /** Memoized: notes for active space, sorted desc */
 export const selectSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectEntities],
-  (activeSpaceId, spaceFeeds, entities) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectActiveFeedAuthors],
+  (activeSpaceId, spaceFeeds, entities, authors) => {
     if (!activeSpaceId) return [];
     const ids = spaceFeeds[`${activeSpaceId}:notes`] ?? [];
-    return ids
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
-      .sort((a, b) => b.created_at - a.created_at);
+    return eventsBy(ids, entities, authors).sort((a, b) => b.created_at - a.created_at);
   },
   stableArray,
 );
@@ -117,27 +140,22 @@ const selectMediaEventIds = createSelector(
  *  Two-stage selector so it only recomputes when the media ID list changes,
  *  not on every entity map mutation from unrelated subscriptions. */
 export const selectSpaceMediaEvents = createSelector(
-  [selectMediaEventIds, selectEntities],
-  (ids, entities) =>
-    ids
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e),
+  [selectMediaEventIds, selectEntities, selectActiveFeedAuthors],
+  (ids, entities, authors) => eventsBy(ids, entities, authors),
   stableArray,
 );
 
 /** Memoized: articles for active space */
 export const selectSpaceArticles = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities],
-  (activeSpaceId, spaceFeeds, longform, entities) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectActiveFeedAuthors],
+  (activeSpaceId, spaceFeeds, longform, entities, authors) => {
     if (!activeSpaceId) return [];
-    // Articles may be in spaceFeeds or longform index
-    const spaceFeedIds = spaceFeeds[`${activeSpaceId}:articles`] ?? [];
-    const longformIds = longform[activeSpaceId] ?? [];
+    // Articles may be in spaceFeeds or longform index. The second holds what was
+    // posted in the space itself: that stays, like a chat message, whoever left.
+    const fromFeed = eventsBy(spaceFeeds[`${activeSpaceId}:articles`] ?? [], entities, authors);
+    const postedHere = eventsBy(longform[activeSpaceId] ?? [], entities, null);
     // Merge and deduplicate
-    const allIds = [...new Set([...spaceFeedIds, ...longformIds])];
-    return allIds
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e);
+    return [...new Set([...fromFeed, ...postedHere])];
   },
   stableArray,
 );
