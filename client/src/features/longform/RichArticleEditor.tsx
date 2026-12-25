@@ -22,7 +22,7 @@ import {
 import type { UploadContext } from "@ishtarservices/core";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
 import { useClickOutside } from "@/hooks/useClickOutside";
-import "./richEditor.css";
+import "./articleBody.css";
 
 interface RichArticleEditorProps {
   /** Article body as Markdown — the single source of truth. */
@@ -35,11 +35,7 @@ interface RichArticleEditorProps {
   onUploaded?: (url: string, context: UploadContext) => void;
 }
 
-const EDITOR_CLASS =
-  "prose prose-invert max-w-none min-h-[360px] px-4 py-3 focus:outline-none " +
-  "prose-headings:text-heading prose-strong:text-heading prose-p:text-body " +
-  "prose-a:text-primary-soft prose-code:text-primary-soft prose-pre:bg-panel " +
-  "prose-blockquote:text-soft prose-li:text-body";
+const EDITOR_CLASS = "article-body min-h-[360px] px-4 py-3 focus:outline-none";
 
 function imageFileFrom(list: DataTransferItemList | null | undefined): File | null {
   if (!list) return null;

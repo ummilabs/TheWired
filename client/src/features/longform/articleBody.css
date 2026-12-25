@@ -1,0 +1,143 @@
+/* Text styles of an article body (`.article-body`): the reader, the editor's
+   preview and the rich editor, so writing looks like reading. Imported by the
+   lazy chunks that draw one, never from index.css, which is startup CSS.
+   In the components layer, so a utility on an element inside still wins
+   (`sr-only` on the footnotes heading). */
+
+@layer components {
+  .article-body {
+    color: var(--color-body);
+    line-height: 1.7;
+    overflow-wrap: break-word;
+  }
+  .article-body :where(p, ul, ol, blockquote, pre, img) {
+    margin-block: 1.1em;
+  }
+  .article-body :where(h1, h2, h3, h4, h5, h6) {
+    margin-block: 1.6em 0.6em;
+    line-height: 1.3;
+  }
+  .article-body :where(h1, h2, h3, h4, h5, h6, strong, th) {
+    color: var(--color-heading);
+    font-weight: 600;
+  }
+  /* Below the article's own title, which the page draws at 24px or more. */
+  .article-body h1 {
+    font-size: 1.45em;
+  }
+  .article-body h2 {
+    font-size: 1.25em;
+  }
+  .article-body h3 {
+    font-size: 1.1em;
+  }
+
+  .article-body :where(ul, ol) {
+    padding-inline-start: 1.6em;
+    list-style: disc;
+  }
+  .article-body ol {
+    list-style: decimal;
+  }
+  .article-body li,
+  .article-body li > :where(p, ul, ol) {
+    margin-block: 0.35em;
+  }
+  .article-body li::marker {
+    color: var(--color-muted);
+  }
+  .article-body .task-list-item {
+    list-style: none;
+  }
+  .article-body .task-list-item input {
+    margin-inline: -1.4em 0.5em;
+  }
+
+  .article-body a {
+    color: var(--color-primary-soft);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
+  }
+  /* The UI font has no italic and :root turns the drawn one off. */
+  .article-body em {
+    font-synthesis: style;
+  }
+
+  .article-body code {
+    border-radius: 4px;
+    background: var(--color-surface-hover);
+    padding: 0.15em 0.35em;
+    color: var(--color-primary-soft);
+    font-size: 0.875em;
+  }
+  .article-body pre {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-panel);
+    padding: 0.9em 1.1em;
+    line-height: 1.6;
+  }
+
+  .article-body blockquote {
+    border-inline-start: 3px solid var(--color-faint);
+    padding-inline-start: 1em;
+    color: var(--color-soft);
+  }
+  .article-body hr {
+    margin-block: 2em;
+    border-color: var(--color-border);
+  }
+  .article-body img {
+    border-radius: 8px;
+  }
+  .article-body table {
+    font-size: 0.9em;
+  }
+  .article-body :where(th, td) {
+    border: 1px solid var(--color-border);
+    padding: 0.4em 0.75em;
+    text-align: start;
+  }
+
+  .article-body > :first-child {
+    margin-top: 0;
+  }
+  .article-body > :last-child {
+    margin-bottom: 0;
+  }
+}
+
+/* Code colours from the theme, outside the layer and with [class] twice: the AI
+   chat loads a dark highlight theme for the whole page, and its colours cannot
+   be read on a light one. */
+.article-body pre code,
+.article-body pre code span[class][class] {
+  background: none;
+  padding: 0;
+  color: inherit;
+}
+.article-body pre code span:is(.hljs-keyword, .hljs-literal, .hljs-number, .hljs-attr)[class] {
+  color: var(--color-primary-soft);
+}
+.article-body pre code span:is(.hljs-comment, .hljs-meta)[class] {
+  color: var(--color-muted);
+}
+
+/* What the rich editor adds: the placeholder on an empty article
+   (@tiptap/extension-placeholder) and a ring on a selected image, so it is
+   clear that it can be deleted or moved. */
+.tiptap.ProseMirror {
+  outline: none;
+}
+.tiptap p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+  color: var(--color-muted);
+}
+.tiptap img.ProseMirror-selectednode {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
