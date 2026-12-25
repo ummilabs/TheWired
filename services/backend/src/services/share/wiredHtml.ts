@@ -173,7 +173,7 @@ function brand(target = ""): string {
   return `<a class="brand" href="${e(webBase())}"${target}><img src="${A}/img/wired-logo.png" alt="" width="26" height="26"><span>The Wired</span></a>`;
 }
 
-/** Avatar, name, and one quiet line under it: the claimed nip05 domain and/or
+/** Avatar, name, and one quiet line under it: the nip05 domain and/or
  *  whatever the caller passes (a time, a date). */
 function whoRow(a: AuthorView, detail: string | null, cls = "av"): string {
   const sub = [a.nip05Domain ? e(a.nip05Domain) : null, detail].filter(Boolean).join(" · ");

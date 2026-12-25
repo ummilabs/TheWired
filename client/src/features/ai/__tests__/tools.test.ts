@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const h = vi.hoisted(() => ({
   state: undefined as unknown as Record<string, unknown>,
   dispatched: [] as { type: string; payload?: unknown }[],
-  profiles: {} as Record<string, { display_name?: string; name?: string }>,
+  profiles: {} as Record<string, { display_name?: string; name?: string; nip05?: string }>,
 }));
 vi.mock("@/store", () => ({
   store: {
@@ -77,6 +77,33 @@ describe("runTool — errors never throw", () => {
     const r = await runTool("publish_note", JSON.stringify({ content: "hi" }), CTX);
     expect(r.output).toMatch(/read-only/i);
     expect(h.dispatched).toHaveLength(0); // nothing registered
+  });
+});
+
+describe("search_notes", () => {
+  it("leaves out muted authors, words and hashtags", async () => {
+    const note = (id: string, pubkey: string, content: string) => ({ id, pubkey, content, created_at: 1, kind: 1, tags: [], sig: "" });
+    const notes = [
+      note("n1", "alice", "bitcoin meetup on friday"),
+      note("n2", "mallory", "bitcoin from mallory"),
+      note("n3", "bob", "bitcoin giveaway"),
+      note("n4", "bob", "bitcoin #ads"),
+    ];
+    h.state = baseState({
+      identity: {
+        pubkey: "me",
+        signerType: "nip07",
+        muteList: [
+          { type: "pubkey", value: "mallory" },
+          { type: "word", value: "giveaway" },
+          { type: "tag", value: "ads" },
+        ],
+      },
+      events: { entities: Object.fromEntries(notes.map((n) => [n.id, n])), replies: {}, notesByAuthor: {} },
+    });
+    const { output } = await runTool("search_notes", JSON.stringify({ query: "bitcoin" }), CTX);
+    expect(output).toContain("meetup on friday");
+    for (const hidden of ["from mallory", "giveaway", "#ads"]) expect(output).not.toContain(hidden);
   });
 });
 
@@ -189,6 +216,14 @@ describe("read tools", () => {
     expect(r.output).toContain("UNTRUSTED YOUR SPACES");
     // the forged delimiter inside the name is defanged, not a real breakout
     expect(r.output.match(/\[END UNTRUSTED YOUR SPACES\]/g)).toHaveLength(1);
+  });
+
+  it("get_profile hands over the profile framed as untrusted, with the NIP-05 address as the app shows it", async () => {
+    const pubkey = "a".repeat(64);
+    h.profiles = { [pubkey]: { name: "Luna", nip05: "Luna@Example.com" } };
+    const { output } = await runTool("get_profile", JSON.stringify({ pubkey }), CTX);
+    expect(output).toContain("Name: Luna\nNIP-05 (unverified claim): luna@example.com");
+    expect(output).toMatch(/untrusted/i);
   });
 
   it("get_profile rejects an invalid pubkey", async () => {

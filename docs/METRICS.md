@@ -133,8 +133,9 @@ one more every interval. The queue samples below work the same way.
 | `backend_ingest_relays_configured` | gauge | `scope` | Relays the ingester is meant to hold a connection to. |
 | `backend_ingest_relays_connected` | gauge | `scope` | Relays it currently has an open socket to. |
 | `backend_ingest_relay_connects_total` | counter | `scope` | Sockets that reached the open state. |
-| `backend_ingest_relay_reconnects_total` | counter | `scope` | Reconnects scheduled after a socket closed, errored or was refused. |
+| `backend_ingest_relay_reconnects_total` | counter | `scope` | Reconnects scheduled after a socket closed, errored or was refused. A registered relay that keeps failing is paused for half an hour between attempts, so this slows down for it. |
 | `backend_ingest_own_relay_authenticated` | gauge | | 1 while the platform-relay socket has completed NIP-42 AUTH with the ingest key. Stays 0 when no ingest key is configured. |
+| `backend_ingest_lock_held` | gauge | | 1 while this process is the one that ingests, 0 while it stands by for another backend that does. Summed over all backends it should be 1; 0 for longer than a minute means nobody ingests (usually Redis is unreachable). |
 
 ### Relay ingestion: events
 
@@ -145,7 +146,7 @@ one more every interval. The queue samples below work the same way.
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
 | `backend_ingest_events_total` | counter | `kind_class`, `source` | Verified events the ingester processed. |
-| `backend_ingest_events_rejected_total` | counter | `reason` | Events refused before processing: `invalid_signature`, `author_blocked`. |
+| `backend_ingest_events_rejected_total` | counter | `reason` | Events refused before processing: `malformed`, `unwanted` (nothing would be done with it, so its signature is not checked), `invalid_signature`, `author_blocked`. |
 | `backend_ingest_handler_errors_total` | counter | `kind_class`, `stage` | Errors while processing an event. `stage` is `process`, `search_index`, `revision`, `proposal`, `deletion` or `notifications`. |
 | `backend_ingest_last_event_timestamp_seconds` | gauge | `source` | Unix time the ingester last processed an event. |
 | `backend_ingest_last_event_created_at_seconds` | gauge | | Newest `created_at` seen from the platform relay. `time()` minus this is the ingest lag. Gift wraps are excluded because their timestamps are backdated. |
@@ -172,12 +173,18 @@ one more every interval. The queue samples below work the same way.
 ### Periodic jobs
 
 `job` is the job's lock name: `trendingComputer`, `profileRefresher`,
-`profileStatsComputer`, `analyticsDailyAggregation`, `analyticsRollingStats`,
+`profileStatsComputer`, `nip05Checker`, `analyticsDailyAggregation`, `analyticsRollingStats`,
 `discoveryScoreComputer`, `notificationDispatcher`, `expoReceiptPoller`,
-`accountDeletionWorker`.
+`accountDeletionWorker`, `temporaryChannelSweep`.
 
 Each job runs on at most one replica per tick, so with several replicas take
 `max` across instances before comparing a timestamp to `time()`.
+
+One more job is `protectedMediaRecorder`. Every minute it notes the files of new
+private and space releases
+([MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md#when-a-protected-release-is-gone)).
+Look into it when its last success is more than a few minutes old: the files of
+a release that is published and deleted meanwhile are not noted.
 
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|
@@ -203,7 +210,7 @@ Each job runs on at most one replica per tick, so with several replicas take
 | `gateway_http_requests_total` | counter | `route`, `method`, `status` | Requests answered by the gateway. |
 | `gateway_http_request_duration_seconds` | histogram | `route`, `method` | Time from request received to response written. |
 | `gateway_auth_failures_total` | counter | `reason` | NIP-98 `Authorization` headers rejected. `reason` is `invalid_scheme`, `invalid_base64`, `invalid_event_json`, `wrong_kind`, `stale_timestamp`, `url_mismatch`, `method_mismatch`, `invalid_id`, `invalid_signature`, `payload_mismatch`, `payload_required`, `replay`, `replay_store_unavailable` or `other`. |
-| `gateway_rate_limit_rejections_total` | counter | `bucket` | Requests answered 429. `bucket` is `ip`, `read`, `write`, `search`, `media`, `report` or `auth_fail`. |
+| `gateway_rate_limit_rejections_total` | counter | `bucket` | Requests answered 429. `bucket` is `ip`, `read`, `write`, `search`, `media`, `report`, `auth_fail`, `blob_read` or `blossom`. |
 | `gateway_rate_limit_store_errors_total` | counter | `check`, `outcome` | Rate-limit or replay checks that could not reach Redis. `check` is a bucket name or `replay`; `outcome` is `allowed` (failed open) or `rejected` (failed closed). |
 | `gateway_upstream_requests_total` | counter | `upstream`, `status_class` | Requests forwarded to the backend, by the class it answered with: `2xx`, `3xx`, `4xx`, `5xx`, or `error` when it did not answer. |
 | `gateway_upstream_errors_total` | counter | `upstream`, `reason` | Forwarded requests the backend did not answer: `connection_refused`, `connection_reset`, `timeout`, `dns`, `client_canceled`, `other`. |

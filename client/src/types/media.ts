@@ -34,6 +34,8 @@ export interface LongFormArticle {
   publishedAt?: number;
   content: string;
   hashtags: string[];
+  /** NIP-36 warning reason ("" when none was given); absent = no warning. */
+  contentWarning?: string;
 }
 
 /** Where an article is published (soft "space-exclusive" mirrors music). */

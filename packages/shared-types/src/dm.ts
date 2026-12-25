@@ -84,7 +84,8 @@ export const DM_QUIET_RUMOR_KINDS: readonly number[] = [
 
 /** Kind-14 `type` values whose recipient wrap is marked quiet. Everything
  *  else is what a push is for: text, file, reaction, `call_invite` (the
- *  ring) and `friend_request`. */
+ *  ring), `call_missed` (1.8.0: the phone turns "is calling you" into
+ *  "missed call") and `friend_request`. */
 export const DM_QUIET_CONTROL_TYPES: readonly DMControlType[] = [
   "dm_edit",
   "dm_delete",
@@ -92,22 +93,26 @@ export const DM_QUIET_CONTROL_TYPES: readonly DMControlType[] = [
   "friend_request_accept",
   "friend_request_remove",
   "call_decline",
-  "call_missed",
 ];
 
 /** Seconds of `expiration` (seal + wrap) per rumor class. `undefined` = none.
  *  The backend pushes any wrap that expires more than 60 s after ingest as
  *  a content-free "new message" (DM_WIRE_CONTRACT §8.1): everything that
- *  must NEVER push — typing, call control, media keys — stays under that
- *  line. `call` is the invite only: it IS the ring, and the phone's
- *  extension renders it as "<name> is calling you". */
+ *  must NEVER push — typing, a decline, media keys — stays under that
+ *  line. `call` is the invite: it IS the ring, and the phone's extension
+ *  renders it as "<name> is calling you". `callMissed` outlives a phone
+ *  that is off, so the ring it leaves behind becomes "missed call". */
 export const DM_EXPIRATION_SECONDS = {
   typing: 30,
   receipt: 7 * 24 * 3600,
   /** call_invite */
   call: 120,
-  /** call_decline / call_missed (1.5.0; was 120, which pushed) */
+  /** call_decline (1.5.0; was 120, which pushed) */
   callControl: 45,
+  /** call_missed (1.8.0; was `callControl`, which never reached a phone).
+   *  Receivers treat one older than `call` seconds as history: it may be
+   *  shown, it never ends a ring or a call (§2). */
+  callMissed: 7 * 24 * 3600,
   /** kind 20016 (1.5.0; was 120, which pushed one "new message" per key
    *  wrap — a room fans them out on every join, leave and reconnect) */
   mediaKey: 45,
@@ -124,6 +129,15 @@ export const DM_EXPIRATION_SECONDS = {
  */
 export interface CallDeclinePayload {
   reason?: "e2ee_required" | "declined";
+}
+
+/**
+ * Optional JSON content of a `call_missed` rumor (1.8.0). Empty content (the
+ * historical form) = a call of unknown type. Lets the phone say "missed
+ * video call" without having seen the invite.
+ */
+export interface CallMissedPayload {
+  callType?: "audio" | "video";
 }
 
 /** Capabilities a caller advertises in the `call_invite` JSON payload. */
@@ -145,12 +159,18 @@ export interface DMMediaKey {
 /**
  * Kind-20016 rumor content (JSON): the sender's CURRENT (and, mid-rotation,
  * next) frame-encryption keys for one LiveKit room. Sent NIP-44 gift-wrapped
- * to each co-participant's pubkey — the LiveKit identity — on join, and to
- * everyone on rotation. Receivers bind it to the room they are in and drop
- * anything stale by `ts`.
+ * to each co-participant's pubkey on join, and to everyone on rotation.
+ * Receivers bind it to the room they are in and drop anything stale by `ts`.
  */
 export interface DMMediaKeyEnvelope {
-  v: 1;
+  /** 1 = the keys of the LiveKit identity `<sender>`; 2 = those of
+   *  `<sender>:<device>` (docs/VOICE_CONTRACT.md). An app that doesn't know
+   *  version 2 drops the envelope, instead of installing the key of one device
+   *  under the name of another. Core gives one out only with `deviceKeys`. */
+  v: 1 | 2;
+  /** Version 2 only: the device part of the sender's identity. It can name no
+   *  one else's: the person is always the pubkey that signed the seal. */
+  device?: string;
   /** LiveKit room name (`<spaceId>:<channelId>`; never used for 1:1 calls,
    *  whose keys are derived from the invite secret). */
   room: string;

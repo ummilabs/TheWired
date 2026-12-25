@@ -46,10 +46,17 @@ export function loadAIPrefs(): AIPrefs {
   }
 }
 
-export function saveAIPrefs(prefs: AIPrefs): void {
+/**
+ * Stores the settings in `change` and answers with all of them, for Redux. The
+ * others stay as they are stored: another window may have changed them since
+ * this one read them.
+ */
+export function saveAIPrefs(change: Partial<AIPrefs>): AIPrefs {
+  const prefs = { ...loadAIPrefs(), ...change };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
   } catch {
     /* storage unavailable */
   }
+  return prefs;
 }

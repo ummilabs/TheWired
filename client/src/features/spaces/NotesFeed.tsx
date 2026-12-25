@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef, memo } from "react";
+import { useState, useMemo, useCallback, useRef, memo } from "react";
 import { ChevronDown, ChevronUp, ImageIcon, Film } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
@@ -8,7 +8,6 @@ import { RichContent } from "../../components/content/RichContent";
 import { useProfile } from "../profile/useProfile";
 import { useUserPopover } from "../profile/UserPopoverContext";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
-import { imageCache } from "../../lib/cache/imageCache";
 import { useAnchoredScrollRestore } from "../../hooks/useAnchoredScrollRestore";
 import { readFeedScroll, writeFeedScroll } from "../../hooks/feedScrollMemory";
 import { useRetainedState } from "../../hooks/useRetainedState";
@@ -18,10 +17,8 @@ import { LoadMoreButton } from "./LoadMoreButton";
 import { VirtualFeed, type VirtualFeedHandle, type VirtualFeedRange } from "../../components/virtual/VirtualFeed";
 import { useEngagementRange } from "../profile/engagementCollector";
 import { parseQuoteRef } from "./noteParser";
-import { useIsBlocked } from "../../hooks/useIsBlocked";
-import { useUnblock } from "../../hooks/useUnblock";
+import { useMutedBy } from "../../hooks/useMutedBy";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
-import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { QuotedNote } from "./notes/QuotedNote";
 import { NoteFooter } from "./notes/NoteFooter";
 import type { NostrEvent } from "../../types/nostr";
@@ -34,15 +31,10 @@ import { NoteComposer, type NoteComposerHandle } from "../profile/NoteComposer";
 import { Button } from "../../components/ui/Button";
 import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import { PollNoteCard } from "../polls/PollNoteCard";
-import {
-  selectFriendsFeedNotes,
-  selectFriendsFeedNoteIds,
-  selectMutedPubkeySet,
-  selectMutedWordList,
-} from "../friends/friendsFeedSelectors";
+import { selectFriendsFeedNotes, selectFriendsFeedNoteIds } from "../friends/friendsFeedSelectors";
 import { selectHiddenPubkeySet } from "../../store/slices/feedPrefsSlice";
-import { isEventVisibleInFeed } from "../friends/feedVisibility";
 import { FeedPrefsButton } from "../friends/FeedPrefsButton";
+import { ContentWarning } from "@/components/content/ContentWarning";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 
 /** Height guess for a note card that was never measured (text + footer). */
@@ -56,7 +48,6 @@ const noteKey = (event: NostrEvent) => event.id;
 
 const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const { openUserPopover } = useUserPopover();
   // Kept while the card is outside the feed's rendered window.
   const [showMedia, setShowMedia] = useRetainedState(`note:${event.id}:media`, true);
@@ -76,23 +67,8 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
 
   const { text: cleanText, media, musicRefs } = useMusicNote(event);
 
-  useEffect(() => {
-    const imageUrls = media
-      .filter((m) => m.type === "image")
-      .map((m) => m.url);
-    if (imageUrls.length > 0) {
-      imageCache.preloadMany(imageUrls);
-    }
-  }, [media]);
-
   const imageCount = media.filter((m) => m.type === "image").length;
   const videoCount = media.filter((m) => m.type === "video").length;
-
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return <BlockedMessage variant="note" onUnblock={unblock}><div /></BlockedMessage>;
-  }
 
   return (
     <div className="rounded-lg border-primary-glow bg-card p-4 hover-lift transition-all duration-150 hover:glow-primary">
@@ -111,53 +87,54 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
 
-      {cleanText && (
-        <div className="text-sm leading-relaxed text-body">
-          <RichContent
-            content={cleanText}
-            event={event}
-            onMentionClick={openUserPopover}
-            suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
-          />
-        </div>
-      )}
+      <ContentWarning event={event}>
+        {cleanText && (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent
+              content={cleanText}
+              event={event}
+              onMentionClick={openUserPopover}
+              suppressEventIds={quoteRef ? [quoteRef.eventId] : undefined}
+            />
+          </div>
+        )}
 
-      {quoteRef && (
-        <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
-      )}
+        {quoteRef && (
+          <QuotedNote eventId={quoteRef.eventId} relayHint={quoteRef.relayHint} pubkey={quoteRef.pubkey} />
+        )}
 
-      {media.length > 0 && (
-        <div className="mt-2">
-          <button
-            onClick={() => setShowMedia((v) => !v)}
-            className="flex items-center gap-1.5 rounded-md bg-card-hover/60 px-2.5 py-1 text-xs text-soft transition-colors hover:bg-card-hover hover:text-heading"
-          >
-            {showMedia ? (
-              <ChevronUp size={13} />
-            ) : (
-              <ChevronDown size={13} />
-            )}
-            {imageCount > 0 && (
-              <span className="flex items-center gap-0.5">
-                <ImageIcon size={12} /> {imageCount}
-              </span>
-            )}
-            {videoCount > 0 && (
-              <span className="flex items-center gap-0.5">
-                <Film size={12} /> {videoCount}
-              </span>
-            )}
-            <span>{showMedia ? "Hide media" : "Show media"}</span>
-          </button>
-        </div>
-      )}
+        {media.length > 0 && (
+          <div className="mt-2">
+            <button
+              onClick={() => setShowMedia((v) => !v)}
+              className="flex items-center gap-1.5 rounded-md bg-card-hover/60 px-2.5 py-1 text-xs text-soft transition-colors hover:bg-card-hover hover:text-heading"
+            >
+              {showMedia ? (
+                <ChevronUp size={13} />
+              ) : (
+                <ChevronDown size={13} />
+              )}
+              {imageCount > 0 && (
+                <span className="flex items-center gap-0.5">
+                  <ImageIcon size={12} /> {imageCount}
+                </span>
+              )}
+              {videoCount > 0 && (
+                <span className="flex items-center gap-0.5">
+                  <Film size={12} /> {videoCount}
+                </span>
+              )}
+              <span>{showMedia ? "Hide media" : "Show media"}</span>
+            </button>
+          </div>
+        )}
 
-      {/* Media + the post's music (a track on its picture, or rows). Hiding
-          media keeps it mounted, and keeps the music as rows. */}
-      {(media.length > 0 || musicRefs.length > 0) && (
-        <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
-      )}
-
+        {/* Media + the post's music (a track on its picture, or rows). Hiding
+            media keeps it mounted, and keeps the music as rows. */}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} mediaHidden={!showMedia} />
+        )}
+      </ContentWarning>
       {/* Engagement counts, actions, replies, thread, share — isolated in a
           memoized subtree so the kind 7/6/1 event-storm (and interaction
           toggles) never re-render the text or media above. */}
@@ -171,9 +148,8 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
  *  never rendered directly). */
 const RepostCard = memo(function RepostCard({ event }: { event: NostrEvent }) {
   const original = useRepostedEvent(event);
-  const muted = useAppSelector(selectMutedPubkeySet);
+  const muted = useMutedBy(original ?? undefined);
   const hidden = useAppSelector(selectHiddenPubkeySet);
-  const words = useAppSelector(selectMutedWordList);
 
   if (!original) {
     return (
@@ -184,9 +160,9 @@ const RepostCard = memo(function RepostCard({ event }: { event: NostrEvent }) {
     );
   }
 
-  // The feed selector vets the reposter; the original resolves async, so its
-  // author/content gets the same mute/hidden/word check here.
-  if (!isEventVisibleInFeed(original, muted, hidden, words)) return null;
+  // The feed selectors vet the reposter; the original resolves async, so it
+  // gets the same two checks here.
+  if (muted || hidden.has(original.pubkey)) return null;
 
   if (
     original.kind === EVENT_KINDS.MUSIC_TRACK ||
@@ -230,9 +206,9 @@ export function NotesFeed() {
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const activeSpace = useAppSelector(selectActiveSpace);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering + reply/repost prefs; spaces keep
-  // the plain root-notes selectors. Selector identity only flips on space
-  // switch, so the conditional is safe for memoization.
+  // The Feed also leaves out accounts hidden on this device, and has reply and
+  // repost settings. Selector identity only flips on space switch, so the
+  // conditional is safe for memoization.
   const notes = useAppSelector(
     isFriendsFeed ? selectFriendsFeedNotes : selectSpaceRootNotes,
   );

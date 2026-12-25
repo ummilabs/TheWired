@@ -118,8 +118,14 @@ describe("media_key routing", () => {
     expect(store.getState().dm.messages[PARTNER] ?? []).toHaveLength(0);
   });
 
-  it("drops our own media_key echoes and malformed envelopes", async () => {
-    await deliver({ kind: 20016, content: JSON.stringify(envelope), sender: ME, tags: [["p", PARTNER]] });
+  it("hands over one from ourselves too: our other device in the room sends us its key", async () => {
+    // What THIS device sent and reads back is recognised by the key manager.
+    const fromPhone = { ...envelope, v: 2, device: "phone" };
+    const w = await deliver({ kind: 20016, content: JSON.stringify(fromPhone), sender: ME, tags: [["p", ME]] });
+    expect(mockDeliver).toHaveBeenCalledWith(ME, fromPhone, w.id);
+  });
+
+  it("drops malformed envelopes", async () => {
     await deliver({ kind: 20016, content: '{"v":1}' });
     expect(mockDeliver).not.toHaveBeenCalled();
   });

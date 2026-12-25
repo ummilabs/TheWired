@@ -187,3 +187,23 @@ describe("selectChatMessages", () => {
     expect(result.map((m) => m.event.id)).toEqual(["e1", "e2", "e3"]);
   });
 });
+
+describe("selectChatMessages — identity", () => {
+  it("keeps the array for other events, and the untouched rows when one is edited", () => {
+    const store = setupStore({
+      channelEvents: [makeEvent({ id: "m1", content: "one" }), makeEvent({ id: "m2", content: "two", created_at: 2000 })],
+    });
+    const before = selectChatMessages(store.getState());
+    store.dispatch(addEvent(makeEvent({ id: "elsewhere" })));
+    expect(selectChatMessages(store.getState())).toBe(before);
+
+    store.dispatch(addEvent(makeEvent({ id: "edit", content: "one, edited" })));
+    store.dispatch(indexEditedMessage({ originalId: "m1", editEventId: "edit" }));
+    const after = selectChatMessages(store.getState());
+    expect(after[0]).toMatchObject({ isEdited: true, displayContent: "one, edited" });
+    expect(after[1]).toBe(before[1]);
+
+    store.dispatch(hideMessage("m1"));
+    expect(selectChatMessages(store.getState())).toEqual([before[1]]);
+  });
+});

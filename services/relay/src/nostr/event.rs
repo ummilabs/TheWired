@@ -105,6 +105,45 @@ pub fn size_limit_violation(event: &Event) -> Option<String> {
     None
 }
 
+/// Kinds whose `p` tags notify the people they name: notes, reposts,
+/// reactions, chat, threads, picture and video posts, polls, comments, live
+/// chat. A cap on `p` tags applies to these only. Everything else may name as
+/// many people as it needs: a kind-3 follow list, the 10000/30000 lists, a
+/// gift wrap (the wrap gate has its own cap), NIP-29 management, and any kind
+/// this relay does not know.
+pub fn p_tags_capped(kind: i32) -> bool {
+    matches!(kind, 1 | 6 | 7 | 9 | 11 | 16 | 20 | 21 | 22 | 1068 | 1111 | 1311)
+}
+
+/// The `invalid:` reason for an event of a capped kind with more than `max`
+/// `p` tags, or `None`. A zero `max` never refuses.
+pub fn p_tag_violation(event: &Event, max: usize) -> Option<String> {
+    if max == 0 || !p_tags_capped(event.kind) {
+        return None;
+    }
+    let p_tags = event.tags.iter().filter(|t| t.first().is_some_and(|n| n == "p")).count();
+    (p_tags > max).then(|| format!("invalid: too many p tags (max {max})"))
+}
+
+/// The `invalid:` reason for an event whose `e` or `p` tag must name an event
+/// or a key and does not: 64 lowercase hex characters, as NIP-01 spells them.
+/// Checked where the relay acts on the value: a deletion records it, a group
+/// operation changes that member, a gift wrap is served to that key. In a note
+/// or a list a malformed value changes nothing here, and refusing the event
+/// would lose the rest of it.
+pub fn hex_tag_violation(event: &Event) -> Option<String> {
+    let name = match event.kind {
+        5 | 9005 => "e",
+        1059 | 9000 | 9001 => "p",
+        _ => return None,
+    };
+    let malformed = event.tags.iter().any(|t| {
+        t.first().is_some_and(|n| n == name)
+            && !t.get(1).is_some_and(|v| super::verify::is_lower_hex(v, 64))
+    });
+    malformed.then(|| format!("invalid: {name} tag is not 64 lowercase hex characters"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,6 +302,51 @@ mod tests {
             None
         );
         assert!(size_limit_violation(&with(0, wide(MAX_CONTENT_LENGTH + 1))).is_some());
+    }
+
+    #[test]
+    fn p_tag_cap_covers_notes_and_spares_lists_wraps_and_groups() {
+        let naming = |kind: i32, people: usize| Event {
+            kind,
+            tags: vec![vec!["p".to_string(), "a".repeat(64)]; people],
+            ..make_event()
+        };
+        for kind in [1, 6, 7, 9, 16, 1111] {
+            assert_eq!(p_tag_violation(&naming(kind, 100), 100), None, "kind {kind} at the cap");
+            assert_eq!(
+                p_tag_violation(&naming(kind, 101), 100).as_deref(),
+                Some("invalid: too many p tags (max 100)"),
+                "kind {kind}"
+            );
+            assert_eq!(p_tag_violation(&naming(kind, 2000), 0), None, "0 turns it off");
+        }
+        for kind in [3, 1059, 1984, 4291, 9000, 9001, 10000, 30000, 39002, 30078, 31683] {
+            assert_eq!(p_tag_violation(&naming(kind, 2000), 100), None, "kind {kind}");
+        }
+        // Other tags do not count.
+        let mut quoting = naming(1, 100);
+        quoting.tags.push(vec!["e".into(), "b".repeat(64)]);
+        assert_eq!(p_tag_violation(&quoting, 100), None);
+    }
+
+    #[test]
+    fn hex_tags_are_checked_where_the_relay_acts_on_them() {
+        let with = |kind: i32, name: &str, value: Option<&str>| Event {
+            kind,
+            tags: vec![std::iter::once(name).chain(value).map(String::from).collect()],
+            ..make_event()
+        };
+        let good = "ab".repeat(32);
+        for (kind, name) in [(5, "e"), (9005, "e"), (1059, "p"), (9000, "p"), (9001, "p")] {
+            assert_eq!(hex_tag_violation(&with(kind, name, Some(&good))), None);
+            for bad in [Some("npub1xyz"), Some(""), Some(good.to_uppercase().as_str()), Some(&good[1..]), None] {
+                assert!(hex_tag_violation(&with(kind, name, bad)).is_some(), "kind {kind} {bad:?}");
+            }
+        }
+        assert_eq!(hex_tag_violation(&with(5, "a", Some("1:x:y"))), None, "other tags are free");
+        for kind in [1, 3, 7, 10000] {
+            assert_eq!(hex_tag_violation(&with(kind, "p", Some("npub1xyz"))), None, "kind {kind}");
+        }
     }
 
     #[test]

@@ -93,9 +93,9 @@ describe("dmSlice — wire v1 additions", () => {
     store.dispatch(markDMSyncWarning({ partnerPubkey: PEER, wrapId: "wa", warning: false }));
     expect(store.getState().dm.messages[PEER][0].syncWarning).toBeUndefined();
 
-    store.dispatch(pruneExpiredDMs(499));
+    store.dispatch(pruneExpiredDMs({ now: 499, myPubkey: ME }));
     expect(store.getState().dm.messages[PEER]).toHaveLength(2);
-    store.dispatch(pruneExpiredDMs(500));
+    store.dispatch(pruneExpiredDMs({ now: 500, myPubkey: ME }));
     expect(store.getState().dm.messages[PEER].map((m) => m.wrapId)).toEqual(["wa"]);
     expect(store.getState().dm.contacts[0].lastMessagePreview).toBe("one");
   });
