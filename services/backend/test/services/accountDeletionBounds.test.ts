@@ -645,14 +645,16 @@ describe("a space the account created before the request and has used since", ()
     expect(await there()).toEqual([...used, ...orphaned].sort());
   });
 
-  it("knows a member that only the relay has", async () => {
+  it("knows a member that only the relay has, and the account itself among the relay's", async () => {
     await pendingRequest("delete");
-    await space("bounds-relay");
-    await channel("bounds-relay");
-    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('bounds-relay')`);
-    await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('bounds-relay', ${SAGE.pubkey})`);
+    for (const [id, member] of [["bounds-with-sage", SAGE.pubkey], ["bounds-own", pk]]) {
+      await space(id);
+      await channel(id);
+      await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${id})`);
+      await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES (${id}, ${member})`);
+    }
     await purge();
-    expect(await there()).toEqual([]);
+    expect(await there()).toEqual(["bounds-own"]);
   });
 
   it("keeps the account's place in it, and no other does", async () => {
