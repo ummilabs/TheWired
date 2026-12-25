@@ -329,12 +329,15 @@ describe("the list of stored keys stays out of the startup bundle", () => {
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
-  // account, and by performLogin for the feed. They may import each other.
+  // account, and by performLogin for the feed. They may import each other, and
+  // the receipt check, loaded on demand as well, asks relays the same way.
   const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+    expect(
+      offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === "lib/lightning/verifiedZap.ts"),
+    ).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {

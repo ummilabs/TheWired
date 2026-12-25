@@ -5,7 +5,7 @@ import { addZaps, type ZapInput } from "@/store/slices/zapsSlice";
 import { forgetSeenEvents } from "@/lib/nostr/forgetSeen";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
-import { verifyZap } from "./verifiedZap";
+import { providerKey, verifyZap } from "./verifiedZap";
 
 /**
  * The zap numbers under notes. The event pipeline hands every receipt over here, and
@@ -97,17 +97,21 @@ async function judge(noteId: string, note: Waiting): Promise<void> {
   }
   waiting.delete(noteId);
   if (undecided.length > 0) drop(noteId, note, undecided); // given up
-  else askAgain(noteId);
+  else if (author) void askAgain(noteId, author);
 }
 
-/** Ask for the receipts of a note once more if some were dropped. The others are known. */
-function askAgain(noteId: string): void {
+/** Ask for the receipts of a note once more if some were dropped: for those of the author's
+ *  provider. A relay returns the newest 500, which could all be made up otherwise. */
+async function askAgain(noteId: string, author: string): Promise<void> {
+  const key = dropped.has(noteId) ? await providerKey(author) : undefined;
+  if (key === undefined) return;
   // An event can also come from inside another one, and a relay may be gone by now.
   const relayUrls = [...(dropped.get(noteId) ?? [])].filter((url) => relayManager.isConnected(url));
   if (relayUrls.length === 0) return;
   dropped.delete(noteId);
+  if (!key) return; // none of them can be true
   void subscriptionManager.subscribeOnce({
-    filters: [{ kinds: [EVENT_KINDS.ZAP_RECEIPT], "#e": [noteId] }],
+    filters: [{ kinds: [EVENT_KINDS.ZAP_RECEIPT], "#e": [noteId], authors: [key] }],
     relayUrls,
     priority: "lookup",
   });

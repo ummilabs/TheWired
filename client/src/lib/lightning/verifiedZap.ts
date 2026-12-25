@@ -1,7 +1,10 @@
 import { LRUCache } from "lru-cache";
-import type { NostrEvent } from "@/types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { store } from "@/store";
+import { fetchPage } from "@/features/notifications/activity/relayFetch";
+import { PROFILE_RELAYS } from "@/lib/nostr/constants";
 import { profileCache } from "@/lib/nostr/profileCache";
+import { relayManager } from "@/lib/nostr/relayManager";
 import { verifyBridge } from "@/lib/nostr/verifyWorkerBridge";
 import { resolveZapEndpoint } from "./lnurl";
 import { readZapReceipt } from "./zapReceipt";
@@ -36,11 +39,9 @@ export async function verifyZap(receipt: NostrEvent, recipient: string): Promise
   if (!claim) return null;
 
   const key = await providerKey(recipient);
-  if (key === undefined) return "unknown";
   if (receipt.pubkey !== key) {
-    // A saved profile may carry an address since changed: the relays' copy of my
-    // profile settles which provider is mine.
-    return ownProfileUnchecked(recipient) ? "unknown" : null;
+    // Only the relays' copy of a profile settles which provider is theirs.
+    return isProfileCurrent(recipient) && key !== undefined ? null : "unknown";
   }
 
   const { request, msat, noteId, comment } = claim;
@@ -75,13 +76,6 @@ const asking = new Map<string, Promise<string | null | undefined>>();
 let lookups = 0;
 const queue: (() => void)[] = [];
 
-/** Is my own profile still the copy saved on this device (the relays have
- *  not answered for it yet)? It may lack an address added elsewhere. */
-function ownProfileUnchecked(pubkey: string): boolean {
-  const { identity } = store.getState();
-  return identity.pubkey === pubkey && !identity.profileChecked;
-}
-
 /** A person's Lightning address; null = their profile has none; undefined = not known
  *  yet (still loading, or only a saved copy of my own that has none). */
 function lightningAddress(pubkey: string): Address | null | undefined {
@@ -93,7 +87,9 @@ function lightningAddress(pubkey: string): Address | null | undefined {
   return (isMe ? identity.profileChecked : profile) ? null : undefined;
 }
 
-async function providerKey(pubkey: string): Promise<string | null | undefined> {
+/** The key that signs true receipts for this person; null = nothing does, undefined = not
+ *  known yet. */
+export async function providerKey(pubkey: string): Promise<string | null | undefined> {
   const address = lightningAddress(pubkey);
   if (!address) return address;
   const id = address.lud16 ?? address.lnurl ?? "";
@@ -139,8 +135,62 @@ async function askProvider(address: Address): Promise<string | null | undefined>
   }
 }
 
-/** Test seam: forget what providers said. */
+// ── The profile that names the provider ──────────────────────────────────────
+
+/** Longer than the notes of a feed take to be looked at. */
+const BATCH_MS = 200;
+const READ_MS = 5_000;
+const MAX_PROFILES = 100;
+
+/** Whose profile was compared with the relays' copy in this session. */
+const current = new LRUCache<string, true>({ max: 2_000 });
+const wanted = new Set<string>();
+let reading = false;
+
+/**
+ * Whether a profile is what the relays have. One that is only saved on this device can be
+ * old (reading it is enough to keep it), and name a provider that the person has left. Then
+ * the relays are asked, once per person and session, so that a later look can tell.
+ */
+function isProfileCurrent(pubkey: string): boolean {
+  const { identity } = store.getState();
+  if (identity.pubkey === pubkey) return identity.profileChecked;
+  if (current.has(pubkey)) return true;
+  if (profileCache.getCached(pubkey)) {
+    wanted.add(pubkey);
+    if (!reading) void readProfiles();
+  } // else it is on its way from there
+  return false;
+}
+
+/** One request at a time, for everybody who is wanted by then. */
+async function readProfiles(): Promise<void> {
+  reading = true;
+  try {
+    while (wanted.size > 0) {
+      await new Promise((resolve) => setTimeout(resolve, BATCH_MS));
+      const authors = [...wanted].slice(0, MAX_PROFILES);
+      const relays = [...PROFILE_RELAYS, ...relayManager.getReadRelays().map((r) => r.url)];
+      const filter = { kinds: [EVENT_KINDS.METADATA], authors };
+      const { events, complete } = await fetchPage(filter, relays, READ_MS, () => {});
+      for (const event of events) {
+        if (!(await verifyBridge.verify(event).catch(() => false))) continue;
+        profileCache.handleProfileEvent(event);
+        current.set(event.pubkey, true);
+      }
+      for (const author of authors) {
+        wanted.delete(author);
+        if (complete) current.set(author, true); // there is no other copy
+      }
+    }
+  } finally {
+    reading = false; // or nobody would be looked up again
+  }
+}
+
+/** Test seam: forget what providers and relays said. */
 export function forgetProviderKeys(): void {
   answers.clear();
   asking.clear();
+  current.clear();
 }
