@@ -337,6 +337,7 @@ pub fn run() {
             llm::llm_server_status,
             llm::llm_request,
             llm::llm_request_cancel,
+            llm::local::llm_local_request,
             os_notifications::os_notifications_trim,
             background::background_set_keep_running,
             background::background_set_live_session,

@@ -3,7 +3,7 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { ModalBoundary } from "@/components/ui/ModalBoundary";
 import { useDMAIConsentRequest } from "./dmConsent";
 
-/** Once-per-session confirmation before decrypted DMs go to a remote LLM. */
+/** Asks before decrypted direct messages go to a model on another computer. */
 export function DMAIConsentDialog() {
   const req = useDMAIConsentRequest();
   if (!req) return null;
@@ -13,12 +13,14 @@ export function DMAIConsentDialog() {
         <div className="w-full max-w-sm rounded-2xl card-glass border border-border p-5 shadow-2xl" data-testid="dm-ai-consent">
           <div className="flex items-center gap-2 text-amber-400">
             <ShieldAlert size={18} />
-            <ModalTitle className="text-sm font-semibold text-heading">Send decrypted messages to {req.providerLabel}?</ModalTitle>
+            <ModalTitle className="text-sm font-semibold text-heading">Send direct messages to another computer?</ModalTitle>
           </div>
           <p className="mt-3 text-xs leading-relaxed text-soft">
-            Your DMs are end-to-end encrypted. Using AI on them decrypts the selected messages and sends the text to
-            <span className="text-heading"> {req.providerLabel}</span>, which is outside this device. The other person has
-            not agreed to that. A local model (Ollama, LM Studio) would keep everything on this machine.
+            This chat contains direct messages. They are end-to-end encrypted, but
+            <span className="text-heading"> {req.model}</span> from
+            <span className="text-heading"> {req.providerLabel}</span> runs on another computer and would get their
+            text, decrypted. The other person has not agreed to that. With a model that runs on this computer, nothing
+            leaves it.
           </p>
           <div className="mt-4 flex justify-end gap-2">
             <button
@@ -34,7 +36,7 @@ export function DMAIConsentDialog() {
               className="rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25"
               data-testid="dm-ai-consent-accept"
             >
-              Send this session
+              Allow for this session
             </button>
           </div>
         </div>

@@ -26,7 +26,7 @@ function ev(id: string, pubkey: string, content: string, created_at = 1) {
 function baseState(over: Record<string, unknown> = {}) {
   return {
     identity: { pubkey: "me", muteList: [] as { type: string; value: string }[] },
-    events: { entities: {} as Record<string, unknown>, replies: {} as Record<string, string[]>, notesByAuthor: {} as Record<string, string[]> },
+    events: { entities: {} as Record<string, unknown>, replies: {} as Record<string, string[]>, notesByAuthor: {} as Record<string, string[]>, editedMessages: {} as Record<string, string> },
     spaces: { list: [] as unknown[], channels: {} as Record<string, unknown[]> },
     dm: { messages: {} as Record<string, unknown[]> },
     ...over,
@@ -108,10 +108,16 @@ describe("buildThreadContext", () => {
 });
 
 describe("buildSelectionContext", () => {
-  it("previews text and degrades image-only URLs to a marker", () => {
-    expect(buildSelectionContext("just some text", "Space message").preview).toBe("just some text");
-    expect(buildSelectionContext("https://cdn.example.com/pic.png").preview).toBe("🖼 image");
-    expect(buildSelectionContext("x", "Space message").label).toBe("Space message");
+  const message = (space: string) => ({ ...ev("m", "alice", "as first written"), kind: 9, tags: [["h", space]] });
+
+  it("has the text as it reads now, and degrades image-only URLs to a marker", () => {
+    const context = buildSelectionContext(message("plain"), "just some text");
+    expect(context).toMatchObject({ label: "Space message", preview: "just some text", text: "just some text" });
+    expect(buildSelectionContext(message("plain"), "https://cdn.example.com/pic.png")?.preview).toBe("🖼 image");
+  });
+
+  it("refuses a message of an encrypted space", () => {
+    expect(buildSelectionContext(message("e2e1-" + "0123456789abcdef".repeat(2)), "a secret")).toBeNull();
   });
 });
 
@@ -198,5 +204,16 @@ describe("content warnings", () => {
     h.state = baseState({ events: { entities: { n1: covered }, replies: {}, notesByAuthor: {} } });
     expect(buildNoteContext("n1")!.preview).toBe("Content warning: spoilers");
     expect(buildThreadContext("n1")!.preview).toBe("Content warning: spoilers");
+  });
+
+  it("so does that of a chat message, also when the warning came with an edit", () => {
+    const warning = [["content-warning", "spoilers"]];
+    const plain = ev("m1", "alice", "the end");
+    expect(buildSelectionContext({ ...plain, tags: warning }, "the end")!.preview).toBe("Content warning: spoilers");
+
+    const edit = { ...ev("m2", "alice", "the ending"), tags: warning };
+    h.state = baseState({ events: { entities: { m2: edit }, editedMessages: { m1: "m2" } } });
+    const context = buildSelectionContext(plain, "the ending")!;
+    expect(context).toMatchObject({ preview: "Content warning: spoilers", text: "the ending" });
   });
 });

@@ -1634,8 +1634,8 @@ A **toggleable** AI assistant (Settings → Features, default off). Full status 
 
 Behind ONE OpenAI-compatible HTTP adapter:
 
-1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost.
-2. **Managed** — `llama-server` download-on-enable (Phase 2, native `src-tauri/src/llm.rs` — planned). mistral.rs is the deferred in-process tier (Phase 4).
+1. **Reuse installed** — detect Ollama (`:11434`) / LM Studio (`:1234`) on localhost. In the desktop app they are asked over IPC (`src-tauri/src/llm/local.rs`): the HTTP plugin's permission in a built app covers https only.
+2. **Managed** — `llama-server` download-on-enable (native `src-tauri/src/llm.rs`), also asked over IPC. mistral.rs is the deferred in-process tier (Phase 4).
 3. **Cloud** — Claude / OpenAI / OpenRouter / DeepSeek / Kimi (BYO key).
 
 Every backend reduces to a single streaming contract — `ChatChunk` (`text | reasoning | tool_call | image | audio | usage | error | done`). `streamRunner` throttles deltas (~70ms), owns AbortControllers, and writes the final message through to IndexedDB.
@@ -1646,7 +1646,8 @@ AISettingsTab ──keys──▶ OS keychain (secretStore)
 llmManager.ts (singleton; Map<id,LLMProvider> + apiKeys in memory/keychain, NEVER Redux)
       │ dispatch status                 │ chat() → AsyncIterable<ChatChunk>
       ▼                                 ▼
-aiSlice (display+persisted state)   providers/* (openaiCompat · anthropic) via Tauri plugin-http
+aiSlice (display+persisted state)   providers/* (openaiCompat · anthropic): Tauri plugin-http for the
+                                    cloud, IPC for engines on this computer
       │ write-through
       ▼
 aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
