@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   relayCfg: {} as Record<string, { delayMs?: number; answer?: boolean; events?: Ev[] }>,
   /** It is known which relays are the person's. */
   relaysKnown: Promise.resolve() as Promise<void>,
+  /** The list that was for. */
+  knownFor: null as unknown,
   sk: new Uint8Array(32) as Uint8Array,
   pk: "",
   /** What IndexedDB holds, for the account whose keys it uses. */
@@ -88,7 +90,12 @@ vi.mock("@/lib/nostr/relayManager", () => ({
   },
 }));
 // How they are found: ownListRelays, and its tests.
-vi.mock("@/lib/nostr/ownListRelays", () => ({ ownRelaysKnown: () => h.relaysKnown }));
+vi.mock("@/lib/nostr/ownListRelays", () => ({
+  ownRelaysKnown: (list: unknown) => {
+    h.knownFor = list;
+    return h.relaysKnown;
+  },
+}));
 vi.mock("@/lib/nostr/publish", () => ({
   signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => {
     h.signed++;
@@ -553,6 +560,7 @@ describe("the list is read from the relays the person uses now", () => {
     const run = setMuted("pubkey", ANA, true);
     await vi.advanceTimersByTimeAsync(8_000);
     expect(h.reads).toBe(0);
+    expect(h.knownFor).toMatchObject({ pubkey: h.pk, kind: 10000, protectsPerson: true });
     expect(values(shown())).toEqual([ANA]); // on screen meanwhile
     moved();
     found();

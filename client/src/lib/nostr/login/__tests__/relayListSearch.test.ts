@@ -13,7 +13,7 @@ import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../../constants";
 import { keepOwnDMRelayList } from "../../dmRelayListEnsure";
-import { changeOwnList, type ListChange, type ListNotSaved } from "../../ownListRelays";
+import { changeOwnList, ownRelaysKnown, type ListChange, type ListNotSaved } from "../../ownListRelays";
 import { DISABLED_KEY, loadAndApplyDisabledRelays } from "../../relayList";
 import { publishRelayList, relaysInUse, setRelayDisabled } from "../../relayListEdit";
 import { relayManager } from "../../relayManager";
@@ -373,11 +373,11 @@ const CASES: Case[] = [
     ...NOTHING,
   },
   {
-    name: "an indexer says nothing, on a computer that has a copy of the mute list",
-    before() {
+    name: "an indexer says nothing, on a computer that has a copy of the mutes and the follows",
+    async before() {
       live(OWN);
       put("silent", INDEXER);
-      return leftBehind(`own_list:${MUTES}`, mutes(5000, "ann"));
+      for (const kind of [MUTES, FOLLOWS]) await leftBehind(`own_list:${kind}`, people(kind, 5000, "ann"));
     },
     home: OWN,
     names: [INDEXER],
@@ -546,6 +546,22 @@ describe("the relay list that was certain", () => {
     world.relay(INDEXER).mood = "well";
     await over(mute("ann"));
     expect(await noted()).toBe(0);
+  });
+
+  it("is not noted for the account they switch to meanwhile", async () => {
+    const next = person();
+    // Whatever it is waiting for just then.
+    for (let ms = 0; ms < 20; ms++) {
+      me = person();
+      signIn(me);
+      await pass(1_000);
+      void ownRelaysKnown({ pubkey: me.pubkey, kind: MUTES }).catch(() => {});
+      await pass(ms);
+      leave();
+      enter(next);
+      await pass(100);
+      expect(await noted()).toBeUndefined();
+    }
   });
 
   it("counts for a click although a silent relay may have a newer one by now", async () => {

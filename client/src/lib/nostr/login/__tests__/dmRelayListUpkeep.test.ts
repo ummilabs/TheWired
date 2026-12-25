@@ -9,6 +9,7 @@ import { pass, person, relayWorld, type Person, type RelayWorld } from "@/__test
 import { getUserState, saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
 import { store } from "@/store";
 import { login, setDMRelayList } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../../constants";
 import { DM_RELAY_APP_RELAY_RECORD_KEY, LOOK_AGAIN_MS, type AppRelayListRecord } from "../../dmRelayListEnsure";
@@ -137,10 +138,23 @@ describe("somebody without a list", () => {
     expect(namesOn(OWN)).toEqual(DEFAULTS);
   });
 
+  it("does not get it while a relay of theirs is turned off, which may have one", async () => {
+    useRelays(OWN, ALSO_OWN);
+    signIn(me);
+    store.dispatch(setDisabledRelays([ALSO_OWN]));
+    await pass(30_000);
+    expect(receivedAnywhere()).toEqual([]);
+    store.dispatch(setDisabledRelays([]));
+    await pass(LOOK_AGAIN_MS);
+    expect(namesOn(OWN)).toEqual(DEFAULTS);
+  });
+
   it("is not asked to sign one on a remote signer", async () => {
     signIn(me, "nip46");
     await pass(60_000);
     expect(asked).toEqual([]);
+    // But this computer knows now that there is no relay list either.
+    expect(await stored("relay_list_certain")).toBe(0);
   });
 
   it("keeps the one an older version of the app has stored", async () => {

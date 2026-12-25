@@ -785,12 +785,13 @@ describe("when something happens while the change is on its way", () => {
       expect(receivedOn(APP_RELAY)).toEqual(["ann,cy"]);
     });
 
-    it("nor what was signed before another device has saved something", async () => {
+    // At four moments: the app looks at its connections only now and then.
+    it.each([0, 60, 120, 180])("nor what was signed before another device has saved something (%i)", async (more) => {
       world.relay(OWN).wantsSignInToWrite = true;
       const saving = over(add("cy"));
-      await pass(3_000);
+      await pass(3_000 + more);
       world.relay(OWN).hold(list(60, "ann", "bob"));
-      await pass(50);
+      await pass(40);
       signIn();
       expect((await saving).value).toBeDefined();
       await pass(60_000);
@@ -911,6 +912,18 @@ describe("relays the person has turned off", () => {
     const { dials } = world.relay(ALSO_OWN);
     expect((await over(add("cy"))).value).toBeDefined();
     expect(world.relay(ALSO_OWN).dials).toBe(dials);
+  });
+
+  it("are named to a change that nobody has clicked for, and to no other", async () => {
+    store.dispatch(setDisabledRelays([ALSO_OWN]));
+    world.relay(OWN).hold(list(200, "ann"));
+    const missing = async (options: Partial<ListChange>) => {
+      const change = vi.fn((_base: NostrEvent | null, _reading: Reading) => null);
+      await over(add("cy", { change, ...options }));
+      return change.mock.calls[0][1].missing;
+    };
+    expect(await missing({})).toEqual([]);
+    expect(await missing({ isAutomatic: true })).toEqual([{ url: ALSO_OWN, unreachable: false }]);
   });
 
   it("leave a list alone that needs one of them", async () => {
