@@ -5,6 +5,7 @@ import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { buildTrackEvent } from "./musicEventBuilder";
 import { signAndSaveLocally } from "@/lib/nostr/publish";
+import { randomSlug } from "./releaseSlug";
 import { selectAudioSource } from "./trackParser";
 import type { MusicTrack } from "@/types/music";
 
@@ -28,15 +29,10 @@ function DuplicateTrackModalInner({ track, onClose }: DuplicateTrackModalProps) 
       const audioUrl = selectAudioSource(track.variants);
       if (!audioUrl) throw new Error("Could not resolve audio URL");
 
-      const slug = newTitle
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-|-$/g, "");
-
       const unsigned = buildTrackEvent(pubkey, {
         title: newTitle,
         artist: track.artist,
-        slug,
+        slug: randomSlug(),
         duration: track.duration,
         genre: track.genre || undefined,
         audioUrl,

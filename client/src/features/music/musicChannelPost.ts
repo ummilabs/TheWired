@@ -14,6 +14,8 @@
  * (chat, a NIP-29 client) still renders sensibly.
  */
 import type { MusicAlbum, MusicTrack } from "@/types/music";
+import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
+import { isReleaseAllowedInSpace, type Audience } from "./releaseListing";
 import { isSharedRelease } from "./sharedKey/members";
 import type { UnsignedEvent } from "@/types/nostr";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
@@ -70,17 +72,13 @@ export function buildMusicChannelPostEvent(
 }
 
 /**
- * Can a member post this release into one of `spaceId`'s music channels?
- * Public releases, and space-exclusive ones that include this space; a
- * private release would render as an unplayable card for everyone else.
- * Returns the reason it can't, or null when it can.
+ * Why a member can't post this release in `spaceId`, in words for the space
+ * picker, or null when they can: a public release, or a members-only one that
+ * includes this space. To everyone else there it would be a card that won't play.
  */
-export function releaseShareBlockReason(
-  item: Pick<MusicTrack | MusicAlbum, "visibility" | "spaceIds">,
-  spaceId: string,
-): string | null {
-  if (item.visibility === "private") return "private";
-  if (item.visibility === "local") return "not published";
-  if (item.visibility === "space" && !item.spaceIds.includes(spaceId)) return "another space only";
-  return null;
+export function releaseShareBlockReason(item: Audience, spaceId: string): string | null {
+  if (isEncryptedSpaceId(spaceId)) return "Encrypted: music can't be posted here yet";
+  if (isReleaseAllowedInSpace(item, spaceId)) return null;
+  if (item.visibility === "local") return "Not published yet";
+  return item.visibility === "private" ? "This release is private" : "Released to other spaces only";
 }

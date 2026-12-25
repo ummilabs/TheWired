@@ -2,14 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 import { useAppSelector } from "@/store/hooks";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { buildAnnotationFilter } from "@/lib/nostr/filterBuilder";
+import { relaysForRelease } from "@/lib/nostr/releaseRelays";
 import { mutedBy, selectMuteRules, type MuteRules } from "@/lib/content/muted";
 import type { MusicAnnotation } from "@/types/music";
+import { isNoteVisibleTo } from "./releaseAccess";
 
 const EMPTY_ANNOTATIONS: MusicAnnotation[] = [];
 
 /** Not somebody else's private note, and not one the person muted. */
 export function isAnnotationVisible(a: MusicAnnotation, rules: MuteRules): boolean {
-  if (a.isPrivate && a.authorPubkey !== rules.me) return false;
+  if (!isNoteVisibleTo(a, rules.me)) return false;
   const content = [a.customLabel, a.content].join("\n");
   return !mutedBy({ id: a.eventId, pubkey: a.authorPubkey, tags: [], content }, rules);
 }
@@ -24,12 +26,9 @@ export function useAnnotationCount(targetRef: string): number {
 /**
  * Subscribe for kind:31686 annotations on a target track/album.
  * Events flow through processIncomingEvent → dedup → verify → Redux dispatch.
- * Returns visible annotations (private filtered to author-only, muted left out).
+ * Returns the annotations this account may see, muted ones left out.
  */
-export function useAnnotations(
-  targetRef: string,
-  opts?: { spaceId?: string },
-) {
+export function useAnnotations(targetRef: string) {
   const [loading, setLoading] = useState(true);
 
   const rules = useAppSelector(selectMuteRules);
@@ -43,6 +42,8 @@ export function useAnnotations(
 
     const subId = subscriptionManager.subscribe({
       filters: [buildAnnotationFilter(targetRef)],
+      // The question names the release: ask only where the release itself goes.
+      relayUrls: relaysForRelease(targetRef),
       priority: "view",
       onEOSE: () => setLoading(false),
     });
@@ -57,14 +58,5 @@ export function useAnnotations(
     };
   }, [targetRef]);
 
-  let visible: MusicAnnotation[] = allAnnotations.filter((a) => isAnnotationVisible(a, rules));
-
-  // Filter by space if specified
-  if (opts?.spaceId) {
-    visible = visible.filter(
-      (a) => !a.spaceId || a.spaceId === opts.spaceId,
-    );
-  }
-
-  return { annotations: visible, loading };
+  return { annotations: allAnnotations.filter((a) => isAnnotationVisible(a, rules)), loading };
 }

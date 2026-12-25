@@ -11,8 +11,7 @@ const NOTHING_TO_DELETE = [400, 404, 414];
 /**
  * Delete a release of mine from our server, with its files: also those that
  * `files` names by hash, and not those in `keep`. A release that is not there
- * counts as deleted. Resolves to whether other relays may still hold a public
- * version of it.
+ * counts as deleted.
  */
 export async function deleteMusic(
   type: "track" | "album",
@@ -20,13 +19,12 @@ export async function deleteMusic(
   slug: string,
   auth: AuthSignerOptions,
   { keep, files }: { keep: string[] | "all"; files: string[] },
-): Promise<boolean> {
+): Promise<void> {
   const url = `${getApiBaseUrl()}/music/${type}/${pubkey}/${encodeURIComponent(slug)}?keep=${keep}&files=${files}`;
   for (let waited = 0; ; ) {
     const headers = await buildAuthHeaders(url, "DELETE", auth);
     const res = await fetch(url, { method: "DELETE", headers });
-    if (NOTHING_TO_DELETE.includes(res.status)) return false;
-    if (res.ok) return (await res.json()).data.wasPublic === true;
+    if (res.ok || NOTHING_TO_DELETE.includes(res.status)) return;
     // The gateway takes 30 writes a minute from one account, and a project can
     // have more tracks than that. Each try signs anew: a token lives a minute.
     const wait = Number(res.headers.get("Retry-After")) || 5;

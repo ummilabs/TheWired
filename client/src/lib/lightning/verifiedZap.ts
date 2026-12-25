@@ -1,7 +1,7 @@
 import { LRUCache } from "lru-cache";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { store } from "@/store";
-import { fetchPage } from "@/features/notifications/activity/relayFetch";
+import { fetchPage } from "@/lib/nostr/relayFetch";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { relayManager } from "@/lib/nostr/relayManager";

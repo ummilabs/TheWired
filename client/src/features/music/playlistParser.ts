@@ -1,14 +1,7 @@
 import { hasFolderLabel, httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
-import type { MusicPlaylist, MusicVisibility } from "@/types/music";
-
-/** Determine visibility from event tags */
-function parseVisibility(event: NostrEvent): MusicVisibility {
-  if (event.tags.some((t) => t[0] === "h")) return "space";
-  const vis = event.tags.find((t) => t[0] === "visibility")?.[1];
-  if (vis === "private" || vis === "unlisted") return "private"; // backward compat
-  return "public";
-}
+import type { MusicPlaylist } from "@/types/music";
+import { visibilityOf } from "./visibilityOf";
 
 /** Parse a kind:30119 music playlist event into display data */
 export function parsePlaylistEvent(event: NostrEvent): MusicPlaylist {
@@ -31,7 +24,7 @@ export function parsePlaylistEvent(event: NostrEvent): MusicPlaylist {
     imageUrl,
     trackRefs,
     createdAt: event.created_at,
-    visibility: parseVisibility(event),
+    visibility: visibilityOf(event.tags),
     ...(event.tags.some((t) => t[0] === "h" && t[1])
       ? { spaceIds: [...new Set(event.tags.filter((t) => t[0] === "h" && t[1]).map((t) => t[1]))] }
       : {}),

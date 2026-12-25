@@ -12,7 +12,7 @@
  * 0.8.3 or earlier any more.
  */
 import { store } from "@/store";
-import { fetchPage } from "@/features/notifications/activity/relayFetch";
+import { fetchPage } from "@/lib/nostr/relayFetch";
 import { getUserState, saveUserState } from "@/lib/db/userStateStore";
 import { signWithAccount } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";

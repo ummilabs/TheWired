@@ -5,6 +5,7 @@ import { RelayConnection } from "./relayConnection";
 import { StormDetector, type RelayTier } from "./reconnect";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT, SEARCH_RELAY } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
+import { noteRefusal } from "./publishRefusals";
 import type { SubClass } from "./subClass";
 import { createLogger, shortRelay } from "../debug/logger";
 
@@ -251,7 +252,10 @@ class RelayManagerImpl {
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
         this.publishOKCallbacks.get(eventId)?.(relayUrl, success, message);
-        if (!success) this.noteWrapRefusal(eventId, relayUrl, message);
+        if (!success) {
+          this.noteWrapRefusal(eventId, relayUrl, message);
+          noteRefusal(eventId, message, relayUrl);
+        }
       },
       onStatusChange: (relayUrl, status, error) => {
         if (this.tearingDown) return;

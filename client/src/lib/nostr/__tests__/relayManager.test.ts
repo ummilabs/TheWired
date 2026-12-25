@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { relayManager } from "../relayManager";
 import { APP_RELAY, BOOTSTRAP_RELAYS } from "../constants";
+import { onRefusal } from "../publishRefusals";
 
 // Reuse the same MockWebSocket shape as relayConnection.test.ts so we can drive
 // connect → open and inspect what reached the wire.
@@ -499,5 +500,18 @@ describe("relayManager — publishTracked (own-message send state)", () => {
       expect(t.sent).toBe(1);
       await expect(t.accepted).resolves.toBeNull();
     });
+  });
+});
+
+describe("relayManager — a refused event", () => {
+  it("passes on the relay's reason, and nothing when it accepts", () => {
+    const heard = vi.fn();
+    onRefusal(heard);
+    relayManager.connect("wss://a.relay");
+    const ws = mockWsInstances[mockWsInstances.length - 1];
+    ws.simulateOpen();
+    ws.onmessage?.({ data: JSON.stringify(["OK", "taken", true, ""]) });
+    ws.onmessage?.({ data: JSON.stringify(["OK", "refused", false, "blocked: no"]) });
+    expect(heard.mock.calls).toEqual([["refused", "blocked: no", "wss://a.relay"]]);
   });
 });

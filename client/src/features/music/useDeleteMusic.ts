@@ -1,43 +1,25 @@
 import { useState, useCallback } from "react";
 import { store } from "@/store";
 import { removeTrack, removeAlbum } from "@/store/slices/musicSlice";
-import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
-import { resolvePublishTargets } from "@/lib/nostr/gatedTargets";
-import { publishSigned, signWith } from "@/lib/nostr/publish";
-import { relayManager } from "@/lib/nostr/relayManager";
-import { deleteEvent, deleteAddressableEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId, getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
+import { forgetLocally, saveSigned, signWith } from "@/lib/nostr/publish";
+import { deleteAddressableEvent } from "@/lib/db/eventStore";
+import { getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
 import { deleteMusic } from "@/lib/api/deleteMusic";
 import { removeCachedAudio } from "@/lib/db/audioCache";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
-import type { NostrEvent } from "@/types/nostr";
+import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
+import { MAX_TARGETS, homesOf, publishedAmong, sendDeletions, signDeletion } from "./releaseDeletion";
 import { fileLists, filesStillUsed, isAlbum, storedVersions, type Release } from "./releaseFiles";
 import { addressOf } from "./sharedKey/members";
 import { signerForRelease, type ReleaseSigner } from "./sharedKey/ownership";
 
-/** Our relay refuses a kind 5 with more targets than this. */
-const MAX_TARGETS = 100;
-/** Each release is two of them: its event and its address. */
+/** Each release is two targets: its event and its address. */
 const RELEASES_PER_DELETION = MAX_TARGETS / 2;
 
-/** Addresses the server said once had a public version. After a failure it is
- *  asked about them again, and then it no longer knows. */
-const oncePublic = new Set<string>();
-
-/** Releases that are on the same relays: undefined for the usual write relays. */
+/** Releases that are on the same relays. */
 interface Batch {
-  relays: string[] | undefined;
+  relays: string[];
   releases: Release[];
-}
-
-/** The relays that a private or space release with these tags goes to;
- *  undefined for a public one, which goes to the usual write relays. */
-const gatedRelays = (tags: string[][]) => resolvePublishTargets(tags, undefined, store.getState().spaces.list);
-
-function relaysOf(release: Release): string[] | undefined {
-  const tags = release.spaceIds.map((id) => ["h", id]);
-  if (release.visibility === "private") tags.push(["visibility", "private"]);
-  return gatedRelays(tags);
 }
 
 /** What each kind 5 names. The last release stays last. It is the project whose
@@ -45,7 +27,7 @@ function relaysOf(release: Release): string[] | undefined {
 function deletionBatches(releases: Release[]): Batch[] {
   const batches: Batch[] = [];
   for (const release of releases) {
-    const relays = relaysOf(release);
+    const relays = homesOf(release);
     const open = batches.find(
       (b) => String(b.relays) === String(relays) && b.releases.length < RELEASES_PER_DELETION,
     );
@@ -68,48 +50,10 @@ async function forgetHere(release: Release): Promise<void> {
   }
 }
 
-type SignDeletion = (eventIds: string[], addressableIds: string[]) => Promise<NostrEvent>;
-
-/**
- * Tell the relays that releases are deleted. `deletion` names their addresses,
- * which are made from the titles, so for private releases it goes only to the
- * relays that have them. The other relays can still hold an earlier version,
- * from when a release was public or in another space. They are told event ids,
- * which give nothing away, and only the addresses that were public once.
- */
-async function tellRelays(
-  { relays, releases }: Batch,
-  deletion: NostrEvent,
-  stored: NostrEvent[],
-  sign: SignDeletion,
-): Promise<void> {
-  const addresses = releases.map((r) => r.addressableId);
-  const versions = stored.filter((event) => addresses.includes(addressOf(event)));
-  const homes = versions.flatMap((v) => gatedRelays(v.tags) ?? []);
-  const usual = relayManager.getWriteRelays().map((c) => c.url);
-  const informed = new Set(relays ?? usual);
-  const others = [...new Set([...usual, ...homes])].filter((url) => !informed.has(url));
-
-  const messages = [{ deletion, relays }];
-  if (others.length > 0) {
-    const exposed = addresses.filter((address) => oncePublic.has(address));
-    if (!relays || exposed.length === addresses.length) {
-      messages[0].relays = [...informed, ...others];
-    } else {
-      const ids = new Set([...releases.map((r) => r.eventId), ...versions.map((v) => v.id)]);
-      // Signed before anything is sent: a refusal can be tried again.
-      const rest = await sign([...ids].slice(0, MAX_TARGETS - exposed.length), exposed);
-      messages.push({ deletion: rest, relays: others });
-    }
-  }
-  for (const url of [...(relays ?? []), ...homes]) relayManager.connect(url, "read+write");
-  for (const message of messages) await publishSigned(message.deletion, message.relays);
-}
-
 /**
  * Take published releases down, in an order that leaves nothing behind:
  *
- *  1. Sign the kind 5. A signer that refuses has then changed nothing.
+ *  1. Sign the kind 5s. A signer that refuses has then changed nothing.
  *  2. Delete on our server. It finds a release's files through our relay's copy
  *     of the release, and the kind 5 removes that copy.
  *  3. Tell the relays.
@@ -117,51 +61,61 @@ async function tellRelays(
  *
  * A failure at step 2 throws before anything is sent. What is left is still
  * here to try again, and a release the server has already deleted passes.
+ *
+ * A release with a new version in `drafts` is not forgotten: it stays on this
+ * computer as that draft.
  */
-async function takeDown(
+export async function takeDown(
   releases: Release[],
   author: ReleaseSigner,
   stored: NostrEvent[],
   used: Set<string> | null,
+  drafts: readonly UnsignedEvent[] = [],
 ): Promise<void> {
   const auth = { signer: author.signer };
   for (const batch of deletionBatches(releases)) {
-    const addresses = batch.releases.map((r) => r.addressableId);
-    const kinds = addresses.map((address) => address.split(":")[0]);
-    const sign: SignDeletion = (eventIds, addressableIds) =>
-      signWith(buildDeletionEvent(author.pubkey, { eventIds, addressableIds }, undefined, kinds), auth);
-
-    const deletion = await sign(
-      batch.releases.map((r) => r.eventId),
-      addresses,
-    );
+    const deletions = await signDeletion(batch.releases, batch.relays, stored, auth);
+    // A kind 5 covers every version up to its own date.
+    const after = Math.max(...deletions.map(({ event }) => event.created_at)) + 1;
+    const addresses = new Set(batch.releases.map((r) => r.addressableId));
+    const staying: NostrEvent[] = [];
+    for (const draft of drafts.filter((d) => addresses.has(addressOf(d)))) {
+      staying.push(await signWith({ ...draft, created_at: Math.max(draft.created_at, after) }, auth));
+      addresses.delete(addressOf(draft));
+    }
     for (const release of batch.releases) {
       const slug = release.addressableId.split(":").slice(2).join(":");
       const lists = await fileLists(release, stored, used);
-      const wasPublic = await deleteMusic(isAlbum(release) ? "album" : "track", author.pubkey, slug, auth, lists);
-      if (wasPublic) oncePublic.add(release.addressableId);
+      await deleteMusic(isAlbum(release) ? "album" : "track", author.pubkey, slug, auth, lists);
     }
-    await tellRelays(batch, deletion, stored, sign);
-    for (const release of batch.releases) await forgetHere(release);
+    // Before the kind 5: that removes a release here which has no newer version.
+    for (const draft of staying) await saveSigned(draft);
+    await sendDeletions(deletions);
+    for (const release of batch.releases) {
+      if (addresses.has(release.addressableId)) await forgetHere(release);
+    }
   }
 }
 
-async function deleteReleases(releases: Release[]): Promise<void> {
+/** Delete releases, all by one author: from our server and the relays if they
+ *  were published, and here. */
+export async function deleteReleases(releases: Release[]): Promise<void> {
   const draftIds = await getLocalEventIds();
-  const isDraft = (release: Release) => draftIds.has(release.eventId);
+  const drafts = releases.filter((r) => draftIds.has(r.eventId));
+  const stored = await storedVersions();
+  // Nobody is told about a draft, unless a relay still has a version of it that
+  // was published before.
+  const known = await publishedAmong(drafts, stored.filter((event) => !draftIds.has(event.id)));
   try {
-    const published = releases.filter((r) => !isDraft(r));
+    const published = releases.filter((r) => !drafts.includes(r) || known.includes(r));
     if (published.length > 0) {
       // My account's releases, or a shared project's (signed by its key).
       const author = await signerForRelease(published[0].pubkey);
       if (!author) throw new Error("no key for this release");
-      const stored = await storedVersions();
       await takeDown(published, author, stored, await filesStillUsed(releases, stored));
     }
-    // A draft was never sent anywhere, so nobody is told about it.
-    for (const draft of releases.filter(isDraft)) {
-      await deleteEvent(draft.eventId);
-      await removeLocalEventId(draft.eventId);
+    for (const draft of drafts) {
+      await forgetLocally(draft.eventId);
       await forgetHere(draft);
     }
   } finally {

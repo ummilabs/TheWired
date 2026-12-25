@@ -30,6 +30,7 @@ import {
   sortShelfNewest,
   type ShelfItem,
 } from "./shelf";
+import { canReleaseInto } from "./releaseListing";
 import type { TrackSortKey, AlbumSortKey, SortDir } from "@/types/music";
 import { EVENT_KINDS } from "@/types/nostr";
 import { parseChannelIdPart } from "@/features/spaces/spaceSelectors";
@@ -93,7 +94,7 @@ export function SpaceMusicView() {
   const [uploadOpen, setUploadOpen] = useState(false);
 
   // ── Shelf ────────────────────────────────────────────────────────────
-  const shelf = useMemo<ShelfItem[]>(() => {
+  const rows = useMemo<ShelfItem[]>(() => {
     const feedTracks = [];
     const feedAlbums = [];
     for (const event of feedEvents) {
@@ -130,7 +131,7 @@ export function SpaceMusicView() {
   useEffect(() => {
     const hostRelay = activeSpace?.hostRelay;
     if (!hostRelay) return;
-    const missing = pendingRefs(shelf).filter((ref) => !requestedRefs.current.has(ref));
+    const missing = pendingRefs(rows).filter((ref) => !requestedRefs.current.has(ref));
     if (missing.length === 0) return;
     const groups = new Map<string, string[]>();
     for (const ref of missing) {
@@ -144,9 +145,12 @@ export function SpaceMusicView() {
       return { kinds: [parseInt(kind, 10)], authors: [author], "#d": dTags };
     });
     void subscriptionManager.subscribeOnce({ filters, relayUrls: [hostRelay], priority: "view" });
-  }, [shelf, activeSpace?.hostRelay]);
+  }, [rows, activeSpace?.hostRelay]);
 
   // ── Derived lists ────────────────────────────────────────────────────
+  // A posted release that never arrives may be one this account can't see. It
+  // has no card, so it isn't counted either.
+  const shelf = useMemo(() => rows.filter((r) => r.kind !== "pending"), [rows]);
   const shelfForTab = tab === "all" ? collapseMemberTracks(shelf) : shelf;
   const trackRows = useMemo(
     () => shelfForTab.filter((r): r is Extract<ShelfItem, { kind: "track" }> => r.kind === "track"),
@@ -185,7 +189,7 @@ export function SpaceMusicView() {
 
   const allTrackCount = shelf.filter((r) => r.kind === "track").length;
   const hasContent = shelf.length > 0;
-  const isMember = !!pubkey && activeSpace?.mode === "read-write";
+  const canUpload = !!activeSpace && canReleaseInto(activeSpace, pubkey);
   const uploadChannelId = isCurated ? activeChannel?.id : undefined;
 
   // Play-all queues every track on the shelf (not the collapsed grid).
@@ -199,6 +203,7 @@ export function SpaceMusicView() {
     return (
       <SpaceAlbumDetail
         albumId={inlineAlbumId}
+        spaceId={activeSpace?.id}
         onBack={() => setInlineAlbumId(null)}
       />
     );
@@ -222,7 +227,7 @@ export function SpaceMusicView() {
         <p className="text-sm text-soft">
           {isCurated ? "Nothing on this shelf yet" : "No music yet from space members"}
         </p>
-        {isMember && (
+        {canUpload && (
           <button
             onClick={() => setUploadOpen(true)}
             className="mt-1 flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 press-effect"
@@ -349,7 +354,7 @@ export function SpaceMusicView() {
         </button>
 
         {/* Upload */}
-        {isMember && (
+        {canUpload && (
           <button
             onClick={() => setUploadOpen(true)}
             className="flex items-center gap-1.5 rounded-full border border-border px-3 py-1 text-xs text-soft transition-colors hover:border-faint hover:text-heading"

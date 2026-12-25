@@ -237,6 +237,12 @@ A space can be end-to-end encrypted (`features/spaces/e2ee/`, `docs/E2EE_SPACES.
 - **Key managers come from the epoch chain, never from the server's role list.** Accepting a grant goes through `judgeEpochGrant` (root pinned, `seq`/`prev` must link); look up `spaceE2ee.spaces` with `encryptedSpaceEntry` (own-property), since space ids are other people's strings.
 - The relay has no code for these kinds on purpose; `services/relay/tests/sealed_space_events.rs` pins that they are gated and stored like chat.
 
+### Releases That Aren't Public (Client)
+A private or members-only track or project never leaves its audience: not its title, notes, address or files. The rules are in `docs/MUSIC_VISIBILITY.md` ("Client publishing rules").
+- **Covers and audio are read as the viewer.** Draw a cover with `Artwork` or `CoverImage`, read audio through `audioAddressFor`. A plain `<img>` or `fetch` gets nothing.
+- **An address says that the release exists.** An event that names one goes where the release goes (`publish.ts` sees to it unless the caller names relays). Send a question that names one to `relaysForRelease`, and list one only where `mayName` allows it.
+- **A new version is built with `buildTrackVersion` / `buildAlbumVersion`** (`sharedKey/releaseEdit.ts`), which keep its form, its people and its spaces.
+
 ### AI Engine (security contracts — do not break)
 Toggleable AI assistant in `features/ai/`. 3-tier engine (detect local Ollama/LM Studio · managed `llama-server` · cloud keys) behind one OpenAI-compatible adapter; every backend normalizes to a `ChatChunk` stream. Load-bearing rules:
 - **API keys NEVER touch Redux** — only `llmManager` (singleton) memory + the OS keychain (`secretStore`). The `aiSlice` holds non-secret config only.
@@ -396,7 +402,7 @@ Uses Drizzle ORM with PostgreSQL under the `app` schema. Separate from the relay
 Contract: `docs/MEDIA_STORAGE.md`.
 - **An upload is written with `spoolUpload`** (`services/backend/src/lib/spoolUpload.ts`), which leaves nothing on disk when the upload breaks off or is too large, **and stored with `storeBlob`** (`services/backend/src/services/blobStore.ts`).
 - **A stored file is given up with `releaseBlob`** (same file), never by unlinking it or deleting its rows: other owners keep the file, and with the last one its cover sizes and HLS copy go too. It and `storeBlob` take turns per file, because the same bytes can be uploaded at the moment their last owner deletes them. Inside a larger transaction use its two halves: `dropClaim`, and `removeUnclaimed` after the commit.
-- **The client deletes a release on the server before it publishes the kind 5** (`useDeleteMusic`). The server finds the release's files through the relay's copy of the event, and the kind 5 removes that copy.
+- **The client deletes a release on the server before it publishes the kind 5** (`useDeleteMusic`). The server finds the release's files through the relay's copy of the event, and the kind 5 removes that copy. `features/music/releaseDeletion.ts` is the one place that asks relays to delete a release: it decides which of them are told its address.
 
 ### Search and Rankings (Backend)
 - **Post and space search answers come from the tables, never from the index.** A hit only names an event or a space; what is shown is read from `relay.events` through the public gate (`services/eventSearchIndex.ts`) or from `app.spaces` (`services/spaceSearch.ts`). Documents of the public `events` index are built only in `lib/eventSearchDoc.ts`. Do not add a searchable or filterable attribute to an index that has data: the engine then indexes all of it again in one job.
@@ -438,7 +444,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - Bootstrap relays: `wss://relay.damus.io`, `wss://nos.lol`
 - **A note or repost also goes to the people it names.** When a kind 1, 6 or 16 goes to the default relays, `signAndPublish` hands it to `lib/nostr/inboxRelays.ts` (lazy), which brings a copy to relays those people read from (their kind 10002). Nobody waits for that and nobody is told if it fails. Each copy gets a short connection of its own, never one from `relayManager.connectPeer`: those carry gift wraps, and nothing on them may name the sender. An event for named relays or a space, or a private one, is never brought anywhere. A deletion passes the tags of what it deletes as `notify`, so that it reaches the same relays.
 - **A repost is for public notes.** It has the whole original inside, so `publish.ts` signs a kind 6 or 16 only when the original has no valued `h` or `visibility` tag, or when the repost carries the same ones itself. Offer no Repost where the original has one: the note-action hooks give no `repost` there, and `NoteActionBar` then shows no button.
-- Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`
+- Channel routing is defined in `client/src/lib/nostr/channelRoutes.ts`; a space channel whose kinds can be for the space alone sets `spaceOnly` in `features/spaces/spaceChannelRoutes.ts`, so the space's relay is also asked by `#h`
 
 ## Dependencies of Note
 

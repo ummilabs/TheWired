@@ -358,10 +358,12 @@ export const musicSlice = createSlice({
   initialState,
   reducers: {
     // ── Catalog ─────────────────────────────────────────────
+    // A track without an event was made up from what a Listen Together host
+    // said about it. Any version takes its place.
     addTrack(state, action: PayloadAction<MusicTrack>) {
       if (isSupersededByStub(state, action.payload)) return;
       const existing = state.tracks[action.payload.addressableId];
-      if (!existing || action.payload.createdAt >= existing.createdAt) {
+      if (!existing?.eventId || action.payload.createdAt >= existing.createdAt) {
         state.tracks[action.payload.addressableId] = action.payload;
       }
     },
@@ -369,7 +371,7 @@ export const musicSlice = createSlice({
       for (const t of action.payload) {
         if (isSupersededByStub(state, t)) continue;
         const existing = state.tracks[t.addressableId];
-        if (!existing || t.createdAt >= existing.createdAt) {
+        if (!existing?.eventId || t.createdAt >= existing.createdAt) {
           state.tracks[t.addressableId] = t;
         }
       }
@@ -388,6 +390,12 @@ export const musicSlice = createSlice({
         if (!existing || a.createdAt >= existing.createdAt) {
           state.albums[a.addressableId] = a;
         }
+      }
+    },
+    /** The releases among `eventIds` exist on this computer only. */
+    releasesKeptHere(state, action: PayloadAction<string[]>) {
+      for (const release of [...Object.values(state.tracks), ...Object.values(state.albums)]) {
+        if (action.payload.includes(release.eventId)) release.visibility = "local";
       }
     },
     addPlaylist(state, action: PayloadAction<MusicPlaylist>) {
@@ -1244,6 +1252,7 @@ export const {
   addTracks,
   addAlbum,
   addAlbums,
+  releasesKeptHere,
   addPlaylist,
   addPlaylists,
   addAnnotation,

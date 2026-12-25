@@ -39,8 +39,12 @@ function ShowcasePickerModalInner({ open, onClose }: ShowcasePickerModalProps) {
     () => selectLibraryAlbums(pubkey),
     [pubkey],
   );
-  const libraryTracks = useAppSelector(selectTracks);
-  const libraryAlbums = useAppSelector(selectAlbums);
+  const allLibraryTracks = useAppSelector(selectTracks);
+  const allLibraryAlbums = useAppSelector(selectAlbums);
+  const libraryTracks = useMemo(() => allLibraryTracks.filter((t) => t.visibility === "public"), [allLibraryTracks]);
+  const libraryAlbums = useMemo(() => allLibraryAlbums.filter((a) => a.visibility === "public"), [allLibraryAlbums]);
+  const hiddenCount =
+    allLibraryTracks.length - libraryTracks.length + allLibraryAlbums.length - libraryAlbums.length;
 
   const { showcase, addItem, removeItem, isInShowcase } = useProfileShowcase(pubkey);
 
@@ -141,6 +145,7 @@ function ShowcasePickerModalInner({ open, onClose }: ShowcasePickerModalProps) {
           {atLimit && (
             <span className="ml-1 text-amber-400">(limit reached)</span>
           )}
+          {hiddenCount > 0 && <span className="ml-1">· only public music is listed here</span>}
         </div>
 
         {/* List */}

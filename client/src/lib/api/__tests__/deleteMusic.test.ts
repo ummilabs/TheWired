@@ -11,8 +11,7 @@ const BASE = "http://test-api.local";
 
 describe("deleteMusic", () => {
   const PUBKEY = "c".repeat(64);
-  const answer = (status: number, body: unknown = {}, headers = {}) =>
-    new Response(JSON.stringify(body), { status, headers });
+  const answer = (status: number, headers = {}) => new Response("{}", { status, headers });
   const fetching = () => vi.spyOn(globalThis, "fetch");
   const signed = vi.mocked(buildAuthHeaders);
   const remove = (type: "track" | "album", slug: string) => deleteMusic(type, PUBKEY, slug, {}, { keep: [], files: [] });
@@ -27,11 +26,11 @@ describe("deleteMusic", () => {
     vi.restoreAllMocks();
   });
 
-  it("names files in the address it signs, and says whether the release was public", async () => {
-    const fetched = fetching().mockImplementation(async () => answer(200, { data: { deleted: true, wasPublic: true } }));
+  it("names files in the address it signs", async () => {
+    const fetched = fetching().mockImplementation(async () => answer(200));
     const [one, two, three] = ["1", "2", "3"].map((c) => c.repeat(64));
     const auth = { signer: undefined };
-    expect(await deleteMusic("track", PUBKEY, "a song?", auth, { keep: [one, two], files: [three] })).toBe(true);
+    await deleteMusic("track", PUBKEY, "a song?", auth, { keep: [one, two], files: [three] });
     const url = `${BASE}/music/track/${PUBKEY}/a%20song%3F?keep=${one},${two}&files=${three}`;
     expect(fetched.mock.calls.map(([to, init]) => [to, init?.method])).toEqual([[url, "DELETE"]]);
     expect(signed).toHaveBeenCalledWith(url, "DELETE", auth);
@@ -43,24 +42,24 @@ describe("deleteMusic", () => {
 
   it.each([400, 404, 414])("takes %s, which another try would get again, for deleted", async (status) => {
     fetching().mockResolvedValue(answer(status));
-    expect(await remove("album", "gone")).toBe(false);
+    await expect(remove("album", "gone")).resolves.toBeUndefined();
   });
 
   it("waits its turn when it is one deletion too many, and signs again", async () => {
     const fetched = fetching()
-      .mockResolvedValueOnce(answer(429, {}, { "Retry-After": "40" }))
-      .mockResolvedValueOnce(answer(200, { data: { deleted: true, wasPublic: false } }));
+      .mockResolvedValueOnce(answer(429, { "Retry-After": "40" }))
+      .mockResolvedValueOnce(answer(200));
     const done = remove("track", "song");
     await vi.advanceTimersByTimeAsync(39_000);
     expect(fetched).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await done).toBe(false);
+    await done;
     expect(fetched).toHaveBeenCalledTimes(2);
     expect(signed).toHaveBeenCalledTimes(2);
   });
 
   it("fails when its turn does not come, and on any other answer", async () => {
-    fetching().mockImplementation(async () => answer(429, {}, { "Retry-After": "60" }));
+    fetching().mockImplementation(async () => answer(429, { "Retry-After": "60" }));
     const failed = expect(remove("track", "song")).rejects.toThrow("429");
     await vi.advanceTimersByTimeAsync(180_000);
     await failed;

@@ -10,6 +10,7 @@ import { parseTrackEvent, parsePrivateTrackEvent } from "../../../features/music
 import { parseAlbumEvent, parsePrivateAlbumEvent } from "../../../features/music/albumParser";
 import { parsePlaylistEvent } from "../../../features/music/playlistParser";
 import { parseAnnotationEvent } from "../../../features/music/annotationParser";
+import { visibilityOf } from "../../../features/music/visibilityOf";
 import { trackFeedTimestamp } from "../../../store/slices/feedSlice";
 import { parseThreadRef, parseQuoteRef } from "../../../features/spaces/noteParser";
 import { parseVoteEvent } from "../../../features/polls/pollParser";
@@ -235,11 +236,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
           notifyMusicUpdate(track.addressableId);
         };
 
-        const isPrivate = event.tags.some(
-          (t) => t[0] === "visibility" && (t[1] === "private" || t[1] === "unlisted"),
-        );
-
-        if (isPrivate && event.content) {
+        if (visibilityOf(event.tags) === "private" && event.content) {
           // Private track with encrypted content — attempt async decryption
           const myPubkey = getState().identity.pubkey;
           if (myPubkey) {
@@ -303,11 +300,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
           notifyMusicUpdate(album.addressableId);
         };
 
-        const isPrivateAlbum = event.tags.some(
-          (t) => t[0] === "visibility" && (t[1] === "private" || t[1] === "unlisted"),
-        );
-
-        if (isPrivateAlbum && event.content) {
+        if (visibilityOf(event.tags) === "private" && event.content) {
           const myPubkey = getState().identity.pubkey;
           if (myPubkey) {
             try {
