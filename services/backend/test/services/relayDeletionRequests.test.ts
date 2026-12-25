@@ -244,9 +244,11 @@ describe("a request after a deletion", () => {
     const at = await relayTook();
     await relayDeletionRequests.take();
     expect(await deletion()).toMatchObject({
-      status: "pending", completedAt: null, vanishEventId: `rdr-${pk}-${HOUR}`, vanishCreatedAt: at, vanishEvent: {},
+      status: "pending", completedAt: null, vanishEventId: `rdr-${pk}-${HOUR}`, vanishCreatedAt: at,
       fromRelay: true, requestedAt: new Date(at * 1000), ownedSpaces: null,
     });
+    // Of the event itself nothing is kept, neither the new one nor the one before.
+    expect((await deletion())?.vanishEvent).toEqual({});
     await runAccountDeletions();
     expect(await names()).toEqual([]);
     expect(await spacesNow()).toEqual(["first"]);
