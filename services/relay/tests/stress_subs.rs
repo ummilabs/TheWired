@@ -80,7 +80,8 @@ async fn open_n_subs(prefix: &str, n: usize) -> (usize, usize, Vec<String>) {
 /// Per-connection cap regression test, for a connection that is not signed in.
 ///
 /// Opens 50 subs (half the advertised cap), expects all 50 EOSEs. Opens a 51st
-/// REQ on the same connection, expects CLOSED with "too many subscriptions".
+/// REQ on the same connection, expects CLOSED with `auth-required:`, because
+/// signing in is what helps.
 #[tokio::test]
 #[ignore = "requires a running relay; run with `--ignored`"]
 async fn cap_before_sign_in_accepts_50_then_rejects_51() {
@@ -130,7 +131,7 @@ async fn cap_before_sign_in_accepts_50_then_rejects_51() {
     assert_eq!(eose_count, 50, "expected 50 EOSEs, got {eose_count}");
     assert_eq!(closed.len(), 1, "expected 1 CLOSED for overflow, got {}", closed.len());
     assert!(
-        closed[0].1.contains("too many subscriptions"),
+        closed[0].1.starts_with("auth-required:"),
         "unexpected CLOSED reason: {:?}",
         closed[0].1
     );
