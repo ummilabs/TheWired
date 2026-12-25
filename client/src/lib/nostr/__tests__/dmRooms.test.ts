@@ -603,6 +603,11 @@ describe("who is in a room", () => {
   });
 });
 
+it("the id of a room made here is nobody's key", () => {
+  const ids = Array.from({ length: 20 }, () => createRoom([MARCUS, ZARA]));
+  for (const id of ids) expect(() => getConversationKey(me.sk, id)).toThrow();
+});
+
 /** Every order in which these can arrive. */
 function orders<T>(items: T[]): T[][] {
   if (items.length < 2) return [items];

@@ -3,11 +3,13 @@ import {
   roomKeyFromParticipants,
   buildGroupRumor,
   createGroupMessageWraps,
+  newRoomId,
   participantsOf,
   isGroupDM,
   roomIdOf,
   subjectOf,
 } from "../nip17Room";
+import { schnorr } from "@noble/curves/secp256k1";
 import { isQuietWrap, unwrapGiftWrap } from "../giftWrap";
 import { controlRumorTags, receiptRumorTags } from "../../nostr/dmWire";
 import { DM_KINDS } from "@ishtarservices/shared-types";
@@ -19,6 +21,17 @@ describe("roomKeyFromParticipants", () => {
     expect(roomKeyFromParticipants(["a", "b", "c"])).toBe(
       roomKeyFromParticipants(["c", "b", "a"]),
     );
+  });
+});
+
+describe("newRoomId", () => {
+  it("is 64 hex characters that are nobody's key", () => {
+    const ids = Array.from({ length: 40 }, newRoomId);
+    expect(new Set(ids).size).toBe(40);
+    for (const id of ids) {
+      expect(id).toMatch(/^[0-9a-f]{64}$/);
+      expect(() => schnorr.utils.lift_x(BigInt(`0x${id}`))).toThrow();
+    }
   });
 });
 

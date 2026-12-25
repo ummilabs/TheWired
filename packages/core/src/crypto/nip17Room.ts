@@ -1,4 +1,5 @@
 import { schnorr } from "@noble/curves/secp256k1";
+import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import {
   buildRumor,
   createGiftWrappedDM,
@@ -96,6 +97,15 @@ function isKey(name: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+/** The id of a new room: 32 random bytes that are nobody's key, so that nobody
+ *  can take the room for a person. */
+export function newRoomId(): string {
+  for (;;) {
+    const id = bytesToHex(randomBytes(32));
+    if (!isKey(id)) return id;
   }
 }
 

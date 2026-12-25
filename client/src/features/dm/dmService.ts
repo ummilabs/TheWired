@@ -25,6 +25,7 @@ import {
   receiptRumorTags,
   defaultExpirationFor,
   groupMembers,
+  newRoomId,
   MAX_ROOM_OTHERS,
   KIND_DM_MESSAGE,
   KIND_DM_FILE,
@@ -618,16 +619,14 @@ export async function sendReceipt(
 
 // ─── Rooms ───
 
-/** Create a NIP-17 room (≤ 10 participants) with a stable random room id. */
+/** Create a NIP-17 room (≤ 10 participants) with an id of its own. */
 export function createRoom(participants: string[], subject?: string): string {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const others = Array.from(new Set(participants.map(resolveHexPubkey))).filter((p) => p !== myPubkey);
   if (others.length < 2) throw new Error("A room needs at least two other people");
   if (others.length > 9) throw new Error("Rooms are limited to 10 people");
-  const bytes = new Uint8Array(32);
-  crypto.getRandomValues(bytes);
-  const roomId = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const roomId = newRoomId();
   store.dispatch(addRoom({ conversationId: roomId, participants: others, subject: subject?.trim() || undefined }));
   return roomId;
 }
