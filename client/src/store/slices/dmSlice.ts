@@ -514,7 +514,8 @@ function byDate(a: DMMessage, b: DMMessage): number {
 }
 
 /** Insert a message where its date puts it, via binary search. Those of one
- *  second stay in the order they came: a caption follows its file. */
+ *  second stay in the order they came, but a reply never stands above what it
+ *  answers: a caption follows its file. */
 function insertSorted(arr: DMMessage[], msg: DMMessage): void {
   let lo = 0;
   let hi = arr.length;
@@ -522,6 +523,10 @@ function insertSorted(arr: DMMessage[], msg: DMMessage): void {
     const mid = (lo + hi) >>> 1;
     if (byDate(arr[mid], msg) <= 0) lo = mid + 1;
     else hi = mid;
+  }
+  for (let i = lo - 1; i >= 0 && byDate(arr[i], msg) === 0; i--) {
+    const answers = arr[i].replyToWrapId;
+    if (answers && (answers === msg.rumorId || answers === msg.wrapId)) lo = i;
   }
   arr.splice(lo, 0, msg);
 }
@@ -578,10 +583,11 @@ export const dmSlice = createSlice({
       if (!state.messages[partnerPubkey]) {
         state.messages[partnerPubkey] = [];
       }
-      if (state.messages[partnerPubkey].some((m) => m.wrapId === message.wrapId)) return;
+      const msgs = state.messages[partnerPubkey];
+      if (msgs.some((m) => m.wrapId === message.wrapId)) return;
 
       // Binary insert instead of push+sort
-      insertSorted(state.messages[partnerPubkey], message);
+      insertSorted(msgs, message);
 
       applyWhatCameFirst(state, message);
 
@@ -589,7 +595,7 @@ export const dmSlice = createSlice({
       const at = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
       const contact: DMContact =
         at >= 0 ? state.contacts.splice(at, 1)[0] : { pubkey: partnerPubkey, lastMessageAt: 0, lastMessagePreview: "", unreadCount: 0 };
-      if (message.createdAt >= contact.lastMessageAt) {
+      if (message.createdAt >= contact.lastMessageAt && msgs[msgs.length - 1].wrapId === message.wrapId) {
         contact.lastMessageAt = message.createdAt;
         contact.lastMessagePreview = truncatePreview(message.isDeleted ? "" : (message.editedContent ?? message.content));
       }
