@@ -38,9 +38,9 @@ import { buildRepost } from "@/lib/nostr/eventBuilder";
 import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
-import { isNoteVisibleTo } from "./releaseAccess";
 import { useArtistZap } from "./ArtistZapButton";
 import { publishDraft } from "./drafts";
+import { useAnnotationCount } from "./useAnnotations";
 
 type TabId = "actions" | "notes" | "audio" | "history";
 
@@ -101,11 +101,7 @@ export function TrackActionPanel({
     track.featuredArtists.includes(pubkey) || track.collaborators.includes(pubkey)
   );
   const canManage = isOwner || isCollaborator;
-  const annotationCount = useAppSelector((s) => {
-    const anns = s.music.annotations[track.addressableId];
-    if (!anns) return 0;
-    return anns.filter((a) => isNoteVisibleTo(a, pubkey)).length;
-  });
+  const annotationCount = useAnnotationCount(track.addressableId);
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
   const { deleteTrack, deleting, deleteError } = useDeleteMusic();
   const { downloadTrack, removeDownload, isDownloaded, downloading, error: downloadError } = useDownload();
@@ -215,7 +211,7 @@ export function TrackActionPanel({
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(track.addressableId));
+    copyToClipboard(buildMusicLink(track.addressableId, track.eventId));
   };
 
   const handleSendToDM = async (recipientPubkey: string) => {

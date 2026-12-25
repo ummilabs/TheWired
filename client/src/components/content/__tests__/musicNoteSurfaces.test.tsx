@@ -51,7 +51,7 @@ describe("music in a note", () => {
     const reply = note("2", `On repeat all week\n\n${ref}`, [["e", root.id, "", "root"]]);
     const store = storeWith(root, reply);
     store.dispatch(indexReply({ parentEventId: root.id, eventId: reply.id }));
-    renderWithProviders(<ThreadView eventId={root.id} expanded onToggle={() => {}} />, { store });
+    renderWithProviders(<ThreadView note={root} expanded onToggle={() => {}} />, { store });
 
     const words = screen.getByText("On repeat all week").closest(".text-body")!;
     expect(words.textContent).toBe("On repeat all week");

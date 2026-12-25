@@ -123,7 +123,8 @@ export interface SpaceChannel {
   isDefault: boolean;
   adminOnly: boolean;
   slowModeSeconds: number;
-  /** If true, channel is deleted when all participants leave */
+  /** Voice and video: the server removes it once nobody has been in it for a
+   *  while (docs/VOICE_CONTRACT.md, "Temporary channels") */
   temporary?: boolean;
   /** Feed mode: "all" shows all members' content, "curated" shows only explicitly shared content */
   feedMode: ChannelFeedMode;

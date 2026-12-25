@@ -16,6 +16,7 @@ import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/
 import { suspensionService } from "./suspensionService.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { noteProtectedFile } from "./protectedMedia.js";
 import { proposalService } from "./proposalService.js";
 import { revisionService } from "./revisionService.js";
 import { savedVersionService } from "./savedVersionService.js";
@@ -439,8 +440,9 @@ export const musicService = {
   /**
    * Move the signer's ownership of `shas` to `to` (key rotation). Per sha:
    * the signer's blob_owners row becomes `to`'s (merged with a row `to`
-   * already has: public > scoped > neutral), its blob_scopes rows move with it,
-   * and music_uploads rows the signer holds for that sha are re-attributed.
+   * already has: public > scoped > neutral), its blob_scopes and protected_media
+   * rows move with it, and music_uploads rows the signer holds for that sha are
+   * re-attributed.
    * Shas the signer does not own are skipped, so a replay changes nothing.
    */
   async transferBlobs(signer: string, to: string, shas: string[]): Promise<{ moved: string[]; skipped: string[] }> {
@@ -464,6 +466,12 @@ export const musicService = {
         await tx.execute(
           sql`INSERT INTO app.blob_scopes (sha256, space_id, pubkey, created_at)
               SELECT sha256, space_id, ${to}, created_at FROM app.blob_scopes
+              WHERE sha256 = ${sha} AND pubkey = ${signer}
+              ON CONFLICT DO NOTHING`,
+        );
+        await tx.execute(
+          sql`INSERT INTO app.protected_media (sha256, pubkey, kind, d_tag)
+              SELECT sha256, ${to}, kind, d_tag FROM app.protected_media
               WHERE sha256 = ${sha} AND pubkey = ${signer}
               ON CONFLICT DO NOTHING`,
         );
@@ -1032,6 +1040,10 @@ export const musicService = {
    * uses stays. `own.keep` names files they use where the server cannot see it
    * (a draft on their computer, an encrypted private release), and `own.files`
    * more files of this release, for one the server cannot read or never had.
+   * What stays of a private or space release is closed to everyone else.
+   *
+   * An account's deletion takes a version dated up to `own.upTo`, and keeps the
+   * files here: it goes through them all in a step of its own.
    *
    * Without `own` the files go whatever else names them: a moderator takes a
    * release down because of what is in them.
@@ -1042,7 +1054,7 @@ export const musicService = {
     kind: number,
     pubkey: string,
     slug: string,
-    own?: { keep?: string[] | "all"; files?: string[] },
+    own?: { keep?: string[] | "all"; files?: string[]; upTo?: number },
   ): Promise<{ wasPublic: boolean } | null> {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
     const { getRedis } = await import("../lib/redis.js");
@@ -1055,23 +1067,34 @@ export const musicService = {
       const deleted = (await tx.execute(
         sql`DELETE FROM relay.events
             WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${slug}
-            RETURNING id, tags`,
-      )) as unknown as { id: string; tags: string[][] }[];
-      const versions = await revisionService.deleteRevisions(addressableId, undefined, tx);
+              AND created_at <= COALESCE(${own?.upTo ?? null}::bigint, created_at)
+            RETURNING id, tags, visibility IS NOT NULL OR h_tag IS NOT NULL AS protected`,
+      )) as unknown as { id: string; tags: string[][]; protected: boolean }[];
+      const versions = await revisionService.deleteRevisions(addressableId, own?.upTo, tx);
 
       const files = storedFilesOf(deleted);
+      const closed = storedFilesOf(deleted.filter((e) => e.protected));
       for (const sha of own?.files ?? []) {
         files.set(sha, (files.get(sha) ?? new Set()).add(`${config.publicUrl}/${sha}`));
       }
       const dropped: string[] = [];
       for (const sha256 of await claimedFiles(pubkey, [...files.keys()], tx)) {
-        if (own?.keep === "all" || own?.keep?.includes(sha256)) continue;
         await lockBlob(sha256, tx); // an upload that makes use of it now waits
-        if (own && (await isStillUsed(pubkey, sha256, files.get(sha256)!, tx))) continue;
-        if (await dropClaim(sha256, pubkey, tx)) dropped.push(sha256);
+        const stays =
+          own &&
+          (own.keep === "all" ||
+            own.keep?.includes(sha256) ||
+            (await isStillUsed(pubkey, sha256, files.get(sha256)!, tx)));
+        if (!stays) {
+          if (await dropClaim(sha256, pubkey, tx)) dropped.push(sha256);
+        } else if (closed.has(sha256)) {
+          await noteProtectedFile(sha256, { kind, pubkey, slug }, tx);
+        }
       }
       return { deleted, versions, dropped };
     });
+    // A newer version is at the address now, with everything kept for it.
+    if (own?.upTo !== undefined && deleted.length === 0) return null;
     // Those the author names also when their claim is gone already: a first try
     // can have come as far as that.
     for (const sha256 of new Set([...dropped, ...(own?.files ?? [])])) await removeUnclaimed(sha256);

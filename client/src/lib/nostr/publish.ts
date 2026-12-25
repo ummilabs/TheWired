@@ -9,7 +9,7 @@ import { processIncomingEvent } from "./eventPipeline";
 import { deleteEvent, putEvent } from "../db/eventStore";
 import { addLocalEventId, removeLocalEventId } from "../db/musicStore";
 import { publishOutbox } from "./publishOutbox";
-import { devLocalTargets, inheritedScopeTags, resolvePublishTargets } from "./gatedTargets";
+import { devLocalTargets, inheritedScopeTags, isGatedTags, keepsGatesOfOriginal, resolvePublishTargets } from "./gatedTargets";
 import { store } from "@/store";
 import { namesEncryptedSpace } from "@/features/spaces/e2ee/spaceIdFormat";
 import { addressOf } from "@/features/music/sharedKey/members";
@@ -41,6 +41,17 @@ export interface SignOptions {
   signer?: EventSigner;
 }
 
+export interface PublishOptions extends SignOptions {
+  /** The tags whose `p` entries name the people this is for. Default for a
+   *  note or a repost: its own. A deletion has to name those of what it
+   *  deletes, so that it reaches the same relays. */
+  notify?: readonly (readonly string[])[];
+}
+
+/** Notes (with replies and quotes) and reposts: whoever they name looks for
+ *  them on their own relays. */
+const ADDRESSED_KINDS: ReadonlySet<number> = new Set([1, 6, 16]);
+
 /**
  * Refuse to sign plaintext content for an end-to-end encrypted space
  * (docs/E2EE_SPACES.md §6.1). Chat there goes out sealed (kind 4290); only
@@ -60,9 +71,18 @@ function assertSealedForEncryptedSpace(unsigned: UnsignedEvent): void {
   }
 }
 
+/** Refuse to sign a repost of anything but a public note, unless it stays
+ *  where the original is. Here for the same reason: every repost passes. */
+function assertRepostOfPublicNote({ kind, tags, content }: UnsignedEvent): void {
+  if ((kind === 6 || kind === 16) && !keepsGatesOfOriginal({ tags, content })) {
+    throw new Error("Only public notes can be reposted.");
+  }
+}
+
 /** Sign with the logged-in account or with `opts.signer`; nothing is sent. */
 export async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
   assertSealedForEncryptedSpace(unsigned);
+  assertRepostOfPublicNote(unsigned);
   if (opts?.signer) return opts.signer.signEvent(unsigned);
   const signer = getSigner();
   if (!signer) throw new Error("No signer available");
@@ -103,16 +123,20 @@ function draftBehind(event: UnsignedEvent): string | undefined {
 export async function signAndPublish(
   unsigned: UnsignedEvent,
   targetRelays?: string[],
-  opts?: SignOptions,
+  opts?: PublishOptions,
 ): Promise<NostrEvent> {
   // A release kept on this computer stays here, whatever it was that changed it.
   if (visibilityOf(unsigned.tags) === "local") return signAndSaveLocally(unsigned, opts);
-  return publishSigned(await signWith(unsigned, opts), targetRelays);
+  return publishSigned(await signWith(unsigned, opts), targetRelays, opts);
 }
 
 /** The second half of signAndPublish, for when something has to happen between
  *  signing an event and sending it. */
-export async function publishSigned(signed: NostrEvent, targetRelays?: string[]): Promise<NostrEvent> {
+export async function publishSigned(
+  signed: NostrEvent,
+  targetRelays?: string[],
+  opts?: Pick<PublishOptions, "notify">,
+): Promise<NostrEvent> {
   const draft = draftBehind(signed);
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
   const sentTo = relayManager.publish(signed, targets);
@@ -123,6 +147,14 @@ export async function publishSigned(signed: NostrEvent, targetRelays?: string[])
   // and next launch (audit #34).
   publishOutbox.record(signed, targets);
 
+  // A copy for the people it names. Only of what goes to the default relays:
+  // an event for named relays or a space, or a private one, stays there, and
+  // so does the deletion of one.
+  const notify = opts?.notify ?? (ADDRESSED_KINDS.has(signed.kind) ? signed.tags : []);
+  if (!targets && !isGatedTags(notify) && notify.some((t) => t[0] === "p")) {
+    void import("./inboxRelays").then((m) => m.sendToInboxes(signed, notify)).catch(() => {});
+  }
+
   if (sentTo === 0) {
     console.warn("[publish] event sent to 0 relays", {
       kind: signed.kind,
@@ -131,8 +163,9 @@ export async function publishSigned(signed: NostrEvent, targetRelays?: string[])
     });
   }
 
-  // Persist to IndexedDB so events survive page refresh
-  await putEvent(signed);
+  // Persist to IndexedDB so events survive page refresh. It is out by now, so
+  // a full disk must not make it look unsent: it would be sent a second time.
+  await putEvent(signed).catch(() => {});
 
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)
@@ -154,11 +187,12 @@ export async function signAndSaveLocally(
 export async function saveSigned(signed: NostrEvent): Promise<NostrEvent> {
   const draft = draftBehind(signed);
 
+  // Track as a local-only event. Before the event itself, so there is never a
+  // moment when the cache upkeep could take it for one that relays have too.
+  await addLocalEventId(signed.id);
+
   // Persist to IndexedDB
   await putEvent(signed);
-
-  // Track as a local-only event
-  await addLocalEventId(signed.id);
 
   // Process through the pipeline so it shows up in Redux immediately
   await processIncomingEvent(signed, "local");

@@ -23,9 +23,24 @@ export type GatedSpaceLookup = ReadonlyArray<{
   relayUrls?: string[];
 }>;
 
+const isGate = (t: ReadonlyArray<string>) => (t[0] === "h" || t[0] === "visibility") && !!t[1];
+
 /** Does this tag set mark the event as protected (space-scoped or private)? */
 export function isGatedTags(tags: ReadonlyArray<ReadonlyArray<string>>): boolean {
-  return tags.some((t) => (t[0] === "h" || t[0] === "visibility") && !!t[1]);
+  return tags.some(isGate);
+}
+
+/**
+ * A repost (NIP-18) has the whole original inside, so it is for public notes.
+ * One of a protected original has to carry the same `h` and `visibility` tags
+ * itself. Throws on content that is no event: it cannot be judged.
+ */
+export function keepsGatesOfOriginal(repost: { tags: string[][]; content: string }): boolean {
+  if (!repost.content) return true; // names the original, and no more
+  const original = JSON.parse(repost.content) as { tags: string[][] };
+  return original.tags
+    .filter(isGate)
+    .every(([name, value]) => repost.tags.some((t) => t[0] === name && t[1] === value));
 }
 
 /** Every valued `h` tag, deduped, in tag order. */

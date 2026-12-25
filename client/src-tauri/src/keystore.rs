@@ -253,7 +253,7 @@ fn get_active() -> std::sync::MutexGuard<'static, Option<String>> {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{store_in_first_tier, KeychainTier};
+    use super::{store_in_first_tier, KeychainTier, StoreUnread};
     use security_framework::passwords::{
         delete_generic_password_options, generic_password, set_generic_password_options,
         AccessControlOptions, PasswordOptions,
@@ -473,6 +473,22 @@ mod platform {
         }
     }
 
+    /// Read what `store_secret` stored. Unlike `read_key` this tells "nothing there" from
+    /// "could not look": see `stored_secret`.
+    pub fn read_secret(service: &str, account: &str) -> Result<Option<Vec<u8>>, StoreUnread> {
+        let mut opts = PasswordOptions::new_generic_password(service, account);
+        opts.use_protected_keychain();
+        match generic_password(opts) {
+            Ok(data) => Ok(Some(data)),
+            // A build that cannot use this keychain has never put anything in it.
+            Err(e) if is_not_found(&e) || e.code() == MISSING_ENTITLEMENT => Ok(None),
+            Err(e) => Err(StoreUnread {
+                why: format!("the keychain could not be read ({})", e.code()),
+                no_store: false,
+            }),
+        }
+    }
+
     /// Store an arbitrary secret WITHOUT biometric protection, so it can be read on every
     /// launch (NIP-46 reconnect) and every use (zap) with no Touch ID prompt. For low-value
     /// transport secrets only — never the identity key.
@@ -585,7 +601,7 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::KeychainTier;
+    use super::{KeychainTier, StoreUnread};
     use keyring::Entry;
 
     pub fn marker_exists(service: &str, account: &str) -> Result<bool, String> {
@@ -637,6 +653,33 @@ mod platform {
     /// A key stored before tiers were recorded: the marker says it's in the OS store.
     pub fn probe_key_tier(service: &str, _key_account: &str, marker_account: &str) -> Option<KeychainTier> {
         matches!(marker_exists(service, marker_account), Ok(true)).then_some(KeychainTier::OsStore)
+    }
+
+    /// Read what `store_secret` stored: `None` when nothing is there, an error when the
+    /// store could not say. See `stored_secret`.
+    pub fn read_secret(service: &str, account: &str) -> Result<Option<Vec<u8>>, StoreUnread> {
+        match secret_entry(service, account).and_then(|entry| entry.get_password()) {
+            Ok(pw) => Ok(Some(pw.into_bytes())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(StoreUnread {
+                // A Linux computer without a Secret Service. (A locked one is another error.)
+                no_store: cfg!(target_os = "linux") && matches!(e, keyring::Error::PlatformFailure(_)),
+                why: e.to_string(),
+            }),
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn secret_entry(service: &str, account: &str) -> keyring::Result<Entry> {
+        Entry::new(service, account)
+    }
+
+    /// Looked for in every keyring. What `Entry::new` makes goes on to the default one when it
+    /// finds nothing, and says "no access" on a computer that has no default keyring yet.
+    #[cfg(target_os = "linux")]
+    fn secret_entry(service: &str, account: &str) -> keyring::Result<Entry> {
+        let credential = keyring::secret_service::SsCredential::new_with_no_target(service, account)?;
+        Ok(Entry::new_with_credential(Box::new(credential)))
     }
 
     pub fn store_secret(
@@ -1353,12 +1396,12 @@ fn secret_fallback_path(key: &str) -> Option<PathBuf> {
     Some(secret_fallback_path_in(&app_data_dir()?, key))
 }
 
-fn write_secret_fallback(key: &str, value: &str) {
-    if let Some(path) = secret_fallback_path(key) {
-        if let Err(e) = write_private(&path, value.as_bytes()) {
-            log::warn!("Failed to write secret fallback file: {e}");
-        }
-    }
+/// Whether the file has the value now.
+fn write_secret_fallback(key: &str, value: &str) -> bool {
+    let Some(path) = secret_fallback_path(key) else { return false };
+    write_private(&path, value.as_bytes())
+        .inspect_err(|e| log::warn!("Failed to write secret fallback file: {e}"))
+        .is_ok()
 }
 
 fn read_secret_fallback(key: &str) -> Option<String> {
@@ -1375,6 +1418,12 @@ fn delete_secret_fallback(key: &str) {
     if let Some(path) = secret_fallback_path(key) {
         let _ = std::fs::remove_file(path);
     }
+}
+
+/// The empty file that says: the OS store has this secret. Only for a store that may not be
+/// running the next time (`SecretStore::may_stop`).
+fn secret_note_path(key: &str) -> Option<PathBuf> {
+    Some(app_data_dir()?.join(format!("{}.in_store", get_secret_account_for(key))))
 }
 
 /// Migrate a single-key legacy store to the multi-account scheme.
@@ -2458,27 +2507,89 @@ pub fn keystore_nip44_decrypt(
     crate::nip44::decrypt(&ciphertext, &conversation_key)
 }
 
+/// The OS store, as transport secrets use it. A test puts its own in place.
+trait SecretStore {
+    /// `None` when nothing is there.
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, StoreUnread>;
+    /// Whether it has the value now.
+    fn keep(&self, account: &str, value: &str) -> bool;
+    fn delete(&self, account: &str);
+    /// Whether it may not be running the next time.
+    fn may_stop(&self) -> bool;
+}
+
+struct OsStore;
+
+impl SecretStore for OsStore {
+    fn read(&self, account: &str) -> Result<Option<Vec<u8>>, StoreUnread> {
+        platform::read_secret(SERVICE_NAME, account)
+    }
+
+    fn keep(&self, account: &str, value: &str) -> bool {
+        store_secret_verified(account, &format!("{account}_marker"), value.as_bytes())
+    }
+
+    fn delete(&self, account: &str) {
+        let _ = platform::delete_items(SERVICE_NAME, account, &format!("{account}_marker"));
+    }
+
+    fn may_stop(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+}
+
+/// The OS store could not say whether it has a secret.
+#[derive(Debug)]
+struct StoreUnread {
+    why: String,
+    /// None is running that could: on Linux it is a service, and not every computer has it.
+    no_store: bool,
+}
+
+/// Note whether the store has this secret. See `stored_secret`.
+fn note_secret(store: &impl SecretStore, key: &str, in_store: bool) {
+    let Some(path) = secret_note_path(key).filter(|_| store.may_stop()) else { return };
+    if !in_store {
+        remove_private_file(&path);
+    } else if let Err(e) = write_private(&path, b"") {
+        log::warn!("Failed to note that the keychain has secret '{key}': {e}");
+    }
+}
+
+/// The store has this secret now: its file goes, after that is noted.
+fn keep_in_store_only(store: &impl SecretStore, key: &str) {
+    note_secret(store, key, true);
+    delete_secret_fallback(key);
+}
+
 /// Store an arbitrary secret string (NIP-46 bunker connection, NWC URI) WITHOUT biometric
 /// protection, keyed by a caller-namespaced id. Best-effort keychain + plaintext file fallback
 /// (consistent with the existing per-account key fallback).
 #[tauri::command]
 pub fn keystore_set_secret(key: String, value: String) -> Result<(), String> {
-    let key = validate_secret_key(&key)?;
-    let account = get_secret_account_for(&key);
-    let marker = format!("{}_marker", account);
+    set_secret_in(&OsStore, &validate_secret_key(&key)?, &value);
+    Ok(())
+}
+
+fn set_secret_in(store: &impl SecretStore, key: &str, value: &str) {
+    let account = get_secret_account_for(key);
     // Keychain-first, but only drop the plaintext file fallback once we've VERIFIED
     // the secret actually round-trips. Some environments (unsigned/ad-hoc builds,
     // a broken Data Protection keychain on macOS) report a successful write yet
     // can't read the item back on relaunch — there we MUST keep the file fallback
     // or the secret is silently lost on restart. (Transport secrets only — the
     // identity key keeps its own always-on fallback.)
-    if store_secret_verified(&account, &marker, value.as_bytes()) {
-        delete_secret_fallback(&key);
+    if store.keep(&account, value) {
+        keep_in_store_only(store, key);
     } else {
         log::warn!("keychain unverified for secret '{key}'; keeping owner-only file fallback");
-        write_secret_fallback(&key, &value);
+        if write_secret_fallback(key, value) {
+            // The store can still have the value before this one: Windows refuses more than
+            // 2560 bytes, which is a list of five wallets, and keeps what it had. That would
+            // be read first, and the file deleted.
+            store.delete(&account);
+        }
     }
-    Ok(())
 }
 
 /// Write a secret to the keychain and confirm it reads back identically. Returns
@@ -2490,43 +2601,88 @@ fn store_secret_verified(account: &str, marker: &str, value: &[u8]) -> bool {
     matches!(platform::read_key(SERVICE_NAME, account), Ok(Some(read)) if read.as_slice() == value)
 }
 
-/// Read a secret stored via keystore_set_secret. Returns None if absent.
+/// A stored transport secret, and which copy of it was found.
+#[derive(Debug, PartialEq)]
+enum StoredSecret {
+    InStore(String),
+    InFile(String),
+}
+
+/// The copy of a transport secret that counts: the OS store's, else the file's.
+///
+/// `None` only if neither has one. A store that could not be read is an error, because
+/// callers write on what they are told: a list that looks empty is stored again with one
+/// entry in it, and the others are gone. The same goes for a key that seems to be missing.
+///
+/// Where no store is running, the secrets are in files, and one without a file was never
+/// stored. Unless it is `noted` that the store has it: then that is only not running now.
+fn stored_secret(
+    in_store: Result<Option<Vec<u8>>, StoreUnread>,
+    noted: impl FnOnce() -> bool,
+    in_file: impl FnOnce() -> Option<String>,
+) -> Result<Option<StoredSecret>, String> {
+    let (data, failure) = match in_store {
+        Ok(data) => (data, None),
+        Err(StoreUnread { no_store: true, why }) => {
+            (None, noted().then(|| format!("the system keyring that has it is not running ({why})")))
+        }
+        Err(e) => (None, Some(e.why)),
+    };
+    if let Some(s) = data.and_then(|d| String::from_utf8(d).ok()).filter(|s| !s.is_empty()) {
+        return Ok(Some(StoredSecret::InStore(s)));
+    }
+    match (in_file(), failure) {
+        (Some(s), _) => Ok(Some(StoredSecret::InFile(s))),
+        (None, Some(e)) => Err(e),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Read a secret stored via keystore_set_secret. Returns None if absent, and an error if
+/// that could not be found out.
 #[tauri::command]
 pub fn keystore_get_secret(key: String) -> Result<Option<String>, String> {
-    let key = validate_secret_key(&key)?;
-    let account = get_secret_account_for(&key);
-    if let Ok(Some(data)) = platform::read_key(SERVICE_NAME, &account) {
-        if let Ok(s) = String::from_utf8(data) {
-            if !s.is_empty() {
-                // Keychain is authoritative — clean up any stale plaintext copy
-                // left by the pre-hardening "always write fallback" behavior.
-                delete_secret_fallback(&key);
-                return Ok(Some(s));
+    get_secret_in(&OsStore, &validate_secret_key(&key)?)
+}
+
+fn get_secret_in(store: &impl SecretStore, key: &str) -> Result<Option<String>, String> {
+    let account = get_secret_account_for(key);
+    let noted = || secret_note_path(key).is_some_and(|path| path.exists());
+    Ok(match stored_secret(store.read(&account), noted, || read_secret_fallback(key))? {
+        Some(StoredSecret::InStore(s)) => {
+            // Keychain is authoritative — clean up any stale plaintext copy
+            // left by the pre-hardening "always write fallback" behavior.
+            keep_in_store_only(store, key);
+            Some(s)
+        }
+        // Legacy/last-resort plaintext fallback: try to migrate it into the keychain
+        // and delete the file ONLY if the keychain write verifiably round-trips (else
+        // keep the file — see keystore_set_secret).
+        Some(StoredSecret::InFile(s)) => {
+            if store.keep(&account, &s) {
+                keep_in_store_only(store, key);
             }
+            Some(s)
         }
-    }
-    // Legacy/last-resort plaintext fallback: try to migrate it into the keychain
-    // and delete the file ONLY if the keychain write verifiably round-trips (else
-    // keep the file — see keystore_set_secret).
-    if let Some(s) = read_secret_fallback(&key) {
-        let marker = format!("{}_marker", account);
-        if store_secret_verified(&account, &marker, s.as_bytes()) {
-            delete_secret_fallback(&key);
+        None => {
+            // Also when it was removed from the store by hand.
+            note_secret(store, key, false);
+            None
         }
-        return Ok(Some(s));
-    }
-    Ok(None)
+    })
 }
 
 /// Delete a secret stored via keystore_set_secret.
 #[tauri::command]
 pub fn keystore_delete_secret(key: String) -> Result<(), String> {
-    let key = validate_secret_key(&key)?;
-    let account = get_secret_account_for(&key);
-    let marker = format!("{}_marker", account);
-    let _ = platform::delete_items(SERVICE_NAME, &account, &marker);
-    delete_secret_fallback(&key);
+    delete_secret_in(&OsStore, &validate_secret_key(&key)?);
     Ok(())
+}
+
+fn delete_secret_in(store: &impl SecretStore, key: &str) {
+    store.delete(&get_secret_account_for(key));
+    delete_secret_fallback(key);
+    note_secret(store, key, false);
 }
 
 #[derive(serde::Serialize)]
@@ -2905,6 +3061,7 @@ mod fallback_policy_tests {
 #[cfg(test)]
 mod secret_tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
 
     #[test]
     fn secret_account_name_is_namespaced() {
@@ -2922,7 +3079,7 @@ mod secret_tests {
         delete_secret_fallback(key);
         assert_eq!(read_secret_fallback(key), None);
 
-        write_secret_fallback(key, "nostr+walletconnect://example");
+        assert!(write_secret_fallback(key, "nostr+walletconnect://example"));
         assert_eq!(
             read_secret_fallback(key),
             Some("nostr+walletconnect://example".to_string())
@@ -2930,6 +3087,177 @@ mod secret_tests {
 
         delete_secret_fallback(key);
         assert_eq!(read_secret_fallback(key), None);
+    }
+
+    const SAVED: &str = r#"{"wallets":["one","two"]}"#;
+
+    fn unread(no_store: bool) -> Result<Option<Vec<u8>>, StoreUnread> {
+        Err(StoreUnread { why: "the keychain could not be read (-25308)".to_string(), no_store })
+    }
+
+    /// The list of wallets, read as empty from a locked keychain, was stored again with
+    /// only the wallet in it that was being added.
+    #[test]
+    fn a_store_that_cannot_be_read_does_not_look_empty() {
+        for noted in [false, true] {
+            let read = stored_secret(unread(false), || noted, || None);
+            assert_eq!(read, Err("the keychain could not be read (-25308)".to_string()));
+            assert_eq!(stored_secret(Ok(None), || noted, || None), Ok(None));
+        }
+    }
+
+    /// The file is there because the store did not take the secret.
+    #[test]
+    fn the_file_answers_for_a_store_that_has_nothing_or_cannot_say() {
+        let in_file = Ok(Some(StoredSecret::InFile(SAVED.to_string())));
+        for noted in [false, true] {
+            for in_store in [unread(false), unread(true), Ok(None), Ok(Some(Vec::new())), Ok(Some(vec![0xff, 0xfe]))] {
+                assert_eq!(stored_secret(in_store, || noted, || Some(SAVED.to_string())), in_file);
+            }
+        }
+    }
+
+    /// The Secret Service of a Linux computer, and a secret in it.
+    struct Service {
+        key: String,
+        items: RefCell<HashMap<String, Vec<u8>>>,
+        off: Cell<bool>,
+    }
+
+    impl SecretStore for Service {
+        fn read(&self, account: &str) -> Result<Option<Vec<u8>>, StoreUnread> {
+            if self.off.get() { unread(true) } else { Ok(self.items.borrow().get(account).cloned()) }
+        }
+
+        fn keep(&self, account: &str, value: &str) -> bool {
+            if !self.off.get() {
+                self.items.borrow_mut().insert(account.to_string(), value.as_bytes().to_vec());
+            }
+            !self.off.get()
+        }
+
+        fn delete(&self, account: &str) {
+            if !self.off.get() {
+                self.items.borrow_mut().remove(account);
+            }
+        }
+
+        fn may_stop(&self) -> bool {
+            true
+        }
+    }
+
+    impl Service {
+        fn new(test: &str) -> Self {
+            let key = format!("wired_secret_test_{test}_{}", std::process::id());
+            Self { key, items: RefCell::default(), off: Cell::new(false) }
+        }
+
+        fn set(&self, value: &str) {
+            set_secret_in(self, &self.key, value);
+        }
+
+        fn get(&self) -> Result<Option<String>, String> {
+            get_secret_in(self, &self.key)
+        }
+
+        fn get_while_off(&self) -> Result<Option<String>, String> {
+            self.off.set(true);
+            let got = self.get();
+            self.off.set(false);
+            got
+        }
+
+        fn assert_not_missing_while_off(&self) {
+            let error = self.get_while_off().expect_err("read as never stored");
+            assert!(error.contains("is not running"), "{error}");
+            assert_eq!(self.get(), Ok(Some("the key".to_string())));
+        }
+    }
+
+    impl Drop for Service {
+        fn drop(&mut self) {
+            delete_secret_in(self, &self.key);
+        }
+    }
+
+    /// The self-hosted relay found no key while the service was not running, made a new one,
+    /// and was no longer the host of its spaces.
+    #[test]
+    fn a_secret_the_store_took_is_not_missing_while_no_store_is_running() {
+        let service = Service::new("taken");
+        service.set("the key");
+        service.assert_not_missing_while_off();
+    }
+
+    #[test]
+    fn nor_is_one_that_an_older_version_stored_once_it_was_read() {
+        let service = Service::new("older");
+        service.keep(&get_secret_account_for(&service.key), "the key");
+        assert_eq!(service.get(), Ok(Some("the key".to_string())));
+        service.assert_not_missing_while_off();
+    }
+
+    #[test]
+    fn nor_is_one_that_moved_from_its_file_to_the_store() {
+        let service = Service::new("moved");
+        service.off.set(true);
+        service.set("the key");
+        assert_eq!(service.get_while_off(), Ok(Some("the key".to_string())));
+        assert_eq!(service.get(), Ok(Some("the key".to_string())));
+        assert_eq!(read_secret_fallback(&service.key), None);
+        service.assert_not_missing_while_off();
+    }
+
+    #[test]
+    fn without_a_store_only_a_secret_that_is_gone_or_was_never_stored_is_missing() {
+        let service = Service::new("gone");
+        assert_eq!(service.get_while_off(), Ok(None));
+
+        service.set("the key");
+        delete_secret_in(&service, &service.key);
+        assert_eq!(service.get_while_off(), Ok(None));
+
+        // With the system's own tool, or together with the whole keyring.
+        service.set("the key");
+        service.items.borrow_mut().clear();
+        assert_eq!(service.get(), Ok(None));
+        assert_eq!(service.get_while_off(), Ok(None));
+    }
+
+    /// As on the computer that runs this in CI. (With a Secret Service: `Ok(None)`, also when
+    /// it has no keyring yet.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_linux_computer_without_a_secret_service_has_no_store() {
+        let key = format!("wired_secret_test_never_stored_{}", std::process::id());
+        match platform::read_secret(SERVICE_NAME, &get_secret_account_for(&key)) {
+            Ok(found) => assert_eq!(found, None),
+            Err(e) => assert!(e.no_store, "{}", e.why),
+        }
+        assert_eq!(keystore_get_secret(key), Ok(None));
+    }
+
+    /// With the real Credential Manager: it takes 2560 bytes and no more.
+    #[cfg(windows)]
+    #[test]
+    fn a_secret_too_long_for_the_store_takes_the_place_of_the_one_in_it() {
+        let key = format!("wired_secret_test_too_long_{}", std::process::id());
+        let long = "x".repeat(3000);
+        keystore_set_secret(key.clone(), "short".to_string()).unwrap();
+        keystore_set_secret(key.clone(), long.clone()).unwrap();
+        let read = keystore_get_secret(key.clone());
+        keystore_delete_secret(key.clone()).unwrap();
+        assert_eq!(read, Ok(Some(long)));
+        assert_eq!(keystore_get_secret(key), Ok(None));
+    }
+
+    #[test]
+    fn the_stores_copy_comes_first() {
+        assert_eq!(
+            stored_secret(Ok(Some(SAVED.as_bytes().to_vec())), || true, || panic!("the file must not be read here")),
+            Ok(Some(StoredSecret::InStore(SAVED.to_string())))
+        );
     }
 }
 

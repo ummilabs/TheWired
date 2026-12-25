@@ -318,19 +318,6 @@ export async function browseAlbums(params: {
 // Deleting a release is in deleteMusic.ts, which loads with the panels that do
 // it: this file is part of the startup bundle.
 
-/**
- * Rebuild genre/tag counts from scratch (fixes stale Redis counters).
- */
-export async function rebuildMusicCounts(): Promise<{ data: { genres: number; tags: number; tracksAndAlbums: number } }> {
-  const url = `${getApiBaseUrl()}/music/rebuild-counts`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
-
-  const res = await fetch(url, { method: "POST", headers });
-  if (!res.ok) throw new Error(`Rebuild failed: ${res.statusText}`);
-  return res.json();
-}
-
 export async function searchMusic(
   query: string,
 ): Promise<{ data: unknown[] }> {

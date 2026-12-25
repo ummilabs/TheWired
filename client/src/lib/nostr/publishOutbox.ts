@@ -116,7 +116,8 @@ class PublishOutbox {
   }
 
   /** Re-publish un-acked events. Called on next launch (after login) and on every
-   *  relay reconnect. Drops >24h rows and stale replaceable events. */
+   *  relay reconnect. Drops >24h rows, stale replaceable events and events past
+   *  their NIP-40 expiration (a disappearing message must not go out again). */
   async replay(now = Date.now()): Promise<void> {
     if (this.replaying) return;
     this.replaying = true;
@@ -129,7 +130,8 @@ class PublishOutbox {
     }
     let replayed = 0;
     for (const row of rows) {
-      if (now - row.queuedAt > OUTBOX_TTL_MS) {
+      const expiration = row.event.tags.find((t) => t[0] === "expiration")?.[1];
+      if (now - row.queuedAt > OUTBOX_TTL_MS || Number(expiration) * 1000 <= now) {
         deleteOutbox(row.id).catch(() => {});
         this.pending.delete(row.id);
         this.tell(row, "expired");

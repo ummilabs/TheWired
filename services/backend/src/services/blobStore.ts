@@ -15,6 +15,7 @@ import { removeCoverVariants } from "../lib/coverVariants.js";
 import type { SpooledUpload } from "../lib/spoolUpload.js";
 import { clearBlobAccessCache, invalidateBlobStatus } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
+import { forgetGoneReleases } from "./protectedMedia.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
@@ -99,8 +100,10 @@ export async function recordBlobOwner(
             ON CONFLICT (sha256, pubkey) DO NOTHING`,
       );
     }
+    await forgetGoneReleases(sha256, pubkey, tx);
   });
   invalidateBlobScope(sha256);
+  invalidateBlobStatus(sha256);
 }
 
 /** `pubkey` gives up a stored file: its claim goes, and the bytes with the last

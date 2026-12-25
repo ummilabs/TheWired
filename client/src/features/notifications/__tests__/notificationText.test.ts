@@ -23,8 +23,16 @@ describe("describeNotification", () => {
     [{ type: "thread_reply" }, "Ada replied in a thread you follow", "the text"],
     [{ type: "thread_reply", count: 5 }, "5 new replies in a thread you follow", "Ada: the text"],
     [{ type: "zap", detail: "2,100" }, "Ada zapped you 2,100 sats", "the text"],
+    [{ type: "friend_request", actionType: "accept_friend" }, "Ada sent you a friend request", "the text"],
+    [{ type: "friend_request", actionType: "accept_friend", count: 2 }, "Ada sent you a friend request", "the text"],
+    [{ type: "friend_request" }, "Ada accepted your friend request", ""],
     [{ type: "chat", groupKey: "chat:s:c", detail: "#general" }, "Ada in #general", "the text"],
     [{ type: "chat", groupKey: "chat:s:c", detail: "#general", count: 3 }, "3 new messages in #general", "Ada: the text"],
+    [{ type: "space_post", detail: "Neon", count: 2 }, "2 new posts in Neon", "Ada: the text"],
+    [{ type: "reply", count: 3, body: "" }, "3 replies to your note", ""],
+    [{ type: "thread_reply", count: 5, body: "" }, "5 new replies in a thread you follow", ""],
+    [{ type: "chat", groupKey: "chat:s:c", detail: "#general", count: 3, body: "" }, "3 new messages in #general", ""],
+    [{ type: "space_post", detail: "Neon", count: 2, body: "" }, "2 new posts in Neon", ""],
   ])("%o reads %s", (overrides, title, body) => {
     expect(describeNotification(n(overrides), "Ada")).toEqual({ title, body });
   });
@@ -38,9 +46,11 @@ describe("describeNotification", () => {
 });
 
 describe("nameOrKey / leadActor", () => {
-  it("falls back to the start of the key", () => {
-    expect(nameOrKey("Ada", "a".repeat(64))).toBe("Ada");
-    expect(nameOrKey(undefined, "abcdef0123456789")).toBe("abcdef01…");
+  it("falls back to a short npub", () => {
+    const key = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    expect(nameOrKey("Ada", key)).toBe("Ada");
+    expect(nameOrKey(undefined, key)).toBe("npub180cvv…h6w6");
+    expect(nameOrKey(undefined, "not-a-key")).toBe("not-a-ke…");
     expect(nameOrKey(undefined, undefined)).toBe("Someone");
   });
 

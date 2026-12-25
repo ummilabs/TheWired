@@ -203,7 +203,7 @@ describe("content warning at each call site", () => {
 
   it("reply under a note in a feed", () => {
     const root = plain();
-    renderWithProviders(<ThreadView eventId={root.id} expanded onToggle={() => {}} />, { store: thread(root) });
+    renderWithProviders(<ThreadView note={root} expanded onToggle={() => {}} />, { store: thread(root) });
     expectCovered();
   });
 

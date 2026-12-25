@@ -41,6 +41,8 @@ export interface GroupMessageResult {
   rumorId: string;
   /** Stable room identifier (explicit `g` tag or participant-derived). */
   roomId: string;
+  /** The rumor's `created_at`: the time every participant reads. */
+  createdAt: number;
   /** One gift wrap per participant (recipients + self). */
   wraps: GroupWrap[];
 }
@@ -62,6 +64,8 @@ export interface GroupRumorOptions {
   extraTags?: string[][];
   /** Rumor kind (14 text default; 15 file, 7 reaction, 20014 typing…). */
   kind?: number;
+  /** The rumor's `created_at`; now when unset (see BuildRumorOptions). */
+  createdAt?: number;
 }
 
 export async function buildGroupRumor(
@@ -80,7 +84,7 @@ export async function buildGroupRumor(
   if (opts?.extraTags) extraTags.push(...opts.extraTags);
   // buildRumor prepends ["p", others[0]], so the rumor ends up p-tagging all
   // `others` plus the subject/g tags.
-  return buildRumor(myPubkey, others[0], content, extraTags, { kind: opts?.kind });
+  return buildRumor(myPubkey, others[0], content, extraTags, { kind: opts?.kind, createdAt: opts?.createdAt });
 }
 
 /**
@@ -109,6 +113,7 @@ export async function createGroupMessageWraps(
     roomId: opts?.roomId,
     extraTags: opts?.extraTags,
     kind: opts?.kind,
+    createdAt: opts?.createdAt,
   });
   // `quiet` unset = the rumor decides (giftWrap isQuietRumor), as in 1:1.
   const wrapOpts: WrapOptions | undefined =
@@ -127,7 +132,7 @@ export async function createGroupMessageWraps(
     wraps.push({ to: ctx.myPubkey, wrap: self.wrap });
   }
 
-  return { rumorId: rumor.id, roomId, wraps };
+  return { rumorId: rumor.id, roomId, createdAt: rumor.created_at, wraps };
 }
 
 type RumorView = Pick<UnwrappedDM, "sender" | "tags">;

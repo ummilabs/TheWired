@@ -63,6 +63,11 @@ export function reactionTargetId(event: Pick<NostrEvent, "tags">): string | unde
   return target;
 }
 
+/** What a repost (NIP-18, kinds 6 and 16) is about: its LAST "e" tag too.
+ *  It should have one. Old Damus versions first copied those of the reposted
+ *  note, so in their repost of a reply the first one is the thread's root. */
+export const repostTargetId = reactionTargetId;
+
 /** NIP-30: the image URL a ":code:" reaction names in its matching
  *  ["emoji", code, url] tag. Undefined for anything else. The URL is raw:
  *  run it through the client's own image policy before loading it. */

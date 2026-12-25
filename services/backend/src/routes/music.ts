@@ -2,11 +2,10 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { musicService, UploadQuotaError } from "../services/musicService.js";
 import { db } from "../db/connection.js";
-import { eq, and, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { savedVersionService } from "../services/savedVersionService.js";
 import { musicUploads } from "../db/schema/music.js";
 import { config } from "../config.js";
-import { getTranscodeQueue } from "../lib/queue.js";
 import { validate, hexId, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 import { mintMediaToken } from "../lib/mediaToken.js";
 import {
@@ -21,7 +20,6 @@ import {
 } from "../services/musicVisibility.js";
 import { authorizeProtectedRefs, getProtectedRefsForBlob } from "../services/blobAccess.js";
 import { recordUploadBytes, takeUploadSlot, uploadQuota } from "../lib/uploadGuard.js";
-import { invalidateProfileStatsCache } from "../workers/profileStatsComputer.js";
 import type { UploadLimits } from "../services/musicService.js";
 
 /**
@@ -372,21 +370,6 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
 
     const rows = await musicService.listUploads(pubkey, { limit: query.limit, offset: query.offset });
     return { data: rows };
-  });
-
-  // POST /music/rebuild-counts -- Rebuild genre/tag counts from scratch.
-  // Admin-gated: this drops and rebuilds the Meilisearch indexes and Redis
-  // counts — an any-user trigger is a denial-of-service lever.
-  server.post("/rebuild-counts", async (request, reply) => {
-    const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-    if (!pubkey || !config.adminPubkeys.includes(pubkey)) {
-      return reply.status(403).send({ error: "Admin only", code: "FORBIDDEN" });
-    }
-    // A rebuild usually follows a search-index wipe: forget which profile
-    // ranking fields were already pushed so the next stats run re-sends all.
-    invalidateProfileStatsCache();
-    const result = await musicService.rebuildCounts();
-    return { data: result };
   });
 
   // GET /music/genres -- Genre list with track counts
@@ -787,43 +770,5 @@ export const musicRoutes: FastifyPluginAsync = async (server) => {
     }
     const result = await musicService.transferBlobs(signer, body.to, [...new Set(body.shas)]);
     return { data: result };
-  });
-
-  // POST /music/admin/transcode-backfill -- Enqueue pending transcodes.
-  // Admin-gated (comma-separated hex pubkeys in ADMIN_PUBKEYS). Batched;
-  // re-run until `enqueued === 0`.
-  server.post("/admin/transcode-backfill", async (request, reply) => {
-    const pubkey = (request.headers["x-auth-pubkey"] as string) ?? null;
-    if (!pubkey || !config.adminPubkeys.includes(pubkey)) {
-      return reply.status(403).send({ error: "Admin only", code: "FORBIDDEN" });
-    }
-
-    const rows = await db
-      .select({
-        sha256: musicUploads.sha256,
-        storagePath: musicUploads.storagePath,
-        mimeType: musicUploads.mimeType,
-      })
-      .from(musicUploads)
-      .where(
-        and(
-          eq(musicUploads.transcodeStatus, "pending"),
-          eq(musicUploads.status, "active"),
-        ),
-      )
-      .limit(1000);
-
-    const queue = getTranscodeQueue();
-    let enqueued = 0;
-    for (const row of rows) {
-      await queue.add(
-        "transcode",
-        { sha256: row.sha256, mimeType: row.mimeType, storagePath: row.storagePath },
-        { jobId: row.sha256 },
-      );
-      enqueued++;
-    }
-
-    return { data: { enqueued, batchSize: rows.length } };
   });
 };

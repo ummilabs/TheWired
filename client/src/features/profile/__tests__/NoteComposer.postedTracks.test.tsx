@@ -51,7 +51,7 @@ vi.mock("@/lib/nostr/publish", () => ({
 
 import { store } from "@/store";
 import { login, logout } from "@/store/slices/identitySlice";
-import { trackDeletedAddr } from "@/store/slices/eventsSlice";
+import { trackDeletedAddrs } from "@/store/slices/eventsSlice";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 import { NoteComposer } from "../NoteComposer";
 
@@ -190,7 +190,7 @@ describe("a track that went out without its post", () => {
     openComposer();
     await postHalf();
     fireEvent.click(screen.getByTitle("Remove track"));
-    act(() => void store.dispatch(trackDeletedAddr({ addr: addressOf(h.sent[0]), deletedAt: 1 })));
+    act(() => void store.dispatch(trackDeletedAddrs({ [addressOf(h.sent[0])]: 1 })));
     expect(screen.queryByText(PUBLISHED)).toBeNull();
     const note = await post("Just words");
     expect(note.content).toBe("Just words");

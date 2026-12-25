@@ -110,7 +110,9 @@ served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 `authorizeBlobRead(sha, {tk, viewer})` guards `GET`/`HEAD /<sha>[.<ext>]`,
 `?w=` variants and every `/hls/<sha>/…` route.
 
-- **Music check**: unchanged (`blobAccess.getProtectedRefsForBlob`).
+- **Music check**: `blobAccess.getMusicBlobStatus`, by the rules of
+  [MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md) §Blob protection. A file whose
+  protected release is gone stays closed to everyone but its owners.
 - **Scope check**: public if any owner is `public`, or every owner is
   `neutral` / there are no owners, or an owner has published the bytes in a
   public music event (someone re-uploading a public release into their space
@@ -206,10 +208,14 @@ then served), `enforce`. Scope rows are recorded in every mode.
   The app can name further files of the release with `?files=<sha256>,<sha256>`,
   for a release the server cannot read or never had. They go under the same
   conditions. None of these conditions counts when a moderator removes a
-  release: then its files go whatever else names them.
-- **Account deletion** gives up every file the user owns in one step of its own,
-  in the same way. The step before it, which deletes the releases, leaves their
-  files alone.
+  release: then its files go whatever else names them. What stays of a private
+  or space release is closed to everyone but its author
+  ([MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md) §Blob protection).
+- **Account deletion** gives up every file the account had before the request, in
+  one step of its own and in the same way. The step before it, which deletes the
+  releases, leaves their files alone. The purge can run late or again, when the
+  account is in use again. So a file stays when the account has uploaded it since,
+  or published something since that names it.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists
   their shas (another user's media can't be taken down by quoting its URL in a

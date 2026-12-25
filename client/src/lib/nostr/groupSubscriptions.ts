@@ -111,6 +111,13 @@ function backfillSpaceMusic(host: string): void {
   });
 }
 
+/** The host and the mirrors of a joined space are relays of the person's own,
+ *  not fan-out targets: never dropped, and signed in to. Known from the login
+ *  on, so that a post that names one first makes no difference. */
+export function pinSpaceRelays(space: Space): void {
+  for (const url of resolveRelaySet(space)) relayManager.pinRelay(url);
+}
+
 /** Recent-only window for the always-on sub (full history loads on entering). */
 function defaultSince(): number {
   return Math.floor(Date.now() / 1000) - 60;

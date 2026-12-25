@@ -99,6 +99,16 @@ describe("AIProvider lifecycle (audit #96 probe)", () => {
     expect(teardownManagedEngine).not.toHaveBeenCalled();
   });
 
+  it("brings it up as well when the account's providers can't be read", async () => {
+    vi.mocked(loadProvidersForAccount).mockRejectedValueOnce("the keychain could not be read (-25308)");
+    const { store } = renderWithProviders(<AIProvider />);
+    await act(async () => {
+      store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
+      store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));
+    });
+    expect(initManagedEngine).toHaveBeenCalledTimes(1);
+  });
+
   it("stops the built-in engine when the feature is turned off or the user logs out", () => {
     const { store } = renderWithProviders(<AIProvider />);
     act(() => {

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useContext, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useCallback, useContext, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useStore } from "react-redux";
 import { AudioLines, Disc3, FolderOpen, Loader2, Lock, MoreHorizontal, Music, Pause, Play } from "lucide-react";
@@ -17,11 +17,13 @@ import { resolveMusic } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { MusicAlbum, MusicPlaylist, MusicTrack, MusicView, ProjectType } from "@/types/music";
+import { lazyModal } from "../ui/lazyView";
 import { EmbedDepthContext } from "./embedDepth";
 import { coverKey, MusicEmbedShapeContext, NoteMediaContext } from "./musicEmbedContext";
 
-const LazyMusicEmbedMenu = lazy(() =>
-  import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
+export const LazyMusicEmbedMenu = lazyModal(
+  () => import("./MusicEmbedMenu").then((m) => ({ default: m.MusicEmbedMenu })),
+  "music-embed-menu",
 );
 
 interface MusicEmbedCardProps {
@@ -193,9 +195,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
   };
 
   const menu = menuOpen && (track || album) && (
-    <Suspense fallback={null}>
-      <LazyMusicEmbedMenu track={track} album={album} onClose={() => setMenuOpen(false)} />
-    </Suspense>
+    <LazyMusicEmbedMenu track={track} album={album} onClose={() => setMenuOpen(false)} />
   );
 
   // ── Not resolved (yet) ──

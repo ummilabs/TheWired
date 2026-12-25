@@ -1,13 +1,14 @@
 import { db } from "../db/connection.js";
 import {
   DEVICE_CAPS,
+  INDEXED_ENDPOINT,
   pushDevices,
   pushSubscriptions,
   type DeviceCap,
   type PushPlatform,
   type PushProvider,
 } from "../db/schema/notifications.js";
-import { eq, and, lt, ne } from "drizzle-orm";
+import { eq, and, lt, ne, sql } from "drizzle-orm";
 import { nanoid } from "../lib/id.js";
 import { getRedis } from "../lib/redis.js";
 import { isPrivateHost } from "../lib/relayUrlGuard.js";
@@ -94,6 +95,10 @@ const lastDmKey = (pubkey: string) => `notif:lastdm:${pubkey}`;
 /** Global: unix ms of the newest kind-1059 the ingester took from the own
  *  relay. Stale or missing while dms flow = the wraps subscription is dead. */
 export const INGEST_LAST_WRAP_KEY = "ingest:lastwrap";
+/** How closely `GET /push/devices` gives that time to anyone but a platform
+ *  admin: the half day (UTC) it falls in. Enough to see that messages are
+ *  being taken in, and no record of when somebody wrote one. */
+export const LAST_WRAP_STEP_MS = 12 * 3600 * 1000;
 
 /** How long "this account has (no) push target" is remembered. Most events
  *  the planner sees tag people who never registered a phone or a browser,
@@ -161,26 +166,20 @@ export const pushService = {
    *  the endpoint is new (soft cap — count and insert don't race-proof each
    *  other). The endpoint has already passed isAllowedPushEndpoint. */
   async subscribe(pubkey: string, endpoint: string, keys: { p256dh: string; auth: string }): Promise<boolean> {
-    const added = await db.transaction(async (tx) => {
-      const others = await tx
-        .select({ id: pushSubscriptions.id })
-        .from(pushSubscriptions)
-        .where(and(eq(pushSubscriptions.pubkey, pubkey), ne(pushSubscriptions.endpoint, endpoint)));
-      if (others.length >= MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY) return false;
-      await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
-      await tx.insert(pushSubscriptions).values({
-        id: nanoid(),
-        pubkey,
-        endpoint,
-        p256dh: keys.p256dh,
-        auth: keys.auth,
-      });
-      return true;
-    });
-    // After the commit: before it, a reader could cache "no target" again
-    // from the old rows and hold this browser's pushes back for a minute.
-    if (added) await forgetTargets(pubkey);
-    return added;
+    const others = await db
+      .select({ id: pushSubscriptions.id })
+      .from(pushSubscriptions)
+      .where(and(eq(pushSubscriptions.pubkey, pubkey), ne(pushSubscriptions.endpoint, endpoint)));
+    if (others.length >= MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY) return false;
+    const owner = { pubkey, p256dh: keys.p256dh, auth: keys.auth, createdAt: sql`now()` };
+    await db
+      .insert(pushSubscriptions)
+      .values({ id: nanoid(), endpoint, ...owner })
+      .onConflictDoUpdate({ target: pushSubscriptions.endpoint, targetWhere: INDEXED_ENDPOINT, set: owner });
+    // After the row is there: before it, a reader could cache "no target"
+    // again and hold this browser's pushes back for a minute.
+    await forgetTargets(pubkey);
+    return true;
   },
 
   async unsubscribe(pubkey: string, endpoint: string) {

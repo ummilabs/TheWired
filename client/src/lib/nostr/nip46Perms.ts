@@ -12,7 +12,7 @@
  * again. They are what the app signs in the background or on every tap: relay
  * auth (22242), HTTP API auth (27235), Blossom uploads (24242), notes, replies,
  * reactions and reposts, chat, DM seals (13), zap requests, polls, space
- * (NIP-29) and music events, app data (30078), presence.
+ * (NIP-29) and music events, app data (30078).
  *
  * Left out on purpose, so the bunker asks the user for each one (see
  * `NIP46_PER_REQUEST_KINDS`): anything that rewrites or erases the account.
@@ -21,8 +21,8 @@
 export const NIP46_PREAPPROVED_KINDS: readonly number[] = [
   1, 6, 7, 9, 13, 14, 15, 20, 21, 22, 1018, 1063, 1068, 1111, 1222, 1311, 4290, 4291,
   9000, 9001, 9002, 9005, 9007, 9009, 9021, 9022, 9734, 10001, 10003, 10030, 10063,
-  10312, 22242, 24242, 27235, 30000, 30003, 30023, 30024, 30030, 30078, 30119, 30311,
-  30312, 30313, 31683, 31685, 31686, 33123, 34235, 34236,
+  22242, 24242, 27235, 30000, 30003, 30023, 30024, 30030, 30078, 30119, 30311,
+  30313, 31683, 31685, 31686, 33123, 34235, 34236,
 ];
 
 /**
@@ -65,6 +65,7 @@ const KIND_LABELS: Record<number, string> = {
   0: "a profile update",
   3: "a change to who you follow",
   5: "a deletion",
+  1984: "a report",
   10000: "a change to your mute list",
   10002: "a change to your relay list",
   10050: "a change to your DM relays",

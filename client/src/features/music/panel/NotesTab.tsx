@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, lazy, Suspense } from "react";
+import { useState, useRef, useCallback } from "react";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
 import { Feather, Loader2, Paperclip, Smile } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
@@ -13,16 +13,10 @@ import { registerGifShare } from "@/lib/api/gif";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { GifPreview } from "@/components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker } from "@/components/chat/lazyPickers";
 import type { AnnotationLabel, MusicAnnotation } from "@/types/music";
 import type { GifItem } from "@/types/emoji";
 import type { EmojiSelectResult } from "@/components/chat/EmojiPicker";
-
-const LazyGifPicker = lazy(() =>
-  import("@/components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("@/components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
 
 const LABELS: { value: AnnotationLabel; display: string }[] = [
   { value: "story", display: "Story" },
@@ -195,7 +189,8 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
   };
 
   const handlePost = async () => {
-    if (!pubkey || (!content.trim() && !hasAttachments && !pendingGif)) return;
+    const hasUploads = attachments.some((a) => a.status === "done");
+    if (!pubkey || (!content.trim() && !hasUploads && !pendingGif)) return;
     setError(null);
     setSubmitting(true);
     try {
@@ -355,18 +350,10 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
             onClose={() => setShowGifPicker(false)}
             preferredSide="above"
           >
-            <Suspense
-              fallback={
-                <div className="w-[360px] h-[420px] max-h-[var(--popover-max-h,420px)] rounded-xl border border-border bg-panel flex items-center justify-center">
-                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                </div>
-              }
-            >
-              <LazyGifPicker
-                onSelect={handleGifSelect}
-                onClose={() => setShowGifPicker(false)}
-              />
-            </Suspense>
+            <LazyGifPicker
+              onSelect={handleGifSelect}
+              onClose={() => setShowGifPicker(false)}
+            />
           </AnchoredPopover>
 
           <AnchoredPopover
@@ -375,18 +362,10 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
             onClose={() => setShowEmojiPicker(false)}
             preferredSide="above"
           >
-            <Suspense
-              fallback={
-                <div className="w-[352px] h-[435px] max-h-[var(--popover-max-h,435px)] rounded-xl border border-border bg-panel flex items-center justify-center">
-                  <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-                </div>
-              }
-            >
-              <LazyEmojiPicker
-                onEmojiSelect={handleEmojiPickerSelect}
-                onClose={() => setShowEmojiPicker(false)}
-              />
-            </Suspense>
+            <LazyEmojiPicker
+              onEmojiSelect={handleEmojiPickerSelect}
+              onClose={() => setShowEmojiPicker(false)}
+            />
           </AnchoredPopover>
 
           <textarea
@@ -396,8 +375,7 @@ export function NotesTab({ targetRef, targetName, ownerPubkey }: NotesTabProps) 
               setContent(e.target.value);
               updateEmojiAutocomplete(e.target.value, e.target.selectionStart);
             }}
-            onKeyUp={(e) => updateEmojiAutocomplete(content, e.currentTarget.selectionStart)}
-            onClick={(e) => updateEmojiAutocomplete(content, e.currentTarget.selectionStart)}
+            onSelect={(e) => updateEmojiAutocomplete(e.currentTarget.value, e.currentTarget.selectionStart)}
             onPaste={handlePaste}
             rows={2}
             className="w-full rounded-xl border border-border/50 bg-transparent px-3 py-2 text-sm text-heading placeholder-muted/50 outline-none transition-colors focus:border-primary/30 resize-none leading-relaxed"

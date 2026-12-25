@@ -75,6 +75,18 @@ describe("publishOutbox", () => {
     expect(deleteOutbox).toHaveBeenCalledWith("old");
   });
 
+  // The wrap of a disappearing message, waiting for a relay that was away.
+  it.each([
+    ["drops", "2000", 2_000_000],
+    ["still sends", "2000", 1_999_000],
+    ["still sends", "soon", 2_000_000],
+  ])("replay %s an event that expires at %s when it is %d ms", async (what, expiration, now) => {
+    outboxRows = [{ id: "x", event: ev({ id: "x", kind: 1059, tags: [["expiration", expiration]] }), queuedAt: now - 1000 }];
+    await publishOutbox.replay(now);
+    expect(publish).toHaveBeenCalledTimes(what === "drops" ? 0 : 1);
+    expect(deleteOutbox).toHaveBeenCalledTimes(what === "drops" ? 1 : 0);
+  });
+
   it("replay SKIPS a stale replaceable when the store holds a newer version", async () => {
     const stale = ev({ id: "p-old", kind: 0, pubkey: "ME", created_at: 100 });
     const newer = ev({ id: "p-new", kind: 0, pubkey: "ME", created_at: 200 });

@@ -4,9 +4,9 @@ import { useAppSelector } from "@/store/hooks";
 import { useIsMine } from "./sharedKey/ownership";
 import { AnnotationCard } from "./AnnotationCard";
 import { AnnotationComposer } from "./AnnotationComposer";
-import { useAnnotations } from "./useAnnotations";
+import { isAnnotationVisible, useAnnotations } from "./useAnnotations";
 import { deleteNote } from "./annotationActions";
-import { isNoteVisibleTo } from "./releaseAccess";
+import { selectMuteRules } from "@/lib/content/muted";
 import type { MusicAnnotation } from "@/types/music";
 
 /** Track info for displaying per-track annotation groups */
@@ -46,15 +46,16 @@ export function AnnotationsPanel({
   // Collect track-level annotations from Redux (no extra subscriptions — these arrive
   // via the same relay pipeline when tracks are loaded)
   const allAnnotations = useAppSelector((s) => s.music.annotations);
+  const rules = useAppSelector(selectMuteRules);
   const trackAnnotationGroups = useMemo(() => {
     if (!albumTracks?.length) return [];
     return albumTracks
       .map((track) => {
-        const anns = (allAnnotations[track.addressableId] ?? []).filter((a) => isNoteVisibleTo(a, pubkey));
+        const anns = (allAnnotations[track.addressableId] ?? []).filter((a) => isAnnotationVisible(a, rules));
         return { track, annotations: anns };
       })
       .filter((g) => g.annotations.length > 0);
-  }, [albumTracks, allAnnotations, pubkey]);
+  }, [albumTracks, allAnnotations, rules]);
 
   const totalTrackNotes = trackAnnotationGroups.reduce((sum, g) => sum + g.annotations.length, 0);
   const totalNotes = visible.length + totalTrackNotes;

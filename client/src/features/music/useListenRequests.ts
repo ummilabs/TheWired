@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { collapseListenRequests, mutedPubkeys, type ListenRequestGroup } from "./listenRequestInbox";
+import { selectMuteRules } from "@/lib/content/muted";
+import { collapseListenRequests, type ListenRequestGroup } from "./listenRequestInbox";
 import { settledAccessSync } from "./listenRequestActions";
 import {
   checkListenAccessRequests,
@@ -28,7 +29,7 @@ export function useIncomingListenRequests(): {
   const incoming = useAppSelector((s) => s.music.listenRequests.incoming);
   const loading = useAppSelector((s) => s.music.listenRequests.loading);
   const error = useAppSelector((s) => s.music.listenRequests.error);
-  const muteList = useAppSelector((s) => s.identity.muteList);
+  const muted = useAppSelector(selectMuteRules).accounts;
 
   useEffect(() => {
     if (!me) return;
@@ -39,8 +40,8 @@ export function useIncomingListenRequests(): {
   }, [me, dispatch]);
 
   const groups = useMemo(
-    () => collapseListenRequests(incoming, { me, muted: mutedPubkeys(muteList) }),
-    [incoming, me, muteList],
+    () => collapseListenRequests(incoming, { me, muted }),
+    [incoming, me, muted],
   );
 
   // A string so unrelated store churn doesn't re-render consumers.

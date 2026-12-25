@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
+import { isTrustedList } from "@/lib/nostr/ownLists";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
@@ -75,6 +76,7 @@ export function useProfileShowcase(pubkey: string | null) {
       onEvent: (event: NostrEvent) => {
         if (cancelled) return;
         if (event.created_at <= newestAt.current) return;
+        if (!isTrustedList(event, EVENT_KINDS.APP_SPECIFIC_DATA, pubkey)) return;
         newestAt.current = event.created_at;
 
         const parsed = parseShowcase(event.content);
