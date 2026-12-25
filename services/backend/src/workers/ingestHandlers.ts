@@ -1213,6 +1213,34 @@ async function forgetDeletedRelease(kind: number, pubkey: string, dTag: string, 
   await savedVersionService.releaseDeleted(addr, deletedAt);
 }
 
+/**
+ * A release that its author now keeps on another relay gets no newer version
+ * here that would replace its search doc: the kind 5 names the old version by
+ * its event id. Returns the ids that were the sender's.
+ */
+async function dropMusicVersions(deletion: NostrEvent, ids: string[]): Promise<string[]> {
+  // Most kind 5s take back a like, and say which kinds they delete.
+  const kinds = deletion.tags.filter((t) => t[0] === "k").map((t) => t[1]);
+  const dropped: string[] = [];
+  for (const [kind, index] of [["31683", "tracks"], ["33123", "albums"]] as const) {
+    if (kinds.length > 0 && !kinds.includes(kind)) continue;
+    for (const id of ids) {
+      try {
+        const doc = await getMeilisearchClient().index(index).getDocument<MusicDoc>(id);
+        if (doc.pubkey !== deletion.pubkey) continue;
+        await inAddressOrder(doc.addressable_id as string, () => dropMusicDocs(index, [doc]));
+        dropped.push(id);
+      } catch (err) {
+        // No such document, or no release of this kind yet.
+        if (/_not_found$/.test((err as { cause?: { code?: string } }).cause?.code ?? "")) continue;
+        console.error(`[ingester] Failed to delete a version from ${index}:`, (err as Error).message);
+        recordIngestError(deletion.kind, "search_index");
+      }
+    }
+  }
+  return dropped;
+}
+
 async function processDeletion(event: NostrEvent) {
   const ms = getMeilisearchClient();
 
@@ -1318,6 +1346,7 @@ async function processDeletion(event: NostrEvent) {
       // doc may not exist
     }
   }
+  for (const id of await dropMusicVersions(event, eventTargets.map((t) => t[1]))) deletedIds.add(id);
 
   await clearDeletedEventReferences(event, [...deletedIds], [...recordedIds]);
 }
