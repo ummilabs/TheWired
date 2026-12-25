@@ -171,7 +171,7 @@ describe("a link while something typed could be lost", () => {
     await linkArrives();
     answer("Open the link");
     await waitFor(() => expect(page.path).toBe(`/note/${NOTE}`));
-    expect(question()).toBeNull();
+    await waitFor(() => expect(question()).toBeNull());
   });
 
   it("asks over a note that is being written, until it is empty again", async () => {

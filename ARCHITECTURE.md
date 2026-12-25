@@ -1190,7 +1190,7 @@ A pseudo-space rendered at the top of the sidebar (UI label "Feed") that aggrega
 - Subscribes on `read` relays only (reads follow pubkeys, not an NIP-29 group); the follow list is chunked into ≤500-author filters (`chunkAuthorsFilter`) so large lists aren't truncated
 - Event pipeline indexes into `__friends_feed__:notes|media|articles`; kind:6 reposts index into `:notes` (Feed-only — no space route contains kind 6)
 - Cross-indexes notes with media URLs into the media feed
-- Uses the same pagination + keep-alive panel infrastructure as real spaces
+- Uses the same pagination + keep-alive panel infrastructure as real spaces. How far a feed is loaded is kept per relay and per filter (`lib/nostr/feedPager.ts`), moved only by answers to the feed's own requests; while there is more, the list ends at `feed.meta[key].loadedTo`, so a selector for a new feed has to cut there. Profile tabs work the same way
 - `useSpace` has `FRIENDS_FEED_ID` branches in `selectSpace`, `selectChannel`, `resolveActiveChannel`
 - **Visibility filtering** happens at the selector layer, so an unmute shows events again at once: the space selectors leave out what the mute list (kind:10000) hides, through the one check the whole app uses (`lib/content/muted.ts`), and `features/friends/friendsFeedSelectors.ts` downstream of them leaves out the local-only "hidden accounts", in all three channels
 - **Per-account prefs** (`feedPrefsSlice`, persisted via `userStateStore` key `feed_prefs`): show replies, show reposts (adds kind:6 to the live sub via `getFriendsFeedKinds`), hidden accounts; managed from the gear dropdown in the feed toolbar (`FeedPrefsButton`/`FeedPrefsPanel`), which also edits muted words, hashtags, accounts and threads (`setMuted` in `features/mutes/`: the newest list on the relays is changed, never rebuilt)
@@ -1675,6 +1675,7 @@ aiConversationStore.ts (IndexedDB v2: aiConversations + aiMessages, per-account)
 |------|---------|
 | `client/src/lib/nostr/relayManager.ts` | Core multi-relay WebSocket manager. Singleton. |
 | `client/src/lib/nostr/subscriptionManager.ts` | REQ/CLOSE/EOSE lifecycle, filter construction, dedup integration. |
+| `client/src/lib/nostr/feedPager.ts` + `feedPosition.ts` | "Load more" for feeds and profile tabs: how far each relay has answered each filter, and where the list ends. |
 | `client/src/lib/nostr/eventPipeline.ts` | Entry point + default pipeline instance. Import the pipeline from here. |
 | `client/src/lib/nostr/pipeline/` | The pipeline's stages: `ingest.ts` (dedup → validate → verify → dispatch), `batching.ts`, `indexEvent.ts` (the kind switch), `deletionIndex.ts`, `modDeleteIndex.ts`, `spaceFeeds.ts`, `giftWrapHandler.ts` / `friendWraps.ts` / `callWraps.ts` (DMs, friends, calls), `createEventPipeline.ts`. |
 | `client/src/lib/nostr/loginFlow.ts` | Entry point for the login path (`getSigner`, `performLogin`, `tryRestoreSession`, `switchAccount`, `performCleanup`, `performLogout`). |

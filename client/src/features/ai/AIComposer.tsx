@@ -89,7 +89,7 @@ export function AIComposer({
         {!hasProviders && (
           <button
             onClick={() => navigate("/settings?tab=ai")}
-            className="mb-1.5 text-xs text-primary light:text-primary-soft hover:underline"
+            className="mb-1.5 text-xs text-primary hover:underline"
           >
             Add a provider in Settings → AI
           </button>

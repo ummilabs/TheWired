@@ -11,7 +11,7 @@ interface AppLinkProps {
   children?: ReactNode;
 }
 
-const LINK_CLASS = "text-primary light:text-primary-soft hover:underline break-all";
+const LINK_CLASS = "text-primary hover:underline break-all";
 
 /**
  * A link to the platform's own web host (a profile, a space, music) that a

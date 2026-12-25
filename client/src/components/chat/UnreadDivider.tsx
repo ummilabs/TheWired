@@ -27,7 +27,7 @@ export const UnreadDivider = forwardRef<HTMLDivElement, UnreadDividerProps>(
         className={`flex items-center gap-3 px-5 py-1.5 transition-opacity duration-500 ${fading ? "opacity-0" : "opacity-100"}`}
       >
         <div className="h-px flex-1 bg-primary/40" />
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-primary/70">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-primary/70 light:text-primary-soft">
           New messages
         </span>
         <div className="h-px flex-1 bg-primary/40" />

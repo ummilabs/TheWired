@@ -161,9 +161,7 @@ function Toast({
   const handleFollowBack = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (notification.actionTarget) {
-      followUser(notification.actionTarget).catch((err) => {
-        console.error("[NotificationToast] Follow-back failed:", err);
-      });
+      void followUser(notification.actionTarget);
       // Acted on — safe to remove everywhere
       dispatch(removeNotification(notification.id));
     }

@@ -11,7 +11,7 @@ import { createLogger } from "../debug/logger";
 const log = createLogger("relay");
 
 /** Internal callback that includes the subscription ID for routing */
-type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string) => void;
+type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string, live: boolean) => void;
 
 /** Default subscription cap per relay if NIP-11 doesn't specify one.
  *  Sized for users in many spaces: bg chat sub per joined space + a handful of
@@ -42,6 +42,10 @@ const ANSWERED = 5;
  *  parking a sub, that acknowledgement is ignored instead of being read as the
  *  relay dropping the sub. */
 const PARK_ACK_WINDOW_MS = 10_000;
+
+/** Posts of one answer we keep until its EOSE. Whatever a feed misses for that it
+ *  gets with the next page. */
+const MAX_ANSWER = 2_000;
 
 /** Wedge-safety: if a challenged relay never completes AUTH (signer offline, or
  *  no OK), release held REQs and events after this long so they don't hang
@@ -132,6 +136,9 @@ export class RelayConnection {
   /** Subs whose REQ is live on the CURRENT socket (cleared when it closes) →
    *  how many were live, this one included, when it was sent. */
   private onWire = new Map<string, number>();
+  /** What the relay has sent for a REQ so far, from the moment it goes out (or
+   *  goes out again) until EOSE. What comes after that is new. */
+  private answers = new Map<string, NostrEvent[]>();
   /** Waiting subs that had a slot and gave it up (already CLOSEd on the wire).
    *  They wait at the head of their rank and are re-sent when a slot frees. */
   private parked = new Set<string>();
@@ -350,6 +357,7 @@ export class RelayConnection {
       this.reqGate = "open";
       this.heldReqs.clear();
       this.onWire.clear();
+      this.answers.clear();
       this.lastAuthEventId = null;
       this.unanswered.clear();
       this.settleAwaiting(false);
@@ -446,6 +454,7 @@ export class RelayConnection {
     this.reqSent.clear();
     this.eoseReceived.clear();
     this.onWire.clear();
+    this.answers.clear();
     this.parked.clear();
     this.lent.clear();
     this.parkAcks.clear();
@@ -497,6 +506,7 @@ export class RelayConnection {
       this.heldReqs.delete(subId);
       this.clearReqRetry(subId);
       this.reqSent.add(subId);
+      this.answers.set(subId, []);
       this.onWire.set(subId, this.onWire.size + (this.onWire.has(subId) ? 0 : 1));
     }
   }
@@ -890,7 +900,7 @@ export class RelayConnection {
   private forget(subId: string): void {
     for (const tracked of [
       this.subscriptions, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
-      this.onWire, this.parkAcks, this.parked, this.lent,
+      this.onWire, this.answers, this.parkAcks, this.parked, this.lent,
       this.heldReqs, // so that opening the AUTH gate does not resurrect it
     ]) tracked.delete(subId);
     this.clearReqRetry(subId);
@@ -946,13 +956,17 @@ export class RelayConnection {
     switch (msg[0]) {
       case "EVENT": {
         this.eventCount++;
-        this.onEvent?.(msg[1], msg[2], this.url);
+        const answer = this.answers.get(msg[1]);
+        if (answer && answer.length < MAX_ANSWER) answer.push(msg[2]);
+        this.onEvent?.(msg[1], msg[2], this.url, !answer);
         break;
       }
       case "EOSE": {
         if (this.subscriptions.has(msg[1])) this.eoseReceived.add(msg[1]);
         this.closedRetries.delete(msg[1]); // succeeded — reset any retry counter
-        this.onEOSE?.(msg[1], this.url);
+        const answer = this.answers.get(msg[1]);
+        this.answers.delete(msg[1]);
+        this.onEOSE?.(msg[1], this.url, answer);
         // An answered lookup may hand its slot on.
         this.settle();
         break;

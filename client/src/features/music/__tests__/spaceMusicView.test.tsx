@@ -16,12 +16,7 @@ import type { MusicAlbum, MusicTrack } from "@/types/music";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
 
-vi.mock("@/lib/nostr/groupSubscriptions", () => ({
-  refreshSpaceFeed: vi.fn(),
-  loadMoreSpaceFeed: vi.fn(),
-  refreshFriendsFeed: vi.fn(),
-  loadMoreFriendsFeed: vi.fn(),
-}));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ enterFriendsFeed: vi.fn(), switchSpaceChannel: vi.fn() }));
 vi.mock("@/lib/nostr/subscriptionManager", () => ({
   subscriptionManager: { subscribe: vi.fn(), subscribeOnce: vi.fn(async () => ({ reason: "all-eose" })), close: vi.fn() },
 }));

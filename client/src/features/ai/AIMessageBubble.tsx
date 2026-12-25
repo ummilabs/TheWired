@@ -125,7 +125,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
                 notice && (
                   <div
                     key={notice}
-                    className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}
+                    className={cn("flex items-center gap-1.5 text-xs text-amber-400/90 light:text-amber-400", text && "mt-2")}
                   >
                     <AlertTriangle size={13} className="shrink-0" />
                     <span>{notice}</span>
@@ -234,7 +234,7 @@ function MessageFooter({
 
   return (
     <>
-      <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
+      <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 light:opacity-100 transition-opacity group-hover:opacity-100">
         <span className="tabular-nums" title="When this reply was generated">
           {time}
         </span>

@@ -65,7 +65,7 @@ export function NoteTrackCard({
                 maxLength={200}
                 aria-label="Track title"
                 className={`w-full bg-transparent text-sm font-medium text-heading placeholder:text-muted focus:outline-none ${
-                  d.title.trim() ? "" : "placeholder:text-red-400/80"
+                  d.title.trim() ? "" : "placeholder:text-red-400/80 light:placeholder:text-red-400"
                 }`}
               />
               <p className="flex items-center gap-1 truncate text-[11px] tabular-nums text-muted">

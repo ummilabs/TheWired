@@ -299,35 +299,78 @@ never dropping a relay the user chose.
 
 ### 5. "Load more" on accounts with many joined spaces (SHIPPED)
 
-The pagination REQ from `loadMoreSpaceFeed` was an ordinary subscription. When
-an account's standing subs filled a relay's cap, the REQ went to the back of
-`deferredSubs`, nothing was sent, and the button spun for the 30 s timeout and
-then silently went back to "Load more".
+The REQ behind "Load more" was an ordinary subscription. When an account's
+standing subs filled a relay's cap, the REQ went to the back of `deferredSubs`,
+nothing was sent, and the button spun for the 30 s timeout and then silently went
+back to "Load more".
 
 **Shipped:**
-- **"Load more" is the top class** (`page`; `groupSubscriptions.ts`,
-  `fetchPage`, and older notes on the profile page), so on a full relay it takes
-  a slot from a lookup or a background sub and gives it back once that relay has
-  answered, however long the others take. The
-  classes and who yields to whom are in #8. Refreshes (including the automatic
+- **"Load more" is the top class** (`page`; `feedPager.ts`, for feeds and for the
+  profile page), so on a full relay it takes a slot from a lookup or a background
+  sub and gives it back once that relay has answered, however long the others take.
+  The classes and who yields to whom are in #8. Refreshes (including the automatic
   first fetch of a feed) rank as the view on screen, one below, so they cannot
   crowd it out.
-- **Error and retry.** `subscribeOnce` now reports how many relays the REQ was
-  actually written to. If no read relay is connected (after a 4 s grace for a
-  reconnect) or the request never left the client, the feed shows "Couldn't
-  reach a relay to load more." with a Retry button; a request that was sent
-  but not answered in time shows "The relays took too long to answer." State
-  lives in `feed.meta[contextId].loadMoreError`.
+- **Error and retry.** If the relays the list waits for are not connected (after
+  a 4 s grace for a reconnect), the feed shows "Couldn't reach a relay to load
+  more." with a Retry button; if they are and did not answer in time, it shows
+  "The relays took too long to answer." State lives in
+  `feed.meta[contextId].loadMoreError`.
 
 **Trade-off:** the parked sub misses live events while it is closed. It is
 re-sent with its original filters, so stored events inside its `since`/`limit`
 window come back; a sub that only wants events newer than "now" can miss what
 arrived in that gap.
 
-**Not covered:** a feed with more authors than one REQ may carry (1,800) is
-asked for in several, and "load more" then moves on from the oldest note of the
-whole page. If one of those REQs was cut off by its limit while another reached
-further back, the notes between are skipped.
+#### It also left posts out (SHIPPED)
+
+A feed had one position for all relays: the oldest post it had. "Load more" asked
+every relay for what is older than that. A small relay with ten posts from three
+years put the position three years back, and everything the other relays held in
+between was skipped. The same happened between the filters of one request, and any
+event that reached the app moved the position: a profile visit, a quoted old note,
+a Discover result. "Refresh" went on from the newest one in the same way. With one
+relay that holds 200 posts and one that holds ten old ones, a reader could reach
+40 of the 210.
+
+**Shipped** (`feedPager.ts`, `feedPosition.ts`):
+- **One position per relay and filter**, moved only by that relay's own answers to
+  the feed's own requests. They are read where the subscription receives them,
+  before duplicates are dropped.
+- **The list ends where it is complete** (`feed.meta[contextId].loadedTo`) while
+  there is more to load. Older posts may be in the store already; they show when
+  the reader gets there, so a new page always appears below.
+- **The end is an empty answer from every relay.** A short one proves nothing,
+  because relays have limits of their own. A silent relay is not at its end: the
+  message and Retry stay, a second try goes on without it, and its posts are filled
+  in when it is back. Only a relay that has been down since before the feed was
+  opened is not waited for, or a dead one would hold every feed. What it has is
+  filled in too, once it is back.
+- **A refresh, a reconnect or coming back to a channel** asks for the newest posts
+  again and closes the gap to what was loaded before. An answer that does not say
+  what is new (only posts dated far ahead, a group of authors that got nothing next
+  to a busy one) is asked for again. If the relay goes silent before the gap is
+  closed, the message shows.
+- **A changed request** (somebody followed, reposts switched on) starts every relay
+  at the top and brings it down to where the list ended, so the change is filled in
+  there too.
+- **What was not asked for, or is not what its signature says, counts as not sent.**
+  A relay that lies spoils only its own position.
+- Feed indexes keep the newest 2,000 posts by date. They kept the 500 that arrived
+  last, so a long feed lost its newest ones.
+
+**Not covered:**
+- Beyond 2,000 posts in one list, "Load more" brings nothing visible.
+- A second that holds more posts than a relay hands out at a time cannot be paged
+  through. The rest of it is lost, the feed goes on below.
+- A post that reaches a relay late, with an old date, while the app is offline is
+  not found by a refresh if the list was already loaded past that date.
+- A relay that refuses reads for good never proves that it is at its end, so "Load
+  more" stays.
+- `longform.global`, which the articles on a profile are read from, still keeps the
+  500 that arrived last, over all authors.
+- The music channel shows what it has and has no end line: the reader picks the
+  order of that list.
 
 ### 6. Media-feed video thumbnails — re-seek caching (SHIPPED, with residual)
 
@@ -582,7 +625,8 @@ If/when the transport layer is refactored, these seams from the perf work are
    `subscriptionManager.subscribe/close` + `relayManager.onReconnect/
    closeSubscription`, and map cleanly to `req()` + `AbortSignal` (abort = close):
    - `engagementCollector.ts` (`EngagementWindow` — open/close per scroll chunk; the poster child for AbortSignal)
-   - `groupSubscriptions.ts` (host-relay bg chat subs, per-channel subs, pagination)
+   - `groupSubscriptions.ts` (host-relay bg chat subs, per-channel subs)
+   - `feedPager.ts` (feeds and profile tabs: the live subs and "Load more")
    - `useProfileNotes.ts` `useAuthorWriteRelays` (one-shot NIP-65 lookup)
    - `profileCache.ts` `relayFetch` (batched kind:0)
 

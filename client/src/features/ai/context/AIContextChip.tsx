@@ -40,7 +40,7 @@ export function AIContextChip({
     >
       <Icon size={14} className="shrink-0 text-primary-soft" />
       <span className="flex min-w-0 flex-col leading-tight">
-        <span className="truncate text-[10px] font-medium uppercase tracking-wide text-primary-soft/80">
+        <span className="truncate text-[10px] font-medium uppercase tracking-wide text-primary-soft/80 light:text-primary-soft">
           {label}
         </span>
         {preview && (

@@ -112,7 +112,7 @@ export const TrackCard = memo(function TrackCard({
                   className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white/85 backdrop-blur-sm hover:text-white"
                   title={saved ? "Remove from Library" : "Add to Library"}
                 >
-                  {saved ? <Check size={14} className="text-green-400" /> : <Plus size={14} />}
+                  {saved ? <Check size={14} className="on-scrim text-green-400" /> : <Plus size={14} />}
                 </button>
                 <button
                   onClick={(e) => {
@@ -125,7 +125,7 @@ export const TrackCard = memo(function TrackCard({
                 >
                   <Heart
                     size={14}
-                    className={favorited ? "fill-red-500 text-red-500" : ""}
+                    className={favorited ? "on-scrim fill-red-500 text-red-500" : ""}
                   />
                 </button>
               </>

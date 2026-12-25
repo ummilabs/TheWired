@@ -267,7 +267,7 @@ function InlineReplyPreview({ eventId, onJump }: { eventId: string; onJump?: (ev
       className="mb-1 flex items-center gap-1.5 text-[11px] text-muted overflow-hidden cursor-pointer hover:bg-surface-hover rounded px-1 -ml-1 py-0.5 transition-colors"
     >
       <div className="h-3 w-0.5 shrink-0 rounded-full bg-primary/50" />
-      <span className="font-medium text-primary-soft/70 shrink-0">{name}</span>
+      <span className="font-medium text-primary-soft/70 light:text-primary-soft shrink-0">{name}</span>
       <span className="truncate">{preview}</span>
     </button>
   );

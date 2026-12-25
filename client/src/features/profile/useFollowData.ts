@@ -2,7 +2,7 @@ import { useEffect, useState, useRef } from "react";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { buildFollowersFilter } from "../../lib/nostr/filterBuilder";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
-import { isTrustedList } from "../../lib/nostr/ownLists";
+import { isTrustedList } from "../../lib/nostr/trustedList";
 import { EVENT_KINDS } from "../../types/nostr";
 
 export function useFollowData(pubkey: string, fetchFollowers = false) {

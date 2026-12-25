@@ -786,7 +786,7 @@ function CreateSpaceModalInner({
                 );
               })}
             </div>
-            <p className="mt-2 text-[11px] text-muted/70">
+            <p className="mt-2 text-[11px] text-muted/70 light:text-muted">
               Custom names, categories, voice/video, and multiple chats can be added after creation.
             </p>
           </div>
@@ -855,7 +855,7 @@ function CreateSpaceModalInner({
               )}
 
               {feedPubkeys.length === 0 && (
-                <p className="text-[11px] text-muted/60 italic">
+                <p className="text-[11px] text-muted/60 light:text-muted italic">
                   No feed sources added yet
                 </p>
               )}

@@ -43,6 +43,6 @@ export async function blockAccount(pubkey: string): Promise<void> {
   // Saving can take a while. The follows are those of whoever is signed in now.
   const now = store.getState().identity;
   if (saved && now.pubkey === me && now.followList.includes(pubkey)) {
-    await unfollowUser(pubkey).catch(() => {}); // it rolled itself back
+    await unfollowUser(pubkey); // it tells the person itself if that fails
   }
 }

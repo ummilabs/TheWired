@@ -39,7 +39,8 @@ async function sync(pubkey: string, kind: number): Promise<NostrEvent | null> {
     const tx = (await getDB()).transaction("user_state", "readwrite");
     const kept = (await tx.store.get(key))?.data as NostrEvent | undefined;
     const known = newest.get(key);
-    if (kept?.kind === kind && (!known || isNewerEvent(kept, known)) && isOwn(kept, pubkey)) {
+    // One that is dated ahead was kept while this computer's clock was wrong.
+    if (kept?.kind === kind && !isAhead(kept) && (!known || isNewerEvent(kept, known)) && isOwn(kept, pubkey)) {
       newest.set(key, kept);
     } else if (known && known.id !== kept?.id && !isAhead(known) && getActivePubkey() === pubkey) {
       // Not one from the future: a change is dated after the copy it replaces,

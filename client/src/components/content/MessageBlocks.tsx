@@ -124,7 +124,7 @@ function MaskedLink({ link, render }: { link: Extract<ContentSegment, { type: "l
         title={link.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-primary light:text-primary-soft hover:underline"
+        className="text-primary hover:underline"
       >
         {label}
       </a>

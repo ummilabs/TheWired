@@ -1,7 +1,14 @@
 import type { MuteEntry } from "@/store/slices/identitySlice";
-import { getUserState } from "@/lib/db/userStateStore";
+import { saveUserState } from "@/lib/db/userStateStore";
 import { muteOfTag, sameMute } from "@/lib/nostr/muteList";
-import { ListNotSaved, changeOwnList, refuseIfUnknown, type ListContent } from "@/lib/nostr/ownListWrite";
+import {
+  changeOwnList,
+  keptEntries,
+  ListNotSaved,
+  whileSignedIn,
+  type ListContent,
+  type Reading,
+} from "@/lib/nostr/ownListRelays";
 import { EVENT_KINDS } from "@/types/nostr";
 import { adoptMuteList } from "./adoptMuteList";
 import { openPrivateHalf, sealPrivateHalf } from "./privateHalf";
@@ -11,7 +18,7 @@ import { openPrivateHalf, sealPrivateHalf } from "./privateHalf";
  * missing from the newest list as an unblock, so one entry changes and the
  * rest stays exactly as it was: the encrypted half, tags this app does not
  * know, relay hints, the order. How the newest copy is found:
- * `lib/nostr/ownListWrite`.
+ * `lib/nostr/ownListRelays`.
  */
 
 const TAG_OF: Record<MuteEntry["type"], string> = { pubkey: "p", tag: "t", word: "word", event: "e" };
@@ -25,49 +32,48 @@ function isFor(entry: MuteEntry): (tag: string[]) => boolean {
   };
 }
 
-/** The list when none was found. */
-async function firstList(pubkey: string, silent: string[]): Promise<ListContent> {
-  refuseIfUnknown(silent);
-  // An earlier version of the app kept the entries it had read, but not the
-  // list they came from: this change must not lose them.
-  const kept = (await getUserState<MuteEntry[]>("mute_list")) ?? [];
+async function firstList(pubkey: string, reading: Reading): Promise<ListContent> {
+  const kept = await keptEntries<MuteEntry>(pubkey, "mute_list", reading);
+  const hidden = kept.filter((m) => m.private).map(tagOf);
   return {
     tags: kept.filter((m) => !m.private).map(tagOf),
-    content: await sealPrivateHalf(pubkey, kept.filter((m) => m.private).map(tagOf)),
+    content: await whileSignedIn(pubkey, sealPrivateHalf(pubkey, hidden)),
   };
 }
 
-/** `list` with `entry` added or taken out; null when it already reads that way. */
+/** `list` with `entry` added or taken out. */
 async function changed(
   pubkey: string,
   { tags, content }: ListContent,
   entry: MuteEntry,
   on: boolean,
-): Promise<ListContent | null> {
+): Promise<ListContent> {
   const hit = isFor(entry);
-  const hidden = await openPrivateHalf(pubkey, content);
+  const hidden = await whileSignedIn(pubkey, openPrivateHalf(pubkey, content));
   if (on) {
     // Muted in private already: adding it here would make it public.
-    if (tags.some(hit) || hidden?.some(hit)) return null;
-    return { tags: [...tags, tagOf(entry)], content };
+    const isListed = tags.some(hit) || hidden?.some(hit);
+    return { tags: isListed ? tags : [...tags, tagOf(entry)], content };
   }
   const rest = tags.filter((tag) => !hit(tag));
   if (hidden?.some(hit)) {
-    return { tags: rest, content: await sealPrivateHalf(pubkey, hidden.filter((tag) => !hit(tag))) };
+    const left = hidden.filter((tag) => !hit(tag));
+    return { tags: rest, content: await whileSignedIn(pubkey, sealPrivateHalf(pubkey, left)) };
   }
-  if (rest.length < tags.length) return { tags: rest, content };
-  if (hidden) return null;
+  if (hidden || rest.length < tags.length) return { tags: rest, content };
   throw new ListNotSaved("This is in the private part of your list, which your signer could not open.");
 }
 
 /** Save one mute or unmute. Rejects when nothing was published. */
-export function writeMute(pubkey: string, entry: MuteEntry, on: boolean): Promise<void> {
-  return changeOwnList({
+export async function writeMute(pubkey: string, entry: MuteEntry, on: boolean): Promise<void> {
+  const list = await changeOwnList({
     pubkey,
     kind: EVENT_KINDS.MUTE_LIST,
     needsOwnRelay: true,
     protectsPerson: true,
-    change: async (base, silent) => changed(pubkey, base ?? (await firstList(pubkey, silent)), entry, on),
-    adopt: (list) => adoptMuteList(list, true),
+    change: async (base, reading) => changed(pubkey, base ?? (await firstList(pubkey, reading)), entry, on),
+    adopt: (newest) => adoptMuteList(newest, true),
   });
+  // There is no list, and nothing is left of what an earlier version had kept.
+  if (!list) await saveUserState("mute_list", []);
 }

@@ -773,20 +773,6 @@ describe("relayManager — user-initiated requests get through a saturated cap",
     const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: "page" });
     expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 0, sent: 0, sentUrls: [] });
   });
-
-  it("waitForReadRelay: true at once when connected, true when one connects in time, false otherwise", async () => {
-    const none = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(1000);
-    await expect(none).resolves.toBe(false);
-
-    relayManager.connect(HOST);
-    const later = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(300);
-    lastSocket(HOST).open();
-    await expect(later).resolves.toBe(true);
-
-    await expect(relayManager.waitForReadRelay(1000)).resolves.toBe(true);
-  });
 });
 
 describe("relayManager — the app relay is left alone (sticky-contract regressions)", () => {
