@@ -95,7 +95,7 @@ inline where they changed the design.
 - `context/aiContext.ts` — builders (`buildNote/Thread/Profile/DMConversation/DMMessage/Space/Channel/SelectionContext`) read live Redux, drop muted authors, clamp; `frameUntrustedBlock`/`frameUntrustedContext` wrap snapshots as data (used by `streamRunner.buildEngineMessages` before the user's text). `context/sendToAI.ts` (sidebarMode "ai" + clear active conv + stage context, no premature empty chats) + `context/useAskAI.ts` (+ navigate). `context/AIContextChip.tsx`.
 - Composer seeds the instruction + shows a dismissible chip; the user bubble shows the chip in history (`AIMessageBubble`). `sendUserMessage(id, text, context?)` attaches it; only the final assistant message yields artifacts.
 - **Surfaces wired:** `dm/DMMessageContextMenu`, `dm/DMConversationContextMenu`, `chat/ChatMessageContextMenu`, `spaces/notes/NoteActionBar` (+ parents `spaces/NotesFeed`, `profile/NoteCard`), `profile/UserPopoverCard`, `profile/ProfilePage` (overflow), `spaces/SpaceContextMenu` ("Catch me up"), `spaces/ChannelContextMenu` ("Summarize channel"), `profile/NoteThreadPage` (the whole thread, on the root note's action bar).
-- **Not offered in an encrypted space.** Every context builder takes the event or the space id, so that it can refuse. Never give one bare text: a decrypted message looks like any other. A control is shown only where the builder would not refuse: through `useCanAskAI(event or space id)`, or because the builder gave something (`chat/ChatMessageContextMenu`).
+- **Not offered in an encrypted space.** Every context builder takes the event or the space id, so that it can refuse. Never give one bare text: a decrypted message looks like any other. A control is shown only where the builder would not refuse, through `useCanAskAI(event or space id)`.
 - **Direct messages go to a model on another computer only after a yes.** The question belongs to the sending: `clearToSend` (`engine/sendCheck.ts`) looks at the messages that each request of a turn carries, at the provider and at the model. So it does not matter how a chat about them came to that model: picked in the composer, an old chat, a chat that was switched. It is asked once per provider while the account is signed in (`context/dmConsent.ts`). After a no nothing leaves, and the chat says how to go on. "Regenerate" and "Edit and send again" ask before they take messages away. The dialog is mounted in `AIProvider`; logging out ends an open question as a no.
 - **Where a model runs is decided by provider and model**, not by the address alone (`runsHere` in `engine/tiers.ts`). An address on the same network is another computer. So is a model that Ollama passes on to its servers: `/api/tags` gives it a `remote_host`, or its name ends in `:cloud` or `-cloud`. The app does not choose such a model by itself while one that runs here is listed. It knows only what an engine tells: LM Studio can list models that run on the person's other devices (LM Link), and its API does not say which.
 - **Chip preview:** `AIContext.preview` shows the actual content (truncated; image-only URLs → `🖼 image`) with the category as a caption; chips render content, not just a category label.
@@ -301,8 +301,9 @@ anything but `https` enters that scope.
 - **Where to.** This computer and nowhere else. The command has no host argument, and `localhost` is
   answered inside the app (`127.0.0.1` and `::1`): no DNS, no hosts file, no proxy. A redirect is not
   followed.
-- **What is asked.** `GET /api/tags` (how Ollama is recognised), `GET /v1/models`,
-  `POST /v1/chat/completions`. The URL is built from this table; the page's own path never gets into it.
+- **What is asked.** `GET /api/tags` (how Ollama is recognised, and which of its models run elsewhere),
+  `GET /v1/models`, `POST /v1/chat/completions`. The URL is built from this table; the page's own path
+  never gets into it.
 - **What goes along.** No header from the page, no cookie, no key. A chat's body is one line of JSON,
   at most 8 MiB, with the fields the app sends and no other, text as the content of a message and
   functions as tools. Both sides are tested against one example (`__tests__/chatRequest.json`): a
@@ -358,12 +359,12 @@ What the page may reach without this command is decided by the content policy, n
 ### Checked in a built app
 A non-dev build on macOS (page served by the app on its own origin, release content policy and
 permissions) with a stand-in for Ollama on port 11434. The HTTP plugin is refused, as before. Over IPC:
-detect, list, test connection, a streamed chat, Stop (the engine sees the hang-up) and an engine that
-refuses tools. Another route, a path with a host in it, two lines of body, a program that is no engine,
-a closed port and a 17th port are refused. An engine that allows no web page answers the command and
-not the page's own `fetch`. `ipcFetch.ts` was made simpler after that, and checked again on its own in
-WebKit, with a scripted native side. **Not exercised:** a real Ollama or LM Studio in a release build,
-Linux, Windows.
+detect, list, test connection, a streamed chat, Stop (the engine sees the hang-up), an engine that
+refuses tools and one that breaks off in the middle of an answer. Another route, a path with a host in
+it, two lines of body, a field the app does not send, content that is not text, a tool that is no
+function, a program that is no engine, a closed port and a 17th port are refused. **Not exercised:** a
+real Ollama or LM Studio in a release build, and the app itself on Linux and Windows. The tests of the
+command run on both.
 
 ---
 
