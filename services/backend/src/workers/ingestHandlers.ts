@@ -26,6 +26,7 @@ import {
 } from "../lib/notifications/planNotifications.js";
 import { capLine, mentionedInContent, UNKNOWN_NAME } from "../lib/notifications/notePreview.js";
 import { watchedBy } from "../db/schema/notifications.js";
+import { musicService } from "../services/musicService.js";
 import { revisionService } from "../services/revisionService.js";
 import { proposalService } from "../services/proposalService.js";
 import { savedVersionService, addressableIdOf as savedVersionAddress } from "../services/savedVersionService.js";
@@ -1195,6 +1196,25 @@ async function clearDeletedEventReferences(deletion: NostrEvent, proven: string[
   }
 }
 
+/**
+ * What is stored under a deleted release's address goes with it. When the
+ * release was published again after this deletion, its address is in use: then
+ * only what dates from before the deletion goes. An old kind 5 can arrive again
+ * at any time, and must not take the new release's history with it.
+ */
+async function forgetDeletedRelease(kind: number, pubkey: string, dTag: string, deletedAt: number) {
+  const addr = `${kind}:${pubkey}:${dTag}`;
+  const live = (await db.execute(
+    sql`SELECT 1 FROM relay.events
+        WHERE kind = ${kind} AND pubkey = ${pubkey}
+          AND tags @> ${JSON.stringify([["d", dTag]])}::jsonb
+        LIMIT 1`,
+  )) as unknown[];
+  if (live.length === 0) return musicService.forgetRelease(addr);
+  await revisionService.deleteRevisions(addr, deletedAt);
+  await savedVersionService.releaseDeleted(addr, deletedAt);
+}
+
 async function processDeletion(event: NostrEvent) {
   const ms = getMeilisearchClient();
 
@@ -1210,6 +1230,7 @@ async function processDeletion(event: NostrEvent) {
   const recordedIds = new Set<string>();
   // d-tags of the deleted addresses whose events live in the `events` index.
   const searchableAddresses = new Map<number, Set<string>>();
+  const proposalAddresses: string[] = [];
 
   // A kind 5 may name many targets; each costs database and search calls,
   // so only the first MAX_DELETION_TARGETS of each sort are acted on. Only
@@ -1250,19 +1271,16 @@ async function processDeletion(event: NostrEvent) {
         console.error(`[ingester] Failed to delete ${index} from Meilisearch:`, err);
         recordIngestError(event.kind, "search_index");
       }
+      try {
+        await forgetDeletedRelease(kind, addrPubkey, dTag, event.created_at);
+      } catch (err) {
+        console.error("[ingester] Failed to clear a deleted release's data:", (err as Error).message);
+        recordIngestError(event.kind, "deletion");
+      }
+    } else if (kind === 31685) {
+      proposalAddresses.push(addr);
     } else if (kind >= 30000 && kind < 40000 && SEARCHABLE_KINDS.includes(kind)) {
       searchableAddresses.set(kind, (searchableAddresses.get(kind) ?? new Set()).add(dTag));
-    }
-
-    try {
-      await revisionService.deleteRevisions(addr);
-    } catch {
-      /* non-fatal */
-    }
-    try {
-      await db.execute(sql`DELETE FROM app.saved_album_versions WHERE addressable_id = ${addr}`);
-    } catch {
-      /* non-fatal */
     }
   }
 
@@ -1276,7 +1294,22 @@ async function processDeletion(event: NostrEvent) {
     }
   }
 
-  for (const tag of event.tags.filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? "")).slice(0, MAX_DELETION_TARGETS)) {
+  const eventTargets = event.tags
+    .filter((t) => t[0] === "e" && HEX64_RE.test(t[1] ?? ""))
+    .slice(0, MAX_DELETION_TARGETS);
+
+  try {
+    await proposalService.withdraw(
+      event.pubkey,
+      { addresses: proposalAddresses, eventIds: eventTargets.map((t) => t[1]) },
+      event.created_at,
+    );
+  } catch (err) {
+    console.error("[ingester] Failed to withdraw deleted proposals:", (err as Error).message);
+    recordIngestError(event.kind, "proposal");
+  }
+
+  for (const tag of eventTargets) {
     const author = await deletionTargetAuthor(tag[1]);
     if (author === undefined && (await relayRecordedDeletion(tag[1], event.pubkey))) recordedIds.add(tag[1]);
     if (author !== event.pubkey) continue;

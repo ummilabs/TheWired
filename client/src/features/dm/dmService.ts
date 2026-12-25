@@ -406,14 +406,14 @@ export async function sendDM(
 
 /**
  * Send an encrypted file message (kind 15). `meta` comes from
- * `encryptDMFile` + the Blossom upload; the caption (if any) follows as a
- * text reply to the file rumor.
+ * `encryptDMFile` + the Blossom upload. Answers with the anchor for a text
+ * that goes with the file, sent as a reply to it.
  */
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
-  opts: { caption?: string; replyTo?: { wrapId: string; rumorId?: string } } = {},
-): Promise<void> {
+  opts: { replyTo?: { wrapId: string; rumorId?: string } } = {},
+): Promise<{ wrapId: string; rumorId: string }> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
   const room = roomOf(conversationId);
@@ -452,10 +452,7 @@ export async function sendDMFile(
     }),
   );
   trackSend(target, r);
-
-  if (opts.caption && opts.caption.trim()) {
-    await sendDM(target, opts.caption.trim(), { wrapId: r.selfWrapId, rumorId: r.rumorId });
-  }
+  return { wrapId: r.selfWrapId, rumorId: r.rumorId };
 }
 
 /**

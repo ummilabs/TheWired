@@ -23,7 +23,7 @@ import {
   deleteSecret,
   nwcWalletsKey,
 } from "../../lib/nostr/secretStore";
-import { NwcClient, NwcError, parseNwcUri } from "../../lib/lightning/nwcClient";
+import { NwcClient, NwcError, parseNwcUri, type InvoiceState } from "../../lib/lightning/nwcClient";
 
 interface StoredWallet {
   id: string;
@@ -41,20 +41,36 @@ const uris = new Map<string, string>(); // id → URI (kept here, NEVER in Redux
 /** The account whose wallets these are. A new object for every login: work begun under an
  *  earlier one, of the same account too, can tell that its time is over. */
 let session: { readonly pubkey: string } | null = null;
-/** The read of the active account's saved wallets. */
+/** The read of the active account's saved wallets. Rejects when the keychain can't be read. */
 let loading: Promise<void> = Promise.resolve();
 
 const ACCOUNT_CHANGED = "The account changed. Connect the wallet again.";
 
-/** How a payment ended, as far as the wallet could be made to say. Paying again is safe
- *  after `failed`, and only then. */
+/** A wallet that was told to pay an invoice, and may have it still: what is known by now. */
+export interface Told {
+  walletId: string;
+  /** `failed`: not paid, by the wallet's word or by that of the person who looked there. */
+  state: "failed" | "unknown";
+  reason: string;
+  /** It is the person who said so. That holds without the wallet; its own word may have come
+   *  too early. */
+  seen?: boolean;
+  /** Whether the wallet says that it is still sending. "perhaps": it may only mean that the
+   *  invoice is open. */
+  sending?: boolean | "perhaps";
+  /** What it answered when it was told to pay, where that proves nothing by itself. */
+  said?: "paid" | "failed";
+  /** Until then (ms) it may still take up the request, which it never answered. */
+  openUntil?: number;
+  /** It was not the first request to pay this invoice. */
+  again?: boolean;
+}
+
+/** What came of a request to pay, or of a question about it. */
 export type PaymentResult =
-  | { state: "paid" }
-  | { state: "failed"; reason: string }
-  /** `refusal`: the wallet's own words, when it did answer, but in a way that leaves open
-   *  whether it paid. Hand it back to `checkPayment`.
-   *  `openUntil`: until then (ms) the wallet may still carry the payment out. */
-  | { state: "unknown"; reason: string; refusal?: string; openUntil?: number };
+  /** `refused`: the wallet did nothing, or never got the request. It does not have the invoice. */
+  | { state: "paid" | "refused"; reason: string }
+  | Told;
 
 async function loadConfig(pubkey: string): Promise<StoredConfig | null> {
   const raw = await getSecret(nwcWalletsKey(pubkey));
@@ -197,8 +213,18 @@ export async function addWallet(uri: string, label?: string): Promise<void> {
   if (!mine) throw new Error("Log in before connecting a wallet.");
   const trimmed = uri.trim();
   const parsed = parseNwcUri(trimmed); // throws on malformed
-  // Saving writes the whole list, so the one that is stored has to be known first.
-  await loading;
+  // Saving writes the whole list, so the one that is stored has to be known first. Where it
+  // could not be read, that is tried again: the keychain may be unlocked by now.
+  const read = loading;
+  await read
+    .catch(() => {
+      // Of two that wait here, the first reads for both.
+      if (session === mine && loading === read) loading = loadStoredWallets(mine);
+      return loading;
+    })
+    .catch(() => {
+      throw new Error("Your saved wallets can't be read. Unlock your keychain and try again.");
+    });
   if (session !== mine) throw new Error(ACCOUNT_CHANGED);
   const id = nanoid(8);
   const finalLabel = (label?.trim() || hostFromRelay(parsed.relayUrl)).slice(0, 60);
@@ -257,61 +283,118 @@ export async function refreshBalance(id: string): Promise<void> {
   if (client) await fetchBalance(id, client).catch(() => {}); // shown as the wallet's status
 }
 
-/** Pay an invoice from a specific wallet. Never rejects: see `PaymentResult`. */
+/** Said of an invoice that was paid before. */
+const ALREADY_PAID = /already[ _]?(been )?(paid|settled)/i;
+/** Said of a payment that has not ended. Then it is neither paid nor failed, whatever else
+ *  is in the message: Electrum's is "Invoice already paid or payment in progress". */
+const UNDER_WAY = /progress|pending|flight|transition/i;
+
+/** Pay an invoice from a specific wallet. `told`: who was told to pay it before.
+ *  Never rejects: see `PaymentResult`. */
 export async function payInvoice(
   walletId: string,
   invoice: string,
   amountMsat: number,
+  told: readonly Told[] = [],
 ): Promise<PaymentResult> {
+  const last = told.find((t) => t.walletId === walletId);
+  // That it did nothing this time does not tell what it did the last time.
+  const refused = (reason: string): PaymentResult =>
+    last ? { ...last, reason } : { state: "refused", reason };
   const client = clients.get(walletId);
-  if (!client) return { state: "failed", reason: "Selected wallet isn't connected." };
+  if (!client) return refused("Selected wallet isn't connected.");
+
+  const mine: Told = { walletId, state: "unknown", reason: "", again: told.length > 0 };
   try {
-    await client.payInvoice(invoice, amountMsat);
-    void refreshBalance(walletId);
-    return { state: "paid" };
+    const answer = await client.payInvoice(invoice, amountMsat);
+    if (answer === "proven") return paid(walletId);
+    if (answer === "claimed") mine.said = "paid";
   } catch (e) {
-    const reason = messageOf(e);
-    const { outcome, code, openUntil } =
-      e instanceof NwcError ? e : new NwcError(reason, "unknown");
-    if (outcome === "unknown") {
-      const result = await checkPayment(walletId, invoice, code && reason);
-      return result.state === "unknown" ? { ...result, openUntil } : result;
+    const { outcome, code, message, openUntil } =
+      e instanceof NwcError ? e : new NwcError(messageOf(e), "unknown");
+    if (outcome === "not-sent") {
+      setOffline(walletId, client, message);
+      return refused(message);
     }
-    if (outcome === "not-sent") setOffline(walletId, client, reason);
-    return { state: "failed", reason };
+    const ended = !UNDER_WAY.test(message);
+    if (ended && mine.again && ALREADY_PAID.test(message)) {
+      mine.said = "paid";
+    } else if (outcome === "refused") {
+      if (!last) return refused(message);
+      // "Not enough balance" can also mean that the first try went through. Only when the
+      // wallet's records do not say so is it about this request alone.
+      const result = await checkPayment(mine, invoice, message);
+      return result.state === "unknown" && !result.sending ? refused(message) : result;
+    } else if (ended && code === "PAYMENT_FAILED" && last?.state !== "unknown") {
+      // About this try. One before it that nobody has answered for stays open.
+      mine.said = "failed";
+    }
+    mine.openUntil = openUntil;
+    return checkPayment(mine, invoice, code && message);
   }
+  return checkPayment(mine, invoice);
 }
 
-/** Ask the wallet what became of a payment whose end is not known. Never rejects. */
+function paid(walletId: string): PaymentResult {
+  void refreshBalance(walletId);
+  return { state: "paid", reason: "" };
+}
+
+/**
+ * Ask a wallet what became of a payment. Its records decide; where they say nothing, what
+ * it `said` when it was told to pay does. `words`: the ones it said that in. Never rejects,
+ * and is never `refused`.
+ */
 export async function checkPayment(
-  walletId: string,
+  last: Told,
   invoice: string,
-  refusal?: string,
+  words?: string,
 ): Promise<PaymentResult> {
+  const { walletId, said, again, openUntil } = last;
+  const unheard = (reason: string, sending = last.sending): Told =>
+    last.seen ? last : { ...last, state: "unknown", reason: words || reason, sending };
+  // Right after a login the wallets are still being read. One that is missing afterwards was
+  // removed, and has no say any more; where they could not be read, that is not known.
+  const read = await loading.then(() => true, () => false);
   const client = clients.get(walletId);
-  let reason = "This wallet isn't connected, so it can't be asked.";
-  if (client) {
-    try {
-      const found = await client.lookupInvoice(invoice);
-      if (found === "paid") {
-        void refreshBalance(walletId);
-        return { state: "paid" };
-      }
-      // A wallet that answered with an error and has no record of the invoice did not pay
-      // it. Without an answer, "no record" proves nothing.
-      if (found === "failed" || (found === "not-found" && refusal)) {
-        return { state: "failed", reason: refusal || "Your wallet says that this payment failed." };
-      }
-      reason =
-        found === "pending"
-          ? "Your wallet is still sending this payment."
-          : "Your wallet has no record of this payment.";
-    } catch (e) {
-      reason = refusal || messageOf(e);
-      if (!(e instanceof NwcError && e.code)) setOffline(walletId, client, messageOf(e));
-    }
+  if (!client) {
+    return unheard("This wallet isn't connected, so it can't be asked.", read ? false : undefined);
   }
-  return { state: "unknown", reason, refusal };
+  let found: InvoiceState;
+  try {
+    found = await client.lookupInvoice(invoice);
+  } catch (e) {
+    setOffline(walletId, client, messageOf(e));
+    return unheard(messageOf(e));
+  }
+  if (found === "paid") return paid(walletId);
+  if (found === "pending" || found === "unpaid") {
+    // What it said before, it said too early: from now on that decides nothing.
+    const reason =
+      found === "pending"
+        ? "Your wallet is still sending this payment."
+        : "Your wallet says that this invoice is not paid yet.";
+    const sending = found === "pending" || "perhaps";
+    return { walletId, state: "unknown", reason, sending, again, openUntil };
+  }
+  if (last.state === "failed") return last;
+  if (said === "paid" && (found === "silent" || found === "not-found")) return paid(walletId);
+  // As long as the wallet may still take up a second request, "failed" can be its record of
+  // the first. And one that contradicts what the wallet said settles nothing.
+  const early = again && Date.now() < (openUntil ?? 0);
+  if (
+    (found === "failed" && said !== "paid" && !early) ||
+    (found === "not-found" && said === "failed")
+  ) {
+    const reason = words || "Your wallet says that this payment failed.";
+    return { walletId, state: "failed", reason, said: "failed" };
+  }
+  const reason =
+    words ||
+    (found === "not-found"
+      ? "Your wallet has no record of this payment."
+      : "Your wallet can't say what became of this payment.");
+  return { walletId, state: "unknown", reason, said, again, openUntil, sending: false };
 }
 
 /** Close every client and forget the connection secrets: logout, account switch. */

@@ -1,4 +1,3 @@
-import { useWebSocketImplementation } from "nostr-tools/relay";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
 import { bytesToHex } from "@noble/hashes/utils";
@@ -7,7 +6,7 @@ import type { ParsedNwc } from "@/lib/lightning/nwcClient";
 /**
  * A wallet and its relay for tests of the wallet code: no network and no money.
  *
- * It sits behind the WebSocket the real nostr-tools `Relay` opens and speaks the real
+ * It sits behind the WebSocket that nostr-tools' relay class opens and speaks the real
  * wire format, so what the library does by itself (closing subscriptions with their
  * socket, making up an EOSE, giving up on a publish) is part of every test.
  */
@@ -60,7 +59,7 @@ class FakeSocket {
 }
 
 const wallets = new Map<string, FakeWallet>();
-useWebSocketImplementation(FakeSocket);
+Object.assign(globalThis, { WebSocket: FakeSocket });
 
 export class FakeWallet {
   readonly walletPubkey: string;
@@ -85,6 +84,8 @@ export class FakeWallet {
   refusal: string | null = null;
   /** Seconds the wallet's clock is ahead of this computer's. */
   clockAhead = 0;
+  /** Set: what the relay says in place of the wallet's info event, under its signature. */
+  forgedInfo: string[][] | null = null;
   /** What the wallet answers. `undefined`: nothing. */
   answer: (request: WalletRequest) => Answer | undefined = () => ({ result: { balance: 1_000_000 } });
 
@@ -151,7 +152,8 @@ export class FakeWallet {
       const filter = second as { kinds?: number[] };
       socket.subs.set(first as string, filter);
       if (filter.kinds?.includes(13194) && this.info) {
-        socket.reply("EVENT", first, this.sign(13194, this.info, this.methods));
+        const info = this.sign(13194, this.info, this.methods);
+        socket.reply("EVENT", first, this.forgedInfo ? { ...info, tags: this.forgedInfo } : info);
       }
       socket.reply("EOSE", first);
     }

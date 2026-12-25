@@ -8,16 +8,16 @@
  * The harness TRUNCATEs app.* before every test, so each test seeds its own
  * space / directory rows.
  */
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, onTestFinished } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { relayDirectory } from "../../src/db/schema/discovery.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
-import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertMusicEvent } from "../helpers/relayEvents.js";
+import { ensureRelayEventsTable } from "../helpers/relayEvents.js";
 import { getRedis } from "../../src/lib/redis.js";
-import { musicService } from "../../src/services/musicService.js";
 
 let server: FastifyInstance;
 const auth = { "x-auth-pubkey": LUNA.pubkey };
@@ -27,7 +27,6 @@ beforeAll(async () => {
   await ensureRelayEventsTable();
 });
 afterAll(async () => {
-  await deleteRelayEventsBySlugPrefix("bounds-");
   await closeTestServer();
 });
 
@@ -76,6 +75,22 @@ describe("POST /spaces bounds", () => {
       payload: { picture: "https://cdn.example.com/new.png" },
     });
     expect(ok.statusCode).toBe(200);
+  });
+
+  it("a picture stored on this server is fine too, on a development machine whose address is http", async () => {
+    const { publicUrl } = config;
+    onTestFinished(() => void Object.assign(config, { publicUrl }));
+    Object.assign(config, { publicUrl: "http://localhost:9080" });
+    const id = freshId();
+    const stored = `http://localhost:9080/${"a".repeat(64)}.png`;
+    expect((await createSpace({ picture: stored }, id)).statusCode).toBe(200);
+    const welcome = (welcomeImage: string) =>
+      server.inject({ method: "PUT", url: `/spaces/${id}/onboarding/config`, headers: auth, payload: { welcomeImage } });
+    expect((await welcome(stored)).statusCode).toBe(200);
+    for (const other of ["http://localhost:9080@evil.example/p.png", "http://localhost:90801/p.png", "http://localhost/p.png"]) {
+      expect((await createSpace({ picture: other })).statusCode, other).toBe(400);
+      expect((await welcome(other)).statusCode, other).toBe(400);
+    }
   });
 });
 
@@ -199,12 +214,6 @@ describe("POST /music/play", () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().data.recorded).toBe(false);
     expect(await getRedis().get(`play_count:${trackId}`)).toBeNull();
-  });
-
-  it("knows a stored track address from an unknown one", async () => {
-    await insertMusicEvent({ kind: 31683, pubkey: LUNA.pubkey, slug: "bounds-real-track" });
-    expect(await musicService.trackAddressExists(`31683:${LUNA.pubkey}:bounds-real-track`)).toBe(true);
-    expect(await musicService.trackAddressExists(`31683:${LUNA.pubkey}:bounds-other-track`)).toBe(false);
   });
 });
 

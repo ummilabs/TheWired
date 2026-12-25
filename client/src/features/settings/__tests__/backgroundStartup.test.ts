@@ -27,6 +27,7 @@ vi.mock("../backgroundMode", () => ({
   },
 }));
 vi.mock("@/features/dm/dmPersistence", () => ({ flushIfPending: () => h.saves.push("dms") }));
+vi.mock("@/features/drafts/draftStorage", () => ({ flushDrafts: () => h.saves.push("drafts") }));
 vi.mock("@/features/notifications/notificationPersistence", () => ({
   flushIfPending: () => h.saves.push("notifications"),
 }));
@@ -130,13 +131,13 @@ describe("startBackgroundMode", () => {
     expect(h.saves).toEqual([]);
 
     setVisibility("hidden");
-    expect(h.saves).toEqual(["dms", "notifications", "music: publish", "music: persist"]);
+    expect(h.saves).toEqual(["dms", "drafts", "notifications", "music: publish", "music: persist"]);
 
     setVisibility("visible");
-    expect(h.saves).toHaveLength(4);
+    expect(h.saves).toHaveLength(5);
 
     setVisibility("hidden");
-    expect(h.saves).toHaveLength(8);
+    expect(h.saves).toHaveLength(10);
   });
 
   it("reports a call from the moment it rings until it ends", async () => {

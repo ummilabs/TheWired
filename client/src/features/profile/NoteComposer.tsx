@@ -349,13 +349,6 @@ export function NoteComposer({
   }, [pubkey, profile, value, attachments, pendingGif, pollDraft, warning, publishing, isUploading, clearAttachments, tracks]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Let autocomplete handle its own keys
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
-
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker || showPollComposer) {
@@ -496,8 +489,7 @@ export function NoteComposer({
             updateAutocompleteState(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={handleKeyDown}
-          onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-          onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+          onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
           onPaste={handlePaste}
           placeholder={tracks.hasTracks ? "Say something about it…" : prompt}
           rows={3}

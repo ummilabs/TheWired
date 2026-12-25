@@ -37,7 +37,9 @@ words are built when shown (`notificationText.ts`), so a name that loads late
 replaces the key.
 
 **Do Not Disturb** silences presentation only: toasts, system notifications
-and sounds. The bell and the icon still count what arrives.
+and sounds. The bell and the icon still count what arrives. A zap of the
+person's own that failed or was not confirmed is only a toast otherwise; with
+Do Not Disturb on it is listed in the bell (`features/wallet/zapPayments.ts`).
 
 ## Where entries come from
 

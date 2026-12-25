@@ -1,8 +1,11 @@
-import type { NostrEvent } from "@/types/nostr";
+import { LRUCache } from "lru-cache";
+import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { store } from "@/store";
 import { addZaps, type ZapInput } from "@/store/slices/zapsSlice";
 import { forgetSeenEvents } from "@/lib/nostr/forgetSeen";
-import { verifyZap } from "./verifiedZap";
+import { relayManager } from "@/lib/nostr/relayManager";
+import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
+import { providerKey, verifyZap } from "./verifiedZap";
 
 /**
  * The zap numbers under notes. The event pipeline hands every receipt over here, and
@@ -19,47 +22,64 @@ const BATCH_MS = 100;
 /** When receipts that can't be decided yet are looked at again. */
 const RETRY_MS = [1_000, 5_000, 60_000, 120_000, 300_000];
 /** Fewer times when the note itself is missing: then nobody is looking at it. */
-const MISSING_NOTE_TRIES = 2;
-/** Most receipts that wait at once. */
-const MAX_WAITING = 2_000;
+const MISSING_NOTE_RETRIES = 2;
+/** Most receipts that wait for one note. Per note, because anybody can publish thousands of
+ *  made-up ones: a note that is buried in them takes nothing away from the others. */
+const MAX_PER_NOTE = 300;
+
+interface Waiting {
+  /** Not decided yet. */
+  receipts: NostrEvent[];
+  /** Who sent them. */
+  relays: Set<string>;
+  /** Does each get a verdict in its turn? Assumed until the first look. */
+  decidable: boolean;
+  /** How often they were looked at. */
+  looks: number;
+}
 
 /** Undecided receipts by zapped note. */
-const waiting = new Map<string, { receipts: NostrEvent[]; tries: number }>();
-let held = 0;
+const waiting = new Map<string, Waiting>();
+/** Notes whose receipts were dropped undecided, some or all, and the relays that sent
+ *  them. They are asked for again there once receipts for the note can be decided. */
+const dropped = new LRUCache<string, Set<string>>({ max: 500 });
 
-export function countZap(receipt: NostrEvent): void {
+export function countZap(receipt: NostrEvent, relayUrl: string): void {
   const noteId = receipt.tags.find((t) => t[0] === "e")?.[1];
   if (!noteId) return; // it names a profile or an address: no number is shown for those
-  if (held >= MAX_WAITING) {
-    forgetSeenEvents([receipt.id]);
-    return;
+  let note = waiting.get(noteId);
+  if (!note) {
+    note = { receipts: [], relays: new Set(), decidable: true, looks: 0 };
+    waiting.set(noteId, note);
+    lookAt(noteId, note, BATCH_MS);
   }
-  held++;
-  wait(noteId, [receipt], 0, BATCH_MS);
+  note.relays.add(relayUrl);
+  // Those that can be decided are not dropped, or a flood would be downloaded over and over.
+  if (note.decidable || note.receipts.length < MAX_PER_NOTE) note.receipts.push(receipt);
+  else drop(noteId, note, [receipt]);
 }
 
-function wait(noteId: string, receipts: NostrEvent[], tries: number, ms: number): void {
-  const note = waiting.get(noteId);
-  if (note) {
-    note.receipts.push(...receipts);
-    note.tries = Math.max(note.tries, tries);
-    return;
-  }
-  waiting.set(noteId, { receipts, tries });
-  setTimeout(() => void judge(noteId), ms);
+function lookAt(noteId: string, note: Waiting, ms: number): void {
+  setTimeout(() => void judge(noteId, note), ms);
 }
 
-async function judge(noteId: string): Promise<void> {
-  const note = waiting.get(noteId);
-  if (!note) return;
-  waiting.delete(noteId);
+function drop(noteId: string, note: Waiting, receipts: NostrEvent[]): void {
+  // A note that is not here has nobody to miss them: whoever shows it asks for all of them.
+  if (store.getState().events.entities[noteId]) dropped.set(noteId, note.relays);
+  forgetSeenEvents(receipts.map((r) => r.id));
+}
 
+async function judge(noteId: string, note: Waiting): Promise<void> {
+  const look = note.looks++;
+  note.decidable = false;
   // Only a zap to the author is a zap on the note, and only the note says who that is.
   const author = store.getState().events.entities[noteId]?.pubkey;
   const zaps: ZapInput[] = [];
   const undecided: NostrEvent[] = [];
+  // Those that come in while a provider is asked join the list, and this loop.
   for (const receipt of note.receipts) {
     const verdict = author ? await verifyZap(receipt, author) : "unknown";
+    note.decidable = verdict !== "unknown";
     if (verdict === "unknown") undecided.push(receipt);
     else if (verdict) {
       const { receiptId, msat, zapper, comment } = verdict;
@@ -68,13 +88,31 @@ async function judge(noteId: string): Promise<void> {
   }
   if (zaps.length > 0) store.dispatch(addZaps(zaps));
 
-  held -= note.receipts.length - undecided.length;
-  if (undecided.length === 0) return;
-  if (note.tries < (author ? RETRY_MS.length : MISSING_NOTE_TRIES)) {
-    wait(noteId, undecided, note.tries + 1, RETRY_MS[note.tries]);
+  if (undecided.length > 0 && look < (author ? RETRY_MS.length : MISSING_NOTE_RETRIES)) {
+    note.receipts = undecided.splice(0, MAX_PER_NOTE);
+    note.decidable = false;
+    if (undecided.length > 0) drop(noteId, note, undecided);
+    lookAt(noteId, note, RETRY_MS[look]);
     return;
   }
-  // Given up. Whoever asks for the note's zaps later gets them delivered again.
-  held -= undecided.length;
-  forgetSeenEvents(undecided.map((r) => r.id));
+  waiting.delete(noteId);
+  if (undecided.length > 0) drop(noteId, note, undecided); // given up
+  else if (author) void askAgain(noteId, author);
+}
+
+/** Ask for the receipts of a note once more if some were dropped: for those of the author's
+ *  provider. A relay returns the newest 500, which could all be made up otherwise. */
+async function askAgain(noteId: string, author: string): Promise<void> {
+  const key = dropped.has(noteId) ? await providerKey(author) : undefined;
+  if (key === undefined) return;
+  // An event can also come from inside another one, and a relay may be gone by now.
+  const relayUrls = [...(dropped.get(noteId) ?? [])].filter((url) => relayManager.isConnected(url));
+  if (relayUrls.length === 0) return;
+  dropped.delete(noteId);
+  if (!key) return; // none of them can be true
+  void subscriptionManager.subscribeOnce({
+    filters: [{ kinds: [EVENT_KINDS.ZAP_RECEIPT], "#e": [noteId], authors: [key] }],
+    relayUrls,
+    priority: "lookup",
+  });
 }

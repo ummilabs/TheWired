@@ -1,7 +1,8 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from "react";
+import { useState, useCallback, useRef, useEffect, useMemo, type Dispatch, type SetStateAction } from "react";
 import { blossomUpload, blossomUploadBytes, type BlossomUploadResult } from "@/lib/api/blossom";
 import { planForContext } from "@/lib/media/uploadPlan";
 import { useAppSelector } from "@/store/hooks";
+import { useRetainedState } from "@/hooks/useRetainedState";
 import { encryptDMFile, uploadContextKey, type UploadContext, type UploadPlan } from "@ishtarservices/core";
 import type { DMFileMeta } from "@ishtarservices/shared-types";
 import { fileMediaDim } from "@/lib/media/mediaDims";
@@ -37,7 +38,15 @@ export interface UploadedAttachment {
   /** `uploadContextKey` of the context this was uploaded under. An attachment
    *  is only ever sent under that same context (docs/MEDIA_STORAGE.md §1). */
   contextKey: string;
+  /** Counts up, in the order the files were added. */
+  no: number;
+  /** Which upload this is about: the result of one that was given up is ignored. */
+  attempt: number;
 }
+
+const NO_FILES: UploadedAttachment[] = [];
+let added = 0;
+let attempts = 0;
 
 /** Encrypt (AES-256-GCM, docs/DM_WIRE_CONTRACT.md §3.4) and upload as an opaque blob. */
 async function uploadEncrypted(
@@ -126,6 +135,14 @@ export interface UseFileUploadOptions {
    */
   onContextChange?: "drop" | "reupload" | "manual";
   /**
+   * The conversation the files are for, where one composer serves many in
+   * turn. Files are shown, sent and cleared only in the one they were added
+   * to, and wait there, also while no composer is open: a file meant for one
+   * person is never offered to the next. `context` cannot tell two people, or
+   * two channels of a space, apart.
+   */
+  scope?: string;
+  /**
    * Offered every accepted file (picked, pasted or dropped) before it uploads;
    * return true to take it instead. The note composer takes audio this way:
    * audio on a note becomes a track, never a blob.
@@ -133,80 +150,77 @@ export interface UseFileUploadOptions {
   divert?: (file: File) => boolean;
 }
 
+/** Where files go: which conversation, its list, and what holds for them there. */
+interface Place extends Pick<UseFileUploadOptions, "scope" | "context" | "divert"> {
+  /** Reaches that list whichever conversation is open by then, or none. */
+  setAttachments: Dispatch<SetStateAction<UploadedAttachment[]>>;
+}
+
+/** A dropped file has to be read first, and another conversation can be open by
+ *  then. In the same one, what holds there now counts: its audience may have
+ *  changed. */
+const placeFor = (now: Place, dropped = now) => (dropped.scope === now.scope ? now : dropped);
+
 export function useFileUpload(opts: UseFileUploadOptions) {
   const encrypt = !!opts.encrypt;
   const policy = opts.onContextChange ?? "drop";
   const contextKey = uploadContextKey(opts.context);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const context = useMemo(() => opts.context, [contextKey]);
-  const contextRef = useRef(context);
-  contextRef.current = context;
 
   const prefs = useAppSelector((s) => s.mediaPrefs.prefs);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
-  const divertRef = useRef(opts.divert);
-  divertRef.current = opts.divert;
 
-  const [attachments, setAttachments] = useState<UploadedAttachment[]>([]);
+  const { scope } = opts;
+  const [attachments, setAttachments] = useRetainedState(scope === undefined ? null : `files:${scope}`, NO_FILES);
+  const place: Place = { scope, setAttachments, context, divert: opts.divert };
+  const placeRef = useRef(place);
+  placeRef.current = place;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dropZoneRef = useRef<HTMLDivElement>(null);
   const dragCounterRef = useRef(0);
-  /** Upload attempt per attachment id: a superseded attempt's result is ignored. */
-  const attemptRef = useRef(new Map<string, number>());
 
-  /** (Re)upload one attachment under the current context. */
+  /** (Re)upload one attachment, under the current context unless told otherwise. */
   const startUpload = useCallback(
-    (id: string, file: File, previewUrl: string) => {
-      const ctx = contextRef.current;
-      const key = uploadContextKey(ctx);
-      const attempt = (attemptRef.current.get(id) ?? 0) + 1;
-      attemptRef.current.set(id, attempt);
-      const plan = planForContext(ctx, prefsRef.current);
+    ({ id, file, previewUrl }: UploadedAttachment, at = placeRef.current) => {
+      const attempt = ++attempts;
+      const plan = planForContext(at.context, prefsRef.current);
+      const change = (which: (a: UploadedAttachment) => boolean, to: Partial<UploadedAttachment>) =>
+        at.setAttachments((prev) => prev.map((a) => (which(a) ? { ...a, ...to } : a)));
+      change((a) => a.id === id, {
+        status: "uploading",
+        error: undefined,
+        result: null,
+        dmFile: undefined,
+        contextKey: uploadContextKey(at.context),
+        attempt,
+      });
 
-      setAttachments((prev) =>
-        prev.map((a) =>
-          a.id === id
-            ? { ...a, status: "uploading", error: undefined, result: null, dmFile: undefined, contextKey: key }
-            : a,
-        ),
-      );
-
-      const current = () => attemptRef.current.get(id) === attempt;
+      const current = (a: UploadedAttachment) => a.attempt === attempt;
       // Size of an image / video, read locally — never holds up a plain upload.
       const dimRead = fileMediaDim(file, previewUrl);
       void dimRead.then((dim) => {
-        if (dim && current()) setAttachments((prev) => prev.map((a) => (a.id === id ? { ...a, dim } : a)));
+        if (dim) change(current, { dim });
       });
       const upload = encrypt
         ? dimRead.then((dim) => uploadEncrypted(file, dim, plan))
         : blossomUpload(file, plan).then((result) => ({ result, dmFile: undefined as DMFileMeta | undefined }));
       upload
-        .then(({ result, dmFile }) => {
-          if (!current()) return;
-          setAttachments((prev) =>
-            prev.map((a) => (a.id === id ? { ...a, result, dmFile, status: "done" } : a)),
-          );
-        })
-        .catch((err) => {
-          if (!current()) return;
-          setAttachments((prev) =>
-            prev.map((a) =>
-              a.id === id
-                ? { ...a, status: "error", error: err instanceof Error ? err.message : "Upload failed" }
-                : a,
-            ),
-          );
-        });
+        .then(({ result, dmFile }) => change(current, { result, dmFile, status: "done" }))
+        .catch((err) =>
+          change(current, { status: "error", error: err instanceof Error ? err.message : "Upload failed" }),
+        );
     },
     [encrypt],
   );
 
   const addFiles = useCallback(
-    (files: FileList | File[]) => {
+    (files: FileList | File[], dropped?: Place) => {
+      const at = placeFor(placeRef.current, dropped);
       for (const file of Array.from(files)) {
         if (!isAcceptedType(file)) {
           console.warn(`[Upload] Rejected file type: ${file.type || file.name}`);
@@ -216,75 +230,85 @@ export function useFileUpload(opts: UseFileUploadOptions) {
           console.warn(`[Upload] File too large: ${file.name} (${file.size} bytes)`);
           continue;
         }
-        if (divertRef.current?.(file)) continue;
+        if (at.divert?.(file)) continue;
 
-        const id = newId();
-        const previewUrl = URL.createObjectURL(file);
         const attachment: UploadedAttachment = {
-          id,
+          id: newId(),
           file,
           result: null,
           status: "uploading",
-          previewUrl,
-          contextKey: uploadContextKey(contextRef.current),
+          previewUrl: URL.createObjectURL(file),
+          contextKey: uploadContextKey(at.context),
+          no: ++added,
+          attempt: 0,
         };
-        setAttachments((prev) => [...prev, attachment]);
-        startUpload(id, file, previewUrl);
+        at.setAttachments((prev) => [...prev, attachment]);
+        startUpload(attachment, at);
       }
     },
     [startUpload],
   );
 
   /** Show a dropped file that could not be read among the others, with the reason. */
-  const addUnreadable = useCallback((file: File, error: string) => {
-    const contextKey = uploadContextKey(contextRef.current);
-    setAttachments((prev) => [
+  const addUnreadable = useCallback((file: File, error: string, dropped: Place) => {
+    const at = placeFor(placeRef.current, dropped);
+    if (at.divert?.(file)) return;
+    const contextKey = uploadContextKey(at.context);
+    at.setAttachments((prev) => [
       ...prev,
-      { id: newId(), file, result: null, status: "error", error, unreadable: true, previewUrl: "", contextKey },
+      {
+        id: newId(),
+        file,
+        result: null,
+        status: "error",
+        error,
+        unreadable: true,
+        previewUrl: "",
+        contextKey,
+        no: ++added,
+        attempt: 0,
+      },
     ]);
   }, []);
 
+  const removeWhere = useCallback(
+    (goes: (a: UploadedAttachment) => boolean) =>
+      setAttachments((prev) => {
+        for (const a of prev) if (goes(a)) URL.revokeObjectURL(a.previewUrl);
+        return prev.some(goes) ? prev.filter((a) => !goes(a)) : prev;
+      }),
+    [setAttachments],
+  );
+
   /** Remove attachments uploaded under a context other than the current one. */
-  const dropStaleAttachments = useCallback(() => {
-    const key = uploadContextKey(contextRef.current);
-    setAttachments((prev) => {
-      const keep: UploadedAttachment[] = [];
-      for (const a of prev) {
-        if (a.contextKey === key) keep.push(a);
-        else {
-          attemptRef.current.delete(a.id);
-          URL.revokeObjectURL(a.previewUrl);
-        }
-      }
-      return keep.length === prev.length ? prev : keep;
-    });
-  }, []);
+  const dropStaleAttachments = useCallback(
+    () => removeWhere((a) => a.contextKey !== contextKey),
+    [removeWhere, contextKey],
+  );
 
   /** Upload stale attachments again under the current context. */
   const reuploadStaleAttachments = useCallback(() => {
-    const key = uploadContextKey(contextRef.current);
-    for (const a of attachmentsRef.current) {
-      if (a.contextKey !== key && !a.unreadable) startUpload(a.id, a.file, a.previewUrl);
-    }
-  }, [startUpload]);
+    for (const a of attachmentsRef.current) if (a.contextKey !== contextKey && !a.unreadable) startUpload(a);
+  }, [startUpload, contextKey]);
 
   /** Retry a failed upload (under the current context). */
   const retryAttachment = useCallback(
     (id: string) => {
       const a = attachmentsRef.current.find((x) => x.id === id);
-      if (a && a.status !== "uploading" && !a.unreadable) startUpload(a.id, a.file, a.previewUrl);
+      if (a && a.status !== "uploading" && !a.unreadable) startUpload(a);
     },
     [startUpload],
   );
 
-  // Context changed: never let an attachment ride along under the new target.
-  const prevKeyRef = useRef(contextKey);
+  // Never let an attachment ride along under another target: not when the
+  // context changes, and not when files are back in a conversation (it was
+  // opened again, or a message did not go out) whose context has changed since.
+  const staleCount = attachments.filter((a) => a.contextKey !== contextKey).length;
   useEffect(() => {
-    if (prevKeyRef.current === contextKey) return;
-    prevKeyRef.current = contextKey;
+    if (staleCount === 0) return;
     if (policy === "drop") dropStaleAttachments();
     else if (policy === "reupload") reuploadStaleAttachments();
-  }, [contextKey, policy, dropStaleAttachments, reuploadStaleAttachments]);
+  }, [staleCount, policy, dropStaleAttachments, reuploadStaleAttachments]);
 
   // ---- Tauri native file drop ----
   useEffect(() => {
@@ -316,6 +340,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
             if (!dropZoneContains(dropZoneRef.current, payload.position)) return;
             const paths: string[] = payload.paths;
             if (!paths.length) return;
+            const droppedOn = placeRef.current;
 
             const { invoke } = await import("@tauri-apps/api/core");
             const files: File[] = [];
@@ -332,10 +357,10 @@ export function useFileUpload(opts: UseFileUploadOptions) {
                 files.push(new File([Array.isArray(data) ? Uint8Array.from(data) : data], name, { type }));
               } catch (reason) {
                 // One unreadable file does not cost the person the others.
-                if (!cancelled) addUnreadable(new File([], name, { type }), String(reason));
+                if (!cancelled) addUnreadable(new File([], name, { type }), String(reason), droppedOn);
               }
             }
-            if (files.length && !cancelled) addFiles(files);
+            if (files.length && !cancelled) addFiles(files, droppedOn);
           }
         });
 
@@ -410,22 +435,18 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     };
   }, [addFiles]);
 
-  const removeAttachment = useCallback((id: string) => {
-    attemptRef.current.delete(id);
-    setAttachments((prev) => {
-      const att = prev.find((a) => a.id === id);
-      if (att) URL.revokeObjectURL(att.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
-  }, []);
+  const removeAttachment = useCallback((id: string) => removeWhere((a) => a.id === id), [removeWhere]);
 
-  const clearAttachments = useCallback(() => {
-    attemptRef.current.clear();
-    setAttachments((prev) => {
-      for (const a of prev) URL.revokeObjectURL(a.previewUrl);
-      return [];
-    });
-  }, []);
+  const clearAttachments = useCallback(() => removeWhere(() => true), [removeWhere]);
+
+  /** Put back the attachments of a message that did not go out, where they were. */
+  const restoreAttachments = useCallback(
+    (gone: UploadedAttachment[]) => {
+      const back = gone.map((a) => ({ ...a, previewUrl: URL.createObjectURL(a.file) }));
+      setAttachments((prev) => [...back, ...prev].sort((a, b) => a.no - b.no));
+    },
+    [setAttachments],
+  );
 
   const openFilePicker = useCallback(() => {
     fileInputRef.current?.click();
@@ -443,7 +464,6 @@ export function useFileUpload(opts: UseFileUploadOptions) {
 
   const isUploading = attachments.some((a) => a.status === "uploading");
   const hasAttachments = attachments.length > 0;
-  const staleCount = attachments.filter((a) => a.contextKey !== contextKey).length;
 
   return {
     attachments,
@@ -453,6 +473,7 @@ export function useFileUpload(opts: UseFileUploadOptions) {
     addFiles,
     removeAttachment,
     clearAttachments,
+    restoreAttachments,
     retryAttachment,
     dropStaleAttachments,
     reuploadStaleAttachments,

@@ -80,6 +80,9 @@ export default defineConfig({
     minify: 'terser',
     terserOptions: {
       compress: {
+        // The second pass removes what the first one uncovers, about 1% of
+        // every chunk, for a few seconds of build time.
+        passes: 2,
         // Strip noisy logs but keep warn/error so production issues stay diagnosable.
         pure_funcs: ['console.log', 'console.debug', 'console.info'],
         drop_debugger: true,

@@ -233,6 +233,9 @@ interface Conn {
   pendingAuthId?: string;
   /** Own relay only: NIP-42 completed on this socket. */
   authed: boolean;
+  /** Own relay only: the main REQ, if it went out before we had answered the
+   *  relay's challenge. */
+  askedAsStranger?: string;
   /** Own relay only: the gated REQs (wraps, reports) wait for AUTH to
    *  complete — never sent yet, or CLOSED auth-required. */
   gatedPendingAuth: Set<string>;
@@ -525,6 +528,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       ingestRelayConnects.inc({ scope: scopeOf(url) });
       publishConnectionGauges();
       conn.pendingAuthId = undefined;
+      conn.askedAsStranger = undefined;
       conn.sinceReady = false;
       conn.gatedSent.clear();
       // Armed BEFORE the first await: the relay sends its AUTH challenge on
@@ -548,7 +552,9 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
-        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
+        const main = JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]);
+        ws.send(main);
+        if (gated && !conn.authed && !conn.pendingAuthId) conn.askedAsStranger = main;
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));
         // 1059 (NIP-59 gift wraps) is ingested for ONE reason: a content-free
         // "new message" push to the `p` recipient. Never indexed. Separate REQ:
@@ -702,6 +708,14 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       const auth = buildAuthEvent(msg[1], sk);
       conn.pendingAuthId = auth.id;
       ws.send(JSON.stringify(["AUTH", auth]));
+      // The relay answers a REQ for whoever is asking at that moment, and a
+      // stranger gets nothing that was said in a space while we were away. It
+      // takes frames in order, so asking again right after the answer is
+      // enough; the same id replaces the first subscription.
+      if (conn.askedAsStranger) {
+        ws.send(conn.askedAsStranger);
+        conn.askedAsStranger = undefined;
+      }
       return true;
     }
     if (type === "OK" && typeof msg[1] === "string" && msg[1] === conn.pendingAuthId) {

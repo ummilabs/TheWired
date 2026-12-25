@@ -51,6 +51,8 @@ export async function createServer() {
     // so per-IP logic (report hashes, logs) sees the client, not the proxy,
     // while a direct client cannot spoof it. See config.trustProxy.
     trustProxy: config.trustProxy,
+    // The default of 100 is less than the `d` tag of a release can have.
+    routerOptions: { maxParamLength: 1000 },
     logger: {
       level: config.logLevel,
       serializers: {
@@ -93,7 +95,10 @@ export async function createServer() {
     contentSecurityPolicy: false,
     crossOriginResourcePolicy: { policy: "cross-origin" },
   });
-  await server.register(multipart, { limits: { fileSize: config.maxBlobSize } });
+  // One byte over the limit: at its own limit the parser cuts the file off and
+  // ends it like a whole one. The extra byte is how the upload routes see that
+  // it was too large, instead of keeping the first part of it.
+  await server.register(multipart, { limits: { fileSize: config.maxBlobSize + 1 } });
   // Per-IP limits for the share pages, which the edge sends here past the
   // gateway (routes/linkPreview.ts). Off everywhere else: the gateway limits
   // the API.

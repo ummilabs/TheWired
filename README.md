@@ -690,11 +690,12 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 Content-addressed decentralized file storage built into the Fastify backend.
 
 - **BUD-01:** `GET/HEAD /<sha256>` blob retrieval with protected blob access
-- **BUD-02:** `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>`
+- **BUD-02:** `PUT /upload`
+- **BUD-12:** `DELETE /<sha256>`, `GET /list/<pubkey>` (the signer's own)
 - **BUD-06:** `HEAD /upload` preflight
 - **BUD-11:** Kind 24242 auth tokens (signed Nostr events)
-- `app.blossom_blobs` table (migration 0018): SHA-256 keyed, visibility flags, owner pubkey
-- Client `lib/api/blossom.ts` + `blossomAuth.ts` for kind-24242 signed uploads
+- `app.blobs` table (migration 0018), one row per SHA-256, and `app.blob_owners` for who uploaded it
+- Client `lib/api/blossom.ts` + core `media/blossomAuth.ts` for kind-24242 signed uploads
 - Music uploads now write through Blossom storage layer (content-addressed)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE

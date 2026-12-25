@@ -30,6 +30,8 @@ import { clearProjectKeySession } from "../../../features/music/sharedKey/projec
 import { clearMediaGrant } from "../../media/mediaGrant";
 import { musicTokenCache } from "../../cache/tokenCache";
 import { abandonMediaSessions } from "../../webrtc/mediaSession";
+import { forgetDrafts } from "../../../features/drafts/messageDrafts";
+import { forgetRetained } from "../../../hooks/useRetainedState";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
 import { loginState, stopListeners } from "./state";
 import { closeSignerIfRemote } from "./signerSession";
@@ -139,11 +141,21 @@ export async function performLogout(): Promise<void> {
   // persistent across logins).
   purgeWebSecrets();
 
-  // 7. Clear IndexedDB — AWAIT so data is gone before next login
+  // 7. Clear IndexedDB — AWAIT so data is gone before next login. Unsent
+  //    messages leave the memory first, or their next save would write them back.
+  forgetDrafts();
+  forgetRetained();
   await Promise.all([
     clearAllUserState().catch(() => {}),
   ]);
 
   // 8. Reset entire Redux store (all 17+ slices → initialState)
   store.dispatch(resetAll());
+  tidyCache();
+}
+
+/** After a logout: what is cached of spaces that no account here is in any
+ *  more goes now, not in a week. In small steps, behind whatever is on screen. */
+export function tidyCache(): void {
+  void import("../../db/eviction").then((m) => m.runUpkeep()).catch(() => {});
 }

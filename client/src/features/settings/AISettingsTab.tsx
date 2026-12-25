@@ -66,6 +66,8 @@ export function AISettingsTab() {
           ? `Added ${added} local engine${added === 1 ? "" : "s"}.`
           : "No new local engines found (is Ollama or LM Studio running?).",
       );
+    } catch (e) {
+      setDetectMsg(e instanceof Error ? e.message : "Couldn't save the engine.");
     } finally {
       setDetecting(false);
     }
