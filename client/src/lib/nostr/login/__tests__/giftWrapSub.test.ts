@@ -57,6 +57,8 @@ class Relay {
   most = Infinity;
   /** Does it answer when it is asked for what is older? */
   goesOn = true;
+  /** It does not look at `until`. */
+  deaf = false;
   onopen: (() => void) | null = null;
   onmessage: ((e: { data: string }) => void) | null = null;
   onerror: (() => void) | null = null;
@@ -91,7 +93,7 @@ class Relay {
   answer(...wraps: NostrEvent[]) {
     this.stored = wraps;
     const { id, filter: { until = Infinity, limit = Infinity } } = this.asked[this.asked.length - 1];
-    const page = wraps.filter((w) => w.created_at <= until).sort((a, b) => b.created_at - a.created_at);
+    const page = wraps.filter((w) => this.deaf || w.created_at <= until).sort((a, b) => b.created_at - a.created_at);
     for (const w of page.slice(0, Math.min(this.most, limit))) this.say("EVENT", id, w);
     this.say("EOSE", id);
   }
@@ -268,20 +270,25 @@ describe("where reading for gift wraps goes on", () => {
     expect(await readUpTo()).toEqual({ [APP]: NOW });
   });
 
-  it("stays when a wrap could not be opened, until the relay has sent it again", async () => {
+  it.each([
+    ["one", 1],
+    ["one of a later part", 4],
+  ])("stays when a wrap could not be opened, until the relay has sent it again: %s", async (_which, days) => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
     await start();
     at(APP).open();
-    const wraps = [wrap(), wrap()];
-    h.locked.add(wraps[1].id);
+    at(APP).most = 2;
+    const wraps = [1, 2, 3, 4, 5].map((n) => wrap(NOW - n * DAY));
+    h.locked.add(wraps[days - 1].id);
     at(APP).answer(...wraps);
     await wait(10 * 60_000);
-    expect(await readUpTo()).toBeUndefined();
+    expect(await readUpTo()).toEqual({ [APP]: EARLIER });
 
     h.locked.clear();
     at(APP).drop();
     await comesBack(APP);
     at(APP).answer(...wraps);
-    await wait();
+    await wait(5_000);
     expect(await readUpTo()).toEqual({ [APP]: NOW });
   });
 
@@ -336,7 +343,7 @@ describe("where reading for gift wraps goes on", () => {
     expect(await readUpTo()).toBeUndefined();
   });
 
-  it("asks for what is older until nothing new comes, where a relay sends a part at a time", async () => {
+  it("asks for what is older until there is nothing more, where a relay sends a part at a time", async () => {
     await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
     await start();
     at(APP).open();
@@ -347,8 +354,31 @@ describe("where reading for gift wraps goes on", () => {
     await wait(5_000);
     expect([...h.opened].sort()).toEqual(idsOf(wraps));
     expect(at(APP).asked.map(({ filter }) => [filter.since, filter.until])).toEqual(
-      [undefined, 3, 4, 6].map((days) => [EARLIER - 3 * DAY, days && NOW - days * DAY]),
+      [undefined, 3, 4, 6, 6 + 1 / DAY].map((days) => [EARLIER - 3 * DAY, days && NOW - days * DAY]),
     );
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+  });
+
+  it("goes on below a time of which the relay has more than it sends at once", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
+    await start();
+    at(APP).open();
+    at(APP).most = 3;
+    const older = [2, 3, 4, 5].map((days) => wrap(NOW - days * DAY));
+    at(APP).answer(...Array.from({ length: 10 }, () => wrap()), ...older);
+    await wait(5_000);
+    expect(h.opened).toEqual(expect.arrayContaining(idsOf(older)));
+    expect(await readUpTo()).toEqual({ [APP]: NOW });
+  });
+
+  it("ends with a relay that sends the same whatever it is asked for", async () => {
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER });
+    await start();
+    at(APP).open();
+    at(APP).deaf = true;
+    at(APP).answer(wrap(NOW - 2 * DAY), wrap());
+    await wait(5_000);
+    expect(at(APP).asked.length).toBeLessThan(5);
     expect(await readUpTo()).toEqual({ [APP]: NOW });
   });
 

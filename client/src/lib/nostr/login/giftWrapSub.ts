@@ -4,6 +4,7 @@ import { relayManager } from "../relayManager";
 import { subscriptionManager } from "../subscriptionManager";
 import { processIncomingEvent } from "../eventPipeline";
 import { decryptQueue } from "../decryptQueue";
+import { afterPage, afterTop, timesOf } from "../feedPosition";
 import { isValidEventStructure } from "../validation";
 import { normalizeRelayUrl } from "../relayUrl";
 import { EVENT_KINDS, type NostrEvent, type NostrFilter } from "../../../types/nostr";
@@ -35,37 +36,38 @@ const inboxRelays = () => [
  *  goes there again once the queue is empty. True when none is left. */
 async function openAll(wraps: NostrEvent[], url: string, live: () => boolean): Promise<boolean> {
   let left = wraps;
-  let before: number;
-  do {
-    before = left.length;
+  while (left.length > 0) {
+    const before = left.length;
     const genuine = await Promise.all(left.map((wrap) => processIncomingEvent(wrap, url)));
     await decryptQueue.drained();
     if (!live()) return false;
     const { dm } = store.getState();
     left = left.filter(({ id }, i) => genuine[i] !== false && !decryptQueue.opened.has(id) && !isWrapDone(dm, id));
-  } while (left.length > 0 && left.length < before);
-  return left.length === 0;
+    if (left.length === before) return false;
+  }
+  return true;
 }
 
 /** Open everything a relay has for `filter`. It sends only so much for one REQ,
- *  so it is asked for what is older, until nothing new comes. */
+ *  so it is asked for what is older until it has nothing more, the way the
+ *  feeds are paged (feedPosition.ts). */
 async function readAll(url: string, filter: NostrFilter, answer: NostrEvent[], live: () => boolean): Promise<boolean> {
-  const seen = new Set<string>();
   let page: NostrEvent[] | undefined = answer;
+  let place = afterTop(undefined, timesOf(filter, answer), Math.floor(Date.now() / 1000));
   for (let n = 0; page && n < MAX_PAGES; n++) {
-    const wraps: NostrEvent[] = page.filter((wrap) => isValidEventStructure(wrap) && !seen.has(wrap.id));
-    if (wraps.length === 0) return true;
-    if (!(await openAll(wraps, url, live))) return false;
-    if (filter.limit) return true;
-    for (const { id } of wraps) seen.add(id);
-    const until = Math.min(...wraps.map((wrap) => wrap.created_at));
+    if (!(await openAll(page.filter(isValidEventStructure), url, live))) return false;
+    if (place.done || filter.limit) return true;
+    const older: NostrFilter = { ...filter, until: place.next };
     page = undefined;
     await subscriptionManager.subscribeOnce({
-      filters: [{ ...filter, until }],
+      filters: [older],
       relayUrls: [url],
       timeoutMs: PAGE_TIMEOUT_MS,
       priority: "alert",
-      onAnswer: (_url, wraps) => (page = wraps),
+      onAnswer: (_url, wraps) => {
+        page = wraps;
+        place = afterPage(place, timesOf(older, wraps));
+      },
     });
   }
   return false;
