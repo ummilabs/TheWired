@@ -14,6 +14,13 @@ describe("failureReason", () => {
     expect(failureReason(err)).toBe('relation "app.no_such_table" does not exist');
   });
 
+  it("cuts keys and event ids short, wherever they come from", () => {
+    const err = new Error(`Request to http://search/indexes/profiles/documents/${MARCUS.pubkey} has failed`);
+    expect(failureReason(err)).toBe(
+      `Request to http://search/indexes/profiles/documents/${MARCUS.pubkey.slice(0, 12)}… has failed`,
+    );
+  });
+
   it("is the message of any other error, and the code of one that has none", () => {
     expect(failureReason(new Error("away"))).toBe("away");
     expect(failureReason(Object.assign(new Error(""), { code: "ECONNREFUSED" }))).toBe("ECONNREFUSED");

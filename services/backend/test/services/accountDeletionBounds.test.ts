@@ -726,11 +726,11 @@ describe("a step that fails", () => {
       await db.insert(cachedProfiles).values({ pubkey: pk, name: "marcus", createdAt: now(), fetchedAt: Date.now() });
     }
     const engine = vi.mocked(getMeilisearchClient().index("events")[call]);
-    engine.mockRejectedValueOnce(new Error("away"));
+    engine.mockRejectedValueOnce(new Error(`no answer about ${pk}`));
 
     await accountDeletionService.resumePending();
     expect((await accountDeletionService.get(pk))?.status).toBe("pending");
-    expect(error.mock.calls.map(([, reason]) => reason)).toEqual(["away"]);
+    expect(error.mock.calls.map(([, reason]) => reason)).toEqual([`no answer about ${pk.slice(0, 12)}…`]);
 
     await purge();
     expect(engine).toHaveBeenCalledTimes(2);
