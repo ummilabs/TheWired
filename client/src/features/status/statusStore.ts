@@ -7,6 +7,7 @@ import { contentWarningOf } from "@/lib/content/contentWarning";
 import { mutedBy, selectMuteRules, writtenRelease } from "@/lib/content/muted";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { withoutTurnedOff } from "@/lib/nostr/relayList";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { isNewerEvent } from "@/lib/nostr/replaceable";
@@ -189,7 +190,7 @@ interface Reply {
  * it would learn whose names are on this screen.
  */
 function statusRelays(): string[] {
-  const urls = [...store.getState().identity.relayList.map((r) => r.url), ...BOOTSTRAP_RELAYS];
+  const urls = withoutTurnedOff([...store.getState().identity.relayList.map((r) => r.url), ...BOOTSTRAP_RELAYS]);
   return [...new Set(urls.map((url) => normalizeRelayUrl(url) ?? url))];
 }
 

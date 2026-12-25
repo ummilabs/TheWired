@@ -12,8 +12,6 @@ import {
   buildModDeletionEvent,
   buildChatEditEvent,
   buildFollowListEvent,
-  buildRelayListEvent,
-  buildDMRelayListEvent,
   buildPollEvent,
   buildPollVote,
   gifAttachment,
@@ -457,37 +455,6 @@ describe("buildFollowListEvent", () => {
 
   it("throws on empty follow list", () => {
     expect(() => buildFollowListEvent(PK, [])).toThrow("empty follow list");
-  });
-});
-
-// ─── buildRelayListEvent ─────────────────────────────────
-
-describe("buildRelayListEvent", () => {
-  it("builds a kind:10002 event with r-tags", () => {
-    const ev = buildRelayListEvent(PK, [
-      { url: "wss://relay1.com", mode: "read+write" },
-      { url: "wss://relay2.com", mode: "read" },
-      { url: "wss://relay3.com", mode: "write" },
-    ]);
-    expect(ev.kind).toBe(10002);
-    expect(ev.tags).toEqual([
-      ["r", "wss://relay1.com"],
-      ["r", "wss://relay2.com", "read"],
-      ["r", "wss://relay3.com", "write"],
-    ]);
-  });
-});
-
-// ─── buildDMRelayListEvent ───────────────────────────────
-
-describe("buildDMRelayListEvent", () => {
-  it("builds a kind:10050 event with relay tags", () => {
-    const ev = buildDMRelayListEvent(PK, ["wss://dm1.com", "wss://dm2.com"]);
-    expect(ev.kind).toBe(10050);
-    expect(ev.tags).toEqual([
-      ["relay", "wss://dm1.com"],
-      ["relay", "wss://dm2.com"],
-    ]);
   });
 });
 

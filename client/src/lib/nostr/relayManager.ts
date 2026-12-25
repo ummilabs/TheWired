@@ -141,8 +141,9 @@ class RelayManagerImpl {
     priority?: SubClass;
   }>();
 
-  /** Per-event-id callbacks for publish confirmation (used by publishWithConfirmation) */
-  private publishOKCallbacks = new Map<string, (relayUrl: string, success: boolean, message: string) => void>();
+  /** Per-event-id callbacks for publish confirmation. More than one while the
+   *  same event goes to further relays before the first have all answered. */
+  private publishOKCallbacks = new Map<string, Set<PublishOKCallback>>();
 
   /** Relays we must NOT auto-answer NIP-42 AUTH for (AUTH-privacy). Connecting to
    *  a relay and signing its challenge reveals the user's pubkey; for relays the
@@ -253,7 +254,7 @@ class RelayManagerImpl {
       },
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
-        this.publishOKCallbacks.get(eventId)?.(relayUrl, success, message);
+        this.publishOKCallbacks.get(eventId)?.forEach((cb) => cb(relayUrl, success, message));
         if (!success) {
           this.noteWrapRefusal(eventId, relayUrl, message);
           noteRefusal(eventId, message, relayUrl);
@@ -978,18 +979,19 @@ class RelayManagerImpl {
   }
 
   /** Replace the set of locally-disabled relays (normalized). No side effects —
-   *  callers decide whether to disconnect (setRelayDisabled in relayList.ts). */
+   *  callers decide whether to disconnect (setRelayDisabled in relayListEdit.ts). */
   setUserDisabledRelays(urls: string[]): void {
     this.userDisabled = new Set(urls.map((u) => this.key(u)));
   }
 
   /** Reconcile live connections with the user's relay list (NIP-65):
    *  - connects new entries (skipping locally-disabled ones)
-   *  - recreates connections whose mode changed (RelayConnection.mode is
-   *    readonly; pendingSubscriptions forwarding re-sends subs on reconnect)
-   *  - disconnects relays dropped since the previous reconcile
-   *  - with `pruneBootstrap`, disconnects bootstrap relays absent from a
-   *    non-empty list.
+   *  - recreates connections whose mode changed (pendingSubscriptions
+   *    forwarding re-sends subs on reconnect)
+   *  - only reads from the bootstrap relays that a non-empty list leaves out.
+   *    They stay connected: one may still have to say that it has a newer
+   *    list, and the inbox asks them for messages.
+   *  - disconnects any other relay dropped since the previous reconcile
    *
    *  APP_RELAY is sticky: it is the platform relay (space host chat, DM relays,
    *  profile lookups, NIP-29 group metadata) that most features hinge on, so it
@@ -999,10 +1001,7 @@ class RelayManagerImpl {
    *  100-sub cap on each reconnect ("subscription cap reached" → dropped socket
    *  → "network connection was lost" death spiral). See commit 8fcaf79.
    */
-  reconcileUserRelays(
-    entries: RelayConfig[],
-    opts: { pruneBootstrap?: boolean } = {},
-  ): void {
+  reconcileUserRelays(entries: RelayConfig[]): void {
     const newMap = new Map<string, RelayMode>();
     for (const e of entries) {
       const k = normalizeRelayUrl(e.url);
@@ -1010,6 +1009,19 @@ class RelayManagerImpl {
     }
 
     const appRelayKey = this.key(APP_RELAY);
+
+    if (newMap.size > 0) {
+      for (const url of BOOTSTRAP_RELAYS.map((b) => this.key(b))) {
+        const conn = this.connections.get(url);
+        if (!conn || url === appRelayKey || newMap.has(url)) continue;
+        this.userRelayUrls.delete(url);
+        if (conn.mode === "read") continue;
+        conn.mode = "read";
+        // The row that shows it is made anew.
+        this.onRelayRemoved?.(url);
+        this.globalOnStatusChange?.(url, conn.getStatus());
+      }
+    }
 
     for (const [url, mode] of newMap) {
       if (this.userDisabled.has(url)) {
@@ -1038,16 +1050,17 @@ class RelayManagerImpl {
       if (url !== appRelayKey && !newMap.has(url)) this.disconnect(url);
     }
 
-    if (opts.pruneBootstrap && newMap.size > 0) {
-      for (const b of BOOTSTRAP_RELAYS) {
-        const k = this.key(b);
-        if (k !== appRelayKey && !newMap.has(k) && this.connections.has(k)) {
-          this.disconnect(k);
-        }
-      }
-    }
-
     this.userRelayUrls = new Set(newMap.keys());
+  }
+
+  /** Hear the relays' answers to one event. Returns how to stop. */
+  private onPublishOK(eventId: string, cb: PublishOKCallback): () => void {
+    const callbacks = this.publishOKCallbacks.get(eventId) ?? new Set();
+    this.publishOKCallbacks.set(eventId, callbacks.add(cb));
+    return () => {
+      callbacks.delete(cb);
+      if (callbacks.size === 0 && this.publishOKCallbacks.get(eventId) === callbacks) this.publishOKCallbacks.delete(eventId);
+    };
   }
 
   /**
@@ -1080,12 +1093,12 @@ class RelayManagerImpl {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.publishOKCallbacks.delete(event.id);
+        stopListening();
         for (const conn of relays) if (pending.has(conn.url)) conn.takeBack(event);
         resolve(results);
       };
 
-      this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+      const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
         if (!pending.has(relayUrl)) return;
         results.push({ relayUrl, success, message });
         pending.delete(relayUrl);
@@ -1114,19 +1127,25 @@ class RelayManagerImpl {
    * `outcome` settles later — when every target answered, or at the timeout —
    * with each target's verdict, so a caller can see that the platform relay
    * refused even though another relay accepted (no push will follow).
+   *
+   * `live` is for an event that must not arrive late (ownListRelays): it is
+   * asked before every send to a relay, the ones after a rate limit included.
+   * What a relay wants a sign-in for is taken back when the time is over.
    */
   publishTracked(
     event: NostrEvent,
     targets?: string[],
-    opts: { timeout?: number; countAs?: string[] } = {},
+    opts: { timeout?: number; countAs?: string[]; live?: (relayUrl: string) => boolean } = {},
   ): TrackedPublish {
     this.trackWrap(event);
     const timeout = opts.timeout ?? 10_000;
-    const relays = targets
+    const { live } = opts;
+    const relays = (targets
       ? targets
           .map((url) => this.connections.get(this.key(url)))
           .filter((c): c is RelayConnection => !!c)
-      : this.getWriteRelays();
+      : this.getWriteRelays()
+    ).filter((c) => !live || live(c.url));
     if (relays.length === 0) {
       return { sent: 0, accepted: Promise.resolve(null), outcome: Promise.resolve({ acceptedBy: null, byRelay: {} }) };
     }
@@ -1159,14 +1178,15 @@ class RelayManagerImpl {
     const finishAll = () => {
       clearTimeout(timer);
       for (const t of retryTimers) clearTimeout(t);
-      this.publishOKCallbacks.delete(event.id);
+      stopListening();
+      if (live) for (const [url, conn] of byUrl) if (byRelay[url] === "silent") conn.takeBack(event);
       settleAccepted(null);
       resolveOutcome({ acceptedBy, byRelay: { ...byRelay } });
     };
     // No relay whose OK could count is even a target: it can never be sent.
     if (waiting.size === 0) settleAccepted(null);
 
-    this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+    const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
       if (byRelay[relayUrl] !== "silent") return; // not a target, or answered already
       if (success || message.startsWith("duplicate:")) {
         byRelay[relayUrl] = "accepted";
@@ -1177,7 +1197,7 @@ class RelayManagerImpl {
         const conn = byUrl.get(relayUrl)!;
         const t = setTimeout(() => {
           retryTimers.delete(t);
-          conn.publish(event);
+          if (!live || live(relayUrl)) conn.publish(event);
         }, PUBLISH_RATE_LIMITED_BASE_MS * 2 ** (n - 1));
         retryTimers.add(t);
         return; // still waiting on this relay
@@ -1250,6 +1270,8 @@ export interface TrackedPublish {
   accepted: Promise<string | null>;
   outcome: Promise<PublishOutcome>;
 }
+
+type PublishOKCallback = (relayUrl: string, success: boolean, message: string) => void;
 
 /** `OK false rate-limited:` re-sends inside publishTracked's window (§7.7). */
 const PUBLISH_RATE_LIMITED_RE = /^rate-limited\s*:/i;

@@ -90,7 +90,7 @@ interface NegSession {
 
 export class RelayConnection {
   readonly url: string;
-  readonly mode: RelayMode;
+  mode: RelayMode;
 
   private ws: WebSocket | null = null;
   private status: RelayStatus = "disconnected";
@@ -100,6 +100,8 @@ export class RelayConnection {
    *  closed again before STABLE_AFTER. Reset by a stable connection and by
    *  resetBackoff() (browser `online`). */
   private strikes = 0;
+  /** Dials so far whose socket never opened. */
+  private failedDials = 0;
   /** The current socket has stayed open for STABLE_AFTER. */
   private stable = false;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
@@ -283,7 +285,7 @@ export class RelayConnection {
       ws = new WebSocket(this.url);
     } catch {
       this.setStatus("error", "Failed to create WebSocket");
-      this.handleDrop();
+      this.handleDrop(false);
       return;
     }
     this.ws = ws;
@@ -298,7 +300,7 @@ export class RelayConnection {
       this.ws = null;
       this.setStatus("error", "Connect timed out");
       this.setStatus("disconnected");
-      this.handleDrop();
+      this.handleDrop(false);
     }, RECONNECT.CONNECT_TIMEOUT);
 
     let opened = false;
@@ -370,14 +372,15 @@ export class RelayConnection {
         // to the storm cooldown.
         if (opened) this.stormDetector.recordDisconnect();
         this.setStatus("disconnected");
-        this.handleDrop();
+        this.handleDrop(opened);
       }
     };
   }
 
   /** The socket is gone (or never came up): count the strike and decide
    *  between another dial and giving up. */
-  private handleDrop(): void {
+  private handleDrop(opened: boolean): void {
+    if (!opened) this.failedDials++;
     this.clearConnectTimer();
     if (this.stableTimer) {
       clearTimeout(this.stableTimer);
@@ -410,6 +413,12 @@ export class RelayConnection {
   /** Consecutive failed connects so far (0 once a connection has held). */
   getStrikes(): number {
     return this.strikes;
+  }
+
+  /** How often the relay could not be reached. Unlike a strike, a connection
+   *  that opened and was cut is not one, and it never goes back. */
+  getFailedDials(): number {
+    return this.failedDials;
   }
 
   /** Forget past failures (the browser came back online, or the network is
@@ -914,6 +923,12 @@ export class RelayConnection {
   publish(event: NostrEvent): void {
     this.lastUsedAt = Date.now();
     this.send(["EVENT", event]);
+  }
+
+  /** The socket while something can be sent on it, else null. The same one twice
+   *  means that the connection was not interrupted in between. */
+  openSocket(): object | null {
+    return this.ws?.readyState === WebSocket.OPEN ? this.ws : null;
   }
 
   /** Something written while the socket was down still waits to go out. */

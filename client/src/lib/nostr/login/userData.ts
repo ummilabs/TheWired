@@ -118,9 +118,7 @@ export async function hydrateCachedUserLists(pubkey: string): Promise<void> {
   if (cachedRelayList) {
     // createdAt: 0 so relay data always wins
     store.dispatch(setRelayList({ entries: cachedRelayList, createdAt: 0 }));
-    // No bootstrap pruning yet — the kind:10002 query (step 6) still needs
-    // bootstrap; pruning happens once that query resolves.
-    relayManager.reconcileUserRelays(cachedRelayList, { pruneBootstrap: false });
+    relayManager.reconcileUserRelays(cachedRelayList);
   }
 
   // Step 5b: Load cached DM relay list from IndexedDB

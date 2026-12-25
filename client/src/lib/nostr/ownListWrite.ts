@@ -2,6 +2,7 @@ import { store } from "@/store";
 import { getUserState } from "@/lib/db/userStateStore";
 import type { NostrEvent } from "@/types/nostr";
 import { APP_RELAY, BOOTSTRAP_RELAYS } from "./constants";
+import { ownRelaysKnown } from "./ownListRelays";
 import { newestOwnList, ownListKey, takeOwnList } from "./ownLists";
 import { signWithAccount } from "./publish";
 import { INDEXER_URL_SET, relayManager } from "./relayManager";
@@ -22,7 +23,7 @@ import { normalizeRelayUrl } from "./relayUrl";
  *
  * - Right after the start, the relays known here are the ones kept on this
  *   computer, and the person may have left them since. A change waits until
- *   the login has looked for the current ones, and starts over if they turn
+ *   the current ones are known (`ownRelaysKnown`), and starts over if they turn
  *   out to be others while it is under way.
  * - The read waits for every relay it needs, not for the first fast, empty
  *   answer.
@@ -34,8 +35,6 @@ import { normalizeRelayUrl } from "./relayUrl";
  *   first.
  */
 
-/** The login looks for the relay list for 10 s at most. */
-const RELAY_LIST_TIMEOUT_MS = 12_000;
 const READ_TIMEOUT_MS = 6_000;
 /** How often the read looks whether a relay it waits for has failed. */
 const LIVENESS_POLL_MS = 250;
@@ -71,6 +70,8 @@ export interface ListChange {
    *  not turned off here: the app relay alone does not know what another
    *  client saved. */
   needsOwnRelay?: boolean;
+  /** See `OwnList` (ownListRelays). */
+  protectsPerson?: boolean;
   /** The list as it should read, or null when there is nothing to change.
    *  `base` is the newest copy, null when none was found; `silent` names the
    *  relays that did not answer and may hold one. */
@@ -103,26 +104,6 @@ function listRelays(): { asked: string[]; required: string[]; own: string[] } {
   const others = relayManager.getWriteRelays().map((c) => norm(c.url)).filter(usable);
   const asked = [...new Set([...required, ...others])];
   return { asked, required: required.length > 0 ? required : asked, own: listed.filter(usable) };
-}
-
-/** Waits until the login has looked for the person's relay list. */
-function relayListKnown(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const settle = (done: () => void) => {
-      clearTimeout(timer);
-      stop();
-      done();
-    };
-    const look = () => {
-      if (store.getState().identity.relayListCreatedAt !== 0) settle(resolve);
-    };
-    const timer = setTimeout(
-      () => settle(() => reject(new ListNotSaved("Your relay list is still loading. Try again in a moment."))),
-      RELAY_LIST_TIMEOUT_MS,
-    );
-    const stop = store.subscribe(look);
-    look();
-  });
 }
 
 /** Read the list from the relays into ownLists. Answers with the relays that
@@ -174,6 +155,7 @@ function readList(pubkey: string, kind: number, relays: { asked: string[]; requi
 
 async function runChange(c: ListChange, restarts = 0): Promise<void> {
   const { pubkey, kind } = c;
+  const began = Math.floor(Date.now() / 1000);
   const stillOwn = () => store.getState().identity.pubkey === pubkey;
   const sameAccount = () => {
     if (!stillOwn()) throw new ListNotSaved("Another account is signed in now.");
@@ -184,7 +166,7 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
   };
   sameAccount();
   try {
-    await relayListKnown();
+    await ownRelaysKnown(c);
     sameAccount();
     // Relays can lag behind, or be unreachable: the last copy this computer
     // saw is never older than what the person knows of.
@@ -218,7 +200,9 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
       pubkey,
       // Newer than the copy it replaces, or relays keep that one. The base is
       // at most a few minutes ahead (isTrustedList), so this is bounded.
-      created_at: Math.max(Math.floor(Date.now() / 1000), (base?.created_at ?? 0) + 1),
+      // Otherwise from before the relays were read: another device goes by the
+      // date to tell whether this list has seen its last change.
+      created_at: Math.max(began, (base?.created_at ?? 0) + 1),
       kind,
       tags: next.tags,
       content: next.content,

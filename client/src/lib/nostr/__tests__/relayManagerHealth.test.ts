@@ -860,10 +860,10 @@ describe("relayManager — the app relay is left alone (sticky-contract regressi
     expect(app.readyState).toBe(MockWebSocket.OPEN);
   });
 
-  it("reconcile, pruning and repeated connect() calls still never recreate it", () => {
+  it("reconcile and repeated connect() calls still never recreate it", () => {
     const { app, subs } = session();
-    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }], { pruneBootstrap: true });
-    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }], { pruneBootstrap: true });
+    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }]);
+    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }]);
     for (let i = 0; i < 10; i++) relayManager.connect(APP_RELAY, "read+write");
     relayManager.pinRelay(APP_RELAY);
     vi.advanceTimersByTime(5000);
@@ -890,16 +890,13 @@ describe("relayManager — account-switch redial (teardown, then everything at o
   function relogin() {
     relayManager.disconnectAll();
     relayManager.connectToBootstrap();
-    relayManager.reconcileUserRelays(
-      [
-        { url: "wss://read-a.example", mode: "read" },
-        { url: "wss://mine-1.example", mode: "read+write" },
-        { url: "wss://read-b.example", mode: "read" },
-        { url: "wss://mine-2.example", mode: "write" },
-        { url: "wss://mine-3.example", mode: "read+write" },
-      ],
-      { pruneBootstrap: false },
-    );
+    relayManager.reconcileUserRelays([
+      { url: "wss://read-a.example", mode: "read" },
+      { url: "wss://mine-1.example", mode: "read+write" },
+      { url: "wss://read-b.example", mode: "read" },
+      { url: "wss://mine-2.example", mode: "write" },
+      { url: "wss://mine-3.example", mode: "read+write" },
+    ]);
     // Outbox targets of whatever profile was on screen.
     relayManager.subscribe({
       filters: [{ kinds: [1], authors: ["a"] }],

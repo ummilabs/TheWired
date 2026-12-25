@@ -780,3 +780,37 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     expect(offenders(isIt, (rel) => rel === "app/afterStart.ts" || rel.startsWith("features/settings/"))).toEqual([]);
   });
 });
+
+/** The files that lead from `main.tsx` to `target` by static imports alone, or
+ *  null when it is loaded on demand. */
+function startupPath(target: string): string[] | null {
+  const byPath = new Map(FILES.map((file) => [file.rel, file.text]));
+  const cameFrom = new Map<string, string | null>([["main.tsx", null]]);
+  for (const rel of cameFrom.keys()) {
+    if (rel === target) {
+      const path: string[] = [];
+      for (let at: string | null = rel; at; at = cameFrom.get(at)!) path.unshift(at);
+      return path;
+    }
+    for (const { spec } of staticValueImports(byPath.get(rel)!)) {
+      const from = spec.startsWith("@/") ? spec.slice(1) : spec.startsWith(".") ? `/${rel}/../${spec}` : null;
+      if (!from) continue;
+      const path = new URL(from, "file:///").pathname.slice(1);
+      const found = [path, `${path}.ts`, `${path}.tsx`, `${path}/index.ts`, `${path}/index.tsx`].find((p) => byPath.has(p));
+      if (found && !cameFrom.has(found)) cameFrom.set(found, rel);
+    }
+  }
+  return null;
+}
+
+describe("changing a person's own lists stays out of the startup bundle", () => {
+  it("the scanner follows static imports from main.tsx", () => {
+    expect(startupPath("lib/nostr/ownListStore.ts")).toContain("lib/nostr/loginFlow.ts");
+  });
+
+  // Startup only takes in what relays send (ownListStore) and records who has
+  // answered. Nobody changes a list before the first paint.
+  it("ownListRelays is loaded with the features that use it", () => {
+    expect(startupPath("lib/nostr/ownListRelays.ts")).toBeNull();
+  });
+});
