@@ -14,6 +14,7 @@ import type { NostrEvent } from "../../types/nostr";
 import { updateSpace, updateSpaceFeedSources } from "../slices/spacesSlice";
 import { setRoles, setBans, setMutes, setMyPermissions, setMyChannelOverrides } from "../slices/spaceConfigSlice";
 import { addNotification } from "../slices/notificationSlice";
+import { ApiRequestError } from "../../lib/api/client";
 import { getSpace, fetchFeedSources } from "../../lib/api/spaces";
 import { fetchRoles, fetchMyChannelPermissions } from "../../lib/api/roles";
 import { fetchBans, fetchMutes } from "../../lib/api/moderation";
@@ -40,15 +41,29 @@ export function parseSpaceConfigChanged(event: NostrEvent): { spaceId: string; c
   return changes.length > 0 ? { spaceId, changes } : null;
 }
 
+/** Does the server say this space does not exist? Not when it can't be asked,
+ *  and not for a 404 that isn't its own. */
+const isGone = (spaceId: string): Promise<boolean> =>
+  getSpace(spaceId).then(
+    () => false,
+    (err) => err instanceof ApiRequestError && err.status === 404 && err.code === "NOT_FOUND",
+  );
+
 /** Refetch what a nudge named. Each area is independent: one failing fetch
  *  (no permission for bans, backend hiccup) never blocks the others. */
 export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]) {
   return async (dispatch: AppDispatch, getState: () => RootState): Promise<void> => {
     const space = getState().spaces.list.find((s) => s.id === spaceId);
     if (!space || !isBackendBacked(space)) return;
+    const me = getState().identity.pubkey;
     const wants = new Set(changes);
 
-    if (wants.has("deleted")) {
+    // A nudge isn't proof: only the server's own word takes a space away. Without
+    // it the rest of the nudge is looked at like any other.
+    if (wants.has("deleted") && (await isGone(spaceId))) {
+      const { identity, spaces } = getState();
+      // Deleted from here, or another account is in by now.
+      if (identity.pubkey !== me || !spaces.list.some((s) => s.id === spaceId)) return;
       cleanupSpaceState(spaceId, dispatch);
       dispatch(
         addNotification({
