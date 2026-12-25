@@ -1,5 +1,5 @@
 import type { NostrEvent } from "../../../types/nostr";
-import { addDMMessage, editDMMessage, remoteDeleteDMMessage, reactDMMessage, removeDMReaction, setTyping, applyReceipt, markDMWrapProcessed, markDMKeyWrapProcessed } from "../../../store/slices/dmSlice";
+import { addDMMessage, editDMMessage, remoteDeleteDMMessage, reactDMMessage, removeDMReaction, setTyping, applyReceipt, markDMWrapProcessed, markDMKeyWrapProcessed, isClockSlow } from "../../../store/slices/dmSlice";
 import { parseDMWire, sortDate, type DMPlace } from "@ishtarservices/core";
 import { DM_EXPIRATION_SECONDS } from "@ishtarservices/shared-types";
 import { queueDeliveredReceipt } from "../dmSignals";
@@ -225,7 +225,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         const isNews = dm.sender !== myPubkey && !processedWrapIdSet[dm.wrapId];
         // NIP-17: the rumor's created_at IS the real send time.
         // Only the seal and gift wrap timestamps are randomized for privacy.
-        const createdAt = sortDate(dm.createdAt, nowSec, messages[place.id] ?? []);
+        const arrived = sortDate(dm.createdAt, nowSec, messages[place.id] ?? []);
+        const createdAt = arrived !== dm.createdAt && isClockSlow(messages, myPubkey, nowSec) ? dm.createdAt : arrived;
 
         dispatch(
           addDMMessage({

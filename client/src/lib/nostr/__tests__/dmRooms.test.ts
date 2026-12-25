@@ -952,6 +952,33 @@ describe("a date ahead of the clock", () => {
   });
 });
 
+describe("a clock that is slow at one start", () => {
+  it("changes no date, and what arrives meanwhile is below what is here", async () => {
+    const HOUR = 3600;
+    await backlog(
+      { from: LUNA, to: [ME], text: "first", ago: 4 * HOUR },
+      { from: ME, to: [LUNA], text: "mine", ago: 3 * HOUR },
+      { from: LUNA, to: [ME], text: "last", ago: 2 * HOUR },
+      { from: MARCUS, to: [ME], text: "marcus", ago: 10 * HOUR },
+    );
+    const dates = () => dm().messages[LUNA].map((m) => m.createdAt);
+    const rows = () => dm().contacts.map((c) => [c.pubkey, c.lastMessageAt]);
+    const before = [dates(), rows()];
+    vi.setSystemTime(Date.now() - 5 * HOUR * 1000);
+    await restart();
+    expect([dates(), rows()]).toEqual(before);
+    // Sent an hour ago, by a clock that is right.
+    await backlog({ from: LUNA, to: [ME], text: "new", ago: -4 * HOUR });
+    expect(texts(LUNA)).toEqual(["first", "mine", "last", "new"]);
+
+    vi.setSystemTime(Date.now() + 5 * HOUR * 1000);
+    await restart();
+    expect(texts(LUNA)).toEqual(["first", "mine", "last", "new"]);
+    expect(dates().slice(0, 3)).toEqual(before[0]);
+    expect(dm().messages[LUNA].every((m) => m.sentAt === undefined)).toBe(true);
+  });
+});
+
 describe("what works as before", () => {
   describe.each(BETWEEN)("%s", (_when, between) => {
     it("a room made here, and the answers in it", async () => {

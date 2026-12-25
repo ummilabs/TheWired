@@ -10,6 +10,7 @@ import {
   fitRoom,
   roomAfter,
   sortDate,
+  CLOCK_SLACK_SEC,
   MUTED_FOREVER,
   type DMRoom,
   type DMRoomMessage,
@@ -329,6 +330,12 @@ function markWrapProcessed(state: DMState, wrapId: string): boolean {
   }
   return true;
 }
+
+/** Is it this computer's clock that is behind? It is when a message of mine is
+ *  here that was sent later than now. Then the dates of other people's messages
+ *  that are ahead are right as well. */
+export const isClockSlow = (messages: DMState["messages"], me: string | null, now: number): boolean =>
+  Object.values(messages).some((msgs) => msgs.some((m) => m.senderPubkey === me && m.createdAt > now + CLOCK_SLACK_SEC));
 
 /** The wraps of what we sent and do not know to have gone out. */
 const selectUnsettledWraps = createSelector(
@@ -1028,13 +1035,14 @@ export const dmSlice = createSlice({
         // (docs/DM_WIRE_CONTRACT.md §1 step 9).
         const cleaned: Record<string, DMMessage[]> = {};
         const now = Math.floor(Date.now() / 1000);
+        const slow = isClockSlow(messages, state.myPubkey, now);
         for (const [pubkey, msgs] of Object.entries(messages)) {
           const valid = msgs
             .filter((m) => typeof m.content === "string")
             .map((m) => ({
               ...m,
               // Saved with a date too far ahead: see `sortDate`.
-              ...(sortDate(m.createdAt, now, []) !== m.createdAt && { createdAt: now, sentAt: m.createdAt }),
+              ...(!slow && sortDate(m.createdAt, now, []) !== m.createdAt && { createdAt: now, sentAt: m.createdAt }),
               // What still waited for an answer in the previous session gets none.
               ...(m.status === "pending" && { status: "failed" as const }),
               ...(m.unsent && { unsent: m.unsent.map((c) => ({ ...c, failed: true })) }),
@@ -1051,7 +1059,7 @@ export const dmSlice = createSlice({
             .filter((c) => cleaned[c.pubkey])
             .map(({ people = [], ...c }) => ({
               ...c,
-              lastMessageAt: Math.min(c.lastMessageAt, now),
+              lastMessageAt: slow ? c.lastMessageAt : Math.min(c.lastMessageAt, now),
               // Earlier versions counted me in.
               ...(c.participants &&
                 fitRoom({ ...c, participants: (people.length ? people : c.participants).filter((p) => p !== state.myPubkey) })),
