@@ -5,7 +5,6 @@ import {
   saveSpaces,
   addSpaceToStore,
   updateSpaceInStore,
-  removeSpaceFromStore,
 } from "../../db/spaceStore";
 import type { Space, SpaceChannel } from "../../../types/space";
 import { isBackendBacked } from "../../../features/spaces/spaceType";
@@ -17,14 +16,12 @@ import {
   setSpaces,
   addSpace,
   updateSpace,
-  removeSpace,
   setChannels,
   setChannelLayout,
   setActiveSpace,
 } from "../../../store/slices/spacesSlice";
-import { addNotification } from "../../../store/slices/notificationSlice";
 import { fetchMySpaces } from "../../api/spaces";
-import { openBgChatSub, closeBgChatSub } from "../groupSubscriptions";
+import { openBgChatSub } from "../groupSubscriptions";
 import { loadChannels, loadCategories } from "../../db/channelStore";
 import { hydrateChannelLayout } from "../../../store/thunks/channelLayout";
 import { createLogger } from "../../debug/logger";
@@ -63,6 +60,17 @@ function normalizeChannels(channels: MySpaceEntry["channels"]): SpaceChannel[] {
   return channels.map((ch: any) => ({ ...ch, feedMode: ch.feedMode ?? "all" }));
 }
 
+/** Read a space's member list again, in the background. When that fails the
+ *  list stays as it is, and a space that is closed to us now goes with the
+ *  reconcile: neither is an error to report. */
+async function revalidateMembers(spaceId: string): Promise<void> {
+  try {
+    await store.dispatch(syncSpaceMembers(spaceId));
+  } catch {
+    // see above
+  }
+}
+
 /**
  * Stale-while-revalidate reconcile of the joined-spaces list against the
  * backend's authoritative membership (`GET /spaces/my-spaces`). The cached
@@ -71,8 +79,9 @@ function normalizeChannels(channels: MySpaceEntry["channels"]): SpaceChannel[] {
  *    device, or seeded server-side) — the cache-first design otherwise never
  *    shows them, since spaces only enter the cache via local create/join;
  *  - REMOVES backend-backed spaces absent from my-spaces (left on another
- *    device, kicked, or space deleted — this supersedes the old
- *    /spaces/validate purge, which only caught deletions);
+ *    device, kicked, banned, or space deleted — this supersedes the old
+ *    /spaces/validate purge, which only caught deletions) and says which one
+ *    and why, the same way as when it happens while the client is open;
  *  - refreshes drifted metadata in place.
  * NIP-29-native spaces are relay-authoritative and never touched. Only spaces
  * present in the login-time snapshot are eligible for removal, so a space
@@ -83,19 +92,16 @@ async function reconcileMySpaces(cachedSpaces: Space[]): Promise<void> {
   const res = await fetchMySpaces();
   const remoteById = new Map(res.data.map((e) => [e.space.id, e]));
   const cachedIds = new Set(cachedSpaces.map((s) => s.id));
-  let removed = 0;
+  const gone: string[] = [];
 
-  // Removals + metadata refresh (backend-backed spaces from the snapshot only)
+  // Metadata refresh, and what is gone (backend-backed spaces from the snapshot only)
   for (const cached of cachedSpaces) {
     if (!isBackendBacked(cached)) continue;
     const live = store.getState().spaces.list.find((s) => s.id === cached.id);
     if (!live) continue; // already removed elsewhere
     const entry = remoteById.get(cached.id);
     if (!entry) {
-      closeBgChatSub(cached.id);
-      store.dispatch(removeSpace(cached.id));
-      await removeSpaceFromStore(cached.id);
-      removed++;
+      gone.push(cached.id);
       continue;
     }
     const next: Space = {
@@ -143,26 +149,15 @@ async function reconcileMySpaces(cachedSpaces: Space[]): Promise<void> {
     }
     // Wire the always-on chat sub + member sync the same way a local join does.
     openBgChatSub(space);
-    void store.dispatch(syncSpaceMembers(space.id));
+    void revalidateMembers(space.id);
   }
 
-  if (additions.length > 0 || removed > 0) {
-    startupLog.info(`spaces reconcile: +${additions.length} added, -${removed} removed`);
+  if (additions.length > 0 || gone.length > 0) {
+    startupLog.info(`spaces reconcile: +${additions.length} added, -${gone.length} gone`);
   }
-  if (removed > 0) {
-    const body =
-      removed === 1
-        ? "A space was removed — you are no longer in it or it no longer exists."
-        : `${removed} spaces were removed — you are no longer in them or they no longer exist.`;
-    store.dispatch(
-      addNotification({
-        id: `space-removed-${Date.now()}`,
-        type: "chat",
-        title: "Spaces updated",
-        body,
-        timestamp: Date.now(),
-      }),
-    );
+  if (gone.length > 0) {
+    const { leaveRemovedSpace } = await import("../../../features/spaces/leaveRemovedSpace");
+    for (const id of gone) await leaveRemovedSpace(id, "hidden");
   }
 }
 
@@ -230,7 +225,7 @@ export async function loadAndReconcileSpaces(): Promise<Space[]> {
     // relogin, since the backend has no record of them.
     const backendSpaces = savedSpaces.filter(isBackendBacked);
     for (const space of backendSpaces) {
-      void store.dispatch(syncSpaceMembers(space.id));
+      void revalidateMembers(space.id);
     }
 
     // Non-blocking stale-while-revalidate: the cached list is already on

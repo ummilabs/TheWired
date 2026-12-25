@@ -3,11 +3,16 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import "fake-indexeddb/auto";
 
 vi.mock("@/lib/api/moderation", () => ({ fetchMyStanding: vi.fn() }));
+vi.mock("@/lib/api/spaces", async (orig) => ({ ...(await orig<typeof import("@/lib/api/spaces")>()), getSpace: vi.fn() }));
 vi.mock("@/lib/nostr/groupSubscriptions", () => ({ leaveClientSpace: vi.fn(), closeBgChatSub: vi.fn() }));
 
 import { store, resetAll } from "@/store";
 import { addSpace } from "@/store/slices/spacesSlice";
+import { login } from "@/store/slices/identitySlice";
+import { ApiRequestError } from "@/lib/api/client";
 import { fetchMyStanding } from "@/lib/api/moderation";
+import { getSpace } from "@/lib/api/spaces";
+import { storedStateLoading } from "@/lib/nostr/storedState";
 import type { Space } from "@/types/space";
 import { leaveRemovedSpace } from "../leaveRemovedSpace";
 
@@ -33,8 +38,11 @@ const server = (answer: Awaited<ReturnType<typeof fetchMyStanding>> | null) =>
 const listed = () => store.getState().spaces.list.length === 1;
 const said = () => store.getState().notifications.notifications.map((n) => [n.title, n.body]);
 
+const notFound = () => new ApiRequestError(404, "NOT_FOUND", "Space not found");
+
 beforeEach(() => {
   vi.mocked(fetchMyStanding).mockReset();
+  vi.mocked(getSpace).mockReset().mockRejectedValue(new Error("offline"));
   store.dispatch(resetAll());
   store.dispatch(addSpace(space()));
 });
@@ -95,6 +103,56 @@ describe("leaveRemovedSpace", () => {
     server({ member: false, ban: {} });
     await leaveRemovedSpace(ID, "hidden");
     expect(said()).toEqual([["Removed from space", "You are banned from Night School."]]);
+  });
+
+  it("'not found' of a space that is still there means we are out of it; of one that isn't, that it is gone", async () => {
+    server({ member: false, ban: null });
+    vi.mocked(getSpace).mockResolvedValue({ data: {} } as Awaited<ReturnType<typeof getSpace>>);
+    await leaveRemovedSpace(ID, "hidden");
+    expect(said()).toEqual([["Removed from space", "You are no longer a member of Night School."]]);
+
+    store.dispatch(resetAll());
+    store.dispatch(addSpace(space()));
+    vi.mocked(getSpace).mockRejectedValue(notFound());
+    await leaveRemovedSpace(ID, "hidden");
+    expect(said()).toEqual([["Space removed", "Night School no longer exists."]]);
+  });
+
+  it("the notice carries the time it came, in the unit the bell reads", async () => {
+    server({ member: false, ban: null });
+    const before = Date.now();
+    await leaveRemovedSpace(ID);
+    const [notice] = store.getState().notifications.notifications;
+    expect(notice.timestamp).toBeGreaterThanOrEqual(before);
+    expect(notice.timestamp).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("while the client starts, it waits for what the device stored", async () => {
+    server({ member: false, ban: null });
+    const storedStateIsIn = storedStateLoading();
+    const leaving = leaveRemovedSpace(ID);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(listed()).toBe(true);
+    expect(said()).toEqual([]);
+    storedStateIsIn();
+    await leaving;
+    expect(listed()).toBe(false);
+    expect(said()).toHaveLength(1);
+  });
+
+  it("another account that came in meanwhile keeps the space, and hears nothing", async () => {
+    const [mine, theirs] = ["a".repeat(64), "c".repeat(64)];
+    const signIn = (pubkey: string) => { store.dispatch(resetAll()); store.dispatch(login({ pubkey, signerType: "nip07" })); store.dispatch(addSpace(space())); };
+    signIn(mine);
+    let answer: (a: Awaited<ReturnType<typeof fetchMyStanding>>) => void = () => {};
+    vi.mocked(fetchMyStanding).mockReturnValue(new Promise((done) => { answer = done; }));
+    const leaving = leaveRemovedSpace(ID);
+    await vi.waitFor(() => expect(fetchMyStanding).toHaveBeenCalled());
+    signIn(theirs);
+    answer({ member: false, ban: {} });
+    await leaving;
+    expect(listed()).toBe(true);
+    expect(said()).toEqual([]);
   });
 
   it("two checks at once tell once", async () => {

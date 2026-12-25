@@ -210,6 +210,16 @@ describe("syncSpaceConfig", () => {
     expect(getSpace).not.toHaveBeenCalled();
   });
 
+  it("'deleted' is told with the time it came, in the unit the bell reads", async () => {
+    const store = storeWith(makeSpace());
+    const before = Date.now();
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
+    const [notice] = store.getState().notifications.notifications;
+    expect(notice.title).toBe("Space removed");
+    expect(notice.timestamp).toBeGreaterThanOrEqual(before);
+    expect(notice.timestamp).toBeLessThanOrEqual(Date.now());
+  });
+
   it("ignores spaces that aren't in the store and NIP-29-native ones", async () => {
     const store = storeWith(makeSpace({ spaceType: "nip29-native" }));
     await store.dispatch(syncSpaceConfig("space-1", ["channels"]) as never);
