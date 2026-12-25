@@ -33,6 +33,8 @@ import {
 } from "../spaceConfigSync";
 import { _resetInFlight } from "../spaceMembers";
 import { ApiRequestError } from "@/lib/api/client";
+import { removeSpace } from "@/store/slices/spacesSlice";
+import { login } from "@/store/slices/identitySlice";
 
 const getSpace = vi.mocked(spacesApi.getSpace);
 const fetchFeedSources = vi.mocked(spacesApi.fetchFeedSources);
@@ -203,14 +205,55 @@ describe("syncSpaceConfig", () => {
     expect(fetchMutes).toHaveBeenCalledWith("space-1");
   });
 
-  it("'deleted' tears the space down locally and fetches nothing", async () => {
+  const notFound = () => new ApiRequestError(404, "NOT_FOUND", "Space not found");
+  const told = (store: ReturnType<typeof storeWith>) => store.getState().notifications.notifications.map((n) => n.title);
+
+  it("'deleted' tears the space down once the server confirms it, and reads nothing else", async () => {
+    getSpace.mockRejectedValue(notFound());
+    const store = storeWith(makeSpace());
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "meta", "channels"]) as never);
+    expect(cleanupSpaceState).toHaveBeenCalledWith("space-1", expect.any(Function));
+    expect(getSpace).toHaveBeenCalledTimes(1);
+    expect(fetchLayout).not.toHaveBeenCalled();
+  });
+
+  it("'deleted' about a space the server still has: it stays, and the rest is read as usual", async () => {
+    getSpace.mockResolvedValue({ data: { name: "New name" } } as never);
     const store = storeWith(makeSpace());
     await store.dispatch(syncSpaceConfig("space-1", ["deleted", "meta"]) as never);
-    expect(cleanupSpaceState).toHaveBeenCalledWith("space-1", expect.any(Function));
-    expect(getSpace).not.toHaveBeenCalled();
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
+    expect(told(store)).toEqual([]);
+    expect(store.getState().spaces.list[0].name).toBe("New name");
+  });
+
+  it.each([
+    ["the server can't be reached", new TypeError("Failed to fetch")],
+    ["the server has trouble", new ApiRequestError(503, "UNAVAILABLE", "try later")],
+    ["the 404 isn't about the space", new ApiRequestError(404, undefined as never, "Route not found")],
+  ])("'deleted' without a clear answer takes nothing away: %s", async (_, answer) => {
+    getSpace.mockRejectedValue(answer);
+    const store = storeWith(makeSpace());
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
+    expect(told(store)).toEqual([]);
+  });
+
+  it.each([
+    ["it is off the list by then: whoever deletes a space isn't told so", removeSpace("space-1")],
+    ["another account is in by then", login({ pubkey: "c".repeat(64), signerType: "nip07" })],
+  ])("'deleted', and while the server is asked %s", async (_, meanwhile) => {
+    const store = storeWith(makeSpace());
+    getSpace.mockImplementation(async () => {
+      store.dispatch(meanwhile);
+      throw notFound();
+    });
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
+    expect(told(store)).toEqual([]);
   });
 
   it("'deleted' is told with the time it came, in the unit the bell reads", async () => {
+    getSpace.mockRejectedValue(notFound());
     const store = storeWith(makeSpace());
     const before = Date.now();
     await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
