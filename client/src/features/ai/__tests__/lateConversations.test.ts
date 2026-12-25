@@ -17,7 +17,8 @@ vi.mock("../engine/streamRunner", () => ({ runTurn: vi.fn(), stopTurn: vi.fn() }
 
 import { store } from "@/store";
 import { login } from "@/store/slices/identitySlice";
-import { loadConversationsForAccount } from "../conversationActions";
+import { renameConversation } from "@/store/slices/aiSlice";
+import { createConversation, loadConversationsForAccount } from "../conversationActions";
 
 const chat: AIConversation = { id: "c1", title: "Mine", providerId: null, model: null, createdAt: 1, updatedAt: 1 };
 const draft: PendingWrite = {
@@ -57,6 +58,18 @@ describe("an account's chats that finish loading late", () => {
     expect(listed()).toEqual({ chats: ["c1"], drafts: ["w1"] });
   });
 
+  it("do not push out a chat that was begun meanwhile, nor change it back", async () => {
+    const loading = loadConversationsForAccount("me");
+    const begun = createConversation();
+    const { entities } = store.getState().ai.conversations;
+    store.dispatch(renameConversation({ id: begun, title: "Hello", updatedAt: Date.now() }));
+    readChats([chat, entities[begun]]);
+    readDrafts([]);
+    await loading;
+    expect(listed().chats).toEqual([begun, "c1"]);
+    expect(store.getState().ai.conversations.entities[begun].title).toBe("Hello");
+  });
+
   it("are not put in front of the next account", async () => {
     const loading = loadConversationsForAccount("me");
     logOut();
@@ -78,12 +91,13 @@ describe("an account's chats that finish loading late", () => {
     expect(listed()).toEqual({ chats: [], drafts: [] });
   });
 
-  it("give way to the next account's own when nobody was signed in as they came", async () => {
+  it("are not listed when nobody is signed in any more", async () => {
     const loading = loadConversationsForAccount("me");
     logOut();
     readChats([chat]);
     readDrafts([draft]);
     await loading;
+    expect(listed()).toEqual({ chats: [], drafts: [] });
     db.chats = Promise.resolve([{ ...chat, id: "theirs" }]);
     db.drafts = Promise.resolve([]);
     signInAs("other");

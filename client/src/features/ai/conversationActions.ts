@@ -37,23 +37,18 @@ function account(): string | null {
   return store.getState().identity.pubkey;
 }
 
-/** Somebody else is signed in by now. With nobody signed in there is no list to
- *  spoil: the next account's own replaces it. */
-function belongToAnother(pubkey: string): boolean {
-  const now = account();
-  return now !== null && now !== pubkey;
-}
-
 /** Load all conversations (and persisted pending writes) for an account into
  *  Redux on login. */
 export async function loadConversationsForAccount(pubkey: string): Promise<void> {
-  const conversations = await getConversationsForAccount(pubkey);
-  if (belongToAnother(pubkey)) return;
-  store.dispatch(setConversations(conversations));
+  const stored = await getConversationsForAccount(pubkey);
+  if (account() !== pubkey) return;
+  // A chat that is listed by now was begun while the stored ones were read.
+  const { entities } = store.getState().ai.conversations;
+  store.dispatch(setConversations([...Object.values(entities), ...stored.filter((c) => !entities[c.id])]));
   // Drafts awaiting approval survive a reload; stale ones hydrate as expired
   // (unsignable) — audit #98.
   const pendingWrites = await loadPendingWritesForAccount(pubkey);
-  if (belongToAnother(pubkey)) return;
+  if (account() !== pubkey) return;
   store.dispatch(setPendingWrites(pendingWrites));
 }
 
