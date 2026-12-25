@@ -323,6 +323,7 @@ TheWiredV1/
 │   │   │   │   ├── moderation/    # Ban/mute/kick, member context menu, audit log
 │   │   │   │   ├── notes/         # Thread view, quoted notes, reply composer
 │   │   │   │   └── settings/      # Tabbed Space Settings modal (incl. discovery listing request)
+│   │   │   ├── status/            # NIP-38 user statuses, and the "listening to" one from the player
 │   │   │   ├── voice/             # LiveKit voice/video channels, screen share, pre-join, device picker
 │   │   │   └── wallet/            # NIP-47 NWC wallet + NIP-57 zaps (ZapModal, walletManager, zap totals)
 │   │   ├── lib/
@@ -463,6 +464,7 @@ TheWiredV1/
 | 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
+| 30315 | NIP-38 | User statuses: what somebody is up to, and (off by default) what they are listening to |
 | 1311 | NIP-53 | Live chat (voice/video channels subscribe to it; nothing shows or sends it yet) |
 | 1059 | NIP-17 | Gift wraps (encrypted DMs, friend requests, call invites, group rooms) |
 | 13 | NIP-17 | Seals (intermediate encryption layer) |

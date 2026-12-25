@@ -210,6 +210,7 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
 | `GET /music/proposals/outgoing` | the caller's own proposals (the request must be signed by them). A listen request is listed once the artist has answered it: until then the list reads the same whether or not there is such a release | | | |
 | OG share pages (`thewired.app/music/*`) | full metadata | generic branded page — **no metadata, indistinguishable from a missing slug** | same | track page: full metadata; **absent from the catalog page** |
+| "Listening to" status (kind 30315, desktop, off by default) | title, artist and link published | **never published** | never published | never published |
 
 ## Blob protection: deterministic per-sha semantics
 

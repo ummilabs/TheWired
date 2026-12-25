@@ -7,7 +7,7 @@ import {
 import type { SignerType } from "../../../store/slices/identitySlice";
 import { relayManager } from "../relayManager";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { saveUserState } from "../../db/userStateStore";
+import { getUserState, saveUserState } from "../../db/userStateStore";
 import { getProfile } from "../../db/profileStore";
 import { loadEnabledFeatures } from "../../../features/settings/featuresPersistence";
 import { setEnabledFeatures } from "../../../store/slices/featuresSlice";
@@ -177,7 +177,6 @@ export async function performLogin(
 
   // Step 7e-b: Load persisted deleted message IDs from IndexedDB
   {
-    const { getUserState } = await import("../../db/userStateStore");
     const { restoreDeletedMessageIds } = await import("../../../store/slices/eventsSlice");
     const deletedIds = await getUserState<Record<string, true>>("deletedMessageIds");
     if (deletedIds) {
@@ -247,6 +246,19 @@ export async function performLogin(
     }
   } catch {
     // The chunk failed to load: the bell still gets everything else.
+  }
+
+  // Step 7j: the "listening to" status, which nobody loads who has not turned
+  // it on (LISTENING_KEY).
+  try {
+    if (await getUserState("listening_status")) {
+      const { startListening } = await import("../../../features/status/listening");
+      if (store.getState().identity.pubkey === pubkey) {
+        startListener("listening", () => startListening(pubkey));
+      }
+    }
+  } catch {
+    // The chunk failed to load: nothing is said until the next login.
   }
 
   // Step 8: Persist multi-account session
