@@ -183,6 +183,19 @@ describe("somebody who joins a room later", () => {
     expect(await thread()).toEqual(["marcus: hi all", "zara: hi", "zara added kai and luna", "zara: this is kai and luna", "kai: hello"]);
   });
 
+  it("also below the last message, when the one that names them is dated before the others", async () => {
+    says(MARCUS, "hi all", [MARCUS, ZARA]);
+    store.dispatch(
+      addDMMessage({
+        partnerPubkey: ROOM,
+        myPubkey: ME,
+        message: { id: "old", wrapId: "old", senderPubkey: ZARA, content: "this is kai", createdAt: 500 },
+        room: { names: [ZARA, MARCUS, KAI] },
+      }),
+    );
+    expect(await thread()).toEqual(["zara: this is kai", "marcus: hi all", "zara added kai"]);
+  });
+
   it("also when it was me", async () => {
     says(MARCUS, "hi all", [MARCUS, ZARA]);
     says(ME, "meet kai", [MARCUS, ZARA, KAI]);

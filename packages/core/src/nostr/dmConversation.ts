@@ -27,10 +27,11 @@ export interface DMRoom {
   subject?: string;
   /** The date of the message `subject` came with. */
   subjectAt?: number;
-  /** The date of the oldest message. */
+  /** When it began here: the date of the message that opened it, or of an older
+   *  one of mine. */
   openedAt?: number;
-  /** For each person the oldest message that names them, and who sent it.
-   *  Absent for people who were noted before this was. */
+  /** For each person when they came into the room, and who named them. Absent
+   *  for people who were noted before this was. */
   since?: Record<string, { at: number; by: string }>;
   /** Everybody but me who has written here. Absent when nobody kept track. */
   writers?: string[];
@@ -131,20 +132,31 @@ export interface DMRoomMessage {
   names: readonly string[];
   subject?: string;
   at: number;
+  /** It is of the backlog that opened the room, so it can be older than what
+   *  was filed before it. */
+  opening?: boolean;
 }
 
 /**
  * The room after a message in it, or the room a message opens. It is the same
  * object when the message tells nothing new.
  *
- * People only ever join: no message can put somebody out. What is kept is the
- * oldest or the newest date seen, never the last arrival, so the order in which
- * messages come in makes no difference.
+ * People only ever join: no message can put somebody out. Who is in a room (up
+ * to the limit) and what it is called come out the same in whatever order the
+ * messages arrive.
+ *
+ * What somebody else writes in a room that is here already dates nothing back:
+ * whoever it names joins after the room began, so that it always shows. An
+ * older message of mine does date it back, and so does one of the backlog that
+ * opened the room.
  */
 export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom {
   const { me, by, names, subject, at } = msg;
   const participants = [...(room?.participants ?? [])];
   const since = { ...room?.since };
+  const datesBack = !room || by === me || !!msg.opening;
+  const openedAt = datesBack ? Math.min(room?.openedAt ?? at, at) : (room.openedAt ?? at);
+  const joinedAt = datesBack ? at : Math.max(at, openedAt + 1);
   let news = !room;
 
   for (const who of names) {
@@ -155,19 +167,21 @@ export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom 
       if (room && participants.length >= MAX_ROOM_OTHERS) continue;
       participants.push(who);
     } else if (
+      !datesBack ||
       !first ||
       at > first.at ||
-      // The message that brought somebody in and their first one can be of the
-      // same second. Then it was the other person who brought them in.
+      // How somebody came in is for others to say, unless they opened the room.
+      (by === who && at > openedAt) ||
+      // Their first message can be of the same second as the one that names them.
       (at === first.at && (first.by !== who || by === who))
     ) {
       continue;
     }
-    since[who] = { at, by };
+    since[who] = { at: joinedAt, by };
     news = true;
   }
 
-  const next: DMRoom = { ...room, participants, since, openedAt: Math.min(room?.openedAt ?? at, at) };
+  const next: DMRoom = { ...room, participants, since, openedAt };
   const writers = room ? room.writers : [];
   if (writers && by !== me && !writers.includes(by)) {
     next.writers = [...writers, by];
@@ -180,7 +194,7 @@ export function roomAfter(room: DMRoom | undefined, msg: DMRoomMessage): DMRoom 
     next.subjectAt = at;
     news = true;
   }
-  return room && !news && next.openedAt === room.openedAt ? room : next;
+  return room && !news && openedAt === room.openedAt ? room : next;
 }
 
 /** The room with no more people than an answer can go to. Left out are those
@@ -204,9 +218,9 @@ export interface DMRoomAdded {
   who: string[];
 }
 
-/** Who joined a room later, oldest first. Whoever the oldest message names was
- *  there from the start, and whoever wrote before anybody named them joined
- *  without our seeing how. */
+/** Who joined a room later, oldest first. The people it opened with were there
+ *  from the start. Somebody of whom only their own word is here joined without
+ *  our seeing how. */
 export function addedLater(room: DMRoom): DMRoomAdded[] {
   const added: DMRoomAdded[] = [];
   for (const [who, { at, by }] of Object.entries(room.since ?? {})) {

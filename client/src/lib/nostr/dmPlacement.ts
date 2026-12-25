@@ -101,8 +101,10 @@ export function takeInClaimed(roomId: string): void {
 interface Waiting {
   dm: OpenedDM;
   me: string;
-  file: (place: DMPlace) => void;
+  file: File;
 }
+/** `opening`: the message is of the backlog that opens the room. */
+type File = (place: DMPlace, opening?: boolean) => void;
 let waiting: Waiting[] = [];
 
 /** Mine to several people first: they say who is in a room. Then what others
@@ -116,11 +118,13 @@ function rank({ dm, me }: Waiting): number {
 function fileWaiting(): void {
   const batch = waiting.sort((a, b) => rank(a) - rank(b) || a.dm.createdAt - b.dm.createdAt);
   waiting = [];
+  const here = new Set(store.getState().dm.contacts.map((c) => c.pubkey));
   for (const { dm, me, file } of batch) {
     // Not marked as seen, so another account's come again when it signs in.
     if (store.getState().identity.pubkey !== me) continue;
     try {
-      file(placeOf(dm, me));
+      const place = placeOf(dm, me);
+      file(place, !here.has(place.id));
     } catch {
       // A malformed message: the others are still to be filed.
     }
@@ -128,7 +132,7 @@ function fileWaiting(): void {
 }
 
 /** Hand `file` the conversation of a message, now or when its backlog is read. */
-export function whenPlaced(dm: OpenedDM, me: string, file: (place: DMPlace) => void): void {
+export function whenPlaced(dm: OpenedDM, me: string, file: File): void {
   const place = placeOf(dm, me);
   const { id } = place;
   const known =

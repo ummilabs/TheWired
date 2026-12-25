@@ -58,7 +58,7 @@ vi.mock("@/lib/db/userStateStore", async (original) => ({
   getUserState: async (key: string) => (h.saved.has(key) ? JSON.parse(h.saved.get(key)!) : undefined),
 }));
 
-import { ROOM_ANSWERS_NAME_PEOPLE_SINCE, unwrapGiftWrap as openWrap } from "@ishtarservices/core";
+import { addedLater, ROOM_ANSWERS_NAME_PEOPLE_SINCE, unwrapGiftWrap as openWrap, type DMRoom } from "@ishtarservices/core";
 import { store, resetAll } from "@/store";
 import { login, setFollowList, setKnownFollowers, setMuteList } from "@/store/slices/identitySlice";
 import { addFriendRequest, applyRemoveWrap } from "@/store/slices/friendRequestSlice";
@@ -506,6 +506,33 @@ describe("who is in a room", () => {
       await backlog({ from: ME, to: [MARCUS, ZARA, KAI], g: ROOM, text: "meet kai", ago: 300 });
       expect(texts(ROOM)).toEqual(["hi all", "kai here", "meet kai"]);
       expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA, KAI].sort());
+    });
+  });
+
+  describe("says who brought somebody in", () => {
+    const added = () => addedLater(row(ROOM) as DMRoom).map(({ by, who }) => [by, who]);
+
+    it("when a relay serves the newest first", async () => {
+      await backlog(fromKai, bringsKai, { from: MARCUS, to: [ME, ZARA], g: ROOM, text: "and again", ago: 700 }, opens);
+      expect(row(ROOM)!.openedAt).toBeLessThanOrEqual(now() - 899);
+      expect(added()).toEqual([[ZARA, [KAI]]]);
+    });
+
+    it("when a message of mine is filed before the others", async () => {
+      await backlog({ from: ME, to: [MARCUS, ZARA, KAI], g: ROOM, text: "welcome", ago: 100 }, bringsKai, { ...fromKai, ago: 330 }, opens);
+      expect(texts(ROOM)).toEqual(["hi all", "kai here", "this is kai", "welcome"]);
+      expect(added()).toEqual([[ZARA, [KAI]]]);
+    });
+
+    it.each([["", nothing], [", after a restart", restart]])("when the message is dated before the room's first one%s", async (_when, between) => {
+      await backlog(opens);
+      await between();
+      await backlog({ ...bringsKai, ago: 1500 });
+      await between();
+      expect(added()).toEqual([[ZARA, [KAI]]]);
+      await backlog({ from: MARCUS, to: [ME, ZARA, KAI], g: ROOM, text: "older still", ago: 3000 }, { ...fromKai, ago: 4000 });
+      expect(added()).toEqual([[ZARA, [KAI]]]);
+      expect(texts(ROOM)).toEqual(["kai here", "older still", "this is kai", "hi all"]);
     });
   });
 

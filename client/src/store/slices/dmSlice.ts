@@ -501,7 +501,7 @@ export const dmSlice = createSlice({
         message: DMMessage;
         myPubkey: string;
         /** What a message in a room says about it: whom it names, its title. */
-        room?: Pick<DMRoomMessage, "names" | "subject">;
+        room?: Pick<DMRoomMessage, "names" | "subject" | "opening">;
       }>,
     ) {
       const { partnerPubkey, message, myPubkey, room } = action.payload;

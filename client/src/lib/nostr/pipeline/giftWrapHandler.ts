@@ -218,7 +218,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
           break;
       }
 
-      const file = (place: DMPlace): void => {
+      const file = (place: DMPlace, opening?: boolean): void => {
         const { messages, processedWrapIdSet } = getState().dm;
         // Checked BEFORE the dispatch: a wrap that was processed already (e.g.
         // restored from IndexedDB, and served once more) is no news.
@@ -247,7 +247,7 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
               wrapCreatedAt: event.created_at,
               expiresAt: w.expiration,
             },
-            room: place.kind === "room" ? { names: place.names, subject: w.subject } : undefined,
+            room: place.kind === "room" ? { names: place.names, subject: w.subject, opening } : undefined,
           }),
         );
         if (place.kind === "room") takeInClaimed(place.id);

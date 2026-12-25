@@ -77,13 +77,22 @@ interface DMRow {
   msg: DMMessageType;
   isGrouped: boolean;
   showDateSeparator: boolean;
-  /** Who was brought into the room with this message. */
+  /** Who was brought into the room with this message, or after the last one. */
   added: DMRoomAdded[];
+  addedAfter?: DMRoomAdded[];
 }
 
 function PersonName({ pubkey }: { pubkey: string }) {
   const { profile } = useProfile(pubkey);
   return getDisplayName(profile, pubkey);
+}
+
+function AddedLines({ added, me }: { added?: DMRoomAdded[]; me: string | null }) {
+  return added?.map(({ at, by, who }) => (
+    <ItemBoundary key={`${at}:${by}`} id={`${at}:${by}`} label="dm-room-added" noun="line" className="mx-4 my-1">
+      <AddedLine by={by} who={who} me={me} />
+    </ItemBoundary>
+  ));
 }
 
 /** "luna added marcus and zara" */
@@ -406,17 +415,20 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const { since, openedAt } = contact ?? {};
   const messageLayout = useMemo<DMRow[]>(() => {
     const joined = addedLater({ participants: [], since, openedAt });
-    return messages.map((msg, i) => {
+    const rows = messages.map((msg, i): DMRow => {
       const prev = i > 0 ? messages[i - 1] : null;
       const added = joined.splice(0, joined.filter((a) => a.at <= msg.createdAt).length);
       const showDateSeparator = !prev || isDifferentDay(prev.createdAt, msg.createdAt);
       const isGrouped = !showDateSeparator && !added.length && prev?.senderPubkey === msg.senderPubkey;
       return { msg, isGrouped, showDateSeparator, added };
     });
+    // The message that names somebody new can be dated before the others.
+    if (rows.length > 0) rows[rows.length - 1].addedAfter = joined;
+    return rows;
   }, [messages, since, openedAt]);
 
   const renderRow = useCallback(
-    ({ msg, isGrouped, showDateSeparator, added }: DMRow) => (
+    ({ msg, isGrouped, showDateSeparator, added, addedAfter }: DMRow) => (
       <div
         data-wrap-id={msg.wrapId}
         className={highlightedWrapId === msg.wrapId ? "animate-highlight-flash rounded" : ""}
@@ -433,11 +445,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         )}
         {/* Unread divider */}
         {msg.wrapId === dividerWrapId && <UnreadDivider fadeAfterMs={dividerRemainingMs()} />}
-        {added.map(({ at, by, who }) => (
-          <ItemBoundary key={`${at}:${by}`} id={`${at}:${by}`} label="dm-room-added" noun="line" className="mx-4 my-1">
-            <AddedLine by={by} who={who} me={myPubkey} />
-          </ItemBoundary>
-        ))}
+        <AddedLines added={added} me={myPubkey} />
         <ItemBoundary id={msg.wrapId} label="dm-message" noun="message" className="mx-4 my-1">
           <DMMessage
             message={msg}
@@ -456,6 +464,7 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
             onJumpToMessage={(targetWrapId) => scrollToMessage(targetWrapId, msg.wrapId)}
           />
         </ItemBoundary>
+        <AddedLines added={addedAfter} me={myPubkey} />
       </div>
     ),
     [

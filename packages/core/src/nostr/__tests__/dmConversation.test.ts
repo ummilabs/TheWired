@@ -235,7 +235,23 @@ describe("roomAfter", () => {
     expect(r.since![CAT]).toEqual({ at: 2, by: BEN });
   });
 
-  it("is the same in whatever order the messages arrive", () => {
+  it("dates nothing back for what others write", () => {
+    const r = after(says(ANN, [BEN], 100), says(BEN, [ANN, CAT], 50));
+    expect(r.openedAt).toBe(100);
+    expect(addedLater(r)).toEqual([{ at: 101, by: BEN, who: [CAT] }]);
+    expect(roomAfter(r, says(ANN, [BEN, CAT], 40))).toBe(r);
+    expect(roomAfter(r, says(BEN, [ANN, CAT], 100))).toBe(r);
+    expect(addedLater(after(says(ANN, [BEN], 100), says(BEN, [CAT], 100)))).toEqual([{ at: 101, by: BEN, who: [CAT] }]);
+  });
+
+  it("goes back to what I wrote before", () => {
+    const r = after(says(ANN, [BEN], 100), says(BEN, [ANN, CAT], 120), says(ME, [ANN, BEN, CAT], 50));
+    expect(r.openedAt).toBe(50);
+    expect(addedLater(r)).toEqual([]);
+    expect(roomAfter(r, says(ME, [ANN, BEN, CAT], 60))).toBe(r);
+  });
+
+  it("is the same in whatever order the messages arrive, with those of a backlog that opens it", () => {
     const messages = [
       says(ME, [ANN, BEN], 1, "Trip"),
       says(ANN, [BEN], 2),
@@ -243,7 +259,7 @@ describe("roomAfter", () => {
       says(CAT, [ANN, BEN], 4),
       says(BEN, [ANN], 6),
     ];
-    const all = orders(messages).map((order) => settled(after(...order)));
+    const all = orders(messages).map((order) => settled(after(...order.map((m) => ({ ...m, opening: true })))));
     expect(all).toHaveLength(120);
     for (const r of all) expect(r).toEqual(all[0]);
     expect(all[0]).toMatchObject({
@@ -252,6 +268,10 @@ describe("roomAfter", () => {
       subject: "Road trip",
       since: { [CAT]: { at: 4, by: ANN } },
     });
+    // One by one, it has the same people and the same title.
+    for (const { participants, subject } of orders(messages).map((order) => settled(after(...order)))) {
+      expect([participants, subject]).toEqual([[ANN, BEN, CAT], "Road trip"]);
+    }
   });
 
   it("is the same object when a message tells nothing new", () => {
