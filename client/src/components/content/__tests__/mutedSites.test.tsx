@@ -12,7 +12,11 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 import type { NostrEvent } from "@/types/nostr";
 
-const fixture = vi.hoisted(() => ({ event: null as NostrEvent | null, notes: [] as NostrEvent[] }));
+const fixture = vi.hoisted(() => ({
+  event: null as NostrEvent | null,
+  notes: [] as NostrEvent[],
+  trending: [] as NostrEvent[],
+}));
 
 // Names and replies are looked up over relays: these tests stay off the network.
 vi.hoisted(() => {
@@ -41,6 +45,9 @@ vi.mock("@/features/spaces/useFeedPagination", () => ({
     loadMore: () => {},
   }),
 }));
+vi.mock("@/lib/api/feeds", () => ({
+  getTrending: async () => ({ data: fixture.trending.map((event) => ({ engaged: true, event })) }),
+}));
 vi.mock("@/features/spaces/FeedToolbar", () => ({ FeedToolbar: () => null }));
 vi.mock("@/features/profile/NoteComposer", () => ({ NoteComposer: () => null }));
 
@@ -50,6 +57,7 @@ import { ChatMessage } from "@/features/chat/ChatMessage";
 import { DMMessage } from "@/features/dm/DMMessage";
 import { DMSidebar } from "@/features/dm/DMSidebar";
 import { useLastMessagePreview } from "@/features/dm/useDMContacts";
+import { PostsSegment } from "@/features/discover/PostsSegment";
 import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 import { ArticleCard } from "@/features/longform/ArticleCard";
 import { ArticleReader } from "@/features/longform/ArticleReader";
@@ -430,6 +438,18 @@ describe("a list leaves out what is muted", () => {
     for (const e of reels) store.dispatch(indexReel({ contextId: "global", eventId: e.id }));
     renderWithProviders(<ReelsView />, { store });
     expect(screen.getByText("a fine reel")).toBeTruthy();
+    nothingOfIt();
+  });
+
+  it("posts in Discover, judged by their title too", async () => {
+    const video = (title: string, over: Partial<NostrEvent> = {}) =>
+      event(21, { tags: [["title", title]], sig: "s", ...over });
+    fixture.trending = [video("a fine video"), video(`${SECRET}!`, { pubkey: TROLL }), video(SECRET)];
+    fixture.event = fixture.trending[0];
+    renderWithProviders(inList(<PostsSegment query="" scrollEl={document.createElement("div")} />), {
+      store: mutingStore(...fixture.trending),
+    });
+    expect(await screen.findByText("a fine video")).toBeTruthy();
     nothingOfIt();
   });
 

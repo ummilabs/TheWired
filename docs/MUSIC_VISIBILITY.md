@@ -75,8 +75,10 @@ Implementation notes:
   backend runs it at every start; `node dist/scripts/rebuildMusicIndex.js`
   (`pnpm music:rebuild-index` in development) runs it by hand, on the host only.
 - **Postgres surfaces** (trending computer, `getListedSpaceMusic`,
-  `fetchPublicCatalogByPubkey`) add `NOT (tags @> '[["catalog","none"]]'::jsonb)`;
-  the relay's GIN index on `tags` covers it. No relay column.
+  `fetchPublicCatalogByPubkey`) leave it out too: the first asks
+  `isListedPublicMusic` about each event it chose, the others add
+  `NOT (tags @> '[["catalog","none"]]'::jsonb)`, which the relay's GIN index on
+  `tags` covers. No relay column.
 - **Republishing must preserve the tag.** Any client that rebuilds a track from
   parsed fields (desktop edit / replace-audio / move / duplicate) threads
   `inCatalog` through, or an edit silently re-lists the clip.
@@ -205,7 +207,7 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/access` | `{gated:false}` | token minted for authorized viewers only, and only when the blob layer would serve that viewer the sha (see §Blob protection — an author cannot mint for a sha they did not upload) | same | `{gated:false}` |
 | `GET /music/insights/*` | 200 | 404 unless member/author/grantee; **404 when no current event exists** (fail closed) | 404 unless author/grantee | 200 |
 | `GET /music/revisions/*` | 200 | gated by the **current** version like `/music/resolve`: 404 unless member/author/grantee, 404 when no current event | same | 200 |
-| `GET /search` (events index: 1/9/22/30023/34236/30119) | indexed | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
+| `GET /search` (events index: 1/20/21/22/30023/34235/34236/30119) | indexed; every answer is read from `relay.events` through the same gate | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
 | Blossom `GET /list/:pubkey` | owner-only (the request must be signed by `:pubkey`: NIP-98, or a Blossom `t=list` token naming this server); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
 | `GET /music/proposals/outgoing` | the caller's own proposals (the request must be signed by them). A listen request is listed once the artist has answered it: until then the list reads the same whether or not there is such a release | | | |

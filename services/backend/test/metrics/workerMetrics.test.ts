@@ -299,15 +299,25 @@ describe("ingest handler metrics", () => {
     expect(ingestLastEventTimestamp.get({ source: "own" })).toBeUndefined();
   });
 
-  // Meilisearch down: the search write throws out of processEvent. The event
-  // was received (counted) and the failure is counted against its kind.
-  it("counts a handler error when the search index write fails, and rethrows", async () => {
+  // Meilisearch down: the event was received (counted), the failure is counted
+  // against its kind, and what follows the search write still runs.
+  it("counts a post the search index did not take, and goes on with the event", async () => {
     const index = getMeilisearchClient().index("events") as unknown as { addDocuments: ReturnType<typeof vi.fn> };
     index.addDocuments.mockImplementation(() => Promise.reject(new Error("getaddrinfo ENOTFOUND meilisearch")));
 
-    await expect(processEvent(signed(1), ownCtx)).rejects.toThrow(/ENOTFOUND/);
+    await processEvent(signed(1), ownCtx);
     expect(ingestEventsTotal.get({ kind_class: "note", source: "own" })).toBe(1);
-    expect(ingestHandlerErrors.get({ kind_class: "note", stage: "process" })).toBe(1);
+    expect(ingestHandlerErrors.get({ kind_class: "note", stage: "search_index" })).toBe(1);
+    expect(ingestHandlerErrors.get({ kind_class: "note", stage: "process" })).toBe(0);
+  });
+
+  it("counts an error of a kind's own handler, and rethrows", async () => {
+    const index = getMeilisearchClient().index("profiles") as unknown as { updateDocuments: ReturnType<typeof vi.fn> };
+    index.updateDocuments.mockRejectedValueOnce(new Error("getaddrinfo ENOTFOUND meilisearch"));
+
+    await expect(processEvent(signed(0, [], '{"name":"luna"}'), ownCtx)).rejects.toThrow(/ENOTFOUND/);
+    expect(ingestEventsTotal.get({ kind_class: "profile", source: "own" })).toBe(1);
+    expect(ingestHandlerErrors.get({ kind_class: "profile", stage: "process" })).toBe(1);
   });
 
   it("never puts a pubkey or event id in a label", async () => {

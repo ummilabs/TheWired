@@ -34,8 +34,8 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  * moderation_audit_log, relay.tombstones and relay.suspended_pubkeys
  * (moderation / legal record); the relay's list of deleted events, which keeps
  * them from coming back; reports against the pubkey; aggregate counters.
- * Reports the user FILED keep their row with the reporter nulled, and the
- * reputation row is deleted (owner decision 2026-09-30).
+ * Reports the user FILED keep their row with the reporter nulled (owner
+ * decision 2026-09-30).
  */
 
 export const KIND_VANISH = 62;
@@ -248,7 +248,6 @@ const STEPS: Array<[string, StepFn]> = [
       n += await affected(sql`DELETE FROM app.nip05_identities WHERE pubkey = ${pk} AND ${before("created_at")}`);
       // A profile's `created_at` is the date of its event.
       n += await affected(sql`DELETE FROM app.cached_profiles WHERE pubkey = ${pk} AND COALESCE(created_at, 0) <= ${eventSec}`);
-      n += await affected(sql`DELETE FROM app.reputation WHERE pubkey = ${pk}`);
       n += await affected(sql`DELETE FROM app.account_clients WHERE pubkey = ${pk} AND ${before("last_seen")}`);
       // Reports this person filed stay (moderation record), reporter removed.
       n += await affected(

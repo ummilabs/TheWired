@@ -4,6 +4,7 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
 import { isIndexableMusic } from "../lib/musicListing.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
 
 /**
  * Platform suspensions (`suspend_pubkey`, App Store 1.2) as the backend sees
@@ -28,8 +29,6 @@ import { escapeMsFilter } from "../lib/meiliFilter.js";
 export type SuspensionMode = "suspended" | "shadowed";
 
 const CACHE_TTL_MS = 30_000;
-/** Kinds the ingester puts in the `events` search index (ingestHandlers SEARCHABLE_KINDS). */
-const SEARCHABLE_KINDS = [1, 9, 22, 30023, 34236, 30119];
 const REINDEX_LIMIT = 5000;
 /** Events in memory, and on the way to the search engine, at a time: one can
  *  have 128 KB, and the search engine takes 100 MB at once. */
@@ -113,12 +112,18 @@ export const suspensionService = {
   },
 
   /** Part of `reindexSearchDocs`: these events, as far as they are public. */
-  async reindexEvents(ids: string[]): Promise<void> {
-    const ms = getMeilisearchClient();
+  async reindexEvents(events: Array<{ id: string; kind: number }>): Promise<void> {
+    const isPost = (e: { kind: number }) => SEARCHABLE_KINDS.includes(e.kind);
+    // Loaded here because it goes by this module for who is suspended.
+    const { indexStoredEvents } = await import("./eventSearchIndex.js");
+    await indexStoredEvents(events.filter(isPost).map((e) => e.id));
+
+    const music = events.filter((e) => !isPost(e));
+    if (music.length === 0) return;
     const rows = (await db.execute(
       sql`SELECT id, pubkey, created_at, kind, tags, content
           FROM relay.events
-          WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`,
+          WHERE id IN (${sql.join(music.map((e) => sql`${e.id}`), sql`, `)})`,
     )) as unknown as Array<{
       id: string;
       pubkey: string;
@@ -127,28 +132,12 @@ export const suspensionService = {
       tags: string[][];
       content: string;
     }>;
-
-    const isPublic = (tags: string[][]) =>
-      !tags.some((t) => (t[0] === "h" || t[0] === "visibility") && !!t[1]);
-    const events = rows
-      .filter((r) => SEARCHABLE_KINDS.includes(r.kind) && isPublic(r.tags))
-      .map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        pubkey: r.pubkey,
-        content: r.content,
-        created_at: Number(r.created_at),
-        tags: r.tags,
-      }));
-    const asEvent = (r: (typeof rows)[number]) => ({ ...r, created_at: Number(r.created_at) });
-    const tracks = rows
-      .filter((r) => r.kind === 31683 && isIndexableMusic(r.tags))
-      .map((r) => buildMusicSearchDoc(asEvent(r), 31683));
-    const albums = rows
-      .filter((r) => r.kind === 33123 && isIndexableMusic(r.tags))
-      .map((r) => buildMusicSearchDoc(asEvent(r), 33123));
-
-    if (events.length) await ms.index("events").addDocuments(events);
+    const docs = (kind: 31683 | 33123) =>
+      rows
+        .filter((r) => r.kind === kind && isIndexableMusic(r.tags))
+        .map((r) => buildMusicSearchDoc({ ...r, created_at: Number(r.created_at) }, kind));
+    const [tracks, albums] = [docs(31683), docs(33123)];
+    const ms = getMeilisearchClient();
     if (tracks.length) await ms.index("tracks").addDocuments(tracks);
     if (albums.length) await ms.index("albums").addDocuments(albums);
   },
@@ -159,14 +148,14 @@ export const suspensionService = {
   async reindexSearchDocs(pubkey: string): Promise<void> {
     const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
     const found = (await db.execute(
-      sql`SELECT id
+      sql`SELECT id, kind
           FROM relay.events
           WHERE pubkey = ${pubkey} AND (kind IN (${kinds}) OR kind IN (31683, 33123))
           ORDER BY created_at DESC
           LIMIT ${REINDEX_LIMIT}`,
-    )) as unknown as Array<{ id: string }>;
+    )) as unknown as Array<{ id: string; kind: number }>;
     for (let i = 0; i < found.length; i += REINDEX_BATCH) {
-      await this.reindexEvents(found.slice(i, i + REINDEX_BATCH).map((r) => r.id));
+      await this.reindexEvents(found.slice(i, i + REINDEX_BATCH));
     }
 
     const [profile] = (await db.execute(

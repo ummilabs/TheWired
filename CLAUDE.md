@@ -147,8 +147,8 @@ cd client/src-tauri && cargo build   # Build Rust binary
 ## Backend Structure (`services/backend/src/`)
 
 - `routes/` -- Fastify route handlers (spaces, channels, roles, members, moderation, permissions, invites, search, feeds, discovery, push, notifications, analytics, insights, content, profiles, music, proposals, revisions, onboarding, nip05, blossom, gif, voice, **spaceRelays, relayTunnels**, hls, **wellKnown** (mobile universal-links AASA/assetlinks), **linkPreview** (OG share pages for thewired.app/music/* + /profile/*), health)
-- `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, spam, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
-- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `transcodeWorker`, `temporaryChannelSweep`.
+- `services/` -- Business logic (spaceDirectory, channel, role, moderation, permission, invite, search, feed, discovery, push, notificationEnqueue, analytics, content, music, **musicVisibility + blobAccess** (music access-control policy — see `docs/MUSIC_VISIBILITY.md`), revision, proposal, onboarding, livekit, gif, profileCache, **relayRegistration, cloudflareTunnel**)
+- `workers/` -- Background jobs. **`relayConnectionManager` + `ingestHandlers` replaced the old `relayIngester`** (multi-relay ingestion: platform relay + every registered decentralized-space relay). Plus `trendingComputer`, `profileRefresher`, `notificationDispatcher`, `analyticsAggregator`, `discoveryScoreComputer`, `searchIndexSweep`, `transcodeWorker`, `temporaryChannelSweep`.
 - `db/schema/` -- Drizzle ORM table definitions (in `app` PostgreSQL schema)
 - `db/migrations/` -- SQL migrations, applied in file-name order at startup, each in a transaction (one that cannot run in a transaction starts with the line `-- migrate:no-transaction` and holds a single statement). Before you pick a number, look at the open pull requests too
 - `middleware/` -- authContext (X-Auth-Pubkey extraction), errorHandler
@@ -331,7 +331,7 @@ With "Keep running in the background" on (Settings → App; default on for macOS
 - **The installers register the schemes**, from `plugins.deep-link` in `tauri.conf.json`: the Tauri CLI reads it without the plugin. `tauri-plugin-deep-link` is left out, because it hands every link to the page as it came. A test compares the setting with the schemes `links.rs` takes.
 
 ### Virtualized Lists (Client)
-The long lists (space notes feed, profile tabs, media grid, space chat, DM conversation, AI conversation) mount only the rows around the viewport, through `react-virtuoso` behind two shared components in `components/virtual/`:
+The long lists (space notes feed, profile tabs, posts in Discover, media grid, space chat, DM conversation, AI conversation) mount only the rows around the viewport, through `react-virtuoso` behind two shared components in `components/virtual/`:
 - **`VirtualFeed`** — feeds. Scrolls inside the feed's existing scroll container, so headers and load-more controls scroll with it. Rows are spaced by its `gap` prop (padding, never margins: the virtualizer measures the row box).
 - **`VirtualMessageList`** — chat-style lists. Opens on the newest row (or `initialRow`), follows appends only while the reader is at the bottom, keeps the reader's place when rows arrive above.
 - **New long list** → use one of the two; keep each row keyed by its stable id and wrapped in `ItemBoundary`. Do not add render-caps or IntersectionObserver sentinels.
@@ -394,6 +394,10 @@ Contract: `docs/MEDIA_STORAGE.md`.
 - **An upload is written with `spoolUpload`** (`services/backend/src/lib/spoolUpload.ts`), which leaves nothing on disk when the upload breaks off or is too large, **and stored with `storeBlob`** (`services/backend/src/services/blobStore.ts`).
 - **A stored file is given up with `releaseBlob`** (same file), never by unlinking it or deleting its rows: other owners keep the file, and with the last one its cover sizes and HLS copy go too. It and `storeBlob` take turns per file, because the same bytes can be uploaded at the moment their last owner deletes them. Inside a larger transaction use its two halves: `dropClaim`, and `removeUnclaimed` after the commit.
 - **The client deletes a release on the server before it publishes the kind 5** (`useDeleteMusic`). The server finds the release's files through the relay's copy of the event, and the kind 5 removes that copy.
+
+### Search and Rankings (Backend)
+- **Post and space search answers come from the tables, never from the index.** A hit only names an event or a space; what is shown is read from `relay.events` through the public gate (`services/eventSearchIndex.ts`) or from `app.spaces` (`services/spaceSearch.ts`). Documents of the public `events` index are built only in `lib/eventSearchDoc.ts`. Do not add a searchable or filterable attribute to an index that has data: the engine then indexes all of it again in one job.
+- **Rankings count people, not events.** What people did, and who counts, is read in `services/engagement.ts` (`notSuspended`, `notBanned`, accounts the relay has known for a while); every number is in `lib/ranking/params.ts`. A list the client heads "Trending" holds only what people engaged with (`engaged` in the answer); what fills it up goes under "Recent".
 
 ### Tauri IPC Commands
 Registered in `client/src-tauri/src/lib.rs`. Grouped by module:

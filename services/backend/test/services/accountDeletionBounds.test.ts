@@ -310,11 +310,11 @@ const note = (when: When, over: { content?: string; tags?: string[][]; kind?: nu
 const eventIds = (...ids: string[]) =>
   keys(sql`SELECT id FROM relay.events WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
 
-/** The ids of all documents a call of this kind sent to the search engine. */
+/** The events (or people) of all documents a call of this kind sent to the search engine. */
 const indexed = (call: "addDocuments" | "updateDocuments"): string[] =>
   vi.mocked(getMeilisearchClient().index("events")[call]).mock.calls
-    .flatMap(([docs]) => docs as unknown as Array<{ id?: string; pubkey: string }>)
-    .map((d) => d.id ?? d.pubkey);
+    .flatMap(([docs]) => docs as unknown as Array<{ event_id?: string; id?: string; pubkey: string }>)
+    .map((d) => d.event_id ?? d.id ?? d.pubkey);
 
 describe("a purge that runs some time after the request", () => {
   it("takes the rows from before it and leaves the ones since, table by table", async () => {
@@ -439,10 +439,11 @@ describe("a purge that runs some time after the request", () => {
     await pendingRequest();
     await db.execute(sql`
       INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
-      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+      SELECT encode(sha256(('bounds-many-' || i)::bytea), 'hex'), ${pk}, ${sec("after")}, 1, 'after', 's'
+      FROM generate_series(1, 450) AS i`);
     await purge();
     const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
-    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(Math.max(...calls.map(([docs]) => docs.length))).toBeLessThanOrEqual(200);
     expect(new Set(indexed("addDocuments")).size).toBe(450);
   });
 

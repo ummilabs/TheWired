@@ -14,6 +14,7 @@ import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearch
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
+import type { Listed } from "./trendingLists.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 import { noteProtectedFile } from "./protectedMedia.js";
@@ -684,6 +685,7 @@ export const musicService = {
     const offset = params.offset ?? 0;
 
     let eventIds: string[] = [];
+    let trending: Listed[] = [];
     let total = 0;
 
     if (params.sort === "plays") {
@@ -725,11 +727,10 @@ export const musicService = {
         eventIds = scored.slice(offset, offset + limit).map((s) => s.eventId);
       }
     } else if (params.sort === "trending") {
-      // Use Redis trending sorted sets
-      const key = params.genre
-        ? `trending:music:tracks:genre:${escapeMsFilter(params.genre).toLowerCase()}`
-        : "trending:music:tracks";
-      eventIds = await redis.zrevrange(key, offset, offset + limit - 1);
+      const { TRENDING_TRACKS, readTrendingList, trendingTracksOf } = await import("./trendingLists.js");
+      const list = params.genre ? trendingTracksOf(params.genre) : TRENDING_TRACKS;
+      trending = await readTrendingList(list, offset, limit);
+      eventIds = trending.map((t) => t.eventId);
       total = eventIds.length;
     } else {
       // Meilisearch filtered search — "recent" sort. `["catalog","none"]`
@@ -756,7 +757,7 @@ export const musicService = {
     }
 
     if (eventIds.length === 0) {
-      return { tracks: [], total: 0 };
+      return { tracks: [], total: 0, engaged: 0 };
     }
 
     // Fetch full events from the relay DB so the client can render them
@@ -783,7 +784,9 @@ export const musicService = {
     const byId = new Map(normalized.map((r) => [r.id, r]));
     const events = eventIds.map((id) => byId.get(id)).filter(Boolean);
 
-    return { tracks: events, total };
+    // How many of a trending list are in it for more than being new; they come first.
+    const engaged = trending.filter((t) => t.engaged && byId.has(t.eventId)).length;
+    return { tracks: events, total, engaged };
   },
 
   async browseAlbums(params: {
@@ -794,18 +797,18 @@ export const musicService = {
     offset?: number;
   }) {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
-    const { getRedis } = await import("../lib/redis.js");
     const ms = getMeilisearchClient();
-    const redis = getRedis();
     const limit = params.limit ?? 20;
     const offset = params.offset ?? 0;
 
     let eventIds: string[] = [];
+    let trending: Listed[] = [];
     let total = 0;
 
     if (params.sort === "trending") {
-      // Use Redis trending sorted set for albums
-      eventIds = await redis.zrevrange("trending:music:albums", offset, offset + limit - 1);
+      const { TRENDING_ALBUMS, readTrendingList } = await import("./trendingLists.js");
+      trending = await readTrendingList(TRENDING_ALBUMS, offset, limit);
+      eventIds = trending.map((a) => a.eventId);
       total = eventIds.length;
     } else {
       const filters: string[] = [];
@@ -830,7 +833,7 @@ export const musicService = {
     }
 
     if (eventIds.length === 0) {
-      return { albums: [], total: 0 };
+      return { albums: [], total: 0, engaged: 0 };
     }
 
     const idPlaceholders = sql.join(eventIds.map((id) => sql`${id}`), sql`, `);
@@ -855,7 +858,8 @@ export const musicService = {
     const byId = new Map(normalized.map((r) => [r.id, r]));
     const events = eventIds.map((id) => byId.get(id)).filter(Boolean);
 
-    return { albums: events, total };
+    const engaged = trending.filter((a) => a.engaged && byId.has(a.eventId)).length;
+    return { albums: events, total, engaged };
   },
 
   /**

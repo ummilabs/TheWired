@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { SEARCHABLE_KINDS } from "../../src/lib/eventSearchDoc.js";
 import { NOTIFYING_KINDS } from "../../src/workers/ingestHandlers.js";
 import { OWN_RELAY_INGEST_KINDS } from "../../src/workers/relayConnectionManager.js";
 import { planNotifications, REPOST_KINDS, RELEASE_KINDS, type PlanDeps } from "../../src/lib/notifications/planNotifications.js";
@@ -10,6 +11,13 @@ import type { IngestContext, NostrEvent } from "../../src/workers/ingestHandlers
 // (Reposts were exactly that.)
 
 const KIND_GIFT_WRAP = 1059; // has its own gated subscription (ingester-wraps)
+
+describe("the relay subscription covers what search answers with", () => {
+  it("every searchable kind is asked for", () => {
+    const asked = new Set(OWN_RELAY_INGEST_KINDS);
+    expect([...SEARCHABLE_KINDS].filter((k) => !asked.has(k))).toEqual([]);
+  });
+});
 
 describe("the relay subscription covers every kind that can push", () => {
   it("every notifying kind is asked for", () => {
