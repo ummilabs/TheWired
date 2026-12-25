@@ -45,7 +45,7 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
       </div>
       <pre
         ref={ref}
-        className="overflow-x-auto bg-panel p-3 text-xs leading-relaxed"
+        className="ai-code overflow-x-auto bg-panel p-3 text-xs leading-relaxed"
       >
         {children}
       </pre>

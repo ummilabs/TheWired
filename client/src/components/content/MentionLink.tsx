@@ -26,7 +26,7 @@ export function MentionLink({ pubkey, onClick }: MentionLinkProps) {
           navigate(`/profile/${pubkey}`);
         }
       }}
-      className="inline text-primary hover:text-primary-soft hover:underline font-medium cursor-pointer"
+      className="inline text-primary light:text-primary-soft hover:text-primary-soft hover:underline font-medium cursor-pointer"
     >
       @{displayName}
     </button>
