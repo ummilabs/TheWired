@@ -6,6 +6,7 @@
 import { and, desc, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { bans, timedMutes } from "../db/schema/moderation.js";
+import type { Executor } from "./membershipService.js";
 
 export type BanRow = typeof bans.$inferSelect;
 export type MuteRow = typeof timedMutes.$inferSelect;
@@ -17,8 +18,8 @@ export const activeBan = (now = nowSeconds()) => or(isNull(bans.expiresAt), gt(b
 
 /**
  * SQL: `pubkey` has no active ban in the space `spaceId` (columns or values).
- * For queries that read membership from `app.space_members`: a join already
- * under way when someone was banned can still leave a row there.
+ * For queries that read membership from `app.space_members`: whatever row is
+ * still there, a ban counts for more.
  */
 export function notBanned(spaceId: unknown, pubkey: unknown): SQL {
   return sql`NOT EXISTS (SELECT 1 FROM app.bans ban WHERE ban.space_id = ${spaceId} AND ban.pubkey = ${pubkey}
@@ -26,8 +27,8 @@ export function notBanned(spaceId: unknown, pubkey: unknown): SQL {
 }
 
 /** The active ban on someone, if any. */
-export async function activeBanOf(spaceId: string, pubkey: string): Promise<BanRow | null> {
-  const [row] = await db
+export async function activeBanOf(spaceId: string, pubkey: string, exec: Executor = db): Promise<BanRow | null> {
+  const [row] = await exec
     .select()
     .from(bans)
     .where(and(eq(bans.spaceId, spaceId), eq(bans.pubkey, pubkey), activeBan()))

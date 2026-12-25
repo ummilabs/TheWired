@@ -43,9 +43,9 @@ import { addressDocsOf, indexEvent, syncAddressDocs } from "../services/eventSea
 import { feedService } from "../services/feedService.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
-import { leaveSpace } from "../services/membershipService.js";
+import { addMember, leaveSpace } from "../services/membershipService.js";
 import { memberMayView } from "../services/musicVisibility.js";
-import { activeBanOf, notBanned } from "../services/spaceStanding.js";
+import { notBanned } from "../services/spaceStanding.js";
 import { logSpaceAudit } from "../services/auditLog.js";
 import { channelTagOf, defaultChatChannelId, openToAllMembers } from "../services/channelAccess.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
@@ -894,13 +894,11 @@ async function indexJoin(event: NostrEvent) {
   // request never adds it. Spaces the backend doesn't know have nothing to
   // mirror into.
   if ((await spaceModeOf(spaceId)) !== "nip29") return;
-  // The relay refuses these from someone banned; one from before the ban may
-  // still be replayed.
-  if (await activeBanOf(spaceId, event.pubkey)) return;
-
   // The relay decides: in a closed group a request waits for an admin.
   if (!(await inRelayGroup(spaceId, event.pubkey))) return;
-  await db.insert(spaceMembers).values({ spaceId, pubkey: event.pubkey }).onConflictDoNothing();
+  // It refuses these from someone banned; one from before the ban may still be
+  // replayed, and ends here.
+  await db.transaction((tx) => addMember(tx, spaceId, event.pubkey));
 }
 
 async function indexLeave(event: NostrEvent) {

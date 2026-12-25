@@ -17,7 +17,7 @@ import { db } from "../db/connection.js";
 import { bans, timedMutes } from "../db/schema/moderation.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
-import { refreshMemberCount, type Executor } from "./membershipService.js";
+import { refreshMemberCount, takeTurn, type Executor } from "./membershipService.js";
 import { logSpaceAudit } from "./auditLog.js";
 import { activeBan, activeBanOf, nowSeconds, type BanRow, type MuteRow } from "./spaceStanding.js";
 import { spaceReportService } from "./spaceReportService.js";
@@ -79,6 +79,7 @@ export const moderationService = {
    */
   async banMember(spaceId: string, params: BanParams): Promise<BanRow> {
     const ban = await db.transaction(async (tx) => {
+      await takeTurn(tx, spaceId, params.pubkey);
       const [previous] = await tx
         .select({ expiresAt: bans.expiresAt })
         .from(bans)

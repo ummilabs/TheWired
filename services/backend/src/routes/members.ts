@@ -12,10 +12,9 @@ import { eq, and, asc } from "drizzle-orm";
 import { onboardingService } from "../services/onboardingService.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
-import { moderationService } from "../services/moderationService.js";
 import { bannedAmong, notBanned } from "../services/spaceStanding.js";
 import { feedSourcesIn } from "../services/feedSources.js";
-import { leaveSpace, refreshMemberCount } from "../services/membershipService.js";
+import { addMember, leaveSpace, refreshMemberCount } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { requirePubkey, requireSpace, requireSpacePermission } from "../lib/authz.js";
 
@@ -81,19 +80,12 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     const [space] = await db.select().from(spaces).where(eq(spaces.id, id)).limit(1);
     if (!space) return reply.status(404).send({ error: "Space not found", code: "NOT_FOUND" });
     if (!space.listed) return reply.status(403).send({ error: "Space is not publicly listed", code: "FORBIDDEN" });
-    if (await moderationService.isBanned(id, pubkey)) {
-      return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
-    }
 
     // Insert-if-absent: a repeat or concurrent join by the same user is a
     // no-op that still returns the space, never a primary-key 500.
-    const memberCount = await db.transaction(async (tx) => {
-      const inserted = await tx
-        .insert(spaceMembers)
-        .values({ spaceId: id, pubkey })
-        .onConflictDoNothing()
-        .returning({ pubkey: spaceMembers.pubkey });
-      if (inserted.length === 0) return null;
+    const { result, memberCount } = await db.transaction(async (tx) => {
+      const result = await addMember(tx, id, pubkey);
+      if (result !== "joined") return { result, memberCount: null };
 
       const [defaultRole] = await tx
         .select({ id: spaceRoles.id })
@@ -103,9 +95,12 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
       if (defaultRole) {
         await tx.insert(memberRoles).values({ spaceId: id, pubkey, roleId: defaultRole.id }).onConflictDoNothing();
       }
-      return refreshMemberCount(tx, id);
+      return { result, memberCount: await refreshMemberCount(tx, id) };
     });
-    if (memberCount !== null) notifySpaceChanged(id, "members");
+    if (result === "banned") {
+      return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
+    }
+    if (result === "joined") notifySpaceChanged(id, "members");
 
     // Return space info + channels + feed sources for client to hydrate
     const [allChannels, { categoriesBySpace, revisionBySpace }, access] = await Promise.all([

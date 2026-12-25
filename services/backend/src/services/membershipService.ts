@@ -3,7 +3,7 @@ import { db } from "../db/connection.js";
 import { spaces } from "../db/schema/spaces.js";
 import { spaceMembers, memberRoles } from "../db/schema/members.js";
 import { spaceRoles } from "../db/schema/permissions.js";
-import { notBanned } from "./spaceStanding.js";
+import { activeBanOf, notBanned } from "./spaceStanding.js";
 
 type Db = typeof db;
 /** A drizzle transaction handle, or the pool itself. */
@@ -39,6 +39,30 @@ export async function isMember(spaceId: string, pubkey: string): Promise<boolean
     .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * Joining a space and being banned from it take turns, for each person. Call it
+ * first in the transaction: a join that had its turn before the ban is undone by
+ * it, and one that comes later finds it.
+ */
+export async function takeTurn(tx: Executor, spaceId: string, pubkey: string): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`${spaceId}:${pubkey}`}, 0))`);
+}
+
+export type JoinResult = "joined" | "already_member" | "banned";
+
+/** Give `pubkey` a membership row, unless they are banned. Every join ends here;
+ *  who may join, and as what, is the caller's question. */
+export async function addMember(tx: Executor, spaceId: string, pubkey: string): Promise<JoinResult> {
+  await takeTurn(tx, spaceId, pubkey);
+  if (await activeBanOf(spaceId, pubkey, tx)) return "banned";
+  const added = await tx
+    .insert(spaceMembers)
+    .values({ spaceId, pubkey })
+    .onConflictDoNothing()
+    .returning({ pubkey: spaceMembers.pubkey });
+  return added.length > 0 ? "joined" : "already_member";
 }
 
 /** Current members who are admins: an admin role in this space, or the creator. */
