@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { Avatar } from "../../components/ui/Avatar";
+import { TimeAgo } from "../../components/ui/TimeAgo";
 import { Spinner } from "../../components/ui/Spinner";
 import { RichContent } from "../../components/content/RichContent";
 import { NoteActionBar } from "../spaces/notes/NoteActionBar";
@@ -17,6 +18,7 @@ import { parseQuoteRef } from "../spaces/noteParser";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
 import { useAppSelector } from "../../store/hooks";
+import { useEventsByIds } from "../../store/eventSelectors";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
@@ -78,7 +80,7 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
 
   // Fetch replies
   const replyIds = useAppSelector((s) => s.events.replies[noteId]);
-  const entities = useAppSelector((s) => s.events.entities);
+  const replyEvents = useEventsByIds(replyIds);
 
   useEffect(() => {
     const subId = subscriptionManager.subscribe({
@@ -88,13 +90,10 @@ export function NoteThreadPage({ noteId, relayHints }: NoteThreadPageProps) {
     return () => { subscriptionManager.close(subId); };
   }, [noteId]);
 
-  const replies = useMemo(() => {
-    if (!replyIds || replyIds.length === 0) return [];
-    return replyIds
-      .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
-      .sort((a, b) => a.created_at - b.created_at);
-  }, [replyIds, entities]);
+  const replies = useMemo(
+    () => [...replyEvents].sort((a, b) => a.created_at - b.created_at),
+    [replyEvents],
+  );
 
   // Engagement is fetched per-card (root + each reply) as it scrolls into view
   // via the EngagementCollectorProvider below — no longer truncated at 20.
@@ -298,7 +297,7 @@ function ReplyCard({ event, index, animationDelay }: { event: NostrEvent; index:
         >
           {displayName}
         </button>
-        <span className="text-xs text-muted">{formatRelativeTime(event.created_at)}</span>
+        <span className="text-xs text-muted"><TimeAgo at={event.created_at} format={formatRelativeTime} /></span>
       </div>
 
       {cleanedContent && (

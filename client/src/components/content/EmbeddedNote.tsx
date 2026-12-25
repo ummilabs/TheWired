@@ -2,6 +2,7 @@ import { useContext, useMemo, useState, type MouseEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { FileText } from "lucide-react";
 import { Avatar } from "../ui/Avatar";
+import { TimeAgo } from "../ui/TimeAgo";
 import { MediaGallery } from "../media";
 import { NoteShareMenu } from "../sharing/NoteShareMenu";
 import { MusicEmbedCard } from "./MusicEmbedCard";
@@ -260,7 +261,7 @@ function EmbedAuthor({
         <Avatar src={profile?.picture} alt={name} size="xs" />
         <span className="text-xs font-medium text-heading hover:underline">{name}</span>
       </button>
-      <span className="text-xs text-muted">· {formatRelativeTime(createdAt)}</span>
+      <span className="text-xs text-muted">· <TimeAgo at={createdAt} format={formatRelativeTime} /></span>
     </div>
   );
 }

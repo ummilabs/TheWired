@@ -1,6 +1,6 @@
 import { createSelector } from "@reduxjs/toolkit";
 import type { RootState } from "../../store";
-import { eventsSelectors } from "../../store/slices/eventsSlice";
+import { stableArray } from "../../store/eventSelectors";
 import type { NostrEvent } from "../../types/nostr";
 
 /** Enriched chat message with edit resolution */
@@ -10,43 +10,49 @@ export interface ChatMessageView {
   displayContent: string;
 }
 
-/** Select chat message events for the active channel, sorted by time ascending */
+/** The view last built for each event, so a row that did not change keeps its
+ *  object and the list around it can compare equal. */
+const views = new WeakMap<NostrEvent, ChatMessageView>();
+
+function viewOf(event: NostrEvent, edit: NostrEvent | undefined): ChatMessageView {
+  const isEdited = !!edit;
+  const displayContent = edit?.content ?? event.content;
+  const known = views.get(event);
+  if (known && known.isEdited === isEdited && known.displayContent === displayContent) return known;
+  const view = { event, isEdited, displayContent };
+  views.set(event, view);
+  return view;
+}
+
+const selectChannelMessageIds = ({ spaces, events }: RootState) =>
+  spaces.activeSpaceId && spaces.activeChannelId ? events.chatMessages[spaces.activeChannelId] : undefined;
+const selectSpaceMessageIds = ({ spaces, events }: RootState) =>
+  spaces.activeSpaceId ? events.chatMessages[spaces.activeSpaceId] : undefined;
+
+/** Select chat message events for the active channel, sorted by time ascending.
+ *  The array and its rows keep their identity while other events stream in. */
 export const selectChatMessages = createSelector(
   [
-    (state: RootState) => state.spaces.activeChannelId,
-    (state: RootState) => state.spaces.activeSpaceId,
-    (state: RootState) => state.events,
+    selectChannelMessageIds,
+    selectSpaceMessageIds,
+    (state: RootState) => state.events.entities,
+    (state: RootState) => state.events.editedMessages,
+    (state: RootState) => state.events.deletedMessageIds,
   ],
-  (activeChannelId, activeSpaceId, events): ChatMessageView[] => {
-    if (!activeSpaceId) return [];
-
+  (channelMessages, spaceMessages, entities, editedMessages, deletedMessageIds): ChatMessageView[] => {
     // Merge channel-scoped and space-level messages.
     // Events can land under either key depending on whether channels were loaded
     // when the event arrived (bg sub races channel loading on join).
-    const channelMessages = activeChannelId ? events.chatMessages[activeChannelId] : undefined;
-    const spaceMessages = events.chatMessages[activeSpaceId];
     const messageIds = channelMessages && spaceMessages
       ? [...new Set([...channelMessages, ...spaceMessages])]
       : channelMessages ?? spaceMessages ?? [];
     return messageIds
-      .filter((id) => !events.deletedMessageIds[id])
-      .map((id) => {
-        const event = eventsSelectors.selectById(events, id);
-        if (!event) return null;
-
-        // Resolve edit: check if there's an edit event for this message
-        const editEventId = events.editedMessages[event.id];
-        const editEvent = editEventId ? eventsSelectors.selectById(events, editEventId) : undefined;
-
-        return {
-          event,
-          isEdited: !!editEvent,
-          displayContent: editEvent?.content ?? event.content,
-        };
-      })
-      .filter((e): e is ChatMessageView => !!e)
+      .filter((id) => !deletedMessageIds[id] && !!entities[id])
+      // Resolve edit: check if there's an edit event for this message
+      .map((id) => viewOf(entities[id], entities[editedMessages[id]]))
       .sort((a, b) => a.event.created_at - b.event.created_at);
   },
+  stableArray,
 );
 
 /** Get the reply target from a chat message's q tag */

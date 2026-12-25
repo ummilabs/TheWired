@@ -1,6 +1,9 @@
 import { BookOpen } from "lucide-react";
 import type { LongFormArticle } from "../../types/media";
 import { formatDistanceToNow } from "date-fns";
+import { TimeAgo } from "../../components/ui/TimeAgo";
+
+const formatAge = (at: number) => formatDistanceToNow(at * 1000, { addSuffix: true });
 
 interface ArticleCardProps {
   article: LongFormArticle;
@@ -8,10 +11,6 @@ interface ArticleCardProps {
 }
 
 export function ArticleCard({ article, onClick }: ArticleCardProps) {
-  const time = article.publishedAt
-    ? formatDistanceToNow(article.publishedAt * 1000, { addSuffix: true })
-    : "";
-
   return (
     <button
       onClick={onClick}
@@ -37,7 +36,11 @@ export function ArticleCard({ article, onClick }: ArticleCardProps) {
           </p>
         )}
         <div className="mt-2 flex items-center gap-2">
-          {time && <span className="text-xs text-muted">{time}</span>}
+          {!!article.publishedAt && (
+            <span className="text-xs text-muted">
+              <TimeAgo at={article.publishedAt} format={formatAge} />
+            </span>
+          )}
           {article.hashtags.slice(0, 3).map((tag) => (
             <span
               key={tag}

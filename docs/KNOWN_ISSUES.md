@@ -159,17 +159,12 @@ production bundle.
   per author), and the chat subscription still asks for one page: a list only
   gets as long as what the client holds.
 
-### 2. Unmemoized `articles` selector → re-render warning
+### 2. Unmemoized `articles` selector → re-render warning (SHIPPED)
 
-**Why:** React-Redux logs *"Selector unknown returned a different result when
-called with the same parameters"*. The `articles` view in `useProfileFeed`
-returns `result.map(parseLongFormEvent)`, minting new objects every call, so the
-`shallowEqual` equality check can never stabilize it → unnecessary re-renders
-(dev-only warning, but real churn).
-
-**Where:** `client/src/features/profile/useProfileNotes.ts` — memoize the parsed
-article objects (e.g. cache `parseLongFormEvent` by event id, or select raw
-events and parse in a `useMemo`).
+`useProfileNotes` selects the article events with a stable array and parses them
+in a `useMemo`. No component selects the whole event map any more: use
+`useEventsByIds` or `selectEventByAddress`. `eventStoreRenders.test.tsx` counts
+the renders and fails on a new whole-map selector.
 
 ### 3. Account-switch freeze (PARTLY SHIPPED — the longest task remains)
 

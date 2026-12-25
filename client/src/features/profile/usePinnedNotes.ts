@@ -3,7 +3,7 @@ import { useAppSelector } from "@/store/hooks";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { eventsSelectors } from "@/store/slices/eventsSlice";
+import { useEventsByIds } from "@/store/eventSelectors";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
 import { useAuthorWriteRelays } from "./useProfileNotes";
@@ -87,24 +87,16 @@ export function usePinnedNotes(pubkey: string) {
   const pinnedNoteIds = isMe ? ownPinnedIds : foreignPinnedIds;
 
   // Resolve pinned events from the Redux store, newest pin first
-  const allEvents = useAppSelector((s) => s.events);
-  const pinnedEvents = useMemo(() => {
-    const events: NostrEvent[] = [];
-    for (let i = pinnedNoteIds.length - 1; i >= 0; i--) {
-      const event = eventsSelectors.selectById(allEvents, pinnedNoteIds[i]);
-      if (event) events.push(event);
-    }
-    return events;
-  }, [pinnedNoteIds, allEvents]);
+  const newestFirst = useMemo(() => [...pinnedNoteIds].reverse(), [pinnedNoteIds]);
+  const pinnedEvents = useEventsByIds(newestFirst);
 
   // Fetch any missing pinned events from relays (these are kind:1 notes,
   // which flow through the pipeline and get added to Redux automatically)
   useEffect(() => {
     if (pinnedNoteIds.length === 0) return;
 
-    const missingIds = pinnedNoteIds.filter(
-      (id) => !eventsSelectors.selectById(allEvents, id),
-    );
+    const loaded = new Set(pinnedEvents.map((e) => e.id));
+    const missingIds = pinnedNoteIds.filter((id) => !loaded.has(id));
     if (missingIds.length === 0) return;
 
     const subId = subscriptionManager.subscribe({

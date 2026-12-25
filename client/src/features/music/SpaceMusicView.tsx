@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Music, Upload, Search, LayoutGrid, List, RefreshCw, Play } from "lucide-react";
 import { useAppSelector } from "@/store/hooks";
+import { useEventsByIds } from "@/store/eventSelectors";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { TrackCard } from "./TrackCard";
 import { TrackRow } from "./TrackRow";
@@ -75,7 +76,8 @@ export function SpaceMusicView() {
     (s) => (activeChannelId ? s.events.chatMessages[activeChannelId] : undefined) ?? EMPTY_IDS,
   );
   const deletedMessageIds = useAppSelector((s) => s.events.deletedMessageIds);
-  const eventEntities = useAppSelector((s) => s.events.entities);
+  const feedEvents = useEventsByIds(feedEventIds);
+  const postEvents = useEventsByIds(postEventIds);
   const tracks = useAppSelector((s) => s.music.tracks);
   const albums = useAppSelector((s) => s.music.albums);
   const { playQueue } = useAudioPlayer();
@@ -100,9 +102,7 @@ export function SpaceMusicView() {
   const shelf = useMemo<ShelfItem[]>(() => {
     const feedTracks = [];
     const feedAlbums = [];
-    for (const eventId of feedEventIds) {
-      const event = eventEntities[eventId];
-      if (!event) continue;
+    for (const event of feedEvents) {
       const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
       if (event.kind === EVENT_KINDS.MUSIC_TRACK) {
         const t = tracks[`31683:${event.pubkey}:${dTag}`];
@@ -115,10 +115,8 @@ export function SpaceMusicView() {
       }
     }
     const posts = [];
-    for (const id of postEventIds) {
-      if (deletedMessageIds[id]) continue;
-      const ev = eventEntities[id];
-      if (ev && ev.kind === EVENT_KINDS.CHAT_MESSAGE) posts.push(ev);
+    for (const ev of postEvents) {
+      if (ev.kind === EVENT_KINDS.CHAT_MESSAGE && !deletedMessageIds[ev.id]) posts.push(ev);
     }
     return sortShelfNewest(
       buildShelf({
@@ -131,7 +129,7 @@ export function SpaceMusicView() {
         spaceId: activeSpace?.id,
       }),
     );
-  }, [feedEventIds, postEventIds, deletedMessageIds, eventEntities, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
+  }, [feedEvents, postEvents, deletedMessageIds, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
 
   // Posted refs the catalog hasn't seen: ask the host relay once per ref.
   const requestedRefs = useRef(new Set<string>());
