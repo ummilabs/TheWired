@@ -58,6 +58,20 @@ export async function recordProtectedMedia(since?: string): Promise<void> {
     ON CONFLICT DO NOTHING`);
 }
 
+/** Note a file that stays when its protected release is deleted: the release
+ *  may have been up for less time than the recorder needs to come past. */
+export async function noteProtectedFile(
+  sha256: string,
+  release: { kind: number; pubkey: string; slug: string },
+  conn: Connection,
+): Promise<void> {
+  await conn.execute(sql`
+    INSERT INTO app.protected_media (sha256, pubkey, kind, d_tag)
+    SELECT sha256, pubkey, ${release.kind}::int, left(${release.slug}, ${D_TAG_CHARS}) FROM app.blob_owners
+    WHERE sha256 = ${sha256} AND pubkey = ${release.pubkey}
+    ON CONFLICT DO NOTHING`);
+}
+
 /**
  * The owners a file is closed to once no release names it: those one of whose
  * protected releases did. Nobody when the file is still somebody's to share by

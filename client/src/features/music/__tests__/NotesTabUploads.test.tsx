@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { PUBLIC_FALLBACK_SERVERS, type UploadPlan } from "@ishtarservices/core";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
+import { setUserEmojis } from "@/store/slices/emojiSlice";
 import type { RootState } from "@/store";
 import type { Space } from "@/types/space";
 
@@ -77,4 +78,20 @@ describe("NotesTab: audience change after an upload", () => {
     const posted = saveLocallyMock.mock.calls[0][0] as { content: string };
     expect(posted.content).toBe(`${OWN}/${"3".repeat(64)}.png`);
   });
+});
+
+it("NotesTab: Escape closes the list of emojis, and it stays closed", () => {
+  const { store } = renderWithProviders(
+    <NotesTab targetRef={`31683:${PK}:track`} targetName="Track" ownerPubkey={PK} />,
+    { preloadedState: preloaded() },
+  );
+  act(() => void store.dispatch(setUserEmojis([{ shortcode: "parrot", url: "https://emoji.test/parrot.gif" }])));
+  const box = screen.getByPlaceholderText('Add a note about "Track"...');
+  act(() => box.focus());
+  fireEvent.change(box, { target: { value: "so :par" } });
+  fireEvent.keyUp(box, { key: "r" });
+  expect(screen.getByText(":parrot:")).toBeInTheDocument();
+  fireEvent.keyDown(box, { key: "Escape" });
+  fireEvent.keyUp(box, { key: "Escape" });
+  expect(screen.queryByText(":parrot:")).toBeNull();
 });

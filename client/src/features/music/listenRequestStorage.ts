@@ -1,10 +1,10 @@
 import type { ListenRequestRecord } from "@/store/slices/musicSlice";
 
 /**
- * The requester's own memory of the listen requests they sent, per account.
- * There is no backend route to read your outgoing requests back, so "you
- * asked, waiting on the artist" lives here. Wrapped so blocked storage never
- * throws into render.
+ * The requester's own memory of the listen requests they sent, per account:
+ * "you asked, waiting on the artist" shows without asking the server, which is
+ * asked only for an answer (checkListenAccessRequests). Wrapped so blocked
+ * storage never throws into render.
  */
 
 const PREFIX = "wired:listen-requests:";
@@ -31,6 +31,7 @@ export function parseStoredListenRequests(
     if (typeof r.eventId !== "string") continue;
     if (nowSec - r.requestedAt > LISTEN_REQUEST_RECORD_TTL_SEC) continue;
     out[ref] = { requestedAt: r.requestedAt, eventId: r.eventId };
+    if (typeof r.declinedAt === "number" && Number.isFinite(r.declinedAt)) out[ref].declinedAt = r.declinedAt;
   }
   return out;
 }

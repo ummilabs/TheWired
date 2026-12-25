@@ -1,10 +1,17 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent } from "../../../types/nostr";
 
 // --- Mocks (hoisted before dmRelayList imports them) ---
 
 /** kind:10050 lists the mocked bootstrap relays hold, by author. */
 const lists = new Map<string, string[]>();
+/** Copies a relay sends besides, as they are. */
+const madeUp: NostrEvent[] = [];
+const PEER_KEY = generateSecretKey();
+const signedList = (relays: string[]): NostrEvent => ({
+  ...finalizeEvent({ kind: 10050, created_at: 1, tags: relays.map((r) => ["relay", r]), content: "" }, PEER_KEY),
+});
 /** Relays that refused a wrap earlier in the session. */
 const refusing = new Set<string>();
 /** Relays that cannot be reached. */
@@ -21,12 +28,8 @@ vi.mock("../relayManager", () => ({
       const author = opts.filters[0].authors[0];
       queueMicrotask(() => {
         const relays = lists.get(author);
-        if (relays) {
-          opts.onEvent({
-            id: "1".repeat(64), pubkey: author, created_at: 1, kind: 10050,
-            tags: relays.map((r) => ["relay", r]), content: "", sig: "0".repeat(128),
-          });
-        }
+        if (relays) opts.onEvent(signedList(relays));
+        for (const event of madeUp) opts.onEvent(event);
         opts.onEOSE();
       });
       return "sub_test";
@@ -58,7 +61,7 @@ const connectMock = relayManager.connect as unknown as Mock;
 const connectPeerMock = relayManager.connectPeer as unknown as Mock;
 
 const APP = normalizeRelayUrl(APP_RELAY) ?? APP_RELAY;
-const PEER = "b".repeat(64);
+const PEER = getPublicKey(PEER_KEY);
 const TEN_MINUTES = 10 * 60 * 1000;
 
 /** What dmService / projectKeySender hand to relayManager.publish. */
@@ -69,6 +72,7 @@ async function recipientTargets(to: string): Promise<string[]> {
 describe("getDMRelaysForPublish — recipient wraps always reach the platform relay", () => {
   beforeEach(() => {
     lists.clear();
+    madeUp.length = 0;
     refusing.clear();
     dead.clear();
     connected.clear();
@@ -79,6 +83,14 @@ describe("getDMRelaysForPublish — recipient wraps always reach the platform re
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("follows only a list the recipient signed", async () => {
+    lists.set(PEER, ["wss://inbox.example"]);
+    const elsewhere = signedList(["wss://elsewhere.example"]);
+    madeUp.push({ ...elsewhere, created_at: 2 }, { ...elsewhere, created_at: 3, sig: "0".repeat(128) });
+    expect(await recipientTargets(PEER)).toEqual(["wss://inbox.example", APP]);
+    expect(connectPeerMock).not.toHaveBeenCalledWith("wss://elsewhere.example");
   });
 
   it("leaves out an inbox relay that refuses wraps, and does not dial it", async () => {

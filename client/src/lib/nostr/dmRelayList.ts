@@ -1,8 +1,9 @@
-import type { NostrEvent } from "../../types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { normalizeRelayUrl } from "./relayUrl";
 import { isSafeRelayUrl } from "../security/ssrfGuard";
 import { relayManager } from "./relayManager";
 import { pickNamedRelays } from "./namedRelays";
+import { isTrustedList } from "./ownLists";
 import { BOOTSTRAP_RELAYS, APP_RELAY } from "./constants";
 import { store } from "../../store";
 
@@ -91,9 +92,8 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
       relayUrls: BOOTSTRAP_RELAYS,
       priority: "alert",
       onEvent: (event) => {
-        if (!bestEvent || event.created_at > bestEvent.created_at) {
-          bestEvent = event;
-        }
+        if (bestEvent && event.created_at <= bestEvent.created_at) return;
+        if (isTrustedList(event, EVENT_KINDS.DM_RELAYS, pubkey)) bestEvent = event;
       },
       onEOSE: () => {
         if (resolved) return;

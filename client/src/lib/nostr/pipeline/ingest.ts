@@ -14,6 +14,7 @@ import { APP_RELAY } from "../constants";
 import { normalizeRelayUrl } from "../relayUrl";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
+import { DELETED_BY_ID } from "./deletionIndex";
 
 const log = createLogger("pipeline");
 const latencyLog = createLogger("latency");
@@ -46,7 +47,7 @@ export function createIngest(
   ctx: PipelineContext,
   batching: Batching,
   stages: {
-    indexEvent(event: NostrEvent): Promise<void>;
+    indexEvent(event: NostrEvent, relayUrl: string): Promise<void>;
     admitModDelete(event: NostrEvent, relayUrl: string): boolean;
   },
 ) {
@@ -168,14 +169,8 @@ export function createIngest(
     // Decided from the id: only a committed id can be an encrypted space.
     if (!sealed && !SPACE_E2EE_PLAINTEXT_KINDS.includes(event.kind) && namesEncryptedSpace(event.tags)) return;
 
-    // Step 3b: Reject re-delivered deleted notes/reposts/polls
-    if (
-      (event.kind === EVENT_KINDS.SHORT_TEXT || event.kind === EVENT_KINDS.REPOST ||
-        event.kind === EVENT_KINDS.POLL) &&
-      getState().events.deletedNoteIds[event.id]
-    ) {
-      return;
-    }
+    // Step 3b: Reject re-delivered deleted posts
+    if (DELETED_BY_ID.has(event.kind) && getState().events.deletedNoteIds[event.id]) return;
 
     // Step 3c: Reject re-delivered deleted addressable events (music tracks/albums/etc.)
     // External relays may not process "a" tag deletions, so they re-deliver events
@@ -199,8 +194,10 @@ export function createIngest(
     if (pendingDeleters && pendingDeleters.length > 0) {
       const authorized = pendingDeleters.includes(event.pubkey);
       dispatch(clearPendingDeletion(event.id));
-      if (authorized && (event.kind === EVENT_KINDS.SHORT_TEXT || event.kind === EVENT_KINDS.REPOST)) {
+      if (authorized && DELETED_BY_ID.has(event.kind)) {
         dispatch(trackDeletedNote(event.id));
+        // A poll in a space is part of the chat there.
+        if (event.kind === EVENT_KINDS.POLL && event.tags.some((t) => t[0] === "h")) dispatch(hideMessage(event.id));
         deps.persistence.deleteEvent(event.id).catch(() => {});
         return;
       }
@@ -211,8 +208,9 @@ export function createIngest(
       }
       // An un-react (kind:5 for a kind:7) that arrived before the reaction it
       // retracts — relays don't order across kinds. Drop the reaction instead of
-      // folding it into the aggregate, or the pill would reappear.
-      if (authorized && event.kind === EVENT_KINDS.REACTION) {
+      // folding it into the aggregate, or the pill would reappear. The same for
+      // a poll vote.
+      if (authorized && (event.kind === EVENT_KINDS.REACTION || event.kind === EVENT_KINDS.POLL_RESPONSE)) {
         return;
       }
       // Otherwise (unauthorized deleter, or a kind we don't pre-suppress) fall
@@ -255,7 +253,7 @@ export function createIngest(
     }
 
     // Step 5: Index by kind (may await NIP-44 decryption for private music events)
-    await indexEvent(event);
+    await indexEvent(event, relayUrl);
 
     // Step 6: Evaluate for notifications (unread badges, toasts)
     evaluateNotification(event);

@@ -28,7 +28,7 @@ export interface AuthSignerOptions {
 
 /** Run a signer call: an explicit (local) signer directly, the account signer
  *  through the signing queue. */
-export async function withAuthSigner<T>(
+async function withAuthSigner<T>(
   opts: AuthSignerOptions | undefined,
   fn: (signer: EventSigner) => Promise<T>,
 ): Promise<T> {

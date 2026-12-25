@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { X, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification } from "@/store/slices/notificationSlice";
+import { dndActive, removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification } from "@/store/slices/notificationSlice";
 import { useInAppNotifications } from "./useNotifications";
 import { navigateToNotification } from "./navigateToNotification";
 import { followUser } from "@/lib/nostr/follow";
@@ -14,11 +14,6 @@ import { describeNotification, leadActor, nameOrKey } from "./notificationText";
 
 const AUTO_DISMISS_MS = 5_000;
 const MAX_VISIBLE = 5;
-
-/** Do Not Disturb is on right now (it may have an end time). */
-function dndActive(prefs: { dnd: boolean; dndUntil?: number }): boolean {
-  return prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now());
-}
 
 export function NotificationToastStack() {
   const notifications = useInAppNotifications();

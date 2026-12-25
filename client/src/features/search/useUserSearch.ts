@@ -79,6 +79,7 @@ export function useUserSearch() {
     setResults(localResults);
 
     // Debounced NIP-50 relay search
+    let over = false;
     const timer = setTimeout(() => {
       cleanup();
       setIsSearching(true);
@@ -99,9 +100,9 @@ export function useUserSearch() {
           relayUrls: [SEARCH_RELAY],
           priority: "view",
           onEvent: (event) => {
-            profileCache.handleProfileEvent(event);
-            const profile = profileCache.getCached(event.pubkey);
-            if (profile) {
+            void profileCache.handleUncheckedProfile(event, SEARCH_RELAY).then(() => {
+              const profile = profileCache.getCached(event.pubkey);
+              if (over || !profile) return;
               relayResultsRef.current.set(event.pubkey, {
                 pubkey: event.pubkey,
                 profile,
@@ -112,7 +113,7 @@ export function useUserSearch() {
                 relayResultsRef.current,
               );
               setResults(merged);
-            }
+            });
           },
           onEOSE: () => {
             setIsSearching(false);
@@ -128,6 +129,7 @@ export function useUserSearch() {
     }, 300);
 
     return () => {
+      over = true;
       clearTimeout(timer);
       cleanup();
     };
