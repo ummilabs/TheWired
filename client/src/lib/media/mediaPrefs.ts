@@ -28,6 +28,7 @@ import { signAndPublish } from "@/lib/nostr/publish";
 import { verifyEventSync } from "@/lib/nostr/verifyEvent";
 import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { withoutTurnedOff } from "@/lib/nostr/relayList";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { MEDIA_SERVER_URL_OPTS } from "./serverUrlOptions";
 
@@ -50,7 +51,7 @@ function prefsRelays(): string[] {
     .identity.relayList.filter((r) => r.mode === "write" || r.mode === "read+write")
     .map((r) => r.url);
   const out = new Set<string>();
-  for (const url of [...own, ...BOOTSTRAP_RELAYS]) out.add(normalizeRelayUrl(url) ?? url);
+  for (const url of withoutTurnedOff([...own, ...BOOTSTRAP_RELAYS])) out.add(normalizeRelayUrl(url) ?? url);
   return [...out];
 }
 

@@ -10,6 +10,7 @@ import { nip44Encrypt, nip44Decrypt } from "@/lib/nostr/nip44";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { withoutTurnedOff } from "@/lib/nostr/relayList";
 import { EVENT_KINDS } from "@/types/nostr";
 import {
   DM_READ_STATE_D_TAG,
@@ -31,10 +32,7 @@ let remoteRecord: DMReadStateRecordV2 = emptyDMReadState();
 let knownCopyId = "";
 
 function getRelayUrls(): string[] {
-  const dmRelays = store.getState().identity.dmRelayList;
-  return dmRelays.length > 0
-    ? [...new Set([...dmRelays, ...BOOTSTRAP_RELAYS])]
-    : [...BOOTSTRAP_RELAYS];
+  return [...new Set([...store.getState().identity.dmRelayList, ...withoutTurnedOff(BOOTSTRAP_RELAYS)])];
 }
 
 /** The record as Redux currently sees it. */

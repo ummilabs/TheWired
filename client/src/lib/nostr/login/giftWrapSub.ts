@@ -3,6 +3,7 @@ import { subscriptionManager } from "../subscriptionManager";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "../constants";
+import { withoutTurnedOff } from "../relayList";
 import { startGiftWrapReconciliation } from "../../../features/dm/dmSync";
 import { startListener } from "./state";
 
@@ -29,9 +30,7 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   }
   // Subscribe on DM relays (if known) plus bootstrap for transition coverage
   const dmRelays = store.getState().identity.dmRelayList;
-  const giftWrapRelayUrls = dmRelays.length > 0
-    ? [...new Set([...dmRelays, ...BOOTSTRAP_RELAYS])]
-    : BOOTSTRAP_RELAYS;
+  const giftWrapRelayUrls = [...new Set([...dmRelays, ...withoutTurnedOff(BOOTSTRAP_RELAYS)])];
   const giftWrapSubStartedAt = Math.floor(Date.now() / 1000);
   subscriptionManager.subscribe({
     filters: [giftWrapFilter],

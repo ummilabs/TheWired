@@ -17,6 +17,7 @@ import {
   startMusicLibrarySync,
 } from "../../../features/music/librarySync";
 import { BOOTSTRAP_RELAYS, PROFILE_RELAYS } from "../constants";
+import { withoutTurnedOff } from "../relayList";
 import { loadDMState, startDMPersistence } from "../../../features/dm/dmPersistence";
 import { loadDMReadState, startDMReadStateSync } from "../../../features/dm/dmReadState";
 import { loadFriendRequestState, startFriendRequestPersistence } from "../friendRequestPersistence";
@@ -130,7 +131,7 @@ export async function performLogin(
   subscribeDMRelayList(pubkey);
 
   // Step 7: Subscribe for user metadata from bootstrap relays
-  subscribeUserData(pubkey, BOOTSTRAP_RELAYS);
+  subscribeUserData(pubkey, withoutTurnedOff(BOOTSTRAP_RELAYS));
 
   // Step 7-a: Also fetch our OWN kind:0 from the profile indexers. subscribeUserData
   // bundles kinds 0/3/10000/10003, which makes relayManager strip the indexer-only
