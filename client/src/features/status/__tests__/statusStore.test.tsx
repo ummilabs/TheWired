@@ -69,6 +69,7 @@ vi.mock("@/lib/nostr/publish", () => ({
 
 import { store } from "@/store";
 import { login, logout, setMuteList, setRelayList, type MuteEntry } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
 import { forgetStatuses, noteStatus, useStatuses, writeStatus } from "../statusStore";
 
@@ -114,6 +115,7 @@ beforeEach(() => {
   h.requests = [];
   h.published = [];
   h.open.clear();
+  store.dispatch(setDisabledRelays([]));
   store.dispatch(logout());
   me = signIn();
   ana = person();
@@ -295,6 +297,18 @@ describe("which one is shown", () => {
     await wait(60 * 60_000);
     expect(h.requests.length).toBeGreaterThan(5);
     expect(text(line)).toBe("Today");
+  });
+
+  it("goes when all relays say there is none, not counting one that is turned off", async () => {
+    h.relays[APP].holds = [ana.says("In the studio")];
+    h.relays[SECOND].connected = false;
+    store.dispatch(setDisabledRelays([SECOND]));
+    const line = onScreen(ana.pubkey);
+    await wait();
+    expect(text(line)).toBe("In the studio");
+    h.relays[APP].holds = [];
+    await wait(5 * 60_000 + 1_000);
+    expect(text(line)).toBeUndefined();
   });
 
   it("goes when all relays say there is none, and stays a while when one of them is silent", async () => {
