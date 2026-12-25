@@ -71,11 +71,14 @@ Implementation notes:
   clips. Docs indexed before the field existed have no attribute and still
   match the `NOT` clause (verified on Meilisearch 1.6), so a deploy does not
   blank browse/search; already-indexed clips are purged by
-  `POST /music/rebuild-counts` (admin), which also resets genre/tag counts to
-  listed-only.
+  the index rebuild, which also resets genre/tag counts to listed-only. The
+  backend runs it at every start; `node dist/scripts/rebuildMusicIndex.js`
+  (`pnpm music:rebuild-index` in development) runs it by hand, on the host only.
 - **Postgres surfaces** (trending computer, `getListedSpaceMusic`,
-  `fetchPublicCatalogByPubkey`) add `NOT (tags @> '[["catalog","none"]]'::jsonb)`;
-  the relay's GIN index on `tags` covers it. No relay column.
+  `fetchPublicCatalogByPubkey`) leave it out too: the first asks
+  `isListedPublicMusic` about each event it chose, the others add
+  `NOT (tags @> '[["catalog","none"]]'::jsonb)`, which the relay's GIN index on
+  `tags` covers. No relay column.
 - **Republishing must preserve the tag.** Any client that rebuilds a track from
   parsed fields (desktop edit / replace-audio / move / duplicate) threads
   `inCatalog` through, or an edit silently re-lists the clip.
@@ -198,14 +201,15 @@ Music p-tags carry a role in the 4th element: `["p", <pubkey>, <relay>, <role>]`
 | `GET /music/resolve/*` | 200 | 404 unless member/author | 404 unless author/grantee | 200 |
 | Album/playlist **child tracks** | included | dropped unless viewer authorized per child | dropped unless authorized | included |
 | Browse / search index (Meilisearch, trending) | indexed, one doc per address (§Search index) | **never indexed** (ingest, rebuild, and trending all exclude; a formerly-public version's doc is removed on privatize) | never indexed | indexed with `unlisted: true`; **filtered out** of browse/search/trending/listed-space music; not counted in genre/tag chips |
-| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or authorized NIP-98 pubkey; `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
+| Raw blob `GET /<sha>` | 200, immutable cache | 404 without `?tk=` token or a request signed by an authorized pubkey (NIP-98, or a Blossom `t=get` token naming this server); `private, max-age=86400` when served (`MEDIA_STORAGE.md` §4) | same | 200, immutable cache |
 | HLS `/hls/<sha>/…` (master, playlists, segments) | 200 | 404 without valid `?tk=`; `private, max-age=86400` when served | same | 200 |
 | `GET /music/access` | `{gated:false}` | token minted for authorized viewers only, and only when the blob layer would serve that viewer the sha (see §Blob protection — an author cannot mint for a sha they did not upload) | same | `{gated:false}` |
 | `GET /music/insights/*` | 200 | 404 unless member/author/grantee; **404 when no current event exists** (fail closed) | 404 unless author/grantee | 200 |
 | `GET /music/revisions/*` | 200 | gated by the **current** version like `/music/resolve`: 404 unless member/author/grantee, 404 when no current event | same | 200 |
-| `GET /search` (events index: 1/9/22/30023/34236/30119) | indexed | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
-| Blossom `GET /list/:pubkey` | owner-only (NIP-98 pubkey must equal `:pubkey`); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
+| `GET /search` (events index: 1/20/21/22/30023/34235/34236/30119) | indexed; every answer is read from `relay.events` through the same gate | **never indexed** (the index backs an unauthenticated route) | never indexed | indexed |
+| Blossom `GET /list/:pubkey` | owner-only (the request must be signed by `:pubkey`: NIP-98, or a Blossom `t=list` token naming this server); it enumerates every uploaded sha, including ones whose only protection is the sha itself | | | |
 | `GET /music/proposals/:pubkey/:slug` (kind-31685 list) | 200 | 404 unless member/author (same gate as the project itself; a missing project also 404s) | 404 unless author/grantee | 200 |
+| `GET /music/proposals/outgoing` | the caller's own proposals (the request must be signed by them). A listen request is listed once the artist has answered it: until then the list reads the same whether or not there is such a release | | | |
 | OG share pages (`thewired.app/music/*`) | full metadata | generic branded page — **no metadata, indistinguishable from a missing slug** | same | track page: full metadata; **absent from the catalog page** |
 
 ## Blob protection: deterministic per-sha semantics
@@ -222,7 +226,10 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
 3. Otherwise, if owner-authored protected events exist → protected; a viewer
    must be authorized against **at least one** of them (author / granting p-tag
    / space membership).
-4. No owner-authored referencing events (just uploaded, or referenced only from
+4. No owner-authored referencing event any more, but a protected one of theirs
+   named the blob before → **closed**: its owners read it, nobody else. See
+   "When a protected release is gone" below.
+5. No owner-authored referencing events (just uploaded, or referenced only from
    NIP-44-encrypted tags) → public by URL **as far as the music check goes**. In
    that window the sha itself is the capability; desktop's encrypted-private
    tracks rely on this (the backend cannot see their sha to gate it). A blob
@@ -232,6 +239,36 @@ events by many uploaders. `services/blobAccess.ts` decides protection like this:
    same bytes (a `neutral` owner) doesn't make it public. An owner's public
    music release does, though: someone else scoping a public track's bytes into
    their space can't take the track down.
+
+### When a protected release is gone
+
+The relay keeps one version per address and removes a deleted event for good, so
+after a deletion request (kind 5), a request to vanish, an expiry or a new
+version with other files, `relay.events` no longer says that a file was private
+or for a space. `app.protected_media` does: the files each owner's protected
+releases have named, with the address of the release. The backend notes them from
+`relay.events` every minute (`workers/protectedMediaRecorder.ts`; the ingester
+can't, because the relay does not send it events with a `visibility` tag), and
+all that are there when it starts. When it deletes a release itself
+(`musicService.deleteMusic`), it notes the files that stay.
+
+A noted file that no release names is closed, except when it is still somebody's
+to share by its plain URL (`protectedMedia.ownersOfClosedFile`):
+
+- an owner uploaded the bytes openly (Blossom, no `h`), and not as a track.
+  Files from before the upload states (migration 0035) say `public` for every
+  owner, covers included. For those it does not count for an owner whose own
+  protected release named the file. So a picture that somebody put up for
+  everyone back then, and later used in a private release of their own, closes
+  with that release until they upload it again;
+- the address now holds the encrypted form of the release, which desktop plays by
+  the plain URL, or a `moved` stub, whose file belongs to a release under another
+  key;
+- another owner of the same bytes, who never published them in a protected
+  release, has encrypted releases.
+
+Uploading the file again starts over: the notes of releases that are gone are
+dropped. A transfer of ownership takes them along.
 
 ## Capability tokens (`?tk=`)
 
@@ -264,6 +301,16 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   sets (`lib/nostr/gatedTargets.ts`); `features/music/spacePublish.ts` falls
   back to the app relay, never the default write relays, for a space the client
   no longer knows. soot applies the same rule (app relay + host fan-out).
+- **A deletion goes to our server first, then to the relays that have the
+  release** (`takeDown` in `features/music/useDeleteMusic.ts`). The server finds
+  the files of a release through the relay's copy of it, which the kind 5
+  removes. When the server fails, nothing is sent and the panel says so.
+- **A kind 5 names a release only where it is known already** (`tellRelays`).
+  Its address is made from its title, so for a private or space release only the
+  relays that have it are told the address. The write relays, and the relays of
+  spaces it was in before, can still hold an earlier version. They are told the
+  event ids, which give no title away, and the address only when the server
+  answers that an earlier version was public (`wasPublic`).
 - **Republish paths thread the whole visibility set through**: `spaceIds`,
   `channelId`, `sharingDisabled`, `inCatalog`, and for private events the
   NIP-44 builder with the existing `collaborators`. Replace-audio, project edit
@@ -281,10 +328,16 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 
 ## Known accepted gaps
 
-- Unpublished uploads are public-by-URL until an event references them (see §4
-  above).
+- Unpublished uploads are public-by-URL until an event references them (rule
+  5 above).
 - Desktop NIP-44 private tracks: the blob URL inside the encrypted content is
   capability-by-obscurity; the backend cannot gate what it cannot see.
+- The files of a protected release are noted within a minute of its publication.
+  One that is gone sooner counts as never published (rule 5), unless its author
+  deleted it with `DELETE /music/track|album/…`.
+- An encrypted copy of a protected release, at an address of its own, has no
+  audio: the file is gated while the original is up, and closed once it is gone.
+  Uploading the file again after that opens it for the copy.
 - `visibility:unlisted` has no distinct behavior server-side; it is an alias of
   private until a product decision says otherwise.
 

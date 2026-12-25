@@ -1,6 +1,7 @@
 # Ranking & Recommendation — analysis of `xai-org/x-algorithm` against The Wired
 
-Status: analysis only. Nothing here is implemented.
+Status: §1 describes how the rankings work now. What §3 calls *built* is in the code, the rest is
+analysis.
 Source reviewed: [`xai-org/x-algorithm`](https://github.com/xai-org/x-algorithm) (Apache-2.0), the
 open-sourced X "For You" feed stack.
 
@@ -10,13 +11,12 @@ open-sourced X "For You" feed stack.
 
 X's architecture assumes the ranker sees the whole corpus. **Ours cannot.**
 
-`services/backend/src/workers/relayConnectionManager.ts:141-160` subscribes to the broad kind set
+`services/backend/src/workers/relayConnectionManager.ts` subscribes to the broad kind set
 **only on our own relay**:
 
 ```ts
 if (isOwn(url)) {
-  ws.send(JSON.stringify(["REQ", "ingester",
-    { kinds: [0,1,5,7,9,22,30023,34236,31683,33123,30119,31685,9735,9021,9022,39000], since }]));
+  ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
   ...
 }
 // External relay: subscribe ONLY to the registered spaces' chat + metadata.
@@ -43,36 +43,51 @@ The transferable value is concentrated where **we own the corpus**: music and sp
 
 ## 1. What we have today
 
-Three ranking systems. The one that matters most is unreachable from the UI.
+Three ranking systems, all in the backend.
 
-| System | Where | Formula | Cadence |
+| System | Where | Order | Cadence |
 |---|---|---|---|
-| Event trending | `workers/trendingComputer.ts:188-192` | `zapCount*10 + reactions*3 + plays*2 + comments*5 + log2(zapSats)*2`, × decay | 30 min |
-| Space discovery | `services/discoveryService.ts:635-660` | `members*2 + active24h*5 + msgs24h + zapCount24h*10 + log2(sats)*2 + newness step` | 15 min |
-| "Personalized" feed | `services/feedService.ts:74-110` | trending top-200 → drop mutes → `score * 6` if followed | 1 h Redis TTL |
+| What trends, one list per kind of post | `workers/trendingComputer.ts`, `services/engagement.ts`, `lib/ranking/trending.ts` | points for what people did in the last 24 h, less with the age of the post | 30 min |
+| Listed spaces | `workers/discoveryScoreComputer.ts`, `lib/ranking/spaces.ts` | members, active members, messages, people who zapped, sats, and how new the space is | 15 min |
+| "Personalized" feed | `services/feedService.ts` | trending top-200 → drop mutes → `score * 6` if followed | 1 h Redis TTL |
 
-Time decay, `trendingComputer.ts:60-63` — a soft power law, ~24 h scale:
+Every number is in `lib/ranking/params.ts`. The rules behind them:
 
-```ts
-function timeDecay(createdAt: number): number {
-  const hoursSince = (Date.now() / 1000 - createdAt) / 3600;
-  return 1 / Math.pow(1 + hoursSince / 24, 1.5);
-}
-```
+- **People count, not events.** One person adds to a post once for each kind of thing they did (zap,
+  comment, repost, reaction, play), and n people give √n times the points of one. Sats add a
+  logarithm, up to a limit per person. The limit is for the points only: what a space is said to
+  have received is all of it.
+- **Who counts:** nobody who is suspended, and in a space's numbers nobody who is banned there. For
+  what trends and for zaps, only accounts our relay has known for 72 hours, by the time it stored
+  something of theirs, and never the author.
+- **A zap is what its payer signed**: the zap request inside the receipt names the payer and the post,
+  its signature is checked, and it counts once, however many receipts carry it. A pass reads up to
+  5,000 receipts of accounts that count, at most 200 with the same payer, a page at a time.
+- **Nobody fills a list.** An author has at most five posts in one. Their second post keeps 62% of
+  its points, the third 44%, and none less than 25%. A post that is not public, or a release its
+  artist keeps out of lists, takes none of these places. On the music rails, which are ordered by
+  date, what one person has beyond three goes to the end (`lib/ranking/rail.ts`).
+- **New posts fill up, and say so.** Below what people engaged with come the newest posts, marked
+  `engaged: false`. The client puts those under "Recent", never under "Trending".
+- **Every pass reads what happened again** from `relay.events` and `app.music_play_listeners`. There
+  are no running counters, so an event that arrives twice, or is deleted, needs no bookkeeping.
 
-**The client has no ranking at all.** Every feed is one line of reverse-chronological sort
+Age is a soft power law, `1 / (1 + age / scale) ^ 1.5`, with a scale of a day for posts and of a week
+for spaces.
+
+**The client has no ranking of its own.** Discover shows the lists above, and can sort the listed
+spaces by one of their numbers. Every feed is one line of reverse-chronological sort
 (`features/spaces/spaceSelectors.ts:68-79`, `MediaFeed.tsx:778-780`, `LongFormView.tsx:39`).
 Reactions and zaps *are* collected client-side but only ever render a count on a card — they never
 enter an ordering decision. Client-side personalization is entirely *subtractive*: mutes, local
-hides, muted words (`features/friends/feedVisibility.ts:27-36`).
+hides, muted words (`lib/content/muted.ts`).
 
-**`getPersonalized` has zero callers.** Defined in `client/src/lib/api/feeds.ts`, re-exported from
-`lib/api/index.ts`, called from nowhere. And its candidate generation is inverted — it *filters* the
+**`/feeds/personalized` has no caller.** And its candidate generation is inverted — it *filters* the
 global trending 200 rather than generating from the follow graph, so a post from someone you follow
 that isn't globally trending is unreachable:
 
 ```ts
-// feedService.ts:98-101
+// feedService.ts
 let boost = 1;
 if (follows.has(author)) boost = 6;
 scored.push({ eventId: item.eventId, score: item.score * boost });
@@ -139,11 +154,10 @@ after ranking has already fixed the order.
 
 ### 3.1 Survives
 
-**Author diversity decay.** ~15 lines, applies to `trendingComputer` selection and discovery
-ordering. We have no per-author cap anywhere, so one prolific zapped author can occupy the whole
-top-100. The obvious objection — "at our scale nothing has engagement anyway, so `selectTrending`'s
-cold-start fallback makes the list recency-ordered" — cuts the *other* way: a small corpus makes
-single-author domination **more** likely, not less.
+**Author diversity decay** — *built*, with X's decay and floor and a hard limit of five posts on top
+(`selectTrending`). The obvious objection — "at our scale nothing has engagement anyway, so the list
+is ordered by date" — cuts the *other* way: a small corpus makes single-author domination **more**
+likely, not less. So the newest posts that fill a list up count towards the same limit.
 
 **Music co-listen recommendation.** The strongest item here, and it comes from reading our own code
 rather than X's. We already collect the exact input:
@@ -152,15 +166,8 @@ rather than X's. We already collect the exact input:
   (`services/musicService.ts:532`). **Read by nothing.**
 - `app.music_play_listeners` — a full user×track matrix. **Read by no ranker.**
 
-And we have three dead output surfaces waiting for it:
-
-- `routes/music.ts:314-322` — `/music/underground` and `/music/recommended` both `return { data: [] }`
-  with `TODO: Phase 4` / `Phase 5`; the client wrappers (`client/src/lib/api/music.ts:303-311`) are
-  stubs too.
-- `musicSlice.discovery.undergroundTrackIds` / `recommendedTrackIds` — setters and cleanup, **no
-  readers**.
-- `newReleaseIds` — **readers but no writer**, so MusicHome's second rail silently degrades to the
-  user's own library (`MusicHome.tsx:102`).
+Its result has no place yet. The `/music/underground` and `/music/recommended` routes, which only ever
+answered an empty list, are gone with their client stubs; a new route comes with the list it returns.
 
 Item-item co-listen CF is a small, well-understood batch job in the existing worker style. The
 corpus problem does not apply: **we host the music.**
@@ -170,13 +177,11 @@ corpus problem does not apply: **we host the music.**
 occurrences, drop already-followed, sort. Pure client-side, no backend, no privacy cost, no corpus
 problem. Fills the People tab, currently a "Coming soon" placeholder (`DiscoverPage.tsx:98-100`).
 
-**Named constants.** Our coefficients are magic numbers inside SQL string literals
-(`discoveryService.ts:635-660`). Extracting them to a module with named defaults is the only part of
-X's `param.rs` idea that transfers at our size.
+**Named constants** — *built*: `lib/ranking/params.ts`. A module with named defaults is the only part
+of X's `param.rs` idea that transfers at our size.
 
-**Space discovery refinements.** Ours end-to-end, so improvements land. The newness term is a step
-function (`+50` under 7 d, `+20` under 30 d, `0` after) with no decay for age; the decay curve
-trending already uses is a better shape.
+**Space discovery refinements** — *built*. Ours end-to-end, so improvements land: newness fades along
+the curve trending uses instead of dropping in two steps, and n people or messages count √n.
 
 ### 3.2 Cut
 
@@ -196,8 +201,8 @@ algorithm with different properties, not a PageRank port.
 **Cold-start Thompson sampling (`author_cold_start.rs`).** Thompson sampling updates a Beta posterior
 from impressions. We have no impressions and won't by default. No impressions, no bandit. Also
 over-engineered for our size: with a small item pool you reserve slots rather than solving
-explore/exploit optimally — and `selectTrending`'s `MIN_ENGAGED_ITEMS = 10` recency fallback already
-does a crude version of that.
+explore/exploit optimally — and filling a list up with the newest posts already does a crude version
+of that.
 
 **The `Source / Filter / Scorer / Selector` pipeline framework** (`candidate-pipeline/`). X has ~17
 filters, three candidate sources, several scorers, and continuous A/B. We have two formulas and no
@@ -205,10 +210,10 @@ A/B framework. Building the abstraction for two formulas is premature. Revisit a
 sources.
 
 **Report-weighted negative signals.** X's `report = −234` works because reports are high-volume and
-model-predicted. NIP-56 kind:1984 on Nostr is low-volume and unreliable, and `app.spam_reports` has
-no writer. The negative signal that *is* real for us is space-scoped: `moderationService` bans
-currently affect no score, so a banned user's content still trends. Small, well-scoped fix — not a
-global reputation term.
+model-predicted. NIP-56 kind:1984 on Nostr is low-volume and unreliable. The negative signals that
+*are* real for us are decisions people made, and those are *built* in: a suspended account is in no
+ranking and lifts none, and a ban from a space takes an account out of what is counted for that
+space. There is no global reputation term, and the `spamService` stub that stood for one is gone.
 
 **Opt-in engagement telemetry.** Telemetry that a small fraction of users enable yields a dataset too
 sparse to rank on, while costing a full consent, settings, ingest and retention surface. Build the
@@ -237,38 +242,35 @@ Pasting X's numbers into our formulas would be a category error. They are usable
 
 ## 4. Defects found during this review
 
-These outrank every algorithm change above.
+These outranked every algorithm change above. The first seven are fixed.
 
-| # | Issue | Location |
+| # | Issue | Now |
 |---|---|---|
-| 1 | **`indexZapReceipt` is not idempotent** — a replayed kind:9735 receipt permanently inflates trending scores. `rollupSpaceZaps` resets to zero wholesale for exactly this reason; the trending path has no equivalent. Live score-gaming vector. | `workers/ingestHandlers.ts:310-318` vs `services/discoveryService.ts:584-633` |
-| 2 | **Workers have no distributed lock** — bare in-process `setInterval`, so a second backend replica double-runs every job, including #1. | `src/index.ts:39-47` |
-| 3 | **Meilisearch filter not escaped** — `searchService` interpolates `genre` / `hashtag` raw, while `musicService` escapes the identical two fields with `escapeMsFilter`. | `services/searchService.ts:92-93` vs `services/musicService.ts:371-372` |
-| 4 | **`reactionsReceived` has two disagreeing writers** — one increments, the other zeroes. | `ingestHandlers.ts:299-307` vs `analyticsAggregator.ts:101` |
-| 5 | `getTrending` silently ignores the `kind` param the route accepts. | `routes/feeds.ts:8`, `services/feedService.ts:7-27` |
-| 6 | `trendingComputer` only ever computes the `24h` period, though `1h/6h/7d` are defined. | `workers/trendingComputer.ts:17-22`, `:73` |
-| 7 | Kind:6 reposts and kind:1 replies are counted by nothing — only NIP-22 kind:1111 comments are. | `workers/trendingComputer.ts:132-141` |
-| 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
-| 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | `store/slices/eventsSlice.ts:99-101` |
-| 10 | Dead surfaces: `/feeds/*` (no client callers), `app.reputation`, `app.spam_reports`, `app.space_feed_sources`, and the three `musicSlice.discovery` id lists. Wire or delete. | various |
+| 1 | A replayed kind:9735 receipt raised a trending score for good | Fixed: zaps are read again for each pass, and a zap request counts once |
+| 2 | Workers had no distributed lock | Fixed: `lib/workerLock.ts` |
+| 3 | `searchService` put `genre` / `hashtag` into a Meilisearch filter as typed | Fixed: `lib/meiliFilter.ts` |
+| 4 | `reactionsReceived` had two disagreeing writers | Fixed: the daily pass of `analyticsAggregator` has the last word |
+| 5 | `getTrending` ignored the `kind` param the route accepts | Fixed |
+| 6 | `trendingComputer` only ever computed the `24h` period, though four were defined | Fixed: there is one window, a day |
+| 7 | Kind:6 reposts and kind:1 replies were counted by nothing | Fixed |
+| 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | Open: `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
+| 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | Open: `store/slices/eventsSlice.ts` |
+| 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, `app.spam_reports` is dropped, and the music stubs are gone. Still without use: `/feeds/personalized` and the empty table `app.reputation` |
 
 ---
 
 ## 5. Suggested sequence
 
-1. **Correctness** — #1 through #4 above, then #5–#7. No ranking behaviour changes.
-2. **Decide the dead surfaces** — for each item in #10: wire it or delete it.
+1. **Correctness** — done, #1 through #7 above.
+2. **Decide the dead surfaces** — for what is left of #10: wire it or delete it.
 3. **Music recommendation** — item-item co-listen CF over `music_play_listeners` / `listening_history`,
-   filling `/music/underground`, `/music/recommended`, and the New Releases rail. Author/artist
-   diversity decay on the result.
-4. **Small ranking improvements where we own the corpus** — author diversity decay in
-   `trendingComputer`; decay instead of the step bonus in the discovery score; space bans excluded
-   from space-scoped ranking; constants to named params.
+   filling a new recommendations route. Author/artist diversity decay on the result.
+4. **Small ranking improvements where we own the corpus** — done: author diversity, decay instead of
+   the step bonus in the discovery score, bans left out, named params.
 5. **People tab** — 2nd-degree follow suggestions per `DISCOVER_REMAINING_PHASES.md` §5.5.
 
-Scorers and selectors should stay **pure functions with unit tests**, following the pattern already
-set by `selectTrending` and `services/backend/test/workers/trendingComputer.test.ts` — no DB in
-scoring tests.
+Scorers and selectors stay **pure functions with unit tests** (`lib/ranking/`,
+`services/backend/test/lib/ranking/`) — no DB in scoring tests.
 
 ---
 

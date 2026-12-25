@@ -10,8 +10,8 @@
  * rounding) or the receipt contributes 0. A receipt without a `bolt11` tag
  * never settled, so it also contributes 0.
  *
- * Shared by the ingest path (per-event Redis counters), the per-space 24h
- * rollup and push notifications so all agree on what a zap is worth.
+ * Shared by the rankings and push notifications so both agree on what a zap is
+ * worth.
  */
 
 const MSAT_PER_BTC = 100_000_000_000n;

@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo } from "react";
 import { useAppSelector } from "@/store/hooks";
+import { isTrustedList } from "@/lib/nostr/ownLists";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { EVENT_KINDS } from "@/types/nostr";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
@@ -60,8 +61,9 @@ export function useMutualFollow(pubkey: string): MutualFollowState {
         { kinds: [EVENT_KINDS.FOLLOW_LIST], authors: [pubkey], limit: 1 },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
       onEvent: (event) => {
-        if (cancelled || event.pubkey !== pubkey) return;
+        if (cancelled || !isTrustedList(event, EVENT_KINDS.FOLLOW_LIST, pubkey)) return;
         const followsPubkeys = event.tags
           .filter((t) => t[0] === "p" && t[1])
           .map((t) => t[1]);

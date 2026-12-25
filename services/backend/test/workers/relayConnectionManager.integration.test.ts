@@ -22,7 +22,9 @@ interface DummyRelay {
   pubkey: string;
   sk: Uint8Array;
   push: (subId: string, event: unknown) => void;
-  connected: Promise<void>;
+  /** The backend has subscribed to this relay's group metadata: the last REQ
+   *  it sends, after it has read the signing key from the NIP-11 document. */
+  subscribed: Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -30,10 +32,10 @@ function makeDummyRelay(): DummyRelay {
   const sk = generateSecretKey();
   const pubkey = getPublicKey(sk);
   const clients = new Set<WsConn>();
-  let resolveConnected!: () => void;
-  const connected = new Promise<void>((r) => (resolveConnected = r));
+  let resolveSubscribed!: () => void;
+  const subscribed = new Promise<void>((r) => (resolveSubscribed = r));
 
-  const http: Server = createServer((req, res) => {
+  const http: Server = createServer((_req, res) => {
     // NIP-11 document — advertises this relay's signing key.
     res.writeHead(200, { "content-type": "application/nostr+json" });
     res.end(JSON.stringify({ name: "dummy", pubkey, supported_nips: [1, 29, 42] }));
@@ -42,10 +44,13 @@ function makeDummyRelay(): DummyRelay {
   wss.on("connection", (ws) => {
     clients.add(ws);
     ws.on("close", () => clients.delete(ws));
-    ws.on("message", () => {
-      /* accept REQ/CLOSE; we push events explicitly via push() */
+    ws.on("message", (raw) => {
+      // Events are pushed explicitly via push(), and only once asked for: a
+      // 39002 that arrives before the backend knows this relay's key is
+      // rightly refused.
+      const [type, subId] = JSON.parse(String(raw)) as [string, string];
+      if (type === "REQ" && subId === "ext-meta") resolveSubscribed();
     });
-    resolveConnected();
   });
 
   http.listen(0);
@@ -59,7 +64,7 @@ function makeDummyRelay(): DummyRelay {
       const frame = JSON.stringify(["EVENT", subId, event]);
       for (const ws of clients) ws.send(frame);
     },
-    connected,
+    subscribed,
     close: () =>
       new Promise<void>((resolve) => {
         for (const ws of clients) ws.terminate();
@@ -94,6 +99,7 @@ afterEach(async () => {
   stopFn = null;
   delete process.env.INGEST_RECONNECT_MS;
   delete process.env.INGEST_RATE_MAX;
+  delete process.env.INGEST_RATE_WINDOW_MS;
 });
 
 describe("relay manager — real multi-relay integration", () => {
@@ -120,8 +126,7 @@ describe("relay manager — real multi-relay integration", () => {
       const { startRelayIngester } = await import("../../src/workers/relayConnectionManager.js");
       stopFn = startRelayIngester({ dialGuard: async (url) => ({ ok: true, url }) }).stop; // 127.0.0.1 relays: the guard is covered in relayDialGuard.test.ts
 
-      await Promise.all([relay1.connected, relay2.connected]);
-      await new Promise((r) => setTimeout(r, 150)); // let REQs + NIP-11 settle
+      await Promise.all([relay1.subscribed, relay2.subscribed]);
 
       // relay1 pushes: valid chat for spaceA, a POISON chat for spaceB (not its
       // space), a FORGED 39002 (attacker key), then a VALID 39002 (relay1 key).

@@ -42,6 +42,7 @@ import { enterAnySpace, switchSpaceChannel } from "@/lib/nostr/groupSubscription
 import { login } from "@/store/slices/identitySlice";
 import { previewDiscoverSpace } from "@/store/slices/uiSlice";
 import { setSpaces } from "@/store/slices/spacesSlice";
+import { relayManager } from "@/lib/nostr/relayManager";
 import { SpacePreviewPanel } from "../SpacePreviewPanel";
 
 const mockJoin = vi.mocked(joinSpaceApi);
@@ -119,6 +120,7 @@ describe("SpacePreviewPanel", () => {
         feedPubkeys: [],
       },
     } as never);
+    const signIn = vi.spyOn(relayManager, "signIn").mockImplementation(() => {});
     const { store } = renderWithProviders(<SpacePreviewPanel />, { route: "/discover" });
     act(() => {
       store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
@@ -129,6 +131,9 @@ describe("SpacePreviewPanel", () => {
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/"));
     expect(mockJoin).toHaveBeenCalledWith("sp1");
+    // The space's relay may ask for a sign-in again, whatever was answered before.
+    expect(signIn.mock.calls).toEqual([["wss://r"]]);
+    signIn.mockRestore();
     const state = store.getState();
     expect(state.spaces.channels.sp1).toHaveLength(2);
     expect(state.spaces.channels.sp1.every((c) => c.feedMode === "all")).toBe(true);

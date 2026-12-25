@@ -68,6 +68,14 @@ describe("useExternalLinkHandler", () => {
     expect(openUrl).not.toHaveBeenCalled();
   });
 
+  it("lets the listener that opens nostr: links in the app hear the click too", () => {
+    const heard = vi.fn();
+    document.addEventListener("click", heard, true);
+    clickAnchor("nostr:npub1qqqq");
+    document.removeEventListener("click", heard, true);
+    expect(heard).toHaveBeenCalledTimes(1);
+  });
+
   it("hands mailto: links to the opener (its default scope allows mailto)", async () => {
     expect(clickAnchor("mailto:a@b.example")).toBe(true);
     await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith("mailto:a@b.example"));

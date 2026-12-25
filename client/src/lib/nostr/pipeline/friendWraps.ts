@@ -14,7 +14,14 @@ import type { PipelineContext } from "./types";
 export function createFriendWrapHandlers(ctx: PipelineContext) {
   const { dispatch, getState } = ctx;
 
-  type FriendWrap = { sender: string; content: string; tags: string[][]; wrapId: string; createdAt?: number };
+  type FriendWrap = {
+    sender: string;
+    content: string;
+    tags: string[][];
+    wrapId: string;
+    rumorId: string;
+    createdAt?: number;
+  };
 
   /** The other party of a friend wrap: the sender, or for our own self-wrap
    *  echo the non-self `p` tag. */
@@ -109,9 +116,12 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
       }),
     );
 
-    // Fire notification for incoming only
-    if (direction === "incoming") {
-      evaluateFriendRequestNotification(partnerPubkey, dm.content);
+    // Fire notification for incoming only, and only for the request that now
+    // stands: an older one the row did not take is history. Asking again while
+    // the last one waits for an answer is no news either.
+    const waits = frState.requests.some((r) => r.pubkey === partnerPubkey && r.direction === "incoming" && r.status === "pending");
+    if (direction === "incoming" && !waits && getState().friendRequests.requests.some((r) => r.id === dm.wrapId)) {
+      evaluateFriendRequestNotification(partnerPubkey, dm.content, createdAt, dm.rumorId);
     }
   }
 
@@ -148,7 +158,7 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
       });
     }
 
-    if (!isOwnMessage) evaluateFriendAcceptNotification(partnerPubkey);
+    if (!isOwnMessage) evaluateFriendAcceptNotification(partnerPubkey, createdAt, dm.rumorId);
   }
 
   /** Handle an unwrapped friend removal notification (the peer's, or our own

@@ -12,7 +12,7 @@
 
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools/pure";
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
+import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { nip44EncryptWithKey } from "./nip44";
 import { verifyEventSync } from "./verifyEvent";
 import { KIND_SEAL, KIND_DM_MESSAGE, KIND_GIFT_WRAP, DM_RUMOR_KINDS } from "../kinds";
@@ -29,9 +29,13 @@ const TWO_DAYS = 2 * 24 * 60 * 60;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 /** NIP-59: seal/wrap timestamps are randomized up to 2 days in the past so
- *  relay metadata can't order conversations. (The rumor keeps the real time.) */
+ *  relay metadata can't order conversations. (The rumor keeps the real time.)
+ *  Secure random numbers: the output of `Math.random` can be predicted from
+ *  earlier values, and with it the real time. */
 function randomTimestamp(): number {
-  return Math.round(Date.now() / 1000 - Math.random() * TWO_DAYS);
+  const bytes = randomBytes(4);
+  const share = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) / 2 ** 32;
+  return Math.round(Date.now() / 1000 - share * TWO_DAYS);
 }
 
 /** NIP-01 event id via @noble sha256 (no Web Crypto). Unlike nostr-tools'
@@ -155,7 +159,8 @@ export interface GiftWrapResult {
 export interface BuildRumorOptions {
   /** Rumor kind; defaults to 14. */
   kind?: number;
-  /** Override created_at (tests / replays). */
+  /** Override created_at (tests / replays; an edit dated after the one it
+   *  replaces). */
   createdAt?: number;
 }
 

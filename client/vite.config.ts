@@ -65,6 +65,14 @@ export default defineConfig({
               tags: ["$initial"],
               priority: 10,
             },
+            // Icons that several lazy views share, in one file. Left alone, most
+            // get a file of their own, and they take more than twice the room.
+            {
+              name: "icons",
+              test: /node_modules[\\/]lucide-react[\\/]/,
+              minShareCount: 2,
+              priority: 5,
+            },
           ],
         },
       },
@@ -72,6 +80,9 @@ export default defineConfig({
     minify: 'terser',
     terserOptions: {
       compress: {
+        // The second pass removes what the first one uncovers, about 1% of
+        // every chunk, for a few seconds of build time.
+        passes: 2,
         // Strip noisy logs but keep warn/error so production issues stay diagnosable.
         pure_funcs: ['console.log', 'console.debug', 'console.info'],
         drop_debugger: true,

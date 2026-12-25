@@ -10,6 +10,7 @@ import { removeMembers as removeMembersFromIDB } from "../../lib/db/spaceMembers
 import { removeLastChannel } from "../../lib/db/lastChannelCache";
 import { forgetNativeLayout } from "./nip29SpaceSync";
 import { purgeSpaceOnlyMusic } from "../music/spaceMusic";
+import { draftKey, forgetDrafts } from "../drafts/messageDrafts";
 
 /**
  * Unified cleanup for all slices + IDB stores when a space is gone — used by
@@ -42,4 +43,5 @@ export function cleanupSpaceState(spaceId: string, dispatch: AppDispatch): void 
   removeMembersFromIDB(spaceId).catch(() => {/* best-effort */});
   removeLastChannel(spaceId);
   forgetNativeLayout(spaceId);
+  forgetDrafts(draftKey(store.getState().identity.pubkey, `chat:${spaceId}`));
 }

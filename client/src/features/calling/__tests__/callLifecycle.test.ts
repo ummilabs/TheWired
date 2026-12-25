@@ -189,6 +189,20 @@ describe("outgoing call", () => {
     expect(call()!.connectedAt).toBeTypeOf("number");
   });
 
+  // Call tokens only ever carry the bare pubkey. The rule for reading an
+  // identity has no exceptions all the same (docs/VOICE_CONTRACT.md).
+  it("knows the partner by the person in the identity, whatever device it names", async () => {
+    await initiateCall(PARTNER, "audio");
+    listener().onParticipantConnected?.(`${STRANGER}:phone`);
+    expect(call()!.state).toBe("ringing");
+    listener().onParticipantConnected?.(`${PARTNER}:phone`);
+    expect(call()!.state).toBe("active");
+
+    listener().onParticipantEncryption?.(`${PARTNER}:phone`, false);
+    await vi.waitFor(() => expect(call()).toBeNull());
+    expect(store.getState().call.notice).toMatchObject({ kind: "peer_outdated", pubkey: PARTNER });
+  });
+
   it("refuses to start a second call while one is active", async () => {
     await initiateCall(PARTNER, "audio");
     await expect(initiateCall(PARTNER_B, "audio")).rejects.toThrow(/already/i);
@@ -287,6 +301,20 @@ describe("hangup semantics", () => {
     expect(wrapsOfType("call_missed")).toHaveLength(1);
     expect(h.disconnectRoom).toHaveBeenCalled();
     expect(call()).toBeNull();
+  });
+
+  it("a missed call is built to reach the callee's phone: a week's lifetime and the call type (contract 1.8.0)", async () => {
+    await initiateCall(PARTNER, "video");
+    await hangupCall();
+    const [content, to, , , opts] = wrapsOfType("call_missed")[0] as [string, string, unknown, unknown, { ttl: number }];
+    expect(to).toBe(PARTNER);
+    expect(JSON.parse(content)).toEqual({ callType: "video" });
+    expect(opts.ttl).toBe(7 * 24 * 3600);
+    // A decline stays a 45-s signal: the caller is looking at the call.
+    seedIncoming();
+    await rejectCall();
+    const decline = wrapsOfType("call_decline")[0] as [string, string, unknown, unknown, { ttl: number }];
+    expect(decline[4].ttl).toBe(45);
   });
 
   it("hanging up an active call only leaves the room — no gift wrap", async () => {
@@ -551,6 +579,16 @@ describe("answering", () => {
     expect(c.roomId).toHaveLength(64);
     expect(h.fetchToken).toHaveBeenCalledWith(PARTNER, c.roomId);
     expect(c.state).toBe("active");
+  });
+
+  it("finds the caller there from another device too, and ends when they leave", async () => {
+    seedIncoming("audio");
+    store.dispatch(acceptCall());
+    h.remoteParticipants.set(`${PARTNER}:desktop`, {});
+    await answerCall();
+    expect(call()!.state).toBe("active");
+    listener().onParticipantDisconnected?.(`${PARTNER}:desktop`);
+    await vi.waitFor(() => expect(call()).toBeNull());
   });
 
   it("waits in connecting until the caller appears", async () => {

@@ -71,6 +71,22 @@ function offenders(matches: (spec: string) => boolean, allowed: (rel: string) =>
   return out;
 }
 
+/** The files the entry reaches by static imports: what the startup bundle holds. */
+function startupFiles(): Set<string> {
+  const texts = new Map(FILES.map((f) => [f.rel, f.text]));
+  const reached = new Set(["main.tsx"]);
+  // A Set hands out what is added while it is walked.
+  for (const rel of reached) {
+    for (const { spec } of staticValueImports(texts.get(rel) ?? "")) {
+      if (!/^(@\/|\.)/.test(spec)) continue;
+      const path = new URL(spec.replace(/^@\//, "/"), `file:///${rel}`).pathname.slice(1);
+      const file = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => path + end).find((f) => texts.has(f));
+      if (file) reached.add(file);
+    }
+  }
+  return reached;
+}
+
 describe("the import scanner itself", () => {
   it("tells value imports from type-only and dynamic ones", () => {
     const sample = [
@@ -201,12 +217,47 @@ describe("heavy libraries stay behind dynamic imports", () => {
   });
 });
 
+describe("nostr-tools is imported by subpath", () => {
+  // The package root is one built file that the bundler cannot take apart. A
+  // single import from it ships all of it, next to the parts that already came
+  // in through their subpaths.
+  it("nothing imports a value from the package root", () => {
+    const isRoot = (s: string) => s === "nostr-tools";
+    expect(offenders(isRoot, () => false)).toEqual([]);
+    expect(dynamicOffenders(isRoot, () => false)).toEqual([]);
+  });
+});
+
 describe("the HTTP plugin stays out of the startup bundle", () => {
   // Its callers (uploads, DM attachments, LNURL, the AI engines) each make
   // their first request long after startup, and load it with import() then.
   // One static import anywhere puts it back in the `vendor` chunk.
   it("@tauri-apps/plugin-http is never imported statically", () => {
     expect(offenders((s) => s === "@tauri-apps/plugin-http", () => false)).toEqual([]);
+  });
+});
+
+describe("a lazy chunk that failed to load can be loaded again", () => {
+  // React keeps a rejected import for good: the view behind it stays broken
+  // until the app is restarted. `lazyWithRetry`, and `lazyView` / `lazyModal`
+  // on top of it, import again when a boundary is retried.
+  it("nothing but lazyWithRetry uses React's own lazy()", () => {
+    const using = FILES.filter(({ rel, text }) => {
+      if (rel === "lib/lazyWithRetry.tsx") return false;
+      return (
+        /\bReact\.lazy\s*[(<]/.test(text) ||
+        staticValueImports(text).some(({ spec, statement }) => spec === "react" && /\blazy\b/.test(statement))
+      );
+    });
+    expect(using.map((file) => file.rel)).toEqual([]);
+  });
+});
+
+describe("the AI engine stays out of the startup bundle", () => {
+  // AIProvider brings the engine, its tools and the key handling with it.
+  // AIRoot (in the shell) loads it once AI is on.
+  it("nothing imports AIProvider statically", () => {
+    expect(offenders((s) => /(^|\/)AIProvider$/.test(s), () => false)).toEqual([]);
   });
 });
 
@@ -228,7 +279,7 @@ describe("the OS notification layer stays out of the startup bundle", () => {
   it("the hooks are imported statically only by OsIntegration", () => {
     expect(
       offenders(
-        (s) => /(^|\/)useOs(Badge|NotificationClicks)$/.test(s),
+        (s) => /(^|\/)use(OsBadge|OsNotificationClicks|OpenedLinks)$/.test(s),
         (rel) => rel === "features/notifications/OsIntegration.tsx",
       ),
     ).toEqual([]);
@@ -240,6 +291,47 @@ describe("the bell's list and the pop-ups stay out of the startup bundle", () =>
   // budget has no room for either.
   it("nothing imports NotificationPanel or NotificationToast statically", () => {
     expect(offenders((s) => /(^|\/)Notification(Panel|Toast)$/.test(s), () => false)).toEqual([]);
+  });
+});
+
+describe("the report dialog stays out of the startup bundle", () => {
+  it("is loaded in one place, on demand", () => {
+    const isDialog = (s: string) => s.endsWith("/ReportDialog");
+    const provider = "features/reports/ReportProvider.tsx";
+    expect(offenders(isDialog, () => false)).toEqual([]);
+    expect(dynamicOffenders(isDialog, (rel) => rel === provider)).toEqual([]);
+    const file = FILES.find((f) => f.rel === provider);
+    expect(file && dynamicImports(file.text)).toContain("./ReportDialog");
+  });
+
+  it("is the only one that sends a report", () => {
+    const isSender = (s: string) => s.endsWith("/sendReport");
+    expect(offenders(isSender, (rel) => rel === "features/reports/ReportDialog.tsx")).toEqual([]);
+    expect(dynamicOffenders(isSender, () => false)).toEqual([]);
+  });
+});
+
+describe("what writes the person's own lists stays out of the startup bundle", () => {
+  // `ownListWriters` is loaded with the first change, or for the encrypted half
+  // of a list. A writer is named for its list: muteListWrite, pinListWrite.
+  const isWriter = (s: string) => /(^|\/)(\w+ListWrite|ownListWriters|privateHalf)$/.test(s);
+  const inChunk = (rel: string) => rel === "lib/nostr/ownListWriters.ts" || rel.endsWith("ListWrite.ts");
+
+  it("the scanner sees them", () => {
+    expect(offenders(isWriter, () => false).length).toBeGreaterThan(3);
+    expect(dynamicOffenders(isWriter, () => false).length).toBeGreaterThan(1);
+  });
+
+  it("only they import each other: everything else loads them on demand", () => {
+    expect(offenders(isWriter, inChunk)).toEqual([]);
+  });
+});
+
+describe("bringing a note to the people it names stays out of the startup bundle", () => {
+  it("publish.ts loads it on demand, and nothing else does", () => {
+    const isInbox = (s: string) => /(^|\/)inboxRelays$/.test(s);
+    expect(offenders(isInbox, () => false)).toEqual([]);
+    expect(dynamicOffenders(isInbox, (rel) => rel === "lib/nostr/publish.ts")).toEqual([]);
   });
 });
 
@@ -262,6 +354,30 @@ describe("block markdown for messages stays out of the startup bundle", () => {
     ).toEqual([]);
     const rich = FILES.find((f) => f.rel === "components/content/RichContent.tsx");
     expect(rich && dynamicImports(rich.text)).toContain("./MessageBlocks");
+  });
+});
+
+describe("the print of a NIP-05 address stays out of the startup bundle", () => {
+  // The mention list, the profile card and the search in the top bar show one.
+  // They hold only the lazy wrapper, `Nip05Handle`.
+  const isView = (s: string) => /(^|\/)Nip05HandleView$/.test(s);
+
+  it("its component is loaded in one place: the wrapper", () => {
+    expect(offenders(isView, () => false)).toEqual([]);
+    expect(dynamicOffenders(isView, (rel) => rel === "features/profile/Nip05Handle.tsx")).toEqual([]);
+  });
+
+  it("what is known about addresses is not reached from the entry", () => {
+    const reached = startupFiles();
+    // The profile card and what "Ask AI" collects are startup code. The part
+    // about a person is not.
+    for (const rel of ["features/profile/UserPopoverCard.tsx", "features/ai/context/aiContext.ts"]) {
+      expect(reached.has(rel), rel).toBe(true);
+    }
+    for (const rel of ["features/ai/context/profileContext.ts", "lib/nip05State.ts", "lib/nip05Utils.ts"]) {
+      expect(FILES.some((f) => f.rel === rel), rel).toBe(true);
+      expect(reached.has(rel), rel).toBe(false);
+    }
   });
 });
 
@@ -326,15 +442,36 @@ describe("the list of stored keys stays out of the startup bundle", () => {
   });
 });
 
+describe("the DM service stays out of the startup bundle", () => {
+  // Sending, editing and the crypto behind it. Note cards and the call notice
+  // are in the startup bundle and load it with import() when something is sent.
+  it("dmService is imported statically only by code that is itself loaded on demand", () => {
+    const lazy = new Set([
+      "features/ai/gate/approveWrite.ts",
+      "features/ai/publish/AIPublishMenu.tsx",
+      "features/dm/DMContactPanel.tsx",
+      "features/dm/DMConversation.tsx",
+      "features/dm/NewDMModal.tsx",
+      "features/music/AlbumActionPanel.tsx",
+      "features/music/TrackActionPanel.tsx",
+      "features/spaces/InviteGenerateModal.tsx",
+    ]);
+    expect(offenders((s) => /(^|\/)dmService$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
+  });
+});
+
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
-  // account, and by performLogin for the feed. They may import each other.
+  // account, and by performLogin for the feed. They may import each other, and
+  // the receipt check, loaded on demand as well, asks relays the same way.
   const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel))).toEqual([]);
+    // Both borrow the relay read, and are in lazy chunks themselves.
+    const borrows = ["features/voice/clearOldPresence.ts", "lib/lightning/verifiedZap.ts"];
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || borrows.includes(rel))).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -347,6 +484,53 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("taking back old voice presence stays out of the startup bundle", () => {
+  const isIt = (s: string) => /(^|\/)clearOldPresence$/.test(s);
+
+  it("is loaded only by the sign-in flow, with import()", () => {
+    expect(offenders(isIt, () => false)).toEqual([]);
+    expect(dynamicOffenders(isIt, () => false)).toEqual([
+      'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
+    ]);
+  });
+});
+
+describe("the listen requests stay out of the startup bundle", () => {
+  // The card of a release is in the startup bundle. It takes the button that
+  // asks the artist from LazyRequestAccessButton.
+  it("RequestAccessButton is imported statically only by the music views", () => {
+    const views = new Set(["features/music/MusicLinkResolver.tsx", "features/music/TrackRow.tsx"]);
+    expect(offenders((s) => /(^|\/)RequestAccessButton$/.test(s), (rel) => views.has(rel))).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 
@@ -429,6 +613,28 @@ describe("project notices stay out of the startup bundle", () => {
   });
 });
 
+describe("the wallet and zap code stays out of the startup bundle", () => {
+  // The provider in the shell loads the connections (WalletSession) and the
+  // dialog (ZapModal), the event pipeline loads the receipt check with the first
+  // receipt. The settings tab is itself a lazy route.
+  const isWalletCode = (s: string) =>
+    /(^|\/)(lightning\/\w+|WalletSession|ZapModal|walletManager|zapPayments|useWallet)$/.test(s);
+  const LAZY = (rel: string) =>
+    isWalletCode(rel.replace(/\.tsx?$/, "")) ||
+    rel.startsWith("features/notifications/activity/") ||
+    rel === "features/settings/WalletSettingsTab.tsx";
+
+  it("nothing outside the lazy pieces imports it statically", () => {
+    expect(offenders(isWalletCode, LAZY)).toEqual([]);
+  });
+
+  it("it is loaded by the wallet provider and the event pipeline only", () => {
+    const loaders = new Set(["features/wallet/WalletProvider.tsx", "lib/nostr/pipeline/indexEvent.ts"]);
+    expect(dynamicOffenders(isWalletCode, (rel) => loaders.has(rel))).toEqual([]);
+    expect(dynamicOffenders(isWalletCode, () => false).length).toBeGreaterThan(0);
+  });
+});
+
 describe("the app shell reaches lazy routes only through their lazy wrappers", () => {
   const SHELL = ["app/App.tsx", "app/Layout.tsx", "components/layout/Sidebar.tsx", "components/layout/RightPanel.tsx"];
   const LAZY_ONLY = [
@@ -461,7 +667,10 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/discover/SpacePreviewPanel",
     "features/spaces/JoinSpaceModal",
     "features/settings/AppSettingsTab",
-    // Desktop background mode: loaded by `App` after the first paint.
+    // Desktop background mode, the cache upkeep and the saving of unsent
+    // messages: loaded by `App` after the first paint.
+    "/afterStart",
+    "/draftStorage",
     "features/settings/backgroundStartup",
     "features/settings/backgroundMode",
     // Project notices: loaded through `ProjectNotices` in lazyRoutes.
@@ -475,5 +684,19 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
       .filter((imp) => LAZY_ONLY.some((target) => imp.spec.endsWith(target)))
       .map((imp) => imp.statement);
     expect(bad).toEqual([]);
+  });
+
+  // Nothing else fails when one of these calls is gone: the cache just grows
+  // again, as it did for as long as nobody called the upkeep, and an unsent
+  // message is lost on a restart.
+  it.each([
+    ["the cache upkeep", "startUpkeep", "/eviction"],
+    ["the saving of unsent messages", "startDraftStorage", "/draftStorage"],
+  ])("%s is started, after the first paint", (_what, start, module) => {
+    const text = (rel: string) => FILES.find((f) => f.rel === rel)!.text;
+    expect(dynamicImports(text("app/App.tsx"))).toContain("./afterStart");
+    expect(text("app/afterStart.ts")).toMatch(new RegExp(`^\\s*${start}\\(\\);`, "m"));
+    const isIt = (spec: string) => spec.endsWith(module);
+    expect(offenders(isIt, (rel) => rel === "app/afterStart.ts" || rel.startsWith("features/settings/"))).toEqual([]);
   });
 });

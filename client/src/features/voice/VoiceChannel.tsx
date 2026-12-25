@@ -3,8 +3,7 @@ import { useAppSelector } from "@/store/hooks";
 import { useProfile } from "@/features/profile/useProfile";
 import { Avatar } from "@/components/ui/Avatar";
 import { useVoiceChannel } from "./useVoiceChannel";
-import { useVoiceParticipants } from "./useVoiceParticipants";
-import { selectChannelPresence } from "./voiceSelectors";
+import { selectChannelPresence, selectOtherPeopleCount } from "./voiceSelectors";
 import { VoiceControls } from "./VoiceControls";
 import { VoiceStage } from "./VoiceStage";
 import { VoiceBanners } from "./VoiceBanners";
@@ -53,7 +52,7 @@ export function VoiceChannel() {
     join,
   } = useVoiceChannel();
 
-  const { count } = useVoiceParticipants();
+  const others = useAppSelector(selectOtherPeopleCount);
 
   // Escape leaves the expanded stage (after the stage's own focus-exit).
   useEffect(() => {
@@ -156,7 +155,7 @@ export function VoiceChannel() {
         </span>
         <span className="flex items-center gap-1 text-xs text-muted">
           <Users size={12} />
-          {count + 1}
+          {others + 1}
         </span>
         <span className="ml-auto flex items-center gap-1 text-xs">
           {/* "unknown" is the state before LiveKit's first report: say so

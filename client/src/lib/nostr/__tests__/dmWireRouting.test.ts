@@ -139,6 +139,24 @@ describe("wire v1 routing through the pipeline", () => {
     expect(mockQueueDelivered).toHaveBeenCalledWith(PARTNER, file.rumorId);
   });
 
+  it("a disappearing message and its edit carry their time with them, into the bell and the waiting list too", async () => {
+    const expiration = Math.floor(Date.now() / 1000) + 3600;
+    await deliver({ kind: 14, content: "for an hour", expiration });
+    await deliver({ kind: 14, content: "edited", tags: [["p", ME], ["type", "dm_edit"], ["e", hex64(0xabc)]], expiration });
+    expect(msgs().find((m) => m.content === "for an hour")).toMatchObject({ expiresAt: expiration });
+    expect(store.getState().notifications.notifications).toMatchObject([{ type: "dm", body: "for an hour", expiresAt: expiration }]);
+    expect(store.getState().dm.pendingControl[hex64(0xabc)]).toMatchObject([{ type: "edit", expiresAt: expiration }]);
+  });
+
+  // What a device that was away gets at once is judged faster than the clock ticks.
+  it("each of two messages of the same moment is announced", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    await deliver({ kind: 14, content: "first" });
+    await deliver({ kind: 14, content: "second" });
+    vi.mocked(Date.now).mockRestore();
+    expect(store.getState().notifications.notifications.map((n) => n.body)).toEqual(["first", "second"]);
+  });
+
   it("a kind-15 without a key is dropped, never rendered", async () => {
     await deliver({ kind: 15, content: "https://x/y", tags: [["p", ME], ["file-type", "image/png"], ["encryption-algorithm", "aes-gcm"]] });
     expect(msgs()).toHaveLength(1);

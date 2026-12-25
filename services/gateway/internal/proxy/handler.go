@@ -7,6 +7,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"time"
+
+	"github.com/thewired/gateway/internal/requrl"
 )
 
 // DefaultResponseHeaderTimeout bounds how long the gateway waits for the
@@ -55,20 +57,16 @@ func newBackendTransport(responseHeaderTimeout time.Duration) *http.Transport {
 }
 
 // newReverseProxy forwards to target with the request path replaced by
-// `path` (decoded) / `rawPath` (its original percent-encoding, or "" when the
-// default encoding of `path` is already exact). Carrying RawPath matters for
-// path segments holding an encoded "/" (`%2F`): with only the decoded Path set,
-// the outgoing request line re-encodes it as a literal "/", the segment splits
-// in two, and the backend route no longer matches (e.g. a music d-tag with a
-// slash in DELETE /music/track/:pubkey/:slug). url.URL ignores a RawPath that
-// isn't a valid encoding of Path, so a mismatched value degrades to the old
-// decoded behaviour rather than forwarding the wrong path.
-func newReverseProxy(target *url.URL, transport http.RoundTripper, path, rawPath string) *httputil.ReverseProxy {
+// wirePath, a requrl.WirePath result, byte for byte. Keeping the encoding
+// matters for path segments holding an encoded "/" (`%2F`): with only the
+// decoded path, the segment would split in two and the backend route would no
+// longer match (e.g. a music d-tag with a slash in
+// DELETE /music/track/:pubkey/:slug).
+func newReverseProxy(target *url.URL, transport http.RoundTripper, wirePath string) *httputil.ReverseProxy {
 	director := func(req *http.Request) {
 		req.URL.Scheme = target.Scheme
 		req.URL.Host = target.Host
-		req.URL.Path = path
-		req.URL.RawPath = rawPath
+		requrl.SetPath(req.URL, wirePath)
 		req.Host = target.Host
 	}
 
@@ -80,6 +78,7 @@ func newReverseProxy(target *url.URL, transport http.RoundTripper, path, rawPath
 		resp.Header.Del("Access-Control-Allow-Methods")
 		resp.Header.Del("Access-Control-Allow-Headers")
 		resp.Header.Del("Access-Control-Allow-Credentials")
+		resp.Header.Del("Access-Control-Expose-Headers")
 		resp.Header.Del("Access-Control-Max-Age")
 		return nil
 	}

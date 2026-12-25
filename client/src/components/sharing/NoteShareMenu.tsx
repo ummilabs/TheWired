@@ -1,11 +1,11 @@
 import { useMemo, useRef, useState } from "react";
-import { Copy, Link2, Send, Users } from "lucide-react";
-import { nip19 } from "nostr-tools";
-import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
+import { Copy, Flag, Link2, Send, Users } from "lucide-react";
+import * as nip19 from "nostr-tools/nip19";
+import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
 import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { useReport } from "@/features/reports/ReportProvider";
 import { useAppSelector } from "@/store/hooks";
-import { sendDM } from "@/features/dm/dmService";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
@@ -27,13 +27,15 @@ interface NoteShareMenuProps {
 
 /**
  * Share affordances for a note: copy a web link that opens anywhere
- * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a kind the share
+ * (`https://thewired.app/nevent1…`, or the `nostr:` ref for a note the share
  * page doesn't show), copy its `nostr:` id, forward it to a DM,
  * or post it into a space chat channel (where it renders as an embed card).
+ * Someone else's note can also be reported from here.
  * Reused across the spaces feed, profile notes, and inline embeds.
  */
 export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMenuProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
+  const report = useReport();
   const [dmOpen, setDmOpen] = useState(false);
   const [spaceOpen, setSpaceOpen] = useState(false);
 
@@ -57,9 +59,9 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   // platform's. A `nostr:` ref also keeps the space's host relay as given.
   const seenOn = () => [seenOnRelay(event.id), ...(relays ?? [])];
 
-  // A kind the share page doesn't draw is copied as its `nostr:` ref, which
-  // is then all "Copy note ID" would copy too: that item is left out.
-  const webPage = hasWebPage(event.kind);
+  // What the share page doesn't show is copied as its `nostr:` ref, which is
+  // then all "Copy note ID" would copy too: that item is left out.
+  const webPage = hasWebPage(event);
 
   const handleCopyLink = () => {
     copyToClipboard(eventShareLink(event, seenOn(), relays));
@@ -72,6 +74,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   };
 
   const handleShareToDM = async (recipientPubkey: string) => {
+    // Loaded when it is needed: every note card brings this menu to startup.
+    const { sendDM } = await import("@/features/dm/dmService");
     await sendDM(recipientPubkey, nostrUri);
   };
 
@@ -105,6 +109,20 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
           label="Share to a space"
           onClick={() => setSpaceOpen(true)}
         />
+        {event.pubkey !== pubkey && (
+          <>
+            <PopoverMenuSeparator />
+            <PopoverMenuItem
+              icon={<Flag size={14} />}
+              label="Report"
+              onClick={() => {
+                report(event);
+                onClose();
+              }}
+              variant="danger"
+            />
+          </>
+        )}
       </PopoverMenu>
 
       {dmOpen && (

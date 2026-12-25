@@ -292,22 +292,23 @@ export function cleanupListenTogether(): void {
 }
 
 /**
- * A participant left the room. If it was the DJ, the session is over — this
- * is also the only signal when the DJ crashed or lost its connection.
+ * A person left the room, with their last device. If it was the DJ, the session
+ * is over — this is also the only signal when the DJ crashed or lost its
+ * connection.
  */
-export function handleParticipantLeft(identity: string): void {
+export function handleParticipantLeft(pubkey: string): void {
   const lt = store.getState().listenTogether;
   if (lt.active) {
-    if (!lt.isLocalDJ && identity === lt.djPubkey) {
+    if (!lt.isLocalDJ && pubkey === lt.djPubkey) {
       store.dispatch(endSession());
     } else {
-      store.dispatch(removeListener(identity));
-      store.dispatch(removeSkipVote(identity));
+      store.dispatch(removeListener(pubkey));
+      store.dispatch(removeSkipVote(pubkey));
     }
   } else {
-    if (lt.pendingInvite?.djPubkey === identity) store.dispatch(clearPendingInvite());
+    if (lt.pendingInvite?.djPubkey === pubkey) store.dispatch(clearPendingInvite());
     // Their session is over; a future one should invite again.
-    if (lt.dismissedDJ === identity) store.dispatch(setDismissed(false));
+    if (lt.dismissedDJ === pubkey) store.dispatch(setDismissed(false));
   }
 }
 

@@ -143,7 +143,7 @@ vi.mock("../e2ee/e2eeWorker", () => ({
 vi.mock("../e2ee/mediaKeySender", () => ({ sendMediaKey: vi.fn(async () => {}) }));
 vi.mock("@/features/listenTogether/syncProtocol", () => ({
   LISTEN_TOGETHER_TOPIC: "lt",
-  decodeLTMessage: () => null,
+  decodeLTMessage: vi.fn(() => null),
 }));
 vi.mock("@/features/listenTogether/listenTogetherService", () => ({
   handleIncomingMessage: vi.fn(),
@@ -202,11 +202,17 @@ import {
 } from "../mediaPrefs";
 import { E2EEUnsupportedError } from "../e2ee/session";
 import { sendMediaKey } from "../e2ee/mediaKeySender";
-import { handleIncomingMessage, broadcastSessionToLateJoiner } from "@/features/listenTogether/listenTogetherService";
+import {
+  handleIncomingMessage,
+  handleParticipantLeft,
+  broadcastSessionToLateJoiner,
+} from "@/features/listenTogether/listenTogetherService";
+import { decodeLTMessage, type LTMessage } from "@/features/listenTogether/syncProtocol";
 
 function seedRemote(overrides: Partial<{ hasVideo: boolean; isMuted: boolean }> = {}) {
   store.dispatch(
     addParticipant({
+      identity: REMOTE,
       pubkey: REMOTE,
       displayName: "remote",
       isSpeaking: false,
@@ -538,6 +544,53 @@ describe("connection quality routing", () => {
   });
 });
 
+describe("a person here with a second device", () => {
+  const PHONE = `${REMOTE}:phone`;
+  const joined = (identity: string) => ({ identity, isMicrophoneEnabled: true, trackPublications: new Map() });
+  const participants = () => store.getState().voice.participants;
+
+  it("is a participant per device, each with the person's pubkey and a state of its own", () => {
+    room().emit("participantConnected", joined(REMOTE));
+    room().emit("participantConnected", joined(PHONE));
+    expect(Object.values(participants()).map((p) => [p.identity, p.pubkey, p.displayName])).toEqual([
+      [REMOTE, REMOTE, REMOTE],
+      [PHONE, REMOTE, REMOTE],
+    ]);
+
+    const phone = { identity: PHONE };
+    room().emit("trackMuted", { source: "microphone" }, phone);
+    room().emit("trackUnmuted", { source: "camera" }, phone);
+    room().emit("connectionQualityChanged", "poor", phone);
+    expect(participants()[PHONE]).toMatchObject({ isMuted: true, hasVideo: true, connectionQuality: "poor" });
+    expect(participants()[REMOTE]).toMatchObject({ isMuted: false, hasVideo: undefined, connectionQuality: "unknown" });
+
+    room().emit("participantDisconnected", phone);
+    expect(Object.keys(participants())).toEqual([REMOTE]);
+  });
+
+  it("is one person in Listen Together, who leaves it with their last device", () => {
+    const msg = { type: "lt:join", ts: 1, data: {} } as unknown as LTMessage;
+    vi.mocked(decodeLTMessage).mockReturnValueOnce(msg);
+    room().emit("dataReceived", new Uint8Array([1]), { identity: PHONE }, undefined, "lt", 0);
+    expect(handleIncomingMessage).toHaveBeenLastCalledWith(msg, REMOTE);
+
+    vi.mocked(handleParticipantLeft).mockClear();
+    const inRoom = (h.state.lastRoom as { remoteParticipants: Map<string, unknown> }).remoteParticipants;
+    inRoom.set(REMOTE, joined(REMOTE));
+    room().emit("participantDisconnected", { identity: PHONE });
+    expect(handleParticipantLeft).not.toHaveBeenCalled();
+    inRoom.delete(REMOTE);
+    room().emit("participantDisconnected", { identity: REMOTE });
+    expect(vi.mocked(handleParticipantLeft).mock.calls).toEqual([[REMOTE]]);
+  });
+
+  it("may be ourselves: our phone leaving is not us leaving", () => {
+    vi.mocked(handleParticipantLeft).mockClear();
+    room().emit("participantDisconnected", { identity: `${ME}:phone` });
+    expect(handleParticipantLeft).not.toHaveBeenCalled();
+  });
+});
+
 describe("media errors", () => {
   it("MediaDevicesError is surfaced as a readable mediaError", () => {
     const err = Object.assign(new Error("Could not start video source"), {
@@ -666,11 +719,45 @@ describe("E2EE", () => {
     }
   });
 
+  // The cryptor reports a missing key a few times in the first seconds and is
+  // then quiet for a minute: all of it can fall into the grace after a join.
+  it("in a channel, EncryptionError has our key handed to that participant again, also right after they join", async () => {
+    vi.useFakeTimers();
+    try {
+      resetMediaKeyInbox();
+      h.state.lastRoom = null;
+      await connectToRoom("wss://x", "token", { e2ee: { kind: "channel", roomName: "s:c" } });
+      room().emit("participantConnected", { identity: REMOTE, isMicrophoneEnabled: true, trackPublications: new Map() });
+      const env = { v: 1 as const, room: "s:c", keys: [{ idx: 0, key: "0a".repeat(32) }], ts: Date.now() };
+      expect(deliverMediaKey(REMOTE, env, "w-first")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      vi.mocked(sendMediaKey).mockClear();
+
+      room().emit("encryptionError", new Error("encrypt failed"), undefined); // our own media
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(sendMediaKey).not.toHaveBeenCalled();
+
+      room().emit("participantDisconnected", remote);
+      room().emit("participantConnected", { identity: REMOTE, isMicrophoneEnabled: true, trackPublications: new Map() });
+      expect(deliverMediaKey(REMOTE, { ...env, ts: Date.now() }, "w-again")).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      store.dispatch({ type: "voice/setE2EEError", payload: null });
+      vi.mocked(sendMediaKey).mockClear();
+      room().emit("encryptionError", new Error("InvalidKey"), remote);
+      expect(store.getState().voice.e2ee.error).toBeNull();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.mocked(sendMediaKey).mock.calls.map((c) => c[0])).toEqual([REMOTE]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("in a 1:1 call a decrypt failure is reported on the first frame (keys were pre-installed, no grace)", async () => {
     await connectToRoom("wss://x", "token", { e2ee: CALL_CTX });
     room().emit("participantConnected", { identity: REMOTE, isMicrophoneEnabled: true, trackPublications: new Map() });
     room().emit("encryptionError", new Error("InvalidKey"), remote);
     expect(store.getState().voice.e2ee.error).toMatch(/derives a different key/);
+    expect(sendMediaKey).not.toHaveBeenCalled();
   });
 
   it("drops PLAINTEXT data packets in an encrypted room, accepts GCM ones", async () => {

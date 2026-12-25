@@ -9,6 +9,7 @@
  */
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 import type { NostrEvent } from "@/types/nostr";
+import { mutedBy, writtenRelease, type MuteRules, type Written } from "@/lib/content/muted";
 import { parseContent } from "@/lib/content/parseContent";
 import {
   externalMediaKey,
@@ -107,8 +108,8 @@ export interface BuildShelfInput {
   /** Catalog — resolves posted refs that aren't in the feed leg. */
   resolvedTracks: Record<string, MusicTrack>;
   resolvedAlbums: Record<string, MusicAlbum>;
-  /** Pubkeys whose posts are ignored (mute list). */
-  muted?: ReadonlySet<string>;
+  /** The reader's mute list: a post it names is ignored, and a release it names is not listed, whoever posted it. */
+  muted?: MuteRules;
   /** Post ids removed (own delete, or a kind 5 seen). */
   removedPosts?: Record<string, true>;
   /** The channel's space — a posted release must be allowed here (never
@@ -130,19 +131,20 @@ export function isReleaseAllowedInSpace(
 /** Merge both legs into keyed rows (insertion order; sort separately). */
 export function buildShelf(input: BuildShelfInput): ShelfItem[] {
   const rows = new Map<string, ShelfItem>();
+  const muted = (what: Written) => !!input.muted && mutedBy(what, input.muted) !== null;
 
   for (const track of input.tracks) {
-    if (!isReleaseAllowedInSpace(track, input.spaceId)) continue;
+    if (muted(writtenRelease(track.addressableId, track)) || !isReleaseAllowedInSpace(track, input.spaceId)) continue;
     rows.set(track.addressableId, { kind: "track", key: track.addressableId, track, at: releasedAt(track), postedBy: [] });
   }
   for (const album of input.albums) {
-    if (!isReleaseAllowedInSpace(album, input.spaceId)) continue;
+    if (muted(writtenRelease(album.addressableId, album)) || !isReleaseAllowedInSpace(album, input.spaceId)) continue;
     rows.set(album.addressableId, { kind: "album", key: album.addressableId, album, at: releasedAt(album), postedBy: [] });
   }
 
   const posts = [...input.posts].sort((a, b) => a.created_at - b.created_at);
   for (const post of posts) {
-    if (input.muted?.has(post.pubkey)) continue;
+    if (muted(post)) continue;
     if (input.removedPosts?.[post.id]) continue;
     const parsed = parseMusicChannelPost(post);
     if (!parsed) continue;
@@ -155,6 +157,7 @@ export function buildShelf(input: BuildShelfInput): ShelfItem[] {
 
     if (parsed.ref) {
       const key = parsed.ref;
+      if (muted(writtenRelease(key, input.resolvedTracks[key] ?? input.resolvedAlbums[key]))) continue;
       const existing = rows.get(key);
       if (existing) {
         existing.postedBy.push(attribution);
