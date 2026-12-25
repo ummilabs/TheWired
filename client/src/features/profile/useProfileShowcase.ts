@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
-import { isTrustedList } from "@/lib/nostr/ownLists";
+import { isTrustedList } from "@/lib/nostr/trustedList";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";

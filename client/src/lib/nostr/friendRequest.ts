@@ -100,7 +100,7 @@ export function applyFriendChange(pubkey: string, change: UnknownAction): void {
  * What the app sends on its own: the answer to a friend who asked as well, or
  * again, and the follow that goes with a friendship. It waits until the stored
  * wraps have been read, because a removal can be among them, and is decided
- * from the rows as they stand then. Each is tried once.
+ * from the rows as they stand then. An answer is tried once.
  */
 export async function sendWhatIsDue(): Promise<void> {
   await decryptQueue.drained();
@@ -112,7 +112,7 @@ export async function sendWhatIsDue(): Promise<void> {
     try {
       // No yes since they asked, neither mine nor theirs: they wait for mine.
       if (theirs && theirs.createdAt > Math.max(theirs.acceptedAt ?? 0, mine?.acceptedAt ?? 0)) await acceptFriendRequestAction(pubkey, false);
-      else await followUser(pubkey);
+      else void followUser(pubkey, { keepTrying: true });
     } catch (err) {
       console.error("[FriendReq] The app's own part for a friend failed:", err);
     }
@@ -183,12 +183,9 @@ export async function acceptFriendRequestAction(
   if (requestsWith(requesterPubkey).theirs?.status !== "accepted") return;
   store.dispatch(addKnownFollower(requesterPubkey));
 
-  // Auto-follow: friending implies following
-  try {
-    await followUser(requesterPubkey);
-  } catch (err) {
-    console.error("[FriendReq] Auto-follow failed after accept:", err);
-  }
+  // Auto-follow: friending implies following. Not waited for: it shows at once.
+  // Whoever clicked is told if it cannot be saved.
+  void followUser(requesterPubkey, { keepTrying: !clicked });
 }
 
 /**
@@ -224,13 +221,9 @@ export async function removeFriendAction(pubkey: string): Promise<void> {
   }
   if (store.getState().identity.pubkey !== myPubkey) return;
 
-  // Unfollow
-  try {
-    await unfollowUser(pubkey);
-  } catch (err) {
-    console.error("[FriendRequest] Unfollow failed during unfriend:", err);
-  }
-  if (store.getState().identity.pubkey !== myPubkey) return;
+  // Unfollow. Not waited for: it shows at once, saving it reads the list from
+  // the relays first, and the person is told if that fails.
+  void unfollowUser(pubkey);
 
   // Remove friend request state (also adds to removedPubkeys to prevent relay resurrection)
   store.dispatch(removeFriend(pubkey));

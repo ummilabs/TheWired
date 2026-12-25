@@ -50,22 +50,6 @@ export async function saveUserState(
   });
 }
 
-/** Save a piece of user state, unless what is stored now `stays`. Looking and
- *  saving are one transaction: another window of the app cannot save between. */
-export async function saveUserStateUnless<T>(
-  key: string,
-  data: T,
-  stays: (stored: T) => boolean,
-): Promise<void> {
-  const storageKey = accountKey(key); // before any await, as in saveUserState
-  const tx = (await getDB()).transaction("user_state", "readwrite");
-  const stored = await tx.store.get(storageKey);
-  if (!stored || !stays(stored.data as T)) {
-    await tx.store.put({ key: storageKey, data, _cachedAt: Date.now() });
-  }
-  await tx.done;
-}
-
 /** Load a piece of user state */
 export async function getUserState<T = unknown>(
   key: string,

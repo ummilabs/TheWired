@@ -331,17 +331,31 @@ describe("the report dialog stays out of the startup bundle", () => {
 
 describe("what writes the person's own lists stays out of the startup bundle", () => {
   // `ownListWriters` is loaded with the first change, or for the encrypted half
-  // of a list. A writer is named for its list: muteListWrite, pinListWrite.
-  const isWriter = (s: string) => /(^|\/)(\w+ListWrite|ownListWriters|privateHalf)$/.test(s);
+  // of a list. A writer is named for its list: followListWrite, muteListWrite,
+  // pinListWrite.
+  const isInside = (s: string) => /(^|\/)(\w+ListWrite|privateHalf)$/.test(s);
+  const isWriter = (s: string) => isInside(s) || /(^|\/)ownListWriters$/.test(s);
   const inChunk = (rel: string) => rel === "lib/nostr/ownListWriters.ts" || rel.endsWith("ListWrite.ts");
 
   it("the scanner sees them", () => {
-    expect(offenders(isWriter, () => false).length).toBeGreaterThan(3);
-    expect(dynamicOffenders(isWriter, () => false).length).toBeGreaterThan(1);
+    expect(offenders(isInside, () => false).length).toBeGreaterThan(3);
+    expect(dynamicOffenders(isWriter, () => false).length).toBeGreaterThan(2);
   });
 
   it("only they import each other: everything else loads them on demand", () => {
     expect(offenders(isWriter, inChunk)).toEqual([]);
+  });
+
+  it("they are one chunk: nothing loads one of them by itself", () => {
+    expect(dynamicOffenders(isInside, () => false)).toEqual([]);
+  });
+
+  // Following itself is in the startup bundle: profiles, the bell and friend
+  // requests do it. The writer shows nothing, and leaves it to its caller to say
+  // that a change was refused.
+  it("follow.ts is the only way to the one for follows", () => {
+    const users = FILES.filter(({ text }) => /\b(writeFollow|followFriend)\b/.test(text)).map(({ rel }) => rel);
+    expect(users.sort()).toEqual(["lib/nostr/follow.ts", "lib/nostr/followListWrite.ts", "lib/nostr/ownListWriters.ts"]);
   });
 });
 

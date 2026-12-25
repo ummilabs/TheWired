@@ -47,6 +47,8 @@ export class WorldRelay {
   wantsSignInToWrite = false;
   /** False: keeps events without confirming them. */
   confirms = true;
+  /** Sends these along with every answer, whatever was asked. */
+  adds: NostrEvent[] = [];
   /** Runs when an event has arrived, before it is kept. A connection cut here
    *  takes the event with it. */
   onEvent: ((event: NostrEvent) => void) | null = null;
@@ -57,7 +59,10 @@ export class WorldRelay {
   private kept: NostrEvent[] = [];
   private readonly sockets = new Set<WorldSocket>();
 
-  constructor(readonly url: string) {}
+  constructor(
+    readonly url: string,
+    private readonly sent: NostrEvent[],
+  ) {}
 
   /** Questions that are open now. */
   get openRequests(): number {
@@ -130,6 +135,7 @@ export class WorldRelay {
       for (const event of this.kept) {
         if (filters.some((filter) => matches(event, filter))) socket.say(["EVENT", id, event]);
       }
+      for (const event of this.adds) socket.say(["EVENT", id, event]);
       socket.say(["EOSE", id]);
       if (this.endsRequests !== null) this.endRequests(this.endsRequests);
     }, this.thinksFor);
@@ -137,6 +143,7 @@ export class WorldRelay {
 
   private given(socket: WorldSocket, event: NostrEvent): void {
     this.received.push(event);
+    if (!this.sent.some((other) => other.id === event.id)) this.sent.push(event);
     this.onEvent?.(event);
     if (!this.sockets.has(socket)) return;
     if (this.wantsSignInToWrite && !socket.isSignedIn) {
@@ -215,16 +222,21 @@ class WorldSocket {
 
 export interface RelayWorld {
   relay(url: string): WorldRelay;
+  /** What the app has sent, in order: each event once, however many relays got it. */
+  readonly sent: NostrEvent[];
+  /** The relays that got it. */
+  sentTo(event: NostrEvent): string[];
   close(): void;
 }
 
 /** From here on every WebSocket of the app ends at a WorldRelay. */
 export function relayWorld(): RelayWorld {
   const relays = new Map<string, WorldRelay>();
+  const sent: NostrEvent[] = [];
   const relay = (url: string) => {
     const key = normalizeRelayUrl(url) ?? url;
     let found = relays.get(key);
-    if (!found) relays.set(key, (found = new WorldRelay(key)));
+    if (!found) relays.set(key, (found = new WorldRelay(key, sent)));
     return found;
   };
   // Put back by hand: `vi.unstubAllGlobals()` would also take away what the
@@ -244,6 +256,8 @@ export function relayWorld(): RelayWorld {
   relayManager.disconnectAll();
   return {
     relay,
+    sent,
+    sentTo: ({ id }) => [...relays.values()].filter((r) => r.received.some((event) => event.id === id)).map((r) => r.url),
     close() {
       relayManager.disconnectAll();
       random.mockRestore();
@@ -261,6 +275,7 @@ export function person() {
   const secret = generateSecretKey();
   return {
     pubkey: getPublicKey(secret),
+    secret,
     /** As it comes from a relay: without the mark nostr-tools leaves on what
      *  it has signed itself. */
     sign: (event: { kind: number; tags?: string[][]; content?: string; created_at: number }): NostrEvent =>

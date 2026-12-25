@@ -1,13 +1,11 @@
-import { store } from "@/store";
-import { setPinnedNotes } from "@/store/slices/identitySlice";
 import { APP_RELAY } from "@/lib/nostr/constants";
-import { changeOwnList, refuseIfUnknown, sameTags } from "@/lib/nostr/ownListWrite";
+import { changeOwnList, keptEntries, type ListContent, type Reading } from "@/lib/nostr/ownListRelays";
 import { saveUserState } from "@/lib/db/userStateStore";
-import type { NostrEvent } from "@/types/nostr";
-import { PIN_LIST_KIND, pinnedIdFromTag, pinnedIdsFromTags } from "./pinList";
+import { adoptPinList } from "./adoptPinList";
+import { PIN_LIST_KIND, pinnedIdFromTag } from "./pinList";
 
 /** Writing the pin list (kind 10001). How a list is changed without losing
- *  what another client saved in it: `lib/nostr/ownListWrite`. */
+ *  what another client saved in it: `lib/nostr/ownListRelays`. */
 
 export interface PinOp {
   id: string;
@@ -34,27 +32,25 @@ export function applyPinOps(
   return out;
 }
 
+async function firstList(pubkey: string, reading: Reading): Promise<ListContent> {
+  const kept = await keptEntries<string>(pubkey, "pinned_notes", reading);
+  return { tags: kept.map((id) => ["e", id]), content: "" };
+}
+
 /** Pin or unpin one note on `pubkey`'s profile. Resolves once a relay took
  *  the new list or the list already says so; rejects when nothing was
  *  published, so the caller can roll its optimistic state back. */
-export function updatePinnedNotes(pubkey: string, op: PinOp): Promise<void> {
-  return changeOwnList({
+export async function updatePinnedNotes(pubkey: string, op: PinOp): Promise<void> {
+  const list = await changeOwnList({
     pubkey,
     kind: PIN_LIST_KIND,
-    change: (base, silent) => {
-      if (!base) refuseIfUnknown(silent);
-      const before = base?.tags ?? [];
-      const tags = applyPinOps(before, [op], APP_RELAY);
-      // Already true (pinned on another device), or an unpin of something no
-      // list holds: nothing to publish, and never an empty list.
-      return sameTags(tags, before) ? null : { tags, content: base?.content ?? "" };
+    needsOwnRelay: true,
+    change: async (base, reading) => {
+      const { tags, content } = base ?? (await firstList(pubkey, reading));
+      return { tags: applyPinOps(tags, [op], APP_RELAY), content };
     },
-    adopt: showPins,
+    adopt: adoptPinList,
   });
-}
-
-function showPins(list: NostrEvent): void {
-  const noteIds = pinnedIdsFromTags(list.tags);
-  store.dispatch(setPinnedNotes({ noteIds, createdAt: list.created_at }));
-  void saveUserState("pinned_notes", noteIds);
+  // There is no list, and nothing is left of what an earlier version had kept.
+  if (!list) await saveUserState("pinned_notes", []);
 }

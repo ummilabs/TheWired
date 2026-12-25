@@ -1,432 +1,193 @@
 /**
- * Pin list writes against a fake relay layer (real signatures): every tap is a
- * read-modify-write of the freshest relay copy — other clients' tags and pins
- * survive, nothing is published when no relay answered, and a list no relay
- * accepted rejects so the caller can roll back.
+ * Pin list writes against made-up relays (real signatures): every tap changes
+ * the newest copy. Other clients' tags and pins survive, and a list that no
+ * relay took rejects, so the caller can roll back.
+ *
+ * How any list is read and saved is in ownListRelays.test.ts.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
-
-type Ev = { id: string; pubkey: string; kind: number; tags: string[][]; content: string; created_at: number };
-
-const h = vi.hoisted(() => ({
-  relayEvents: [] as Ev[],
-  published: [] as Ev[],
-  /** Relays send EOSE (false = nobody answers). */
-  answer: true,
-  /** Relays accept publishes. */
-  accept: true,
-  sk: new Uint8Array(32) as Uint8Array,
-  pk: "",
-  /** Per-relay behaviour (default: answers at once with relayEvents). */
-  relayCfg: {} as Record<string, { delayMs?: number; now?: boolean; answer?: boolean; events?: Ev[]; eoses?: number }>,
-  /** Targets of each publish. */
-  publishTargets: [] as (string[] | undefined)[],
-  /** Relays each read asked. */
-  asked: [] as string[][],
-  /** Subscriptions that are open. */
-  open: new Set<string>(),
-  /** Connection status per relay (default connected). */
-  status: {} as Record<string, string>,
-  /** It is known which relays are the person's. */
-  relaysKnown: Promise.resolve() as Promise<void>,
-}));
-
-vi.mock("@/store", async () => {
-  const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
-  return { store: createTestStore() };
-});
-vi.mock("@/lib/nostr/constants", () => ({
-  APP_RELAY: "wss://app.test",
-  BOOTSTRAP_RELAYS: ["wss://app.test"],
-}));
-vi.mock("@/lib/nostr/relayManager", () => ({
-  INDEXER_URL_SET: new Set(["wss://purplepag.es"]),
-  relayManager: {
-    getAllConnections: () =>
-      new Map(
-        Object.entries(h.status).map(([url, st]) => [url, { getStatus: () => st }]),
-      ),
-    subscribe: (opts: {
-      filters: Array<{ kinds?: number[]; authors?: string[] }>;
-      relayUrls: string[];
-      onEvent: (e: Ev, url: string) => void;
-      onEOSE?: (subId: string, url: string) => void;
-    }) => {
-      const id = `sub-${Math.random()}`;
-      const f = opts.filters[0];
-      h.asked.push([...opts.relayUrls]);
-      h.open.add(id);
-      for (const url of opts.relayUrls) {
-        const cfg = h.relayCfg[url] ?? {};
-        const deliver = () => {
-          if (!(cfg.answer ?? h.answer)) return;
-          for (const e of cfg.events ?? h.relayEvents) {
-            if ((!f.kinds || f.kinds.includes(e.kind)) && (!f.authors || f.authors.includes(e.pubkey))) {
-              opts.onEvent(e, url);
-            }
-          }
-          for (let i = 0; i < (cfg.eoses ?? 1); i++) opts.onEOSE?.(id, url);
-        };
-        if (cfg.delayMs) setTimeout(deliver, cfg.delayMs);
-        else if (cfg.now) deliver();
-        else queueMicrotask(deliver);
-      }
-      return id;
-    },
-    closeSubscription: (id: string) => void h.open.delete(id),
-    getWriteRelays: () => [{ url: "wss://other.test" }],
-    publishWithConfirmation: async (event: Ev, targets?: string[]) => {
-      h.published.push(event);
-      h.publishTargets.push(targets);
-      if (h.accept) h.relayEvents = [...h.relayEvents.filter((e) => e.kind !== event.kind), event];
-      return [{ relayUrl: "wss://app.test", success: h.accept, message: "" }];
-    },
-  },
-}));
-// How they are found: ownListRelays, and its tests.
-vi.mock("@/lib/nostr/ownListRelays", () => ({ ownRelaysKnown: () => h.relaysKnown }));
-vi.mock("@/lib/nostr/publish", () => ({
-  signWithAccount: async (unsigned: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(unsigned, h.sk),
-}));
-vi.mock("@/lib/db/userStateStore", () => ({
-  saveUserState: vi.fn(async () => {}),
-  saveUserStateUnless: vi.fn(async () => {}),
-  getUserState: vi.fn(async () => undefined),
-  getActivePubkey: () => h.pk,
-}));
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { listWorld, settled, type ListWorld, type TestSigner } from "@/__tests__/helpers/listWorld";
+import { pass, person } from "@/__tests__/helpers/relayWorld";
+import { getUserState, saveUserState } from "@/lib/db/userStateStore";
+import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "@/lib/nostr/constants";
 import { store } from "@/store";
-import { applyPinnedNoteOp, login, logout, setPinnedNotes, setRelayList } from "@/store/slices/identitySlice";
+import { applyPinnedNoteOp, setPinnedNotes, setRelayList } from "@/store/slices/identitySlice";
 import { setDisabledRelays } from "@/store/slices/relaysSlice";
-import { __forgetOwnListsForTest, takeOwnList } from "@/lib/nostr/ownLists";
 import { updatePinnedNotes } from "../pinListWrite";
 
+const h = vi.hoisted(() => ({ signer: null as TestSigner | null }));
+
+vi.mock("@/store", async () => ({
+  store: (await import("@/__tests__/helpers/createTestStore")).createTestStore(),
+}));
+vi.mock("@/lib/nostr/loginFlow", () => ({
+  getSigner: () => h.signer,
+  getSignerTimeoutMs: () => 600_000,
+  takeRelayList: () => Promise.resolve(),
+}));
+
+const OWN = "wss://own.example";
+const ALSO_OWN = "wss://also-own.example";
+const [, DEFAULT] = BOOTSTRAP_RELAYS as [string, string];
+
+/** Somebody without a relay list, unless a test gives them one. */
+let w: ListWorld;
+
 const id = (c: string) => c.repeat(64);
-
-function ownWriteRelays(...urls: string[]) {
-  store.dispatch(setRelayList({ entries: urls.map((url) => ({ url, mode: "read+write" as const })), createdAt: 1 }));
-}
-
-function pinList(tags: string[][], created_at = 500, content = ""): Ev {
-  return finalizeEvent({ kind: 10001, created_at, tags, content }, h.sk) as Ev;
-}
+/** As the app adds it. */
+const pinOf = (c: string) => ["e", id(c), APP_RELAY];
+const pinList = (tags: string[][], created_at = 500, content = "") =>
+  w.me.sign({ kind: 10001, created_at, tags, content });
+const pin = (c: string, on = true) => updatePinnedNotes(w.me.pubkey, { id: id(c), pin: on });
+const shown = () => store.getState().identity.pinnedNoteIds;
+const sent = () => w.sent.map((list) => list.tags);
 
 beforeEach(() => {
-  h.sk = generateSecretKey();
-  h.pk = getPublicKey(h.sk);
-  h.relayEvents = [];
-  h.published = [];
-  h.answer = true;
-  h.accept = true;
-  h.relayCfg = {};
-  h.publishTargets = [];
-  h.asked = [];
-  h.open.clear();
-  h.status = {};
-  h.relaysKnown = Promise.resolve();
-  store.dispatch(setDisabledRelays([]));
-  __forgetOwnListsForTest();
-  store.dispatch(logout());
-  store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
-  // The login looked for a relay list and found none.
-  store.dispatch(setRelayList({ entries: [], createdAt: 1 }));
+  w = listWorld(h);
 });
-
-afterEach(() => {
-  vi.useRealTimers();
-});
+afterEach(() => w.end());
 
 describe("updatePinnedNotes", () => {
-  it("appends to the freshest relay copy, keeping foreign tags and the private half", async () => {
-    h.relayEvents = [
-      pinList(
-        [
-          ["e", id("7"), "wss://their.relay", "x"],
-          ["a", `30023:${"b".repeat(64)}:essay`],
-        ],
-        900,
-        "nip44-ciphertext",
-      ),
-    ];
-    // Redux never saw that list — the write must read it, not rebuild from ids.
-    expect(store.getState().identity.pinnedNoteIds).toEqual([]);
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-
-    expect(h.published).toHaveLength(1);
-    const out = h.published[0];
-    expect(out.tags).toEqual([
+  it("appends to the newest copy, keeping foreign tags and the private half", async () => {
+    const theirs = [
       ["e", id("7"), "wss://their.relay", "x"],
-      ["a", `30023:${"b".repeat(64)}:essay`],
-      ["e", id("1"), "wss://app.test"],
-    ]);
-    expect(out.content).toBe("nip44-ciphertext");
-    expect(out.created_at).toBeGreaterThan(900);
-    expect(store.getState().identity.pinnedNoteIds).toEqual([id("7"), id("1")]);
+      ["a", `30023:${id("b")}:essay`],
+    ];
+    w.hold(pinList(theirs, 900, "nip44-ciphertext"));
+    // Redux never saw that list: the write must read it, not rebuild from ids.
+    expect(shown()).toEqual([]);
+    await settled(pin("1"));
+
+    expect(sent()).toEqual([[...theirs, pinOf("1")]]);
+    expect(w.sent[0].content).toBe("nip44-ciphertext");
+    expect(w.sent[0].created_at).toBeGreaterThan(900);
+    expect(shown()).toEqual([id("7"), id("1")]);
   });
 
   it("unpins by dropping the id's tags only", async () => {
-    h.relayEvents = [pinList([["e", id("1")], ["e", id("2"), "wss://x"]])];
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: false });
-    expect(h.published[0].tags).toEqual([["e", id("2"), "wss://x"]]);
+    w.hold(pinList([["e", id("1")], ["e", id("2"), "wss://x"]]));
+    await settled(pin("1", false));
+    expect(sent()).toEqual([[["e", id("2"), "wss://x"]]]);
   });
 
-  it("two quick taps both land — the second builds on the first", async () => {
-    await Promise.all([
-      updatePinnedNotes(h.pk, { id: id("1"), pin: true }),
-      updatePinnedNotes(h.pk, { id: id("2"), pin: true }),
-    ]);
-    expect(h.published.map((e) => e.tags)).toEqual([
-      [["e", id("1"), "wss://app.test"]],
-      [
-        ["e", id("1"), "wss://app.test"],
-        ["e", id("2"), "wss://app.test"],
-      ],
-    ]);
-  });
-
-  it("builds on its own last publish when the relays lag behind it", async () => {
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    h.relayEvents = []; // a lagging relay set: answers, holds nothing
-    await updatePinnedNotes(h.pk, { id: id("2"), pin: true });
-    expect(h.published[1].tags).toEqual([
-      ["e", id("1"), "wss://app.test"],
-      ["e", id("2"), "wss://app.test"],
-    ]);
+  it("two quick taps both land: the second builds on the first", async () => {
+    await settled(Promise.all([pin("1"), pin("2")]));
+    expect(sent()).toEqual([[pinOf("1")], [pinOf("1"), pinOf("2")]]);
   });
 
   it("a pin the relays already hold settles without a publish", async () => {
-    h.relayEvents = [pinList([["e", id("1")]])];
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.published).toHaveLength(0);
-    expect(store.getState().identity.pinnedNoteIds).toEqual([id("1")]);
+    w.hold(pinList([["e", id("1")]]));
+    await settled(pin("1"));
+    expect(sent()).toEqual([]);
+    expect(shown()).toEqual([id("1")]);
   });
 
-  it("never publishes when no relay answered", async () => {
-    vi.useFakeTimers();
-    h.answer = false;
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    const settled = expect(run).rejects.toThrow(/No relay answered/);
-    await vi.advanceTimersByTimeAsync(7_000);
-    await settled;
-    expect(h.published).toHaveLength(0);
+  it("rejects when no relay took the list", async () => {
+    w.refuse();
+    await expect(settled(pin("1"))).rejects.toThrow("No relay took the change. Try again in a moment.");
+    expect(shown()).toEqual([]);
   });
 
-  it("rejects when no relay accepted the list", async () => {
-    h.accept = false;
-    await expect(updatePinnedNotes(h.pk, { id: id("1"), pin: true })).rejects.toThrow(
-      /No relay accepted/,
-    );
-    expect(store.getState().identity.pinnedNoteIds).toEqual([]);
+  it("rejects when no relay of the person's own answers: other apps save the list there", async () => {
+    w.useRelays(OWN);
+    w.hold(pinList([["e", id("7")]]), APP_RELAY);
+    w.relay(OWN).mood = "silent";
+    await expect(settled(pin("1"))).rejects.toThrow("None of your own relays answered.");
+    expect(sent()).toEqual([]);
   });
 
-  it("an unpin with no list anywhere publishes nothing — never an empty list", async () => {
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: false });
-    expect(h.published).toHaveLength(0);
-  });
-
-  it("waits for a slow NIP-65 write relay instead of settling on the first empty answer", async () => {
-    vi.useFakeTimers();
-    ownWriteRelays("wss://other.test");
-    // The app relay answers at once with nothing; the other relay holds the
-    // list (another client's pins) and answers 2 s later.
-    h.relayCfg["wss://other.test"] = { delayMs: 2_000, events: [pinList([["e", id("7")]], 900)] };
-    h.relayCfg["wss://app.test"] = { events: [] };
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(2_500);
-    await run;
-    expect(h.published[0].tags).toEqual([["e", id("7")], ["e", id("1"), "wss://app.test"]]);
-  });
-
-  it("a relay's repeated EOSE does not count as every relay answering", async () => {
-    vi.useFakeTimers();
-    ownWriteRelays("wss://other.test");
-    h.relayCfg["wss://app.test"] = { events: [], eoses: 2 };
-    h.relayCfg["wss://other.test"] = { delayMs: 1_500, events: [pinList([["e", id("7")]], 900)] };
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(2_000);
-    await run;
-    expect(h.published[0].tags[0]).toEqual(["e", id("7")]);
-  });
-
-  it("publishes only to the relays that answered the read", async () => {
-    vi.useFakeTimers();
-    h.relayEvents = [pinList([["e", id("7")]])];
-    ownWriteRelays("wss://other.test");
-    h.relayCfg["wss://other.test"] = { answer: false };
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(7_000);
-    await run;
-    expect(h.publishTargets).toEqual([["wss://app.test"]]);
+  it("an unpin with no list anywhere publishes nothing, never an empty list", async () => {
+    await settled(pin("1", false));
+    expect(sent()).toEqual([]);
   });
 
   it("does not start a list over while a relay that may hold one is silent", async () => {
-    vi.useFakeTimers();
-    ownWriteRelays("wss://mine.test", "wss://silent.test");
-    h.relayCfg["wss://silent.test"] = { answer: false };
+    w.useRelays(OWN, ALSO_OWN);
+    w.relay(ALSO_OWN).mood = "silent";
     // An unpin finds nothing to take out, but the pin may be on that relay.
-    for (const pin of [true, false]) {
-      const run = updatePinnedNotes(h.pk, { id: id("1"), pin });
-      const settled = expect(run).rejects.toThrow("No answer from silent.test. Try again later, or turn it off in Settings.");
-      await vi.advanceTimersByTimeAsync(7_000);
-      await settled;
+    for (const on of [true, false]) {
+      await expect(settled(pin("1", on))).rejects.toThrow(
+        "No answer from also-own.example. Try again later, or turn it off in Settings.",
+      );
     }
-    expect(h.published).toEqual([]);
+    expect(sent()).toEqual([]);
 
-    h.relayCfg["wss://silent.test"] = { events: [pinList([["e", id("7")]])] };
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.published[0].tags).toEqual([["e", id("7")], ["e", id("1"), "wss://app.test"]]);
-  });
-
-  it("ignores a copy with a bad signature or a far-future date", async () => {
-    const forged = { ...pinList([["e", id("1")]], 900), tags: [["e", id("9")]] };
-    const future = pinList([["e", id("8")]], Math.floor(Date.now() / 1000) + 86_400);
-    const real = pinList([["e", id("2")]], 800);
-    h.relayEvents = [forged, future, real];
-    await updatePinnedNotes(h.pk, { id: id("3"), pin: true });
-    expect(h.published[0].tags).toEqual([["e", id("2")], ["e", id("3"), "wss://app.test"]]);
-    expect(h.published[0].created_at).toBeLessThan(Math.floor(Date.now() / 1000) + 60);
-  });
-
-  it("builds on the copy seen at login when the write's own read misses it", async () => {
-    const seen = pinList([["e", id("7")], ["a", `30023:${"b".repeat(64)}:essay`]], 900, "priv");
-    expect(takeOwnList(seen as never, h.pk)).toBe(seen);
-    h.relayEvents = []; // answers, holds nothing (the copy lives elsewhere)
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.published[0].tags).toEqual([
-      ["e", id("7")],
-      ["a", `30023:${"b".repeat(64)}:essay`],
-      ["e", id("1"), "wss://app.test"],
-    ]);
-    expect(h.published[0].content).toBe("priv");
-  });
-
-  it("does not remember an unverified or foreign copy from login", () => {
-    const forged = { ...pinList([["e", id("1")]], 900), tags: [["e", id("9")]] };
-    expect(takeOwnList(forged as never, h.pk)).toBeNull();
-    const other = finalizeEvent({ kind: 10001, created_at: 900, tags: [], content: "" }, generateSecretKey());
-    expect(takeOwnList(other as never, h.pk)).toBeNull();
+    w.relay(ALSO_OWN).hold(pinList([["e", id("7")]])).mood = "well";
+    await settled(pin("1"));
+    expect(sent()).toEqual([[["e", id("7")], pinOf("1")]]);
   });
 
   it("one that ends after another account signed in leaves that one's pins alone", async () => {
-    vi.useFakeTimers();
-    h.relayCfg["wss://app.test"] = { delayMs: 1_000, events: [pinList([["e", id("7")]])] };
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    const settled = expect(run).rejects.toThrow(/Another account/);
-    await vi.advanceTimersByTimeAsync(10);
-    store.dispatch(logout());
-    store.dispatch(login({ pubkey: "c".repeat(64), signerType: "nip07" }));
-    await vi.advanceTimersByTimeAsync(2_000);
-    await settled;
-    expect(h.published).toEqual([]);
-    expect(store.getState().identity.pinnedNoteIds).toEqual([]);
+    w.relay(DEFAULT).thinksFor = 1_000;
+    w.hold(pinList([["e", id("7")]]));
+    const run = pin("1");
+    await pass(100);
+    w.leave();
+    w.signIn(person());
+    await expect(settled(run)).rejects.toThrow("Another account is signed in now.");
+    expect(sent()).toEqual([]);
+    expect(shown()).toEqual([]);
   });
 
-  it("a failed tap does not block the next one", async () => {
-    h.accept = false;
-    await expect(updatePinnedNotes(h.pk, { id: id("1"), pin: true })).rejects.toThrow();
-    h.accept = true;
-    await updatePinnedNotes(h.pk, { id: id("2"), pin: true });
-    expect(h.published[h.published.length - 1]?.tags).toEqual([["e", id("2"), "wss://app.test"]]);
+  it("leaves no question open at a relay", async () => {
+    await settled(pin("1"));
+    await pass(60_000);
+    for (const url of BOOTSTRAP_RELAYS) expect(w.relay(url).openRequests).toBe(0);
   });
 });
 
-describe("which relays the read waits for", () => {
+describe("pins that an earlier version kept", () => {
+  beforeEach(() => settled(saveUserState("pinned_notes", [id("7"), id("8")])));
+
+  it("are on the first list, once every relay has said that there is none", async () => {
+    await settled(pin("1"));
+    expect(sent()).toEqual([[["e", id("7")], ["e", id("8")], pinOf("1")]]);
+    expect(shown()).toEqual([id("7"), id("8"), id("1")]);
+  });
+
+  it("were on a list, which a relay that cannot be reached may have", async () => {
+    w.lose(DEFAULT);
+    await expect(settled(pin("1"))).rejects.toThrow("No answer from relay.damus.io.");
+    expect(w.asked).toEqual([]);
+  });
+
+  it("do not come back once the last one was taken off", async () => {
+    await settled(saveUserState("pinned_notes", [id("7")]));
+    await settled(pin("7", false));
+    expect(await settled(getUserState("pinned_notes"))).toEqual([]);
+    expect(sent()).toEqual([]); // there was no list, and there is nothing to put on one
+  });
+});
+
+describe("which relays are asked", () => {
   it("not one the person only reads from: their list does not live there", async () => {
     store.dispatch(
       setRelayList({
-        entries: [{ url: "wss://mine.test", mode: "write" }, { url: "wss://news.test", mode: "read" }],
-        createdAt: 1,
+        entries: [{ url: OWN, mode: "write" }, { url: "wss://news.example", mode: "read" }],
+        createdAt: 200,
       }),
     );
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.asked).toEqual([["wss://app.test", "wss://mine.test", "wss://other.test"]]);
+    await settled(pin("1"));
+    await pass(1_000);
+    expect(w.sentTo(w.sent[0]).sort()).toEqual([APP_RELAY, OWN].sort());
+    expect(w.relay("wss://news.example").requests).toBe(0);
   });
 
-  it("the person's own ones, once it is known which these are", async () => {
-    vi.useFakeTimers();
-    store.dispatch(logout());
-    store.dispatch(login({ pubkey: h.pk, signerType: "nip07" }));
-    let found!: () => void;
-    h.relaysKnown = new Promise((resolve) => (found = resolve));
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(h.asked).toEqual([]);
-    ownWriteRelays("wss://mine.test");
-    found();
-    await vi.advanceTimersByTimeAsync(100);
-    await run;
-    expect(h.publishTargets[0]).toContain("wss://mine.test");
+  it("not an indexer, which keeps no such list, also when the person has listed it", async () => {
+    const [INDEXER] = INDEXER_RELAYS as [string];
+    w.useRelays(INDEXER);
+    await settled(pin("1"));
+    expect(sent()).toEqual([[pinOf("1")]]);
+    expect(w.relay(INDEXER).requests).toBe(0);
   });
 
-  it("the ones that are left when the person turned off all of the usual ones", async () => {
-    store.dispatch(setDisabledRelays(["wss://app.test"]));
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.publishTargets).toEqual([["wss://other.test"]]);
-  });
-
-  it("one that is just coming back, as long as no relay has answered", async () => {
-    vi.useFakeTimers();
-    h.status["wss://app.test"] = "disconnected";
-    h.relayCfg["wss://app.test"] = { delayMs: 2_000, events: [pinList([["e", id("7")]])] };
-    h.relayCfg["wss://other.test"] = { answer: false };
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(2_500);
-    await run;
-    expect(h.published[0].tags).toEqual([["e", id("7")], ["e", id("1"), "wss://app.test"]]);
-  });
-
-  it("and leaves no subscription open, however fast they answer", async () => {
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    h.relayCfg["wss://app.test"] = { now: true };
-    await updatePinnedNotes(h.pk, { id: id("2"), pin: true });
-    expect(h.asked).toHaveLength(2);
-    expect(h.open.size).toBe(0);
-  });
-
-  it("never dials a relay the user turned off", async () => {
-    ownWriteRelays("wss://off.test", "wss://on.test");
-    store.dispatch(setDisabledRelays(["wss://off.test"]));
-    await updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    expect(h.asked[0]).not.toContain("wss://off.test");
-    expect(h.asked[0]).toContain("wss://on.test");
-    expect(h.publishTargets[0]).not.toContain("wss://off.test");
-  });
-
-  it("leaves indexer-only relays out instead of waiting for them", async () => {
-    vi.useFakeTimers();
-    ownWriteRelays("wss://purplepag.es");
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true });
-    await vi.advanceTimersByTimeAsync(300);
-    await run;
-    expect(h.asked[0]).not.toContain("wss://purplepag.es");
-    expect(h.published).toHaveLength(1);
-  });
-
-  it("stops waiting for a required relay whose connection failed", async () => {
-    vi.useFakeTimers();
-    h.relayEvents = [pinList([["e", id("7")]])];
-    ownWriteRelays("wss://dead.test");
-    h.relayCfg["wss://dead.test"] = { answer: false };
-    h.status["wss://dead.test"] = "error";
-    let settled = false;
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true }).then(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync(600);
-    expect(settled).toBe(true);
-    await run;
-    expect(h.publishTargets[0]).toEqual(["wss://app.test"]);
-  });
-
-  it("does not wait for a connected relay outside the user's list", async () => {
-    vi.useFakeTimers();
-    // wss://other.test is only a connected write relay (getWriteRelays), not in NIP-65.
-    h.relayCfg["wss://other.test"] = { answer: false };
-    let settled = false;
-    const run = updatePinnedNotes(h.pk, { id: id("1"), pin: true }).then(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync(100);
-    expect(settled).toBe(true);
-    await run;
-    expect(h.asked[0]).toContain("wss://other.test");
+  it("none when the person has turned off all of them, and they are told", async () => {
+    store.dispatch(setDisabledRelays(BOOTSTRAP_RELAYS));
+    await expect(settled(pin("1"))).rejects.toThrow("All of your relays are turned off in Settings → Relays.");
+    w.useRelays(OWN);
+    store.dispatch(setDisabledRelays([OWN]));
+    await expect(settled(pin("1"))).rejects.toThrow("All of your own relays are turned off in Settings → Relays.");
+    expect(sent()).toEqual([]);
   });
 });
 

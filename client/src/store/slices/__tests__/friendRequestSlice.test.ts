@@ -616,49 +616,6 @@ describe("friendRequestSlice", () => {
     });
   });
 
-  describe("follow list safety guard interplay", () => {
-    /**
-     * follow.ts guards: if followList.length === 0 && followListCreatedAt === 0, throws.
-     * These tests verify the Redux state conditions that would trigger or avoid that guard,
-     * particularly around friend actions that call followUser/unfollowUser.
-     */
-
-    it("follow list loaded from cache (createdAt 0) allows follow actions", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // Cache load: follows exist, createdAt is 0
-      store.dispatch(setFollowList({ follows: [sageNakamura.pubkey], createdAt: 0 }));
-
-      // Guard condition: length > 0, so it passes regardless of createdAt
-      const state = store.getState().identity;
-      expect(state.followList.length).toBeGreaterThan(0);
-    });
-
-    it("follow list loaded from relay (createdAt > 0) allows follow actions even if empty", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // Relay confirms empty list (new user)
-      store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
-
-      // Guard condition: createdAt > 0, so it passes even with empty list
-      const state = store.getState().identity;
-      expect(state.followListCreatedAt).toBeGreaterThan(0);
-    });
-
-    it("completely unloaded follow list blocks follow actions", () => {
-      const store = createTestStore();
-      store.dispatch(login({ pubkey: lunaVega.pubkey, signerType: "nip07" }));
-
-      // No cache, no relay response yet
-      const state = store.getState().identity;
-      expect(state.followList).toEqual([]);
-      expect(state.followListCreatedAt).toBe(0);
-      // This is the guard condition: length === 0 && createdAt === 0
-    });
-  });
-
   // ═══════════════════════════════════════════════
   // Cross-device sync: self-wrap echoes + sibling guard + removal ordering
   // ═══════════════════════════════════════════════

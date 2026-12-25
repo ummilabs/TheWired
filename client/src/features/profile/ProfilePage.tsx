@@ -57,8 +57,7 @@ import { ProfileMusicTab } from "./ProfileMusicTab";
 import { ProfileShowcaseTab } from "./ProfileShowcaseTab";
 import { followUser, unfollowUser } from "../../lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "../../lib/nostr/friendRequest";
-import { useAppSelector, useAppDispatch } from "../../store/hooks";
-import { addNotification } from "../../store/slices/notificationSlice";
+import { useAppSelector } from "../../store/hooks";
 import { setMuted } from "../mutes/setMuted";
 import { useClickOutside } from "../../hooks/useClickOutside";
 import { selectMuteRules } from "../../lib/content/muted";
@@ -96,7 +95,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const feed = useProfileFeed(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
-  const dispatch = useAppDispatch();
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const isMe = pubkey === myPubkey;
   const isMuted = useAppSelector((s) => selectMuteRules(s).accounts.has(pubkey));
@@ -246,27 +244,16 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const askAI = useAskAI();
 
   const handleFollow = useCallback(async () => {
-    try {
-      if (iFollow) {
-        if (wouldBreakFriendship(pubkey)) {
-          setShowUnfollowConfirm(true);
-          return;
-        }
-        await unfollowUser(pubkey);
-      } else {
-        await followUser(pubkey);
+    if (iFollow) {
+      if (wouldBreakFriendship(pubkey)) {
+        setShowUnfollowConfirm(true);
+        return;
       }
-    } catch (err) {
-      console.error("[ProfilePage] Follow action failed:", err);
-      dispatch(addNotification({
-        id: `follow-error-${Date.now()}`,
-        type: "follow",
-        title: "Follow failed",
-        body: "Your contact list is still loading. Please wait a moment and try again.",
-        timestamp: Date.now(),
-      }));
+      await unfollowUser(pubkey);
+    } else {
+      await followUser(pubkey);
     }
-  }, [pubkey, iFollow, dispatch]);
+  }, [pubkey, iFollow]);
 
   const handleConfirmUnfollow = useCallback(async () => {
     setShowUnfollowConfirm(false);

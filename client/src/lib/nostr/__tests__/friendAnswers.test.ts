@@ -31,6 +31,10 @@ const h = vi.hoisted(() => ({
   sealing: Promise.resolve(),
   published: [] as string[],
   followed: [] as string[],
+  /** Those of them that are tried again while the relays are silent. */
+  keptTrying: [] as string[],
+  /** A follow is saved once this is done. */
+  saving: Promise.resolve(),
   saved: new Map<string, string>(),
   relay: { stored: [] as unknown[], connected: true, answers: true, back: null as null | ((url: string) => void) },
   serve: null as null | ((ids: string[]) => void),
@@ -94,8 +98,13 @@ vi.mock("@/lib/nostr/dmRelayList", () => ({
   selfWrapTargets: () => ["ws://localhost:7777"],
 }));
 vi.mock("@/lib/nostr/follow", () => ({
-  followUser: async (key: string) => void h.followed.push(key),
-  unfollowUser: async () => {},
+  followUser: async (key: string, { keepTrying = false } = {}) => {
+    h.followed.push(key);
+    if (keepTrying) h.keptTrying.push(key);
+    await h.saving;
+    return true;
+  },
+  unfollowUser: async () => true,
 }));
 vi.mock("@/lib/db/userStateStore", async (original) => ({
   ...(await original<object>()),
@@ -167,8 +176,8 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: (T0 + 30 * DAY) * 1000 });
   h.rumors.clear();
   h.locked.clear();
-  h.sealing = Promise.resolve();
-  h.published.length = h.followed.length = 0;
+  h.sealing = h.saving = Promise.resolve();
+  h.published.length = h.followed.length = h.keptTrying.length = 0;
   h.saved.clear();
   h.relay = { stored: [], connected: true, answers: true, back: null };
   h.serve = (ids) => {
@@ -461,6 +470,16 @@ describe("what the app sends on its own", () => {
     await restart();
     await caughtUp();
     expect(h.followed).toEqual([BOB]);
+  });
+
+  it("holds up nobody else while a follow is not saved yet", async () => {
+    const ANN = "d".repeat(64);
+    h.saving = new Promise(() => {});
+    store.dispatch(addFriendRequest({ id: "ann", pubkey: ANN, message: "", createdAt: T0, status: "pending", direction: "outgoing" }));
+    await arrive(asks(ME, T0), saysYes(ANN, T0 + 60), saysYes(BOB, T0 + 60));
+    await caughtUp();
+    expect(h.followed).toEqual([ANN, BOB]);
+    expect(h.keptTrying).toEqual([ANN, BOB]);
   });
 
   it("is no accept where another device gave it in the meantime", async () => {

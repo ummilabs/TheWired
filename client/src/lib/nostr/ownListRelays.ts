@@ -129,7 +129,7 @@ export interface Reading {
 export interface ListChange extends OwnList {
   /** The list as it should read, or null to leave it. `base` is the newest
    *  copy. Null means that there is none, for certain, unless `reading` names
-   *  relays that nobody could ask. */
+   *  relays that nobody could ask. A first list starts with `keptEntries`. */
   change(base: NostrEvent | null, reading: Reading): ListContent | null | Promise<ListContent | null>;
   /** Show the newest copy in the app, whether the change was saved or not. */
   adopt?(list: NostrEvent): void;
@@ -157,6 +157,9 @@ function noAnswerFrom(urls: string[], about = ""): string {
   return `No answer from ${shown}${about}. Try again later, or turn ${names.length > 1 ? "them" : "it"} off in Settings.`;
 }
 
+const allTurnedOff = (whose: string) =>
+  new ListNotSaved(`All of your ${whose}relays are turned off in Settings → Relays.`);
+
 /** Leaving an account lets go of its signer first and then hangs up its relays.
  *  From then on none of them may be dialed: the next account would be connected
  *  to it. */
@@ -176,6 +179,23 @@ export async function whileSignedIn<T>(pubkey: string, work: Promise<T>): Promis
   assertSignedIn(pubkey);
   if (outcome.status === "rejected") throw outcome.reason;
   return outcome.value;
+}
+
+/**
+ * For a `change` that is told that there is no copy: the entries a first list
+ * starts with. Versions up to 0.8.3 kept those of some lists in the user state
+ * (`key`), and not the list itself. If they are there, a list was somewhere, and
+ * only a relay can say what else is on it. So this throws while any relay of the
+ * list is missing, also one that cannot be reached.
+ *
+ * It throws as well when all of the person's own relays are turned off: nobody
+ * has asked those.
+ */
+export async function keptEntries<T>(pubkey: string, key: string, { missing }: Reading): Promise<T[]> {
+  if (missing.some(({ url }) => turnedOn([url]).length === 0)) throw allTurnedOff("own ");
+  const kept = (await whileSignedIn(pubkey, getUserState<T[]>(key))) ?? [];
+  if (kept.length > 0 && missing.length > 0) throw new ListNotSaved(noAnswerFrom(missing.map(({ url }) => url)), true);
+  return kept;
 }
 
 /** The question for a person's newest list of one kind, put to some relays. It
@@ -467,9 +487,7 @@ function relaysOf(list: OwnList): ListRelays {
   ]);
   const off = listed.map(norm).filter((url) => !own.includes(url));
   const isOwnRelayMissing = list.needsOwnRelay && off.length > 0 && own.length === 0;
-  if (home.length === 0 || (isOwnRelayMissing && !list.protectsPerson)) {
-    throw new ListNotSaved(`All of your ${home.length > 0 ? "own " : ""}relays are turned off in Settings → Relays.`);
-  }
+  if (home.length === 0 || (isOwnRelayMissing && !list.protectsPerson)) throw allTurnedOff(home.length > 0 ? "own " : "");
   const extra = turnedOn(serving(list.extraRelays ?? [])).filter((url) => !home.includes(url));
   const others = turnedOn(serving(relayManager.getWriteRelays().map((c) => c.url)));
   return { own, off, home, extra, others: others.filter((url) => !home.includes(url) && !extra.includes(url)) };
