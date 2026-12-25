@@ -384,6 +384,16 @@ describe("a remote signer is slow", () => {
     await r.pass(20 * 60_000);
     expect(r.count()).toEqual({});
   });
+
+  it("those of everybody, with five seconds for each wrap: it takes four minutes, and it ends", async () => {
+    await comeLast(10, 2500, PEOPLE.slice(0, 10));
+    await r.pass(250_000);
+    expect(r.deaf()).toEqual([]);
+    await r.pass(110_000);
+    r.count();
+    await r.pass(20 * 60_000);
+    expect(r.count()).toEqual({});
+  });
 });
 
 describe("a key is lost on the way", () => {

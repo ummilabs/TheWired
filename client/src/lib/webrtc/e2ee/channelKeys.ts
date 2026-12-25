@@ -99,6 +99,8 @@ export interface ChannelKeyDeps {
   /** The device part of our own identity, if we joined with one. */
   myDevice?: string;
   sink: SenderKeySink;
+  /** Has to end by itself, also when the signer never answers: until it does, the
+   *  hand-over counts as just made, and we neither answer nor ask that person. */
   send: (to: string, envelope: DMMediaKeyEnvelope) => Promise<void>;
   /** Injection points for tests. */
   random32?: () => Uint8Array;

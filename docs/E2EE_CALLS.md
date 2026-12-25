@@ -136,6 +136,8 @@ Membership of a 1:1 room is fixed, so nothing rotates. Pinned vectors live in
     then look like a new key to answer, for as long as both are in the room. A
     hand-over of ours that still waits for the signer counts as just made, and one that
     failed counts like any other, so a signer that refuses is not asked for each envelope.
+    One that is never answered fails at the time limit of `signingQueue`: 12 s for each
+    request, 90 s for a remote signer to encrypt (`silentSigner.test.ts`).
   - *No working key.* A member's media can't be decrypted, or no key of theirs has
     arrived since they joined → we hand them ours, 45 s after they last got it, then
     every 45 s. After five times every 5 minutes, for as long as they are in the room
