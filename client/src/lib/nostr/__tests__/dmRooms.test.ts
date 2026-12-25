@@ -981,6 +981,44 @@ describe("a clock that is slow at one start", () => {
   });
 });
 
+describe("whatever comes, in any order, in parts and with restarts", () => {
+  it.each([
+    ["before 2027-06-01", -1],
+    ["after", 1],
+  ])("every message stands once, one of mine with whom it names or in the room it means: %s", async (_when, side) => {
+    vi.setSystemTime((ROOM_ANSWERS_NAME_PEOPLE_SINCE + side * 86_400) * 1000);
+    // The same numbers in every run.
+    let seed = 1;
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
+    const everybody = [ME, LUNA, MARCUS, ZARA, KAI];
+    for (let run = 0; run < 150; run++) {
+      signIn();
+      const messages = Array.from({ length: 6 }, (_, i): Message => ({
+        from: everybody[random(2) && random(5)],
+        to: random(6) ? everybody.filter(() => random(2)) : [ROOM],
+        g: [undefined, ROOM, ROOM.replace(/7/g, "8"), KAI, LUNA][random(5)],
+        text: `${i}`,
+        ago: 900 - 10 * i,
+      }));
+      for (const left = [...messages]; left.length; ) {
+        await backlog(...Array.from({ length: Math.min(left.length, 1 + random(4)) }, () => left.splice(random(left.length), 1)[0]));
+        if (random(3) === 0) await restart();
+      }
+      const set = messages.map(({ from, to, g }) => [from, "to", ...to, "g", g].map((s = "") => s.slice(0, 4)).join(" ")).join("\n");
+      expect(all(), set).toEqual(messages.map((m) => m.text));
+      for (const [id, here] of Object.entries(dm().messages)) {
+        const people = row(id)!.isRoom ? peopleIn(id) : [id];
+        for (const { from, to, g } of here.map((m) => messages[Number(m.content)])) {
+          const named = [...new Set([from, ...to])].filter((key) => key !== ME).sort();
+          if (from !== ME) expect(named.length > 1 && to.includes(ME) ? people : [id], set).toContain(from);
+          else if (named.length > 1) expect(people, set).toEqual(g ? expect.arrayContaining(named) : named);
+          else expect(side < 0 ? [id] : people, set).toEqual([named[0] ?? ME]);
+        }
+      }
+    }
+  });
+});
+
 describe("what works as before", () => {
   describe.each(BETWEEN)("%s", (_when, between) => {
     it("a room made here, and the answers in it", async () => {

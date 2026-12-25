@@ -150,14 +150,9 @@ describe("placeDM: a room I know", () => {
   });
 
   it("in any order of any messages, one of mine is with the one it names, or in the room it means", () => {
-    // The same numbers in every run (mulberry32).
+    // The same numbers in every run.
     let seed = 1;
-    const random = (n: number) => {
-      seed = (seed + 0x6d2b79f5) | 0;
-      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-      return ((t ^ (t >>> 14)) >>> 0) % n;
-    };
+    const random = (n: number) => (seed = (seed * 48271) % 2147483647) % n;
     const people = [ME, ANN, BEN, CAT, DAN];
     const ids = [ROOM, key("8")];
     const tags = [undefined, ...ids, ANN, ME, peopleOf(ANN, BEN)];
