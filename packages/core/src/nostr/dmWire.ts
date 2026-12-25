@@ -29,8 +29,9 @@ import {
   KIND_DM_MEDIA_KEY,
 } from "../kinds";
 import type { UnwrappedDM } from "../crypto/giftWrap";
-import { participantsOf, roomKeyFromParticipants } from "../crypto/nip17Room";
+import { participantsOf } from "../crypto/nip17Room";
 import { DM_FILE_ALGORITHM } from "../crypto/fileCrypto";
+import { addressOf, placeDM } from "./dmConversation";
 
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 /** The device part of a LiveKit identity, whatever names exist by then. */
@@ -44,7 +45,8 @@ export interface DMWireBase {
   rumorId: string;
   /** Rumor created_at (the real send time). */
   createdAt: number;
-  /** Peer pubkey for 1:1, room id for rooms. */
+  /** Where the rumor alone would put it (`conversationIdOf`): the peer's key,
+   *  or the id of a room. */
   conversationId: string;
   /** sender ∪ p tags, de-duplicated. */
   participants: string[];
@@ -109,23 +111,17 @@ function lastTagValue(tags: string[][], name: string): string | undefined {
 }
 
 /**
- * The conversation a rumor belongs to, from the receiver's point of view:
- * the explicit `g` room id, else the sorted participant key for 3+
- * participants, else the peer's pubkey (1:1; a note-to-self resolves to
- * my own pubkey).
+ * The conversation a rumor belongs to, as far as the rumor alone tells: the
+ * place `placeDM` gives it when no room and nobody's key is known. An app that
+ * keeps rooms asks `placeDM` with what it knows.
  */
 export function conversationIdOf(
   dm: Pick<UnwrappedDM, "sender" | "tags">,
   myPubkey: string,
 ): { conversationId: string; participants: string[]; isRoom: boolean } {
-  const participants = participantsOf(dm);
-  const g = tagValue(dm.tags, "g");
-  if (g) return { conversationId: g, participants, isRoom: true };
-  if (participants.length >= 3) {
-    return { conversationId: roomKeyFromParticipants(participants), participants, isRoom: true };
-  }
-  const peer = participants.find((p) => p !== myPubkey) ?? myPubkey;
-  return { conversationId: peer, participants, isRoom: false };
+  // The date counts only where a room is known.
+  const place = placeDM(addressOf({ ...dm, createdAt: 0 }, myPubkey), {}, () => false);
+  return { conversationId: place.id, participants: participantsOf(dm), isRoom: place.kind === "room" };
 }
 
 function isControlType(v: string | undefined): v is DMControlType {

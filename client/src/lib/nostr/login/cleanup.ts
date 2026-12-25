@@ -33,7 +33,7 @@ import { abandonMediaSessions } from "../../webrtc/mediaSession";
 import { forgetDrafts } from "../../../features/drafts/messageDrafts";
 import { forgetRetained } from "../../../hooks/useRetainedState";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
-import { loginState, stopListeners } from "./state";
+import { loginFinished, loginState, stopListeners } from "./state";
 import { closeSignerIfRemote } from "./signerSession";
 
 // Teardown: performCleanup (account switch) and performLogout. The order of
@@ -86,6 +86,8 @@ export function performCleanup(): void {
 
 /** Full logout: stop listeners, close subscriptions, clear caches, reset store */
 export async function performLogout(): Promise<void> {
+  await loginFinished();
+
   // 0. End any call / voice channel while the signer is still active.
   await endMediaSessionsForAccountChange();
 

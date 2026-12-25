@@ -18,6 +18,7 @@ import { forgetRetained } from "../../../hooks/useRetainedState";
 import { performLogin } from "./performLogin";
 import { performCleanup, performLogout, tidyCache } from "./cleanup";
 import { loadNip46Connection, type Nip46Connection } from "./signerSession";
+import { loginFinished } from "./state";
 import type { MultiAccountSession } from "./sessionStore";
 
 // Accounts: switching, adding (import / generate / bunker) and removing.
@@ -33,6 +34,7 @@ async function forgetAccount(pubkey: string): Promise<void> {
 
 /** Switch to a different stored account */
 export async function switchAccount(targetPubkey: string): Promise<void> {
+  await loginFinished();
   const session = await getUserState<MultiAccountSession>("session");
   if (!session) throw new Error("No session found");
   const account = session.accounts.find((a) => a.pubkey === targetPubkey);
@@ -174,6 +176,7 @@ async function logInAs(type: "tauri", pubkey: string, isNewKey = false): Promise
  * still up to say why. It used to go up first, and the reason was never seen.
  */
 async function changeToNewAccount<K>(takeKey: () => Promise<K>, login: (key: K) => Promise<void>): Promise<void> {
+  await loginFinished();
   await endMediaSessionsForAccountChange();
   const key = await takeKey();
   store.dispatch(setSwitchingAccount(true));
@@ -195,6 +198,7 @@ async function changeToNewAccount<K>(takeKey: () => Promise<K>, login: (key: K) 
  * Security › Delete Key (see `features/identity/removeKeysOnLogout.ts`).
  */
 export async function removeAccount(pubkeyToRemove: string): Promise<void> {
+  await loginFinished();
   const session = await getUserState<MultiAccountSession>("session");
   if (!session) return;
 

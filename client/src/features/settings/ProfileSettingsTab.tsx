@@ -1,22 +1,15 @@
-import { useState, useRef, useEffect, useId } from "react";
+import { useState, useRef, useId } from "react";
 import { Button } from "../../components/ui/Button";
 import { Spinner } from "../../components/ui/Spinner";
 import { ImageUpload } from "../../components/ui/ImageUpload";
-import { useAppSelector } from "../../store/hooks";
-import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
-import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { ProfileDisplaySection } from "./ProfileDisplaySection";
 import { ListeningSection } from "@/features/status/ListeningSection";
-import type { Kind0Profile } from "../../types/profile";
-import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
-import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
+import { sanitizeNip05Username } from "../../lib/nip05Utils";
 import { Nip05DomainChoice } from "../profile/Nip05DomainChoice";
-import {
-  profileToForm,
-  syncProfileForm,
-  type ProfileFormField,
-} from "../profile/profileFormSync";
+import { ProfileFormNotice } from "../profile/ProfileFormNotice";
+import type { ProfileFormField } from "../profile/profileFormSync";
+import { useProfileForm } from "../profile/useProfileForm";
 
 const FIELDS: { key: ProfileFormField; label: string }[] = [
   { key: "name", label: "Username" },
@@ -28,81 +21,14 @@ const FIELDS: { key: ProfileFormField; label: string }[] = [
 ];
 
 export function ProfileSettingsTab() {
-  const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const existingProfile = useAppSelector((s) => s.identity.profile);
-  const profileCreatedAt = useAppSelector((s) => s.identity.profileCreatedAt);
-  const profileChecked = useAppSelector((s) => s.identity.profileChecked);
-
-  const [form, setForm] = useState<Kind0Profile>(() => profileToForm(existingProfile));
+  const { form, updateField, save, saving, notice, isLoaded, nip05Domains } = useProfileForm();
   const fieldId = useId();
-
-  // Re-sync the form when the profile loads/updates from relays AFTER mount.
-  // useState's initializer only runs on first render, so without this the form
-  // captures an empty snapshot on a cold login (no IDB cache yet) and the user's
-  // real nip05/lud16/etc. never appear. syncProfileForm only fills fields the
-  // user hasn't edited (see profileFormSync for the wipe-prevention rationale).
-  //
-  // NOTE: `syncedAt` is a monotonic high-water mark, which is only safe because
-  // AuthGate unmounts this component on logout/account-switch (App.tsx), so it
-  // resets per account. If that ever changes (route keep-alive), key this
-  // component on `pubkey` so it remounts per account.
-  const touched = useRef<Set<ProfileFormField>>(new Set());
-  const [syncedAt, setSyncedAt] = useState(0);
-  useEffect(() => {
-    if (!existingProfile || profileCreatedAt <= syncedAt) return;
-    setForm((prev) => syncProfileForm(prev, existingProfile, touched.current));
-    setSyncedAt(profileCreatedAt);
-  }, [existingProfile, profileCreatedAt, syncedAt]);
 
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 200);
-  const [saving, setSaving] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [bannerUploading, setBannerUploading] = useState(false);
   const uploading = avatarUploading || bannerUploading;
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
-  // The domains this server serves NIP-05 names on (thewired.app until it answers).
-  const nip05Domains = useNip05Domains();
-
-  const updateField = (field: ProfileFormField, value: string) => {
-    touched.current.add(field);
-    setForm((prev) => ({
-      ...prev,
-      [field]: field === "nip05" ? sanitizeNip05Input(value) : value,
-    }));
-    setSuccess(false);
-  };
-
-  const handleSave = async () => {
-    if (!pubkey) return;
-    setSaving(true);
-    setError(null);
-    setSuccess(false);
-
-    try {
-      // Claim the name on the backend when the address is on one of its
-      // domains (thewired.app or soot.win; one name covers both).
-      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
-      if (claimError) {
-        setError(claimError);
-        setSaving(false);
-        return;
-      }
-
-      // Merge over the last-known profile so fields the form doesn't model
-      // (lud06, custom keys) are preserved instead of wiped on republish.
-      const unsigned = buildProfileEvent(pubkey, form, existingProfile ?? undefined);
-      await signAndPublish(unsigned);
-      // Reset the edit-tracking baseline so the echoed kind:0 re-syncs cleanly.
-      touched.current = new Set();
-      setSuccess(true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save profile");
-    } finally {
-      setSaving(false);
-    }
-  };
 
   return (
     <div className="mx-auto w-full max-w-lg space-y-4">
@@ -167,16 +93,13 @@ export function ProfileSettingsTab() {
         ))}
       </div>
 
-      {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
-      {success && (
-        <p className="mt-3 text-xs text-green-400">Profile saved!</p>
-      )}
+      <ProfileFormNotice notice={notice} />
 
       <div className="mt-4 flex items-center justify-end gap-3">
-        {!profileChecked && (
+        {!isLoaded && (
           <span className="text-xs text-muted">Loading your current profile…</span>
         )}
-        <Button onClick={handleSave} disabled={saving || uploading || !profileChecked}>
+        <Button onClick={() => void save()} disabled={saving || uploading}>
           {saving ? <Spinner size="sm" /> : uploading ? "Uploading…" : "Save Profile"}
         </Button>
       </div>

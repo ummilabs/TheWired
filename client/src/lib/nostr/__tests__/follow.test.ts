@@ -427,7 +427,7 @@ describe("the follow that comes with a new friend, which nobody clicked", () => 
   });
 
   it("an older removal does not stop it: they are friends again since", async () => {
-    store.dispatch(applyRemoveWrap({ pubkey: ANA, createdAt: 50 }));
+    store.dispatch(applyRemoveWrap({ pubkey: ANA, createdAt: 50, wrapId: "removal" }));
     put("well", ...EVERY_RELAY);
     expect(await settled(followUser(ANA, { keepTrying: true }))).toBe(true);
     expect(shown()).toEqual([ANA]);

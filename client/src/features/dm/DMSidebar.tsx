@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, memo } from "react";
 import { MessageCircle, Users, X, SquarePen, Search, Pin, VolumeX, Archive, ChevronRight } from "lucide-react";
-import { isConversationFlagged } from "@/store/slices/dmSlice";
+import { isConversationFlagged, roomTitle } from "@/store/slices/dmSlice";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
 import { Nip05Handle } from "@/features/profile/Nip05Handle";
@@ -11,6 +11,7 @@ import { useFriends } from "./useFriends";
 import { useAppSelector } from "@/store/hooks";
 import { selectPendingIncomingRequests } from "./dmSelectors";
 import { acceptFriendRequestAction, declineFriendRequestAction } from "@/lib/nostr/friendRequest";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { DMConversationContextMenu } from "./DMConversationContextMenu";
 import { NewDMModal } from "./NewDMModal";
 import { getDisplayName } from "./dmUtils";
@@ -263,7 +264,10 @@ export function DMSidebar({ activePartner, onSelectContact }: DMSidebarProps) {
                   key={pk}
                   pubkey={pk}
                   isActive={activePartner === pk}
-                  onClick={() => onSelectContact(pk)}
+                  onClick={() => {
+                    notePerson(pk);
+                    onSelectContact(pk);
+                  }}
                 />
               ))
             )}
@@ -299,9 +303,7 @@ const DMContactItem = memo(function DMContactItem({
 }) {
   const isRoom = !!contact.isRoom;
   const { profile } = useProfile(isRoom ? null : contact.pubkey);
-  const displayName = isRoom
-    ? contact.subject || `Room · ${contact.participants?.length ?? 0} people`
-    : getDisplayName(profile, contact.pubkey);
+  const displayName = isRoom ? roomTitle(contact) : getDisplayName(profile, contact.pubkey);
   const timeAgo = useRelativeTime(contact.lastMessageAt);
   const preview = useLastMessagePreview(contact);
 

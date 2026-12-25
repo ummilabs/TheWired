@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
-import { useActiveAccount, useRetainedState } from "@/hooks/useRetainedState";
+import { moveRetained, useActiveAccount, useRetainedState } from "@/hooks/useRetainedState";
 import type { GifItem } from "@/types/emoji";
 
 /**
@@ -28,6 +28,7 @@ const drafts = new Map<string, MessageDraft>();
 const leaving = new Set<{ key: string; no: number; draft: MessageDraft }>();
 let handedOver = 0;
 const forgotten = new Set<string>();
+const moved = new Map<string, string>();
 const listeners = new Set<(key: string) => void>();
 
 /** Also the key of the draft's row in `user_state`, which a logout clears. */
@@ -90,6 +91,22 @@ export function forgetDrafts(under = ""): void {
   for (const key of draftKeys()) if (isUnder(key, under)) putDraft(key, EMPTY);
 }
 
+/** A room goes on under another id. What is being written, attached, answered
+ *  or edited there goes along. To be called before the store moves the room: a
+ *  view that is open reads it all again under the new id. */
+export function moveDrafts(account: string | null, from: string, to: string): void {
+  if (from === to) return;
+  const [old, key] = [draftKey(account, from), draftKey(account, to)];
+  moved.set(old, key);
+  for (const message of leaving) if (message.key === old) message.key = key;
+  if (!isEmptyDraft(draftAt(old))) putDraftInFront(key, draftAt(old));
+  putDraft(old, EMPTY);
+  moveRetained(account, from, to);
+}
+
+/** Where a draft belongs that is read from the disk now. */
+export const placeOfSaved = (key: string): string => moved.get(key) ?? key;
+
 /** Whether what the disk still has at `key` was forgotten before it was read. */
 export const isForgotten = (key: string): boolean => [...forgotten].some((under) => isUnder(key, under));
 
@@ -128,8 +145,8 @@ export function useComposer(
       leaving.add(message);
       putDraft(key, EMPTY);
       void sent.then(
-        () => leaving.delete(message) && putDraft(key, draftAt(key)),
-        () => leaving.delete(message) && putDraftInFront(key, draft, message.no),
+        () => leaving.delete(message) && putDraft(message.key, draftAt(message.key)),
+        () => leaving.delete(message) && putDraftInFront(message.key, draft, message.no),
       );
     },
   };

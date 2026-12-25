@@ -1,14 +1,9 @@
 import { store } from "../../../store";
-import {
-  login,
-  setProfile,
-  markProfileChecked,
-} from "../../../store/slices/identitySlice";
+import { login } from "../../../store/slices/identitySlice";
 import type { SignerType } from "../../../store/slices/identitySlice";
 import { relayManager } from "../relayManager";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { getUserState, saveUserState } from "../../db/userStateStore";
-import { getProfile } from "../../db/profileStore";
 import { loadEnabledFeatures } from "../../../features/settings/featuresPersistence";
 import { setEnabledFeatures } from "../../../store/slices/featuresSlice";
 import { loadFeedPrefs } from "../../../features/friends/feedPrefsPersistence";
@@ -21,6 +16,7 @@ import { withoutTurnedOff } from "../relayList";
 import { loadDMState, startDMPersistence } from "../../../features/dm/dmPersistence";
 import { loadDMReadState, startDMReadStateSync } from "../../../features/dm/dmReadState";
 import { loadFriendRequestState, startFriendRequestPersistence } from "../friendRequestPersistence";
+import { settleSavedRooms } from "../dmPlacement";
 import { loadNotificationState, startNotificationPersistence } from "../../../features/notifications/notificationPersistence";
 import { startBackgroundChatSubs } from "../groupSubscriptions";
 import { publishOutbox } from "../publishOutbox";
@@ -34,10 +30,10 @@ import { loadOnboardingState } from "../../../features/onboarding/onboardingPers
 import { createLogger, shortKey } from "../../debug/logger";
 import { hydrateMediaPrefs, fetchMediaPrefs } from "../../media/mediaPrefs";
 import { ensureMediaGrant } from "../../media/mediaGrant";
-import { loginState, startListener } from "./state";
+import { loginState, runLogin, startListener } from "./state";
 import { createSessionSigner, saveNip46Connection, type Nip46Connection } from "./signerSession";
 import { wireRelayStatusBridge } from "./relayBridge";
-import { ingestOwnProfileEvent, subscribeUserData, hydrateCachedUserLists } from "./userData";
+import { hydrateCachedUserLists, ownProfileAnswered, showKeptProfile, subscribeUserData, takeOwnProfile } from "./userData";
 import { subscribeRelayList, subscribeDMRelayList } from "./relayBootstrap";
 import { loadAndReconcileSpaces } from "./spaces";
 import { hydrateMusicFromCache, subscribeMusic } from "./music";
@@ -49,7 +45,6 @@ import { persistSessionAccount } from "./sessionStore";
 // each step's work lives in the module it is imported from.
 
 const startupLog = createLogger("startup");
-const idLog = createLogger("identity");
 
 /**
  * Full login flow.
@@ -57,7 +52,17 @@ const idLog = createLogger("identity");
  * @param knownPubkey - skip getPublicKey() call if we already know the pubkey
  *                      (avoids extra keychain reads on macOS)
  */
-export async function performLogin(
+export function performLogin(
+  signerTypeOverride?: "nip07" | "tauri" | "nip46",
+  knownPubkey?: string,
+  nip46Connect?: Nip46Connection,
+): Promise<void> {
+  return runLogin((isLeft) => logIn(isLeft, signerTypeOverride, knownPubkey, nip46Connect));
+}
+
+/** `isLeft`: the person has left the account again (see `runLogin`). */
+async function logIn(
+  isLeft: () => boolean,
   signerTypeOverride?: "nip07" | "tauri" | "nip46",
   knownPubkey?: string,
   nip46Connect?: Nip46Connection,
@@ -89,30 +94,13 @@ export async function performLogin(
         : "tauri_keystore";
   store.dispatch(login({ pubkey, signerType: storeSignerType }));
 
-  // Fix #5: hydrate the logged-in user's own profile from IndexedDB immediately,
-  // so their name (ProfileCard, composer, etc.) renders instead of a hash while the
-  // kind:0 relay subscription below is still in flight. `identity.profile` was
-  // previously ONLY ever set from that relay event — never from cache — so on every
-  // cold start the user's own name was a hash for as long as the relay round-trip took
-  // (worse in prod, where there's no local relay). createdAt comes from the stored
-  // event, so a fresher relay kind:0 still wins via setProfile's freshness guard.
-  getProfile(pubkey)
-    .then((stored) => {
-      if (!stored) {
-        idLog.debug(`own profile not in IDB cache — name shows hash until own kind:0 arrives`);
-        return;
-      }
-      if (store.getState().identity.profile) return; // relay already populated it
-      idLog.info(
-        `hydrated own profile from IDB → "${stored.display_name || stored.name || "unnamed"}" (instant, before relay round-trip)`,
-      );
-      store.dispatch(setProfile({ profile: stored, createdAt: stored.created_at ?? 0 }));
-    })
-    .catch(() => {/* best-effort */});
+  // Their name shows before the first relay has answered, not a piece of the key.
+  void showKeptProfile(pubkey);
 
   // Persist the bunker connection (ephemeral key + URI) so we can reconnect on restart.
   if (signerType === "nip46" && nip46Connect) {
     await saveNip46Connection(pubkey, nip46Connect);
+    if (isLeft()) return;
   }
 
   // Replay NIP-42 AUTH on any relay that connected (and challenged) before the
@@ -142,8 +130,8 @@ export async function performLogin(
   relayManager.subscribe({
     filters: [{ kinds: [EVENT_KINDS.METADATA], authors: [pubkey], limit: 1 }],
     relayUrls: PROFILE_RELAYS,
-    onEvent: (event) => ingestOwnProfileEvent(event, pubkey),
-    onEOSE: () => store.dispatch(markProfileChecked()),
+    onEvent: (event) => void takeOwnProfile(pubkey, event),
+    onEOSE: () => void ownProfileAnswered(pubkey),
   });
 
   // Step 7b: Load spaces + last-channel cache from IndexedDB
@@ -163,6 +151,7 @@ export async function performLogin(
 
   // Step 7b (continued): the joined spaces
   const savedSpaces = await loadAndReconcileSpaces();
+  if (isLeft()) return;
 
   // Step 7c + 7d: music events and the music library, from IndexedDB
   await hydrateMusicFromCache(pubkey);
@@ -184,6 +173,7 @@ export async function performLogin(
       store.dispatch(restoreDeletedMessageIds(deletedIds));
     }
   }
+  if (isLeft()) return;
 
   // Step 7f: Load persisted DMs from IndexedDB BEFORE subscribing to relays.
   // This populates processedWrapIds so relay echoes are deduped and
@@ -205,6 +195,9 @@ export async function performLogin(
   // Step 7f-b: Load persisted friend requests from IndexedDB
   await loadFriendRequestState();
   startListener("friendRequests", startFriendRequestPersistence);
+  // Whose keys are known has been loaded: rooms that an earlier version saved
+  // are sorted by the rules now, before new messages arrive.
+  await settleSavedRooms();
 
   // Step 7f-c: Notification state already loaded in step 7d-b (before relay subs).
 
@@ -263,6 +256,7 @@ export async function performLogin(
   }
 
   // Step 8: Persist multi-account session
+  if (isLeft()) return;
   await persistSessionAccount(pubkey, storeSignerType);
 
   // Step 9: Check onboarding state and trigger wizard for new users

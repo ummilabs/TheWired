@@ -884,6 +884,11 @@ export class RelayConnection {
     return this.reqSent.has(subId);
   }
 
+  /** True while this sub's REQ is open at the relay. */
+  isReqOpen(subId: string): boolean {
+    return this.onWire.has(subId);
+  }
+
   /** Tracked subscriptions this relay has never answered with EOSE. */
   getUnansweredSubscriptionIds(): string[] {
     return [...this.subscriptions.keys()].filter((id) => !this.eoseReceived.has(id));

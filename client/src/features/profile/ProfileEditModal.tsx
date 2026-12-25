@@ -1,91 +1,31 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef } from "react";
 import { X } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Modal, ModalTitle } from "../../components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { Spinner } from "../../components/ui/Spinner";
 import { ImageUpload } from "../../components/ui/ImageUpload";
-import { useAppSelector } from "../../store/hooks";
-import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
-import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
-import type { Kind0Profile } from "../../types/profile";
-import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
-import { claimNip05ForSave, useNip05Domains } from "./nip05Claim";
+import { sanitizeNip05Username } from "../../lib/nip05Utils";
 import { Nip05DomainChoice } from "./Nip05DomainChoice";
-import {
-  profileToForm,
-  syncProfileForm,
-  type ProfileFormField,
-} from "./profileFormSync";
+import { ProfileFormNotice } from "./ProfileFormNotice";
+import { useProfileForm } from "./useProfileForm";
 
 interface ProfileEditModalProps {
   onClose: () => void;
 }
 
 function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
-  const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const existingProfile = useAppSelector((s) => s.identity.profile);
-  const profileCreatedAt = useAppSelector((s) => s.identity.profileCreatedAt);
-  const profileChecked = useAppSelector((s) => s.identity.profileChecked);
-
-  const [form, setForm] = useState<Kind0Profile>(() => profileToForm(existingProfile));
-
-  // Re-sync if the profile arrives/updates after mount (cold-login race). Only
-  // fields the user hasn't edited are filled, so a half-edited form still picks
-  // up the rest of the real profile rather than publishing those fields as empty
-  // on save. See profileFormSync + ProfileSettingsTab for the full rationale.
-  const touched = useRef<Set<ProfileFormField>>(new Set());
-  const [syncedAt, setSyncedAt] = useState(0);
-  useEffect(() => {
-    if (!existingProfile || profileCreatedAt <= syncedAt) return;
-    setForm((prev) => syncProfileForm(prev, existingProfile, touched.current));
-    setSyncedAt(profileCreatedAt);
-  }, [existingProfile, profileCreatedAt, syncedAt]);
+  const { form, updateField, save, saving, notice, isLoaded, nip05Domains } = useProfileForm();
 
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 200);
-  const [saving, setSaving] = useState(false);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [bannerUploading, setBannerUploading] = useState(false);
   const uploading = avatarUploading || bannerUploading;
-  const [error, setError] = useState<string | null>(null);
-  // The domains this server serves NIP-05 names on (thewired.app until it answers).
-  const nip05Domains = useNip05Domains();
 
   const handleSave = async () => {
-    if (!pubkey) return;
-    setSaving(true);
-    setError(null);
-
-    try {
-      // Claim the name on the backend when the address is on one of its
-      // domains (thewired.app or soot.win; one name covers both) — an
-      // unclaimed name there never verifies.
-      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
-      if (claimError) {
-        setError(claimError);
-        return;
-      }
-
-      // Merge over the last-known profile so unmodeled fields (lud06, custom
-      // keys) survive the republish instead of being wiped.
-      const unsigned = buildProfileEvent(pubkey, form, existingProfile ?? undefined);
-      await signAndPublish(unsigned);
-      onClose();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save profile");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const updateField = (field: ProfileFormField, value: string) => {
-    touched.current.add(field);
-    setForm((prev) => ({
-      ...prev,
-      [field]: field === "nip05" ? sanitizeNip05Input(value) : value,
-    }));
+    if ((await save()) === "saved") onClose();
   };
 
   return (
@@ -161,18 +101,16 @@ function ProfileEditModalInner({ onClose }: ProfileEditModalProps) {
           ))}
         </div>
 
-        {error && (
-          <p className="mt-3 text-xs text-red-400">{error}</p>
-        )}
+        <ProfileFormNotice notice={notice} />
 
         <div className="mt-4 flex items-center justify-end gap-2">
-          {!profileChecked && (
+          {!isLoaded && (
             <span className="mr-auto text-xs text-muted">Loading current profile…</span>
           )}
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={handleSave} disabled={saving || uploading || !profileChecked}>
+          <Button onClick={handleSave} disabled={saving || uploading}>
             {saving ? <Spinner size="sm" /> : uploading ? "Uploading…" : "Save"}
           </Button>
         </div>

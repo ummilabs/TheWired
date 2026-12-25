@@ -11,6 +11,7 @@ import { useDMContacts, useLastMessagePreview } from "./useDMContacts";
 import { useFriends } from "./useFriends";
 import { useAppSelector } from "@/store/hooks";
 import { getDisplayName } from "./dmUtils";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import type { Kind0Profile } from "@/types/profile";
 import type { DMContact } from "@/store/slices/dmSlice";
 
@@ -40,7 +41,7 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
 
   // Collect unique space member pubkeys the user might know
   const spacePeople = useMemo(() => {
-    const contactSet = new Set(contacts.map((c) => c.pubkey));
+    const contactSet = new Set(contacts.filter((c) => !c.isRoom).map((c) => c.pubkey));
     const friendSet = new Set(friends);
     const seen = new Set<string>();
     const people: string[] = [];
@@ -86,6 +87,7 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
       setPicked((prev) => (prev.includes(pubkey) ? prev.filter((p) => p !== pubkey) : prev.length >= 9 ? prev : [...prev, pubkey]));
       return;
     }
+    notePerson(pubkey);
     onSelect(pubkey);
     onClose();
   };

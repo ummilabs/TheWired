@@ -2,6 +2,7 @@ import { createContext, useContext, useRef, useState, useCallback, useMemo, type
 import { useNavigate } from "react-router-dom";
 import { UserPopoverCard } from "./UserPopoverCard";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 
 interface UserPopoverState {
   pubkey: string;
@@ -43,6 +44,7 @@ export function UserPopoverProvider({ children }: { children: ReactNode }) {
 
   const handleMessage = useCallback(
     (pubkey: string) => {
+      notePerson(pubkey);
       navigate(`/dm/${pubkey}`);
     },
     [navigate],

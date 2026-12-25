@@ -77,6 +77,35 @@ describe("dmSlice", () => {
     expect(msgs[1].createdAt).toBe(2000);
   });
 
+  describe.each(["rumorId", "wrapId"])("a reply of the same second that names the %s", (id) => {
+    const file = makeMessage({ content: "file", wrapId: "w-file", rumorId: "r-file" });
+    const caption = makeMessage({ content: "caption", wrapId: "w-caption", rumorId: "r-caption", replyToWrapId: file[id as "wrapId"] });
+    const other = makeMessage({ content: "other", wrapId: "w-other", rumorId: "r-other" });
+    it.each([
+      [[file, caption, other], "file caption other"],
+      [[file, other, caption], "file other caption"],
+      [[caption, file, other], "file caption other"],
+      [[caption, other, file], "file caption other"],
+      [[other, file, caption], "other file caption"],
+      [[other, caption, file], "other file caption"],
+    ])("stands below what it answers, whichever came first (%#)", (arrived, shown) => {
+      const store = createTestStore();
+      for (const message of arrived) store.dispatch(addDMMessage({ partnerPubkey: PARTNER_PK, message: message as any, myPubkey: MY_PK }));
+      const { messages, contacts } = store.getState().dm;
+      expect(messages[PARTNER_PK].map((m) => m.content).join(" ")).toBe(shown);
+      expect(contacts[0].lastMessagePreview).toBe(shown.split(" ")[2]);
+    });
+  });
+
+  it("a reply of an earlier second stays where its date puts it", () => {
+    const store = createTestStore();
+    const said = (content: string, createdAt: number, over = {}) =>
+      store.dispatch(addDMMessage({ partnerPubkey: PARTNER_PK, message: makeMessage({ content, createdAt, wrapId: `w-${content}`, ...over }) as any, myPubkey: MY_PK }));
+    said("reply", 999, { replyToWrapId: "w-hello" });
+    said("hello", 1000);
+    expect(store.getState().dm.messages[PARTNER_PK].map((m) => m.content)).toEqual(["reply", "hello"]);
+  });
+
   it("increments unread for incoming messages when not viewing conversation", () => {
     const store = createTestStore();
     store.dispatch(
@@ -160,7 +189,7 @@ describe("dmSlice", () => {
 
   it.each([
     ["a chat", undefined],
-    ["a room", { participants: [MY_PK, PARTNER_PK, "c".repeat(64)] }],
+    ["a room", { names: [PARTNER_PK, "c".repeat(64)] }],
   ])("in %s, a message of my own says nothing about what I have seen", (_kind, room) => {
     const store = createTestStore();
     store.dispatch(login({ pubkey: MY_PK, signerType: null }));

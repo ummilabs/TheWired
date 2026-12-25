@@ -16,7 +16,7 @@ vi.mock("@/lib/nostr/dmSignals", () => ({
 
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
 import { store, resetAll } from "@/store";
-import { login, setMuteList } from "@/store/slices/identitySlice";
+import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { addDMMessage } from "@/store/slices/dmSlice";
 
 const WS = "wss://relay.example";
@@ -78,6 +78,7 @@ beforeEach(() => {
   mockUnwrap.mockReset();
   mockQueueDelivered.mockReset();
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+  store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
   store.dispatch(
     addDMMessage({
       partnerPubkey: PARTNER,
@@ -195,13 +196,20 @@ describe("wire v1 routing through the pipeline", () => {
     const roomId = [ME, PARTNER, THIRD].sort().join(",");
     const room = store.getState().dm.contacts.find((c) => c.pubkey === roomId);
     expect(room?.isRoom).toBe(true);
-    expect([...(room?.participants ?? [])].sort()).toEqual([ME, PARTNER, THIRD].sort());
+    expect([...(room?.participants ?? [])].sort()).toEqual([PARTNER, THIRD]);
     expect(store.getState().dm.messages[roomId]?.[0].content).toBe("hi all");
   });
 
-  it("an explicit g tag names the room and a subject titles it", async () => {
-    await deliver({ kind: 14, sender: PARTNER, content: "yo", tags: [["p", ME], ["p", THIRD], ["g", "room-xyz"], ["subject", "Weekend"]] });
-    const room = store.getState().dm.contacts.find((c) => c.pubkey === "room-xyz");
-    expect(room?.subject).toBe("Weekend");
+  it("a g tag of 64 hex characters names the room and a subject titles it", async () => {
+    const id = "7".repeat(64);
+    await deliver({ kind: 14, sender: PARTNER, content: "yo", tags: [["p", ME], ["p", THIRD], ["g", id], ["subject", "Weekend"]] });
+    const room = () => store.getState().dm.contacts.find((c) => c.pubkey === id);
+    // A message that opens a room waits until the backlog has been read.
+    await vi.waitFor(() => expect(room()).toMatchObject({ isRoom: true, subject: "Weekend" }));
+  });
+
+  it("any other g tag is ignored: the room is the one of its people", async () => {
+    await deliver({ kind: 14, sender: PARTNER, content: "yo", tags: [["p", ME], ["p", THIRD], ["g", "room-xyz"]] });
+    expect(store.getState().dm.contacts.filter((c) => c.isRoom).map((c) => c.pubkey)).toEqual([[ME, PARTNER, THIRD].sort().join(",")]);
   });
 });

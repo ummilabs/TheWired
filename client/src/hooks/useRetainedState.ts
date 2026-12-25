@@ -1,7 +1,7 @@
 import {
-  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -36,6 +36,22 @@ export function peekRetained<T>(account: string | null, key: string): T | undefi
 export function retain(account: string | null, key: string, value: unknown): void {
   if (value === undefined) retained.delete(slotOf(account, key));
   else retained.set(slotOf(account, key), { value });
+}
+
+/** Where a slot has gone, for each move so far. */
+const moves: ((slot: string) => string)[] = [];
+
+/** What was left under a key that ends with `from` is under `to` from now on,
+ *  and so is what comes late for it: from a send or an upload still running. */
+export function moveRetained(account: string | null, from: string, to: string): void {
+  const move = (slot: string) =>
+    slot.startsWith(slotOf(account, "")) && slot.endsWith(`:${from}`) ? slot.slice(0, -from.length) + to : slot;
+  moves.push(move);
+  for (const slot of [...retained.keys()]) {
+    if (move(slot) === slot) continue;
+    retained.set(move(slot), retained.get(slot)!);
+    retained.delete(slot);
+  }
 }
 
 /** Forget what an account that logged out left or, without one, everything. */
@@ -99,25 +115,27 @@ export function useRetainedState<T>(key: string | null, initial: T): [T, Dispatc
     };
   }, []);
 
-  const set = useCallback<Dispatch<SetStateAction<T>>>(
-    (next) => {
+  const set = useMemo<Dispatch<SetStateAction<T>>>(() => {
+    const movesBefore = moves.length;
+    return (next) => {
+      // Only a move since then: after one, the key can be used for something else.
+      const at = slot && moves.slice(movesBefore).reduce((now, move) => move(now), slot);
       const keep = (current: T) => {
         const resolved = typeof next === "function" ? (next as (p: T) => T)(current) : next;
-        if (slot !== null) {
-          if (Object.is(resolved, first)) retained.delete(slot);
-          else retained.set(slot, { value: resolved });
+        if (at !== null) {
+          if (Object.is(resolved, first)) retained.delete(at);
+          else retained.set(at, { value: resolved });
         }
-        return { slot, value: resolved };
+        return { slot: at, value: resolved };
       };
-      if (!gone.current) setState((prev) => keep(prev.slot === slot ? prev.value : read(slot, first)));
+      if (!gone.current) setState((prev) => keep(prev.slot === at ? prev.value : read(at, first)));
       // React drops the updates of a component that is gone. One that comes
       // late (a send that failed after its view was left) goes to the view that
       // has been opened again since, or else is kept until one is.
-      else if (slot !== null && showing.has(slot)) for (const show of showing.get(slot)!) (show as typeof set)(next);
-      else keep(read(slot, first));
-    },
-    [slot, first],
-  );
+      else if (at !== null && showing.has(at)) for (const show of showing.get(at)!) (show as typeof set)(next);
+      else keep(read(at, first));
+    };
+  }, [slot, first]);
 
   useEffect(() => {
     if (slot === null) return;

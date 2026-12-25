@@ -1,3 +1,5 @@
+import { schnorr } from "@noble/curves/secp256k1";
+import { bytesToHex, randomBytes } from "@noble/hashes/utils";
 import {
   buildRumor,
   createGiftWrappedDM,
@@ -87,10 +89,31 @@ export async function buildGroupRumor(
   return buildRumor(myPubkey, others[0], content, extraTags, { kind: opts?.kind, createdAt: opts?.createdAt });
 }
 
+/** Can anything be encrypted to this name? Half of all 64-hex strings are no
+ *  point on the curve, so nobody has the key. */
+function isKey(name: string): boolean {
+  try {
+    schnorr.utils.lift_x(BigInt(`0x${name}`));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The id of a new room: 32 random bytes that are nobody's key, so that nobody
+ *  can take the room for a person. */
+export function newRoomId(): string {
+  for (;;) {
+    const id = bytesToHex(randomBytes(32));
+    if (!isKey(id)) return id;
+  }
+}
+
 /**
  * Create the full set of gift wraps for one group message: one wrap per
  * recipient plus a self-wrap, all sealing the SAME rumor. The caller publishes
- * each wrap to that participant's DM inbox relays.
+ * each wrap to that participant's DM inbox relays. A name that is nobody's key
+ * stays among the `p` tags and gets no wrap.
  */
 export async function createGroupMessageWraps(
   ctx: GiftWrapContext,
@@ -122,7 +145,7 @@ export async function createGroupMessageWraps(
       : undefined;
 
   const wraps: GroupWrap[] = [];
-  for (const recipient of others) {
+  for (const recipient of others.filter(isKey)) {
     const { wrap } = await createGiftWrappedDM(ctx, content, recipient, undefined, rumor, wrapOpts);
     wraps.push({ to: recipient, wrap });
   }
@@ -150,7 +173,9 @@ export function isGroupDM(unwrapped: RumorView): boolean {
   return participantsOf(unwrapped).length >= 3;
 }
 
-/** Resolve the room id of a received message (explicit `g` tag or derived). */
+/** The room id the tags of a message give (explicit `g` tag or derived). That
+ *  is what the sender says: which conversation the message belongs to is for
+ *  `placeDM` (nostr/dmConversation) to decide. */
 export function roomIdOf(unwrapped: RumorView): string {
   const g = unwrapped.tags.find((t) => t[0] === "g")?.[1];
   return g || roomKeyFromParticipants(participantsOf(unwrapped));
