@@ -1013,7 +1013,7 @@ describe("the account is switched meanwhile", () => {
   });
 });
 
-describe("rooms that an earlier version has saved", () => {
+describe("rooms that were saved before the rules", () => {
   let saved = 0;
   const said = (senderPubkey: string, content: string, ago = 100): DMMessage => {
     const id = `old${++saved}`;
@@ -1038,7 +1038,7 @@ describe("rooms that an earlier version has saved", () => {
   it.each<[string, DMMessage[], () => void]>([
     ["somebody I follow", [], () => store.dispatch(setFollowList({ follows: [LUNA], createdAt: 1 }))],
     ["somebody who wrote there", [said(LUNA, "from luna", 500)], () => {}],
-  ])("the chat with %s is one again, and other people's messages are in the chats with them", async (_who, theirs, know) => {
+  ])("a room under the key of %s is the chat with them, and what others wrote is in the chats with those", async (_who, theirs, know) => {
     const messages = [...theirs, said(ME, "mine", 400), said(MARCUS, "from marcus", 300), said(ZARA, "from zara", 200)];
     h.saved.clear();
     // The follow list is read before the messages are.
@@ -1120,7 +1120,7 @@ describe("rooms that an earlier version has saved", () => {
     expect(texts(MARCUS)).toEqual(["answer"]);
   });
 
-  it("our own list counts when somebody has gone back to that version for a while", async () => {
+  it("our own list counts, also after an earlier version was used for a while", async () => {
     await backlog({ from: MARCUS, to: [ME, ZARA], g: ROOM, text: "hi all", ago: 900 });
     flushPendingSave();
     const state = JSON.parse(h.saved.get("dm_state")!);

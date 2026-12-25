@@ -243,7 +243,7 @@ export function resetPlacement(): void {
   waitedForFollows = false;
 }
 
-// ── Rooms saved by an earlier version ────────────────────────────────────────
+// ── Rooms saved before the rules ─────────────────────────────────────────────
 
 /** Whom such a room keeps. Its list is the one its last message brought, so it
  *  counts when the author of that does: me, somebody I know, or somebody I have
@@ -267,10 +267,10 @@ function peopleOf(list: string[], messages: DMMessage[]): string[] {
 }
 
 /**
- * Sort by the rules what an earlier version has saved: its rooms once, and what
- * it put into ours when somebody went back to it for a while. Nothing is
- * deleted: a message that is not the room's goes to the chat with its sender,
- * and back when a message opens the room again.
+ * Sort by the rules the rooms that were saved before them, once, and whatever
+ * came into ours without them, after somebody went back to an earlier version
+ * for a while. Nothing is deleted: a message that is not the room's goes to the
+ * chat with its sender, and back when a message opens the room again.
  *
  * A room of this version whose id is known to be a person's by now is given
  * back here too: whom I follow, or whose profile is here.
