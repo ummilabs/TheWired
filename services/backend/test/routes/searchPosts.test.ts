@@ -69,3 +69,13 @@ describe("GET /search", () => {
     expect(searchEngine.index("events").searches[0].q).toHaveLength(200);
   });
 });
+
+it.each([
+  ["/search", ["events"]],
+  ["/search/people", ["profiles"]],
+  ["/search/music", ["tracks", "albums"]],
+])("%s takes a text that is cut off inside an emoji", async (path, indexes) => {
+  const res = await server.inject({ url: `${path}?q=${encodeURIComponent("a".repeat(199) + "🎧 and more")}` });
+  expect(res.statusCode).toBe(200);
+  for (const name of indexes) expect(searchEngine.index(name).searches[0].q).toMatch(/^a{199}.?$/u);
+});

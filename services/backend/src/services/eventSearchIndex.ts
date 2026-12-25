@@ -26,7 +26,7 @@ import {
   nowSeconds,
   parseAddress,
   passesCodeGate,
-  publicGateSql,
+  publicRowsSql,
   type AddressRef,
   type PublicEvent,
 } from "./publicEvents.js";
@@ -46,9 +46,7 @@ const accepted: Settle = (task) => task;
 async function readPublic(where: SQL): Promise<PublicEvent[]> {
   const now = nowSeconds();
   const rows = (await db.execute(
-    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
-        FROM relay.events e
-        WHERE ${where} AND ${publicGateSql(now)}`,
+    publicRowsSql(sql`SELECT * FROM relay.events e WHERE ${where}`, now),
   )) as unknown as PublicEvent[];
   return rows
     .map((row) => ({ ...row, created_at: Number(row.created_at) }))
@@ -68,8 +66,10 @@ export async function publicEventsById(ids: string[]): Promise<Map<string, Publi
  * Work on one address runs strictly in turn. Bringing a document up to date is
  * read-then-write, and the ingester does not wait for one event before it
  * starts the next: without this, a slow read of an old version could be
- * written after the new one. The ingester and the sweep share one process, so
- * a chain in memory is enough.
+ * written after the new one. The chain is in memory, so it holds within one
+ * process. With two at work (another backend, a script) the old read can still
+ * be written last: the article is then missing from search, which looks up the
+ * event a document names, until the next pass of the sweep.
  */
 const tails = new Map<string, Promise<unknown>>();
 
@@ -111,6 +111,22 @@ export async function syncAddressDocs(
     if (gone.length > 0) await settle(eventsIndex().deleteDocuments(gone));
     return { written: docs.length, removed: gone.length };
   });
+}
+
+/** Events written per step: an article can be long. */
+const WRITE_BATCH = 50;
+
+/** Write the documents of these stored events, as far as they are public. */
+export async function indexStoredEvents(ids: string[], settle: Settle = accepted): Promise<number> {
+  let written = 0;
+  for (let i = 0; i < ids.length; i += WRITE_BATCH) {
+    const events = [...(await publicEventsById(ids.slice(i, i + WRITE_BATCH))).values()];
+    const plain = events.filter((e) => searchAddressOf(e) === null);
+    if (plain.length > 0) await settle(eventsIndex().addDocuments(plain.map(buildEventSearchDoc)));
+    const addresses = events.map(searchAddressOf).filter((a): a is string => a !== null);
+    written += plain.length + (await syncAddressDocs(addresses, settle)).written;
+  }
+  return written;
 }
 
 /** Index an event our relay has just stored. A new version of an address may

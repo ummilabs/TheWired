@@ -4,7 +4,7 @@ import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { buildMusicSearchDoc } from "../lib/musicSearchDoc.js";
 import { isIndexableMusic } from "../lib/musicListing.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
-import { SEARCHABLE_KINDS, buildEventSearchDoc, isRetracted } from "../lib/eventSearchDoc.js";
+import { SEARCHABLE_KINDS } from "../lib/eventSearchDoc.js";
 
 /**
  * Platform suspensions (`suspend_pubkey`, App Store 1.2) as the backend sees
@@ -111,37 +111,32 @@ export const suspensionService = {
   /** Put `pubkey`'s public content back in search (suspension lifted). */
   async reindexSearchDocs(pubkey: string): Promise<void> {
     const ms = getMeilisearchClient();
-    const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
-    const rows = (await db.execute(
-      sql`SELECT id, pubkey, created_at, kind, tags, content
-          FROM relay.events
-          WHERE pubkey = ${pubkey} AND (kind IN (${kinds}) OR kind IN (31683, 33123))
-          ORDER BY created_at DESC
-          LIMIT ${REINDEX_LIMIT}`,
-    )) as unknown as Array<{
-      id: string;
-      pubkey: string;
-      created_at: number;
-      kind: number;
-      tags: string[][];
-      content: string;
-    }>;
-
-    const isPublic = (tags: string[][]) =>
-      !tags.some((t) => (t[0] === "h" || t[0] === "visibility") && !!t[1]);
-    const asEvent = (r: (typeof rows)[number]) => ({ ...r, created_at: Number(r.created_at) });
-    const events = rows
-      .filter((r) => SEARCHABLE_KINDS.includes(r.kind) && isPublic(r.tags) && !isRetracted(r))
-      .map((r) => buildEventSearchDoc(asEvent(r)));
-    const tracks = rows
-      .filter((r) => r.kind === 31683 && isIndexableMusic(r.tags))
-      .map((r) => buildMusicSearchDoc(asEvent(r), 31683));
-    const albums = rows
-      .filter((r) => r.kind === 33123 && isIndexableMusic(r.tags))
-      .map((r) => buildMusicSearchDoc(asEvent(r), 33123));
+    const newest = async <Row>(columns: string, kinds: readonly number[]) =>
+      (await db.execute(
+        sql`SELECT ${sql.raw(columns)} FROM relay.events
+            WHERE pubkey = ${pubkey} AND kind IN (${sql.raw(kinds.join(", "))})
+            ORDER BY created_at DESC
+            LIMIT ${REINDEX_LIMIT}`,
+      )) as unknown as Row[];
+    const posts = await newest<{ id: string }>("id", SEARCHABLE_KINDS);
+    const music = (
+      await newest<{
+        id: string;
+        pubkey: string;
+        created_at: number;
+        kind: number;
+        tags: string[][];
+        content: string;
+      }>("id, pubkey, created_at, kind, tags, content", [31683, 33123])
+    ).filter((r) => isIndexableMusic(r.tags));
+    const docs = (kind: 31683 | 33123) =>
+      music.filter((r) => r.kind === kind).map((r) => buildMusicSearchDoc({ ...r, created_at: Number(r.created_at) }, kind));
+    const [tracks, albums] = [docs(31683), docs(33123)];
 
     try {
-      if (events.length) await ms.index("events").addDocuments(events);
+      // Loaded here because it goes by this module for who is suspended.
+      const { indexStoredEvents } = await import("./eventSearchIndex.js");
+      await indexStoredEvents(posts.map((post) => post.id));
       if (tracks.length) await ms.index("tracks").addDocuments(tracks);
       if (albums.length) await ms.index("albums").addDocuments(albums);
     } catch (err) {

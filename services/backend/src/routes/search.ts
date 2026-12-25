@@ -4,8 +4,10 @@ import { SEARCH_TYPE_KINDS, type SearchType } from "../lib/eventSearchDoc.js";
 import { searchService } from "../services/searchService.js";
 import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 
-/** What somebody typed. The engine reads only the first ten words of it. */
-const searchText = nonEmptyString.transform((q) => q.slice(0, 200));
+/** The start of what somebody typed: the engine reads only the first ten words.
+ *  The cut can fall inside an emoji, and the engine refuses half of one. */
+const cut = (q: string) => q.slice(0, 200).toWellFormed();
+const searchText = nonEmptyString.transform(cut);
 
 const searchQuery = z.object({
   q: searchText,
@@ -25,7 +27,7 @@ const musicSearchQuery = z.object({
 // `q` is optional here, unlike the other search routes: the q-less form is the
 // default "people worth following" browse list, not a degenerate search.
 const peopleSearchQuery = z.object({
-  q: z.string().max(200).optional(),
+  q: z.string().transform(cut).optional(),
   hasNip05: z
     .enum(["true", "false"])
     .optional()

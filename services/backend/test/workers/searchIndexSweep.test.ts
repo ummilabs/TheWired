@@ -11,6 +11,7 @@ vi.mock("../../src/lib/meilisearch.js", async () =>
   (await import("../helpers/fakeSearchEngine.js")).meilisearchMock);
 
 import { db } from "../../src/db/connection.js";
+import { getRedis } from "../../src/lib/redis.js";
 import type { NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { sweepSearchIndex } from "../../src/workers/searchIndexSweep.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
@@ -43,6 +44,7 @@ const expected = (...events: NostrEvent[]) => events.map((e) => [searchDocId(e),
 const cleanRelay = () => db.execute(sql`DELETE FROM relay.events`);
 beforeEach(async () => {
   searchEngine.reset();
+  await getRedis().flushall();
   await cleanRelay();
   await resetRelayModeration();
   suspensionService.invalidate();
@@ -161,6 +163,65 @@ describe("the search index sweep", () => {
     // It writes 50 at a time, in no particular order among those.
     expect(Math.min(...docs.slice(0, 50).map((doc) => doc.created_at as number))).toBe(T + 401);
   }, 60_000);
+
+  describe("with more posts than one pass looks at", () => {
+    const window = 50;
+    const pass = (opts = {}) => sweep({ fillWindow: window, ...opts });
+    /** 230 notes, sent in three seconds: many more in one than a pass takes. */
+    let notes: NostrEvent[];
+    beforeEach(async () => {
+      notes = Array.from({ length: 230 }, (_, i) => signed(1, [], `note ${i}`, T + Math.floor(i / 80)));
+      for (const e of notes) await insertRelayEvent(e);
+    });
+
+    it("has every post back after some passes, the newest first", async () => {
+      const counts: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        await pass();
+        counts.push(index().docs().length);
+      }
+      expect(counts).toEqual([100, 150, 200, 230]);
+      expect(held()).toEqual(expected(...notes));
+      expect(Math.min(...index().docs().slice(0, 50).map((doc) => doc.created_at as number))).toBe(T + 2);
+    });
+
+    it("starts over at the end, so a document lost later comes back too", async () => {
+      for (let i = 0; i < 4; i++) await pass();
+      const lost = index().docs()[180].id;
+      await index().deleteDocument(lost);
+      let passes = 0;
+      while (!index().has(lost) && passes < 10) {
+        await pass();
+        passes++;
+      }
+      expect(passes).toBeLessThanOrEqual(4);
+      expect(held()).toEqual(expected(...notes));
+    });
+
+    it("leaves nothing out after a pass that failed or was stopped", async () => {
+      await pass();
+      index().failTasks = true;
+      await expect(pass()).rejects.toThrow("no space left");
+      index().failTasks = false;
+      const stopping = new AbortController();
+      const add = index().addDocuments;
+      index().addDocuments = (batch) => {
+        stopping.abort();
+        return add(batch.slice(0, 1));
+      };
+      await pass({ signal: stopping.signal });
+      index().addDocuments = add;
+      for (let i = 0; i < 3; i++) await pass();
+      expect(held()).toEqual(expected(...notes));
+    });
+
+    it("does its work without Redis, as far as it gets", async () => {
+      vi.spyOn(getRedis(), "get").mockRejectedValue(new Error("away"));
+      vi.spyOn(getRedis(), "set").mockRejectedValue(new Error("away"));
+      expect(await pass()).toMatchObject({ added: 100 });
+      expect(await pass()).toMatchObject({ added: 0 });
+    });
+  });
 
   it("writes nothing when the index is in order", async () => {
     await oldIndex(3);

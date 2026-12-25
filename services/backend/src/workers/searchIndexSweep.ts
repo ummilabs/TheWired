@@ -15,16 +15,20 @@
  * ones they replace go: stopped in between, an article has two documents, which
  * search answers as one, never none.
  *
+ * Every pass looks at all documents, but not at all posts: at the newest ones,
+ * and at a part of the older ones, each time the next part further back.
+ *
  * Small batches, each finished before the next is sent: the engine has little
  * memory, and merges whatever it finds waiting into one large job.
  */
 import { sql } from "drizzle-orm";
 import type { EnqueuedTaskPromise } from "meilisearch";
 import { db } from "../db/connection.js";
-import { SEARCHABLE_KINDS, buildEventSearchDoc, searchAddressOf } from "../lib/eventSearchDoc.js";
+import { SEARCHABLE_KINDS, searchAddressOf } from "../lib/eventSearchDoc.js";
 import { recordJobFailure } from "../lib/metrics/index.js";
+import { getRedis } from "../lib/redis.js";
 import { startLockedInterval } from "../lib/workerLock.js";
-import { eventsIndex, publicEventsById, syncAddressDocs } from "../services/eventSearchIndex.js";
+import { eventsIndex, indexStoredEvents, publicEventsById, syncAddressDocs } from "../services/eventSearchIndex.js";
 import { nowSeconds } from "../services/publicEvents.js";
 
 const INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -35,11 +39,13 @@ const LOCK_TTL_MS = 10 * 60 * 1000;
 
 /** Documents looked at per step. */
 const PAGE = 200;
-/** Events written per step: an article can be long. */
-const WRITE_BATCH = 50;
-/** How far back a post without a document is looked for. An index that lost
- *  its data gets this many back in one pass, the newest first. */
+/** How many of the newest posts a pass finds a missing document for, and how
+ *  many of the older ones. An index that lost its data has the newest posts
+ *  back after one pass, and all of them after some days. */
 const FILL_WINDOW = 50_000;
+/** The post the last pass got back to, `<created_at>:<id>`. Without it, the
+ *  older posts are gone through from the top again. */
+const POSITION_KEY = "search:events:filled_back_to";
 /** Rest between two steps, so searches and other jobs get their turn. */
 const PAUSE_MS = 250;
 const TASK_TIMEOUT_MS = 120_000;
@@ -57,31 +63,39 @@ function chunks<T>(items: T[], size: number): T[][] {
   return Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
 }
 
-/** The newest posts that look public, newest first. */
-async function newestSearchableIds(): Promise<string[]> {
-  const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
-  const rows = (await db.execute(
-    sql`SELECT id FROM relay.events
-        WHERE kind IN (${kinds}) AND h_tag IS NULL AND visibility IS NULL
-          AND (expires_at IS NULL OR expires_at > ${nowSeconds()})
-        ORDER BY created_at DESC
-        LIMIT ${FILL_WINDOW}`,
-  )) as unknown as { id: string }[];
-  return rows.map((r) => r.id);
+/** A place in the list of posts, newest first. */
+interface Position {
+  created_at: number;
+  id: string;
 }
 
-/** Write the documents of these events, as far as they are public. */
-async function writeEvents(ids: string[]): Promise<number> {
-  let written = 0;
-  for (const batch of chunks(ids, WRITE_BATCH)) {
-    const events = [...(await publicEventsById(batch)).values()];
-    const plain = events.filter((e) => searchAddressOf(e) === null);
-    if (plain.length > 0) await applied(eventsIndex().addDocuments(plain.map(buildEventSearchDoc)));
-    const addresses = events.map(searchAddressOf).filter((a): a is string => a !== null);
-    const synced = await syncAddressDocs(addresses, applied);
-    written += plain.length + synced.written;
-  }
-  return written;
+/** The next posts that look public, newest first: from the top, or after one. */
+async function searchablePosts(after: Position | null, limit: number): Promise<Position[]> {
+  const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
+  const rows = (await db.execute(
+    sql`SELECT id, created_at FROM relay.events
+        WHERE kind IN (${kinds}) AND h_tag IS NULL AND visibility IS NULL
+          AND (expires_at IS NULL OR expires_at > ${nowSeconds()})
+          ${after ? sql`AND (created_at, id) < (${after.created_at}::bigint, ${after.id}::text)` : sql``}
+        ORDER BY created_at DESC, id DESC
+        LIMIT ${limit}`,
+  )) as unknown as { id: string; created_at: string }[];
+  return rows.map((r) => ({ id: r.id, created_at: Number(r.created_at) }));
+}
+
+async function lastPosition(): Promise<Position | null> {
+  const saved = await getRedis().get(POSITION_KEY).catch(() => null);
+  const parts = saved?.match(/^(\d+):([0-9a-f]{64})$/);
+  return parts ? { created_at: Number(parts[1]), id: parts[2] } : null;
+}
+
+/** Not saved is no harm: the next pass repeats a part. */
+async function savePosition(position: Position | null): Promise<void> {
+  const redis = getRedis();
+  const saving = position
+    ? redis.set(POSITION_KEY, `${position.created_at}:${position.id}`)
+    : redis.del(POSITION_KEY);
+  await saving.catch(() => undefined);
 }
 
 /** What a document says about itself. `event_id` is missing on the ones
@@ -114,7 +128,7 @@ async function reviewPage(docs: HeldDoc[], missing: Set<string>): Promise<number
       drop.push(doc.id);
     }
   }
-  await writeEvents(rewrite);
+  await indexStoredEvents(rewrite, applied);
   for (const id of rewrite) missing.delete(id);
   const { removed } = await syncAddressDocs(stale, applied);
   if (drop.length > 0) await applied(eventsIndex().deleteDocuments(drop));
@@ -135,10 +149,13 @@ export interface SweepResult {
 export async function sweepSearchIndex({
   signal,
   pauseMs = PAUSE_MS,
-}: { signal?: AbortSignal; pauseMs?: number } = {}): Promise<SweepResult | null> {
+  fillWindow = FILL_WINDOW,
+}: { signal?: AbortSignal; pauseMs?: number; fillWindow?: number } = {}): Promise<SweepResult | null> {
   const rest = () => new Promise((resolve) => setTimeout(resolve, pauseMs));
-  const missing = new Set(await newestSearchableIds());
-  if (missing.size === 0) return null;
+  const newest = await searchablePosts(null, fillWindow);
+  if (newest.length === 0) return null;
+  const older = await searchablePosts((await lastPosition()) ?? newest[newest.length - 1], fillWindow);
+  const missing = new Set([...newest, ...older].map((post) => post.id));
 
   const result: SweepResult = { checked: 0, removed: 0, added: 0 };
   for (let offset = 0; !signal?.aborted; ) {
@@ -158,9 +175,12 @@ export async function sweepSearchIndex({
 
   for (const batch of chunks([...missing], PAGE)) {
     if (signal?.aborted) break;
-    result.added += await writeEvents(batch);
+    result.added += await indexStoredEvents(batch, applied);
     await rest();
   }
+  // Only what a whole pass has been through is behind us. At the end of the
+  // table, the next pass starts over.
+  if (!signal?.aborted) await savePosition(older.length === fillWindow ? older[fillWindow - 1] : null);
   return result;
 }
 

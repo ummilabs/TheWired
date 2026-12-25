@@ -10,13 +10,15 @@
  * free, and a write is a task that can be waited for. Tasks apply at once. A
  * search returns documents in that same order, and matches when every word of
  * the query is in one of the document's text fields. Punctuation separates
- * words, so a query of nothing else matches every document.
+ * words, so a query of nothing else matches every document. A query with half
+ * of a character in it is refused.
  */
 export type Doc = Record<string, unknown> & { id: string };
 
 type Clause = (doc: Doc) => boolean;
 
-/** `field = "text"`, `field = 12`, `field = true` and `field IN [..]`, joined by AND. */
+/** `field = "text"`, `field = 12`, `field = true`, `NOT` before one of them, and
+ *  `field IN [..]`, joined by AND. */
 function parseFilter(filter: string | undefined): Clause {
   if (!filter) return () => true;
   const value = (raw: string): unknown => {
@@ -25,8 +27,8 @@ function parseFilter(filter: string | undefined): Clause {
     return text === "true" ? true : text === "false" ? false : Number(text);
   };
   const clauses = filter.split(" AND ").map((clause): Clause => {
-    const one = clause.match(/^(\w+) = (.+)$/);
-    if (one) return (doc) => doc[one[1]] === value(one[2]);
+    const one = clause.match(/^(NOT )?(\w+) = (.+)$/);
+    if (one) return (doc) => (doc[one[2]] === value(one[3])) === !one[1];
     const many = clause.match(/^(\w+) IN \[(.*)\]$/);
     if (many) {
       const wanted = many[2].split(",").map(value);
@@ -97,15 +99,17 @@ export class FakeIndex {
     );
     return { results, offset, limit, total: this.docs().length };
   };
-  search = async (q: string, opts: { filter?: string; limit?: number } = {}) => {
+  search = async (q: string, opts: { filter?: string; offset?: number; limit?: number } = {}) => {
     this.searches.push({ q, opts });
+    if (!q.isWellFormed()) throw new Error("malformed_payload: lone leading surrogate in hex escape");
     const words = q.toLowerCase().split(/[\p{P}\p{Z}\s]+/u).filter(Boolean);
     const matches = parseFilter(opts.filter);
     const hits = this.docs().filter((doc) => {
       const text = JSON.stringify(doc).toLowerCase();
       return matches(doc) && words.every((word) => text.includes(word));
     });
-    return { hits: hits.slice(0, opts.limit ?? 20), estimatedTotalHits: hits.length };
+    const { offset = 0, limit = 20 } = opts;
+    return { hits: hits.slice(offset, offset + limit), estimatedTotalHits: hits.length };
   };
 }
 

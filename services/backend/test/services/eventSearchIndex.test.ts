@@ -5,12 +5,13 @@
  */
 import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from "vitest";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 
 vi.mock("../../src/lib/meilisearch.js", async () =>
   (await import("../helpers/fakeSearchEngine.js")).meilisearchMock);
 
 import { db } from "../../src/db/connection.js";
+import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { eventsIndex, syncAddressDocs } from "../../src/services/eventSearchIndex.js";
 import { searchService } from "../../src/services/searchService.js";
@@ -18,6 +19,7 @@ import { suspensionService } from "../../src/services/suspensionService.js";
 import { addressDocId, searchAddressOf } from "../../src/lib/eventSearchDoc.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent, resetRelayModeration } from "../helpers/relayEvents.js";
 import { searchEngine } from "../helpers/fakeSearchEngine.js";
+import { givePhone } from "../helpers/pushTargets.js";
 
 const own: IngestContext = { relayUrl: "ws://own", isOwnRelay: true, allowedSpaceIds: null };
 const T = 1_700_000_000;
@@ -177,11 +179,52 @@ it("a playlist its owner took back leaves the search index", async () => {
   expect(index().docs()).toEqual([]);
 });
 
-it("pushes still go out when the search engine is away", async () => {
+it("a lifted suspension brings back what is public, one document for an article", async () => {
   const sk = newAuthor();
-  vi.spyOn(index(), "addDocuments").mockRejectedValue(new Error("fetch failed"));
+  const pubkey = getPublicKey(sk);
+  const essay = [0, 1].map((i) => article(sk, "essay", `Version ${i}`, T + i));
+  const note = signed(sk, 1, [], "still here");
+  const removed = signed(sk, 1, [], "removed by an operator");
+  const deleted = article(sk, "draft", "Taken back");
+  const expired = signed(sk, 1, [["expiration", String(T + 1)]], "expired");
+  // The row of what was deleted is still there: the relay drops it in its own time.
+  for (const e of [...essay, note, removed, deleted, expired]) await insertRelayEvent(e);
+  await insertRelayEvent(signed(sk, 5, [["a", searchAddressOf(deleted)!]], "", T + 5));
+  await db.execute(
+    sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, removed_by) VALUES (${removed.id}, ${pubkey}, 1, 'test')`,
+  );
+
+  await suspensionService.reindexSearchDocs(pubkey);
+  const held = index().docs().map((d) => [d.id, d.event_id]);
+  expect(held.sort()).toEqual([[note.id, note.id], [addressDocId(searchAddressOf(essay[1])!), essay[1].id]].sort());
+});
+
+it("a lifted suspension brings the music back too", async () => {
+  const sk = newAuthor();
+  const release = (kind: number, title: string, tags: string[][] = []) =>
+    signed(sk, kind, [["d", title], ["title", title], ...tags]);
+  for (const e of [release(31683, "Song"), release(33123, "Record"), release(31683, "Secret", [["visibility", "private"]])]) {
+    await insertRelayEvent(e);
+  }
+  await suspensionService.reindexSearchDocs(getPublicKey(sk));
+  const held = (name: string) => searchEngine.index(name).docs().map((d) => d.title);
+  expect([held("tracks"), held("albums"), held("events")]).toEqual([["Song"], ["Record"], []]);
+});
+
+it("pushes still go out when the search engine is away", async () => {
+  const [reader, replier] = [newAuthor(), newAuthor()];
+  const to = getPublicKey(reader);
+  await givePhone(to);
+  const post = signed(reader, 1, [], "Anybody here?");
+  await insertRelayEvent(post);
+  const add = vi.spyOn(index(), "addDocuments").mockRejectedValue(new Error("fetch failed"));
   vi.spyOn(console, "error").mockImplementation(() => {});
-  await expect(processEvent(signed(sk, 1, [], "hello"), own)).resolves.not.toThrow();
+
+  const now = Math.floor(Date.now() / 1000);
+  await processEvent(signed(replier, 1, [["e", post.id, "", "root"], ["p", to]], "Me!", now), own);
+  expect(add).toHaveBeenCalled();
+  const queued = await db.select().from(notificationQueue).where(eq(notificationQueue.pubkey, to));
+  expect(queued).toHaveLength(1);
 });
 
 describe("post search", () => {
@@ -232,6 +275,47 @@ describe("post search", () => {
     await eventsIndex().addDocuments([neverStored, ...ranked].map(oldDoc) as never[]);
     const found = await searchService.search("compass", { limit: 4 });
     expect(found.map((e) => e.id)).toEqual(ranked.slice(0, 4).map((e) => e.id));
+  });
+
+  describe("behind many documents that stand for nothing any more", () => {
+    const gone = (sk: Uint8Array, n: number) =>
+      Array.from({ length: n }, (_, i) => signed(sk, 1, [["expiration", String(T + 1)]], `beacon ${i}`, T - i));
+
+    it("finds what is public, in the engine's order", async () => {
+      const sk = newAuthor();
+      const live = Array.from({ length: 3 }, (_, i) => signed(sk, 1, [], `beacon ${i}`, T + i));
+      const old = gone(sk, 300);
+      for (const e of [...live, old[0], old[299]]) await insertRelayEvent(e);
+      const ranked = [live[2], ...old.slice(0, 150), live[0], ...old.slice(150), live[1]];
+      await eventsIndex().addDocuments(ranked.map(oldDoc) as never[]);
+      const found = await searchService.search("beacon", { limit: 20 });
+      expect(found.map((e) => e.id)).toEqual([live[2].id, live[0].id, live[1].id]);
+    });
+
+    it("answers once for an event that is on two pages", async () => {
+      const sk = newAuthor();
+      const live = article(sk, "essay", "beacon");
+      await insertRelayEvent(live);
+      const both = [oldDoc(live), ...gone(sk, 60).map(oldDoc), { ...oldDoc(live), id: "its-address", event_id: live.id }];
+      await eventsIndex().addDocuments(both as never[]);
+      expect((await searchService.search("beacon", { limit: 5 })).map((e) => e.id)).toEqual([live.id]);
+    });
+
+    it("asks for no more pages than it needs, and stops at a limit", async () => {
+      const sk = newAuthor();
+      await eventsIndex().addDocuments(gone(sk, 900).map(oldDoc) as never[]);
+      expect(await searchService.search("beacon", { limit: 20 })).toEqual([]);
+      const pages = index().searches.map(({ opts }) => [opts.offset, opts.limit]);
+      expect(pages).toEqual([[0, 40], [40, 200], [240, 200], [440, 60]]);
+
+      index().searches = [];
+      const live = Array.from({ length: 5 }, (_, i) => signed(sk, 1, [], `lighthouse ${i}`, T + i));
+      for (const e of live) await insertRelayEvent(e);
+      await eventsIndex().addDocuments(live.map(oldDoc) as never[]);
+      expect(await searchService.search("lighthouse", { limit: 2 })).toHaveLength(2);
+      expect(await searchService.search("lighthouse", { limit: 20 })).toHaveLength(5);
+      expect(index().searches).toHaveLength(2);
+    });
   });
 
   it("asks only for the kinds it was given", async () => {

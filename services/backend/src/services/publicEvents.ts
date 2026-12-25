@@ -108,12 +108,32 @@ export function passesCodeGate(event: PublicEvent, now = nowSeconds()): boolean 
 }
 
 /**
+ * SQL: does the event `k` take the event `e` back? An author's kind 5 does, by
+ * naming its id, or its address in a deletion no older than this version.
+ */
+const TAKES_BACK = sql.raw(`
+      k.kind = 5 AND k.pubkey = e.pubkey
+      AND (
+        k.e_tags @> ARRAY[e.id]::text[]
+        OR k.tags @> jsonb_build_array(jsonb_build_array('e', e.id))
+        OR (e.d_tag IS NOT NULL AND k.created_at >= e.created_at
+            AND k.tags @> jsonb_build_array(jsonb_build_array('a', e.kind::text || ':' || e.pubkey || ':' || e.d_tag)))
+      )`);
+
+/**
  * The gate as a SQL predicate over a `relay.events` row aliased `e`. Every
  * clause narrows; none widens. The tag-level checks look at the JSON as well
  * as the relay's columns, so an empty-valued `h` / `visibility` tag (which the
  * relay leaves out of its columns) still denies.
+ *
+ * `takenBack` is a query with a row when `e` was taken back. By default it goes
+ * through the author's kind 5 events, for each `e` again; `publicRowsSql` has
+ * done that for all of its rows by then.
  */
-export function publicGateSql(now: number): SQL {
+export function publicGateSql(
+  now: number,
+  takenBack: SQL = sql`SELECT 1 FROM relay.events k WHERE ${TAKES_BACK}`,
+): SQL {
   const kinds = sql.join(RENDERABLE_KINDS.map((k) => sql`${k}`), sql`, `);
   return sql`(
     e.kind IN (${kinds})
@@ -140,16 +160,7 @@ export function publicGateSql(now: number): SQL {
       WHERE e.d_tag IS NOT NULL AND da.kind = e.kind AND da.pubkey = e.pubkey
         AND da.d_tag = e.d_tag AND da.deleted_upto >= e.created_at
     )
-    AND NOT EXISTS (
-      SELECT 1 FROM relay.events k
-      WHERE k.kind = 5 AND k.pubkey = e.pubkey
-        AND (
-          k.e_tags @> ARRAY[e.id]::text[]
-          OR k.tags @> jsonb_build_array(jsonb_build_array('e', e.id))
-          OR (e.d_tag IS NOT NULL AND k.created_at >= e.created_at
-              AND k.tags @> jsonb_build_array(jsonb_build_array('a', e.kind::text || ':' || e.pubkey || ':' || e.d_tag)))
-        )
-    )
+    AND NOT EXISTS (${takenBack})
     AND NOT EXISTS (
       SELECT 1 FROM relay.tombstones tb
       WHERE tb.event_id = e.id AND tb.restored_at IS NULL
@@ -159,6 +170,49 @@ export function publicGateSql(now: number): SQL {
       WHERE s.pubkey = e.pubkey AND s.lifted_at IS NULL
     )
   )`;
+}
+
+/**
+ * The gate for a list: the public ones among the rows `candidates` selects,
+ * which are whole rows of `relay.events`. It answers as if each had been asked
+ * about alone, but goes through an author's kind 5 events once, however many of
+ * the rows are theirs, and holds one against a row only when it has the row's id
+ * or address in it somewhere: without that, the rule above cannot hold either.
+ *
+ * The rows are looked up by name in a JSON object and not by a join: which join
+ * Postgres takes depends on its statistics, and some of them compare every name
+ * with every row, or keep a copy of the whole kind 5 event for each name in it.
+ * (`OFFSET 0`: each author's kind 5 events by index, for the same reason.)
+ */
+export function publicRowsSql(candidates: SQL, now: number): SQL {
+  const rowsByName = sql`(SELECT rows_by_name FROM named)`;
+  return sql`
+    WITH found AS MATERIALIZED (${candidates}),
+    named AS MATERIALIZED (
+      SELECT jsonb_object_agg(name, rows) AS rows_by_name
+      FROM (
+        SELECT part.name, jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'pubkey', e.pubkey, 'kind', e.kind, 'd_tag', e.d_tag, 'created_at', e.created_at)) AS rows
+        FROM found e
+        CROSS JOIN LATERAL (VALUES (e.id), (e.kind::text || ':' || e.pubkey || ':' || e.d_tag)) AS part(name)
+        WHERE part.name IS NOT NULL
+        GROUP BY part.name
+      ) by_name
+    ),
+    taken_back AS MATERIALIZED (
+      SELECT DISTINCT e.id
+      FROM (SELECT DISTINCT pubkey FROM found) author
+      CROSS JOIN LATERAL (SELECT * FROM relay.events WHERE kind = 5 AND pubkey = author.pubkey OFFSET 0) k
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        jsonb_path_query_array(k.tags, '$[*][*]') || COALESCE(to_jsonb(k.e_tags), '[]')
+      ) AS part(name)
+      CROSS JOIN LATERAL jsonb_to_recordset(${rowsByName} -> part.name)
+        AS e(id text, pubkey text, kind int, d_tag text, created_at bigint)
+      WHERE ${rowsByName} ? part.name AND ${TAKES_BACK}
+    )
+    SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+    FROM found e
+    WHERE ${publicGateSql(now, sql`SELECT 1 FROM taken_back t WHERE t.id = e.id`)}`;
 }
 
 let warned = false;
@@ -251,16 +305,12 @@ export async function getPublicAddresses(refs: AddressRef[], limit = 100): Promi
     wanted.map((r) => sql`(${r.kind}::int, ${r.pubkey}::text, ${r.d}::text)`),
     sql`, `,
   );
-  const rows = await gatedRows(
-    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
-        FROM (
-          SELECT DISTINCT ON (kind, pubkey, d_tag) *
-          FROM relay.events
-          WHERE (kind, pubkey, d_tag) IN (${tuples})
-          ORDER BY kind, pubkey, d_tag, created_at DESC, id ASC
-        ) e
-        WHERE ${publicGateSql(now)}`,
-  );
+  const newest = sql`
+    SELECT DISTINCT ON (kind, pubkey, d_tag) *
+    FROM relay.events
+    WHERE (kind, pubkey, d_tag) IN (${tuples})
+    ORDER BY kind, pubkey, d_tag, created_at DESC, id ASC`;
+  const rows = await gatedRows(publicRowsSql(newest, now));
   const suspended = await suspensionService.suspendedSet();
   const byAddr = new Map<string, PublicEvent>();
   for (const row of rows) {
