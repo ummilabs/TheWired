@@ -51,6 +51,13 @@ describe("normalizeRelayUrl", () => {
 // ─── parseRelayList ──────────────────────────────────────
 
 describe("parseRelayList", () => {
+  it("is quick with a list of very many relays: anybody can publish one", () => {
+    const tags = Array.from({ length: 20_000 }, (_, i) => ["r", `wss://relay${i}.example`]);
+    const from = performance.now();
+    expect(parseRelayList(makeRelayListEvent([...tags, ...tags]))).toHaveLength(20_000);
+    expect(performance.now() - from).toBeLessThan(2_000);
+  });
+
   it("parses r-tags with read+write default mode", () => {
     const event = makeRelayListEvent([["r", "wss://relay1.com"]]);
     const entries = parseRelayList(event);

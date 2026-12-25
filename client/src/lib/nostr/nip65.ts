@@ -12,7 +12,8 @@ export { normalizeRelayUrl } from "./relayUrl";
 export function parseRelayList(event: NostrEvent): RelayListEntry[] {
   if (event.kind !== 10002) return [];
 
-  const entries: RelayListEntry[] = [];
+  // By address: other people's lists are read here too, and can be endless.
+  const modes = new Map<string, RelayMode>();
 
   for (const tag of event.tags) {
     if (tag[0] !== "r" || !tag[1]) continue;
@@ -24,13 +25,11 @@ export function parseRelayList(event: NostrEvent): RelayListEntry[] {
     if (tag[2] === "read") mode = "read";
     else if (tag[2] === "write") mode = "write";
 
-    const listed = entries.find((entry) => entry.url === url);
-    if (!listed) entries.push({ url, mode });
     // One tag for reading and one for writing.
-    else if (listed.mode !== mode) listed.mode = "read+write";
+    modes.set(url, (modes.get(url) ?? mode) === mode ? mode : "read+write");
   }
 
-  return entries;
+  return [...modes].map(([url, mode]) => ({ url, mode }));
 }
 
 /** Fetch relay list for a pubkey from bootstrap relays */
