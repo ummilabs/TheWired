@@ -1,5 +1,6 @@
 import type { NostrEvent, NostrFilter } from "../../types/nostr";
 import type { RelayMode, RelayStatus } from "../../types/relay";
+import type { SubClass } from "./subClass";
 
 /** Callback for relay events */
 export type RelayEventCallback = (event: NostrEvent, relayUrl: string) => void;
@@ -28,10 +29,9 @@ export interface SubscribeOptions {
   relayUrls?: string[];
   onEvent: RelayEventCallback;
   onEOSE?: RelayEOSECallback;
-  /** A request the user is waiting on ("load more"). On a relay whose cap is
-   *  full it borrows a slot from a standing sub until it closes, and it jumps
-   *  the deferred queue. Only for short-lived one-shot subs. */
-  priority?: boolean;
+  /** Who gets a slot first on a relay whose subscription cap is full (see
+   *  SubClass). Defaults to "background". */
+  priority?: SubClass;
 }
 
 /** Relay connection config */

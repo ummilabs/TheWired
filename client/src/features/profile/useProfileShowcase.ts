@@ -71,6 +71,7 @@ export function useProfileShowcase(pubkey: string | null) {
         },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "lookup",
       onEvent: (event: NostrEvent) => {
         if (cancelled) return;
         if (event.created_at <= newestAt.current) return;
@@ -131,7 +132,7 @@ export function useProfileShowcase(pubkey: string | null) {
     const filters = [...trackFilters, ...albumFilters];
     if (filters.length === 0) return;
 
-    const subId = subscriptionManager.subscribe({ filters, relayUrls: PROFILE_RELAYS });
+    const subId = subscriptionManager.subscribe({ filters, relayUrls: PROFILE_RELAYS, priority: "lookup" });
 
     return () => {
       subscriptionManager.close(subId);

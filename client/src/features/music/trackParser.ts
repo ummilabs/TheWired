@@ -1,3 +1,4 @@
+import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { MusicTrack, MusicVisibility } from "@/types/music";
@@ -39,8 +40,8 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
   const durationStr = event.tags.find((t) => t[0] === "duration")?.[1];
   const genre = event.tags.find((t) => t[0] === "genre")?.[1];
   const imageUrl =
-    event.tags.find((t) => t[0] === "image")?.[1] ??
-    event.tags.find((t) => t[0] === "thumb")?.[1];
+    httpUrl(event.tags.find((t) => t[0] === "image")?.[1]) ??
+    httpUrl(event.tags.find((t) => t[0] === "thumb")?.[1]);
   const blurhash = event.tags.find((t) => t[0] === "blurhash")?.[1];
   const license = event.tags.find((t) => t[0] === "license")?.[1];
   const albumRef = event.tags.find(
@@ -80,9 +81,10 @@ export function parseTrackEvent(event: NostrEvent): MusicTrack {
       if (tag[0] !== "imeta") continue;
       for (let i = 1; i < tag.length; i++) {
         const entry = tag[i];
-        if (entry.startsWith("url ")) {
+        const url = entry.startsWith("url ") ? httpUrl(entry.slice(4)) : undefined;
+        if (url) {
           variants = [{
-            url: entry.slice(4),
+            url,
             mimeType: "audio/mpeg",
           }];
           break;
@@ -169,6 +171,7 @@ export async function parsePrivateTrackEvent(
     }
 
     const meta = JSON.parse(plaintext) as Record<string, unknown>;
+    const audioUrl = httpUrl(meta.audioUrl);
     const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
 
     // Extract artist/featured pubkeys from cleartext p-tags
@@ -198,10 +201,10 @@ export async function parsePrivateTrackEvent(
       duration: meta.duration as number | undefined,
       genre: meta.genre as string | undefined,
       hashtags: (meta.hashtags as string[]) ?? [],
-      variants: meta.audioUrl
-        ? [{ url: meta.audioUrl as string, mimeType: (meta.audioMime as string) ?? "audio/mpeg" }]
+      variants: audioUrl
+        ? [{ url: audioUrl, mimeType: (meta.audioMime as string) ?? "audio/mpeg" }]
         : [],
-      imageUrl: meta.imageUrl as string | undefined,
+      imageUrl: httpUrl(meta.imageUrl),
       createdAt: event.created_at,
       publishedAt: readPublishedAt(event),
       license: meta.license as string | undefined,
