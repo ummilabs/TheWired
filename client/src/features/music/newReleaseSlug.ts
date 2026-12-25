@@ -23,9 +23,10 @@ interface NewRelease {
 export type DraftSlugs = Map<string, string>;
 
 /**
- * Does `pubkey` have a release at this address? What this device holds may not
- * be all of them (the login loads the newest, and the cache forgets), so the
- * app relay is asked as well. Only for a public title: the question names it.
+ * Does `pubkey` have a release at this address, as far as can be told? What this
+ * device holds may not be all of them (the login loads the newest, and the cache
+ * forgets), so the app relay is asked as well. Without its answer there may be
+ * one. Only for a public title: the question names it.
  */
 async function isTaken(kind: number, pubkey: string, slug: string): Promise<boolean> {
   const address = `${kind}:${pubkey}:${slug}`;
@@ -34,7 +35,8 @@ async function isTaken(kind: number, pubkey: string, slug: string): Promise<bool
   const isIt = (event: Parameters<typeof addressOf>[0]) => addressOf(event) === address;
   if ((await getEventsByKind(kind, ALL).catch(() => [])).some(isIt)) return true;
   const filter = { kinds: [kind], authors: [pubkey], "#d": [slug], limit: 1 };
-  return (await fetchPage(filter, [APP_RELAY], RELAY_WAIT_MS, () => {})).events.some(isIt);
+  const { events, complete } = await fetchPage(filter, [APP_RELAY], RELAY_WAIT_MS, () => {});
+  return !complete || events.some(isIt);
 }
 
 /**

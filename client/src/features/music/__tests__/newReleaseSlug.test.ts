@@ -2,11 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeAlbum, makeTrack } from "@/__tests__/fixtures/music";
 import type { NostrEvent, NostrFilter } from "@/types/nostr";
 
-const h = vi.hoisted(() => ({ asked: [] as [unknown, string[]][], onRelay: [] as unknown[] }));
+const h = vi.hoisted(() => ({ asked: [] as [unknown, string[]][], onRelay: [] as unknown[], answers: true }));
 vi.mock("@/lib/nostr/relayFetch", () => ({
   fetchPage: async (filter: unknown, urls: string[]) => {
     h.asked.push([filter, urls]);
-    return { events: h.onRelay, complete: true };
+    return { events: h.onRelay, complete: h.answers };
   },
 }));
 
@@ -32,6 +32,7 @@ const event = (id: string, kind: number, pubkey: string, d: string): NostrEvent 
 beforeEach(async () => {
   h.asked = [];
   h.onRelay = [];
+  h.answers = true;
   store.dispatch({ type: "store/RESET_ALL" });
   await deleteEvent("1".repeat(64));
 });
@@ -76,6 +77,11 @@ describe("a title that has a release already", () => {
     ["only on the relay", () => (h.onRelay = [event("2", TRACK, ME, "intro")])],
   ])("gets an ending when that one is %s", async (_, known) => {
     await known();
+    expect(await newReleaseSlug(track("Intro"), new Map())).toMatch(ENDING);
+  });
+
+  it("may have one when the relay doesn't answer, and gets an ending too", async () => {
+    h.answers = false;
     expect(await newReleaseSlug(track("Intro"), new Map())).toMatch(ENDING);
   });
 
