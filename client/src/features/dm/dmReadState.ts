@@ -5,6 +5,7 @@
 
 import { store } from "@/store";
 import { applyReadStateRecord } from "@/store/slices/dmSlice";
+import { selectEventByAddress } from "@/store/slices/eventsSlice";
 import { nip44Encrypt, nip44Decrypt } from "@/lib/nostr/nip44";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
@@ -18,7 +19,7 @@ import {
   mergeDMReadState,
 } from "@ishtarservices/core";
 import type { DMReadStateRecordV2 } from "@ishtarservices/shared-types";
-import type { UnsignedEvent, NostrEvent } from "@/types/nostr";
+import type { UnsignedEvent } from "@/types/nostr";
 
 const D_TAG = DM_READ_STATE_D_TAG;
 const PUBLISH_DEBOUNCE_MS = 10_000;
@@ -77,13 +78,9 @@ export function loadDMReadState(): void {
 
 /** Find the NIP-78 read state event in Redux, decrypt, merge, apply. */
 async function decryptAndApplyReadState(pubkey: string): Promise<void> {
-  const eventsState = store.getState().events;
-  const allEvents = Object.values(eventsState.entities).filter(Boolean) as NostrEvent[];
-  const readStateEvent = allEvents.find(
-    (e) =>
-      e.kind === EVENT_KINDS.APP_SPECIFIC_DATA &&
-      e.pubkey === pubkey &&
-      e.tags.some((t) => t[0] === "d" && t[1] === D_TAG),
+  const readStateEvent = selectEventByAddress(
+    store.getState().events,
+    `${EVENT_KINDS.APP_SPECIFIC_DATA}:${pubkey}:${D_TAG}`,
   );
   if (!readStateEvent) return;
 

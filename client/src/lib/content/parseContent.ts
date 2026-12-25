@@ -13,7 +13,7 @@ import {
   type ImetaMap,
   type MediaEventContext,
 } from "@/lib/media/eventMedia";
-import { isOwnBlobUrl } from "@ishtarservices/core";
+import { httpUrl, isOwnBlobUrl } from "@ishtarservices/core";
 import { ownBlossomOrigin } from "@/lib/api/blossom";
 
 /** Load-error fallback sources carried with a media segment
@@ -88,9 +88,8 @@ function buildEmojiMap(emojiTags?: string[][]): Map<string, string> | null {
   if (!emojiTags || emojiTags.length === 0) return null;
   const map = new Map<string, string>();
   for (const tag of emojiTags) {
-    if (tag[0] === "emoji" && tag[1] && tag[2]) {
-      map.set(tag[1], tag[2]);
-    }
+    const url = httpUrl(tag[2]);
+    if (tag[0] === "emoji" && tag[1] && url) map.set(tag[1], url);
   }
   return map.size > 0 ? map : null;
 }

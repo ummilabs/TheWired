@@ -739,6 +739,9 @@ Backend (relayIngester)
 - `src-tauri/src/background.rs` (+ `background/tray.rs`) -- Keep running when the window is closed: the native close handler (hide, ask first during a call, first-close hint), the Dock reopen, the Windows / Linux tray icon
 - `features/settings/backgroundMode.ts` + `backgroundStartup.ts` -- What the page tells that handler: the Settings → App choice and whether a call is live (started by `App` after the first paint)
 - `lib/windowHidden.ts` -- Tells `backgroundStartup.ts` when the window goes out of sight, so pending saves are written (a hidden window never unloads its page)
+- `src-tauri/src/window_state.rs` -- Puts the window back where it was at the last start, on a screen that is there now, before it is shown
+- `src-tauri/src/links.rs` + `features/links/` -- `nostr:` and `thewired:` links clicked in another program: kept in Rust until the page asks, then a route and nothing else
+- `src-tauri/src/dropped_files.rs` -- The page's only way to a file: the bytes of one that was just dropped on the window
 - `src-tauri/src/relaunch.rs` -- Restart after an update. On macOS: exit, then a helper opens the app once the old process is gone, so the Dock keeps one icon
 - `features/settings/NotificationSettingsTab.tsx` -- Toggles for mentions/DMs/followers/chat/browser/sound + DND
 - `features/notices/` + `components/layout/ProjectNoticeBar.tsx` -- Project notices: banners only the project can send (one signed kind-30078 document, checked against keys pinned in `packages/shared-types/src/projectNotices.ts`). Separate from notifications and from the updater; one lazy chunk. See `docs/PROJECT_NOTICES.md`
@@ -891,6 +894,9 @@ Built with **axum + tokio + sqlx**. Ships as one `thewired-relay` crate with two
 - `src/nostr/nip29/` -- NIP-29 group logic
 - `src/protocol/handler.rs` -- WebSocket message routing, broadcast after store
 - `src/protocol/subscription.rs` -- Subscription lifecycle with `matching_subs()` for broadcast
+- `src/protocol/live.rs` -- The live event shared by all connections, serialized once
+- `src/protocol/stored.rs`, `outbox.rs` -- A REQ's stored events: read in pages, written to the socket as they are read
+- `src/protocol/conn_slots.rs`, `rate_limit.rs`, `runtime.rs` -- Connection caps, per-pubkey event budget, stop signal
 - `src/protocol/nip42.rs` -- AUTH challenge/response
 - `src/protocol/nip50.rs` -- Full-text search queries
 - `src/db/event_store.rs` -- Event persistence with dynamic parameterized query building

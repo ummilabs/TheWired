@@ -13,6 +13,8 @@ const OPENER_SCHEMES = new Set(["http:", "https:", "mailto:"]);
  *  - `inapp`: same-origin → leave it to the router / browser default.
  *  - `open`:  a different origin with an opener-safe scheme → system browser.
  *  - `block`: anything else (javascript:, nostr:, file:, unparsable) → cancel.
+ *    What a `nostr:` link points at is opened by `features/links/openedLinks.ts`,
+ *    which listens for the same click.
  * Pure, so it is unit-testable without a DOM event.
  */
 export function classifyLink(

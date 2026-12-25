@@ -254,22 +254,25 @@ describe("eventPipeline — burst batching", () => {
 // B2 — entity-store mark-and-sweep. computeSweep is pure; __sweepForTest wires it
 // to the real store + dedup with explicit caps so we needn't seed 20k events.
 describe("eventPipeline — entity sweep (B2)", () => {
+  /** a is the oldest, b the next, … */
+  const age = (id: string) => id.charCodeAt(0);
+
   it("computeSweep returns [] at/under the soft cap", () => {
-    expect(computeSweep(["a", "b", "c"], [], {}, 5, 3)).toEqual([]);
+    expect(computeSweep(["a", "b", "c"], [], {}, 5, 3, age)).toEqual([]);
   });
 
   it("computeSweep evicts the oldest UNREFERENCED ids down to target, protecting referenced", () => {
-    const ids = ["a", "b", "c", "d", "e", "f"]; // oldest-first (created_at asc)
+    const ids = ["f", "b", "d", "a", "e", "c"]; // arrival order, not age
     const indices = [{ room: ["a"] }]; // 'a' referenced (e.g. chat) → protected
     const edited = { x: "b" }; // 'b' referenced via editedMessages → protected
     // len 6 > softCap 4 → need = 6 - target(2) = 4; skip a,b → evict c,d,e,f
-    expect(computeSweep(ids, indices, edited, 4, 2)).toEqual(["c", "d", "e", "f"]);
+    expect(computeSweep(ids, indices, edited, 4, 2, age)).toEqual(["c", "d", "e", "f"]);
   });
 
   it("computeSweep stops at `need` even when more unreferenced remain", () => {
-    const ids = ["a", "b", "c", "d", "e", "f"];
+    const ids = ["c", "f", "b", "a", "e", "d"];
     // softCap 4, target 4 → need = 2; nothing referenced → evict the 2 oldest
-    expect(computeSweep(ids, [], {}, 4, 4)).toEqual(["a", "b"]);
+    expect(computeSweep(ids, [], {}, 4, 4, age)).toEqual(["a", "b"]);
   });
 
   it("sweep evicts oldest unreferenced, KEEPS chat-referenced ids, and unmarks evicted from dedup", () => {
@@ -278,7 +281,8 @@ describe("eventPipeline — entity sweep (B2)", () => {
     for (let i = 0; i < 10; i++) {
       events.push(makeEvent(i, { id: `e${i}`, created_at: 1000 + i })); // e0 oldest
     }
-    store.dispatch(addEvents(events));
+    // Newest first, as a relay backfills: the store keeps arrival order.
+    store.dispatch(addEvents([...events].reverse()));
     // Protect the two oldest by referencing them from the (uncapped) chat index.
     store.dispatch(indexChatMessage({ groupId: "room", eventId: "e0" }));
     store.dispatch(indexChatMessage({ groupId: "room", eventId: "e1" }));

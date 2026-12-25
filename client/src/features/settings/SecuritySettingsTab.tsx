@@ -1,6 +1,8 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Copy, Eye, EyeOff, AlertTriangle, Trash2, LogOut, Shield, Key } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { lazyView } from "@/components/ui/lazyView";
 import { Spinner } from "@/components/ui/Spinner";
 import { useAppSelector } from "@/store/hooks";
 import { addAccountFromSecret, removeAccount } from "@/lib/nostr/loginFlow";
@@ -22,8 +24,9 @@ const AUTO_HIDE_MS = 30_000;
 const IS_TAURI = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 // Code-split: qrcode.react only loads when the user asks for the QR view.
-const SecretKeyQr = lazy(() =>
-  import("./SecretKeyQr").then((m) => ({ default: m.SecretKeyQr })),
+const SecretKeyQr = lazyView(
+  () => import("./SecretKeyQr").then((m) => ({ default: m.SecretKeyQr })),
+  <Spinner size="sm" />,
 );
 
 /**
@@ -260,9 +263,9 @@ function SecretKeySection() {
           {nsec && (
             <div>
               <div className="mb-1 text-xs text-muted">Sign in on another device</div>
-              <Suspense fallback={<Spinner size="sm" />}>
+              <ErrorBoundary variant="inline" label="secret-key-qr" noun="QR code">
                 <SecretKeyQr nsec={nsec} />
-              </Suspense>
+              </ErrorBoundary>
             </div>
           )}
           <button

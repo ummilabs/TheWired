@@ -1,6 +1,9 @@
 import type { NostrEvent } from "@/types/nostr";
 import { EVENT_KINDS } from "@/types/nostr";
 import { verifyEventSync } from "@/lib/nostr/verifyEvent";
+import { isNewerEvent } from "@/lib/nostr/replaceable";
+
+export { isNewerEvent };
 
 /**
  * The NIP-51 pin list (kind:10001) as data — no IO.
@@ -64,11 +67,6 @@ export function isTrustedPinList(
     event.created_at <= nowSec + MAX_FUTURE_SEC &&
     verifyEventSync(event)
   );
-}
-
-/** NIP-01 replaceable order: larger created_at wins, a tie goes to the lower id. */
-export function isNewerEvent(a: NostrEvent, b: NostrEvent): boolean {
-  return a.created_at > b.created_at || (a.created_at === b.created_at && a.id < b.id);
 }
 
 /** The newest of two copies (either may be absent). */
