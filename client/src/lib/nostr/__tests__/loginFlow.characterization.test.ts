@@ -1476,6 +1476,16 @@ describe("a relay that the person has turned off", () => {
     }
   });
 
+  it("is not asked for them either when it is on the person's own list", async () => {
+    h.cfg.turnedOff = ["wss://off.example"];
+    await performLogin("nip07");
+    await settle();
+    relayListSub().onEvent?.(ev(10002, { created_at: NOW, tags: [["r", "wss://on.example"], ["r", "wss://Off.example/"]] }));
+    await settle();
+    expect(store.getState().identity.relayList).toHaveLength(2);
+    expect(userDataSub(1).relayUrls).toEqual(["wss://on.example"]);
+  });
+
   it("is asked all the same if it is the app relay", async () => {
     h.cfg.turnedOff = [APP_RELAY];
     await performLogin("nip07");

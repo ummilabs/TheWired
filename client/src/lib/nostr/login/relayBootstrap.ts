@@ -39,9 +39,7 @@ export async function takeRelayList(pubkey: string, event: NostrEvent): Promise<
   saveUserState("relay_list", entries);
   relayManager.reconcileUserRelays(entries);
   // Re-subscribe for user data on user's own relays
-  const userRelayUrls = entries
-    .filter((e) => e.mode === "read" || e.mode === "read+write")
-    .map((e) => e.url);
+  const userRelayUrls = withoutTurnedOff(entries.filter((e) => e.mode !== "write").map((e) => e.url));
   if (userDataSub) relayManager.closeSubscription(userDataSub);
   userDataSub = userRelayUrls.length > 0 ? subscribeUserData(pubkey, userRelayUrls) : undefined;
 }
