@@ -7,6 +7,7 @@ settings:
 overrides:
   '@esbuild-kit/core-utils>esbuild': ^0.25.12
   css-what@<8.1.0: ^8.1.0
+  prosemirror-model: ^1.25.12
   semver@7: ^7.8.6
   svgo>css-select: ^7.0.0
   tmp@<0.2.6: ^0.2.7
@@ -4129,7 +4130,7 @@ packages:
   prosemirror-trailing-node@3.0.0:
     resolution: {integrity: sha512-xiun5/3q0w5eRnGYfNlW1uU9W6x5MoFKWwq/0TIRgt09lv7Hcser2QYV8t4muXbEr+Fwo0geYn79Xs4GKywrRQ==}
     peerDependencies:
-      prosemirror-model: ^1.22.1
+      prosemirror-model: ^1.25.12
       prosemirror-state: ^1.4.2
       prosemirror-view: ^1.33.8
 
