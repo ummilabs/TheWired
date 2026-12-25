@@ -1,7 +1,6 @@
-import { subscriptionManager, type EoseInfo } from "./subscriptionManager";
+import { subscriptionManager } from "./subscriptionManager";
 import { relayManager } from "./relayManager";
-import type { SubClass } from "./subClass";
-import { flushEventPipeline } from "./eventPipeline";
+import { forgetFeeds, openFeed, type FeedQuestion } from "./feedPager";
 import { buildChannelFilter, authorRequests, buildSpaceFeedFilter, splitChatFilters } from "./filterBuilder";
 import { getChannelRoute } from "./channelRoutes";
 import { getSpaceChannelRoute } from "../../features/spaces/spaceChannelRoutes";
@@ -14,14 +13,6 @@ import { wiredLayoutDTag, obeliskLayoutDTags, authorizedLayoutAuthors } from "..
 import { wiredRelaysDTag, resolveRelaySet } from "../../features/spaces/relaySet";
 import { store } from "../../store";
 import { setChannelSubscription, removeChannelSubscription } from "../../store/slices/spacesSlice";
-import {
-  setRefreshing,
-  setLoadingMore,
-  setLoadMoreError,
-  setHasMore,
-  trackReached,
-  type FeedMeta,
-} from "../../store/slices/feedSlice";
 
 // ── Background chat subscriptions ────────────────────────────────
 // Always-on lightweight subs so notifications fire even when the user is
@@ -252,6 +243,7 @@ export function stopAllBgChatSubs(): void {
   spaceMetaSubs.clear();
   spaceLayoutSubs.clear();
   clientSpaceMetaSubs.clear();
+  forgetFeeds();
 }
 
 // On reconnect, RelayConnection.resubscribe() re-sends the bg sub's original
@@ -392,63 +384,45 @@ function closeSpaceChannelSubs(prefix: string): void {
   }
 }
 
-interface FeedQuestion {
-  filters: NostrFilter[];
-  /** The space's own relays (its host and mirrors). Undefined: all read relays. */
-  relayUrls?: string[];
-  onEOSE?: (info: EoseInfo) => void;
-}
-
-/** Open the subscription(s) behind the channel or feed on screen, stored under
- *  `<key>#<n>` so that closeSpaceChannelSubs finds them all. */
-function openChannelSubs(key: string, questions: FeedQuestion[]): void {
-  questions.forEach((question, i) => {
-    // These are the space's relays, not fan-out targets.
-    for (const url of question.relayUrls ?? []) relayManager.pinRelay(url);
-    const subId = subscriptionManager.subscribe({ ...question, priority: "view" });
+/** Keep the subscription(s) behind the channel or feed on screen under
+ *  `<key>#<n>`, so that closeSpaceChannelSubs finds them all. */
+function trackChannelSubs(key: string, subIds: string[]): void {
+  subIds.forEach((subId, i) => {
     store.dispatch(setChannelSubscription({ channelId: i === 0 ? key : `${key}#${i}`, subId }));
   });
 }
 
+function openChatSub(key: string, question: FeedQuestion): void {
+  trackChannelSubs(key, [subscriptionManager.subscribe({ ...question, priority: "view" })]);
+}
+
+const MEDIA_PAGE_SIZE = 100;
+
+/** The posts of a feed, by author. The media feed also shows what is attached to
+ *  notes. They are asked for in the same filter, so that one page covers both,
+ *  and with a bigger page, since most notes have nothing attached. */
+function feedFilter(channelType: string, authors: string[], kinds: number[], pageSize: number): NostrFilter {
+  if (channelType !== "media") return buildSpaceFeedFilter(authors, kinds, pageSize);
+  return buildSpaceFeedFilter(authors, [...kinds, EVENT_KINDS.SHORT_TEXT], MEDIA_PAGE_SIZE);
+}
+
 /**
- * What a feed channel asks. The members' posts (for a feed-mode space, its
- * chosen sources') come from all read relays, since members publish to their
- * own; more authors than one REQ holds make several. What was posted for the
- * space only is on the space's relays, which need not be among those: they are
- * asked for it by the space's `h` tag, as in chat.
+ * What a feed channel asks: the posts of the members (for a feed-mode space, of
+ * its chosen sources), from all of the person's read relays, since members
+ * publish to their own. More authors than one REQ holds make several. What was
+ * posted for the space only is on the space's relays, which need not be among
+ * those: they are asked for it by the space's `h` tag, as in chat.
  */
-function feedQuestions(space: Space, route: SpaceChannelRoute): FeedQuestion[] {
+function feedQuestions(space: Space, channelType: string, route: SpaceChannelRoute): FeedQuestion[] {
   const { kinds, pageSize: limit } = route;
   const authors = space.mode === "read" ? space.feedPubkeys : space.memberPubkeys;
   if (authors.length === 0) return [];
-  const questions: FeedQuestion[] = authorRequests(buildSpaceFeedFilter(authors, kinds, limit)).map((filters) => ({ filters }));
+  const questions: FeedQuestion[] = authorRequests(feedFilter(channelType, authors, kinds, limit)).map((filters) => ({ filters }));
   const relayUrls = resolveRelaySet(space);
   if (route.spaceOnly && relayUrls.length > 0) {
     questions.push({ filters: [{ kinds, "#h": [space.id], limit }], relayUrls });
   }
   return questions;
-}
-
-/** Record how far a question got, for a feed that pages each from there. */
-function noteReached(contextId: string, route: SpaceChannelRoute, question: number, { reached }: EoseInfo): void {
-  if (route.spaceOnly && reached !== undefined) store.dispatch(trackReached({ contextId, question, at: reached }));
-}
-
-/** Ask one page of every question of a feed. */
-function fetchQuestions(
-  contextId: string,
-  route: SpaceChannelRoute,
-  questions: FeedQuestion[],
-  priority: SubClass,
-  pageOf: (question: number) => Pick<NostrFilter, "since" | "until">,
-): Promise<EoseInfo> {
-  return Promise.all(
-    questions.map(async ({ filters, relayUrls }, i) => {
-      const info = await fetchPage([filters.map((f) => ({ ...f, ...pageOf(i) }))], priority, relayUrls);
-      noteReached(contextId, route, i, info);
-      return info;
-    }),
-  ).then(worst);
 }
 
 /** Leave a space: close metadata sub + all channel subs */
@@ -494,7 +468,8 @@ export function switchChannel(
   });
 
   // Chat reactions (kind:7) get their own filter so they don't eat the page.
-  openChannelSubs(channelId, [{ filters: splitChatFilters(filter), relayUrls: [relayUrl] }]);
+  relayManager.pinRelay(relayUrl);
+  openChatSub(channelId, { filters: splitChatFilters(filter), relayUrls: [relayUrl] });
 }
 
 // ── Client-defined spaces ──────────────────────────────────────────
@@ -509,7 +484,8 @@ export function enterClientSpace(space: Space): void {
   clientSpaceMetaSubs.set(space.id, "local");
 }
 
-/** Switch to a channel within a client-defined space */
+/** Switch to a channel within a client-defined space. For a feed channel that is
+ *  open already, this is a refresh. */
 export function switchSpaceChannel(
   space: Space,
   channelType: string,
@@ -532,14 +508,14 @@ export function switchSpaceChannel(
     // going offline; the pipeline dedups by event id.
     pinSpaceRelays(space);
     const filters = splitChatFilters({ kinds: route.kinds, "#h": [space.id], limit: route.pageSize });
-    openChannelSubs(subKey, [{ filters, relayUrls: resolveRelaySet(space) }]);
+    openChatSub(subKey, { filters, relayUrls: resolveRelaySet(space) });
     return;
   }
 
-  openChannelSubs(
-    subKey,
-    feedQuestions(space, route).map((q, i) => ({ ...q, onEOSE: (info) => noteReached(subKey, route, i, info) })),
-  );
+  if (route.spaceOnly) pinSpaceRelays(space);
+  // Channels of one type ask the same, so they share how far it was loaded.
+  const questions = feedQuestions(space, channelType, route);
+  if (questions.length > 0) trackChannelSubs(subKey, openFeed(`${space.id}:${channelType}`, questions));
 }
 
 /** Leave a client-defined space: close all subscriptions */
@@ -593,7 +569,7 @@ function friendsFeedAuthors(followList: string[], me: string | null): string[] {
 
 /**
  * Enter the Friends Feed virtual space: subscribe to notes from the
- * user's follow list on their read relays.
+ * user's follow list on their read relays. Entering it again is a refresh.
  */
 export function enterFriendsFeed(channelType: string): void {
   const state = store.getState();
@@ -611,12 +587,10 @@ export function enterFriendsFeed(channelType: string): void {
 
   // Chunked into ≤500-author filters so large follow lists aren't truncated
   const authors = friendsFeedAuthors(followList, state.identity.pubkey);
+  const requests = authorRequests(feedFilter(channelType, authors, kinds, route.pageSize), FEED_AUTHORS_PER_FILTER);
 
   // No relay URLs: all read relays (follow list authors publish to their own relays)
-  openChannelSubs(
-    channelId,
-    authorRequests({ authors, kinds, limit: route.pageSize }, FEED_AUTHORS_PER_FILTER).map((filters) => ({ filters })),
-  );
+  trackChannelSubs(channelId, openFeed(channelId, requests.map((filters) => ({ filters }))));
 }
 
 /** Switch channel within the Friends Feed */
@@ -630,190 +604,4 @@ export function switchFriendsFeedChannel(channelType: string): void {
 /** Leave the Friends Feed: close all subscriptions */
 export function leaveFriendsFeed(): void {
   closeSpaceChannelSubs(FRIENDS_FEED_ID + ":");
-}
-
-/**
- * Refresh the Friends Feed.
- * @param initial  When true, skip the `since` filter — used for first-load
- *                 so cross-indexed timestamps don't cause partial fetches.
- */
-export function refreshFriendsFeed(channelType: string, initial = false): void {
-  const state = store.getState();
-  const followList = state.identity.followList;
-  if (followList.length === 0) return;
-
-  const route = getSpaceChannelRoute(channelType);
-  if (!route) return;
-
-  const contextId = `${FRIENDS_FEED_ID}:${channelType}`;
-  const meta = state.feed.meta[contextId];
-
-  store.dispatch(setRefreshing({ contextId, value: true }));
-
-  const filter: NostrFilter = {
-    authors: friendsFeedAuthors(followList, state.identity.pubkey),
-    kinds: getFriendsFeedKinds(channelType, state.feedPrefs.showReposts) ?? route.kinds,
-    limit: route.pageSize,
-  };
-  if (!initial && meta?.newestAt) {
-    filter.since = meta.newestAt;
-  }
-
-  // One-shot: subscribeOnce closes the sub on EOSE/timeout/no-relays, so it can't
-  // leak (this previously needed a manual settled flag + timeout + close).
-  fetchPage(authorRequests(filter, FEED_AUTHORS_PER_FILTER)).then(() => store.dispatch(setRefreshing({ contextId, value: false })));
-}
-
-/** Load older Friends Feed events */
-export function loadMoreFriendsFeed(channelType: string): void {
-  const state = store.getState();
-  const followList = state.identity.followList;
-  if (followList.length === 0) return;
-
-  const route = getSpaceChannelRoute(channelType);
-  if (!route) return;
-
-  const contextId = `${FRIENDS_FEED_ID}:${channelType}`;
-  const meta = state.feed.meta[contextId];
-  if (!meta?.oldestAt) return;
-
-  store.dispatch(setLoadingMore({ contextId, value: true }));
-
-  const requests = authorRequests(
-    {
-      authors: friendsFeedAuthors(followList, state.identity.pubkey),
-      kinds: getFriendsFeedKinds(channelType, state.feedPrefs.showReposts) ?? route.kinds,
-      until: meta.oldestAt - 1,
-      limit: route.pageSize,
-    },
-    FEED_AUTHORS_PER_FILTER,
-  );
-
-  fetchPage(requests, "page").then((info) => settleLoadMore(contextId, meta, info));
-}
-
-// ── Feed pagination ──────────────────────────────────────────────
-
-/**
- * Refresh a space feed channel: fetch newer events (since newestAt).
- * Creates a one-shot subscription that closes after EOSE.
- */
-/** Timeout for one-shot pagination subscriptions (ms) */
-const PAGINATION_TIMEOUT_MS = 30_000;
-/** How long a page request waits for a read relay when none is connected (a
- *  reconnect in progress) before reporting that it could not be sent. */
-const READ_RELAY_GRACE_MS = 4_000;
-
-/**
- * One page of a feed as one-shots that auto-close on every path (more than one
- * only when the authors do not fit in a single REQ).
- *
- * "Load more" asks as "page": the person clicked and waits, so on a relay
- * whose cap is full it borrows a slot at once. A refresh, including the
- * automatic first fetch of a feed, ranks like the feed on screen.
- */
-async function fetchPage(
-  requests: NostrFilter[][],
-  priority: SubClass = "view",
-  relayUrls?: string[],
-): Promise<EoseInfo> {
-  if (!(await relayManager.waitForReadRelay(READ_RELAY_GRACE_MS))) {
-    return { reason: "no-relays", sentTo: 0 };
-  }
-  return worst(
-    await Promise.all(
-      requests.map((filters) =>
-        subscriptionManager.subscribeOnce({ filters, relayUrls, timeoutMs: PAGINATION_TIMEOUT_MS, priority }),
-      ),
-    ),
-  );
-}
-
-/** A page is only as good as its worst part: one that was cut short may have more. */
-const worst = (infos: EoseInfo[]): EoseInfo => infos.find((i) => i.reason !== "all-eose") ?? infos[0];
-
-/** Finish a "load more": end of feed, more to come, or a failure the user can
- *  retry. `before` is the feed as it stood when the page was asked for. */
-function settleLoadMore(contextId: string, before: FeedMeta, info: EoseInfo): void {
-  store.dispatch(setLoadingMore({ contextId, value: false }));
-  flushEventPipeline(); // apply buffered events so oldestAt reflects this page
-  const meta = store.getState().feed.meta[contextId];
-  const gotOlder =
-    !!meta &&
-    (meta.oldestAt < before.oldestAt ||
-      Object.entries(meta.reached ?? {}).some(([i, at]) => at < (before.reached?.[+i] ?? before.oldestAt)));
-
-  if (info.reason === "all-eose") {
-    // #78: only an honest all-relays EOSE concludes "no more older events". A
-    // timeout/no-relays says nothing about whether more exist → keep hasMore.
-    if (!gotOlder) store.dispatch(setHasMore({ contextId, value: false }));
-    return;
-  }
-  // Some relay answered with older events; the slow ones cost nothing.
-  if (gotOlder) return;
-  // Nothing came back and it was not an honest end: say so, with a retry,
-  // instead of quietly returning to "Load more".
-  const unsent = info.reason === "no-relays" || info.sentTo === 0;
-  store.dispatch(setLoadMoreError({ contextId, value: unsent ? "unreachable" : "timeout" }));
-}
-
-/**
- * Refresh a space feed channel: fetch newer events (since newestAt).
- * @param initial  When true, skip the `since` filter — used for first-load
- *                 so cross-indexed timestamps don't cause partial fetches.
- */
-export function refreshSpaceFeed(
-  space: Space,
-  channelType: string,
-  initial = false,
-  channelId?: string,
-): void {
-  const route = getSpaceChannelRoute(channelType);
-  if (!route || route.filterMode === "htag") return;
-
-  const questions = feedQuestions(space, route);
-  if (questions.length === 0) return;
-
-  const contextId = channelId ? `${space.id}:${channelId}` : `${space.id}:${channelType}`;
-  const meta = store.getState().feed.meta[contextId];
-
-  store.dispatch(setRefreshing({ contextId, value: true }));
-
-  // Only add since for incremental refreshes, not initial loads.
-  // Cross-indexed events (e.g. notes with media → media feed) can set
-  // newestAt before the feed's own subscription runs, causing a since
-  // filter that skips older events the feed hasn't actually fetched.
-  const page = !initial && meta?.newestAt ? { since: meta.newestAt } : {};
-
-  // One-shot: subscribeOnce closes the sub on every path (no leak).
-  fetchQuestions(contextId, route, questions, "view", () => page).then(() =>
-    store.dispatch(setRefreshing({ contextId, value: false })),
-  );
-}
-
-/**
- * Load older events for a space feed channel (until oldestAt).
- * Creates a one-shot subscription that closes after EOSE.
- */
-export function loadMoreSpaceFeed(
-  space: Space,
-  channelType: string,
-  channelId?: string,
-): void {
-  const route = getSpaceChannelRoute(channelType);
-  if (!route || route.filterMode === "htag") return;
-
-  const questions = feedQuestions(space, route);
-  if (questions.length === 0) return;
-
-  const contextId = channelId ? `${space.id}:${channelId}` : `${space.id}:${channelType}`;
-  const meta = store.getState().feed.meta[contextId];
-  if (!meta?.oldestAt) return; // Nothing loaded yet, nothing to paginate from
-
-  store.dispatch(setLoadingMore({ contextId, value: true }));
-
-  // Exclusive: older than where the question got to, or than our oldest
-  fetchQuestions(contextId, route, questions, "page", (i) => ({
-    until: (meta.reached?.[i] ?? meta.oldestAt) - 1,
-  })).then((info) => settleLoadMore(contextId, meta, info));
 }

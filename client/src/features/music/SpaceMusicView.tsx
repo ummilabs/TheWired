@@ -219,6 +219,10 @@ export function SpaceMusicView() {
     />
   );
 
+  const loadMoreButton = (
+    <LoadMoreButton isLoading={meta.isLoadingMore} hasMore={meta.hasMore} onLoadMore={loadMore} error={meta.loadMoreError} />
+  );
+
   // Empty state
   if (!hasContent) {
     return (
@@ -236,6 +240,7 @@ export function SpaceMusicView() {
             Upload Track
           </button>
         )}
+        {meta.hasMore && !meta.isRefreshing && loadMoreButton}
         {uploadModal}
       </div>
     );
@@ -448,7 +453,7 @@ export function SpaceMusicView() {
           </div>
         )}
 
-        <LoadMoreButton isLoading={meta.isLoadingMore} hasMore={meta.hasMore} onLoadMore={loadMore} error={meta.loadMoreError} />
+        {loadMoreButton}
       </div>
 
       {uploadModal}

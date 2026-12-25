@@ -2,6 +2,7 @@ import type { AppDispatch } from "../../store";
 import { store } from "../../store";
 import { removeSpace } from "../../store/slices/spacesSlice";
 import { leaveClientSpace, closeBgChatSub } from "../../lib/nostr/groupSubscriptions";
+import { forgetFeeds } from "../../lib/nostr/feedPager";
 import { removeSpaceFromStore } from "../../lib/db/spaceStore";
 import { clearSpaceUnread } from "../../store/slices/notificationSlice";
 import { clearFeedMeta } from "../../store/slices/feedSlice";
@@ -22,12 +23,7 @@ export function cleanupSpaceState(spaceId: string, dispatch: AppDispatch): void 
   leaveClientSpace(spaceId);
   closeBgChatSub(spaceId);
 
-  const spaceChannels = store.getState().spaces.channels[spaceId];
-  if (spaceChannels) {
-    for (const ch of spaceChannels) {
-      dispatch(clearFeedMeta(`${spaceId}:${ch.id}`));
-    }
-  }
+  forgetFeeds(`${spaceId}:`);
   dispatch(clearFeedMeta(`${spaceId}:notes`));
   dispatch(clearFeedMeta(`${spaceId}:media`));
   dispatch(clearFeedMeta(`${spaceId}:articles`));

@@ -35,6 +35,7 @@ vi.mock("@/lib/nostr/subscriptionManager", () => ({
 vi.mock("@/lib/nostr/relayManager", () => ({
   // Nothing here may open a socket: every method is a no-op.
   relayManager: new Proxy({}, { get: () => () => undefined }),
+  INDEXER_URL_SET: new Set(),
 }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null, loading: false }) }));
 vi.mock("@/features/spaces/useFeedPagination", () => ({

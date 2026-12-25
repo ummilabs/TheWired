@@ -308,6 +308,17 @@ export function NotesFeed() {
     [],
   );
 
+  const loadMoreButton = (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={loadMore}
+      error={meta.loadMoreError}
+    />
+  );
+  // A page can hold nothing that shows here (replies, muted people).
+  const loadMoreWhenEmpty = meta.hasMore && !meta.isRefreshing && loadMoreButton;
+
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <FeedToolbar
@@ -346,9 +357,10 @@ export function NotesFeed() {
               <Button variant="accent" size="sm" onClick={() => composerRef.current?.open()}>
                 Write a post
               </Button>
+              {loadMoreWhenEmpty}
             </div>
           ) : (
-            <div className="flex h-full items-center justify-center">
+            <div className="flex h-full flex-col items-center justify-center">
               <p className="text-sm text-muted">
                 {isFriendsFeed
                   ? "No notes yet from people you follow"
@@ -356,6 +368,7 @@ export function NotesFeed() {
                     ? "No notes yet -- add feed sources to see content here"
                     : "No notes yet from space members"}
               </p>
+              {loadMoreWhenEmpty}
             </div>
           )
         ) : (
@@ -378,14 +391,7 @@ export function NotesFeed() {
               onRangeChange={handleRange}
             />
             {/* Everything fetched is in the list; older notes come from the relay. */}
-            <div className="mt-4">
-              <LoadMoreButton
-                isLoading={meta.isLoadingMore}
-                hasMore={meta.hasMore}
-                onLoadMore={loadMore}
-                error={meta.loadMoreError}
-              />
-            </div>
+            <div className="mt-4">{loadMoreButton}</div>
           </>
         )}
       </div>

@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import type { NostrFilter } from "../../types/nostr";
+import type { NostrEvent, NostrFilter } from "../../types/nostr";
 import { relayManager, isIndexerSafe, INDEXER_URL_SET } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { processIncomingEvent } from "./eventPipeline";
@@ -83,6 +83,14 @@ class SubscriptionManagerImpl {
   subscribe(opts: {
     filters: NostrFilter[];
     relayUrls?: string[];
+    /** Without `relayUrls`: ask the person's own relays, those that connect
+     *  later included (see relayManager.getOwnReadRelays). */
+    ownRelays?: boolean;
+    /** A relay has answered the REQ, with everything it sent for it. Again after
+     *  a reconnect, when the REQ goes out again. */
+    onAnswer?: (relayUrl: string, events: NostrEvent[]) => void;
+    /** Something was published since the relay answered. */
+    onLive?: (relayUrl: string, event: NostrEvent) => void;
     onEOSE?: (info: EoseInfo) => void;
     /** EOSE backstop timeout (ms). Defaults to EOSE_TIMEOUT_MS; pagination passes
      *  a longer value so a slow relay doesn't falsely report "done". */
@@ -94,8 +102,11 @@ class SubscriptionManagerImpl {
     // Normalize so the EOSE quorum keys match relayManager's connection keys —
     // EOSE callbacks deliver the normalized URL, so an unnormalized caller URL
     // (e.g. a host relay with a trailing slash) would otherwise never count.
+    const own = !opts.relayUrls && opts.ownRelays;
     const requestedUrls = (
-      opts.relayUrls ?? relayManager.getReadRelays().map((c) => c.url)
+      own
+        ? relayManager.getOwnReadRelays().filter((u) => relayManager.isConnected(u))
+        : (opts.relayUrls ?? relayManager.getReadRelays().map((c) => c.url))
     ).map((u) => normalizeRelayUrl(u) ?? u);
 
     // Mirror relayManager's indexer strip: if the filters aren't all in indexer
@@ -166,9 +177,10 @@ class SubscriptionManagerImpl {
     // does its own strip). The tracking map only governs the EOSE quorum.
     sub.relaySubId = relayManager.subscribe({
       filters: opts.filters,
-      relayUrls: requestedUrls,
+      relayUrls: own ? undefined : requestedUrls,
+      own,
       priority: opts.priority,
-      onEvent: (event, relayUrl) => {
+      onEvent: (event, relayUrl, live) => {
         if (!sub.isActive) return;
         sub.eventCount++;
         // Track latest event time for reconnect `since`
@@ -181,9 +193,11 @@ class SubscriptionManagerImpl {
           sub.answers.set(relayUrl, { count: count + 1, oldest: Math.min(oldest, event.created_at) });
         }
         processIncomingEvent(event, relayUrl);
+        if (live) opts.onLive?.(relayUrl, event);
       },
-      onEOSE: (_subId, relayUrl) => {
+      onEOSE: (_subId, relayUrl, answer) => {
         if (!sub.isActive) return;
+        if (answer) opts.onAnswer?.(relayUrl, answer);
         // Untracked (indexer) relays don't count — guard so a forwarded sub
         // doesn't accidentally flip the quorum.
         if (!sub.eoseReceived.has(relayUrl)) return;
@@ -213,6 +227,7 @@ class SubscriptionManagerImpl {
     relayUrls?: string[];
     timeoutMs?: number;
     priority?: SubClass;
+    onAnswer?: (relayUrl: string, events: NostrEvent[]) => void;
   }): Promise<EoseInfo> {
     return new Promise((resolve) => {
       // onEOSE can run before subscribe() has returned the id (a relay that
@@ -224,6 +239,7 @@ class SubscriptionManagerImpl {
         relayUrls: opts.relayUrls,
         timeoutMs: opts.timeoutMs,
         priority: opts.priority,
+        onAnswer: opts.onAnswer,
         onEOSE: (info) => {
           done = true;
           if (subId) this.close(subId);

@@ -54,6 +54,8 @@ export function createIngest(
   const { deps, dispatch, getState, dedup } = ctx;
   const { emit, isBurstSource, scheduleFlush, flushEventPipeline } = batching;
   const { indexEvent, admitModDelete } = stages;
+  /** Signature checks under way: event id → whether that copy passes. */
+  const checking = new Map<string, Promise<boolean>>();
 
   /**
    * Main event processing pipeline:
@@ -61,11 +63,14 @@ export function createIngest(
    * 2. Dedup check (LRU)
    * 3. Signature verification (Web Worker)
    * 4. Dispatch to Redux + index
+   *
+   * Resolves to false for an event that is not what it says to be, and to
+   * undefined when that could not be checked.
    */
   async function processIncomingEvent(
     event: unknown,
     relayUrl: string,
-  ): Promise<void> {
+  ): Promise<boolean | undefined> {
     // Wall-clock arrival at the pipeline — used by the gated "latency" probe to
     // split transit (sender→here) from pipeline (verify+dispatch) per relay.
     const receivedAt = Date.now();
@@ -75,14 +80,14 @@ export function createIngest(
       if ((event as { kind?: number })?.kind === 9) {
         console.warn("[pipeline] kind:9 dropped — invalid structure", event);
       }
-      return;
+      return false;
     }
 
     // The backend sends its word that a space changed to the app relay, which
     // passes on nobody else's; from another relay it says nothing. Checked
     // before the dedup, so that such a copy does not hide the real one.
     if (event.kind === EVENT_KINDS.SPACE_CONFIG_CHANGED && normalizeRelayUrl(relayUrl) !== normalizeRelayUrl(APP_RELAY)) {
-      return;
+      return false;
     }
 
     // Step 2: Dedup
@@ -93,26 +98,33 @@ export function createIngest(
       if (event.kind === EVENT_KINDS.METADATA) {
         log.debug(`kind:0 ${shortKey(event.pubkey)} dropped as duplicate (already processed) from ${shortRelay(relayUrl)}`);
       }
-      return;
+      // The copy that came first may turn out to be altered. Then this one gets
+      // its turn, or one bad relay would keep a post from us that others have.
+      if ((await checking.get(event.id)) === false) return processIncomingEvent(event, relayUrl);
+      return true;
     }
     dedup.markSeen(event.id);
 
     // Step 3: Signature verification (Web Worker, async)
+    const check = deps.verifier.verify(event);
+    checking.set(event.id, check.catch(() => false));
     try {
-      const valid = await deps.verifier.verify(event);
+      const valid = await check;
       if (!valid) {
         if (event.kind === 9) console.warn("[pipeline] kind:9 verify FAIL", event.id.slice(0, 8));
         if (event.kind === EVENT_KINDS.METADATA) log.warn(`kind:0 ${shortKey(event.pubkey)} verify FAIL from ${shortRelay(relayUrl)} — profile rejected`);
         // Unmark so the event can be retried from another relay
         dedup.unmarkSeen(event.id);
-        return;
+        return false;
       }
     } catch (err) {
       if (event.kind === 9) console.warn("[pipeline] kind:9 verify ERROR", err);
       if (event.kind === EVENT_KINDS.METADATA) log.warn(`kind:0 ${shortKey(event.pubkey)} verify ERROR from ${shortRelay(relayUrl)}`, err);
       // Verification timeout or worker error — unmark so retry is possible
       dedup.unmarkSeen(event.id);
-      return;
+      return undefined;
+    } finally {
+      checking.delete(event.id);
     }
 
     // A copied link names the public relay this post came from (lib/share/webLinks.ts).
@@ -127,7 +139,7 @@ export function createIngest(
       if (!deps.decryptQueue.submit(event)) {
         dedup.unmarkSeen(event.id);
       }
-      return;
+      return true;
     }
 
     // Encrypted spaces (docs/E2EE_SPACES.md): the two contract kinds never enter
@@ -137,17 +149,17 @@ export function createIngest(
     if (event.kind === EVENT_KINDS.SPACE_KEY_GRANT) {
       if (!getSpaceE2eeHooks()?.onKeyGrant(event)) dedup.unmarkSeen(event.id);
       else dispatch(incrementEventCount(relayUrl));
-      return;
+      return true;
     }
     if (event.kind === EVENT_KINDS.SPACE_SEALED_EVENT) {
       const opened = getSpaceE2eeHooks()?.openSealed(event, relayUrl) ?? { status: "declined" as const };
       if (opened.status === "declined") dedup.unmarkSeen(event.id);
-      if (opened.status !== "opened") return;
-      await ingestVerifiedEvent(opened.event, relayUrl, receivedAt, true);
-      return;
+      if (opened.status === "opened") await ingestVerifiedEvent(opened.event, relayUrl, receivedAt, true);
+      return true;
     }
 
     await ingestVerifiedEvent(event, relayUrl, receivedAt, false);
+    return true;
   }
 
   /**

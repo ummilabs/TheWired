@@ -254,7 +254,7 @@ These outranked every algorithm change above. The first seven are fixed.
 | 6 | `trendingComputer` only ever computed the `24h` period, though four were defined | Fixed: there is one window, a day |
 | 7 | Kind:6 reposts and kind:1 replies were counted by nothing | Fixed |
 | 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | Open: `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
-| 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | Open: `store/slices/eventsSlice.ts` |
+| 9 | `FEED_INDEX_CAP` retains the newest 2,000 posts by date — a score-ordered feed cannot use this retention rule as-is. | Open: `addToFeeds` in `store/slices/eventsSlice.ts` |
 | 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, `app.spam_reports` is dropped, and the music stubs are gone. Still without use: `/feeds/personalized` and the empty table `app.reputation` |
 
 ---

@@ -1,6 +1,5 @@
 import { store } from "@/store";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
-import { trackFeedTimestamp } from "@/store/slices/feedSlice";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
@@ -53,8 +52,6 @@ export async function shareReleaseToSpace(target: ReleaseTarget, space: Space, c
       ? [channel]
       : (spaces.channels[space.id] ?? []).filter((c) => c.type === "music" && c.feedMode !== "curated");
   for (const id of ["music", ...shelves.map((c) => c.id)]) {
-    const contextId = `${space.id}:${id}`;
-    store.dispatch(indexSpaceFeed({ contextId, eventId: event.id }));
-    store.dispatch(trackFeedTimestamp({ contextId, createdAt: event.created_at }));
+    store.dispatch(indexSpaceFeed({ contextId: `${space.id}:${id}`, eventId: event.id }));
   }
 }

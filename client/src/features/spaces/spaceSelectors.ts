@@ -3,6 +3,7 @@ import type { RootState } from "../../store";
 import { stableArray } from "../../store/eventSelectors";
 import { mutedBy, selectMuteRules, type MuteRules } from "../../lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
+import { articleTime } from "../longform/articleTime";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 
 /** Resolve the context ID for a channel type within a space */
@@ -37,6 +38,19 @@ const selectLongform = (state: RootState) => state.events.longform;
 const selectSpaceFeedIds = (state: RootState, contextId: string) =>
   state.events.spaceFeeds[contextId] ?? [];
 
+/** Where the list of a feed ends while there is more to load (see FeedMeta).
+ *  Music has no such end: the reader picks the order of that list. */
+const selectLoadedTo = (channelType: SpaceChannelType) => (state: RootState) =>
+  state.feed.meta[`${state.spaces.activeSpaceId}:${channelType}`]?.loadedTo ?? 0;
+
+/** The type of the channel on screen. In the Friends Feed, and before a space's
+ *  channels have arrived, the channel is named by its type. */
+export function selectActiveChannelType(state: RootState): string {
+  const { activeSpaceId, activeChannelId, channels } = state.spaces;
+  const id = parseChannelIdPart(activeChannelId);
+  return (activeSpaceId && channels[activeSpaceId]?.find((c) => c.id === id)?.type) || id;
+}
+
 // ── Memoized selectors ──
 
 /** Memoized: the currently active Space object (or null) */
@@ -68,13 +82,13 @@ export const selectSpaceFeedEvents = createSelector(
 const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
 
 const selectAllSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectEntities],
-  (activeSpaceId, spaceFeeds, entities) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectLoadedTo("notes")],
+  (activeSpaceId, spaceFeeds, entities, loadedTo) => {
     if (!activeSpaceId) return [];
     const ids = spaceFeeds[`${activeSpaceId}:notes`] ?? [];
     return ids
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
+      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo)
       .sort((a, b) => b.created_at - a.created_at);
   },
   stableArray,
@@ -119,11 +133,11 @@ const selectMediaEventIds = createSelector(
 );
 
 const selectAllSpaceMedia = createSelector(
-  [selectMediaEventIds, selectEntities],
-  (ids, entities) =>
+  [selectMediaEventIds, selectEntities, selectLoadedTo("media")],
+  (ids, entities, loadedTo) =>
     ids
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e),
+      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo),
   stableArray,
 );
 
@@ -131,8 +145,8 @@ const selectAllSpaceMedia = createSelector(
 export const selectSpaceMediaEvents = createSelector([selectAllSpaceMedia, selectMuteRules], withoutMuted, stableArray);
 
 const selectAllSpaceArticles = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities],
-  (activeSpaceId, spaceFeeds, longform, entities) => {
+  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectLoadedTo("articles")],
+  (activeSpaceId, spaceFeeds, longform, entities, loadedTo) => {
     if (!activeSpaceId) return [];
     // Articles may be in spaceFeeds or longform index
     const spaceFeedIds = spaceFeeds[`${activeSpaceId}:articles`] ?? [];
@@ -141,7 +155,8 @@ const selectAllSpaceArticles = createSelector(
     const allIds = [...new Set([...spaceFeedIds, ...longformIds])];
     return allIds
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e);
+      .filter((e): e is NostrEvent => !!e && articleTime(e) >= loadedTo)
+      .sort((a, b) => articleTime(b) - articleTime(a));
   },
   stableArray,
 );
