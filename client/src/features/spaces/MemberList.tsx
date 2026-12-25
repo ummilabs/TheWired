@@ -17,6 +17,7 @@ import { updateSpaceFeedSources } from "../../store/slices/spacesSlice";
 import { updateSpaceInStore } from "../../lib/db/spaceStore";
 import { switchSpaceChannel } from "../../lib/nostr/groupSubscriptions";
 import { buildRoleGroups } from "./buildRoleGroups";
+import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import type { Space, SpaceMember } from "../../types/space";
 
 const EMPTY_MEMBERS: SpaceMember[] = [];
@@ -73,7 +74,9 @@ const MemberItem = memo(function MemberItem({
           >
             {name}
           </span>
-          <UserStatus pubkey={pubkey} on="row" />
+          {/* Not in an encrypted space: the relays that are asked for the
+              statuses of a list would learn who belongs together. */}
+          {!isEncryptedSpaceId(spaceId) && <UserStatus pubkey={pubkey} on="row" />}
         </span>
       </button>
 
