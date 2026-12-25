@@ -16,6 +16,7 @@ const message = (id: string, pubkey: string, created_at: number): ChatMessageVie
   event: { id, pubkey, created_at, kind: 9, tags: [], content: id, sig: "" },
   isEdited: false,
   displayContent: id,
+  editTags: undefined,
 });
 
 let store: ReturnType<typeof createTestStore>;

@@ -8,7 +8,7 @@ import { login } from "@/store/slices/identitySlice";
 import { useChat } from "../useChat";
 
 vi.mock("@/lib/nostr/publish", () => ({ signAndPublish: vi.fn(), signWithAccount: vi.fn() }));
-vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: {} }));
+vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: { onReconnect: vi.fn() } }));
 
 const ME = "a".repeat(64);
 const START = 1_760_000_000;
