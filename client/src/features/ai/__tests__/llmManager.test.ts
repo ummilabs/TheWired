@@ -6,6 +6,8 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const h = vi.hoisted(() => ({
   pendingGets: [] as { key: string; resolve: (v: string | null) => void; reject: (why: string) => void }[],
   testConnects: [] as { id: string; resolve: (r: { ok: boolean; error?: string }) => void }[],
+  /** What runs on this computer. */
+  engines: [] as { presetId: "ollama"; label: string; baseUrl: string; models: { id: string }[] }[],
 }));
 
 vi.mock("@/lib/nostr/secretStore", () => ({
@@ -36,18 +38,23 @@ vi.mock("../engine/providers/openaiCompat", () => ({
 vi.mock("../engine/providers/anthropic", () => ({
   makeAnthropicProvider: (config: { id: string }) => stubProvider(config),
 }));
-vi.mock("../engine/detectLocal", () => ({ detectLocalEngines: async () => [] }));
+vi.mock("../engine/detectLocal", () => ({ detectLocalEngines: async () => h.engines }));
 
 import { store } from "@/store";
 import { clearProviderStatus } from "@/store/slices/aiSlice";
-import { setSecret } from "@/lib/nostr/secretStore";
+import { deleteSecret, setSecret } from "@/lib/nostr/secretStore";
 import {
+  detectAndAddLocalEngines,
   loadProvidersForAccount,
+  registerManagedProvider,
+  removeProvider,
   resetLLMManager,
   getProvider,
   getProviderConfig,
   upsertProvider,
 } from "../engine/llmManager";
+import { MANAGED_PROVIDER_ID } from "../engine/tiers";
+import type { LLMProvider } from "../engine/types";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -78,17 +85,28 @@ beforeEach(() => {
   store.dispatch(clearProviderStatus());
   h.pendingGets = [];
   h.testConnects = [];
+  h.engines = [];
   vi.mocked(setSecret).mockClear();
+  vi.mocked(deleteSecret).mockClear();
 });
 
 describe("a keychain that can't be read", () => {
   const added = { kind: "openai-compat" as const, label: "C", baseUrl: "http://c", keyRequired: false };
+  /** The names in every list that was saved. */
+  const savedLists = () =>
+    vi.mocked(setSecret).mock.calls
+      .filter(([key]) => key.startsWith("llm_providers_"))
+      .map(([, list]) => JSON.parse(list).providers.map((c: { label: string }) => c.label));
 
-  it("does not have the saved providers replaced by a new one", async () => {
+  /** Signed in while the keychain was locked. */
+  const signIn = async () => {
     const load = loadProvidersForAccount("A");
     failGet("llm_providers_A");
     await expect(load).rejects.toBeDefined();
+  };
 
+  it("does not have the saved providers replaced by a new one", async () => {
+    await signIn();
     const refused = upsertProvider(added);
     failGet("llm_providers_A");
     await expect(refused).rejects.toThrow("Your saved AI providers can't be read.");
@@ -98,8 +116,84 @@ describe("a keychain that can't be read", () => {
     const saved = upsertProvider(added);
     resolveGet("llm_providers_A", blob([provB]));
     await saved;
-    const [, list] = vi.mocked(setSecret).mock.calls[0];
-    expect(JSON.parse(list).providers.map((c: { label: string }) => c.label)).toEqual(["B local", "C"]);
+    expect(savedLists()).toEqual([["B local", "C"]]);
+  });
+
+  it("does not have them replaced by two that are added at once", async () => {
+    await signIn();
+    const both = Promise.allSettled([upsertProvider(added), upsertProvider({ ...added, label: "D" })]);
+    resolveGet("llm_providers_A", blob([provB]));
+    await flush();
+    resolveGet("llm_providers_A", blob([provB]));
+    await both;
+    expect(savedLists().length).toBeGreaterThan(0);
+    for (const list of savedLists()) expect(list).toContain("B local");
+  });
+
+  it("does not have a provider added for the account that came after", async () => {
+    await signIn();
+    const add = upsertProvider({ ...added, keyRequired: true }, "sk-A-secret");
+    const next = loadProvidersForAccount("B");
+    resolveGet("llm_providers_B", blob([provB]));
+    await next;
+    resolveGet("llm_providers_A", blob([]));
+    await expect(add).rejects.toThrow();
+    expect(setSecret).not.toHaveBeenCalled();
+    expect(Object.keys(store.getState().ai.providers)).toEqual(["pb"]);
+  });
+
+  it("does not have the list deleted before it was read", async () => {
+    await signIn();
+    await removeProvider("pb");
+    expect(deleteSecret).not.toHaveBeenCalledWith("llm_providers_A");
+  });
+
+  describe("and an engine that runs here", () => {
+    beforeEach(() => {
+      h.engines = [{ presetId: "ollama", label: "Ollama (local)", baseUrl: provB.baseUrl, models: [] }];
+    });
+
+    it("does not have it saved twice", async () => {
+      await signIn();
+      const found = detectAndAddLocalEngines();
+      await flush();
+      resolveGet("llm_providers_A", blob([provB]));
+      await expect(found).resolves.toBe(0);
+      expect(setSecret).not.toHaveBeenCalled();
+    });
+
+    it("says so when nobody can tell whether it is saved", async () => {
+      await signIn();
+      const found = detectAndAddLocalEngines();
+      await flush();
+      failGet("llm_providers_A");
+      await expect(found).rejects.toThrow("Your saved AI providers can't be read.");
+      expect(setSecret).not.toHaveBeenCalled();
+    });
+  });
+
+  it("leaves the built-in engine in its place, also while it is asked again", async () => {
+    await signIn();
+    const engine = stubProvider({ id: MANAGED_PROVIDER_ID }) as unknown as LLMProvider;
+    registerManagedProvider(engine, { label: "Built-in", baseUrl: "http://built-in" }, [], true);
+    const saved = upsertProvider(added);
+    expect(getProvider(MANAGED_PROVIDER_ID)).toBe(engine);
+    resolveGet("llm_providers_A", blob([provB]));
+    await saved;
+    expect(getProvider(MANAGED_PROVIDER_ID)).toBe(engine);
+    expect(store.getState().ai.providers[MANAGED_PROVIDER_ID]?.label).toBe("Built-in");
+    expect(store.getState().ai.providerStatus[MANAGED_PROVIDER_ID]?.status).toBe("connected");
+    // It is still stored nowhere.
+    expect(savedLists()).toEqual([["B local", "C"]]);
+  });
+
+  it("does not take the built-in engine of one account to the next", async () => {
+    await signIn();
+    const engine = stubProvider({ id: MANAGED_PROVIDER_ID }) as unknown as LLMProvider;
+    registerManagedProvider(engine, { label: "Built-in", baseUrl: "http://built-in" }, [], true);
+    void loadProvidersForAccount("B");
+    expect(getProvider(MANAGED_PROVIDER_ID)).toBeUndefined();
+    expect(getProviderConfig(MANAGED_PROVIDER_ID)).toBeUndefined();
   });
 
   it("costs only the provider whose key it is", async () => {
