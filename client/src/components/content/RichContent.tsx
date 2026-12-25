@@ -484,7 +484,7 @@ function RichSegment({
       return <CustomEmoji shortcode={segment.shortcode} url={segment.url} />;
 
     case "hashtag":
-      return <span className="text-primary/80 font-medium">#{segment.value}</span>;
+      return <span className="text-primary/80 light:text-primary-soft font-medium">#{segment.value}</span>;
 
     default:
       return null;

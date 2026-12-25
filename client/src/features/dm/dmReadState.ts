@@ -10,6 +10,7 @@ import { nip44Encrypt, nip44Decrypt } from "@/lib/nostr/nip44";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { withoutTurnedOff } from "@/lib/nostr/relayList";
 import { EVENT_KINDS } from "@/types/nostr";
 import {
   DM_READ_STATE_D_TAG,
@@ -19,20 +20,19 @@ import {
   mergeDMReadState,
 } from "@ishtarservices/core";
 import type { DMReadStateRecordV2 } from "@ishtarservices/shared-types";
-import type { UnsignedEvent } from "@/types/nostr";
+import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
 
 const D_TAG = DM_READ_STATE_D_TAG;
 const PUBLISH_DEBOUNCE_MS = 10_000;
 
 let publishTimer: ReturnType<typeof setTimeout> | null = null;
-/** The newest record we know the relays hold (merged on every load). */
+/** What the copies read so far hold, all of the signed-in account. */
 let remoteRecord: DMReadStateRecordV2 = emptyDMReadState();
+/** The copy read last, or published by us. */
+let knownCopyId = "";
 
 function getRelayUrls(): string[] {
-  const dmRelays = store.getState().identity.dmRelayList;
-  return dmRelays.length > 0
-    ? [...new Set([...dmRelays, ...BOOTSTRAP_RELAYS])]
-    : [...BOOTSTRAP_RELAYS];
+  return [...new Set([...store.getState().identity.dmRelayList, ...withoutTurnedOff(BOOTSTRAP_RELAYS)])];
 }
 
 /** The record as Redux currently sees it. */
@@ -49,15 +49,36 @@ function localRecord(): DMReadStateRecordV2 {
   };
 }
 
+/** The newest copy that has arrived: the pipeline stores it like any event. */
+function newestCopy(pubkey: string): NostrEvent | undefined {
+  return selectEventByAddress(store.getState().events, `${EVENT_KINDS.APP_SPECIFIC_DATA}:${pubkey}:${D_TAG}`);
+}
+
+/** Take the newest copy into `remoteRecord`. False when there is nothing new. */
+async function takeNewestCopy(pubkey: string): Promise<boolean> {
+  const event = newestCopy(pubkey);
+  if (!event || event.id === knownCopyId) return false;
+  const decoded = await decodeDMReadState({ nip44Decrypt }, pubkey, event.content);
+  // Stale or corrupt, or the account was switched meanwhile.
+  if (!decoded || store.getState().identity.pubkey !== pubkey) return false;
+  remoteRecord = mergeDMReadState(remoteRecord, decoded);
+  knownCopyId = event.id;
+  return true;
+}
+
 /**
  * Fetch the NIP-78 DM read state from relays, decrypt, merge into Redux.
  * Should be called after loadDMState() but before DM subscription starts.
+ * The subscription stays open until the account is left: what another device
+ * publishes while this one runs has to be here for our next publish.
  */
 export function loadDMReadState(): void {
   const pubkey = store.getState().identity.pubkey;
   if (!pubkey) return;
+  remoteRecord = emptyDMReadState();
+  knownCopyId = "";
 
-  const subId = subscriptionManager.subscribe({
+  subscriptionManager.subscribe({
     filters: [
       {
         kinds: [EVENT_KINDS.APP_SPECIFIC_DATA],
@@ -68,35 +89,22 @@ export function loadDMReadState(): void {
     ],
     relayUrls: getRelayUrls(),
     onEOSE: () => {
-      // Event was processed through the pipeline and stored via addEvent.
-      // Find it in the Redux entity adapter and decrypt.
-      decryptAndApplyReadState(pubkey);
-      subscriptionManager.close(subId);
+      void takeNewestCopy(pubkey).then((taken) => {
+        if (taken) store.dispatch(applyReadStateRecord(remoteRecord));
+      });
     },
   });
 }
 
-/** Find the NIP-78 read state event in Redux, decrypt, merge, apply. */
-async function decryptAndApplyReadState(pubkey: string): Promise<void> {
-  const readStateEvent = selectEventByAddress(
-    store.getState().events,
-    `${EVENT_KINDS.APP_SPECIFIC_DATA}:${pubkey}:${D_TAG}`,
-  );
-  if (!readStateEvent) return;
-
-  const decoded = await decodeDMReadState({ nip44Decrypt }, pubkey, readStateEvent.content);
-  if (!decoded) return; // stale/corrupt event — ignore
-  remoteRecord = mergeDMReadState(remoteRecord, decoded);
-  store.dispatch(applyReadStateRecord(remoteRecord));
-}
-
 /** Publish the merged read state to relays. */
 async function publishReadState(): Promise<void> {
-  const state = store.getState();
-  const pubkey = state.identity.pubkey;
+  const pubkey = store.getState().identity.pubkey;
   if (!pubkey) return;
 
-  // Merge, never overwrite: another device's pins/mutes survive our publish.
+  // Merge, never overwrite: what another device read or pinned survives our
+  // publish. It is shown here at the next sign-in.
+  await takeNewestCopy(pubkey);
+  if (store.getState().identity.pubkey !== pubkey) return;
   const merged = mergeDMReadState(remoteRecord, localRecord());
   if (
     Object.keys(merged.lastRead).length === 0 &&
@@ -107,7 +115,9 @@ async function publishReadState(): Promise<void> {
   ) {
     return;
   }
-  merged.updatedAt = Math.floor(Date.now() / 1000);
+  // Dated after the copy it replaces, whatever that device's clock says: relays
+  // keep the newest.
+  merged.updatedAt = Math.max(Math.floor(Date.now() / 1000), (newestCopy(pubkey)?.created_at ?? 0) + 1);
   const encrypted = await encodeDMReadState({ nip44Encrypt }, pubkey, merged);
 
   const unsigned: UnsignedEvent = {
@@ -118,8 +128,10 @@ async function publishReadState(): Promise<void> {
     content: encrypted,
   };
 
-  await signAndPublish(unsigned, getRelayUrls());
+  const signed = await signAndPublish(unsigned, getRelayUrls());
+  if (store.getState().identity.pubkey !== pubkey) return;
   remoteRecord = merged;
+  knownCopyId = signed.id;
 }
 
 /** Cancel any pending debounced publish without publishing */
@@ -128,7 +140,6 @@ export function cancelPendingSave(): void {
     clearTimeout(publishTimer);
     publishTimer = null;
   }
-  remoteRecord = emptyDMReadState();
 }
 
 /** Flush any pending read state publish immediately (fire-and-forget) */

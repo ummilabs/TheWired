@@ -284,7 +284,7 @@ function ErrorBox({
       <AlertTriangle size={13} className="mt-0.5 shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="font-semibold">{title}</div>
-        <div className="mt-0.5 break-words text-red-400/90">{detail}</div>
+        <div className="mt-0.5 break-words text-red-400/90 light:text-red-400">{detail}</div>
       </div>
       <button
         onClick={onDismiss}

@@ -81,7 +81,7 @@ export function MediaTile({
   const isLocalShare = isShare && tile.isLocal;
   const showVideo = tile.hasVideo && !isLocalShare;
 
-  const track = useLiveKitTrack(tile.pubkey, tile.source, tile.isLocal);
+  const track = useLiveKitTrack(tile.identity, tile.source, tile.isLocal);
   const effectiveFit: TileFit = isShare ? "contain" : (fit ?? (frame?.portrait ? "contain" : "cover"));
   // Picture on screen and moving. A paused stream keeps its element (it has
   // to stay attached for the SFU to resume it) under the placeholder.
@@ -155,7 +155,7 @@ export function MediaTile({
       )}
 
       {/* Name + status overlay */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-5">
+      <div className="on-scrim pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-5">
         <span className={cn("truncate font-medium text-white", compact ? "text-[10px]" : "text-xs")}>
           {isShare ? `${tile.isLocal ? "Your" : `${displayName}'s`} screen` : displayName}
           {/* No profile name falls back to "You" already; don't say it twice. */}
@@ -171,7 +171,7 @@ export function MediaTile({
           )}
           {lock}
           {tile.handRaised && <Hand size={10} className="text-amber-400" />}
-          {isPinned && <Pin size={10} className="text-primary" />}
+          {isPinned && <Pin size={10} className="text-primary light:text-white" />}
           {!isShare &&
             (tile.isMuted ? (
               <MicOff size={compact ? 9 : 11} className="text-red-400" />

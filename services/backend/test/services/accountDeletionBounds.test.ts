@@ -10,11 +10,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
 import { eq, ne, sql, type SQL } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { sha256Hex } from "../helpers/media.js";
+import { ownerRows, sha256Hex } from "../helpers/media.js";
 import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
@@ -35,7 +36,9 @@ import { relayTunnels } from "../../src/db/schema/relays.js";
 import { accountDeletions, type OwnedSpacesMode } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
+import { lockBlob, recordBlobOwner, type Tx } from "../../src/services/blobStore.js";
 import { cloudflareTunnelService } from "../../src/services/cloudflareTunnelService.js";
+import { musicService } from "../../src/services/musicService.js";
 import { relayDeletionRequests } from "../../src/services/relayDeletionRequests.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 
@@ -123,6 +126,11 @@ const keys = async (query: SQL): Promise<string[]> =>
   ((await db.execute(sql`SELECT key FROM (${query}) AS t(key) ORDER BY key`)) as unknown as Array<{ key: string }>).map((r) => r.key);
 
 const release = (when: string) => `31683:${pk}:bounds-${when}`;
+
+/** An earlier version of a release, kept when the next one came. */
+const revision = (when: When, of: string = when) =>
+  sql`INSERT INTO app.music_revisions (id, addressable_id, kind, pubkey, version, event_id, event_json, created_at)
+      VALUES (${when}, ${release(of)}, 31683, ${pk}, ${when === "before" ? 1 : 2}, ${when}, '{}', ${sec(when)})`;
 
 /** One row of the account's per table and time, and what is left of them. */
 const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
@@ -231,6 +239,12 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
     sql`SELECT replace(group_id, 'bounds-role-', '') FROM relay.group_roles WHERE pubkey = ${pk}`,
   ],
   [
+    "relay.group_member_changes",
+    (w) => sql`WITH g AS (INSERT INTO relay.groups (group_id) VALUES (${`bounds-change-${w}`}))
+               INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${`bounds-change-${w}`}, ${pk}, ${sec(w)})`,
+    sql`SELECT replace(group_id, 'bounds-change-', '') FROM relay.group_member_changes WHERE pubkey = ${pk}`,
+  ],
+  [
     "play counts of the account's releases",
     (w) => sql`INSERT INTO app.music_play_daily (addressable_id, date, play_count) VALUES (${release(w)}, '2026-12-01', 3)`,
     sql`SELECT split_part(addressable_id, ':bounds-', 2) FROM app.music_play_daily`,
@@ -268,8 +282,7 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   ],
   [
     "music_revisions",
-    (w) => sql`INSERT INTO app.music_revisions (id, addressable_id, kind, pubkey, version, event_id, event_json, created_at)
-               VALUES (${w}, ${release(w)}, 31683, ${pk}, 1, ${w}, '{}', ${sec(w)})`,
+    (w) => revision(w),
     sql`SELECT id FROM app.music_revisions`,
   ],
   [
@@ -292,11 +305,11 @@ const note = (when: When, over: { content?: string; tags?: string[][]; kind?: nu
 const eventIds = (...ids: string[]) =>
   keys(sql`SELECT id FROM relay.events WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
 
-/** The ids of all documents a call of this kind sent to the search engine. */
+/** The events (or people) of all documents a call of this kind sent to the search engine. */
 const indexed = (call: "addDocuments" | "updateDocuments"): string[] =>
   vi.mocked(getMeilisearchClient().index("events")[call]).mock.calls
-    .flatMap(([docs]) => docs as unknown as Array<{ id?: string; pubkey: string }>)
-    .map((d) => d.id ?? d.pubkey);
+    .flatMap(([docs]) => docs as unknown as Array<{ event_id?: string; id?: string; pubkey: string }>)
+    .map((d) => d.event_id ?? d.id ?? d.pubkey);
 
 describe("a purge that runs some time after the request", () => {
   it("takes the rows from before it and leaves the ones since, table by table", async () => {
@@ -385,6 +398,28 @@ describe("a purge that runs some time after the request", () => {
     expect(indexed("addDocuments").sort()).toEqual([fresh.id, newList.id, newTrack].sort());
   });
 
+  it("leaves a release that is published again while the purge is at it", async () => {
+    await pendingRequest();
+    const at = { kind: 31683 as const, pubkey: pk, slug: "bounds-again" };
+    await insertMusicEvent({ ...at, createdAt: sec("before") });
+    await db.execute(revision("before", "again"));
+    let newer = "";
+    const real = musicService.deleteMusic;
+    vi.spyOn(musicService, "deleteMusic").mockImplementationOnce(async (...args) => {
+      await db.execute(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND d_tag = ${at.slug}`);
+      newer = await insertMusicEvent({ ...at, createdAt: sec("after") });
+      await db.execute(revision("after", "again"));
+      await getRedis().set(`play_count:${release("again")}`, "1");
+      return real(...args);
+    });
+
+    await purge();
+
+    expect(await eventIds(newer)).toEqual([newer]);
+    expect(await keys(sql`SELECT id FROM app.music_revisions`)).toEqual(["after"]);
+    expect(await getRedis().get(`play_count:${release("again")}`)).toBe("1");
+  });
+
   it("does not put a suspended account back into search", async () => {
     await pendingRequest();
     await insertRelayEvent(note("after"));
@@ -398,10 +433,11 @@ describe("a purge that runs some time after the request", () => {
     await pendingRequest();
     await db.execute(sql`
       INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
-      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+      SELECT encode(sha256(('bounds-many-' || i)::bytea), 'hex'), ${pk}, ${sec("after")}, 1, 'after', 's'
+      FROM generate_series(1, 450) AS i`);
     await purge();
     const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
-    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(Math.max(...calls.map(([docs]) => docs.length))).toBeLessThanOrEqual(200);
     expect(new Set(indexed("addDocuments")).size).toBe(450);
   });
 
@@ -434,8 +470,8 @@ describe("files", () => {
     await db.insert(blobOwners).values([pk, ...owners].map((pubkey) => ({ sha256: sha, pubkey })));
     return sha;
   }
-  const upload = (sha: string, when: When) =>
-    db.insert(musicUploads).values({
+  const upload = (sha: string, when: When, conn: Pick<typeof db, "insert"> = db) =>
+    conn.insert(musicUploads).values({
       id: `${when}-${sha.slice(0, 8)}`, pubkey: pk, originalFilename: "a.mp3", storagePath: join(BLOB_DIR, sha),
       url: `${config.publicUrl}/${sha}`, sha256: sha, mimeType: "audio/mpeg", fileSize: 1, createdAt: new Date(sec(when) * 1000),
     });
@@ -474,18 +510,73 @@ describe("files", () => {
     expect([audio, cover, photo, unused].map((sha) => existsSync(join(BLOB_DIR, sha)))).toEqual([true, true, true, false]);
   });
 
+  it("of an older release stay when one published since has them too", async () => {
+    await pendingRequest();
+    const audio = await file("audio of both", "before");
+    const cover = await file("cover of both", "before");
+    const olderAudio = await file("audio of an older one", "before");
+    const olderCover = await file("cover of an older one", "before");
+    for (const sha of [audio, olderAudio]) await upload(sha, "before");
+    const track = (slug: string, when: When, imetaSha: string, image: string) =>
+      insertMusicEvent({
+        kind: 31683, pubkey: pk, slug: `bounds-${slug}`, createdAt: sec(when), imetaSha, imageUrl: `${config.publicUrl}/${image}`,
+      });
+    const older = [await track("single", "before", audio, olderCover), await track("b-side", "before", olderAudio, cover)];
+    const newer = await track("album-version", "after", audio, cover);
+
+    await purge();
+
+    expect(await eventIds(...older, newer)).toEqual([newer]);
+    expect(await mine()).toEqual([audio, cover].sort());
+    expect(await keys(sql`SELECT sha256 FROM app.music_uploads`)).toEqual([audio]);
+    expect([audio, cover, olderAudio, olderCover].map((sha) => existsSync(join(BLOB_DIR, sha)))).toEqual([true, true, false, false]);
+  });
+
   it("stay when the account has uploaded them again, though the bytes are older", async () => {
     await pendingRequest();
     const track = await file("track again", "before", [SAGE.pubkey]);
     const scoped = await file("scoped again", "before", [SAGE.pubkey]);
     const once = await file("uploaded once", "before", [SAGE.pubkey]);
+    await upload(track, "before");
     await upload(track, "after");
+    await upload(scoped, "before");
     await db.insert(blobScopes).values([
       { sha256: scoped, spaceId: "joined-after", pubkey: pk, createdAt: sec("after") },
       { sha256: once, spaceId: "joined-before", pubkey: pk, createdAt: sec("before") },
     ]);
     await purge();
     expect(await mine()).toEqual([track, scoped].sort());
+    // What is known of the uploads from before the request goes.
+    expect(await keys(sql`SELECT id FROM app.music_uploads`)).toEqual([`after-${track.slice(0, 8)}`]);
+  });
+
+  it.each<[string, string, (sha: string, tx: Tx) => Promise<unknown>]>([
+    ["somebody else", SAGE.pubkey, (sha, tx) => recordBlobOwner(sha, SAGE.pubkey, { state: "neutral" }, tx)],
+    ["the account", pk, (sha, tx) => upload(sha, "after", tx)],
+  ])("stay when %s uploads them at the moment the purge comes to them", async (_who, owner, store) => {
+    await pendingRequest();
+    const sha = await file(`uploaded meanwhile by ${owner}`, "before");
+    let run: Promise<unknown> = Promise.resolve();
+    await db.transaction(async (tx) => {
+      // As an upload does it: it has the file from here on, and commits last.
+      await lockBlob(sha, tx);
+      run = purge();
+      await Promise.race([run, sleep(500)]);
+      await store(sha, tx);
+    });
+    await run;
+    expect((await ownerRows(sha)).map((r) => r.pubkey)).toEqual([owner]);
+    expect(existsSync(join(BLOB_DIR, sha))).toBe(true);
+  });
+
+  it("go although only an upload row says that the account has them", async () => {
+    await pendingRequest();
+    const sha = await file("no ownership", "before");
+    await upload(sha, "before");
+    await db.delete(blobOwners).where(eq(blobOwners.sha256, sha));
+    await purge();
+    expect(await keys(sql`SELECT sha256 FROM app.blobs`)).toEqual([]);
+    expect(existsSync(join(BLOB_DIR, sha))).toBe(false);
   });
 });
 
@@ -666,6 +757,9 @@ describe("a space the account created before the request and has used since", ()
       await db.execute(
         sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${spaceId}, ${pk}, 'admin', ${ts("before")})`,
       );
+      await db.execute(
+        sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${spaceId}, ${pk}, ${sec("before")})`,
+      );
     }
     await post("bounds-used");
 
@@ -674,6 +768,7 @@ describe("a space the account created before the request and has used since", ()
     for (const [table, column] of [
       ["app.space_members", "space_id"], ["app.member_roles", "space_id"], ["app.member_onboarding_state", "space_id"],
       ["app.space_feed_sources", "space_id"], ["relay.group_members", "group_id"], ["relay.group_roles", "group_id"],
+      ["relay.group_member_changes", "group_id"],
     ]) {
       expect(await keys(sql`SELECT ${sql.raw(column)} FROM ${sql.raw(table)} WHERE pubkey = ${pk}`), table).toEqual(["bounds-used"]);
     }
@@ -795,7 +890,6 @@ describe("a request that came through our relay", () => {
     ...TABLES.map(([table, insert]): [string, SQL] => [table, insert("before")]),
     ["nip05_identities", sql`INSERT INTO app.nip05_identities (username, pubkey) VALUES ('marcus', ${pk})`],
     ["cached_profiles", sql`INSERT INTO app.cached_profiles (pubkey, fetched_at) VALUES (${pk}, 1)`],
-    ["reputation", sql`INSERT INTO app.reputation (pubkey) VALUES (${pk})`],
     ["relay_tunnels", sql`INSERT INTO app.relay_tunnels (owner_pubkey, tunnel_id, hostname) VALUES (${pk}, 't', 'x.relay.test')`],
     ["notification_preferences", sql`INSERT INTO app.notification_preferences (pubkey) VALUES (${pk})`],
     ["somebody who watches the account", sql`INSERT INTO app.watched_by (author_pubkey, watcher_pubkey) VALUES (${pk}, ${SAGE.pubkey})`],

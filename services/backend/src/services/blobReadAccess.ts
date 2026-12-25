@@ -13,9 +13,9 @@
  *    by its owners and admins only, never by everyone.
  *
  * A blob that isn't public is served to a valid sha-bound music token, or to
- * a viewer — named by a viewer grant (`?tk=v1.…`) or by NIP-98 (X-Auth-Pubkey)
- * — who is an owner, an admin, a member of any scope space, or authorized by
- * the music policy. Membership is re-checked on every request (60 s cache), so
+ * a viewer — named by a viewer grant (`?tk=v1.…`), by NIP-98 (X-Auth-Pubkey) or
+ * by a Blossom `t=get` token — who is an owner, an admin, a member of any scope
+ * space, or authorized by the music policy. Membership is re-checked on every request (60 s cache), so
  * a kicked member's grant stops working within a minute.
  *
  * `SPACE_MEDIA_GATE` (config.spaceMediaGate): `off` skips the scope check,
@@ -42,8 +42,9 @@ export type BlobReadDecision =
 export interface BlobReadRequest {
   /** `?tk=`: a music token or a viewer grant. */
   tk?: string | null;
-  /** The NIP-98 viewer (X-Auth-Pubkey, set by the gateway). */
-  authPubkey?: string | null;
+  /** Whose signed request this is, or null. Asked only for a blob that isn't
+   *  public, so a public read never costs a signature check. */
+  viewer?: () => string | null;
 }
 
 interface BlobScope {
@@ -171,7 +172,8 @@ export async function authorizeBlobRead(sha256: string, req: BlobReadRequest): P
 
   const viewers = new Set<string>();
   if (grant.status === "valid") viewers.add(grant.pubkey);
-  if (req.authPubkey) viewers.add(req.authPubkey);
+  const signer = req.viewer?.();
+  if (signer) viewers.add(signer);
   if (viewers.size > 0) {
     const scopeSpaces = !scopePublic && scope ? scope.spaces : [];
     const owners = (scope ?? (await getBlobScope(sha256))).owners;

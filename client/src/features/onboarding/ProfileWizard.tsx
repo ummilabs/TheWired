@@ -25,8 +25,6 @@ import { TextAnimate } from "../../components/ui/TextAnimate";
 import { Avatar } from "../../components/ui/Avatar";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { useAutoResize } from "../../hooks/useAutoResize";
-import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
-import { signAndPublish } from "../../lib/nostr/publish";
 import {
   setProfileWizardCompleted,
   setShowAppTour,
@@ -40,8 +38,9 @@ import {
   sanitizeNip05Input,
   splitNip05,
 } from "../../lib/nip05Utils";
-import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
 import { Nip05DomainChoice } from "../profile/Nip05DomainChoice";
+import { ProfileFormNotice } from "../profile/ProfileFormNotice";
+import { useProfileForm, type FormNotice } from "../profile/useProfileForm";
 
 type Step = "welcome" | "basic" | "media" | "advanced" | "complete";
 
@@ -126,7 +125,6 @@ export function ProfileWizard() {
   const dispatch = useAppDispatch();
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const existingProfile = useAppSelector((s) => s.identity.profile);
-  const profileCreatedAt = useAppSelector((s) => s.identity.profileCreatedAt);
   const loginMethod = useAppSelector((s) => s.onboarding.loginMethod);
   const signerType = useAppSelector((s) => s.identity.signerType);
 
@@ -143,44 +141,15 @@ export function ProfileWizard() {
   const [step, setStep] = useState<Step>(
     shouldSkipToComplete ? "complete" : "welcome",
   );
-  const [form, setForm] = useState<Kind0Profile>({
-    name: existingProfile?.name ?? "",
-    display_name: existingProfile?.display_name ?? "",
-    about: existingProfile?.about ?? "",
-    picture: existingProfile?.picture ?? "",
-    banner: existingProfile?.banner ?? "",
-    nip05: existingProfile?.nip05 ?? "",
-    lud16: existingProfile?.lud16 ?? "",
-    website: existingProfile?.website ?? "",
-  });
-
-  // Sync form with profile data arriving from relays (covers the race where
-  // the wizard mounts before relay data loads, preventing empty-profile publish)
-  const [formSyncedAt, setFormSyncedAt] = useState(0);
+  const [nip05Typed, setNip05Typed] = useState(false);
   // Whether the address is the person's own (typed, or already on their
   // profile) rather than one filled in from the username.
-  const [nip05Touched, setNip05Touched] = useState(!!existingProfile?.nip05);
-  useEffect(() => {
-    if (existingProfile && profileCreatedAt > formSyncedAt) {
-      setForm((prev) => ({
-        name: existingProfile.name ?? prev.name ?? "",
-        display_name: existingProfile.display_name ?? prev.display_name ?? "",
-        about: existingProfile.about ?? prev.about ?? "",
-        picture: existingProfile.picture ?? prev.picture ?? "",
-        banner: existingProfile.banner ?? prev.banner ?? "",
-        nip05: existingProfile.nip05 ?? prev.nip05 ?? "",
-        lud16: existingProfile.lud16 ?? prev.lud16 ?? "",
-        website: existingProfile.website ?? prev.website ?? "",
-      }));
-      // An address that came with the profile is the person's own: typing a
-      // username must not replace it.
-      if (existingProfile.nip05) setNip05Touched(true);
-      setFormSyncedAt(profileCreatedAt);
-    }
-  }, [existingProfile, profileCreatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [saving, setSaving] = useState(false);
+  const nip05Touched = nip05Typed || !!existingProfile?.nip05;
+  const { form, setForm, save, saving, notice, nip05Domains } = useProfileForm({
+    isNip05Guess: !nip05Touched,
+    isNewKey: loginMethod === "generate",
+  });
   const [saved, setSaved] = useState(shouldSkipToComplete);
-  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
   const [nip05Status, setNip05Status] = useState<Nip05Status>("idle");
@@ -188,7 +157,6 @@ export function ProfileWizard() {
   // The domains this server serves names on (thewired.app until it answers),
   // and the name this account already holds, if any: checking that name says
   // "taken", which is true and still the wrong thing to tell its holder.
-  const nip05Domains = useNip05Domains();
   const nip05DomainsRef = useRef(nip05Domains);
   useEffect(() => {
     nip05DomainsRef.current = nip05Domains;
@@ -258,7 +226,7 @@ export function ProfileWizard() {
       if (field === "nip05") {
         const sanitized = sanitizeNip05Input(value);
         next.nip05 = sanitized;
-        setNip05Touched(true);
+        setNip05Typed(true);
         scheduleNip05Check(sanitized);
       }
       return next;
@@ -280,35 +248,20 @@ export function ProfileWizard() {
   }, [npub]);
 
   const handleSaveProfile = async () => {
-    if (!pubkey) return;
-    setSaving(true);
-    setError(null);
-    try {
-      // Claim the name on the backend when the address is on one of its
-      // domains (thewired.app or soot.win; one name covers both).
-      const claimError = await claimNip05ForSave(form.nip05 ?? "", nip05Domains, existingProfile?.nip05);
-      if (claimError) {
-        setError(claimError);
-        setSaving(false);
-        return;
-      }
-
-      // Merge over the loaded profile so fields not shown in the wizard (lud06,
-      // custom keys) aren't dropped when an existing user re-runs onboarding.
-      const unsigned = buildProfileEvent(pubkey, form, existingProfile ?? undefined);
-      await signAndPublish(unsigned);
-      setSaved(true);
-      // Don't dispatch setProfileWizardCompleted here — that reducer hides
-      // the wizard immediately, preventing the user from seeing the tour
-      // prompt on the CompleteStep.  Persist the flag so a refresh won't
-      // re-show the wizard, and dispatch completion when the user actually
-      // leaves (handleClose / handleStartTour).
-      persistOnboardingFlag("profileWizardCompleted", true);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to save profile");
-    } finally {
-      setSaving(false);
+    const outcome = await save();
+    if (outcome === "newer") {
+      // They have a profile already. The steps show it now, from the first one.
+      setNip05Status("idle");
+      setStep("basic");
     }
+    if (outcome !== "saved") return;
+    setSaved(true);
+    // Don't dispatch setProfileWizardCompleted here — that reducer hides
+    // the wizard immediately, preventing the user from seeing the tour
+    // prompt on the CompleteStep.  Persist the flag so a refresh won't
+    // re-show the wizard, and dispatch completion when the user actually
+    // leaves (handleClose / handleStartTour).
+    persistOnboardingFlag("profileWizardCompleted", true);
   };
 
   const handleClose = useCallback(() => {
@@ -434,6 +387,7 @@ export function ProfileWizard() {
             {step === "basic" && (
               <BasicInfoStep
                 form={form}
+                notice={notice?.tone === "newer" ? notice : null}
                 aboutRef={aboutRef}
                 onUpdate={updateField}
                 onNext={goNext}
@@ -463,14 +417,11 @@ export function ProfileWizard() {
               <CompleteStep
                 saving={saving}
                 saved={saved}
-                error={error}
+                error={notice?.tone === "error" ? notice.text : null}
                 onStartTour={handleStartTour}
                 onClose={handleClose}
                 onRetry={handleSaveProfile}
-                onEditDetails={() => {
-                  setError(null);
-                  setStep("advanced");
-                }}
+                onEditDetails={() => setStep("advanced")}
               />
             )}
           </motion.div>
@@ -638,7 +589,7 @@ export function WelcomeStep({
 
           {nsecVisible && nsec ? (
             <>
-              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 px-2.5 py-1.5">
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 light:bg-card px-2.5 py-1.5">
                 <span className="flex-1 truncate text-[11px] font-mono text-yellow-200">
                   {nsec}
                 </span>
@@ -724,12 +675,14 @@ export function WelcomeStep({
 
 function BasicInfoStep({
   form,
+  notice,
   aboutRef,
   onUpdate,
   onNext,
   onBack,
 }: {
   form: Kind0Profile;
+  notice: FormNotice | null;
   aboutRef: React.RefObject<HTMLTextAreaElement | null>;
   onUpdate: (field: keyof Kind0Profile, value: string) => void;
   onNext: () => void;
@@ -740,11 +693,12 @@ function BasicInfoStep({
       <h2 className="text-lg font-bold text-gradient-accent tracking-wide mb-1">
         Basic Info
       </h2>
-      <p className="text-xs text-muted mb-5">
+      <p className="text-xs text-muted">
         Tell people who you are
       </p>
+      <ProfileFormNotice notice={notice} />
 
-      <div className="space-y-3">
+      <div className="mt-5 space-y-3">
         {(["name", "display_name", "about"] as const).map((key) => (
           <div key={key}>
             <label className="mb-1 flex items-center text-xs text-soft">
@@ -809,6 +763,11 @@ function MediaStep({
   onNext: () => void;
   onBack: () => void;
 }) {
+  // The step stays until its uploads end or are cancelled: one that outlived
+  // its field could still put its picture in the form, over a later choice.
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const uploading = avatarUploading || bannerUploading;
   return (
     <div>
       <h2 className="text-lg font-bold text-gradient-accent tracking-wide mb-1">
@@ -822,6 +781,7 @@ function MediaStep({
         <ImageUpload
           value={form.picture ?? ""}
           onChange={(url) => onUpdate("picture", url)}
+          onUploadingChange={setAvatarUploading}
           context={{ kind: "public" }}
           label="Avatar"
           placeholder="Drop avatar image or click to upload"
@@ -830,6 +790,7 @@ function MediaStep({
         <ImageUpload
           value={form.banner ?? ""}
           onChange={(url) => onUpdate("banner", url)}
+          onUploadingChange={setBannerUploading}
           context={{ kind: "public" }}
           label="Banner"
           placeholder="Drop banner image or click to upload"
@@ -856,12 +817,12 @@ function MediaStep({
       )}
 
       <div className="mt-6 flex justify-between">
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onBack} disabled={uploading}>
           <ChevronLeft size={14} />
           Back
         </Button>
-        <Button onClick={onNext} className="gap-1">
-          Next
+        <Button onClick={onNext} disabled={uploading} className="gap-1">
+          {uploading ? "Uploading…" : "Next"}
           <ChevronRight size={14} />
         </Button>
       </div>

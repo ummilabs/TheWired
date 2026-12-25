@@ -825,6 +825,19 @@ describe("planNotifications", () => {
     expect(isSignalWrap(w([["expiration", String(now + 61)]]), now)).toBe(false);
   });
 
+  it("a release link holds the whole address, whatever its d tag is", () => {
+    const urlOf = (kind: number, d: string) =>
+      planNotifications(ev({ kind, tags: [["d", d]] }), own, deps({ watchersOf: () => [ME] }))[0].url;
+    const names = ["a/b", "what?", "no#1", "50% off", "a:b", "über mir", "\u{1F3B5}"];
+    for (const d of names) {
+      const url = urlOf(31683, d);
+      expect(url).toMatch(/^soot:\/\/music\/track\/[A-Za-z0-9:%._~!'()*-]+$/);
+      expect(decodeURIComponent(url.slice("soot://music/track/".length))).toBe(`31683:${ALICE}:${d}`);
+    }
+    // Half of a surrogate pair is not text an address can hold.
+    expect(urlOf(33123, "x\ud83c")).toBe(`soot://music/album/33123:${ALICE}:x%EF%BF%BD`);
+  });
+
   it("releases fan out to watchers with the public title; private ones never", () => {
     const track = ev({ kind: 31683, tags: [["d", "midnight"], ["title", "Midnight"], ["p", BOB]] });
     const out = planNotifications(track, own, deps({ watchersOf: () => [ME, BOB] }));

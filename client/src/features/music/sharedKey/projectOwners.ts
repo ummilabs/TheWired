@@ -7,14 +7,8 @@ import type { MusicAlbum, MusicMember, MusicTrack } from "@/types/music";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { buildAlbumEvent, buildTrackEvent } from "../musicEventBuilder";
 import { signerForRelease } from "./ownership";
-import { NO_PROJECT_KEY_MESSAGE, albumParamsFrom, trackParamsFrom } from "./releaseEdit";
+import { NO_PROJECT_KEY_MESSAGE, albumParamsFrom, joinedMembers, trackParamsFrom } from "./releaseEdit";
 import { shareHeldProjectKey } from "./projectKeySender";
-
-function withOwner(members: readonly MusicMember[] | undefined, owner: string): MusicMember[] {
-  const list = [...(members ?? [])];
-  if (!list.some((m) => m.pubkey === owner && m.role === "owner")) list.push({ pubkey: owner, role: "owner" });
-  return list;
-}
 
 export async function addProjectOwner(
   album: MusicAlbum,
@@ -24,10 +18,12 @@ export async function addProjectOwner(
   const author = await signerForRelease(album.pubkey);
   if (!author?.signer) throw new Error(NO_PROJECT_KEY_MESSAGE);
   const auth = { signer: author.signer };
+  const added: MusicMember[] = [{ pubkey: owner, role: "owner" }];
 
   if (!(album.owners ?? []).includes(owner)) {
+    const params = albumParamsFrom(album);
     await signAndPublish(
-      buildAlbumEvent(album.pubkey, { ...albumParamsFrom(album), members: withOwner(album.members, owner) }),
+      buildAlbumEvent(album.pubkey, { ...params, members: joinedMembers(params.members, added) }),
       undefined,
       auth,
     );
@@ -40,7 +36,7 @@ export async function addProjectOwner(
     const params = trackParamsFrom(track);
     if (!params) continue;
     await signAndPublish(
-      buildTrackEvent(track.pubkey, { ...params, members: withOwner(track.members, owner) }),
+      buildTrackEvent(track.pubkey, { ...params, members: joinedMembers(params.members, added) }),
       undefined,
       auth,
     );

@@ -25,6 +25,7 @@ import { ThemeQuickPicker } from "./ThemeQuickPicker";
 import { useAppSelector } from "../../store/hooks";
 import { useNavigationHistory } from "../../hooks/useNavigationHistory";
 import { useProfile } from "../../features/profile/useProfile";
+import { roomTitle } from "../../store/slices/dmSlice";
 import { useRightPanelContext } from "./useRightPanelContext";
 import { channelDisplayName } from "../../features/spaces/channelKinds";
 import type { MusicView } from "../../types/music";
@@ -117,6 +118,10 @@ function TopBarInner({
     musicDetailId ? s.music.playlists[musicDetailId]?.title : undefined,
   );
   const dmPubkey = useAppSelector((s) => s.dm.activeConversation);
+  const dmRoomTitle = useAppSelector((s) => {
+    const room = s.dm.contacts.find((c) => c.isRoom && c.pubkey === s.dm.activeConversation);
+    return room && roomTitle(room);
+  });
 
   // Profile lookups — hooks are called unconditionally, pass null when not needed
   const profileMatch = location.pathname.match(/^\/profile\/([0-9a-f]+)$/);
@@ -125,8 +130,10 @@ function TopBarInner({
     musicView === "artist-detail" ? musicDetailId : null;
 
   const { profile: viewedProfile } = useProfile(profilePubkey);
-  const { profile: dmProfile } = useProfile(dmPubkey);
+  const { profile: dmProfile } = useProfile(dmRoomTitle ? null : dmPubkey);
   const { profile: artistProfile } = useProfile(artistPubkey);
+
+  const dmTitle = dmRoomTitle || (dmPubkey && (dmProfile?.display_name || dmProfile?.name)) || "Messages";
 
   // Compute context-aware location info
   const loc = getLocationInfo();
@@ -149,11 +156,7 @@ function TopBarInner({
     // A DM opened by link or from a profile shows the conversation whatever
     // the sidebar is on; name it, rather than the space left behind.
     if (location.pathname.startsWith("/dm")) {
-      return {
-        icon: <MessageCircle size={16} />,
-        title:
-          (dmPubkey && (dmProfile?.display_name || dmProfile?.name)) || "Messages",
-      };
+      return { icon: <MessageCircle size={16} />, title: dmTitle };
     }
     if (profilePubkey) {
       return {
@@ -213,14 +216,7 @@ function TopBarInner({
     }
 
     if (sidebarMode === "messages") {
-      if (dmPubkey && dmProfile) {
-        return {
-          icon: <MessageCircle size={16} />,
-          title:
-            dmProfile.display_name || dmProfile.name || "Messages",
-        };
-      }
-      return { icon: <MessageCircle size={16} />, title: "Messages" };
+      return { icon: <MessageCircle size={16} />, title: dmTitle };
     }
 
     return { icon: <LayoutGrid size={16} />, title: "The Wired" };
@@ -229,7 +225,7 @@ function TopBarInner({
   const showPanelToggle = context !== "none";
 
   return (
-    <div
+    <header
       data-tauri-drag-region
       className={cn(
         "relative z-10 flex items-center border-b border-border glass",
@@ -238,7 +234,12 @@ function TopBarInner({
     >
       {/* Left section: sidebar toggle + nav buttons + location title */}
       <div className="flex items-center gap-1 pl-2">
-        <Button variant="ghost" size="sm" onClick={onToggleSidebar}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onToggleSidebar}
+          aria-label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"}
+        >
           {sidebarExpanded ? (
             <PanelLeftClose size={16} />
           ) : (
@@ -270,9 +271,9 @@ function TopBarInner({
         {/* Location indicator */}
         <div className="flex items-center gap-2 text-heading">
           <span className="flex-shrink-0 text-soft">{loc.icon}</span>
-          <span className="text-[13px] font-medium truncate max-w-[220px]">
+          <h1 className="text-[13px] font-medium truncate max-w-[220px]">
             {loc.title}
-          </span>
+          </h1>
           {loc.subtitle && (
             <>
               <span className="text-xs text-faint">/</span>
@@ -297,7 +298,12 @@ function TopBarInner({
         <NotificationBell />
         <ThemeQuickPicker />
         {showPanelToggle && (
-          <Button variant="ghost" size="sm" onClick={toggle}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={toggle}
+            aria-label={isOpen ? "Hide details" : "Show details"}
+          >
             {isOpen ? (
               <PanelRightClose size={16} />
             ) : (
@@ -306,6 +312,6 @@ function TopBarInner({
           </Button>
         )}
       </div>
-    </div>
+    </header>
   );
 }

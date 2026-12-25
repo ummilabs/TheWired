@@ -5,7 +5,8 @@
  *
  *  - relay.events with the tag columns the backend queries (mirrors
  *    relayEvents.ensureRelayEventsTable);
- *  - the NIP-29 membership mirror (relay migration 001's group tables, minimal);
+ *  - the NIP-29 membership mirror (relay migration 001's group tables, minimal)
+ *    and the group history (014), verbatim;
  *  - operator moderation (relay migration 006) applied VERBATIM, so the admin
  *    actions are tested against the relay's real DDL;
  *  - the deletion ledger (relay migration 007), verbatim, which the public
@@ -20,6 +21,7 @@ export function relayTestSchemaSql(): string {
   const shadow = readFileSync(resolve(process.cwd(), "../relay/migrations/008_shadow_mode.sql"), "utf-8");
   const deletions = readFileSync(resolve(process.cwd(), "../relay/migrations/007_deletions.sql"), "utf-8");
   const vanished = readFileSync(resolve(process.cwd(), "../relay/migrations/012_vanished.sql"), "utf-8");
+  const groupHistory = readFileSync(resolve(process.cwd(), "../relay/migrations/014_group_history.sql"), "utf-8");
   return `
     CREATE SCHEMA IF NOT EXISTS relay;
     CREATE TABLE IF NOT EXISTS relay.events (
@@ -27,6 +29,7 @@ export function relayTestSchemaSql(): string {
       kind INTEGER NOT NULL, tags JSONB NOT NULL DEFAULT '[]', content TEXT NOT NULL DEFAULT '',
       sig TEXT NOT NULL, d_tag TEXT, h_tag TEXT, h_tags TEXT[], visibility TEXT
     );
+    ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS first_seen TIMESTAMPTZ NOT NULL DEFAULT NOW();
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS visibility TEXT;
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS h_tag TEXT;
     ALTER TABLE relay.events ADD COLUMN IF NOT EXISTS h_tags TEXT[];
@@ -55,5 +58,6 @@ export function relayTestSchemaSql(): string {
     ${deletions}
     ${shadow}
     ${vanished}
+    ${groupHistory}
   `;
 }

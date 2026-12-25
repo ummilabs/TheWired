@@ -4,10 +4,10 @@ import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
 import rehypeHighlight from "rehype-highlight";
 import { Lexer } from "marked";
-import "highlight.js/styles/github-dark.css";
 import { remarkRealHost } from "@/lib/content/remarkRealHost";
 import { cn } from "@/lib/utils";
 import { CodeBlock } from "./CodeBlock";
+import "./codeColors.css";
 import { repairMarkdown } from "./repairMarkdown";
 import { remarkInlineTags } from "./remarkInlineTags";
 import { safeHref } from "./safeUrl";
@@ -79,7 +79,7 @@ const components: Components = {
     const isBlock = /\bhljs\b|\blanguage-/.test(className ?? "");
     if (isBlock) {
       return (
-        <code className={className} {...props}>
+        <code className={cn(className, "block overflow-x-auto")} {...props}>
           {children}
         </code>
       );

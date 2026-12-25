@@ -7,6 +7,7 @@ import { Spinner } from "@/components/ui/Spinner";
 import { ListenRequestRow } from "../ListenRequestRow";
 import { groupByRelease, type ListenRequestRelease } from "../listenRequestInbox";
 import { parseListenTarget } from "../listenRequestWire";
+import { CoverImage } from "../CoverImage";
 import { getTrackImage } from "../trackImage";
 import { useIncomingListenRequests } from "../useListenRequests";
 
@@ -99,7 +100,7 @@ function ReleaseRequests({ release }: { release: ListenRequestRelease }) {
         className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors enabled:hover:bg-surface disabled:cursor-default"
       >
         {image ? (
-          <img src={image} alt={title} className="h-10 w-10 rounded-lg object-cover" />
+          <CoverImage src={image} alt={title} className="h-10 w-10 rounded-lg object-cover" />
         ) : (
           <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-card">
             {isTrack ? <Music size={16} className="text-muted" /> : <Disc3 size={16} className="text-muted" />}

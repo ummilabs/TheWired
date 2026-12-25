@@ -5,12 +5,12 @@ import {
   setActivitySeenAt,
   type WatchEntry,
 } from "@/store/slices/notificationSlice";
+import { fetchPages, relaysAsked } from "@/lib/nostr/relayFetch";
 import { relayManager } from "@/lib/nostr/relayManager";
 import type { StampMap } from "@ishtarservices/core";
 import { subscriptionManager, type EoseInfo } from "@/lib/nostr/subscriptionManager";
 import { EVENT_KINDS, type NostrFilter } from "@/types/nostr";
 import { RELEASE_KINDS, releaseAddress } from "./classify";
-import { fetchPages, relaysAsked } from "./relayFetch";
 import { closeFeedWindow, markFeedCaughtUp, openFeedWindow } from "./feedWindow";
 import { replayEarly, resetActivity } from "./activityNotifications";
 import { primeSpacesThatListPosts, stopSpacePrimes } from "./spacePrime";

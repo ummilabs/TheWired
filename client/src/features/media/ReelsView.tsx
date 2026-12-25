@@ -8,6 +8,7 @@ import { useMediaGrant } from "@/lib/media/mediaGrant";
 import type { NostrEvent } from "../../types/nostr";
 import { X } from "lucide-react";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { mutedBy, selectMuteRules } from "@/lib/content/muted";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 
@@ -25,9 +26,10 @@ export function ReelsView() {
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const reelIds = useAppSelector((s) => s.events.reels[activeSpaceId ?? "global"]);
   const loadedReels = useEventsByIds(reelIds);
+  const rules = useAppSelector(selectMuteRules);
   const reelEvents = useMemo(
-    () => [...loadedReels].sort((a, b) => b.created_at - a.created_at),
-    [loadedReels],
+    () => loadedReels.filter((e) => !mutedBy(e, rules)).sort((a, b) => b.created_at - a.created_at),
+    [loadedReels, rules],
   );
   const [activeVideo, setActiveVideo] = useState<NostrEvent | null>(null);
 

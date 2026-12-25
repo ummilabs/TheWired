@@ -25,8 +25,7 @@ import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers } from "../../src/db/schema/members.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
-import { nip05Identities } from "../../src/db/schema/nip05.js";
-import { reputation } from "../../src/db/schema/moderation.js";
+import { nip05Checks, nip05Identities } from "../../src/db/schema/nip05.js";
 import { musicPlayDaily, musicPlayListeners } from "../../src/db/schema/musicPlays.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
@@ -172,6 +171,8 @@ describe("DELETE /account — the purge", () => {
     await getRedis().set(`notif:dm:${pk}`, "1");
     await getRedis().set(`notif:release:${pk}:31683:x:y`, "1");
     await getRedis().zadd(`listening_history:${pk}`, t, "31683:x:y");
+    await getRedis().hset(`plays_today:${pk}`, "total", "1");
+    await getRedis().hset(`listen_request_waits:${pk}`, `31683:${other}:x`, "1");
     await getRedis().set(`notif:dm:${other}`, "1");
 
     // Identity
@@ -180,7 +181,10 @@ describe("DELETE /account — the purge", () => {
       { pubkey: pk, name: "marcus", fetchedAt: Date.now() },
       { pubkey: other, name: "sage", fetchedAt: Date.now() },
     ]);
-    await db.insert(reputation).values({ pubkey: pk, score: 90 });
+    await db.insert(nip05Checks).values([
+      { pubkey: pk, nip05: "marcus@example.com", domain: "example.com" },
+      { pubkey: other, nip05: "sage@example.com", domain: "example.com" },
+    ]);
     await db.insert(relayTunnels).values({ ownerPubkey: pk, tunnelId: "tun", hostname: "x.relay.test" });
 
     // Spaces: one owned (deleted with ownedSpaces=delete), one joined.
@@ -197,6 +201,7 @@ describe("DELETE /account — the purge", () => {
     await db.insert(invites).values({ code: "inv-m", spaceId: "acct-theirs", createdBy: pk });
     await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('acct-group') ON CONFLICT DO NOTHING`);
     await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('acct-group', ${pk}), ('acct-group', ${other})`);
+    await db.execute(sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES ('acct-group', ${pk}, 1), ('acct-group', ${other}, 1)`);
 
     // Music + blobs: a blob only they own goes; a shared blob stays for the co-owner.
     const trackId = await insertMusicEvent({ kind: 31683, pubkey: pk, slug: "acct-track" });
@@ -249,14 +254,15 @@ describe("DELETE /account — the purge", () => {
     expect(prefs.map((p) => p.pubkey)).toEqual([other]);
     expect(prefs[0].watchedPubkeys).toEqual([LUNA.pubkey]);
     expect(await db.select().from(watchedBy)).toEqual([{ authorPubkey: LUNA.pubkey, watcherPubkey: other }]);
-    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`)).toBe(0);
+    expect(await getRedis().exists(`notif:dm:${pk}`, `notif:release:${pk}:31683:x:y`, `plays_today:${pk}`)).toBe(0);
     expect(await getRedis().zrange(`listening_history:${pk}`, 0, -1)).toEqual([]);
+    expect(await getRedis().exists(`listen_request_waits:${pk}`)).toBe(0);
     expect(await getRedis().exists(`notif:dm:${other}`)).toBe(1);
 
     // Identity
     expect(await db.select().from(nip05Identities)).toHaveLength(0);
     expect((await db.select().from(cachedProfiles)).map((p) => p.pubkey)).toEqual([other]);
-    expect(await db.select().from(reputation)).toHaveLength(0);
+    expect((await db.select().from(nip05Checks)).map((c) => c.pubkey)).toEqual([other]);
     expect(await db.select().from(relayTunnels)).toHaveLength(0);
 
     // Spaces + memberships
@@ -265,12 +271,11 @@ describe("DELETE /account — the purge", () => {
     expect(theirs.memberCount).toBe(1);
     expect((await db.select().from(spaceMembers)).map((m) => m.pubkey)).toEqual([other]);
     expect(await db.select().from(invites)).toHaveLength(0);
-    expect(
-      await count(sql`SELECT COUNT(*)::int AS n FROM relay.group_members WHERE group_id = 'acct-group' AND pubkey = ${pk}`),
-    ).toBe(0);
-    expect(
-      await count(sql`SELECT COUNT(*)::int AS n FROM relay.group_members WHERE group_id = 'acct-group' AND pubkey = ${other}`),
-    ).toBe(1);
+    expect(await db.execute(sql`SELECT space_id FROM app.retired_space_ids`)).toEqual([{ space_id: "acct-mine" }]);
+    for (const table of [sql`relay.group_members`, sql`relay.group_member_changes`]) {
+      const kept = await db.execute(sql`SELECT pubkey FROM ${table} WHERE group_id = 'acct-group'`);
+      expect(kept).toEqual([{ pubkey: other }]);
+    }
 
     // Music + blobs
     expect(await count(sql`SELECT COUNT(*)::int AS n FROM relay.events WHERE id = ${trackId}`)).toBe(0);
@@ -480,6 +485,28 @@ describe("DELETE /account — the purge", () => {
     expect(row.status).toBe("complete");
     expect(await db.select().from(cachedProfiles)).toHaveLength(0);
     expect(await accountDeletionService.resumePending()).toBe(0);
+  });
+
+  it("a release's files go in the step for files, not with the release", async () => {
+    const audio = "c".repeat(64);
+    await insertRelayEvent(
+      finalizeEvent(
+        {
+          kind: 31683,
+          created_at: now() - 60,
+          content: "",
+          tags: [["d", "song"], ["title", "Song"], ["imeta", `url ${config.publicUrl}/${audio}`, `x ${audio}`]],
+        },
+        MARCUS.secretKey,
+      ),
+    );
+    await db.insert(blobs).values({ sha256: audio, size: 1, uploaded: now() - 90 });
+    await db.insert(blobOwners).values({ sha256: audio, pubkey: MARCUS.pubkey, uploadState: "neutral" });
+
+    await del(MARCUS.pubkey, { confirm: "delete-account", vanishEvent: vanish(MARCUS.secretKey) });
+    const [row] = await db.select().from(accountDeletions).where(eq(accountDeletions.pubkey, MARCUS.pubkey));
+    expect(row.steps).toMatchObject({ music: 1, blobs: 1 });
+    expect(await db.select().from(blobs)).toHaveLength(0);
   });
 
   it("ownedSpaces=orphan keeps the space for its remaining members, creator cleared", async () => {

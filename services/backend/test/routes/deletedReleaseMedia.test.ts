@@ -145,6 +145,17 @@ async function deleteByRequest(slug: string, eventId: string) {
   expireCaches();
 }
 
+/** The artist deletes the track on the server and still uses its audio elsewhere. */
+async function deleteKeepingAudio(slug: string) {
+  const res = await server.inject({
+    method: "DELETE",
+    url: `/music/track/${LUNA.pubkey}/${SLUG}-${slug}?keep=${AUDIO}`,
+    headers: { "x-auth-pubkey": LUNA.pubkey },
+  });
+  expect(res.statusCode, res.payload).toBe(200);
+  expireCaches();
+}
+
 describe("a private or space release that is deleted", () => {
   it.each([
     ["private", SAGE.pubkey],
@@ -166,6 +177,28 @@ describe("a private or space release that is deleted", () => {
       expect(forOwner.statusCode, `${path} for its owner`).toBe(200);
       expect(forOwner.headers["cache-control"]).toBe("private, max-age=86400");
     }
+  });
+
+  it.each([
+    ["space", "after its files were noted", true],
+    ["space", "within its first minute", false],
+    ["private", "within its first minute", false],
+  ] as const)("a file that the artist of a %s track keeps when they delete it %s is theirs alone", async (shape, _when, noted) => {
+    const listener = shape === "space" ? MARCUS.pubkey : SAGE.pubkey;
+    await publish("kept", shape);
+    expect(await status(`/${AUDIO}`, listener)).toBe(200);
+    if (noted) await recordNewReleases();
+
+    await deleteKeepingAudio("kept");
+
+    for (const path of [`/${AUDIO}`, segment]) {
+      expect(await status(path), `${path} for anybody`).toBe(404);
+      expect(await status(path, listener), `${path} for its former audience`).toBe(404);
+      expect(await status(path, LUNA.pubkey), `${path} for its owner`).toBe(200);
+    }
+    // What is not kept goes with the release.
+    expect(await status(`/${COVER}`, LUNA.pubkey)).toBe(404);
+    expect(await db.select().from(blobs).where(eq(blobs.sha256, COVER))).toEqual([]);
   });
 
   it("a track its owner has also put up openly leaves its audio to the owner", async () => {
@@ -265,6 +298,13 @@ describe("what stays open", () => {
     expireCaches();
     expect(await status(`/${AUDIO}`)).toBe(200);
     expect(await status(`/${NEW_AUDIO}`)).toBe(200);
+  });
+
+  it("a file that the artist of a public track keeps when they delete it", async () => {
+    await publish("kept-open", "public");
+    await deleteKeepingAudio("kept-open");
+    expect(await status(`/${AUDIO}`)).toBe(200);
+    expect(await status(segment)).toBe(200);
   });
 
   it("a track that is private no longer, for as long as it is up", async () => {

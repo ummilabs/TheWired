@@ -1,4 +1,5 @@
-import { useParams, useSearchParams, useNavigate, useLocation } from "react-router-dom";
+import { useCallback, useState } from "react";
+import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { useAppSelector } from "@/store/hooks";
 import { Spinner } from "@/components/ui/Spinner";
 import { ArticleEditor, type ArticleSeed } from "./ArticleEditor";
@@ -8,20 +9,27 @@ import type { ArticleVisibility } from "./useArticleDraft";
 /** Route component for `/write` (new) and `/write/:naddr` (edit). */
 export function ArticleEditorPage() {
   const { naddr } = useParams<{ naddr: string }>();
+  return naddr ? <EditArticleLoader naddr={naddr} /> : <NewArticle />;
+}
+
+function NewArticle() {
   const navigate = useNavigate();
   const location = useLocation();
-  const [params] = useSearchParams();
-
-  if (naddr) return <EditArticleLoader naddr={naddr} />;
+  // The assistant can hand over a text while an article is open here. The editor
+  // makes room for it, but asks first if something would get lost.
+  const [opened, setOpened] = useState(location);
+  const openNext = useCallback(() => setOpened(location), [location]);
+  const params = new URLSearchParams(opened.search);
 
   const space = params.get("space") ?? undefined;
   const channel = params.get("channel") ?? undefined;
   // Resume a specific device-local draft (from the profile Drafts list).
   const resumeDraftId = params.get("draft") ?? undefined;
   // Optional prefill handed in via router state (e.g. from the AI "Publish as article").
-  const seed = (location.state as { articleSeed?: ArticleSeed } | null)?.articleSeed;
+  const seed = (opened.state as { articleSeed?: ArticleSeed } | null)?.articleSeed;
   return (
     <ArticleEditor
+      key={opened.key}
       mode="new"
       seed={seed}
       resumeDraftId={resumeDraftId}
@@ -29,6 +37,7 @@ export function ArticleEditorPage() {
       initialChannelId={channel}
       onPublished={(n) => navigate(`/article/${n}`)}
       onCancel={() => navigate(-1)}
+      onReplace={opened.key === location.key ? undefined : openNext}
     />
   );
 }

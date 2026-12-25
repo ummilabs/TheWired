@@ -1,7 +1,9 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { Avatar } from "@/components/ui/Avatar";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { profileCache } from "@/lib/nostr/profileCache";
 import type { Kind0Profile } from "@/types/profile";
+import { useListKeys } from "./useListKeys";
 
 interface MentionAutocompleteProps {
   query: string;
@@ -16,6 +18,8 @@ interface SearchResult {
   profile: Kind0Profile;
 }
 
+const nameOf = ({ pubkey, profile }: SearchResult) => profile.display_name || profile.name || pubkey.slice(0, 8);
+
 export function MentionAutocomplete({
   query,
   onSelect,
@@ -23,8 +27,8 @@ export function MentionAutocomplete({
   scopedPubkeys,
 }: MentionAutocompleteProps) {
   const [results, setResults] = useState<SearchResult[]>([]);
-  const [activeIndex, setActiveIndex] = useState(0);
-  const listRef = useRef<HTMLDivElement>(null);
+  const pick = (result: SearchResult) => onSelect(result.pubkey, nameOf(result));
+  const { active, setActive, listRef } = useListKeys(query, results.length, (i) => results[i] && pick(results[i]), onClose);
 
   useEffect(() => {
     let r: SearchResult[];
@@ -42,60 +46,7 @@ export function MentionAutocomplete({
       r = query === "" ? [] : profileCache.searchCached(query, 8);
     }
     setResults(r);
-    setActiveIndex(0);
   }, [query, scopedPubkeys]);
-
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent) => {
-      if (results.length === 0) return;
-
-      switch (e.key) {
-        case "ArrowDown":
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          setActiveIndex((i) => (i + 1) % results.length);
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          setActiveIndex((i) => (i - 1 + results.length) % results.length);
-          break;
-        case "Enter":
-        case "Tab": {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          const selected = results[activeIndex];
-          if (selected) {
-            const name =
-              selected.profile.display_name ||
-              selected.profile.name ||
-              selected.pubkey.slice(0, 8);
-            onSelect(selected.pubkey, name);
-          }
-          break;
-        }
-        case "Escape":
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          onClose();
-          break;
-      }
-    },
-    [results, activeIndex, onSelect, onClose],
-  );
-
-  useEffect(() => {
-    document.addEventListener("keydown", handleKeyDown, true);
-    return () => document.removeEventListener("keydown", handleKeyDown, true);
-  }, [handleKeyDown]);
-
-  // Scroll active item into view
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const item = list.children[activeIndex] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: "nearest" });
-  }, [activeIndex]);
 
   if (results.length === 0) return null;
 
@@ -107,18 +58,18 @@ export function MentionAutocomplete({
       className="max-h-[var(--popover-max-h,16rem)] w-72 max-w-[var(--popover-max-w,18rem)] overflow-y-auto rounded-lg border border-border-light bg-panel shadow-xl"
     >
       {results.map((r, i) => {
-        const name = r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8);
+        const name = nameOf(r);
         return (
           <button
             key={r.pubkey}
             type="button"
             className={`flex w-full items-center gap-3 px-3 py-2 text-left transition-colors ${
-              i === activeIndex ? "bg-surface-hover" : "hover:bg-surface-hover"
+              i === active ? "bg-surface-hover" : "hover:bg-surface-hover"
             }`}
-            onMouseEnter={() => setActiveIndex(i)}
+            onMouseEnter={() => setActive(i)}
             onMouseDown={(e) => {
               e.preventDefault(); // Don't blur textarea
-              onSelect(r.pubkey, name);
+              pick(r);
             }}
           >
             <Avatar src={r.profile.picture} alt={name} size="xs" />
@@ -128,11 +79,7 @@ export function MentionAutocomplete({
                 <div className="truncate text-xs text-muted">@{r.profile.name}</div>
               )}
             </div>
-            {r.profile.nip05 && (
-              <span className="truncate text-xs text-faint max-w-[100px]">
-                {r.profile.nip05}
-              </span>
-            )}
+            <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} orKey className="max-w-1/2 text-right text-xs" />
           </button>
         );
       })}
