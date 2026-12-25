@@ -39,21 +39,18 @@ const unsubscribeBody = z.object({
 // ── Mobile devices ──
 const EXPO_TOKEN_RE = /^Expo(nent)?PushToken\[[A-Za-z0-9_-]+\]$/;
 
-const registerDeviceBody = z
-  .object({
-    provider: z.enum(["expo", "apns", "fcm"]),
-    token: z.string().min(1).max(512),
-    platform: z.enum(["ios", "android"]),
-    appVersion: z.string().max(64).optional(),
-    locale: z.string().max(32).optional(),
-    // Capability flags (schema DEVICE_CAPS). Unknown ones are dropped, not
-    // refused, so a newer build still registers against an older server.
-    caps: z.array(z.string().min(1).max(32)).max(8).optional(),
-  })
-  .refine((b) => b.provider !== "expo" || EXPO_TOKEN_RE.test(b.token), {
-    path: ["token"],
-    message: "Expo tokens look like ExponentPushToken[…]",
-  });
+const registerDeviceBody = z.object({
+  // Raw APNs and FCM tokens are refused: nothing here can send to one, and
+  // a device that registers must be one that gets its pushes.
+  provider: z.enum(["expo"]),
+  token: z.string().max(512).regex(EXPO_TOKEN_RE, "Expo tokens look like ExponentPushToken[…]"),
+  platform: z.enum(["ios", "android"]),
+  appVersion: z.string().max(64).optional(),
+  locale: z.string().max(32).optional(),
+  // Capability flags (schema DEVICE_CAPS). Unknown ones are dropped, not
+  // refused, so a newer build still registers against an older server.
+  caps: z.array(z.string().min(1).max(32)).max(8).optional(),
+});
 
 // Body, not `/:token`: Expo tokens carry `[` `]`, and the web-push DELETE
 // already takes a body — one convention for the plugin.

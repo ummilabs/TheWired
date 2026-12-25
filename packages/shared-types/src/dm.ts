@@ -84,7 +84,8 @@ export const DM_QUIET_RUMOR_KINDS: readonly number[] = [
 
 /** Kind-14 `type` values whose recipient wrap is marked quiet. Everything
  *  else is what a push is for: text, file, reaction, `call_invite` (the
- *  ring) and `friend_request`. */
+ *  ring), `call_missed` (1.8.0: the phone turns "is calling you" into
+ *  "missed call") and `friend_request`. */
 export const DM_QUIET_CONTROL_TYPES: readonly DMControlType[] = [
   "dm_edit",
   "dm_delete",
@@ -92,22 +93,26 @@ export const DM_QUIET_CONTROL_TYPES: readonly DMControlType[] = [
   "friend_request_accept",
   "friend_request_remove",
   "call_decline",
-  "call_missed",
 ];
 
 /** Seconds of `expiration` (seal + wrap) per rumor class. `undefined` = none.
  *  The backend pushes any wrap that expires more than 60 s after ingest as
  *  a content-free "new message" (DM_WIRE_CONTRACT §8.1): everything that
- *  must NEVER push — typing, call control, media keys — stays under that
- *  line. `call` is the invite only: it IS the ring, and the phone's
- *  extension renders it as "<name> is calling you". */
+ *  must NEVER push — typing, a decline, media keys — stays under that
+ *  line. `call` is the invite: it IS the ring, and the phone's extension
+ *  renders it as "<name> is calling you". `callMissed` outlives a phone
+ *  that is off, so the ring it leaves behind becomes "missed call". */
 export const DM_EXPIRATION_SECONDS = {
   typing: 30,
   receipt: 7 * 24 * 3600,
   /** call_invite */
   call: 120,
-  /** call_decline / call_missed (1.5.0; was 120, which pushed) */
+  /** call_decline (1.5.0; was 120, which pushed) */
   callControl: 45,
+  /** call_missed (1.8.0; was `callControl`, which never reached a phone).
+   *  Receivers treat one older than `call` seconds as history: it may be
+   *  shown, it never ends a ring or a call (§2). */
+  callMissed: 7 * 24 * 3600,
   /** kind 20016 (1.5.0; was 120, which pushed one "new message" per key
    *  wrap — a room fans them out on every join, leave and reconnect) */
   mediaKey: 45,
@@ -124,6 +129,15 @@ export const DM_EXPIRATION_SECONDS = {
  */
 export interface CallDeclinePayload {
   reason?: "e2ee_required" | "declined";
+}
+
+/**
+ * Optional JSON content of a `call_missed` rumor (1.8.0). Empty content (the
+ * historical form) = a call of unknown type. Lets the phone say "missed
+ * video call" without having seen the invite.
+ */
+export interface CallMissedPayload {
+  callType?: "audio" | "video";
 }
 
 /** Capabilities a caller advertises in the `call_invite` JSON payload. */
