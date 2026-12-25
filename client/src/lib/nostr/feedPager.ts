@@ -52,12 +52,17 @@ interface Feed {
 interface Slot {
   filter: NostrFilter;
   positions: Map<string, Position>;
+  /** Relays that may have newer posts than they have sent: their last answer did
+   *  not tell. */
+  unsure: Set<string>;
 }
 
 /** A slot's filter as it was sent. */
 interface Asked {
   slot: Slot;
   filter: NostrFilter;
+  /** For the newest posts, not for a page further down. */
+  top: boolean;
 }
 
 /** One REQ of a feed. `limit` is one page. Without `relayUrls` it goes to the
@@ -148,24 +153,30 @@ async function take(feed: Feed, url: string, asked: Asked[], events: NostrEvent[
   if (!isOpen(feed)) return false;
   const posts = events.filter((_, i) => genuine[i]);
   indexFeedAnswer(posts, feed.key.startsWith(FRIENDS_FEED_ID));
-  // Some could not be checked. To go on from here would leave them out.
-  if (genuine.includes(undefined)) return false;
 
   // A post we have is dated by our copy: only that one was checked.
   const { entities } = store.getState().events;
   const times = asked.map((a) => timesOf(a.filter, posts.map((e) => entities[e.id] ?? e)));
   const some = times.some((t) => t.length > 0);
-  // The newest posts may all be dated far ahead of time. Ask for those below.
-  if (events.length > 0 && !some && asked[0].filter.until === undefined) return false;
-  asked.forEach(({ slot: { positions }, filter }, i) => {
+  // Some could not be checked, and to go on from here would leave them out. Or the
+  // newest posts are all dated far ahead of time, and hide those below.
+  const tellsNothing = genuine.includes(undefined) || (events.length > 0 && !some && asked[0].filter.until === undefined);
+  asked.forEach(({ slot: { positions, unsure }, filter, top }, i) => {
     // The other filters got posts and this one none: the relay may have cut its
     // answer short. It has to be asked for this one alone before that counts.
-    if (some && times[i].length === 0) return;
+    if (tellsNothing || (some && times[i].length === 0)) {
+      if (top) unsure.add(url);
+      return;
+    }
     const p = positions.get(url);
-    if (!p || filter.until === undefined) positions.set(url, afterTop(p, times[i], now()));
+    if (top) {
+      unsure.delete(url);
+      positions.set(url, afterTop(p, times[i], now()));
+    }
     // Otherwise it has moved in the meantime, after a reconnect.
-    else if (p.next === filter.until) positions.set(url, afterPage(p, times[i]));
+    else if (p?.next === filter.until) positions.set(url, afterPage(p!, times[i]));
   });
+  if (tellsNothing) return false;
   settle(feed);
   return true;
 }
@@ -184,9 +195,9 @@ async function ask(feed: Feed, url: string, asked: Asked[]): Promise<boolean> {
   return !!answer && take(feed, url, asked, answer);
 }
 
-/** Ask one relay for what the list needs of it: its newest posts if it has not
- *  answered yet, everything down to the end of the list if it is above that, and
- *  for "Load more" the page after the one that reached the end. */
+/** Ask one relay for what the list needs of it: its newest posts if they are not
+ *  known yet, everything down to the end of the list if it is above that, and for
+ *  "Load more" the page after the one that reached the end. */
 async function pull(feed: Feed, url: string): Promise<boolean> {
   const start = feed.waiting?.start || Infinity;
   const slots = () => feed.questions.filter((q) => relaysOf(q).includes(url)).map((q) => q.slots);
@@ -195,9 +206,11 @@ async function pull(feed: Feed, url: string): Promise<boolean> {
       .map((all) =>
         all.flatMap((slot): Asked[] => {
           const p = slot.positions.get(url);
-          const above = !!p && isAbove(feed, p);
-          if (p && (p.done || (!above && p.pageTop < start))) return [];
-          return [{ slot, filter: pageOf(slot.filter, p, above ? CATCH_UP_SIZE : slot.filter.limit!, now()) }];
+          const top = !p || slot.unsure.has(url);
+          if (top) return [{ slot, top, filter: pageOf(slot.filter, undefined, slot.filter.limit!, now()) }];
+          const above = isAbove(feed, p);
+          if (p.done || (!above && p.pageTop < start)) return [];
+          return [{ slot, top, filter: pageOf(slot.filter, p, above ? CATCH_UP_SIZE : slot.filter.limit!, now()) }];
         }),
       )
       .filter((asked) => asked.length > 0);
@@ -236,7 +249,7 @@ async function request(feed: Feed, url: string): Promise<boolean> {
  */
 export function openFeed(key: string, asked: FeedQuestion[]): string[] {
   const questions = asked.map(({ filters, relayUrls }): Feed["questions"][number] => ({
-    slots: filters.map((filter) => ({ filter, positions: new Map() })),
+    slots: filters.map((filter) => ({ filter, positions: new Map(), unsure: new Set() })),
     relayUrls: relayUrls?.map((url) => normalizeRelayUrl(url) ?? url).filter((url) => !INDEXER_URL_SET.has(url)),
   }));
   const filtersOf = (of: Feed["questions"]) => JSON.stringify(of.map((q) => q.slots.map((s) => s.filter)));
@@ -255,31 +268,45 @@ export function openFeed(key: string, asked: FeedQuestion[]): string[] {
 
   let opening = questions.length;
   const landing: Promise<unknown>[] = [];
-  return feed.questions.map(({ slots, relayUrls }) =>
-    subscriptionManager.subscribe({
+  return feed.questions.map(({ slots, relayUrls }) => {
+    /** By relay: settles once its last answer has been taken in. */
+    const taken = new Map<string, Promise<unknown>>();
+    return subscriptionManager.subscribe({
       filters: slots.map((s) => s.filter),
       relayUrls,
       ownRelays: true,
       priority: "view",
       onAnswer: (url, events) => {
-        const landed = take(feed, url, slots.map((slot) => ({ slot, filter: slot.filter })), events)
-          .catch(() => false)
-          .then(() => request(feed, url));
+        const answer = take(feed, url, slots.map((slot) => ({ slot, filter: slot.filter, top: true })), events).catch(() => false);
+        taken.set(url, answer);
+        const landed = answer
+          .then(() => request(feed, url))
+          .then((answered) => {
+            // What lies between its newest posts and the rest of the list is missing.
+            if (!answered && isOpen(feed)) store.dispatch(setLoadMoreError({ contextId: key, value: noAnswer([url]) }));
+          });
         if (opening > 0) landing.push(landed);
       },
       onLive: (url, event) => {
-        for (const { filter, positions } of slots) {
-          const p = positions.get(url);
-          if (p && timesOf(filter, [event]).length > 0) positions.set(url, afterLive(p, event.created_at, now()));
-        }
+        // Not before the answer is in: that one still has to come down to the
+        // newest post from before, and this is none.
+        void taken.get(url)?.then(() => {
+          for (const { filter, positions, unsure } of slots) {
+            const p = positions.get(url);
+            if (p && !unsure.has(url) && timesOf(filter, [event]).length > 0) positions.set(url, afterLive(p, event.created_at, now()));
+          }
+        });
       },
       onEOSE: () => {
         if (--opening > 0) return;
         void Promise.all(landing).then(() => store.dispatch(setRefreshing({ contextId: key, value: false })));
       },
-    }),
-  );
+    });
+  });
 }
+
+/** Why `urls` did not answer. */
+const noAnswer = (urls: string[]) => (urls.some((url) => relayManager.isConnected(url)) ? "timeout" : "unreachable");
 
 /**
  * The next page of a feed: every relay whose posts are used up sends more, from
@@ -317,9 +344,15 @@ export async function loadMoreOf(key: string): Promise<void> {
   if (stuck() && again && silent.size < urls.length) settle(feed, [...silent]);
   store.dispatch(setLoadingMore({ contextId: key, value: false }));
   if (stuck() && (silent.size > 0 || urls.length === 0)) {
-    const value = [...silent].some((url) => relayManager.isConnected(url)) ? "timeout" : "unreachable";
-    store.dispatch(setLoadMoreError({ contextId: key, value }));
+    store.dispatch(setLoadMoreError({ contextId: key, value: noAnswer([...silent]) }));
   }
+}
+
+/** File what a feed has brought so far once more: a channel that shows it was
+ *  added or changed since. */
+export function fileAgain(key: string): void {
+  const { entities, spaceFeeds } = store.getState().events;
+  indexFeedAnswer((spaceFeeds[key] ?? []).flatMap((id) => entities[id] ?? []), false);
 }
 
 /** Forget the feeds whose key starts with `prefix`: all of them on logout. */
