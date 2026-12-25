@@ -10,7 +10,7 @@
 // manager of the epoch, verified, for the epoch in question, and whose payload
 // opens under the epoch key this device holds.
 
-import { openSpaceKeyGrantWithKey, readGrantHeader } from "@ishtarservices/core";
+import { openSpaceKeyGrantWithKey, readGrantHeader } from "@ishtarservices/core/space-keys";
 import type { SpaceEpochInfo } from "@ishtarservices/shared-types";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { verifyBridge } from "@/lib/nostr/verifyWorkerBridge";
