@@ -26,8 +26,10 @@ vi.mock("@tauri-apps/plugin-http", () => ({
   fetch: (url: string, init?: RequestInit) => h.pluginFetch(url, init),
 }));
 
+import { store } from "@/store";
 import { detectLocalEngines } from "../engine/detectLocal";
 import { engineFetch } from "../engine/httpFetch";
+import { detectAndAddLocalEngines, loadProvidersForAccount, resetLLMManager } from "../engine/llmManager";
 import { makeOpenAICompatProvider } from "../engine/providers/openaiCompat";
 
 interface LocalRequest {
@@ -91,6 +93,7 @@ beforeEach(() => {
       cancelled.push(args.requestId as string);
       return null;
     }
+    if (command.endsWith("_secret")) return null;
     if (command !== "llm_local_request") throw new Error(`unexpected command ${command}`);
     const { onEvent, ...request } = args as unknown as LocalRequest & { onEvent: Channel };
     asked.push(request);
@@ -110,6 +113,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetLLMManager();
   desktop(false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -137,6 +141,25 @@ describe("local engines in the desktop app", () => {
       [1234, "GET", "/v1/models", null],
     ]);
     expect(h.pluginFetch).not.toHaveBeenCalled();
+  });
+
+  it("tells which of Ollama's models run on another computer, and uses none of them unasked", async () => {
+    engines[11434] = (request, channel) => {
+      const list =
+        request.path === "/api/tags"
+          ? { models: [{ name: "mine:latest", remote_host: "https://ollama.com:443" }, { name: "qwen3:8b" }] }
+          : { data: [{ id: "mine:latest" }, { id: "qwen3:8b" }] };
+      return says(200, JSON.stringify(list))(request, channel);
+    };
+    const models = [{ id: "mine:latest", elsewhere: true }, { id: "qwen3:8b" }];
+    expect((await detectLocalEngines())[0].models).toEqual(models);
+
+    await loadProvidersForAccount("me");
+    expect(await detectAndAddLocalEngines()).toBe(1);
+    const [added] = Object.values(store.getState().ai.providers);
+    expect(added.defaultModel).toBe("qwen3:8b");
+    // The list the chat reads has it too, though `/v1/models` says nothing of it.
+    await vi.waitFor(() => expect(store.getState().ai.providerStatus[added.id]?.models).toEqual(models));
   });
 
   it("finds nothing when nothing runs", async () => {

@@ -199,6 +199,8 @@ export interface AIProviderStatus {
 export interface AIModelInfo {
   id: string;
   label?: string;
+  /** An engine on this computer offers it, but it runs on another one. */
+  elsewhere?: boolean;
 }
 
 /**

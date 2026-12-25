@@ -35,7 +35,7 @@ import {
   getPreset,
 } from "../../features/ai/engine/providerCatalog";
 import { ManagedEngineSection } from "../../features/ai/ManagedEngineSection";
-import { MANAGED_PROVIDER_ID } from "../../features/ai/engine/tiers";
+import { MANAGED_PROVIDER_ID, modelToUse } from "../../features/ai/engine/tiers";
 import { forgetModelsWithoutTools } from "../../features/ai/engine/toolSupport";
 import {
   WEB_SEARCH_PROVIDERS,
@@ -349,6 +349,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
     : config.defaultModel
       ? [{ id: config.defaultModel }]
       : [];
+  const modelInUse = modelToUse(config, models)?.id;
 
   const saveKey = async () => {
     setBusy(true);
@@ -376,8 +377,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
   };
 
   const makeDefault = () => {
-    const model = config.defaultModel ?? models[0]?.id;
-    if (model) setDefaultModelPref(config.id, model);
+    if (modelInUse) setDefaultModelPref(config.id, modelInUse);
   };
 
   return (
@@ -425,7 +425,7 @@ function ProviderCard({ config }: { config: AIProviderConfig }) {
           <label className="flex items-center gap-2 text-xs text-muted">
             Model when used
             <select
-              value={config.defaultModel ?? models[0]?.id}
+              value={modelInUse}
               onChange={(e) => void chooseDefaultModel(e.target.value)}
               className="min-w-0 flex-1 rounded-lg bg-field px-2 py-1.5 text-xs text-heading ring-1 ring-border focus:outline-none focus:ring-primary/30"
             >
