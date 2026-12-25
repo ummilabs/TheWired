@@ -23,6 +23,7 @@ import { loadFriendRequestState, startFriendRequestPersistence } from "../friend
 import { loadNotificationState, startNotificationPersistence } from "../../../features/notifications/notificationPersistence";
 import { startBackgroundChatSubs } from "../groupSubscriptions";
 import { publishOutbox } from "../publishOutbox";
+import { storedStateLoading } from "../storedState";
 import { initLastChannelCache } from "../../db/lastChannelCache";
 import { setActivePubkey } from "../../db/userStateStore";
 import {
@@ -57,6 +58,20 @@ const idLog = createLogger("identity");
  *                      (avoids extra keychain reads on macOS)
  */
 export async function performLogin(
+  signerTypeOverride?: "nip07" | "tauri" | "nip46",
+  knownPubkey?: string,
+  nip46Connect?: Nip46Connection,
+): Promise<void> {
+  const storedStateIsIn = storedStateLoading();
+  try {
+    await logIn(storedStateIsIn, signerTypeOverride, knownPubkey, nip46Connect);
+  } finally {
+    storedStateIsIn(); // also when it failed halfway: nothing waits for good
+  }
+}
+
+async function logIn(
+  storedStateIsIn: () => void,
   signerTypeOverride?: "nip07" | "tauri" | "nip46",
   knownPubkey?: string,
   nip46Connect?: Nip46Connection,
@@ -214,6 +229,9 @@ export async function performLogin(
   if (savedSpaces.length > 0) {
     startBackgroundChatSubs(savedSpaces);
   }
+  // Everything stored is in and every space has its sub: one we were removed
+  // from while the client was closed can go now, and stays gone.
+  storedStateIsIn();
 
   // Replay any publishes left un-acked from a previous session (relay drop /
   // hard refresh / crash). Background + <24h, drops stale replaceables (#34).

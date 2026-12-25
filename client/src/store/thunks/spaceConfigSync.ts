@@ -56,7 +56,7 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
           type: "chat",
           title: "Space removed",
           body: `${space.name} was deleted by its owner.`,
-          timestamp: Math.floor(Date.now() / 1000),
+          timestamp: Date.now(),
         }),
       );
       return;

@@ -32,6 +32,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // Node's macrotask scheduler (jsdom's DOM typings do not declare it).
 declare function setImmediate(callback: () => void): unknown;
+// Nor its process, which hears of a rejection nobody caught.
+declare const process: Record<"on" | "off", (event: "unhandledRejection", heard: () => void) => void>;
 
 const h = vi.hoisted(() => {
   const log: string[] = [];
@@ -101,6 +103,12 @@ const h = vi.hoisted(() => {
     storedProfile: undefined as unknown,
     spaces: [] as unknown[],
     mySpaces: [] as unknown[] | Error,
+    /** Spaces that hide their member list from the viewer. */
+    closedSpaces: [] as string[],
+    /** What the server says about the viewer in a space (default: out, no ban). */
+    standing: {} as Record<string, unknown>,
+    /** What this device stored of the bell and the unread counts. */
+    storedNotifications: null as null | Record<string, unknown>,
     members: new Map<string, unknown[]>(),
     channels: {} as Record<string, unknown[]>,
     categories: {} as Record<string, unknown>,
@@ -414,10 +422,26 @@ vi.mock("@/lib/api/spaces", async (orig) => ({
     if (h.cfg.mySpaces instanceof Error) throw h.cfg.mySpaces;
     return { data: h.cfg.mySpaces };
   },
+  getSpace: async (id: string) => {
+    h.call("getSpace", id);
+    await h.io();
+    return { data: { id } };
+  },
+}));
+vi.mock("@/lib/api/moderation", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/moderation")>()),
+  fetchMyStanding: async (spaceId: string) => {
+    h.call("fetchMyStanding", spaceId);
+    await h.io();
+    return h.cfg.standing[spaceId] ?? { member: false, ban: null, mutes: [] };
+  },
 }));
 vi.mock("@/store/thunks/spaceMembers", async (orig) => ({
   ...(await orig<typeof import("@/store/thunks/spaceMembers")>()),
-  syncSpaceMembers: (spaceId: string) => ({ type: "thunk/syncSpaceMembers", payload: spaceId }),
+  syncSpaceMembers: (spaceId: string) =>
+    h.cfg.closedSpaces.includes(spaceId)
+      ? async () => { throw new Error("Space not found"); }
+      : { type: "thunk/syncSpaceMembers", payload: spaceId },
 }));
 vi.mock("@/store/thunks/channelLayout", async (orig) => ({
   ...(await orig<typeof import("@/store/thunks/channelLayout")>()),
@@ -475,6 +499,9 @@ vi.mock("@/features/notifications/notificationPersistence", async (orig) => ({
   loadNotificationState: async () => {
     h.call("loadNotificationState");
     await h.io();
+    if (!h.cfg.storedNotifications) return;
+    const [{ store }, { restoreNotificationState }] = await Promise.all([import("@/store"), import("@/store/slices/notificationSlice")]);
+    store.dispatch(restoreNotificationState(structuredClone(h.cfg.storedNotifications)));
   },
   startNotificationPersistence: h.starter("startNotificationPersistence"),
   cancelPendingSave: () => h.call("notification.cancelPendingSave"),
@@ -602,6 +629,7 @@ import {
 // pinned here because this file is where that session is recorded.
 import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccount";
 import { store, resetAll } from "@/store";
+import { storedStateLoaded } from "../storedState";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
 import { nip46SecretKey } from "../secretStore";
@@ -680,7 +708,7 @@ beforeEach(async () => {
 
   Object.assign(h.cfg, {
     signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
-    secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
+    secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [], closedSpaces: [], standing: {}, storedNotifications: null,
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
     secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
     projectKeyListener: null, authUrlHandler: null,
@@ -1039,7 +1067,7 @@ describe("performLogin — the bootstrap order", () => {
     await settle();
     expect(
       take().filter((l) =>
-        /fetchMySpaces|closeBgChatSub|openBgChatSub|removeSpaceFromStore|updateSpaceInStore|addSpaceToStore|spaces\/(addSpace|removeSpace|updateSpace)\b|thunk\/|Spaces updated/.test(l),
+        /fetchMySpaces|fetchMyStanding|getSpace|BgChatSub|startBackgroundChatSubs|removeSpaceFromStore|updateSpaceInStore|addSpaceToStore|spaces\/(addSpace|removeSpace|updateSpace)\b|thunk\/|space-gone/.test(l),
       ),
     ).toMatchInlineSnapshot(`
       [
@@ -1049,18 +1077,74 @@ describe("performLogin — the bootstrap order", () => {
         "fetchMySpaces()",
         "dispatch spaces/updateSpace {"id":"renamed","hostRelay":"ws://localhost:7777","name":"New name","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"spaceType":"platform","channelSource":"backend"}",
         "updateSpaceInStore("renamed")",
-        "closeBgChatSub("left")",
-        "dispatch spaces/removeSpace "left"",
-        "removeSpaceFromStore("left")",
         "dispatch spaces/addSpace {"id":"joined-elsewhere","hostRelay":"ws://localhost:7777","name":"joined-elsewhere","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"listed":true,"spaceType":"platform","channelS…",
         "addSpaceToStore("joined-elsewhere")",
         "dispatch thunk/hydrateChannelLayout {"spaceId":"joined-elsewhere","channels":1,"revision":3}",
         "openBgChatSub("joined-elsewhere")",
         "dispatch thunk/syncSpaceMembers "joined-elsewhere"",
-        "dispatch notifications/addNotification {"id":"space-removed-1767225600000","type":"chat","title":"Spaces updated","body":"A space was removed — you are no longer in it or it no longer exists.","timestamp":1767225600000}",
+        "startBackgroundChatSubs(["keep","renamed","left","native"])",
+        "fetchMyStanding("left")",
+        "getSpace("left")",
+        "closeBgChatSub("left")",
+        "dispatch spaces/removeSpace "left"",
+        "removeSpaceFromStore("left")",
+        "dispatch notifications/addNotification {"id":"space-gone-left-1767225600000","type":"chat","title":"Removed from space","body":"You are no longer a member of left.","timestamp":1767225600000}",
       ]
     `);
     expect(store.getState().spaces.list.map((s) => s.id).sort()).toEqual(["joined-elsewhere", "keep", "native", "renamed"]);
+  });
+
+  it("someone banned while the client was closed is told so, and nothing stored brings the space back", async () => {
+    const track = (d: string, spaceIds: string[]) => ev(31683, {
+      pubkey: OTHER,
+      tags: [["d", d], ["title", d], ["url", `https://blossom.test/${d}`], ["visibility", "space"], ...spaceIds.map((id) => ["h", id])],
+    });
+    h.cfg.spaces = [spaceRow("keep"), spaceRow("cellar", { name: "cellar tapes" })];
+    h.cfg.mySpaces = [mySpaceEntry("keep")]; // answered long before the stored state is in
+    h.cfg.standing = { cellar: { member: false, ban: { expiresAt: NOW + 86_400 }, mutes: [] } };
+    h.cfg.eventsByKind = { 31683: [track("theirs", ["cellar"]), track("shared", ["cellar", "keep"])] };
+    h.cfg.storedNotifications = {
+      spaceUnread: { cellar: 4, keep: 1 },
+      notifications: [{ id: "old", type: "chat", title: "older", body: "from last week", timestamp: NOW_MS - 1000 }],
+    };
+    await performLogin("nip07");
+    await settle();
+    const { spaces, notifications, music } = store.getState();
+    expect(spaces.list.map((s) => s.id)).toEqual(["keep"]);
+    expect(notifications.notifications.map((n) => [n.title, n.body, n.timestamp]).sort()).toEqual([
+      ["Removed from space", expect.stringMatching(/^You are banned from cellar tapes until .*2026.*\.$/), NOW_MS],
+      ["older", "from last week", NOW_MS - 1000],
+    ]);
+    // A count of a space that is gone could never be cleared again.
+    expect(notifications.spaceUnread).toEqual({ keep: 1 });
+    // Its own releases leave the library; one that another space of mine has too stays.
+    expect(Object.values(music.tracks).map((t) => t.title)).toEqual(["shared"]);
+    const log = take();
+    expect(log.indexOf('closeBgChatSub("cellar")')).toBeGreaterThan(log.findIndex((l) => l.startsWith("startBackgroundChatSubs")));
+  });
+
+  it("a space that hides its members from someone it removed is no unhandled error", async () => {
+    dispatchSpy.mockRestore(); // a spy handles the promises it hands back
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      h.cfg.spaces = [spaceRow("cellar", { name: "cellar tapes" })];
+      h.cfg.closedSpaces = ["cellar"];
+      await performLogin("nip07");
+      await settle();
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(store.getState().spaces.list).toEqual([]);
+    expect(store.getState().notifications.notifications.map((n) => n.body)).toEqual(["You are no longer a member of cellar tapes."]);
+  });
+
+  it("a login that fails halfway leaves no removal waiting", async () => {
+    h.cfg.signerPubkey = ALT;
+    win.nostr = {};
+    await expect(performLogin("nip07", ME)).rejects.toThrow(/Stored key not found/);
+    await expect(storedStateLoaded()).resolves.toBeUndefined();
   });
 
   it("refuses to continue when the signer's key is not the one the session expects", async () => {

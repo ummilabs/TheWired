@@ -7,12 +7,14 @@ import "fake-indexeddb/auto";
 
 vi.mock("@/lib/api/roles", () => ({ fetchAllMemberRoles: vi.fn() }));
 vi.mock("@/lib/api/moderation", () => ({ fetchMyStanding: vi.fn() }));
+vi.mock("@/lib/api/spaces", async (orig) => ({ ...(await orig<typeof import("@/lib/api/spaces")>()), getSpace: vi.fn() }));
 
 import { store, resetAll } from "@/store";
 import { addSpace } from "@/store/slices/spacesSlice";
 import { ApiRequestError } from "@/lib/api/client";
 import { fetchAllMemberRoles } from "@/lib/api/roles";
 import { fetchMyStanding } from "@/lib/api/moderation";
+import { getSpace } from "@/lib/api/spaces";
 import { useSpace } from "../useSpace";
 
 const wrapper = ({ children }: { children: ReactNode }) => <Provider store={store}>{children}</Provider>;
@@ -43,6 +45,7 @@ beforeEach(() => {
     }),
   );
   vi.mocked(fetchMyStanding).mockReset().mockResolvedValue({ member: false, ban: null });
+  vi.mocked(getSpace).mockReset().mockResolvedValue({ data: {} } as Awaited<ReturnType<typeof getSpace>>);
 });
 
 describe("opening a space", () => {
@@ -53,10 +56,17 @@ describe("opening a space", () => {
     expect(said()).toEqual(["You are banned from Night School."]);
   });
 
-  it("that answers 'not found' takes it away, though not as deleted for certain", async () => {
+  it("that hides its members from me takes it away, and is called deleted only when it is", async () => {
     await open(new ApiRequestError(404, undefined as never, "Not Found"));
     expect(store.getState().spaces.list).toEqual([]);
-    expect(said()).toEqual(["Night School no longer exists, or you are no longer in it."]);
+    expect(said()).toEqual(["You are no longer a member of Night School."]);
+  });
+
+  it("that was deleted takes it away and says so", async () => {
+    vi.mocked(getSpace).mockRejectedValue(new ApiRequestError(404, "NOT_FOUND", "Space not found"));
+    await open(new ApiRequestError(404, undefined as never, "Not Found"));
+    expect(store.getState().spaces.list).toEqual([]);
+    expect(said()).toEqual(["Night School no longer exists."]);
   });
 
   it("while the server is down keeps it", async () => {

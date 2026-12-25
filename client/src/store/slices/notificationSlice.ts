@@ -43,9 +43,9 @@ export interface InAppNotification {
   actorPubkey?: string;
   /** Context for navigation (spaceId, channelId, conversationPubkey) */
   contextId?: string;
+  /** Unix ms, when this device received it. */
   timestamp: number;
-  /** Unix seconds of the event behind it. `timestamp` is when this device
-   *  received it. */
+  /** Unix seconds of the event behind it. */
   createdAt?: number;
   read?: boolean;
   /** Action button type (e.g. "follow_back", "accept_friend") */
