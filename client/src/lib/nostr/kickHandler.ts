@@ -1,8 +1,6 @@
 import { store } from "../../store";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { syncSpaceMembers } from "../../store/thunks/spaceMembers";
-import { addNotification } from "../../store/slices/notificationSlice";
-import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
 
 /**
  * Pattern matching the relay's publish-gate rejection reason. The relay
@@ -57,18 +55,6 @@ export async function handlePotentialKick(
     .spaceConfig.members[spaceId]?.some((m) => m.pubkey === myPubkey);
   if (stillMember) return;
 
-  const space = store.getState().spaces.list.find((s) => s.id === spaceId);
-  const spaceName = space?.name ?? "this space";
-
-  cleanupSpaceState(spaceId, store.dispatch);
-
-  store.dispatch(
-    addNotification({
-      id: `kicked-${spaceId}-${Date.now()}`,
-      type: "chat",
-      title: "Removed from space",
-      body: `You are no longer a member of ${spaceName}.`,
-      timestamp: Math.floor(Date.now() / 1000),
-    }),
-  );
+  const { leaveRemovedSpace } = await import("../../features/spaces/leaveRemovedSpace");
+  await leaveRemovedSpace(spaceId, "refused");
 }

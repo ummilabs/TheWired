@@ -152,8 +152,8 @@ async function reconcileMySpaces(cachedSpaces: Space[]): Promise<void> {
   if (removed > 0) {
     const body =
       removed === 1
-        ? "A space was removed — you left it on another device or it no longer exists."
-        : `${removed} spaces were removed — you left them on another device or they no longer exist.`;
+        ? "A space was removed — you are no longer in it or it no longer exists."
+        : `${removed} spaces were removed — you are no longer in them or they no longer exist.`;
     store.dispatch(
       addNotification({
         id: `space-removed-${Date.now()}`,

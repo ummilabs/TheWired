@@ -7,10 +7,10 @@ import {
 } from "../../../store/slices/relaysSlice";
 import { relayManager } from "../relayManager";
 import { handlePotentialKick } from "../kickHandler";
+import { catchUpAfterReconnect, scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
 import { wireSelfWrapOutboxAcks } from "../../../features/dm/dmPersistence";
 import { publishOutbox } from "../publishOutbox";
 import { wireSpaceVerdicts } from "../spaceVerdicts";
-import { scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
 
 // Relay manager → store: relay status rows, publish OKs, reconnect replays.
 
@@ -64,17 +64,15 @@ export function wireRelayStatusBridge(): void {
     },
   });
 
-  const rereadLimits = (spaceId: string) => scheduleSpaceConfigSync(spaceId, ["channels", "roles"], store.dispatch);
-  relayManager.onReconnect((relayUrl) => {
-    // Re-publish un-acked outbox events (a relay that dropped mid-publish never
-    // sent its OK). Idempotent + in-flight-guarded (#34).
+  // On any relay reconnect, re-publish un-acked outbox events (a relay that
+  // dropped mid-publish never sent its OK). Idempotent + in-flight-guarded (#34).
+  // And read the open space again: its nudges of that time are lost.
+  relayManager.onReconnect((url) => {
     void publishOutbox.replay();
-    // The hint that a space's settings changed isn't kept for who was away, and
-    // the open channel's composer goes by them.
-    const { list, activeSpaceId } = store.getState().spaces;
-    if (activeSpaceId && list.find((s) => s.id === activeSpaceId)?.hostRelay === relayUrl) rereadLimits(activeSpaceId);
+    catchUpAfterReconnect(url, store);
   });
-  wireSpaceVerdicts(rereadLimits);
+  // The relay refused a message for a limit we didn't know of.
+  wireSpaceVerdicts((spaceId) => scheduleSpaceConfigSync(spaceId, ["channels", "roles"], store.dispatch));
   // A replayed DM self-wrap's OK also clears its message's sync warning.
   wireSelfWrapOutboxAcks();
 }

@@ -21,6 +21,7 @@ import { addEmojiSet, setUserEmojis, setSpaceEmojiSets } from "../../../store/sl
 import { parseEmojiSetEvent, parseUserEmojiListEvent } from "../../../features/emoji/emojiSetParser";
 import { scheduleMemberSync } from "../../../store/thunks/spaceMembers";
 import { parseSpaceConfigChanged, scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
+import { resubscribeMemberFeed } from "../../../features/spaces/resubscribeActiveChannel";
 import {
   applyNativeGroupEvent,
   applyNativeLayoutEvent,
@@ -406,11 +407,12 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         // NIP-29 kind:39002 (replaceable group members list). Native spaces
         // synthesize members directly from the relay event; platform / A-lite
         // spaces stay backend-authoritative and trigger a debounced refetch.
-        if (!applyNativeGroupEvent(event)) {
-          const dTag = event.tags.find((t) => t[0] === "d")?.[1];
-          if (dTag && getState().spaces.list.some((s) => s.id === dTag)) {
-            scheduleMemberSync(dTag, dispatch);
-          }
+        const dTag = event.tags.find((t) => t[0] === "d")?.[1];
+        const known = getState().spaces.list.find((s) => s.id === dTag);
+        if (applyNativeGroupEvent(event)) {
+          if (known) resubscribeMemberFeed(getState(), known.id, known.memberPubkeys);
+        } else if (known) {
+          scheduleMemberSync(known.id, dispatch);
         }
         break;
       }

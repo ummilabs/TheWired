@@ -5,7 +5,8 @@ import type { NostrEvent } from "@/types/nostr";
 import type { Space } from "@/types/space";
 
 vi.mock("@/lib/api/spaces", () => ({ getSpace: vi.fn(), fetchFeedSources: vi.fn() }));
-vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn(), refreshSpaceFeed: vi.fn() }));
+vi.mock("@/features/spaces/leaveRemovedSpace", () => ({ leaveRemovedSpace: vi.fn() }));
 vi.mock("@/lib/api/channels", () => ({ fetchChannels: vi.fn(), fetchLayout: vi.fn() }));
 vi.mock("@/lib/api/roles", () => ({
   fetchRoles: vi.fn(),
@@ -21,7 +22,9 @@ import * as rolesApi from "@/lib/api/roles";
 import * as moderationApi from "@/lib/api/moderation";
 import { cleanupSpaceState } from "@/features/spaces/spaceCleanup";
 import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
+import { leaveRemovedSpace } from "@/features/spaces/leaveRemovedSpace";
 import {
+  catchUpAfterReconnect,
   parseSpaceConfigChanged,
   scheduleSpaceConfigSync,
   syncSpaceConfig,
@@ -158,6 +161,13 @@ describe("syncSpaceConfig", () => {
     expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["c".repeat(64)]);
   });
 
+  it("'members' of a private space that shut me out checks whether I was removed", async () => {
+    fetchAllMemberRoles.mockRejectedValue(new ApiRequestError(404, undefined as never, "Not Found"));
+    const store = storeWith(makeSpace({ isPrivate: true }));
+    await store.dispatch(syncSpaceConfig("space-1", ["members"]) as never);
+    expect(leaveRemovedSpace).toHaveBeenCalledExactlyOnceWith("space-1");
+  });
+
   it("refetches feed sources on 'feed' and re-subscribes the open channel with them", async () => {
     const space = makeSpace({ mode: "read", feedPubkeys: ["d".repeat(64)] });
     const notes = { id: "c-notes", spaceId: "space-1", type: "notes", label: "#notes", position: 0 };
@@ -226,5 +236,52 @@ describe("scheduleSpaceConfigSync", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// A nudge is never stored, so whoever was offline has to read again.
+describe("catchUpAfterReconnect", () => {
+  const RELAY = "wss://relay.test.com";
+  const notes = { id: "c-notes", spaceId: "space-1", type: "notes", label: "#notes", position: 0 };
+  const open = { channelId: "c-notes", channels: [notes] };
+
+  async function reconnect(store: ReturnType<typeof storeWith>, relayUrl: string) {
+    vi.useFakeTimers();
+    try {
+      fetchLayout.mockResolvedValue({ revision: 0, categories: [], channels: [notes as never] });
+      fetchRoles.mockResolvedValue([]);
+      fetchFeedSources.mockResolvedValue({ data: [] } as never);
+      getSpace.mockResolvedValue({ data: { name: "New name" } } as never);
+      catchUpAfterReconnect(relayUrl, store as never);
+      await vi.advanceTimersByTimeAsync(CONFIG_SYNC_DEBOUNCE_MS + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it("reads everything about the open space again when its relay is back", async () => {
+    const store = storeWith(makeSpace({ memberPubkeys: ["c".repeat(64), "d".repeat(64)] }), open);
+    fetchAllMemberRoles.mockResolvedValue([{ pubkey: "c".repeat(64), roles: [], joinedAt: 1 }]);
+    await reconnect(store, `${RELAY}/`);
+    for (const read of [getSpace, fetchLayout, fetchRoles, fetchAllMemberRoles, fetchMyChannelPermissions]) {
+      expect(read).toHaveBeenCalledExactlyOnceWith("space-1");
+    }
+    expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["c".repeat(64)]);
+    expect(switchSpaceChannel).toHaveBeenCalledTimes(1);
+    // Only a read-only space has sources to read.
+    expect(fetchFeedSources).not.toHaveBeenCalled();
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
+  });
+
+  it("a read-only space's sources as well", async () => {
+    await reconnect(storeWith(makeSpace({ mode: "read" }), open), RELAY);
+    expect(fetchFeedSources).toHaveBeenCalledExactlyOnceWith("space-1");
+  });
+
+  it("nothing for another relay, or with no space open", async () => {
+    await reconnect(storeWith(makeSpace(), open), "wss://elsewhere.test");
+    await reconnect(storeWith(makeSpace()), RELAY);
+    expect(getSpace).not.toHaveBeenCalled();
+    expect(fetchAllMemberRoles).not.toHaveBeenCalled();
   });
 });

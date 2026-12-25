@@ -1058,7 +1058,7 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch thunk/hydrateChannelLayout {"spaceId":"joined-elsewhere","channels":1,"revision":3}",
         "openBgChatSub("joined-elsewhere")",
         "dispatch thunk/syncSpaceMembers "joined-elsewhere"",
-        "dispatch notifications/addNotification {"id":"space-removed-1767225600000","type":"chat","title":"Spaces updated","body":"A space was removed — you left it on another device or it no longer exists.","timestamp":1767225600000}",
+        "dispatch notifications/addNotification {"id":"space-removed-1767225600000","type":"chat","title":"Spaces updated","body":"A space was removed — you are no longer in it or it no longer exists.","timestamp":1767225600000}",
       ]
     `);
     expect(store.getState().spaces.list.map((s) => s.id).sort()).toEqual(["joined-elsewhere", "keep", "native", "renamed"]);
