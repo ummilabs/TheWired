@@ -44,16 +44,20 @@ export function forgetModelsWithoutTools(): void {
   }
 }
 
-/**
- * Ollama says "<model> does not support tools", OpenRouter "No endpoints found
- * that support tool use", others something else again. So any error about tools
- * is taken as a hint; an answer to the same question without them is the proof.
- */
+/** An error with this in it may be over once no tools are offered. */
 const ABOUT_TOOLS = /\b(tools?|function[ _-]?call(s|ing)?)\b/i;
+/**
+ * But only one that says so is about what the model can do: Ollama's "<model>
+ * does not support tools", OpenRouter's "No endpoints found that support tool
+ * use". Models that do use tools have errors with the word in them as well
+ * ("tool 'x' not found", so many tokens "of tool input"), and those pass.
+ */
+const NOT_SUPPORTED = /\b(support(s|ed)?|requires?|enabled?)\b/i;
 
 /**
- * Put a question to a model. If it is refused because tools were offered, ask
- * again without them. `onCannot` is called when that second question is answered.
+ * Put a question to a model. If it fails over the tools that were offered, ask
+ * again without them. `onCannot` is called when the error said that the model
+ * can't use tools, and the second question got an answer.
  */
 export async function* chatOfferingTools(
   provider: LLMProvider,
@@ -61,25 +65,30 @@ export async function* chatOfferingTools(
   opts: ChatOptions,
   onCannot: () => void,
 ): AsyncIterable<ChatChunk> {
-  let refused = false;
+  let refusal: string | null = null;
   let first = true;
   for await (const chunk of provider.chat(messages, opts)) {
-    refused =
+    if (
       first &&
       chunk.type === "error" &&
       ABOUT_TOOLS.test(chunk.message) &&
-      !!opts.tools?.length &&
-      !opts.signal?.aborted;
-    if (refused) break;
+      opts.tools?.length &&
+      !opts.signal?.aborted
+    ) {
+      refusal = chunk.message;
+      break;
+    }
     first = false;
     yield chunk;
   }
-  if (!refused) return;
+  if (refusal === null) return;
 
-  first = true;
+  let cannot = NOT_SUPPORTED.test(refusal);
   for await (const chunk of provider.chat(messages, { ...opts, tools: undefined })) {
-    if (first && chunk.type !== "error") onCannot();
-    first = false;
+    if (cannot && (chunk.type === "text" || chunk.type === "reasoning")) {
+      cannot = false;
+      onCannot();
+    }
     yield chunk;
   }
 }

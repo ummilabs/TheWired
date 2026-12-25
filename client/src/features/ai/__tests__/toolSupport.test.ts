@@ -104,6 +104,12 @@ describe("an engine that refuses tools for a model", () => {
     expect(second[0].withoutTools).toBeUndefined();
   });
 
+  it("is one that answers with its thoughts first, too", async () => {
+    const [answer] = await ask("m", [refuses(OLLAMA_REFUSAL), [{ type: "reasoning", delta: "Hm." }, ...says("Yes.")]]);
+    expect(answer.withoutTools).toBe(true);
+    expect(canUseTools("ollama", "m")).toBe(false);
+  });
+
   it("only concerns that model", async () => {
     await ask("gemma3", [refuses(OLLAMA_REFUSAL), says("ok")]);
     await ask("qwen3", [says("ok")]);
@@ -128,6 +134,36 @@ describe("an error that is not about the model's abilities", () => {
     ]);
     expect(h.offered).toEqual([true, false]);
     expect(answer).toMatchObject({ status: "error", error: "500: out of memory" });
+    expect(answer.withoutTools).toBeUndefined();
+    expect(canUseTools("ollama", "m")).toBe(true);
+  });
+
+  it.each([
+    // Ollama, about one call of a model that does use tools.
+    ["Ollama", "500: tool 'x' not found"],
+    ["Ollama", '500: {"error":{"message":"invalid arguments in call to tool \"get_profile\""}}'],
+    ["Ollama", '500: {"error":{"message":"tool \"get_note\" is not declared"}}'],
+    // OpenRouter, about a chat that is too long.
+    [
+      "OpenRouter",
+      "400: This endpoint's maximum context length is 8192 tokens. However, you requested about 9311 tokens (6200 of text input, 3111 of tool input).",
+    ],
+  ])("is over without tools, and the model has them again next time: %s, %s", async (_engine, error) => {
+    const [answer] = await ask("m", [refuses(error), says("Alice.")]);
+    expect(h.offered).toEqual([true, false]);
+    expect(answer).toMatchObject({ status: "complete" });
+    expect(textOf(answer)).toBe("Alice.");
+    expect(answer.withoutTools).toBeUndefined();
+    expect(canUseTools("ollama", "m")).toBe(true);
+  });
+
+  it.each([
+    ["nothing at all", []],
+    ["only the end", [{ type: "done" }]],
+    ["only what it cost", [{ type: "usage", promptTokens: 5 }, { type: "done" }]],
+  ] as [string, ChatChunk[]][])("proves nothing when the second question gets %s", async (_what, chunks) => {
+    const [answer] = await ask("m", [refuses(OLLAMA_REFUSAL), chunks]);
+    expect(h.offered).toEqual([true, false]);
     expect(answer.withoutTools).toBeUndefined();
     expect(canUseTools("ollama", "m")).toBe(true);
   });
