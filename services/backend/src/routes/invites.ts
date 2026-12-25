@@ -12,7 +12,7 @@ import { permissionService } from "../services/permissionService.js";
 import { onboardingService } from "../services/onboardingService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
-import { refreshMemberCount } from "../services/membershipService.js";
+import { addMember, refreshMemberCount } from "../services/membershipService.js";
 import { config } from "../config.js";
 import { getActorRank, canManageRole } from "../lib/authz.js";
 
@@ -30,7 +30,7 @@ const spaceIdParams = z.object({ spaceId: nonEmptyString });
 const idParams = z.object({ id: nonEmptyString });
 
 class RedeemRefused extends Error {
-  constructor(readonly reason: "unavailable" | "already_member") {
+  constructor(readonly reason: "unavailable" | "already_member" | "banned") {
     super(reason);
   }
 }
@@ -264,12 +264,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
           .returning({ code: invites.code });
         if (claimed.length === 0) throw new RedeemRefused("unavailable");
 
-        const inserted = await tx
-          .insert(spaceMembers)
-          .values({ spaceId: invite.spaceId, pubkey })
-          .onConflictDoNothing()
-          .returning({ pubkey: spaceMembers.pubkey });
-        if (inserted.length === 0) throw new RedeemRefused("already_member");
+        const result = await addMember(tx, invite.spaceId, pubkey);
+        if (result !== "joined") throw new RedeemRefused(result);
 
         if (roleToAssign) {
           await tx
@@ -283,6 +279,9 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       if (!(err instanceof RedeemRefused)) throw err;
       if (err.reason === "already_member") {
         return reply.status(409).send({ error: "Already a member of this space", code: "ALREADY_MEMBER" });
+      }
+      if (err.reason === "banned") {
+        return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
       }
       const [latest] = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
       const refusal = inviteUnavailable(latest, { exhaustedIfAvailable: true })!;

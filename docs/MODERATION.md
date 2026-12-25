@@ -73,7 +73,9 @@ the code has the role.
 
 Membership has two sources (`app.space_members` and `relay.group_members`); a
 member is anyone in either, **minus the active bans**. Every layer asks that same
-question, so a ban holds even while a membership row is still there.
+question, so a ban holds even while a membership row is still there. Joining and being
+banned take turns for each person (`takeTurn` in `services/membershipService.ts`), so
+someone who joins at that very moment isn't back once the ban is over either.
 
 | Path | Banned or kicked | Muted |
 |---|---|---|

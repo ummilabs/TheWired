@@ -32,9 +32,8 @@ import { reportService } from "../services/reportService.js";
 import { classifyOrigin } from "../services/reportFootprint.js";
 import { suspensionService } from "../services/suspensionService.js";
 import { accountDeletionService } from "../services/accountDeletionService.js";
-import { leaveSpace } from "../services/membershipService.js";
+import { addMember, leaveSpace } from "../services/membershipService.js";
 import { memberMayView } from "../services/musicVisibility.js";
-import { activeBanOf } from "../services/spaceStanding.js";
 import { logSpaceAudit } from "../services/auditLog.js";
 import { ingestEventsRejected, recordIngestedEvent, recordIngestError } from "../lib/metrics/index.js";
 
@@ -717,10 +716,8 @@ async function indexJoin(event: NostrEvent) {
   // mirror into.
   if ((await spaceModeOf(spaceId)) !== "nip29") return;
   // The relay refuses these from someone banned; one from before the ban may
-  // still be replayed.
-  if (await activeBanOf(spaceId, event.pubkey)) return;
-
-  await db.insert(spaceMembers).values({ spaceId, pubkey: event.pubkey }).onConflictDoNothing();
+  // still be replayed, and ends here.
+  await db.transaction((tx) => addMember(tx, spaceId, event.pubkey));
 }
 
 async function indexLeave(event: NostrEvent) {
