@@ -100,6 +100,44 @@ describe("PROBE #57 — invite revoke authz", () => {
     expect(await revoke(DECKARD, "of-jaydee-2")).toBe(200);
     expect(await revoke(DECKARD, "of-luna")).toBe(200);
   });
+
+  it("MANAGE_INVITES alone shows and revokes everyone's; a member who made none sees none", async () => {
+    await createSpace("inv-manage", LUNA.pubkey);
+    const as = (user: TestUser) => ({ "x-auth-pubkey": user.pubkey });
+    const roles = (await server.inject({ url: "/spaces/inv-manage/roles" })).json().data as Array<{ id: string; isDefault: boolean }>;
+    const member = roles.find((r) => r.isDefault)!.id;
+    const keeper = await server.inject({
+      method: "POST",
+      url: "/spaces/inv-manage/roles",
+      headers: as(LUNA),
+      payload: { name: "Keeper", permissions: ["MANAGE_INVITES"] },
+    });
+    expect(keeper.statusCode).toBe(200);
+    await db.insert(spaceMembers).values([MARCUS, JAYDEE, DECKARD].map((u) => ({ spaceId: "inv-manage", pubkey: u.pubkey })));
+    await db.insert(memberRoles).values([
+      { spaceId: "inv-manage", pubkey: MARCUS.pubkey, roleId: member },
+      { spaceId: "inv-manage", pubkey: JAYDEE.pubkey, roleId: member },
+      { spaceId: "inv-manage", pubkey: DECKARD.pubkey, roleId: keeper.json().data.id },
+    ]);
+    await db.insert(invites).values([
+      { code: "by-luna", spaceId: "inv-manage", createdBy: LUNA.pubkey },
+      { code: "by-marcus", spaceId: "inv-manage", createdBy: MARCUS.pubkey },
+    ]);
+    const listed = async (user: TestUser) => {
+      const res = await server.inject({ url: "/invites/space/inv-manage", headers: as(user) });
+      expect(res.statusCode).toBe(200);
+      return (res.json().data as Array<{ code: string }>).map((i) => i.code).sort();
+    };
+
+    expect(await listed(JAYDEE)).toEqual([]);
+    expect(await listed(MARCUS)).toEqual(["by-marcus"]);
+    expect(await listed(DECKARD)).toEqual(["by-luna", "by-marcus"]);
+    for (const code of ["by-luna", "by-marcus"]) {
+      const res = await server.inject({ method: "DELETE", url: `/invites/${code}`, headers: as(DECKARD) });
+      expect(res.statusCode).toBe(200);
+    }
+    expect(await listed(DECKARD)).toEqual([]);
+  });
 });
 
 describe("PROBE #58 — analytics authz", () => {
