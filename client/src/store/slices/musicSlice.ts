@@ -350,10 +350,12 @@ export const musicSlice = createSlice({
   initialState,
   reducers: {
     // ── Catalog ─────────────────────────────────────────────
+    // A track without an event was made up from what a Listen Together host
+    // said about it. Any version takes its place.
     addTrack(state, action: PayloadAction<MusicTrack>) {
       if (isSupersededByStub(state, action.payload)) return;
       const existing = state.tracks[action.payload.addressableId];
-      if (!existing || action.payload.createdAt >= existing.createdAt) {
+      if (!existing?.eventId || action.payload.createdAt >= existing.createdAt) {
         state.tracks[action.payload.addressableId] = action.payload;
       }
     },
@@ -361,7 +363,7 @@ export const musicSlice = createSlice({
       for (const t of action.payload) {
         if (isSupersededByStub(state, t)) continue;
         const existing = state.tracks[t.addressableId];
-        if (!existing || t.createdAt >= existing.createdAt) {
+        if (!existing?.eventId || t.createdAt >= existing.createdAt) {
           state.tracks[t.addressableId] = t;
         }
       }

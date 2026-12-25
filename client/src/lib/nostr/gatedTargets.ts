@@ -78,7 +78,7 @@ export const RELEASE_KINDS: ReadonlySet<number> = new Set<number>([
   EVENT_KINDS.MUSIC_PLAYLIST,
 ]);
 
-type Release = { visibility: MusicVisibility; spaceIds?: readonly string[] };
+type Release = { visibility: MusicVisibility; spaceIds?: readonly string[]; accessUnknown?: boolean };
 type Releases = Record<string, Release>;
 
 /** The releases this device holds (the music slice), by address. */
@@ -88,11 +88,14 @@ export interface KnownReleases {
   playlists: Releases;
 }
 
-/** The scope tags of a release; none when it is public, or not known. */
+/** The scope tags of a release; none when it is public, or not known. A track
+ *  that is only known from Listen Together may not say which space it is for, or
+ *  who it is for at all. It counts as private. */
 export function scopeTagsOf(release: Release | undefined): string[][] {
-  if (release?.visibility === "private" || release?.visibility === "local") return [["visibility", release.visibility]];
-  if (release?.visibility === "space") return (release.spaceIds ?? []).map((id) => ["h", id]);
-  return [];
+  if (!release || (release.visibility === "public" && !release.accessUnknown)) return [];
+  const spaces = release.visibility === "space" ? (release.spaceIds ?? []) : [];
+  if (spaces.length > 0) return spaces.map((id) => ["h", id]);
+  return [["visibility", release.visibility === "local" ? "local" : "private"]];
 }
 
 /** The same for the release at `address`. */
