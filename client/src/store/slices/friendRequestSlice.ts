@@ -51,7 +51,7 @@ const initialState: FriendRequestState = {
 
 const MAX_WRAP_IDS = 3000;
 const TRIM_WRAP_IDS_TO = 2000;
-const MAX_CLAIMS = 200;
+const MAX_CLAIMS = 1000;
 
 const nowSec = () => Math.round(Date.now() / 1000);
 
@@ -96,6 +96,17 @@ function settle(state: FriendRequestState, pubkey: string): void {
     r.status = friends ? "accepted" : "pending";
     r.due = friends;
   }
+}
+
+/** Keep a yes. When there are too many, one that a request of mine has used
+ *  makes room (the row says it by then), or else the oldest. */
+function keepClaim(state: FriendRequestState, claim: AcceptClaim): void {
+  const claims = state.claims.filter((c) => c.pubkey !== claim.pubkey);
+  if (claims.length >= MAX_CLAIMS) {
+    const asked = new Set(state.requests.filter((r) => r.direction === "outgoing").map((r) => r.pubkey));
+    claims.splice(Math.max(0, claims.findIndex((c) => asked.has(c.pubkey))), 1);
+  }
+  state.claims = [...claims, claim];
 }
 
 /** A removal ends what was said before it, also what comes in later. */
@@ -161,7 +172,7 @@ export const friendRequestSlice = createSlice({
         }
         row.acceptedAt = Math.max(row.acceptedAt ?? 0, createdAt);
       } else if (!state.claims.some((c) => c.pubkey === pubkey && c.createdAt >= createdAt)) {
-        state.claims = [...state.claims.filter((c) => c.pubkey !== pubkey), { pubkey, rumorId, createdAt }].slice(-MAX_CLAIMS);
+        keepClaim(state, { pubkey, rumorId, createdAt });
       }
       settle(state, pubkey);
     },

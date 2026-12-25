@@ -729,6 +729,25 @@ describe("friendRequestSlice", () => {
       });
     });
 
+    it("the claims of 1,000 people are kept: one that has been used makes room first, then the oldest", () => {
+      const store = createTestStore();
+      const key = (i: number) => i.toString(16).padStart(64, "0");
+      const kept = () => store.getState().friendRequests.claims.map((c) => c.pubkey);
+      const iAsk = (i: number) => store.dispatch(addFriendRequest(makeRequest({ id: `ask-${i}`, pubkey: key(i), direction: "outgoing", createdAt: 60 })));
+      for (let i = 0; i < 1000; i++) store.dispatch(theyAccept(key(i), 100));
+      iAsk(500);
+      expect(kept()).toHaveLength(1000);
+      store.dispatch(theyAccept(key(1000), 100));
+      expect(kept()).toHaveLength(1000);
+      expect(kept()).not.toContain(key(500));
+      store.dispatch(theyAccept(key(1001), 100));
+      expect(kept()).toHaveLength(1000);
+      expect([kept()[0], kept()[999]]).toEqual([key(1), key(1001)]);
+      // The oldest that is left still counts, and the one that was used does too.
+      iAsk(1);
+      expect(store.getState().friendRequests.requests.map((r) => [r.pubkey, r.status])).toEqual([[key(500), "accepted"], [key(1), "accepted"]]);
+    });
+
     it("peer accept resolves the outgoing row and any sibling pending incoming", () => {
       const store = createTestStore();
       store.dispatch(addFriendRequest(makeRequest({ id: "out", pubkey: marcusCole.pubkey, direction: "outgoing" })));

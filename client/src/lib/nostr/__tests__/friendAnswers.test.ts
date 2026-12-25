@@ -291,14 +291,6 @@ describe("an accept", () => {
     expect(h.followed).toEqual([BOB]);
   });
 
-  it("is kept for 200 people at most, the newest", async () => {
-    await caughtUp();
-    for (let i = 0; i <= 200; i++) await arrive(saysYes(i.toString(16).padStart(64, "0"), T0));
-    const { claims } = store.getState().friendRequests;
-    expect(claims).toHaveLength(200);
-    expect(claims[199].pubkey).toBe((200).toString(16).padStart(64, "0"));
-  });
-
   it("of mine, given on another device, makes a friend whether or not the request is here yet", async () => {
     for (const wraps of [[asks(BOB, T0), saysYes(ME, T0 + 60)], [saysYes(ME, T0 + 60), asks(BOB, T0)]]) {
       h.saved.clear();
