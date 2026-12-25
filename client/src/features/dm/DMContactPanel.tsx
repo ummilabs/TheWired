@@ -16,6 +16,7 @@ import {
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "../profile/useProfile";
+import { Nip05Handle } from "../profile/Nip05Handle";
 import { useZap } from "../wallet/WalletProvider";
 import { useCall } from "../calling/useCall";
 import {
@@ -117,8 +118,8 @@ export function DMContactPanel() {
           <Avatar src={profile?.picture} size="lg" />
         )}
         <h3 className="mt-3 text-sm font-semibold text-heading truncate max-w-full">{displayName}</h3>
-        {!isRoom && profile?.nip05 && (
-          <p className="text-[11px] text-primary truncate max-w-full">{profile.nip05}</p>
+        {activeId && !isRoom && (
+          <Nip05Handle pubkey={activeId} nip05={profile?.nip05} className="max-w-full text-[11px]" />
         )}
         {friendStatus === "friend" && (
           <span className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2 py-0.5 text-[10px] text-green-400">
@@ -288,9 +289,9 @@ function ActionButton({
       disabled={disabled}
       className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs transition-colors disabled:opacity-50 ${
         variant === "danger"
-          ? "text-red-400/70 hover:bg-red-500/10 hover:text-red-400"
+          ? "text-red-400/70 light:text-red-400 hover:bg-red-500/10 hover:text-red-400"
           : variant === "zap"
-            ? "text-yellow-400/80 hover:bg-yellow-400/10 hover:text-yellow-400"
+            ? "text-yellow-400/80 light:text-yellow-400 hover:bg-yellow-400/10 hover:text-yellow-400"
             : active
               ? "bg-surface text-heading"
               : "text-soft hover:bg-surface hover:text-heading"

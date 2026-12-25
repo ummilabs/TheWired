@@ -23,13 +23,14 @@ vi.mock("@/lib/nostr/subscriptionManager", () => ({
 vi.mock("@/lib/nostr/relayManager", () => ({ relayManager: new Proxy({}, { get: () => () => undefined }) }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: { warmPubkeys: () => {}, searchCached: () => [] } }));
 vi.mock("@/features/profile/useProfile", () => ({ useProfile: () => ({ profile: null, loading: false }) }));
-vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(), resetWalletManager: vi.fn() }));
+vi.mock("@/features/wallet/walletManager", () => ({ loadWalletsForAccount: vi.fn(async () => {}), resetWalletManager: vi.fn() }));
 vi.mock("@/features/chat/ChatInput", () => ({ ChatInput: () => null }));
 vi.mock("@/features/spaces/usePermissions", () => ({ usePermissions: () => ({ can: () => true, permissions: [] }) }));
 
 import { ChatView } from "@/features/chat/ChatView";
 import { EmbeddedNote } from "@/components/content/EmbeddedNote";
 import { ArticleCard } from "@/features/longform/ArticleCard";
+import { ListenRequestRow } from "@/features/music/ListenRequestRow";
 import { ShelfAttributionLine } from "@/features/music/ShelfAttribution";
 import { NotificationPanel } from "@/features/notifications/NotificationPanel";
 import { ProfileNoteCard } from "@/features/profile/NoteCard";
@@ -106,7 +107,7 @@ describe("a quiet chat channel while notes arrive elsewhere", () => {
     say(store, "hello");
     openChat(store);
     await virtualListSettled();
-    expect(screen.getByText("less than a minute ago")).toBeInTheDocument();
+    expect(screen.getByText("just now")).toBeInTheDocument();
     minutes(store, 5);
     expect(screen.getByText("5 minutes ago")).toBeInTheDocument();
     minutes(store, 35);
@@ -185,6 +186,13 @@ describe("other views that show an age", () => {
     expect(screen.getByText(/5m ago/)).toBeInTheDocument();
   });
 
+  it("who asked to listen", () => {
+    const group = { key: "g", proposerPubkey: BO, targetRef: `31683:${ME}:t`, createdAt: NOW, rowIds: ["1"] };
+    const store = show(<ListenRequestRow group={group as never} />);
+    minutes(store, 5);
+    expect(screen.getByText("5 minutes ago")).toBeInTheDocument();
+  });
+
   it("notification list", () => {
     const store = createTestStore();
     store.dispatch(addNotification({ id: "n", type: "mention", title: "T", body: "B", timestamp: NOW * 1000 } as never));
@@ -198,7 +206,10 @@ describe("other views that show an age", () => {
     say(store, "needle");
     show(<SearchPanel mode="space" spaceId={SPACE} channels={CHANNELS} onClose={() => {}} onJumpToMessage={() => {}} />, store);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "needle" } });
-    expect(await screen.findByText("less than a minute ago")).toBeInTheDocument();
+    expect(await screen.findByText("just now")).toBeInTheDocument();
+    // The results arrive outside act: on a slow machine a label is on screen
+    // for a moment before it listens to the clock (its interval).
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
     minutes(store, 5);
     expect(screen.getByText("5 minutes ago")).toBeInTheDocument();
   });

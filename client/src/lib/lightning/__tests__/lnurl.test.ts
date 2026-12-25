@@ -49,20 +49,61 @@ describe("lnurl bech32 encoding", () => {
 });
 
 describe("lud16ToUrl", () => {
-  it("maps name@domain to the .well-known/lnurlp URL", () => {
-    expect(lud16ToUrl("alice@example.com")).toBe(
-      "https://example.com/.well-known/lnurlp/alice",
-    );
+  it.each([
+    ["alice@example.com", "https://example.com/.well-known/lnurlp/alice"],
+    ["  Alice@Example.COM ", "https://example.com/.well-known/lnurlp/alice"],
+    ["a.li-ce_01+music@pay.my-shop.example", "https://pay.my-shop.example/.well-known/lnurlp/a.li-ce_01+music"],
+    ["..a@example.com", "https://example.com/.well-known/lnurlp/..a"],
+    ["bo@xn--bcher-kva.example", "https://xn--bcher-kva.example/.well-known/lnurlp/bo"],
+    // Tor has no TLS.
+    ["a@hidden.onion", "http://hidden.onion/.well-known/lnurlp/a"],
+  ])("maps %s to its URL", (lud16, url) => {
+    expect(lud16ToUrl(lud16)).toBe(url);
+    expect(new URL(url).toString()).toBe(url);
   });
-  it("returns null for malformed addresses", () => {
-    expect(lud16ToUrl("noatsign")).toBeNull();
-    expect(lud16ToUrl("@example.com")).toBeNull();
-    expect(lud16ToUrl("alice@")).toBeNull();
+
+  it.each([
+    "noatsign",
+    "@example.com",
+    "alice@",
+    "",
+    // The domain brings more than a host.
+    "alice@example.com/track?reader=",
+    "alice@example.com?x=",
+    "alice@example.com#",
+    "alice@example.com\\@other.example",
+    "alice@example.com:8443",
+    "alice@example.com:8443/admin#",
+    "alice@user:pw@example.com",
+    "alice@bob@example.com",
+    "alice@[2606:4700::1111]",
+    "alice@example..com",
+    "alice@.example.com",
+    "alice@example.com.",
+    "alice@router",
+    "alice@exa mple.com",
+    "alice@exa\tmple.com",
+    "alice@bücher.example",
+    // The name does.
+    "../../admin@example.com",
+    "..@example.com",
+    ".@example.com",
+    "a/b@example.com",
+    "a?b@example.com",
+    "a#b@example.com",
+    "a%2fb@example.com",
+    "al ice@example.com",
+    "https://example.com/a@b.com",
+  ])("takes no address from %j", (lud16) => {
+    expect(lud16ToUrl(lud16)).toBeNull();
   });
-  it("uses http for .onion domains", () => {
-    expect(lud16ToUrl("a@hidden.onion")).toBe(
-      "http://hidden.onion/.well-known/lnurlp/a",
-    );
+
+  it("is done at once with an address that is made to take long", () => {
+    const start = performance.now();
+    for (const lud16 of ["a".repeat(100_000), `a@${"a.".repeat(50_000)}`, `${".".repeat(100_000)}@`]) {
+      expect(lud16ToUrl(lud16)).toBeNull();
+    }
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });
 
@@ -100,7 +141,7 @@ describe("resolveZapEndpoint + invoice requests", () => {
     mockFetch.mockReturnValueOnce(
       okJson({
         tag: "payRequest",
-        callback: "https://x/cb",
+        callback: "https://x.example/cb",
         minSendable: 1,
         maxSendable: 2,
         allowsNostr: true,
@@ -113,6 +154,11 @@ describe("resolveZapEndpoint + invoice requests", () => {
   it("throws on a non-payRequest response", async () => {
     mockFetch.mockReturnValueOnce(okJson({ tag: "withdrawRequest" }));
     await expect(resolveZapEndpoint({ lud16: "a@b.com" })).rejects.toThrow();
+  });
+
+  it("asks nobody for an address that is more than one, and does not say there is none", async () => {
+    await expect(resolveZapEndpoint({ lud16: "alice@example.com/track?x=" })).rejects.toThrow("can't be read");
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it("throws when the recipient has no lightning address", async () => {
@@ -131,7 +177,7 @@ describe("resolveZapEndpoint + invoice requests", () => {
       sig: "s",
     };
     const inv = await requestZapInvoice({
-      callback: "https://x/cb",
+      callback: "https://x.example/cb",
       amountMsat: 1_000_000,
       zapRequest: zr,
       lnurlBech32: "LNURL1ABC",
@@ -145,14 +191,14 @@ describe("resolveZapEndpoint + invoice requests", () => {
 
   it("requestPlainInvoice throws on an LNURL error status", async () => {
     mockFetch.mockReturnValueOnce(okJson({ status: "ERROR", reason: "nope" }));
-    await expect(requestPlainInvoice("https://x/cb", 1000)).rejects.toThrow("nope");
+    await expect(requestPlainInvoice("https://x.example/cb", 1000)).rejects.toThrow("nope");
   });
 
   it("requestPlainInvoice sends the comment along, encoded", async () => {
     mockFetch.mockReturnValueOnce(okJson({ pr: "lnbc10u1xxx" }));
-    await requestPlainInvoice("https://x/cb?k=v", 1000, "thanks & see you");
+    await requestPlainInvoice("https://x.example/cb?k=v", 1000, "thanks & see you");
     expect(mockFetch.mock.calls[0][0]).toBe(
-      "https://x/cb?k=v&amount=1000&comment=thanks%20%26%20see%20you",
+      "https://x.example/cb?k=v&amount=1000&comment=thanks%20%26%20see%20you",
     );
   });
 
@@ -163,7 +209,7 @@ describe("resolveZapEndpoint + invoice requests", () => {
     ["many", 0],
   ])("reads commentAllowed %s as %i", async (commentAllowed, expected) => {
     mockFetch.mockReturnValueOnce(
-      okJson({ tag: "payRequest", callback: "https://x/cb", commentAllowed }),
+      okJson({ tag: "payRequest", callback: "https://x.example/cb", commentAllowed }),
     );
     await expect(resolveZapEndpoint({ lud16: "a@b.com" })).resolves.toMatchObject({
       commentAllowed: expected,

@@ -297,7 +297,7 @@ TheWiredV1/
 │   │   │   ├── ai/                # Toggleable AI assistant: chat, multi-provider LLM, gated tools, artifacts
 │   │   │   ├── calling/           # 1:1 DM calls over a private LiveKit room (invite, controller, ringtone; frame E2EE)
 │   │   │   ├── chat/              # Kind:9 real-time chat, edits, context menu, GIFs, emoji
-│   │   │   ├── discover/          # /discover page: Spaces, Music, People segments + space preview panel
+│   │   │   ├── discover/          # /discover page: Spaces, Music, Posts, People segments + space preview panel
 │   │   │   ├── dm/                # NIP-17 encrypted DMs + group rooms, contacts, typing/receipts, friend list
 │   │   │   ├── emoji/             # Emoji picker, custom emoji sets
 │   │   │   ├── friends/           # Friends Feed virtual space (follow list aggregation, feed prefs)
@@ -323,6 +323,7 @@ TheWiredV1/
 │   │   │   │   ├── moderation/    # Ban/mute/kick, member context menu, audit log
 │   │   │   │   ├── notes/         # Thread view, quoted notes, reply composer
 │   │   │   │   └── settings/      # Tabbed Space Settings modal (incl. discovery listing request)
+│   │   │   ├── status/            # NIP-38 user statuses, and the "listening to" one from the player
 │   │   │   ├── voice/             # LiveKit voice/video channels, screen share, pre-join, device picker
 │   │   │   └── wallet/            # NIP-47 NWC wallet + NIP-57 zaps (ZapModal, walletManager, zap totals)
 │   │   ├── lib/
@@ -406,7 +407,7 @@ TheWiredV1/
 | lru-cache | 11 | Event dedup and other bounded caches |
 | Tiptap | 2 | Rich article editor (Markdown round-trip) |
 | motion | 12 | Animations |
-| marked + highlight.js | 18 / 11 | AI chat markdown + code highlighting |
+| marked + rehype-highlight | 18 / 7 | AI chat markdown + code highlighting |
 | recharts | 3 | AI artifact charts (lazy-loaded, code-split) |
 | Vitest + MSW + Playwright | 4 / 2 / 1 | Unit, API-mock and E2E testing |
 
@@ -463,6 +464,7 @@ TheWiredV1/
 | 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
+| 30315 | NIP-38 | User statuses: what somebody is up to, and (off by default) what they are listening to |
 | 1311 | NIP-53 | Live chat (voice/video channels subscribe to it; nothing shows or sends it yet) |
 | 1059 | NIP-17 | Gift wraps (encrypted DMs, friend requests, call invites, group rooms) |
 | 13 | NIP-17 | Seals (intermediate encryption layer) |
@@ -540,7 +542,7 @@ Custom relay, backend API, gateway, infrastructure.
 - RBAC permission system with enforcement on write routes (invites, content, push)
 - Space directory with pagination, invite system, push notification infrastructure
 - `relayIngester` worker: full event indexing pipeline (profiles, chat, reactions, zaps, memberships, group metadata) into PostgreSQL + Redis + Meilisearch
-- `trendingComputer` worker: engagement scoring (zaps, reactions, views, comments, time decay) across 4 periods (1h/6h/24h/7d)
+- `trendingComputer` worker: what people engaged with in the last 24 hours (zaps, comments, reposts, reactions, plays, time decay), one list per kind of post
 - `profileRefresher` worker: stale profile re-fetch from relay every hour
 - `notificationDispatcher` worker: WebPush delivery with VAPID auth
 - `analyticsAggregator` worker: daily rollup of space activity and member engagement
@@ -688,23 +690,24 @@ Real-time voice and video via LiveKit SFU, plus 1:1 DM WebRTC calls.
 Content-addressed decentralized file storage built into the Fastify backend.
 
 - **BUD-01:** `GET/HEAD /<sha256>` blob retrieval with protected blob access
-- **BUD-02:** `PUT /upload`, `DELETE /<sha256>`, `GET /list/<pubkey>`
+- **BUD-02:** `PUT /upload`
+- **BUD-12:** `DELETE /<sha256>`, `GET /list/<pubkey>` (the signer's own)
 - **BUD-06:** `HEAD /upload` preflight
 - **BUD-11:** Kind 24242 auth tokens (signed Nostr events)
-- `app.blossom_blobs` table (migration 0018): SHA-256 keyed, visibility flags, owner pubkey
-- Client `lib/api/blossom.ts` + `blossomAuth.ts` for kind-24242 signed uploads
+- `app.blobs` table (migration 0018), one row per SHA-256, and `app.blob_owners` for who uploaded it
+- Client `lib/api/blossom.ts` + core `media/blossomAuth.ts` for kind-24242 signed uploads
 - Music uploads now write through Blossom storage layer (content-addressed)
 
 ### Phase 7: Discovery & Onboarding -- COMPLETE
 
 **Discover page (`/discover`):**
-- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated.
+- Originally four tabs (Spaces, Relays, Communities, People). Rebuilt in v0.7 as three segments, **Spaces, Music, People**, with a right-panel space preview. The Relays tab was retired and the Communities tab was never populated. **Posts** (notes, articles, pictures and videos) came later as a fourth segment.
 - Featured spaces (horizontal scroll), trending section, category chip filter, browse-all with search
-- `app.listing_requests`, `app.space_categories` (11 seeded), `app.relay_directory` tables
-- `discoveryService`: browse, featured, categories, listing submission/review, relay directory
-- `discoveryScoreComputer` worker (every 15 min): `members*2 + active24h*5 + messages24h + recency` scoring, auto-delist inactive spaces
+- `app.listing_requests`, `app.space_categories` (11 seeded) tables
+- `discoveryService`: browse, featured, categories, listing submission/review
+- `discoveryScoreComputer` worker (every 15 min): scores spaces by members, activity, zaps and age (`lib/ranking/`), auto-delist inactive spaces
 - `ADMIN_PUBKEYS` bypass, `MIN_LISTING_MEMBERS=5`, auto-approve path for 20+ members & 7+ days
-- `GET /discovery/spaces|spaces/featured|categories|relays`, `POST/PATCH /discovery/listing-requests`
+- `GET /discovery/spaces|spaces/featured|categories`, `POST/PATCH /discovery/listing-requests`
 
 **Onboarding:**
 - `ProfileWizard` (display name, about, picture)
@@ -750,6 +753,7 @@ Expanded from basic upload/playback into a full artist + release workflow.
 - **Auto-updater:** Tauri updater with branded overlay, runs on startup
 - **GitHub Releases CI:** Multi-platform builds (macOS, Windows, Linux ARM/x64) + signed updates
 - **NIP-05 identities:** `app.nip05_identities` table (migration 0017), `.well-known/nostr.json` route; one name is valid on thewired.app and soot.win (`NIP05_DOMAINS`), the profile's kind 0 picks which is shown
+- **Confirmed addresses:** the backend asks the domain of a profile's NIP-05 address whether it names that person (`app.nip05_checks`, migration 0064). The app shows a check mark on a confirmed address and hides one that names somebody else
 - **Custom branding:** Logo assets, landing page (Astro) set in Space Grotesk + Geist
 - **Resizable panels:** Drag handles between Sidebar / Center / RightPanel
 - **Collapsible sidebar:** Compact + expanded modes
@@ -839,16 +843,14 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 **Partial**
 - **Join from Discover:** only from the preview panel; list rows have no Join button or joined badge
 - **People segment:** NIP-05 browse, search and follow. No starter packs (kind:39089) or 2-hop follow suggestions.
-- **Trending / personalized feeds:** music trending has UI; the generic `/feeds/trending` and `/feeds/personalized` endpoints have none
+- **Trending / personalized feeds:** trending has UI for music and posts; the `/feeds/personalized` endpoint has none
 - **NIP-77 negentropy:** relay and client support it, but only the DM inbox uses it; channel and feed reconnects don't
 - **Announcement channels:** the `admin_only` flag, badge and read filter exist; posting is not enforced on the relay or in the composer
 - **Custom emoji per space:** the picker, emoji reactions and emoji tags on send work, but the emoji-set subscription and `EmojiSetManager` are not mounted
 - **NIP-53:** voice/video channels subscribe to live chat, but there's no UI for it; no live-stream channel or player UI either
 
 **Not started**
-- **Meilisearch spaces index:** space search still uses SQL `ILIKE`
-- **Relay directory worker:** NIP-66 monitor ingestion + NIP-11 probing (the table and read route exist; nothing writes to them)
-- **`ingestHandlers`** for kind:10002 (relay usage counts) and kind:34550 (communities)
+- **`ingestHandlers`** for kind:34550 (communities)
 - **Communities:** NIP-72 moderated communities
 - **"Friends Are In":** spaces your follows are members of
 - **Command palette (Cmd+K):** global search overlay
@@ -871,7 +873,7 @@ See [DISCOVER_REMAINING_PHASES.md](./docs/DISCOVER_REMAINING_PHASES.md) for the 
 - **NIP-89 app handler registration**
 - **Plugin/extension API**
 - **Monitoring dashboards.** The backend and the gateway export Prometheus metrics with example alert rules ([docs/METRICS.md](./docs/METRICS.md)); there are no dashboards.
-- **`spamService` reputation model** (the table and service exist with no callers) and rate anomaly detection
+- **Rate anomaly detection**
 
 ## License
 

@@ -4,18 +4,21 @@ import { DM_EDIT_WINDOW_SECONDS } from "@ishtarservices/shared-types";
 import { DMFileAttachment } from "./DMFileAttachment";
 import { DMUnsentChanges, type RetryChange } from "./DMUnsentChanges";
 import { RichContent } from "@/components/content/RichContent";
+import { Muted } from "@/components/content/Muted";
 import { Avatar } from "@/components/ui/Avatar";
 import { ReactionPicker } from "@/components/chat/ReactionPicker";
 import { ReactionPills } from "@/components/chat/ReactionPills";
 import { useProfile } from "@/features/profile/useProfile";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { useRelativeTime } from "@/hooks/useRelativeTime";
+import { useMutedBy } from "@/hooks/useMutedBy";
 import { useAppSelector } from "@/store/hooks";
 import { matchEmbed } from "@/lib/content/embedPatterns";
 import { parseContent } from "@/lib/content/parseContent";
 import { isMediaOnly, splitMessageSegments } from "@/lib/content/messageLayout";
+import { MUTED_LABEL } from "@/lib/content/muted";
 import { DMMessageContextMenu } from "./DMMessageContextMenu";
-import { getDisplayName, resolveDMReplyTarget, dmReactionPills } from "./dmUtils";
+import { asWritten, getDisplayName, resolveDMReplyTarget, dmReactionPills } from "./dmUtils";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 
 const URL_RE = /https?:\/\/\S+/;
@@ -45,7 +48,17 @@ interface DMMessageProps {
   senderIsFriend?: boolean;
 }
 
-export const DMMessage = memo(function DMMessage({
+/** One message of a conversation, or the line in the place of a muted one. */
+export const DMMessage = memo(function DMMessage(props: DMMessageProps) {
+  const written = useMemo(() => asWritten(props.message), [props.message]);
+  return (
+    <Muted event={written} variant="chat">
+      <MessageRow {...props} />
+    </Muted>
+  );
+});
+
+function MessageRow({
   message,
   partnerPubkey,
   isGrouped,
@@ -210,7 +223,7 @@ export const DMMessage = memo(function DMMessage({
             }
           >
             {isRoom && !isMe && !isGrouped && (
-              <div className="mb-0.5 text-[11px] font-medium text-primary-soft/80">{displayName}</div>
+              <div className="mb-0.5 text-[11px] font-medium text-primary-soft/80 light:text-primary-soft">{displayName}</div>
             )}
             {message.replyToWrapId && (
               <DMInlineReplyPreview
@@ -333,7 +346,7 @@ export const DMMessage = memo(function DMMessage({
       )}
     </div>
   );
-});
+}
 
 /** Inline preview of the DM being replied to. `replyToWrapId` is the rumor's
  *  `q` value — a rumorId from current clients, a wrapId from older ones — so it
@@ -350,12 +363,22 @@ function DMInlineReplyPreview({
 }) {
   const replyMsg = resolveDMReplyTarget(allMessages, replyToWrapId);
   const { profile } = useProfile(replyMsg?.senderPubkey ?? "");
+  const mutedBy = useMutedBy(replyMsg && asWritten(replyMsg));
 
   if (!replyMsg) {
     return (
       <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
         <div className="h-3 w-0.5 rounded-full bg-border-light" />
         <span className="italic">Message not loaded</span>
+      </div>
+    );
+  }
+
+  if (mutedBy) {
+    return (
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted">
+        <div className="h-3 w-0.5 rounded-full bg-border-light" />
+        <span className="italic">{MUTED_LABEL[mutedBy]}</span>
       </div>
     );
   }
@@ -371,7 +394,7 @@ function DMInlineReplyPreview({
       className="mb-1 flex items-center gap-1.5 text-[11px] text-muted overflow-hidden cursor-pointer hover:opacity-80 transition-opacity w-full text-left"
     >
       <div className="h-3 w-0.5 shrink-0 rounded-full bg-primary/50" />
-      <span className="font-medium text-primary-soft/70 shrink-0">{name}</span>
+      <span className="font-medium text-primary-soft/70 light:text-primary-soft shrink-0">{name}</span>
       <span className="truncate">{preview}</span>
     </button>
   );

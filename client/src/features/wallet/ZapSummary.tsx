@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Zap, ChevronRight } from "lucide-react";
-import { useAppSelector } from "@/store/hooks";
-import { selectZapMap, aggregateZaps } from "@/store/slices/zapsSlice";
+import { aggregateZaps } from "@/store/slices/zapsSlice";
+import { useZaps } from "./useZaps";
 import { ZapListModal } from "./ZapListModal";
 
 /**
@@ -11,7 +11,7 @@ import { ZapListModal } from "./ZapListModal";
  */
 export function ZapSummary({ eventId, className }: { eventId: string; className?: string }) {
   const [open, setOpen] = useState(false);
-  const map = useAppSelector((s) => selectZapMap(s, eventId));
+  const map = useZaps(eventId);
   const { count, sats, recent } = useMemo(() => aggregateZaps(map), [map]);
 
   if (count === 0) return null;
@@ -22,7 +22,7 @@ export function ZapSummary({ eventId, className }: { eventId: string; className?
         type="button"
         onClick={() => setOpen(true)}
         title="See who zapped"
-        className={`flex max-w-full items-center gap-1.5 rounded-full border border-yellow-400/20 bg-yellow-400/[0.06] px-2.5 py-1 text-xs text-yellow-400/90 transition-colors hover:bg-yellow-400/[0.12] ${className ?? ""}`}
+        className={`flex max-w-full items-center gap-1.5 rounded-full border border-yellow-400/20 bg-yellow-400/[0.06] px-2.5 py-1 text-xs text-yellow-400/90 light:text-yellow-400 transition-colors hover:bg-yellow-400/[0.12] ${className ?? ""}`}
       >
         <Zap size={12} className="shrink-0" fill="currentColor" />
         <span className="shrink-0 font-semibold">{sats.toLocaleString()}</span>

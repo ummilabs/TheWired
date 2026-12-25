@@ -36,7 +36,7 @@ function AttachmentItem({
   onRetry?: () => void;
   isCover?: boolean;
 }) {
-  const category = getFileCategory(attachment.file);
+  const category = attachment.unreadable ? null : getFileCategory(attachment.file);
   const isError = attachment.status === "error";
   const isUploading = attachment.status === "uploading";
 
@@ -66,12 +66,13 @@ function AttachmentItem({
 
       {/* Error overlay — the upload never went anywhere outside its plan */}
       {isError &&
+        category &&
         (onRetry ? (
           <button
             type="button"
             onClick={onRetry}
             title={attachment.error ? `Upload failed: ${attachment.error}` : "Upload failed"}
-            className="absolute inset-0 z-5 flex flex-col items-center justify-center gap-1 rounded-lg bg-black/50 text-[10px] font-medium text-red-300 transition-colors hover:bg-black/60"
+            className="on-scrim absolute inset-0 z-5 flex flex-col items-center justify-center gap-1 rounded-lg bg-black/50 text-[10px] font-medium text-red-300 transition-colors hover:bg-black/60"
           >
             <RotateCcw size={14} />
             Retry
@@ -81,9 +82,20 @@ function AttachmentItem({
             className="absolute inset-0 z-5 flex items-center justify-center rounded-lg bg-black/40"
             title={attachment.error ? `Upload failed: ${attachment.error}` : "Upload failed"}
           >
-            <AlertCircle size={16} className="text-red-400" />
+            <AlertCircle size={16} className="on-scrim text-red-400" />
           </div>
         ))}
+
+      {!category && (
+        <div
+          role="alert"
+          title={attachment.error}
+          className="flex h-20 w-36 flex-col items-center justify-center gap-1 px-2 text-center text-[10px]"
+        >
+          <span className="w-full truncate text-soft">{attachment.file.name}</span>
+          <span className="line-clamp-3 text-red-400">Not attached: {attachment.error}</span>
+        </div>
+      )}
 
       {category === "image" && (
         <img

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { dmSlice, MAX_DM_REACTION_EMOJI } from "../dmSlice";
+import { login } from "../identitySlice";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
 
@@ -154,6 +155,27 @@ describe("dmSlice", () => {
     store.dispatch(setActiveConversation(null));
     // Held up on its way, or sent from a device whose clock is slow.
     arrives("w2", now - 50);
+    expect(store.getState().dm.contacts[0].unreadCount).toBe(1);
+  });
+
+  it.each([
+    ["a chat", undefined],
+    ["a room", { participants: [MY_PK, PARTNER_PK, "c".repeat(64)] }],
+  ])("in %s, a message of my own says nothing about what I have seen", (_kind, room) => {
+    const store = createTestStore();
+    store.dispatch(login({ pubkey: MY_PK, signerType: null }));
+    const now = Math.floor(Date.now() / 1000);
+    const id = "d".repeat(64);
+    const arrives = (wrapId: string, createdAt: number, senderPubkey = PARTNER_PK) =>
+      store.dispatch(
+        addDMMessage({ partnerPubkey: id, message: makeMessage({ id: wrapId, wrapId, createdAt, senderPubkey }) as any, myPubkey: MY_PK, room }),
+      );
+    arrives("w1", now - 100);
+    arrives("w2", now - 10, MY_PK);
+    store.dispatch(setActiveConversation(id));
+    expect(store.getState().dm.lastReadTimestamps[id]).toBe(now - 100);
+    // Written before mine, and held up on its way.
+    arrives("w3", now - 50);
     expect(store.getState().dm.contacts[0].unreadCount).toBe(1);
   });
 

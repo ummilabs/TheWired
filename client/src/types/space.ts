@@ -195,6 +195,9 @@ export interface ChannelRoute {
 export interface SpaceChannelRoute {
   kinds: number[];
   filterMode: "htag" | "authors";
+  /** For "authors": these can also be posted for the space only (an `h` tag),
+   *  so its own relays are asked for them as well. */
+  spaceOnly?: boolean;
   pageSize: number;
   sortOrder: "asc" | "desc";
 }

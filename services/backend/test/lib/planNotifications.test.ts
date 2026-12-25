@@ -488,6 +488,16 @@ describe("planNotifications", () => {
     expect(planNotifications(few, own, deps())).toHaveLength(MAX_PUSH_RECIPIENTS);
   });
 
+  it("reads an event that names tens of thousands of people in one pass", () => {
+    const crowd = Array.from({ length: 60_000 }, (_, i) => ["p", i.toString(16).padStart(64, "0")]);
+    const release = ev({ kind: 31683, tags: [["d", "x"], ...crowd] });
+    const watchersOf = () => [...crowd.map(([, pk]) => pk), BOB];
+    const started = performance.now();
+    expect(planNotifications(ev({ tags: crowd }), own, deps())).toEqual([]);
+    expect(planNotifications(release, own, deps({ watchersOf })).map((i) => i.recipient)).toEqual([BOB]);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("kind 1: a top-level note fans out to watchers as a post, skipping tagged recipients", () => {
     const post = ev({ tags: [["p", ME]], content: "out friday" });
     const out = planNotifications(post, own, deps({ watchersOf: () => [ME, BOB, ALICE] }));

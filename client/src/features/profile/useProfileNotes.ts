@@ -5,6 +5,9 @@ import { useAppSelector } from "../../store/hooks";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { fetchRelayList } from "../../lib/nostr/nip65";
+import { loadMoreOf, openFeed } from "../../lib/nostr/feedPager";
+import { buildProfileArticlesFilter, buildProfileFeedFilter } from "../../lib/nostr/filterBuilder";
+import { pickNamedRelays } from "../../lib/nostr/namedRelays";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import type { RelayListEntry } from "../../types/relay";
 import { parseThreadRef } from "../spaces/noteParser";
@@ -39,50 +42,37 @@ function hasEmbedUrls(content: string): boolean {
 const NO_RELAYS: string[] = [];
 /** Cache of pubkey → write relay URLs (NIP-65), to avoid refetching per visit. */
 const writeRelayCache = new Map<string, string[]>();
-/** How many of somebody's write relays are dialed. NIP-65 asks people to name
- *  two to four, but a list can name hundreds of hosts of its author's choice. */
-const MAX_AUTHOR_RELAYS = 6;
-
-/** The write relays worth asking: not the ones every profile is read from
- *  anyway, none that was dead this session, connected ones first. */
-function pickWriteRelays(entries: RelayListEntry[]): string[] {
-  const urls = new Set(
-    entries.filter((r) => r.mode === "write" || r.mode === "read+write").map((r) => r.url),
-  );
-  return [...urls]
-    .filter((url) => !PROFILE_RELAYS.includes(url) && !relayManager.isSessionDropped(url))
-    .sort((a, b) => Number(relayManager.isConnected(b)) - Number(relayManager.isConnected(a)))
-    .slice(0, MAX_AUTHOR_RELAYS);
-}
 
 /**
  * Outbox routing: fetch a pubkey's kind:10002 write relays so their notes load
  * even when they don't publish to PROFILE_RELAYS (federated/sparse authors).
- * At most MAX_AUTHOR_RELAYS, without those already in PROFILE_RELAYS.
- * Returns [] until loaded; cached across navigations. Pass null to disable
- * (e.g. own profile, which uses the logged-in relay list instead).
+ * A few of them (pickNamedRelays), without those already in PROFILE_RELAYS.
+ * Returns [] until loaded; the list is cached across navigations. Pass null to
+ * disable (e.g. own profile, which uses the logged-in relay list instead).
  * Scope: open-Nostr profile feeds only — NIP-29 space content stays on its host.
  */
 export function useAuthorWriteRelays(pubkey: string | null): string[] {
-  const [urls, setUrls] = useState<string[]>(
+  const [list, setList] = useState<string[]>(
     () => (pubkey ? writeRelayCache.get(pubkey) ?? NO_RELAYS : NO_RELAYS),
   );
 
   useEffect(() => {
     if (!pubkey) {
-      setUrls(NO_RELAYS);
+      setList(NO_RELAYS);
       return;
     }
     const cached = writeRelayCache.get(pubkey);
     if (cached) {
-      setUrls(cached);
+      setList(cached);
       return;
     }
     let active = true;
     const subId = fetchRelayList(pubkey, (entries) => {
-      const writeUrls = pickWriteRelays(entries);
-      writeRelayCache.set(pubkey, writeUrls);
-      if (active) setUrls(writeUrls);
+      const writes = entries
+        .filter((r) => (r.mode === "write" || r.mode === "read+write") && !PROFILE_RELAYS.includes(r.url))
+        .map((r) => r.url);
+      writeRelayCache.set(pubkey, writes);
+      if (active) setList(writes);
     });
     // One-shot lookup — close after a short window even if no list ever arrives.
     const timer = setTimeout(() => relayManager.closeSubscription(subId), 5000);
@@ -93,7 +83,8 @@ export function useAuthorWriteRelays(pubkey: string | null): string[] {
     };
   }, [pubkey]);
 
-  return urls;
+  // Picked once per visit: the ones that were dead on the last one come last.
+  return useMemo(() => pickNamedRelays(list), [list]);
 }
 
 /**
@@ -101,8 +92,10 @@ export function useAuthorWriteRelays(pubkey: string | null): string[] {
  * Returns filtered views with pagination support.
  */
 export function useProfileFeed(pubkey: string) {
-  const [eoseReceived, setEoseReceived] = useState(false);
-  const [articlesEose, setArticlesEose] = useState(false);
+  const notesKey = `profile:${pubkey}:notes`;
+  const articlesKey = `profile:${pubkey}:articles`;
+  const notesMeta = useAppSelector((s) => s.feed.meta[notesKey]);
+  const articlesMeta = useAppSelector((s) => s.feed.meta[articlesKey]);
 
   // Pagination state per tab — seeded from the view-state store so back-navigation
   // resumes the same number of loaded pages instead of snapping to the first page.
@@ -111,10 +104,6 @@ export function useProfileFeed(pubkey: string) {
   const [repliesPage, setRepliesPage] = useState(() => readProfilePages(pubkey).replies);
   const [mediaPage, setMediaPage] = useState(() => readProfilePages(pubkey).media);
   const [articlesPage, setArticlesPage] = useState(() => readProfilePages(pubkey).articles);
-
-  // Track oldest event timestamp for relay pagination
-  const oldestTimestampRef = useRef<number>(0);
-  const [fetchingMore, setFetchingMore] = useState(false);
 
   // Load this pubkey's remembered pages when the pubkey changes (the same
   // ProfilePage instance is reused across /profile/:pubkey navigations).
@@ -128,7 +117,6 @@ export function useProfileFeed(pubkey: string) {
     setRepliesPage(pages.replies);
     setMediaPage(pages.media);
     setArticlesPage(pages.articles);
-    oldestTimestampRef.current = 0;
   }, [pubkey]);
 
   // Persist page counts so they survive unmount (Back from an article/DM/editor
@@ -165,28 +153,12 @@ export function useProfileFeed(pubkey: string) {
   }, [isMe, myRelayList, authorWriteRelays]);
 
   useEffect(() => {
-    setEoseReceived(false);
-    setArticlesEose(false);
-
-    const feedSubId = subscriptionManager.subscribe({
-      filters: [{ kinds: [1, 6], authors: [pubkey], limit: 50 }],
-      relayUrls: targetRelays,
-      priority: "view",
-      onEOSE: () => setEoseReceived(true),
-    });
-
-    const articlesSubId = subscriptionManager.subscribe({
-      filters: [{ kinds: [30023], authors: [pubkey], limit: 20 }],
-      relayUrls: targetRelays,
-      priority: "view",
-      onEOSE: () => setArticlesEose(true),
-    });
-
-    return () => {
-      subscriptionManager.close(feedSubId);
-      subscriptionManager.close(articlesSubId);
-    };
-  }, [pubkey, targetRelays]);
+    const subIds = [
+      ...openFeed(notesKey, [{ filters: [buildProfileFeedFilter(pubkey)], relayUrls: targetRelays }]),
+      ...openFeed(articlesKey, [{ filters: [buildProfileArticlesFilter(pubkey)], relayUrls: targetRelays }]),
+    ];
+    return () => subIds.forEach((id) => subscriptionManager.close(id));
+  }, [pubkey, notesKey, articlesKey, targetRelays]);
 
   // --- Targeted selectors (avoid selecting entire entities dict) ---
   const noteIds = useAppSelector(
@@ -223,7 +195,8 @@ export function useProfileFeed(pubkey: string) {
     return result;
   }, shallowEqual);
 
-  // Build all feed items sorted by created_at desc
+  // Build all feed items sorted by created_at desc, down to where the feed is loaded
+  const loadedTo = notesMeta?.loadedTo ?? 0;
   const allItems = useMemo(() => {
     const items: ProfileFeedItem[] = [];
 
@@ -243,15 +216,10 @@ export function useProfileFeed(pubkey: string) {
       }
     }
 
-    items.sort((a, b) => b.event.created_at - a.event.created_at);
-
-    // Track oldest timestamp for relay pagination
-    if (items.length > 0) {
-      oldestTimestampRef.current = items[items.length - 1].event.created_at;
-    }
-
-    return items;
-  }, [noteEvents, repostEvents]);
+    return items
+      .filter(({ event }) => event.created_at >= loadedTo)
+      .sort((a, b) => b.event.created_at - a.event.created_at);
+  }, [noteEvents, repostEvents, loadedTo]);
 
   // --- Pre-classify items once, then derive tabs from classification ---
   const classified = useMemo(() => {
@@ -310,9 +278,10 @@ export function useProfileFeed(pubkey: string) {
     }
     return result.sort((a, b) => b.created_at - a.created_at);
   }, shallowEqual);
+  const articlesLoadedTo = articlesMeta?.loadedTo ?? 0;
   const articles = useMemo(
-    (): LongFormArticle[] => articleEvents.map(parseLongFormEvent),
-    [articleEvents],
+    (): LongFormArticle[] => articleEvents.filter((e) => e.created_at >= articlesLoadedTo).map(parseLongFormEvent),
+    [articleEvents, articlesLoadedTo],
   );
 
   const paginatedArticles = useMemo(
@@ -335,26 +304,11 @@ export function useProfileFeed(pubkey: string) {
   const loadMoreArticles = useCallback(() => setArticlesPage((p) => p + 1), []);
 
   // Fetch older events from relays when all local items are exhausted
-  const fetchOlderFromRelay = useCallback(() => {
-    if (fetchingMore || !eoseReceived || oldestTimestampRef.current === 0) return;
-    setFetchingMore(true);
+  const fetchOlderNotes = useCallback(() => void loadMoreOf(notesKey), [notesKey]);
+  const fetchOlderArticles = useCallback(() => void loadMoreOf(articlesKey), [articlesKey]);
 
-    const subId = subscriptionManager.subscribe({
-      filters: [{
-        kinds: [1, 6],
-        authors: [pubkey],
-        until: oldestTimestampRef.current,
-        limit: 50,
-      }],
-      relayUrls: targetRelays,
-      priority: "page",
-      onEOSE: () => {
-        setFetchingMore(false);
-        subscriptionManager.close(subId);
-      },
-    });
-  }, [pubkey, eoseReceived, fetchingMore, targetRelays]);
-
+  const eoseReceived = !!notesMeta && !notesMeta.isRefreshing;
+  const articlesEose = !!articlesMeta && !articlesMeta.isRefreshing;
   const loading = allItems.length === 0 && !eoseReceived;
 
   return {
@@ -367,7 +321,8 @@ export function useProfileFeed(pubkey: string) {
     loading,
     eoseReceived,
     articlesEose,
-    fetchingMore,
+    notesMeta,
+    articlesMeta,
     // Pagination controls
     hasMoreNotes,
     hasMoreReposts,
@@ -379,7 +334,8 @@ export function useProfileFeed(pubkey: string) {
     loadMoreReplies,
     loadMoreMedia,
     loadMoreArticles,
-    fetchOlderFromRelay,
+    fetchOlderNotes,
+    fetchOlderArticles,
     // Total counts for stats
     totalNotes: classified.roots.length,
     totalReposts: classified.repostList.length,

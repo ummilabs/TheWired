@@ -92,6 +92,7 @@ const MIGRATIONS: &[Migration] = &[
         Step::Concurrent { builds: &["idx_events_pubkey_created", "idx_events_d_tag"] },
         None
     ),
+    migration!(14, "014_group_history", Step::Transaction, None),
 ];
 
 /// Advisory-lock keys, one per phase: a build left running by a relay that

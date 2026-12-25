@@ -41,9 +41,8 @@ export function onOpenedLink(open: Open): () => void {
 
 /**
  * Calls `open` with the route of each `nostr:` link that is clicked inside the
- * app: in an article, in an AI answer. A browser would look for another program
- * that takes them, and the desktop app drops them. Returns a function that
- * stops listening.
+ * app, in an article. A browser would look for another program that takes them,
+ * and the desktop app drops them. Returns a function that stops listening.
  */
 export function onClickedLink(open: Open): () => void {
   const clicked = (event: MouseEvent) => {

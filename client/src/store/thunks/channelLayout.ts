@@ -43,6 +43,7 @@ import {
   NATIVE_DEFAULT_CHAT_ID,
 } from "../../features/spaces/channelLayout";
 import { newestLayoutCreatedAt, isNativeLayoutLoaded } from "../../features/spaces/nip29SpaceSync";
+import { draftKey, forgetDrafts } from "../../features/drafts/messageDrafts";
 
 type Thunk<T> = (dispatch: AppDispatch, getState: () => RootState) => Promise<T>;
 
@@ -323,16 +324,19 @@ export function updateSpaceChannel(spaceId: string, channelId: string, patch: Ch
 export function deleteSpaceChannel(spaceId: string, channelId: string): Thunk<void> {
   return async (dispatch, getState) => {
     const space = getState().spaces.list.find((s) => s.id === spaceId);
+    const draft = draftKey(getState().identity.pubkey, `chat:${spaceId}:${channelId}`);
     if (space && isNip29Native(space)) {
       const channel = (getState().spaces.channels[spaceId] ?? []).find((c) => c.id === channelId);
       if (channel?.isDefault || channelId === NATIVE_DEFAULT_CHAT_ID) {
         throw new TreeOpError("The space's main chat can't be deleted.");
       }
       await dispatch(applyChannelLayoutOp(spaceId, removeChannel(channelId)));
+      forgetDrafts(draft);
       return;
     }
     await enqueue(spaceId, async () => {
       await channelsApi.deleteChannel(spaceId, channelId);
+      forgetDrafts(draft);
       await refreshAfterWrite(dispatch, getState, spaceId, undefined, channelId);
     });
   };

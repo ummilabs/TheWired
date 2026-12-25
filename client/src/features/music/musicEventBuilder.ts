@@ -29,7 +29,7 @@ interface TrackEventParams {
   featuredArtists?: string[];
   /** Member p-tags (shared-key `owner`s, collaborator / contributor /
    *  editor), written verbatim. Thread the parsed `members` through every
-   *  rebuild, or a republish drops them. Ignored by the NIP-44 builders. */
+   *  rebuild, or a republish drops them. */
   members?: MusicMember[];
   visibility?: MusicVisibility;
   revisionSummary?: string;
@@ -89,6 +89,15 @@ interface PlaylistEventParams {
   channelId?: string;
 }
 
+/** The p-tags of a release: its artists, featured credits and members. */
+function peopleTags(params: Pick<TrackEventParams, "artistPubkeys" | "featuredArtists" | "members">): string[][] {
+  return [
+    ...(params.artistPubkeys ?? []).map((pk) => ["p", pk, "", "artist"]),
+    ...(params.featuredArtists ?? []).map((pk) => ["p", pk, "", "featured"]),
+    ...memberPTags(params.members),
+  ];
+}
+
 /** Append visibility-related tags. A space-scoped event gets one `["h", id]`
  *  per space in `spaceIds` (deduped, order kept), falling back to `spaceId`. */
 function addVisibilityTags(
@@ -96,17 +105,18 @@ function addVisibilityTags(
   opts: { visibility?: MusicVisibility; spaceId?: string; spaceIds?: string[]; channelId?: string },
 ) {
   const { visibility, spaceId, spaceIds, channelId } = opts;
-  if (visibility === "private") {
-    tags.push(["visibility", "private"]);
+  if (visibility === "private" || visibility === "local") {
+    tags.push(["visibility", visibility]);
   } else if (visibility === "space") {
     const ids = [...new Set((spaceIds ?? (spaceId ? [spaceId] : [])).filter(Boolean))];
-    if (ids.length === 0) return;
+    // Without an `h` tag the event would be public.
+    if (ids.length === 0) throw new Error("Choose the space this is for.");
     for (const id of ids) tags.push(["h", id]);
     if (channelId) {
       tags.push(["channel", channelId]);
     }
   }
-  // "public" = no extra tag (default), "local" = not published so no tag needed
+  // "public" = no extra tag (default)
 }
 
 export function buildTrackEvent(
@@ -132,20 +142,7 @@ export function buildTrackEvent(
     String(publishedAtFor(EVENT_KINDS.MUSIC_TRACK, pubkey, params.slug, params.visibility, now, params.publishedAt)),
   ]);
 
-  // Artist identity p-tags (role: "artist")
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-
-  // Featured artists as p-tags (role: "featured")
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-  tags.push(...memberPTags(params.members));
+  tags.push(...peopleTags(params));
 
   // imeta tag for audio file
   const imetaParts = [`url ${params.audioUrl}`];
@@ -203,20 +200,7 @@ export function buildAlbumEvent(
     String(publishedAtFor(EVENT_KINDS.MUSIC_ALBUM, pubkey, params.slug, params.visibility, now, params.publishedAt)),
   ]);
 
-  // Artist identity p-tags (role: "artist")
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-
-  // Featured artists as p-tags (role: "featured")
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-  tags.push(...memberPTags(params.members));
+  tags.push(...peopleTags(params));
 
   if (params.trackRefs) {
     for (const ref of params.trackRefs) {
@@ -251,30 +235,62 @@ export function buildAlbumEvent(
 /**
  * The kind 0 of a PUBLIC shared project's key, so clients that fall back to the
  * author's profile show the project instead of a hex stub. Never for a gated
- * project: a public kind 0 would leak its title, cover and owners.
+ * project: a public kind 0 would leak its title, cover and owners. With null
+ * it is empty, and replaces the one of a project that is no longer public.
  */
 export function buildProjectProfileEvent(
   projectPubkey: string,
-  params: { coord: string; name: string; picture?: string; starter: string },
+  params: { coord: string; name: string; picture?: string; starter: string } | null,
 ): UnsignedEvent {
-  const profile: Record<string, string> = { name: params.name };
-  if (params.picture) profile.picture = params.picture;
+  const profile: Record<string, string> = {};
+  if (params) profile.name = params.name;
+  if (params?.picture) profile.picture = params.picture;
   return {
     pubkey: projectPubkey,
     created_at: Math.floor(Date.now() / 1000),
     kind: 0,
-    tags: [
-      ["a", params.coord],
-      ["p", params.starter, "", "owner"],
-    ],
+    tags: params ? [["a", params.coord], ["p", params.starter, "", "owner"]] : [],
     content: JSON.stringify(profile),
   };
+}
+
+/** One encrypted copy of a private release's details for each artist and member:
+ *  they may open it, and can't read the author's own copy. */
+async function readerCopies(
+  author: string,
+  params: Pick<TrackEventParams, "artistPubkeys" | "members">,
+  plaintext: string,
+): Promise<string[][]> {
+  const out: string[][] = [];
+  for (const pk of new Set([...(params.artistPubkeys ?? []), ...(params.members ?? []).map((m) => m.pubkey)])) {
+    if (pk !== author) out.push(["encrypted_content", await nip44Encrypt(pk, plaintext), pk]);
+  }
+  return out;
+}
+
+const sha256In = (text: string | undefined) => text?.match(/[0-9a-f]{64}/)?.[0];
+
+/**
+ * The hashes of an encrypted release's files, and nothing else about them. The
+ * media server keeps a file for the people of the private releases that name
+ * its hash, and it can't look into the encrypted details: without these anyone
+ * with the address could load the audio and the cover.
+ */
+function fileHashTags(
+  files: Partial<Pick<TrackEventParams, "audioUrl" | "audioHash" | "audioMime" | "imageUrl">>,
+): string[][] {
+  const audio = sha256In(files.audioHash) ?? sha256In(files.audioUrl);
+  const cover = sha256In(files.imageUrl);
+  return [
+    ...(audio ? [["imeta", `m ${files.audioMime ?? "audio/mpeg"}`, `x ${audio}`]] : []),
+    ...(cover ? [["imeta", "m image/*", `x ${cover}`]] : []),
+  ];
 }
 
 /** Build a private (NIP-44 encrypted) track event. Metadata goes into encrypted content. */
 export async function buildPrivateTrackEvent(
   pubkey: string,
-  params: TrackEventParams & { collaborators?: string[] },
+  params: TrackEventParams,
 ): Promise<UnsignedEvent> {
   // All metadata that should be encrypted
   const metadata: Record<string, unknown> = {
@@ -317,26 +333,8 @@ export async function buildPrivateTrackEvent(
     tags.push(["catalog", "none"]);
   }
 
-  // Artist identity p-tags (still cleartext so relay can route)
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
-
-  // Collaborator p-tags + per-collaborator encrypted copies
-  if (params.collaborators) {
-    for (const collab of params.collaborators) {
-      tags.push(["p", collab, "", "collaborator"]);
-      const collabEncrypted = await nip44Encrypt(collab, plaintext);
-      tags.push(["encrypted_content", collabEncrypted, collab]);
-    }
-  }
+  // The p-tags stay cleartext: the relays let the people they name read this.
+  tags.push(...peopleTags(params), ...(await readerCopies(pubkey, params, plaintext)), ...fileHashTags(params));
 
   return {
     pubkey,
@@ -350,7 +348,7 @@ export async function buildPrivateTrackEvent(
 /** Build a private (NIP-44 encrypted) album event. Metadata goes into encrypted content. */
 export async function buildPrivateAlbumEvent(
   pubkey: string,
-  params: AlbumEventParams & { collaborators?: string[] },
+  params: AlbumEventParams,
 ): Promise<UnsignedEvent> {
   const metadata: Record<string, unknown> = {
     title: params.title,
@@ -380,16 +378,7 @@ export async function buildPrivateAlbumEvent(
     tags.push(["sharing", "disabled"]);
   }
 
-  if (params.artistPubkeys) {
-    for (const pk of params.artistPubkeys) {
-      tags.push(["p", pk, "", "artist"]);
-    }
-  }
-  if (params.featuredArtists) {
-    for (const pk of params.featuredArtists) {
-      tags.push(["p", pk, "", "featured"]);
-    }
-  }
+  tags.push(...peopleTags(params));
 
   // Track refs still in cleartext a-tags so relay can serve album→track resolution
   if (params.trackRefs) {
@@ -397,14 +386,7 @@ export async function buildPrivateAlbumEvent(
       tags.push(["a", ref]);
     }
   }
-
-  if (params.collaborators) {
-    for (const collab of params.collaborators) {
-      tags.push(["p", collab, "", "collaborator"]);
-      const collabEncrypted = await nip44Encrypt(collab, plaintext);
-      tags.push(["encrypted_content", collabEncrypted, collab]);
-    }
-  }
+  tags.push(...(await readerCopies(pubkey, params, plaintext)), ...fileHashTags(params));
 
   return {
     pubkey,
@@ -456,12 +438,17 @@ export function buildAnnotationEvent(
     label?: string;
     /** Custom label text */
     customLabel?: string;
-    /** Private annotation (only author can see) */
+    /** Only for the author and `viewers`. Never combined with `spaceIds`:
+     *  a private event stays private whatever space it names. */
     isPrivate?: boolean;
+    /** Who else a private annotation is for. */
+    viewers?: readonly string[];
     /** Pin this annotation to the top */
     isPinned?: boolean;
-    /** Scope annotation to a space */
-    spaceId?: string;
+    /** Scope the annotation to these spaces (one `h` tag each). */
+    spaceIds?: readonly string[];
+    /** With `spaceIds`: only for members who can open this channel. */
+    channelId?: string;
   },
 ): UnsignedEvent {
   const tags: string[][] = [
@@ -479,15 +466,20 @@ export function buildAnnotationEvent(
     tags.push(["pinned", "true"]);
   }
 
-  // Space-scoping via h-tag
-  if (params.spaceId) {
-    tags.push(["h", params.spaceId]);
-  }
-
-  // If annotating someone else's content, tag the owner
-  const [, ownerPubkey] = params.targetRef.split(":");
-  if (ownerPubkey && ownerPubkey !== pubkey) {
-    tags.push(["p", ownerPubkey]);
+  if (params.isPrivate) {
+    // A p-tag lets that person read a private event, so it names exactly who
+    // the note is for.
+    for (const viewer of new Set(params.viewers)) {
+      if (viewer !== pubkey) tags.push(["p", viewer]);
+    }
+  } else {
+    for (const id of new Set(params.spaceIds)) tags.push(["h", id]);
+    if (params.spaceIds?.length && params.channelId) tags.push(["channel", params.channelId]);
+    // If annotating someone else's content, tag the owner
+    const [, ownerPubkey] = params.targetRef.split(":");
+    if (ownerPubkey && ownerPubkey !== pubkey) {
+      tags.push(["p", ownerPubkey]);
+    }
   }
 
   return {

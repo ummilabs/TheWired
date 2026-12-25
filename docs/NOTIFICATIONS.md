@@ -37,13 +37,18 @@ words are built when shown (`notificationText.ts`), so a name that loads late
 replaces the key.
 
 **Do Not Disturb** silences presentation only: toasts, system notifications
-and sounds. The bell and the icon still count what arrives.
+and sounds. The bell and the icon still count what arrives. A zap of the
+person's own that failed or was not confirmed is only a toast otherwise; with
+Do Not Disturb on it is listed in the bell (`features/wallet/zapPayments.ts`).
 
 ## Where entries come from
 
 - **Addressed to me** (`activity/`): replies, mentions, reactions, reposts
   and zaps on my notes. `notificationFeed.ts` opens two subscriptions at sign
   in (loud kinds, quiet kinds; `#p` = me) from the account's activity mark.
+  A note that tags more than 20 accounts is no mention of anyone (`tagsCrowd`):
+  every answer to one names all of them again. An answer to my own note is a
+  reply however many it tags.
 - **People I subscribe to**: top-level public notes, and new tracks and
   projects (private and unlisted ones are never announced, nor audio kept off
   the catalogue with `["catalog","none"]`, such as a clip attached to a note:

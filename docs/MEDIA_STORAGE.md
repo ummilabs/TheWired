@@ -79,6 +79,10 @@ Our server:
 | `h` names a space that isn't backend-known with `space_mode` platform/decentralized | 422 `space_not_gateable` |
 | uploader isn't a member of the `h` space | 403 `not_a_member` |
 | per-pubkey rate or daily byte quota exceeded | 429 |
+| larger than `MAX_BLOB_SIZE`, declared or while it arrives | 413 |
+
+A body that is refused or breaks off leaves no file behind (`lib/spoolUpload.ts`,
+used by the music uploads too): only finished uploads count toward the quota.
 
 On success it records the uploader as an owner of the blob, in one of three states:
 `public` (an unscoped upload), `scoped` (+ a `blob_scopes(sha, space, pubkey)`
@@ -87,6 +91,14 @@ row), or `neutral` (music routes). `public` is never downgraded.
 The descriptor `url` is `<PUBLIC_URL>/<sha256>.<ext>` for `jpg png gif webp
 avif mp4 webm mov` (`MEDIA_EXT_BY_MIME`) and extensionless otherwise. GET
 accepts both forms.
+
+A client keeps a server's `url` only if it names the uploaded hash
+(`<origin>/<sha256>[.<ext>]`, any host); otherwise it uses
+`<server>/<sha256>.<ext>`, which every Blossom server answers. The URL is what
+gets published, so a server doesn't get to put any other link there.
+
+The preflight (`HEAD /upload`) answers 411 without `X-Content-Length` and 400
+when it isn't a whole number above zero.
 
 Content type is sniffed from the bytes. Allowed image/audio/video/pdf types are
 served as such with `X-Content-Type-Options: nosniff`. SVG is served with
@@ -98,7 +110,9 @@ served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 `authorizeBlobRead(sha, {tk, viewer})` guards `GET`/`HEAD /<sha>[.<ext>]`,
 `?w=` variants and every `/hls/<sha>/…` route.
 
-- **Music check**: unchanged (`blobAccess.getProtectedRefsForBlob`).
+- **Music check**: `blobAccess.getMusicBlobStatus`, by the rules of
+  [MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md) §Blob protection. A file whose
+  protected release is gone stays closed to everyone but its owners.
 - **Scope check**: public if any owner is `public`, or every owner is
   `neutral` / there are no owners, or an owner has published the bytes in a
   public music event (someone re-uploading a public release into their space
@@ -107,12 +121,18 @@ served as such with `X-Content-Type-Options: nosniff`. SVG is served with
 - The blob is **public** only if both checks say public.
 - Otherwise it is **allowed** if any of these holds:
   - a valid music token for the sha
-  - a valid viewer grant, or a NIP-98 viewer, whose pubkey is an owner, an
-    admin, a member of any scope space, or authorized by the music policy
+  - a valid viewer grant, or a signed request (NIP-98, or a Blossom `t=get`
+    token), whose pubkey is an owner, an admin, a member of any scope space, or
+    authorized by the music policy
+- A `t=get` or `t=list` token counts only when one of its `server` tags names
+  this server. BUD-11 lets a token leave the tag out, which makes it valid
+  everywhere: any other server it was shown to could fetch the signer's private
+  media here with it. A `t=get` token that doesn't hold is an anonymous
+  request, never an error.
 
 | Outcome | Response |
 |---|---|
-| denied | `404` |
+| denied | `404`, the same answer as for a hash that was never uploaded |
 | correctly signed but expired token | `401 {"error":"token_expired"}` |
 | gated response (every gate mode) | `Cache-Control: private, max-age=86400` |
 
@@ -138,7 +158,8 @@ then served), `enforce`. Scope rows are recorded in every mode.
   media that renders before it exists waits up to 2 s for it (a same-size
   placeholder), so the first request already carries the token.
 - **Token**: append `?tk=<grant>` ONLY to own-origin sha URLs
-  (`withMediaGrant`), and only for media carried by an event with an `h` tag.
+  (`withMediaGrant`), and only for media carried by an event with an `h` tag
+  and for the cover of a release that isn't public (`useCover` on desktop).
   Do this once at the parse chokepoint, so every consumer (image, video,
   audio, lightbox, preload, download) gets the tokened URL. Copy/share/link
   `href`s use `stripMediaGrant`.
@@ -157,8 +178,44 @@ then served), `enforce`. Scope rows are recorded in every mode.
 
 ## 6. Moderation and deletion
 
-- **Account deletion** removes the user's ownership rows (scope rows cascade).
-  A blob is unlinked when no owner remains.
+- **The `app.blobs` row stands for the file.** Ownership, scope and
+  `app.music_uploads` rows reference it and go with it, so no list names a file
+  that is gone.
+- **Giving up a file** goes through `releaseBlob` (`services/blobStore.ts`):
+  the caller's ownership and upload rows go, and with the last owner the file,
+  its cover sizes and its HLS copy. It does nothing for a caller who has no
+  claim on the file. It takes turns with `storeBlob`, which every upload ends
+  in: the same bytes can be uploaded by somebody else at that moment. A caller
+  with more to do in the same transaction uses its two halves: `dropClaim` for
+  the rows, and `removeUnclaimed` for the bytes once that is committed.
+- **Deleting a release** (`DELETE /music/track|album/:pubkey/:slug`) gives up its
+  audio and cover. The release, its older versions and the claims on its files go
+  in one transaction, because the release is the only record of what its files
+  are. A file stays when
+  - another release needs it: one of the same author, or anybody's with the same
+    cover URL;
+  - its author uses it for something else, since the same bytes are stored once:
+    another event of theirs names it (an avatar, a picture in a note), a space
+    has it as its image or welcome image, or its `upload_state` is not `neutral`,
+    so it was also uploaded outside the music routes. That last one says nothing
+    about the audio of a track from before the states were kept, when every owner
+    row became `public`;
+  - the app says so: `?keep=<sha256>,<sha256>` names files the author uses where
+    the server cannot look, in a draft on their computer or inside an encrypted
+    private release, and `?keep=all` is for an app that cannot read one of its
+    own releases.
+
+  The app can name further files of the release with `?files=<sha256>,<sha256>`,
+  for a release the server cannot read or never had. They go under the same
+  conditions. None of these conditions counts when a moderator removes a
+  release: then its files go whatever else names them. What stays of a private
+  or space release is closed to everyone but its author
+  ([MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md) §Blob protection).
+- **Account deletion** gives up every file the account had before the request, in
+  one step of its own and in the same way. The step before it, which deletes the
+  releases, leaves their files alone. The purge can run late or again, when the
+  account is in use again. So a file stays when the account has uploaded it since,
+  or published something since that names it.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists
   their shas (another user's media can't be taken down by quoting its URL in a

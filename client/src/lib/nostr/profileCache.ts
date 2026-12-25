@@ -4,6 +4,8 @@ import { parseProfile } from "../../features/profile/profileParser";
 import { getProfile, putProfile } from "../db/profileStore";
 import { relayManager } from "./relayManager";
 import { PROFILE_RELAYS } from "./constants";
+import { isValidEventStructure } from "./validation";
+import { verifyBridge } from "./verifyWorkerBridge";
 import { createLogger, shortKey, shortRelay } from "../debug/logger";
 import {
   trackRequest,
@@ -182,6 +184,18 @@ class ProfileCacheImpl {
     }
 
     this.ingestProfile(event.pubkey, parsed, event.created_at, { source: "relay", relayUrl });
+  }
+
+  /**
+   * Take a kind:0 as a relay sent it, outside the event pipeline: only with a valid
+   * signature. One that is no newer than what is known needs no check. Never rejects.
+   */
+  async handleUncheckedProfile(event: NostrEvent, relayUrl?: string): Promise<void> {
+    if (!isValidEventStructure(event) || event.kind !== 0) return;
+    const known = this.cache.get(event.pubkey);
+    if (known && event.created_at <= known.created_at) return;
+    if (await verifyBridge.verify(event).catch(() => false)) this.handleProfileEvent(event, relayUrl);
+    else log.warn(`kind:0 ${shortKey(event.pubkey)} not kept: no valid signature`, { relay: relayUrl && shortRelay(relayUrl) });
   }
 
   /**
@@ -457,6 +471,9 @@ class ProfileCacheImpl {
       (u) => connections.get(u)?.getStatus() === "connected",
     );
     const eosed = new Set<string>();
+    // Several relays send the same profile. By id, one after the other: a copy is checked
+    // only when those before it were not right.
+    const checks = new Map<string, Promise<void>>();
 
     for (const pk of pubkeys) {
       markBatch(pk, batchId, targets.length, connectedTargets.length);
@@ -500,14 +517,18 @@ class ProfileCacheImpl {
       relayUrls: targets,
       priority: "lookup",
       onEvent: (event, relayUrl) => {
-        this.handleProfileEvent(event, relayUrl);
-        // Early close once every requested pubkey resolved — frees the sub slot fast.
-        if (pubkeys.every((pk) => this.cache.has(pk))) close("all resolved");
+        const check = (checks.get(event.id) ?? Promise.resolve())
+          .then(() => this.handleUncheckedProfile(event, relayUrl))
+          .then(() => {
+            // Early close once every requested pubkey resolved — frees the sub slot fast.
+            if (pubkeys.every((pk) => this.cache.has(pk))) close("all resolved");
+          });
+        checks.set(event.id, check);
       },
       onEOSE: (_subId, relayUrl) => {
         eosed.add(relayUrl);
         if (connectedTargets.length > 0 && connectedTargets.every((u) => eosed.has(u))) {
-          close("EOSE from all connected relays");
+          void Promise.all(checks.values()).then(() => close("EOSE from all connected relays"));
         }
       },
     });

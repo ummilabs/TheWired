@@ -117,8 +117,10 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
     );
 
     // Fire notification for incoming only, and only for the request that now
-    // stands: an older one the row did not take is history.
-    if (direction === "incoming" && getState().friendRequests.requests.some((r) => r.id === dm.wrapId)) {
+    // stands: an older one the row did not take is history. Asking again while
+    // the last one waits for an answer is no news either.
+    const waits = frState.requests.some((r) => r.pubkey === partnerPubkey && r.direction === "incoming" && r.status === "pending");
+    if (direction === "incoming" && !waits && getState().friendRequests.requests.some((r) => r.id === dm.wrapId)) {
       evaluateFriendRequestNotification(partnerPubkey, dm.content, createdAt, dm.rumorId);
     }
   }

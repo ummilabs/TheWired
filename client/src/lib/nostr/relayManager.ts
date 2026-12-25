@@ -3,8 +3,9 @@ import type { RelayMode } from "../../types/relay";
 import type { RelayEventCallback, RelayEOSECallback, RelayOKCallback, RelayStatusCallback, SubscribeOptions, RelayConfig } from "./types";
 import { RelayConnection } from "./relayConnection";
 import { StormDetector, type RelayTier } from "./reconnect";
-import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT } from "./constants";
+import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT, SEARCH_RELAY } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
+import { noteRefusal } from "./publishRefusals";
 import type { SubClass } from "./subClass";
 import { createLogger, shortRelay } from "../debug/logger";
 
@@ -48,6 +49,8 @@ export function isIndexerSafe(filters: NostrFilter[]): boolean {
 const PEER_RATE_LIMITED_MS = 60_000;
 /** Gift wraps whose relay answers are still matched to their recipient. */
 const MAX_TRACKED_WRAPS = 500;
+/** Open connections to relays that only a post names, for what loads by itself. */
+const MAX_HINT_RELAYS = 12;
 
 /** Indexer-relay URL set (frozen — used by callers to mirror the strip). */
 export const INDEXER_URL_SET = INDEXER_SET;
@@ -83,6 +86,8 @@ class RelayManagerImpl {
   /** Fan-out relays that struck out: not dialed again this session (until the
    *  browser reports `online`, or the relay is explicitly chosen). */
   private sessionDropped = new Set<string>();
+  /** Relays dialed for something that loads by itself, oldest first (dialNamed). */
+  private hinted = new Set<string>();
 
   /** Dials waiting their turn while a burst is being spaced out. */
   private dialQueue: RelayConnection[] = [];
@@ -128,14 +133,17 @@ class RelayManagerImpl {
     /** No-URL "broadcast" sub: forward to every read relay that connects later
      *  (not just relays connected at subscribe time) — see #24. */
     broadcast?: boolean;
+    /** A broadcast that only goes to the relays of getOwnReadRelays. */
+    own?: boolean;
     /** Whether this sub is allowed to target indexer-only relays. */
     indexerSafe?: boolean;
     /** Who gets a slot first on a full relay (see SubClass). */
     priority?: SubClass;
   }>();
 
-  /** Per-event-id callbacks for publish confirmation (used by publishWithConfirmation) */
-  private publishOKCallbacks = new Map<string, (relayUrl: string, success: boolean, message: string) => void>();
+  /** Per-event-id callbacks for publish confirmation. More than one while the
+   *  same event goes to further relays before the first have all answered. */
+  private publishOKCallbacks = new Map<string, Set<PublishOKCallback>>();
 
   /** Relays we must NOT auto-answer NIP-42 AUTH for (AUTH-privacy). Connecting to
    *  a relay and signing its challenge reveals the user's pubkey; for relays the
@@ -147,10 +155,11 @@ class RelayManagerImpl {
    *  (AUTH-privacy, docs/DM_WIRE_CONTRACT.md §1). The wrap is signed by an
    *  ephemeral key, so a kind 22242 signed by the identity key would be the one
    *  frame on that socket naming the sender — to a relay the *recipient* chose.
-   *  Never answer AUTH there, and keep the socket out of the read/write pools
-   *  so no broadcast REQ (`authors=[me]`) and no untargeted publish reaches it
-   *  either. A later plain connect() for the same URL (user relay list, space
-   *  host, group import) lifts the restriction: the user chose it after all. */
+   *  Never answer AUTH there (isForeign), and keep the socket out of the
+   *  read/write pools so no broadcast REQ (`authors=[me]`) and no untargeted
+   *  publish reaches it either. A later pinRelay() or plain connect() for the
+   *  same URL (user relay list, space host, group import) lifts the
+   *  restriction: the user chose it after all. */
   private peerOnly = new Set<string>();
 
   /** Relays that asked for NIP-42 AUTH this session. A new connection to one
@@ -161,6 +170,11 @@ class RelayManagerImpl {
    *  said no (quiet until they change their mind, see signIn) or did not answer
    *  (quiet until the next connection). */
   private signInRefused = new Map<string, boolean>();
+  /** Sign-in questions put to the signer so far, and per relay the last one that
+   *  was approved. A prompt can outlive the connection it was made for, and a
+   *  no to one from before the last yes says nothing. */
+  private questions = 0;
+  private approved = new Map<string, number>();
 
   /** Recent gift wraps we published: event id → recipient (oldest first). */
   private wrapRecipients = new Map<string, string>();
@@ -210,16 +224,10 @@ class RelayManagerImpl {
    *  after RECONNECT.STRIKE_LIMIT failed connects it is dropped for the session. */
   connect(url: string, mode: RelayMode = "read+write", opts: { transient?: boolean } = {}): RelayConnection {
     const k = this.key(url);
-    if (!opts.transient) {
-      this.pinned.add(k);
-      this.sessionDropped.delete(k);
-    }
+    if (!opts.transient) this.pinRelay(k);
     const existing = this.connections.get(k);
     if (existing) {
       existing.lastUsedAt = Date.now();
-      // A relay first dialed for a peer's inbox is now wanted for the user's
-      // own reasons: allow AUTH and answer any challenge it already sent.
-      if (!opts.transient && this.peerOnly.delete(k)) existing.tryAuth();
       if (existing.isIdle()) {
         this.enqueueDial(existing);
       } else if (!opts.transient) {
@@ -234,20 +242,23 @@ class RelayManagerImpl {
 
     const conn = new RelayConnection(k, mode, this.stormDetector);
     conn.setCallbacks({
-      onEvent: (subId, event, relayUrl) => {
+      onEvent: (subId, event, relayUrl, live) => {
         // Route to the specific subscription callback
         const cb = this.onEventCallbacks.get(subId);
         if (cb) {
-          cb(event, relayUrl);
+          cb(event, relayUrl, live);
         }
       },
-      onEOSE: (subId, relayUrl) => {
-        this.onEOSECallbacks.get(subId)?.(subId, relayUrl);
+      onEOSE: (subId, relayUrl, answer) => {
+        this.onEOSECallbacks.get(subId)?.(subId, relayUrl, answer);
       },
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
-        this.publishOKCallbacks.get(eventId)?.(relayUrl, success, message);
-        if (!success) this.noteWrapRefusal(eventId, relayUrl, message);
+        this.publishOKCallbacks.get(eventId)?.forEach((cb) => cb(relayUrl, success, message));
+        if (!success) {
+          this.noteWrapRefusal(eventId, relayUrl, message);
+          noteRefusal(eventId, message, relayUrl);
+        }
       },
       onStatusChange: (relayUrl, status, error) => {
         if (this.tearingDown) return;
@@ -268,13 +279,12 @@ class RelayManagerImpl {
       },
       getTier: () => this.tierOf(k),
       onStrikeOut: () => this.handleStrikeOut(k),
+      // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
+      // opted into (somebody else's data names it, or we dialed it just to
+      // preview a group for import), or have refused to sign in to.
+      mayAuth: () => !this.authSuppressed.has(k) && !this.isForeign(k) && !this.signInRefused.has(k),
+      isForeign: () => !this.authSuppressed.has(k) && this.isForeign(k),
       onAuth: async (challenge: string, relayUrl: string): Promise<NostrEvent | null> => {
-        // AUTH-privacy: never reveal the user's pubkey to a relay they haven't
-        // opted into (e.g. one we dialed just to preview a group for import),
-        // or have refused to sign in to.
-        if (this.authSuppressed.has(relayUrl) || this.peerOnly.has(relayUrl) || this.signInRefused.has(relayUrl)) {
-          return null;
-        }
         this.authRelays.add(relayUrl);
         // Lazy imports to avoid circular dependency
         const { getSigner } = await import("./loginFlow");
@@ -294,9 +304,11 @@ class RelayManagerImpl {
           ],
           content: "",
         };
+        const question = ++this.questions;
         try {
           const signed = await signer.signEvent(unsigned);
           this.signInRefused.delete(relayUrl);
+          this.approved.set(relayUrl, question);
           return signed;
         } catch (err) {
           // Set by nip46Signer for a bunker that has not said no.
@@ -305,7 +317,7 @@ class RelayManagerImpl {
           if (why === "SignerUnreachable") throw err;
           console.warn(`[auth] signEvent failed for ${relayUrl}`, err);
           // About another account, or a leftover prompt: a newer one was approved.
-          if (getSigner() !== signer || this.connections.get(relayUrl)?.signedIn) return null;
+          if (getSigner() !== signer || question < (this.approved.get(relayUrl) ?? 0)) return null;
           const declined = why !== "SignerSilent";
           this.signInRefused.set(relayUrl, declined);
           // A new connection costs no signature any more: may close when idle.
@@ -314,7 +326,7 @@ class RelayManagerImpl {
         }
       },
     });
-    if (this.authRelays.has(k) && !this.authSuppressed.has(k) && !this.peerOnly.has(k)) conn.expectAuth();
+    if (this.authRelays.has(k)) conn.expectAuth();
     this.connections.set(k, conn);
     this.enqueueDial(conn);
     if (!this.idleTimer && this.tierOf(k) === "transient") {
@@ -326,11 +338,24 @@ class RelayManagerImpl {
   /** Mark a relay as chosen without dialing it or changing its mode: a space
    *  host (or mirror) the app subscribes to is the user's choice, so it must
    *  keep being retried and never be dropped as a dead fan-out target. Lifts a
-   *  session drop. */
+   *  session drop. If only somebody else's data named it until now, a challenge
+   *  it already sent is answered. */
   pinRelay(url: string): void {
     const k = this.key(url);
+    const wasForeign = this.isForeign(k);
     this.pinned.add(k);
     this.sessionDropped.delete(k);
+    this.peerOnly.delete(k);
+    if (wasForeign) this.connections.get(k)?.tryAuth();
+  }
+
+  /** Only somebody else's data names this relay: an author's write relays, a
+   *  hint in a post, a poll's relays, a recipient's inbox. We do not sign in
+   *  there, which would tell the relay who is reading, and nobody is asked. A
+   *  read that it keeps back for that ends at once, and empty. A relay that was
+   *  the person's own stays so for the session (see disconnect). */
+  private isForeign(k: string): boolean {
+    return this.peerOnly.has(k) || (this.tierOf(k) === "transient" && k !== SEARCH_RELAY);
   }
 
   /** True while `url` is a struck-out fan-out relay that will not be dialed
@@ -463,8 +488,9 @@ class RelayManagerImpl {
    *  touched, and one still holding an unsent event is left to the strike-out.
    *  With `only`, that relay alone, and without the wait.
    *
-   *  A relay we AUTH to stays open too: every new connection to it costs a
-   *  signature, which a browser extension asks the person for each time.
+   *  The search relay stays open too once we have signed in to it: every new
+   *  connection costs a signature, which a browser extension asks the person
+   *  for each time.
    *
    *  A subscription that goes to every read relay does not keep one open: it
    *  rides along on whatever is connected. Nor does a lookup once it is over
@@ -472,7 +498,7 @@ class RelayManagerImpl {
   private closeIdle(only?: string): void {
     const now = Date.now();
     for (const [k, conn] of [...this.connections]) {
-      if (this.tierOf(k) !== "transient" || (only && k !== only)) continue;
+      if ((only && k !== only) || this.tierOf(k) !== "transient") continue;
       if (this.authRelays.has(k) && !this.peerOnly.has(k)) continue;
       const users = [...this.pendingSubscriptions.values()].filter((p) => p.intendedUrls.includes(k));
       const unsent = conn.hasUnsent();
@@ -513,9 +539,9 @@ class RelayManagerImpl {
     const to = this.wrapRecipients.get(eventId);
     if (!to) return;
     if (/^rate-limited\s*:/i.test(message)) this.wrapRefusals.set(k, Date.now() + PEER_RATE_LIMITED_MS);
-    // Only on a relay that is theirs alone: on one of ours, `auth-required`
+    // Only on a relay we do not sign in to: on one of ours, `auth-required`
     // means the AUTH is still under way.
-    else if (this.peerOnly.has(k) && /^(auth-required|blocked|restricted|pow)\s*:/i.test(message)) this.wrapRefusals.set(`${k} ${to}`, Infinity);
+    else if (this.isForeign(k) && /^(auth-required|blocked|restricted|pow)\s*:/i.test(message)) this.wrapRefusals.set(`${k} ${to}`, Infinity);
   }
 
   /** True while there is no point in sending `recipient`'s gift wraps to this
@@ -556,30 +582,50 @@ class RelayManagerImpl {
    *  priority order — and give dropped fan-out relays another chance where a
    *  live subscription still wants them. Connected sockets are left alone. */
   private handleNetworkRestored(): void {
-    const dropped = [...this.sessionDropped];
+    const dropped = new Set(this.sessionDropped);
     this.sessionDropped.clear();
     for (const conn of this.connections.values()) {
       if (conn.resetBackoff()) this.enqueueDial(conn);
     }
-    if (dropped.length === 0) return;
-    const wanted = new Set<string>();
-    for (const pending of this.pendingSubscriptions.values()) {
-      for (const url of pending.intendedUrls) wanted.add(url);
-    }
-    for (const url of dropped) {
-      if (wanted.has(url) && !this.connections.has(url)) this.connect(url, "read", { transient: true });
+    if (dropped.size === 0) return;
+    for (const { intendedUrls, priority } of this.pendingSubscriptions.values()) {
+      for (const url of intendedUrls) {
+        if (dropped.has(url) && !this.connections.has(url)) this.dialNamed(url, priority);
+      }
     }
   }
 
+  /** Dial a relay because a subscription names it. Not a relay anyone chose
+   *  (unless tierOf says otherwise): if it turns out to be dead it is dropped
+   *  for the session, not retried forever. Embeds and the votes of a poll load
+   *  by themselves for everybody who sees the post, so all of them together
+   *  keep MAX_HINT_RELAYS open. One that nothing uses any more makes room;
+   *  with none, nothing is dialed. */
+  private dialNamed(url: string, priority?: SubClass): RelayConnection | undefined {
+    if (priority !== "view" && priority !== "page" && this.tierOf(url) === "transient") {
+      const open = [...this.hinted].filter((k) => this.tierOf(k) === "transient");
+      let room = MAX_HINT_RELAYS - open.length;
+      for (const k of open) {
+        if (room > 0) break;
+        this.closeIdle(k);
+        if (!this.hinted.has(k)) room++;
+      }
+      if (room <= 0) return undefined;
+      this.hinted.add(url);
+    }
+    return this.connect(url, "read", { transient: true });
+  }
+
   /** Dial a relay only because a DM recipient's kind-10050 list names it
-   *  (docs/DM_WIRE_CONTRACT.md §1). Unlike connect(), the socket never answers
-   *  NIP-42 AUTH as the user and joins neither the read nor the write pool:
-   *  only explicitly targeted frames (the wrap) go there. Relays the user or
-   *  the app already chose — an existing connection, the platform relay (it
-   *  needs AUTH for self-wrap detection, §7.3), bootstrap and NIP-65 relays —
-   *  are dialed like connect(), since they carry the user's signed events
-   *  anyway. Callers that know further user-chosen relays (the own 10050 list)
-   *  route those through connect() themselves. */
+   *  (docs/DM_WIRE_CONTRACT.md §1), or a poll for its votes. Unlike connect(),
+   *  the socket never answers NIP-42 AUTH as the user and joins neither the
+   *  read nor the write pool: only explicitly targeted frames (the wrap, the
+   *  vote) go there. Relays the user or the app already chose — an existing
+   *  connection, the platform relay (it needs AUTH for self-wrap detection,
+   *  §7.3), bootstrap and NIP-65 relays — are dialed like connect(), since they
+   *  carry the user's signed events anyway. Callers that know further
+   *  user-chosen relays (the own 10050 list, a space's) route those through
+   *  connect() themselves. */
   connectPeer(url: string): RelayConnection {
     const k = this.key(url);
     const existing = this.connections.get(k);
@@ -611,6 +657,7 @@ class RelayManagerImpl {
     if (conn) {
       conn.disconnect();
       this.connections.delete(k);
+      this.hinted.delete(k);
       this.peerOnly.delete(k);
       // `pinned` is kept: once chosen, a relay stays chosen for the session.
       this.nip11Requested.delete(k);
@@ -639,6 +686,7 @@ class RelayManagerImpl {
     this.stopIdleTimer();
     this.authRelays.clear();
     this.signInRefused.clear();
+    this.approved.clear();
     this.wrapRecipients.clear();
     this.wrapRefusals.clear();
     this.stormDetector.reset();
@@ -687,7 +735,7 @@ class RelayManagerImpl {
 
   subscribe(opts: SubscribeOptions): string {
     const subId = nextSubId();
-    const { filters, relayUrls, onEvent, onEOSE } = opts;
+    const { filters, relayUrls, own, onEvent, onEOSE } = opts;
     const priority = opts.priority;
 
     this.onEventCallbacks.set(subId, onEvent);
@@ -722,9 +770,13 @@ class RelayManagerImpl {
           // (purplepag.es / user.kindpag.es) that nothing else connects, so kind:0
           // REQs had nowhere to go. Dial it read-only now; forwardPendingSubscriptions
           // (re)sends the REQ once the socket opens.
-          // Not a relay anyone chose (unless tierOf says otherwise): if it turns
-          // out to be dead it is dropped for the session, not retried forever.
-          conn = this.connect(url, "read", { transient: true });
+          conn = this.dialNamed(url, priority);
+        }
+        if (!conn) {
+          notConnected.push(`${shortRelay(url)}:no room`);
+          // Nobody waits for it. Later, when the caller has the id.
+          queueMicrotask(() => this.onEOSECallbacks.get(subId)?.(subId, url));
+          continue;
         }
         if (priority !== "lookup") conn.lastUsedAt = Date.now();
         conn.subscribe(subId, filters, { priority }); // queues internally until WS opens
@@ -737,8 +789,8 @@ class RelayManagerImpl {
       // LATER (cold start, where most read relays open after the first feed/DM
       // subs are created) still receives this REQ — previously it only ever
       // reached relays already connected at subscribe time (#24).
-      this.pendingSubscriptions.set(subId, { filters, intendedUrls: [], broadcast: true, indexerSafe, priority });
-      const reads = this.getReadRelays().filter((c) => indexerSafe || !INDEXER_SET.has(c.url));
+      this.pendingSubscriptions.set(subId, { filters, intendedUrls: [], broadcast: true, own, indexerSafe, priority });
+      const reads = this.getReadRelays().filter((c) => (indexerSafe || !INDEXER_SET.has(c.url)) && (!own || this.isOwnReadRelay(c)));
       for (const conn of reads) {
         // A relay closed as idle counts as "nothing older here": not while the
         // page is being answered.
@@ -777,24 +829,6 @@ class RelayManagerImpl {
     return { relays, sent: sentUrls.length, sentUrls };
   }
 
-  /** Resolve true as soon as a read relay is connected (at once if one is),
-   *  false if none connects within `timeout`. */
-  waitForReadRelay(timeout = 4_000): Promise<boolean> {
-    if (this.getReadRelays().length > 0) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const done = (val: boolean) => {
-        clearTimeout(timer);
-        this.statusWaiters.delete(waiter);
-        resolve(val);
-      };
-      const timer = setTimeout(() => done(false), timeout);
-      const waiter: RelayStatusCallback = (_url, status) => {
-        if (status === "connected" && this.getReadRelays().length > 0) done(true);
-      };
-      this.statusWaiters.add(waiter);
-    });
-  }
-
   closeSubscription(subId: string): void {
     this.onEventCallbacks.delete(subId);
     this.onEOSECallbacks.delete(subId);
@@ -824,6 +858,17 @@ class RelayManagerImpl {
         c.getStatus() === "connected" &&
         !this.peerOnly.has(c.url),
     );
+  }
+
+  /** The relays a feed is read from: chosen by the person or the app, connected
+   *  or not. Somebody else's data can bring in a relay for a profile or an
+   *  embed, and that one is not told who the person follows. */
+  getOwnReadRelays(): string[] {
+    return [...this.connections.values()].filter((c) => this.isOwnReadRelay(c)).map((c) => c.url);
+  }
+
+  private isOwnReadRelay({ url, mode }: RelayConnection): boolean {
+    return mode !== "write" && !this.peerOnly.has(url) && !INDEXER_SET.has(url) && this.tierOf(url) !== "transient";
   }
 
   getAllConnections(): Map<string, RelayConnection> {
@@ -857,12 +902,15 @@ class RelayManagerImpl {
     this.authSuppressed.delete(this.key(url));
   }
 
-  /** The person wants to be signed in to this relay: ask their signer, now or
-   *  at the relay's next challenge, even if they declined before. */
+  /** The person wants to be signed in to this relay, which makes it one of
+   *  theirs: ask their signer, now or at the relay's next challenge, even if
+   *  they declined before. */
   signIn(url: string): void {
-    this.allowAuth(url);
-    this.signInRefused.delete(this.key(url));
-    this.connections.get(this.key(url))?.tryAuth();
+    const k = this.key(url);
+    this.allowAuth(k);
+    this.signInRefused.delete(k);
+    this.pinRelay(k);
+    this.connections.get(k)?.tryAuth(true);
   }
 
   /** True while the person has declined, or not answered, this relay's sign-in. */
@@ -931,18 +979,19 @@ class RelayManagerImpl {
   }
 
   /** Replace the set of locally-disabled relays (normalized). No side effects —
-   *  callers decide whether to disconnect (setRelayDisabled in relayList.ts). */
+   *  callers decide whether to disconnect (setRelayDisabled in relayListEdit.ts). */
   setUserDisabledRelays(urls: string[]): void {
     this.userDisabled = new Set(urls.map((u) => this.key(u)));
   }
 
   /** Reconcile live connections with the user's relay list (NIP-65):
    *  - connects new entries (skipping locally-disabled ones)
-   *  - recreates connections whose mode changed (RelayConnection.mode is
-   *    readonly; pendingSubscriptions forwarding re-sends subs on reconnect)
-   *  - disconnects relays dropped since the previous reconcile
-   *  - with `pruneBootstrap`, disconnects bootstrap relays absent from a
-   *    non-empty list.
+   *  - recreates connections whose mode changed (pendingSubscriptions
+   *    forwarding re-sends subs on reconnect)
+   *  - only reads from the bootstrap relays that a non-empty list leaves out.
+   *    They stay connected: one may still have to say that it has a newer
+   *    list, and the inbox asks them for messages.
+   *  - disconnects any other relay dropped since the previous reconcile
    *
    *  APP_RELAY is sticky: it is the platform relay (space host chat, DM relays,
    *  profile lookups, NIP-29 group metadata) that most features hinge on, so it
@@ -952,10 +1001,7 @@ class RelayManagerImpl {
    *  100-sub cap on each reconnect ("subscription cap reached" → dropped socket
    *  → "network connection was lost" death spiral). See commit 8fcaf79.
    */
-  reconcileUserRelays(
-    entries: RelayConfig[],
-    opts: { pruneBootstrap?: boolean } = {},
-  ): void {
+  reconcileUserRelays(entries: RelayConfig[]): void {
     const newMap = new Map<string, RelayMode>();
     for (const e of entries) {
       const k = normalizeRelayUrl(e.url);
@@ -963,6 +1009,19 @@ class RelayManagerImpl {
     }
 
     const appRelayKey = this.key(APP_RELAY);
+
+    if (newMap.size > 0) {
+      for (const url of BOOTSTRAP_RELAYS.map((b) => this.key(b))) {
+        const conn = this.connections.get(url);
+        if (!conn || url === appRelayKey || newMap.has(url)) continue;
+        this.userRelayUrls.delete(url);
+        if (conn.mode === "read") continue;
+        conn.mode = "read";
+        // The row that shows it is made anew.
+        this.onRelayRemoved?.(url);
+        this.globalOnStatusChange?.(url, conn.getStatus());
+      }
+    }
 
     for (const [url, mode] of newMap) {
       if (this.userDisabled.has(url)) {
@@ -991,21 +1050,24 @@ class RelayManagerImpl {
       if (url !== appRelayKey && !newMap.has(url)) this.disconnect(url);
     }
 
-    if (opts.pruneBootstrap && newMap.size > 0) {
-      for (const b of BOOTSTRAP_RELAYS) {
-        const k = this.key(b);
-        if (k !== appRelayKey && !newMap.has(k) && this.connections.has(k)) {
-          this.disconnect(k);
-        }
-      }
-    }
-
     this.userRelayUrls = new Set(newMap.keys());
+  }
+
+  /** Hear the relays' answers to one event. Returns how to stop. */
+  private onPublishOK(eventId: string, cb: PublishOKCallback): () => void {
+    const callbacks = this.publishOKCallbacks.get(eventId) ?? new Set();
+    this.publishOKCallbacks.set(eventId, callbacks.add(cb));
+    return () => {
+      callbacks.delete(cb);
+      if (callbacks.size === 0 && this.publishOKCallbacks.get(eventId) === callbacks) this.publishOKCallbacks.delete(eventId);
+    };
   }
 
   /**
    * Publish an event and wait for OK responses from relays.
-   * Resolves with relay responses when all relays respond or timeout.
+   * Resolves with relay responses when all relays respond or timeout. A relay
+   * that gave no answer by then does not get the event later either: the
+   * caller tells the person that it failed.
    */
   publishWithConfirmation(
     event: NostrEvent,
@@ -1031,11 +1093,12 @@ class RelayManagerImpl {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        this.publishOKCallbacks.delete(event.id);
+        stopListening();
+        for (const conn of relays) if (pending.has(conn.url)) conn.takeBack(event);
         resolve(results);
       };
 
-      this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+      const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
         if (!pending.has(relayUrl)) return;
         results.push({ relayUrl, success, message });
         pending.delete(relayUrl);
@@ -1064,19 +1127,25 @@ class RelayManagerImpl {
    * `outcome` settles later — when every target answered, or at the timeout —
    * with each target's verdict, so a caller can see that the platform relay
    * refused even though another relay accepted (no push will follow).
+   *
+   * `live` is for an event that must not arrive late (ownListRelays): it is
+   * asked before every send to a relay, the ones after a rate limit included.
+   * What a relay wants a sign-in for is taken back when the time is over.
    */
   publishTracked(
     event: NostrEvent,
     targets?: string[],
-    opts: { timeout?: number; countAs?: string[] } = {},
+    opts: { timeout?: number; countAs?: string[]; live?: (relayUrl: string) => boolean } = {},
   ): TrackedPublish {
     this.trackWrap(event);
     const timeout = opts.timeout ?? 10_000;
-    const relays = targets
+    const { live } = opts;
+    const relays = (targets
       ? targets
           .map((url) => this.connections.get(this.key(url)))
           .filter((c): c is RelayConnection => !!c)
-      : this.getWriteRelays();
+      : this.getWriteRelays()
+    ).filter((c) => !live || live(c.url));
     if (relays.length === 0) {
       return { sent: 0, accepted: Promise.resolve(null), outcome: Promise.resolve({ acceptedBy: null, byRelay: {} }) };
     }
@@ -1109,14 +1178,15 @@ class RelayManagerImpl {
     const finishAll = () => {
       clearTimeout(timer);
       for (const t of retryTimers) clearTimeout(t);
-      this.publishOKCallbacks.delete(event.id);
+      stopListening();
+      if (live) for (const [url, conn] of byUrl) if (byRelay[url] === "silent") conn.takeBack(event);
       settleAccepted(null);
       resolveOutcome({ acceptedBy, byRelay: { ...byRelay } });
     };
     // No relay whose OK could count is even a target: it can never be sent.
     if (waiting.size === 0) settleAccepted(null);
 
-    this.publishOKCallbacks.set(event.id, (relayUrl, success, message) => {
+    const stopListening = this.onPublishOK(event.id, (relayUrl, success, message) => {
       if (byRelay[relayUrl] !== "silent") return; // not a target, or answered already
       if (success || message.startsWith("duplicate:")) {
         byRelay[relayUrl] = "accepted";
@@ -1127,7 +1197,7 @@ class RelayManagerImpl {
         const conn = byUrl.get(relayUrl)!;
         const t = setTimeout(() => {
           retryTimers.delete(t);
-          conn.publish(event);
+          if (!live || live(relayUrl)) conn.publish(event);
         }, PUBLISH_RATE_LIMITED_BASE_MS * 2 ** (n - 1));
         retryTimers.add(t);
         return; // still waiting on this relay
@@ -1174,6 +1244,7 @@ class RelayManagerImpl {
         // peer-only socket (connectPeer), whatever its mode.
         if (!isReadRelay || this.peerOnly.has(relayUrl)) continue;
         if (!pending.indexerSafe && INDEXER_SET.has(relayUrl)) continue;
+        if (pending.own && !this.isOwnReadRelay(conn)) continue;
       } else if (!pending.intendedUrls.includes(relayUrl)) {
         continue;
       }
@@ -1199,6 +1270,8 @@ export interface TrackedPublish {
   accepted: Promise<string | null>;
   outcome: Promise<PublishOutcome>;
 }
+
+type PublishOKCallback = (relayUrl: string, success: boolean, message: string) => void;
 
 /** `OK false rate-limited:` re-sends inside publishTracked's window (§7.7). */
 const PUBLISH_RATE_LIMITED_RE = /^rate-limited\s*:/i;

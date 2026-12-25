@@ -7,6 +7,7 @@ import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { ProfileDisplaySection } from "./ProfileDisplaySection";
+import { ListeningSection } from "@/features/status/ListeningSection";
 import type { Kind0Profile } from "../../types/profile";
 import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
 import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
@@ -56,6 +57,9 @@ export function ProfileSettingsTab() {
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 200);
   const [saving, setSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const uploading = avatarUploading || bannerUploading;
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   // The domains this server serves NIP-05 names on (thewired.app until it answers).
@@ -111,6 +115,7 @@ export function ProfileSettingsTab() {
         <ImageUpload
           value={form.picture ?? ""}
           onChange={(url) => updateField("picture", url)}
+          onUploadingChange={setAvatarUploading}
           context={{ kind: "public" }}
           label="Avatar"
           placeholder="Drop avatar image or click to upload"
@@ -120,6 +125,7 @@ export function ProfileSettingsTab() {
         <ImageUpload
           value={form.banner ?? ""}
           onChange={(url) => updateField("banner", url)}
+          onUploadingChange={setBannerUploading}
           context={{ kind: "public" }}
           label="Banner"
           placeholder="Drop banner image or click to upload"
@@ -170,13 +176,14 @@ export function ProfileSettingsTab() {
         {!profileChecked && (
           <span className="text-xs text-muted">Loading your current profile…</span>
         )}
-        <Button onClick={handleSave} disabled={saving || !profileChecked}>
-          {saving ? <Spinner size="sm" /> : "Save Profile"}
+        <Button onClick={handleSave} disabled={saving || uploading || !profileChecked}>
+          {saving ? <Spinner size="sm" /> : uploading ? "Uploading…" : "Save Profile"}
         </Button>
       </div>
     </div>
 
     <ProfileDisplaySection />
+    <ListeningSection />
     </div>
   );
 }

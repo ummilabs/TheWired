@@ -63,3 +63,5 @@ export const MS_LISTED_FILTER = "NOT unlisted = true";
 
 /** SQL fragment (relay.events.tags JSONB) excluding `["catalog","none"]`; the GIN index on tags covers `@>`. */
 export const SQL_NOT_UNLISTED = `NOT (tags @> '[["catalog","none"]]'::jsonb)`;
+/** SQL fragment (the same column) excluding moved stubs, as `isMovedStub` tells them. */
+export const SQL_NOT_MOVED = `NOT (tags @? 'strict $[*] ? (@[0] == "moved" && @[1] != "")')`;

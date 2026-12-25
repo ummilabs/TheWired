@@ -1,5 +1,5 @@
 import type { NostrEvent } from "../../types/nostr";
-import { getActivePubkey, saveUserState } from "../db/userStateStore";
+import { getActivePubkey, saveUserStateUnless } from "../db/userStateStore";
 import { isNewerEvent } from "./replaceable";
 import { verifyEventSync } from "./verifyEvent";
 
@@ -41,9 +41,18 @@ export function takeOwnList(event: NostrEvent, pubkey: string): NostrEvent | nul
   if ((!known || isNewerEvent(event, known)) && isTrustedList(event, event.kind, pubkey)) {
     newest.set(`${pubkey}:${event.kind}`, event);
     // The key is prefixed with the active account, so another one's copy stays out.
-    if (getActivePubkey() === pubkey) void saveUserState(ownListKey(event.kind), event).catch(() => {});
+    if (getActivePubkey() === pubkey) void keep(event, pubkey).catch(() => {});
   }
   return newestOwnList(pubkey, event.kind);
+}
+
+/** Keep a copy for the next session. Another tab may have kept a newer one. */
+function keep(event: NostrEvent, pubkey: string): Promise<void> {
+  return saveUserStateUnless(
+    ownListKey(event.kind),
+    event,
+    (kept) => isTrustedList(kept, event.kind, pubkey) && !isNewerEvent(event, kept),
+  );
 }
 
 /** Tests only. */

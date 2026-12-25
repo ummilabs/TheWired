@@ -638,7 +638,7 @@ export function WelcomeStep({
 
           {nsecVisible && nsec ? (
             <>
-              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 px-2.5 py-1.5">
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 light:bg-card px-2.5 py-1.5">
                 <span className="flex-1 truncate text-[11px] font-mono text-yellow-200">
                   {nsec}
                 </span>
@@ -809,6 +809,11 @@ function MediaStep({
   onNext: () => void;
   onBack: () => void;
 }) {
+  // The step stays until its uploads end or are cancelled: one that outlived
+  // its field could still put its picture in the form, over a later choice.
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const uploading = avatarUploading || bannerUploading;
   return (
     <div>
       <h2 className="text-lg font-bold text-gradient-accent tracking-wide mb-1">
@@ -822,6 +827,7 @@ function MediaStep({
         <ImageUpload
           value={form.picture ?? ""}
           onChange={(url) => onUpdate("picture", url)}
+          onUploadingChange={setAvatarUploading}
           context={{ kind: "public" }}
           label="Avatar"
           placeholder="Drop avatar image or click to upload"
@@ -830,6 +836,7 @@ function MediaStep({
         <ImageUpload
           value={form.banner ?? ""}
           onChange={(url) => onUpdate("banner", url)}
+          onUploadingChange={setBannerUploading}
           context={{ kind: "public" }}
           label="Banner"
           placeholder="Drop banner image or click to upload"
@@ -856,12 +863,12 @@ function MediaStep({
       )}
 
       <div className="mt-6 flex justify-between">
-        <Button variant="ghost" size="sm" onClick={onBack}>
+        <Button variant="ghost" size="sm" onClick={onBack} disabled={uploading}>
           <ChevronLeft size={14} />
           Back
         </Button>
-        <Button onClick={onNext} className="gap-1">
-          Next
+        <Button onClick={onNext} disabled={uploading} className="gap-1">
+          {uploading ? "Uploading…" : "Next"}
           <ChevronRight size={14} />
         </Button>
       </div>

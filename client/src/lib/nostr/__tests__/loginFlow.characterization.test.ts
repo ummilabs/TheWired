@@ -28,7 +28,7 @@
  * I/O (IndexedDB, IPC, network) resolve on a later macrotask, as the real
  * ones do.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 
 // Node's macrotask scheduler (jsdom's DOM typings do not declare it).
 declare function setImmediate(callback: () => void): unknown;
@@ -106,13 +106,17 @@ const h = vi.hoisted(() => {
     categories: {} as Record<string, unknown>,
     eventsByKind: {} as Record<number, unknown[]>,
     heldProjectKeys: [] as string[],
+    turnedOff: [] as string[],
     secrets: new Map<string, string>(),
+    keychainLocked: false,
     connections: new Map<string, unknown>(),
     subs: [] as Sub[],
     relayCallbacks: null as null | Record<string, (...a: never[]) => void>,
     reconnectHandlers: [] as Array<() => void>,
     projectKeyListener: null as null | ((pk: string) => void),
     authUrlHandler: null as null | ((url: string) => void),
+    /** What the DM flush writes. The real one writes the whole DM state. */
+    writeDMState: null as null | (() => void),
   };
   return { log, fmt, call, io, starter, spyOn, cfg };
 });
@@ -189,6 +193,7 @@ vi.mock("@/lib/nostr/relayList", async (orig) => ({
   loadAndApplyDisabledRelays: async () => {
     h.call("loadAndApplyDisabledRelays");
     await h.io();
+    if (h.cfg.turnedOff.length > 0) (await import("@/store")).store.dispatch(setDisabledRelays(h.cfg.turnedOff));
   },
 }));
 vi.mock("@/lib/nostr/ownLists", async (orig) => ({
@@ -204,8 +209,8 @@ vi.mock("@/lib/nostr/dmRelayList", async (orig) => ({
 }));
 vi.mock("@/lib/nostr/dmRelayListEnsure", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/dmRelayListEnsure")>()),
-  ensureAppRelayInOwnDMList: async (...a: unknown[]) => {
-    h.call("ensureAppRelayInOwnDMList", ...a);
+  keepOwnDMRelayList: async (...a: unknown[]) => {
+    h.call("keepOwnDMRelayList", ...a);
     await h.io();
   },
 }));
@@ -222,6 +227,11 @@ vi.mock("@/lib/nostr/eventPipeline", async (orig) => ({
   resetEventPipelineCaches: () => h.call("resetEventPipelineCaches"),
   processIncomingEvent: async () => {},
   flushEventPipeline: () => {},
+}));
+// The events here carry no real signature.
+vi.mock("@/lib/nostr/verifyEvent", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nostr/verifyEvent")>()),
+  verifyEventSync: () => true,
 }));
 vi.mock("@/lib/nostr/verifyWorkerBridge", async (orig) => ({
   ...(await orig<typeof import("@/lib/nostr/verifyWorkerBridge")>()),
@@ -323,6 +333,7 @@ vi.mock("@/lib/nostr/secretStore", async (orig) => ({
   getSecret: async (key: string) => {
     h.call("getSecret", key);
     await h.io();
+    if (h.cfg.keychainLocked) throw "the keychain could not be read (-25308)";
     return h.cfg.secrets.get(key) ?? null;
   },
   deleteSecret: async (key: string) => {
@@ -347,6 +358,7 @@ vi.mock("@/lib/db/userStateStore", async (orig) =>
     "clearAllUserState", "clearAccountState", "migrateUnprefixedState",
   ]),
 );
+vi.mock("@/lib/db/eviction", () => ({ runUpkeep: async () => h.call("runUpkeep") }));
 vi.mock("@/lib/db/profileStore", async (orig) => ({
   ...(await orig<typeof import("@/lib/db/profileStore")>()),
   getProfile: async (pubkey: string) => {
@@ -446,7 +458,10 @@ vi.mock("@/features/dm/dmPersistence", async (orig) => ({
   },
   startDMPersistence: h.starter("startDMPersistence"),
   cancelPendingSave: () => h.call("dm.cancelPendingSave"),
-  flushPendingSave: () => h.call("dm.flushPendingSave"),
+  flushPendingSave: () => {
+    h.call("dm.flushPendingSave");
+    h.cfg.writeDMState?.();
+  },
   wireSelfWrapOutboxAcks: () => h.call("wireSelfWrapOutboxAcks"),
 }));
 vi.mock("@/features/dm/dmReadState", async (orig) => ({
@@ -494,6 +509,10 @@ vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
   ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
   startNotificationFeed: h.starter("startNotificationFeed"),
 }));
+vi.mock("@/features/status/listening", async (orig) => ({
+  ...(await orig<typeof import("@/features/status/listening")>()),
+  startListening: h.starter("startListening"),
+}));
 const oldPresence = vi.hoisted(() => ({ clearOldPresenceLater: vi.fn() }));
 vi.mock("@/features/voice/clearOldPresence", () => oldPresence);
 vi.mock("@/features/music/librarySync", async (orig) => ({
@@ -523,6 +542,10 @@ vi.mock("@/features/music/sharedKey/projectKeys", async (orig) => ({
   hydrateHeldProjectKeys: async (pubkey: string) => {
     h.call("hydrateHeldProjectKeys", pubkey);
     await h.io();
+    if (h.cfg.heldProjectKeys.length > 0) {
+      const { setHeldProjectKeys } = await import("@/store/slices/musicSlice");
+      store.dispatch(setHeldProjectKeys(Object.fromEntries(h.cfg.heldProjectKeys.map((pk) => [pk, `33123:${pk}:lp`]))));
+    }
     return h.cfg.heldProjectKeys;
   },
   onProjectKeyAdded: (listener: (pk: string) => void) => {
@@ -557,11 +580,11 @@ vi.mock("@/features/music/albumParser", async (orig) => {
     },
   };
 });
-vi.mock("@/features/profile/pinListWrite", async (orig) => ({
-  ...(await orig<typeof import("@/features/profile/pinListWrite")>()),
-  notePinListSeen: (event: unknown, pubkey: string) => {
-    h.call("notePinListSeen", event, pubkey);
-    return true;
+vi.mock("@/lib/nostr/ownLists", async (orig) => ({
+  ...(await orig<typeof import("@/lib/nostr/ownLists")>()),
+  takeOwnList: (event: unknown, pubkey: string) => {
+    h.call("takeOwnList", event, pubkey);
+    return event;
   },
 }));
 vi.mock("@/lib/media/mediaPrefs", async (orig) => ({
@@ -614,9 +637,15 @@ import {
 // pinned here because this file is where that session is recorded.
 import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccount";
 import { store, resetAll } from "@/store";
+import { login as signedIn } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
+import { getDB } from "@/lib/db/database";
+import { draftAt, draftKey, draftKeys, forgetDrafts, putDraft } from "@/features/drafts/messageDrafts";
+import { peekRetained, retain } from "@/hooks/useRetainedState";
 import { nip46SecretKey } from "../secretStore";
+import { TauriSigner } from "../tauriSigner";
 import type { NostrEvent } from "@/types/nostr";
 
 const NOW_MS = Date.parse("2026-01-01T00:00:00Z");
@@ -633,8 +662,11 @@ function ev(kind: number, over: Partial<NostrEvent> = {}): NostrEvent {
   return { id: hex64(0xe000 + seq), pubkey: ME, created_at: NOW - 60, kind, tags: [], content: "", sig: SIG, ...over };
 }
 
-/** Let pending I/O stubs and IndexedDB requests run. */
+/** Let pending I/O stubs and IndexedDB requests run, after the modules that are
+ *  being loaded: on a busy machine these take longer than any number of turns,
+ *  and what waits for them would run in a later test. */
 async function settle(turns = 30): Promise<void> {
+  await vi.dynamicImportSettled();
   for (let i = 0; i < turns; i++) await new Promise<void>((r) => setImmediate(() => r()));
 }
 
@@ -682,20 +714,27 @@ function mySpaceEntry(id: string, over: Record<string, unknown> = {}) {
 let dispatchSpy: ReturnType<typeof vi.spyOn>;
 const win = window as unknown as Record<string, unknown>;
 
+// Loaded by a timer some seconds after a login. Here first, once: what `settle`
+// waits for does not include the work of a mock's own factory.
+beforeAll(async () => {
+  await import("@/lib/nostr/dmRelayListEnsure");
+});
+
 beforeEach(async () => {
   seq = 0;
   // Leave no session behind from the previous test (signer, listeners).
   performCleanup();
   setActivePubkey(null);
   await clearAllUserState();
+  forgetDrafts();
   store.dispatch(resetAll());
 
   Object.assign(h.cfg, {
     signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
-    secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
-    projectKeyListener: null, authUrlHandler: null,
+    turnedOff: [], secrets: new Map(), keychainLocked: false, connections: new Map(), subs: [], relayCallbacks: null,
+    reconnectHandlers: [], projectKeyListener: null, authUrlHandler: null, writeDMState: null,
   });
   delete win.nostr;
   delete win.__TAURI_INTERNALS__;
@@ -742,6 +781,8 @@ describe("performLogin — the bootstrap order", () => {
         "getUserState("follow_list")",
         "getUserState("pinned_notes")",
         "getUserState("mute_list")",
+        "getUserState("own_list:10001")",
+        "getUserState("own_list:10000")",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[10050],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://re…)",
@@ -756,20 +797,22 @@ describe("performLogin — the bootstrap order", () => {
         "ensureMediaGrant()",
         "loadSpaces()",
         "fetchMySpaces()",
-        "getEventsByKind(31683, 500)",
+        "getUserStateWithTime("music_library")",
+        "getUserState("music_folders")",
+        "getUserState("music_local_ids")",
+        "hydrateHeldProjectKeys("#a11")",
         "getEventsByKind(33123, 200)",
         "getEventsByKind(30119, 200)",
         "getEventsByKind(31686, 500)",
-        "getEventsByKind(5, 500)",
-        "getUserStateWithTime("music_library")",
-        "getUserState("music_folders")",
+        "getEventsByKind(5, 8000)",
+        "getEventsByKind(31683, 500)",
         "dispatch music/musicLibraryHydrated {"arrays":{},"record":null,"rowUpdatedAt":1767225600,"folderDocs":{},"recentlyPlayedIds":[],"readFailed":false}",
+        "getUserState("music_local_ids")",
         "loadNotificationState()",
         "startNotificationPersistence()",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,30119,31686,5],"authors":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "onProjectKeyAdded()",
-        "hydrateHeldProjectKeys("#a11")",
         "fetchMissingLibraryItems()",
         "watchSavedItemsForUpdates([])",
         "syncSavedVersions({"force":true})",
@@ -789,6 +832,7 @@ describe("performLogin — the bootstrap order", () => {
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "startNotificationFeed("#a11")",
+        "getUserState("listening_status")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
@@ -808,6 +852,20 @@ describe("performLogin — the bootstrap order", () => {
     oldPresence.clearOldPresenceLater.mockClear();
     await performLogin("nip07");
     await vi.waitFor(() => expect(oldPresence.clearOldPresenceLater.mock.calls).toEqual([[ME]]));
+  });
+
+  it("says again what somebody listens to who had turned that on, until they leave", async () => {
+    // The login spells the setting's name out, so as not to load this file for
+    // everybody. Here it is the name the switch in Settings saves it under.
+    const { LISTENING_KEY } = await import("@/features/status/listening");
+    setActivePubkey(ME);
+    await saveUserState(LISTENING_KEY, true);
+    setActivePubkey(null);
+    await performLogin("nip07");
+    await settle();
+    expect(take()).toContain('startListening("#a11")');
+    performCleanup();
+    expect(take()).toContain("stop:startListening()");
   });
 
   it("auto-detects the signer when no type is forced, and fails when there is none", async () => {
@@ -849,6 +907,9 @@ describe("performLogin — the bootstrap order", () => {
     await saveUserState("follow_list", [OTHER]);
     await saveUserState("pinned_notes", [hex64(0x91)]);
     await saveUserState("mute_list", [{ type: "pubkey", value: hex64(0xbad) }]);
+    const mine = { pubkey: ME, created_at: NOW - 60, content: "", sig: SIG };
+    await saveUserState("own_list:10001", { ...mine, id: hex64(0xe901), kind: 10001, tags: [["e", hex64(0x91)], ["e", hex64(0x92)]] });
+    await saveUserState("own_list:10000", { ...mine, id: hex64(0xe900), kind: 10000, tags: [["p", hex64(0xbad)], ["word", "gm"]] });
     await saveUserState("active_space", "native1");
     await saveUserState("last_gift_wrap_ts", NOW - 1000);
     await saveUserState("deletedMessageIds", { [hex64(0xd1)]: true });
@@ -903,7 +964,7 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch identity/setProfile {"profile":{"name":"me","display_name":"Me","created_at":5},"createdAt":5}",
         "getUserState("relay_list")",
         "dispatch identity/setRelayList {"entries":[{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}],"createdAt":0}",
-        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}], {"pruneBootstrap":false})",
+        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}])",
         "getUserState("dm_relay_list")",
         "dispatch identity/setDMRelayList {"relays":["wss://dm.example","ws://localhost:7777"],"createdAt":0}",
         "relayManager.connect("wss://dm.example")",
@@ -914,6 +975,14 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":0}",
         "getUserState("mute_list")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"}],"createdAt":0}",
+        "getUserState("own_list:10001")",
+        "takeOwnList("event:#e901", "#a11")",
+        "dispatch identity/setPinnedNotes {"noteIds":["#91","#92"],"createdAt":1767225540}",
+        "saveUserState("pinned_notes", ["#91","#92"])",
+        "getUserState("own_list:10000")",
+        "takeOwnList("event:#e900", "#a11")",
+        "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}],"createdAt":1767225540}",
+        "saveUserState("mute_list", [{"type":"pubkey","value":"#bad"},{"type":"word","value":"gm"}])",
         "relayManager.subscribe({"filters":[{"kinds":[10002],"authors":["#a11"],"limit":1}],"relayUrls":["wss://purplepag.es","wss://user.kindpag.es","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[10050],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://re…)",
@@ -927,6 +996,8 @@ describe("performLogin — the bootstrap order", () => {
         "fetchMediaPrefs()",
         "ensureMediaGrant()",
         "loadSpaces()",
+        "relayManager.pinRelay("ws://localhost:7777")",
+        "relayManager.pinRelay("ws://localhost:7777")",
         "dispatch spaces/setSpaces [{"id":"plat1","hostRelay":"ws://localhost:7777","name":"plat1","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"spaceType":"platform","channelSource":"backend"},{"id":"native1","…",
         "loadAllMembers()",
         "dispatch spaceConfig/setMembers {"spaceId":"plat1","members":[{"pubkey":"#a11"},{"pubkey":"#c4f"}]}",
@@ -941,43 +1012,46 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch spaces/setChannels {"spaceId":"native1","channels":[{"id":"n-chat","spaceId":"native1","type":"chat"}]}",
         "getUserState("active_space")",
         "dispatch spaces/setActiveSpace "native1"",
-        "getEventsByKind(31683, 500)",
+        "getUserStateWithTime("music_library")",
+        "getUserState("music_folders")",
+        "getUserState("music_local_ids")",
+        "hydrateHeldProjectKeys("#a11")",
+        "dispatch music/setHeldProjectKeys {"#9e7":"33123:#9e7:lp"}",
         "getEventsByKind(33123, 200)",
         "getEventsByKind(30119, 200)",
         "getEventsByKind(31686, 500)",
-        "getEventsByKind(5, 500)",
-        "dispatch events/trackPendingDeletion {"eventId":"#7a6","deleter":"#a11"}",
-        "dispatch events/restoreDeletedAddrIds {"31683:#a11:gone":1767225200}",
+        "getEventsByKind(5, 8000)",
+        "getEventsByKind(31683, 500)",
+        "dispatch events/restorePendingDeletions {"#7a6":["#a11"]}",
+        "dispatch events/trackDeletedAddrs {"31683:#a11:gone":1767225200}",
         "dispatch music/recordMovedRelease {"from":"31683:#a11:moved","to":"31683:#9e7:moved","at":1767225550}",
         "retireMovedProjectKeys()",
         "dispatch music/addTracks [{"addressableId":"31683:#a11:pub"}]",
-        "dispatch music/indexTrackByArtist {"pubkey":"#a11","addressableId":"31683:#a11:pub"}",
+        "dispatch music/indexReleases [{"index":"tracksByArtist","key":"#a11","ids":["31683:#a11:pub"]}]",
         "parsePrivateTrackEvent("event:#e003", "#a11")",
         "dispatch music/addAlbums [{"addressableId":"33123:#a11:lp"}]",
-        "dispatch music/indexAlbumByArtist {"pubkey":"#a11","addressableId":"33123:#a11:lp"}",
+        "dispatch music/indexReleases [{"index":"albumsByArtist","key":"#a11","ids":["33123:#a11:lp"]}]",
         "parsePrivateAlbumEvent("event:#e007", "#a11")",
         "dispatch music/addPlaylists [{"addressableId":"30119:#a11:mix"}]",
         "dispatch music/addAnnotation {"addressableId":"31686:#a11:n1"}",
-        "getUserStateWithTime("music_library")",
-        "getUserState("music_folders")",
-        "dispatch music/addTracks [{"addressableId":"31683:#a11:priv"}]",
-        "dispatch music/indexTrackByArtist {"pubkey":"#a11","addressableId":"31683:#a11:priv"}",
-        "dispatch music/addAlbums [{"addressableId":"33123:#a11:privlp"}]",
-        "dispatch music/indexAlbumByArtist {"pubkey":"#a11","addressableId":"33123:#a11:privlp"}",
         "dispatch music/musicLibraryHydrated {"arrays":{},"record":null,"rowUpdatedAt":1767225600,"folderDocs":{},"recentlyPlayedIds":[],"readFailed":false}",
+        "getUserState("music_local_ids")",
+        "dispatch music/addTracks [{"addressableId":"31683:#a11:priv"}]",
+        "dispatch music/indexReleases [{"index":"tracksByArtist","key":"#a11","ids":["31683:#a11:priv"]}]",
+        "dispatch music/addAlbums [{"addressableId":"33123:#a11:privlp"}]",
+        "dispatch music/indexReleases [{"index":"albumsByArtist","key":"#a11","ids":["33123:#a11:privlp"]}]",
         "loadNotificationState()",
         "startNotificationPersistence()",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,30119,31686,5],"authors":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "onProjectKeyAdded()",
-        "hydrateHeldProjectKeys("#a11")",
+        "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,5],"authors":["#9e7"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "fetchMissingLibraryItems()",
         "watchSavedItemsForUpdates([])",
         "syncSavedVersions({"force":true})",
         "getUserState("deletedMessageIds")",
         "dispatch events/restoreDeletedMessageIds {"#d1":true}",
         "loadDMState()",
-        "subscriptionManager.subscribe({"filters":[{"kinds":[31683,33123,5],"authors":["#9e7"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "startDMPersistence()",
         "loadDMReadState()",
         "startDMReadStateSync()",
@@ -993,6 +1067,7 @@ describe("performLogin — the bootstrap order", () => {
         "startFollowerPersistence()",
         "relayManager.subscribe({"filters":[{"kinds":[3],"#p":["#a11"],"limit":500}],"relayUrls":["ws://localhost:7777","wss://purplepag.es","wss://user.kindpag.es","wss://relay.damus.io"]})",
         "startNotificationFeed("#a11")",
+        "getUserState("listening_status")",
         "getUserState("session")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"tauri_keystore","addedAt":1767225600000}]",
@@ -1003,19 +1078,33 @@ describe("performLogin — the bootstrap order", () => {
     `);
   });
 
+  it("counts the host and the mirrors of the joined spaces as the person's relays before anything can use them", async () => {
+    h.cfg.spaces = [spaceRow("s1", { hostRelay: "wss://host.example", relayUrls: ["wss://host.example", "wss://mirror.example"] })];
+    await performLogin("nip07");
+    await settle();
+    const lines = take();
+    const shown = lines.findIndex((l) => l.startsWith("dispatch spaces/setSpaces"));
+    expect(lines.slice(0, shown).filter((l) => l.startsWith("relayManager.pinRelay"))).toEqual([
+      'relayManager.pinRelay("wss://host.example")',
+      'relayManager.pinRelay("wss://mirror.example")',
+    ]);
+  });
+
   it("recovers the space list from the backend when the local cache is empty", async () => {
     h.cfg.mySpaces = [mySpaceEntry("s1"), mySpaceEntry("s2", { channels: [] })];
     await performLogin("nip07");
     await settle();
     const lines = take();
     const from = lines.findIndex((l) => l.startsWith("loadSpaces"));
-    const to = lines.findIndex((l) => l.startsWith("getEventsByKind"));
+    const to = lines.findIndex((l) => l.startsWith(`getUserStateWithTime("music_library")`));
     expect(lines.slice(from, to)).toMatchInlineSnapshot(`
       [
         "loadSpaces()",
         "fetchMySpaces()",
         "saveSpaces(["s1","s2"])",
         "dispatch thunk/hydrateChannelLayout {"spaceId":"s1","channels":1,"revision":3}",
+        "relayManager.pinRelay("ws://localhost:7777")",
+        "relayManager.pinRelay("ws://localhost:7777")",
         "dispatch spaces/setSpaces [{"id":"s1","hostRelay":"ws://localhost:7777","name":"s1","isPrivate":false,"adminPubkeys":[],"memberPubkeys":[],"feedPubkeys":[],"mode":"read-write","creatorPubkey":"#a11","createdAt":0,"listed":true,"spaceType":"platform","channelSource":"backend"},{"id":"s2…",
         "loadAllMembers()",
         "dispatch thunk/syncSpaceMembers "s1"",
@@ -1054,8 +1143,11 @@ describe("performLogin — the bootstrap order", () => {
       mySpaceEntry("renamed", { space: { ...mySpaceEntry("renamed").space, name: "New name" } }),
       mySpaceEntry("joined-elsewhere"),
     ];
+    const [kept, unreachable] = ["keep", "left"].map((space) => draftKey(ME, `chat:${space}:general`));
+    for (const key of [kept, unreachable]) putDraft(key, { ...draftAt(""), text: "half a" });
     await performLogin("nip07");
     await settle();
+    expect(draftKeys()).toEqual([kept]);
     expect(
       take().filter((l) =>
         /fetchMySpaces|closeBgChatSub|openBgChatSub|removeSpaceFromStore|updateSpaceInStore|addSpaceToStore|spaces\/(addSpace|removeSpace|updateSpace)\b|thunk\/|Spaces updated/.test(l),
@@ -1142,11 +1234,6 @@ describe("NIP-46 bunker login", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
     expect(getSignerTimeoutMs()).toBe(90_000);
     expect(h.cfg.secrets.get(nip46SecretKey(ME))).toBe(JSON.stringify(CONN));
-
-    // No kind:10050 anywhere: a bunker user is not asked to sign a default list.
-    for (const url of BOOTSTRAP_RELAYS) dmRelaySub().onEOSE?.("s", url);
-    await settle();
-    expect(take().filter((l) => l.startsWith("signAndPublish"))).toEqual([]);
   });
 
   it("falls back to the stored connection for a known pubkey, and fails without one", async () => {
@@ -1272,6 +1359,8 @@ describe("tryRestoreSession", () => {
     expect(await tryRestoreSession()).toBe(false); // not the desktop app
     await saveUserState("session", session("nip46"));
     expect(await tryRestoreSession()).toBe(false); // no stored bunker connection
+    h.cfg.keychainLocked = true;
+    expect(await tryRestoreSession()).toBe(false); // it can't be read
     expect(take().filter((l) => l.startsWith("relayManager"))).toEqual([]);
   });
 
@@ -1313,7 +1402,7 @@ describe("relay list bootstrap (kind 10002)", () => {
   const relayListEvent = (created_at: number, urls: string[][]) =>
     ev(10002, { created_at, tags: urls.map((u) => ["r", ...u]) });
 
-  it("a fresh list is applied, saved, reconciled with bootstrap pruning, and user data re-subscribed on its read relays", async () => {
+  it("a fresh list is applied, saved, reconciled, and user data re-subscribed on its read relays", async () => {
     await performLogin("nip07");
     await settle();
     take();
@@ -1329,57 +1418,86 @@ describe("relay list bootstrap (kind 10002)", () => {
       [
         "dispatch identity/setRelayList {"entries":[{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}],"createdAt":1767225590}",
         "saveUserState("relay_list", [{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}])",
-        "relayManager.reconcileUserRelays([{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}], {"pruneBootstrap":true})",
+        "relayManager.reconcileUserRelays([{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}])",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["wss://a.example","wss://r.example"]})",
       ]
     `);
   });
 
-  it("with no list anywhere, the query settles with the checked-and-empty sentinel once every relay has answered", async () => {
+  it("with no list anywhere, it is noted who has answered, once their answer has been taken in", async () => {
     await performLogin("nip07");
     await settle();
     take();
     const s = relayListSub();
-    const urls = s.relayUrls ?? [];
-    for (const url of urls.slice(0, -1)) s.onEOSE?.("s", url);
-    expect(take()).toEqual([]);
-    s.onEOSE?.("s", urls[urls.length - 1]);
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
-      ]
-    `);
-    vi.advanceTimersByTime(10_000); // the timeout was cleared: nothing settles twice
-    expect(take().filter((l) => /setRelayList|reconcileUserRelays/.test(l))).toEqual([]);
+    s.onEOSE?.("s", APP_RELAY);
+    s.onEvent?.(relayListEvent(NOW - 10, [["wss://a.example"]]));
+    s.onEOSE?.("s", "wss://nos.lol");
+    await settle();
+    expect(take().map((l) => l.replace(/ \{.*/, "")).filter((l) => l.startsWith("dispatch"))).toEqual([
+      `dispatch identity/relayListAnswered "${APP_RELAY}"`,
+      "dispatch identity/setRelayList",
+      'dispatch identity/relayListAnswered "wss://nos.lol"',
+    ]);
   });
 
-  it("with a cached list and no fresh event, the timeout prunes bootstrap relays that step 5 deliberately kept", async () => {
-    setActivePubkey(ME);
-    await saveUserState("relay_list", [{ url: "wss://mine.example", mode: "read+write" }]);
-    setActivePubkey(null);
+  it("an event that is no list does not stop the ones after it, nor the answer", async () => {
     await performLogin("nip07");
     await settle();
     take();
-    vi.advanceTimersByTime(9_999);
-    expect(take()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "dispatch identity/setRelayList {"entries":[{"url":"wss://mine.example","mode":"read+write"}],"createdAt":1}",
-        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"}], {"pruneBootstrap":true})",
-        "dispatch identity/setKnownFollowers []",
-      ]
-    `);
+    const s = relayListSub();
+    s.onEvent?.(ev(10002, { tags: undefined }));
+    s.onEvent?.(relayListEvent(NOW - 10, [["wss://a.example"]]));
+    s.onEOSE?.("s", "wss://nos.lol");
+    await settle();
+    const lines = take();
+    expect(lines.filter((l) => l.startsWith("dispatch identity/setRelayList"))).toHaveLength(1);
+    expect(lines).toContain('dispatch identity/relayListAnswered "wss://nos.lol"');
   });
 
-  it("settling after an account switch touches nothing", async () => {
+  it("lists that are still being taken in when the account changes touch nothing", async () => {
+    h.cfg.signerPubkey = ALT; // nothing is known of this one's lists
     await performLogin("nip07");
     await settle();
-    dispatchSpy.mockRestore();
+    const [list, messages] = [relayListSub(), dmRelaySub()];
+    list.onEvent?.(ev(10002, { pubkey: ALT, tags: [["r", "wss://a.example"]] }));
+    list.onEOSE?.("s", "wss://nos.lol");
+    messages.onEvent?.(ev(10050, { pubkey: ALT, tags: [["relay", "wss://dm.example"]] }));
+    // Before the disk has said whether it has a newer one.
     store.dispatch(resetAll());
+    store.dispatch(signedIn({ pubkey: OTHER, signerType: "nip07" }));
     take();
-    vi.advanceTimersByTime(10_000);
+    await settle();
     expect(take()).toEqual([]);
+  });
+});
+
+describe("a relay that the person has turned off", () => {
+  it("is not asked for the person's lists and messages", async () => {
+    const [, on, off, alsoOff] = BOOTSTRAP_RELAYS;
+    h.cfg.turnedOff = [off!, alsoOff!, INDEXER_RELAYS[0]!];
+    await performLogin("nip07");
+    await settle();
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) {
+      expect(s.relayUrls).toContain(on);
+      for (const url of h.cfg.turnedOff) expect(s.relayUrls).not.toContain(url);
+    }
+  });
+
+  it("is not asked for them either when it is on the person's own list", async () => {
+    h.cfg.turnedOff = ["wss://off.example"];
+    await performLogin("nip07");
+    await settle();
+    relayListSub().onEvent?.(ev(10002, { created_at: NOW, tags: [["r", "wss://on.example"], ["r", "wss://Off.example/"]] }));
+    await settle();
+    expect(store.getState().identity.relayList).toHaveLength(2);
+    expect(userDataSub(1).relayUrls).toEqual(["wss://on.example"]);
+  });
+
+  it("is asked all the same if it is the app relay", async () => {
+    h.cfg.turnedOff = [APP_RELAY];
+    await performLogin("nip07");
+    await settle();
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) expect(s.relayUrls).toContain(APP_RELAY);
   });
 });
 
@@ -1388,16 +1506,16 @@ describe("relay list bootstrap (kind 10002)", () => {
 describe("DM relay bootstrap (kind 10050)", () => {
   const dmListEvent = (created_at: number, urls: string[]) => ev(10050, { created_at, tags: urls.map((u) => ["relay", u]) });
 
-  it("a served list is applied, saved and dialled; once every bootstrap relay answered, the platform relay is ensured on the newest one", async () => {
+  it("a served list is applied, saved and dialled unless a newer one is known", async () => {
     await performLogin("nip07");
     await settle();
     take();
     const s = dmRelaySub();
     expect(s.relayUrls).toEqual(BOOTSTRAP_RELAYS);
     s.onEvent?.(dmListEvent(NOW - 100, ["wss://old.example"]));
+    await settle();
     s.onEvent?.(dmListEvent(NOW - 10, ["wss://dm1.example", "wss://dm2.example"]));
     s.onEvent?.(dmListEvent(NOW - 50, ["wss://older.example"]));
-    for (const url of BOOTSTRAP_RELAYS) s.onEOSE?.("s", url);
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
@@ -1408,40 +1526,29 @@ describe("DM relay bootstrap (kind 10050)", () => {
         "saveUserState("dm_relay_list", ["wss://dm1.example","wss://dm2.example"])",
         "relayManager.connect("wss://dm1.example")",
         "relayManager.connect("wss://dm2.example")",
-        "dispatch identity/setDMRelayList {"relays":["wss://older.example"],"createdAt":1767225550}",
-        "saveUserState("dm_relay_list", ["wss://older.example"])",
-        "relayManager.connect("wss://older.example")",
-        "ensureAppRelayInOwnDMList("#a11", "nip07", {"relays":["wss://dm1.example","wss://dm2.example"],"createdAt":1767225590})",
       ]
     `);
   });
 
-  it("with no list anywhere, defaults are published once every bootstrap relay has answered, then stored", async () => {
+  it("the list is looked after once, some seconds later", async () => {
     await performLogin("nip07");
     await settle();
     take();
-    const s = dmRelaySub();
-    for (const url of BOOTSTRAP_RELAYS.slice(0, -1)) s.onEOSE?.("s", url);
+    vi.advanceTimersByTime(4_000);
+    await settle();
     expect(take()).toEqual([]);
-    s.onEOSE?.("s", BOOTSTRAP_RELAYS[BOOTSTRAP_RELAYS.length - 1]);
+    vi.advanceTimersByTime(60_000);
     await settle();
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "signAndPublish({"kind":10050,"tags":[["relay","ws://localhost:7777"],["relay","wss://relay.damus.io"],["relay","wss://nos.lol"]]}, ["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"])",
-        "dispatch identity/setDMRelayList {"relays":["ws://localhost:7777","wss://relay.damus.io","wss://nos.lol"],"createdAt":1767225600}",
-        "saveUserState("dm_relay_list", ["ws://localhost:7777","wss://relay.damus.io","wss://nos.lol"])",
-      ]
-    `);
+    expect(take().filter((l) => l.startsWith("keepOwnDMRelayList"))).toEqual(['keepOwnDMRelayList("#a11")']);
   });
 
-  it("a cached list alone publishes nothing and ensures nothing", async () => {
-    setActivePubkey(ME);
-    await saveUserState("dm_relay_list", ["wss://cached-dm.example"]);
-    setActivePubkey(null);
+  it("nobody looks after the list of an account that was left meanwhile", async () => {
     await performLogin("nip07");
     await settle();
+    await performLogout();
+    await settle();
     take();
-    for (const url of BOOTSTRAP_RELAYS) dmRelaySub().onEOSE?.("s", url);
+    vi.advanceTimersByTime(60_000);
     await settle();
     expect(take()).toEqual([]);
   });
@@ -1471,9 +1578,10 @@ describe("own user data, followers and the gift-wrap subscription", () => {
         "takeOwnList("event:#e003", "#a11")",
         "dispatch identity/setFollowList {"follows":["#c4f","#a17"],"createdAt":1767225540}",
         "saveUserState("follow_list", ["#c4f","#a17"])",
+        "takeOwnList("event:#e004", "#a11")",
         "dispatch identity/setMuteList {"mutes":[{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}],"createdAt":1767225540}",
         "saveUserState("mute_list", [{"type":"pubkey","value":"#c4f"},{"type":"tag","value":"spam"},{"type":"word","value":"gm"},{"type":"event","value":"#55"}])",
-        "notePinListSeen("event:#e005", "#a11")",
+        "takeOwnList("event:#e005", "#a11")",
         "dispatch identity/setPinnedNotes {"noteIds":["#91"],"createdAt":1767225540}",
         "saveUserState("pinned_notes", ["#91"])",
         "dispatch identity/setProfile {"profile":{"name":"me2","created_at":1767225595},"createdAt":1767225595}",
@@ -1524,7 +1632,6 @@ describe("own user data, followers and the gift-wrap subscription", () => {
       [
         "dispatch identity/setKnownFollowers ["#c4f"]",
         "dispatch identity/addKnownFollower "#a17"",
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
       ]
     `);
   });
@@ -1537,7 +1644,6 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     vi.advanceTimersByTime(10_000);
     expect(take()).toMatchInlineSnapshot(`
       [
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
         "dispatch identity/setKnownFollowers ["#c4f"]",
       ]
     `);
@@ -1797,11 +1903,22 @@ describe("cleanup and logout — teardown order", () => {
         "purgeWebSecrets()",
         "clearAllUserState()",
         "dispatch store/RESET_ALL",
+        "runUpkeep()",
       ]
     `);
     expect(getSigner()).toBeNull();
     expect(store.getState().identity.pubkey).toBeNull();
     expect(await getUserState("session")).toBeUndefined();
+  });
+
+  it("performLogout: nothing unsent is left in memory, where the next save would write it back", async () => {
+    await performLogin("nip07");
+    await settle();
+    putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+    retain(ME, "files:chat:space", ["private"]);
+    await performLogout();
+    expect(draftKeys()).toEqual([]);
+    expect(peekRetained(ME, "files:chat:space")).toBeUndefined();
   });
 });
 
@@ -2001,6 +2118,16 @@ describe("account switching", () => {
     expect(store.getState().identity.signerType).toBe("nip46");
   });
 
+  // The onboarding offers to back up a new key, and only a new one.
+  it("only an account that was added with a new key is known as such", async () => {
+    await twoAccounts();
+    h.cfg.generatedPubkey = OTHER;
+    await addGeneratedAccount();
+    expect(store.getState().onboarding.loginMethod).toBe("generate");
+    await switchAccount(ALT);
+    expect(store.getState().onboarding.loginMethod).toBeNull();
+  });
+
   it("addStoredAccount: a key the keystore still holds is switched to, then cleanup, reset and login", async () => {
     await twoAccounts();
     await addStoredAccount(OTHER);
@@ -2076,7 +2203,9 @@ describe("account switching", () => {
         "clearAccountState("#a17")",
         "saveUserState("session", {"accounts":[{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}],"activePubkey":"#a11"})",
         "dispatch identity/setAccounts [{"pubkey":"#a11","signerType":"nip07","addedAt":1767225600000}]",
+        "clearAccountState("#a17")",
         "TauriSigner.logOut("#a17")",
+        "runUpkeep()",
       ]
     `);
     expect(store.getState().identity.pubkey).toBe(ME);
@@ -2106,6 +2235,50 @@ describe("account switching", () => {
     expect(store.getState().identity.pubkey).toBe(ALT);
     expect(store.getState().identity.accounts.map((a) => a.pubkey)).toEqual([ALT]);
   });
+
+  // Switching away saves the account that is being left. For a removed one
+  // that put its decrypted messages back on the disk after they were cleared.
+  it("removeAccount: nothing of the removed account is left on disk once the other one is active", async () => {
+    await twoAccounts();
+    setActivePubkey(ALT);
+    await saveUserState("dm_state", { messages: "of the other account" });
+    setActivePubkey(ME);
+    h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
+    for (const who of [ME, ALT]) putDraft(draftKey(who, "chat:space"), { ...draftAt(""), text: "private" });
+    // Until the keystore has answered, what finishes late is still saved for it.
+    vi.spyOn(TauriSigner, "switchAccount").mockImplementationOnce(async (pubkey) => {
+      await saveUserState("friend_requests", { requests: "late" });
+      h.cfg.signerPubkey = pubkey;
+    });
+    await removeAccount(ME);
+    await settle();
+    const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
+    expect(rows.filter((key) => key.startsWith(`${ME}:`))).toEqual([]);
+    expect(draftKeys()).toEqual([draftKey(ALT, "chat:space")]);
+    expect(rows).toContain(`${ALT}:dm_state`);
+  });
+
+  // Signing in to the other account can take minutes (a bunker that is offline),
+  // and the app can be closed at any point of it.
+  it.each([["a removed account leaves nothing", removeAccount, ME], ["an account that is only left keeps everything", switchAccount, ALT]])(
+    "while the other account is still signing in, %s on disk",
+    async (_, leave, target) => {
+      await twoAccounts();
+      h.cfg.writeDMState = () => void saveUserState("dm_state", { messages: "decrypted" });
+      putDraft(draftKey(ME, "chat:space"), { ...draftAt(""), text: "private" });
+      for (const who of [ME, ALT]) retain(who, "files:chat:space", "private");
+      const signingIn = vi.spyOn(TauriSigner, "switchAccount").mockReturnValue(new Promise(() => {}));
+      void leave(target);
+      await vi.waitFor(() => expect(signingIn).toHaveBeenCalled());
+      signingIn.mockRestore();
+      const rows = (await (await getDB()).getAllKeys("user_state")) as string[];
+      const stays = leave === switchAccount;
+      expect(rows.includes(`${ME}:dm_state`)).toBe(stays);
+      expect(rows.some((key) => key.startsWith(`${ME}:`))).toBe(stays);
+      expect(draftKeys()).toEqual(stays ? [draftKey(ME, "chat:space")] : []);
+      expect([ME, ALT].map((who) => peekRetained(who, "files:chat:space"))).toEqual([stays ? "private" : undefined, "private"]);
+    },
+  );
 
   // The key stays stored, so the keystore has to drop its in-memory copy, or
   // the account could be signed back in to with one click and no Touch ID.
@@ -2149,7 +2322,7 @@ describe("account switching", () => {
     expect(lines.filter((l) => l.includes("keystore_delete_key"))).toEqual([]);
     // A full logout: the keystore is only told that no account is active.
     expect(lines).toContain("TauriSigner.clearActive()");
-    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(lines.slice(-2)).toEqual(["dispatch store/RESET_ALL", "runUpkeep()"]);
     expect(store.getState().identity.pubkey).toBeNull();
   });
 
@@ -2172,7 +2345,7 @@ describe("account switching", () => {
         "drainMusicLibrarySync()",
       ]
     `);
-    expect(lines[lines.length - 1]).toBe("dispatch store/RESET_ALL");
+    expect(lines.slice(-2)).toEqual(["dispatch store/RESET_ALL", "runUpkeep()"]);
     expect(h.cfg.secrets.has(nip46SecretKey(ME))).toBe(false);
   });
 });

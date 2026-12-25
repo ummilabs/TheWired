@@ -14,7 +14,7 @@ export function RepostHeader({ pubkey, onUnrepost }: RepostHeaderProps) {
   const name = profile?.display_name || profile?.name || pubkey.slice(0, 8) + "...";
 
   return (
-    <div className="group/repost flex items-center gap-1.5 px-1 pb-1 text-xs text-green-400/80">
+    <div className="group/repost flex items-center gap-1.5 px-1 pb-1 text-xs text-green-400/80 light:text-green-400">
       <Repeat2 size={13} />
       <span className="flex-1">Reposted by <span className="font-medium">{name}</span></span>
       {onUnrepost && !confirming && (

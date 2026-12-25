@@ -12,6 +12,7 @@ import { ApiRequestError } from "../../lib/api/client";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { useUserSearch } from "../search/useUserSearch";
 import { useProfile } from "../profile/useProfile";
+import { Nip05Handle } from "../profile/Nip05Handle";
 import {
   FEATURE_DECENTRALIZED_SPACES,
   FEATURE_E2EE_SPACES,
@@ -21,14 +22,12 @@ import { RelayPicker, type ExtraPreset } from "./RelayPicker";
 import type { RelayInfo } from "../../lib/nostr/relayInfo";
 import { relayUrlToHost } from "./spaceType";
 import { signAndPublish, signWithAccount } from "../../lib/nostr/publish";
+import { publishOutbox } from "../../lib/nostr/publishOutbox";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { probeRelayNip11 } from "../../lib/nostr/relayInfo";
 import { buildCreateGroup, buildEditGroupMetadata } from "../../lib/nostr/eventBuilder";
 import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import { channelKind, channelKindName, channelKindSummary, isFeedChannel } from "./channelKinds";
-
-/** A creation step that failed in a way the user must be told about. */
-class EncryptedCreateError extends Error {}
 import {
   embeddedRelaySupported,
   getEmbeddedRelayStatus,
@@ -204,6 +203,8 @@ function CreateSpaceModalInner({
   const preparedIdRef = useRef<string | null>(null);
   /** The salt the pending encrypted space's id commits with. */
   const rootSaltRef = useRef<string | null>(null);
+  /** The dialog was closed since the last press on Create. */
+  const closedRef = useRef(false);
 
   // The keyring (and the codec under it) loads only when someone actually
   // makes an encrypted space: it stays off the startup path.
@@ -217,12 +218,14 @@ function CreateSpaceModalInner({
   }
 
   function handleClose(): void {
+    closedRef.current = true;
     void abandonPreparedKey();
     onClose();
   }
 
   async function handleCreate() {
     if (!name.trim() || !pubkey || creating || pictureUploading) return;
+    closedRef.current = false;
     setCreating(true);
     setCreateError(null);
 
@@ -296,9 +299,13 @@ function CreateSpaceModalInner({
       }
     }
 
+    // The person wants a space there, so a sign-in they declined is asked again.
+    relayManager.signIn(resolvedHostRelay);
+
     if (isNative) {
       // Relay-authoritative NIP-29 group: publish kind:9007 (create) + 9002
       // (metadata) to the chosen relay. No backend registration.
+      let created = false;
       try {
         relayManager.connect(resolvedHostRelay, "read+write");
         // Pin the relay's signing key so forged 39000-2 can't inject members/admins.
@@ -318,18 +325,31 @@ function CreateSpaceModalInner({
           isPrivate: privateGroup,
           isClosed: privateGroup,
         });
-        if (makeEncrypted) {
-          // The group must exist under exactly this id, or the id commits to
-          // nothing: confirm the relay took it and serves it (a relay that
-          // assigns its own group ids can't host an encrypted space).
-          const check = await import("./e2ee/relayGroupCheck");
-          await check.createGroupConfirmed(await signWithAccount(createEvent), resolvedHostRelay);
-          if (!space.relayPubkey || !(await check.relayServesGroup(resolvedHostRelay, spaceId, space.relayPubkey))) {
-            throw new EncryptedCreateError(check.RELAY_CANNOT_HOST_MESSAGE);
-          }
-        } else {
-          await signAndPublish(createEvent, [resolvedHostRelay]);
+        const check = await import("./e2ee/relayGroupCheck");
+        const signed = await signWithAccount(createEvent);
+        const refusal = await check.createGroup(signed, resolvedHostRelay, () => closedRef.current);
+        const host = relayUrlToHost(resolvedHostRelay);
+        if (refusal && /^auth-required/i.test(refusal)) {
+          throw new Error(
+            `${host} only takes new groups from people who sign in to it. Approve the sign-in request in your signer, then try again.`,
+          );
         }
+        // The group must exist under exactly this id, or the id commits to
+        // nothing: confirm the relay took it and serves it (a relay that
+        // assigns its own group ids can't host an encrypted space).
+        if (
+          makeEncrypted &&
+          (refusal !== "" ||
+            !space.relayPubkey ||
+            !(await check.relayServesGroup(resolvedHostRelay, spaceId, space.relayPubkey)))
+        ) {
+          throw new Error(check.RELAY_CANNOT_HOST_MESSAGE);
+        }
+        if (refusal) throw new Error(`${host} refused to create the group: ${refusal.slice(0, 200)}`);
+        // No answer: the relay may be down for a moment. It gets the event when
+        // it is back, and the user can go on with the space.
+        if (refusal === undefined) publishOutbox.record(signed, [resolvedHostRelay]);
+        created = true;
         if (space.about || space.picture) {
           await signAndPublish(
             buildEditGroupMetadata(pubkey, spaceId, {
@@ -341,17 +361,16 @@ function CreateSpaceModalInner({
           );
         }
       } catch (err) {
-        if (makeEncrypted) {
+        if (makeEncrypted || !created) {
           // Nothing usable was created: drop the prepared key and say why.
           await abandonPreparedKey();
           pendingIdRef.current = null;
           rootSaltRef.current = null;
-          setCreateError(err instanceof Error ? err.message : "Couldn't create the encrypted space.");
+          if (!closedRef.current) setCreateError(err instanceof Error ? err.message : "Couldn't create the space.");
           setCreating(false);
           return;
         }
-        console.error("[CreateSpace] NIP-29 group creation failed:", err);
-        // Still create locally so the user can retry sending into it.
+        console.error("[CreateSpace] Setting the group's details failed:", err);
       }
     } else {
       // Platform / A-lite: bootstrap on the backend FIRST (seeds roles + channels).
@@ -767,7 +786,7 @@ function CreateSpaceModalInner({
                 );
               })}
             </div>
-            <p className="mt-2 text-[11px] text-muted/70">
+            <p className="mt-2 text-[11px] text-muted/70 light:text-muted">
               Custom names, categories, voice/video, and multiple chats can be added after creation.
             </p>
           </div>
@@ -817,9 +836,7 @@ function CreateSpaceModalInner({
                           <p className="truncate text-heading">
                             {r.profile.display_name || r.profile.name || r.pubkey.slice(0, 8) + "..."}
                           </p>
-                          <p className="truncate text-xs text-muted">
-                            {r.profile.nip05 || r.pubkey.slice(0, 12) + "..."}
-                          </p>
+                          <Nip05Handle pubkey={r.pubkey} nip05={r.profile.nip05} className="text-xs" orKey />
                         </div>
                         <Plus size={14} className="text-muted shrink-0" />
                       </button>
@@ -838,7 +855,7 @@ function CreateSpaceModalInner({
               )}
 
               {feedPubkeys.length === 0 && (
-                <p className="text-[11px] text-muted/60 italic">
+                <p className="text-[11px] text-muted/60 light:text-muted italic">
                   No feed sources added yet
                 </p>
               )}

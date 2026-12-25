@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useImperativeHandle, type Ref } from "re
 import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe, EyeOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
+import { lazyModal } from "@/components/ui/lazyView";
 import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
@@ -58,6 +59,11 @@ interface NoteComposerProps {
   handleRef?: Ref<NoteComposerHandle>;
 }
 
+const PostedTracksDialog = lazyModal(
+  () => import("@/features/music/PostedTracksDialog").then((m) => ({ default: m.PostedTracksDialog })),
+  "posted-tracks",
+);
+
 const DEFAULT_PROMPT = "What's on your mind?";
 
 export function NoteComposer({
@@ -81,6 +87,7 @@ export function NoteComposer({
   const [error, setError] = useState<string | null>(null);
   // Content warning (NIP-36): null = off, else the reason, which may be empty.
   const [warning, setWarning] = useState<string | null>(null);
+  const [askingAboutTracks, setAskingAboutTracks] = useState(false);
   const mentionMapRef = useRef<Map<string, string>>(new Map());
   const customEmojiMapRef = useRef<Map<string, string>>(new Map());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -320,6 +327,7 @@ export function NoteComposer({
           }),
         );
       } catch (err) {
+        tracks.noteFailed();
         setError(
           musicRefs.length > 0
             ? `The ${musicRefs.length === 1 ? "track" : "tracks"} published, but the note didn't post — try again.`
@@ -349,13 +357,6 @@ export function NoteComposer({
   }, [pubkey, profile, value, attachments, pendingGif, pollDraft, warning, publishing, isUploading, clearAttachments, tracks]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Let autocomplete handle its own keys
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
-
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker || showPollComposer) {
@@ -373,6 +374,22 @@ export function NoteComposer({
       e.preventDefault();
       handleSubmit();
     }
+  };
+
+  /** Empty and close the composer. */
+  const discard = (keepPostedTracks = false) => {
+    setValue("");
+    clearAttachments();
+    tracks.reset(keepPostedTracks);
+    setError(null);
+    setPendingGif(null);
+    setPollDraft(null);
+    setWarning(null);
+    setShowPollComposer(false);
+    mentionMapRef.current.clear();
+    customEmojiMapRef.current.clear();
+    setAskingAboutTracks(false);
+    setExpanded(false);
   };
 
   if (!pubkey) return null;
@@ -496,8 +513,7 @@ export function NoteComposer({
             updateAutocompleteState(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={handleKeyDown}
-          onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-          onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+          onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
           onPaste={handlePaste}
           placeholder={tracks.hasTracks ? "Say something about it…" : prompt}
           rows={3}
@@ -511,12 +527,13 @@ export function NoteComposer({
       {/* Audio that posts as tracks */}
       <NoteTrackCard
         drafts={tracks.drafts}
-        publishedCount={tracks.postedRefs.length}
+        publishedCount={tracks.posted.length}
         coverPreview={coverAttachment?.previewUrl}
         inCatalog={tracks.inCatalog}
         onInCatalogChange={tracks.setInCatalog}
         onRename={tracks.rename}
         onRemove={tracks.remove}
+        onLeaveOutPublished={tracks.leaveOutPosted}
         disabled={publishing}
       />
 
@@ -687,22 +704,12 @@ export function NoteComposer({
               {tracks.progress}
             </span>
           )}
+          {/* Not while it posts: that would go on with the composer closed. */}
           <button
             type="button"
-            onClick={() => {
-              setValue("");
-              clearAttachments();
-              tracks.reset();
-              setError(null);
-              setPendingGif(null);
-              setPollDraft(null);
-              setWarning(null);
-              setShowPollComposer(false);
-              mentionMapRef.current.clear();
-              customEmojiMapRef.current.clear();
-              setExpanded(false);
-            }}
-            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors"
+            onClick={() => (tracks.posted.length > 0 ? setAskingAboutTracks(true) : discard())}
+            disabled={publishing}
+            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors disabled:opacity-40"
           >
             Cancel
           </button>
@@ -742,6 +749,15 @@ export function NoteComposer({
           e.target.value = "";
         }}
       />
+
+      {askingAboutTracks && (
+        <PostedTracksDialog
+          tracks={tracks.posted}
+          onKeep={() => discard(true)}
+          onDeleted={() => discard()}
+          onClose={() => setAskingAboutTracks(false)}
+        />
+      )}
     </div>
   );
 }

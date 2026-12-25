@@ -13,6 +13,8 @@ import {
 } from "../services/share/html.js";
 import { siteFor, siteForUrl, sootSite, type ShareSite } from "../services/share/site.js";
 import { renderOgImage } from "../services/share/ogImage.js";
+import { relaysBusy } from "../services/share/relayFetch.js";
+import { noteStopgap, stopgapsGiven } from "../lib/stopgap.js";
 
 export { platformFromUserAgent, SHARE_PAGE_CSP };
 
@@ -31,8 +33,13 @@ export { platformFromUserAgent, SHARE_PAGE_CSP };
  */
 
 const MUSIC_TYPES = new Set<MusicType>(["track", "album", "playlist"]);
-/** The preview image's cache policy, for a card and a denial alike. */
-export const OG_CACHE_CONTROL = "public, max-age=3600";
+/** How long browsers and link previews may keep an answer, in seconds. */
+const PAGE_MAX_AGE = 300;
+/** One that says "not available": as long as a relay lookup that found nothing
+ *  is remembered, so a link opened too early works a minute later. */
+const UNAVAILABLE_MAX_AGE = 60;
+/** The preview image, a card and a denial alike. */
+const OG_MAX_AGE = 3600;
 const HEX64 = /^[0-9a-f]{64}$/;
 const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -61,19 +68,37 @@ async function pageFor(request: FastifyRequest, target: ShareTarget | null): Pro
     return await buildPage(target);
   } catch (err) {
     request.log.warn({ err }, "share page lookup failed");
+    noteStopgap();
     return UNAVAILABLE;
   }
 }
 
+/**
+ * Call before an answer is built. The function it returns gives the seconds the
+ * answer may be cached for: `seconds`, or 0 when something had to be left out
+ * because it couldn't be looked up (lib/stopgap.ts). Also 0 while relay lookups
+ * are being turned away, whether or not this answer needed one: a page refused
+ * without a lookup must not stand out by its header.
+ */
+function cacheTime(): (seconds: number) => number {
+  const before = stopgapsGiven();
+  const busy = relaysBusy();
+  return (seconds) => (busy || relaysBusy() || stopgapsGiven() !== before ? 0 : seconds);
+}
+
+const cacheControl = (seconds: number): string => (seconds > 0 ? `public, max-age=${seconds}` : "no-store");
+const maxAgeOf = (page: Page): number => (page.type === "unavailable" ? UNAVAILABLE_MAX_AGE : PAGE_MAX_AGE);
+
 async function sendPage(request: FastifyRequest, reply: FastifyReply, target: ShareTarget | null) {
   const site = siteFor(request);
   const platform = platformFromUserAgent(request.headers["user-agent"]);
+  const cacheFor = cacheTime();
   const page = await pageFor(request, target);
   const html = page.type === "unavailable" ? renderUnavailable(site, platform) : renderPage(page, site, platform);
   return reply
     .header("Content-Type", "text/html; charset=utf-8")
     .header("Content-Security-Policy", SHARE_PAGE_CSP)
-    .header("Cache-Control", "public, max-age=300")
+    .header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))))
     .header("Vary", "User-Agent")
     .send(html);
 }
@@ -84,8 +109,8 @@ function entityTarget(raw: string, path: string, hexAs: "event" | "profile" = "e
   return ref ? { type: "entity", ref, path } : null;
 }
 
-function spaceTarget(rest: string, query: Record<string, unknown>, path: string): ShareTarget | null {
-  const parts = rest.split("/").filter(Boolean);
+/** `parts` are the segments after /space/, decoded. */
+function spaceTarget(parts: string[], query: Record<string, unknown>, path: string): ShareTarget | null {
   const spaceId = parts[0] ?? "";
   if (!SPACE_ID.test(spaceId)) return null;
   let channelId: string | null = null;
@@ -107,35 +132,38 @@ function spaceTarget(rest: string, query: Record<string, unknown>, path: string)
  * page URL, and the embed route. Same shapes the edge routes to the pages.
  */
 export function targetForPath(rawPath: string, query: URLSearchParams = new URLSearchParams()): ShareTarget | null {
-  let path: string;
+  // Split as typed, then decode each segment once: a slug can hold an escaped
+  // slash, `?` or `#`. The page's own path keeps the segments as typed.
+  const typed = rawPath.split("/").filter(Boolean);
+  let parts: string[];
   try {
-    path = decodeURI(rawPath);
+    parts = typed.map((segment) => decodeURIComponent(segment));
   } catch {
     return null;
   }
-  const parts = path.split("/").filter(Boolean);
   if (parts.length === 0) return null;
+  const path = `/${typed.join("/")}`;
   const [head, ...rest] = parts;
-  if (parts.length === 1) return entityTarget(head, `/${head}`);
+  if (parts.length === 1) return entityTarget(head, path);
   switch (head) {
     case "e":
-      return rest.length === 1 ? entityTarget(rest[0], `/${rest[0]}`) : null;
+      return rest.length === 1 ? entityTarget(rest[0], `/${typed[1]}`) : null;
     case "note":
     case "article":
-      return rest.length === 1 ? entityTarget(rest[0], `/${head}/${rest[0]}`) : null;
+      return rest.length === 1 ? entityTarget(rest[0], path) : null;
     case "profile":
       if (rest.length !== 1 || !HEX64.test(rest[0])) return null;
       return { type: "profile", pubkey: rest[0], section: query.get("section") === "music" ? "music" : null };
     case "music": {
-      const [type, pubkey, ...slug] = rest;
-      if (!MUSIC_TYPES.has(type as MusicType) || !HEX64.test(pubkey ?? "") || slug.length !== 1) return null;
-      return { type: "music", musicType: type as MusicType, pubkey, slug: slug[0] };
+      const [type, pubkey, slug] = rest;
+      if (rest.length !== 3 || !MUSIC_TYPES.has(type as MusicType) || !HEX64.test(pubkey)) return null;
+      return { type: "music", musicType: type as MusicType, pubkey, slug };
     }
     case "space":
-      return spaceTarget(rest.join("/"), Object.fromEntries(query), `/space/${rest.join("/")}`);
+      return spaceTarget(rest, Object.fromEntries(query), path);
     case "invite":
-      if (rest.length < 1 || rest.length > 2) return null;
-      return { type: "invite", code: rest[0], spaceId: rest[1] ?? null, path: `/invite/${rest.join("/")}` };
+      if (rest.length > 2) return null;
+      return { type: "invite", code: rest[0], spaceId: rest[1] ?? null, path };
     default:
       return null;
   }
@@ -201,7 +229,11 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     "/space/*",
     limited,
     async (request, reply) =>
-      sendPage(request, reply, spaceTarget(request.params["*"], request.query ?? {}, pathOf(request.url))),
+      sendPage(
+        request,
+        reply,
+        spaceTarget(request.params["*"].split("/").filter(Boolean), request.query ?? {}, pathOf(request.url)),
+      ),
   );
 
   // GET /invite/<code>[/<spaceId>] — the space an invite opens.
@@ -258,11 +290,12 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     } else if (name) {
       target = entityTarget(name, `/${name}`);
     }
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
     const png = await renderOgImage(page, siteFor(request).brand);
     return reply
       .header("Content-Type", "image/png")
-      .header("Cache-Control", OG_CACHE_CONTROL)
+      .header("Cache-Control", cacheControl(cacheFor(OG_MAX_AGE)))
       .header("Content-Security-Policy", "default-src 'none'")
       .send(png);
   });
@@ -273,12 +306,13 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
     const site = siteFor(request);
     const raw = oneSegment(request.params["*"]);
     const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
     reply.removeHeader("X-Frame-Options");
     return reply
       .header("Content-Type", "text/html; charset=utf-8")
       .header("Content-Security-Policy", SHARE_EMBED_CSP)
-      .header("Cache-Control", "public, max-age=300")
+      .header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))))
       .send(renderEmbed(page, site));
   });
 
@@ -303,7 +337,9 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
       if (!site || !target || (target.type !== "entity" && target.type !== "music" && target.type !== "profile")) {
         return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       }
+      const cacheFor = cacheTime();
       const page = await pageFor(request, target);
+      const maxAge = cacheFor(maxAgeOf(page));
       const entity = page.type === "unavailable" ? embedEntityOf(target) : (page as { entity: string | null }).entity;
       if (!entity) return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
       const maxwidth = Number(request.query.maxwidth);
@@ -317,7 +353,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
           : page.type === "profile"
             ? page.author
             : (page as { author: { name: string; pubkey: string } }).author;
-      return reply.header("Cache-Control", "public, max-age=300").send({
+      return reply.header("Cache-Control", cacheControl(maxAge)).send({
         version: "1.0",
         type: "rich",
         provider_name: site.name,
@@ -327,7 +363,7 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
         html: `<iframe src="${src}" width="${width}" height="${height}" style="border:0;max-width:100%" loading="lazy" title="${title.replace(/[&<>"']/g, "")}"></iframe>`,
         width,
         height,
-        cache_age: 300,
+        cache_age: maxAge,
       });
     },
   );
@@ -337,11 +373,11 @@ export const linkPreviewRoutes: FastifyPluginAsync = async (server) => {
   server.get<{ Params: { "*": string } }>("/public/events/*", limited, async (request, reply) => {
     const raw = oneSegment(request.params["*"]);
     const target = raw ? entityTarget(raw, `/${raw}`) : null;
+    const cacheFor = cacheTime();
     const page = await pageFor(request, target);
-    if (page.type === "unavailable") {
-      return reply.status(404).header("Cache-Control", "public, max-age=60").send({ error: "Not found", code: "NOT_FOUND" });
-    }
-    return reply.header("Cache-Control", "public, max-age=300").send({ data: pageJson(page, sootSite()) });
+    reply.header("Cache-Control", cacheControl(cacheFor(maxAgeOf(page))));
+    if (page.type === "unavailable") return reply.status(404).send({ error: "Not found", code: "NOT_FOUND" });
+    return reply.send({ data: pageJson(page, sootSite()) });
   });
 };
 

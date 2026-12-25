@@ -59,10 +59,10 @@ export function VoiceStatusBar() {
         title="Click to view channel"
       >
         <div className="text-xs font-semibold text-green-400">{statusLabel}</div>
-        <div className="text-[10px] text-green-400/70 truncate">
+        <div className="text-[10px] text-green-400/70 light:text-green-400 truncate">
           {channelLabel}
           {others > 0 && (
-            <span className="text-green-400/50"> — {others + 1} in channel</span>
+            <span className="text-green-400/50 light:text-green-400"> — {others + 1} in channel</span>
           )}
         </div>
       </button>

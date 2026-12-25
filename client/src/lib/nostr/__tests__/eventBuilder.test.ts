@@ -11,9 +11,6 @@ import {
   buildDeletionEvent,
   buildModDeletionEvent,
   buildChatEditEvent,
-  buildMuteListEvent,
-  buildRelayListEvent,
-  buildDMRelayListEvent,
   buildPollEvent,
   buildPollVote,
   gifAttachment,
@@ -439,57 +436,6 @@ describe("buildChatEditEvent", () => {
   it("includes channel tag when provided", () => {
     const ev = buildChatEditEvent(PK, "group1", "orig-evt", "edit", "ch-1");
     expect(ev.tags).toContainEqual(["channel", "ch-1"]);
-  });
-});
-
-// ─── buildMuteListEvent ──────────────────────────────────
-
-describe("buildMuteListEvent", () => {
-  it("builds a kind:10000 event with correct tag types", () => {
-    const ev = buildMuteListEvent(PK, [
-      { type: "pubkey", value: PK2 },
-      { type: "tag", value: "nsfw" },
-      { type: "word", value: "spam" },
-      { type: "event", value: "evt1" },
-    ]);
-    expect(ev.kind).toBe(10000);
-    expect(ev.tags).toEqual([
-      ["p", PK2],
-      ["t", "nsfw"],
-      ["word", "spam"],
-      ["e", "evt1"],
-    ]);
-  });
-});
-
-// ─── buildRelayListEvent ─────────────────────────────────
-
-describe("buildRelayListEvent", () => {
-  it("builds a kind:10002 event with r-tags", () => {
-    const ev = buildRelayListEvent(PK, [
-      { url: "wss://relay1.com", mode: "read+write" },
-      { url: "wss://relay2.com", mode: "read" },
-      { url: "wss://relay3.com", mode: "write" },
-    ]);
-    expect(ev.kind).toBe(10002);
-    expect(ev.tags).toEqual([
-      ["r", "wss://relay1.com"],
-      ["r", "wss://relay2.com", "read"],
-      ["r", "wss://relay3.com", "write"],
-    ]);
-  });
-});
-
-// ─── buildDMRelayListEvent ───────────────────────────────
-
-describe("buildDMRelayListEvent", () => {
-  it("builds a kind:10050 event with relay tags", () => {
-    const ev = buildDMRelayListEvent(PK, ["wss://dm1.com", "wss://dm2.com"]);
-    expect(ev.kind).toBe(10050);
-    expect(ev.tags).toEqual([
-      ["relay", "wss://dm1.com"],
-      ["relay", "wss://dm2.com"],
-    ]);
   });
 });
 

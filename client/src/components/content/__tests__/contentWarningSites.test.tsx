@@ -26,6 +26,12 @@ vi.mock("@/components/content/useEmbeddedEvent", () => ({
   useEmbeddedEvent: () => ({ event: fixture.event, status: "ready", loading: false }),
 }));
 vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: () => {} }) }));
+/** What the relays say when they are asked for statuses. */
+const statuses = vi.hoisted(() => [] as NostrEvent[]);
+vi.mock("@/lib/nostr/relayFetch", () => ({
+  fetchPage: async () => ({ events: statuses, answered: 1, complete: true }),
+}));
+vi.mock("@/lib/nostr/verifyWorkerBridge", () => ({ verifyBridge: { verify: async () => true } }));
 vi.mock("@/features/spaces/spaceSelectors", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/features/spaces/spaceSelectors")>()),
   selectSpaceMediaEvents: () => fixture.media,
@@ -59,6 +65,7 @@ import { MediaFeed } from "@/features/spaces/MediaFeed";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
+import { UserStatusView } from "@/features/status/UserStatusView";
 import { addEvent, indexChatMessage, indexEditedMessage, indexReel, indexReply } from "@/store/slices/eventsSlice";
 
 const HOST = "secret.example";
@@ -203,7 +210,7 @@ describe("content warning at each call site", () => {
 
   it("reply under a note in a feed", () => {
     const root = plain();
-    renderWithProviders(<ThreadView eventId={root.id} expanded onToggle={() => {}} />, { store: thread(root) });
+    renderWithProviders(<ThreadView note={root} expanded onToggle={() => {}} />, { store: thread(root) });
     expectCovered();
   });
 
@@ -317,6 +324,15 @@ describe("content warning at each call site", () => {
     const reply: NostrEvent = { ...flagged(9, [], "me too"), tags: [["q", target.id]] };
     renderWithProviders(<ChatMessage event={reply} displayContent="me too" {...chat} />, { store });
     expect(screen.getByText("Content warning: spoilers")).toBeTruthy();
+    expect(leaks()).toEqual([]);
+  });
+
+  it("a status is left out: its one line has no room for a cover", async () => {
+    const covered = { ...flagged(30315, [["d", "general"]]), sig: "0".repeat(128) };
+    const open = { ...covered, id: "f".repeat(64), pubkey: "cd".repeat(32), tags: [["d", "general"]], content: "a fine status" };
+    statuses.push(covered, open);
+    renderWithProviders(<>{statuses.map(({ pubkey }) => <UserStatusView key={pubkey} pubkey={pubkey} on="card" />)}</>);
+    expect(await screen.findByText("a fine status")).toBeTruthy();
     expect(leaks()).toEqual([]);
   });
 });

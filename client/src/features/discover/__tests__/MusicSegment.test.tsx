@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { screen, waitFor, act, fireEvent } from "@testing-library/react";
+import { screen, waitFor, act, fireEvent, within } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 
 const mockNavigate = vi.fn();
@@ -62,10 +62,18 @@ function trackEvent(d: string, title: string, over: { created_at?: number; tags?
       ["d", d],
       ["title", title],
       ["artist", "Some Artist"],
-      ["imeta", "url https://x/a.mp3", "m audio/mpeg"],
+      ["imeta", "url https://x.example/a.mp3", "m audio/mpeg"],
       ...(over.tags ?? []),
     ],
   };
+}
+
+/** The names of the tracks on one wall, in the order shown. */
+function wall(heading: string): string[] {
+  const section = screen.getByRole("heading", { name: heading }).closest("section")!;
+  return within(section)
+    .getAllByRole("button", { name: /^Play / })
+    .map((b) => b.getAttribute("aria-label")!.replace("Play ", ""));
 }
 
 describe("MusicSegment", () => {
@@ -108,6 +116,35 @@ describe("MusicSegment", () => {
     expect(screen.getByTestId("sort-disclosure")).toHaveTextContent(
       "Recent — not enough signal for trending yet",
     );
+  });
+
+  it("keeps the server's order under Trending, and the releases nobody engaged with under Recent", async () => {
+    const old = trackEvent("old", "Old Favourite", { created_at: NOW - 60 * 86_400 });
+    const warm = trackEvent("warm", "Warm Track", { created_at: NOW - 2 * 86_400 });
+    const filler = trackEvent("filler", "Filler", { created_at: NOW - 3600 });
+    mockBrowse.mockImplementation(async ({ sort }) => ({
+      data:
+        sort === "trending"
+          ? { tracks: [old, warm, filler], total: 3, engaged: 2 }
+          : { tracks: [filler, warm], total: 2, engaged: 0 },
+    }));
+    renderWithProviders(<MusicSegment query="" />);
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Trending" })).toBeInTheDocument());
+    expect(wall("Trending")).toEqual(["Old Favourite", "Warm Track"]);
+    expect(wall("Recent")).toEqual(["Filler"]); // Warm Track is above already
+    expect(screen.queryByTestId("sort-disclosure")).not.toBeInTheDocument();
+    // Each wall plays its own list.
+    fireEvent.click(screen.getByRole("button", { name: "Play Warm Track" }));
+    expect(playQueue).toHaveBeenCalledWith([`31683:${PK}:old`, `31683:${PK}:warm`], 1);
+  });
+
+  it("has no Trending wall while the server's list holds only new releases", async () => {
+    const fresh = trackEvent("t1", "New Track");
+    mockBrowse.mockResolvedValue({ data: { tracks: [fresh], total: 1, engaged: 0 } });
+    renderWithProviders(<MusicSegment query="" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Play New Track" })).toBeInTheDocument());
+    expect(screen.queryByRole("heading", { name: "Trending" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("sort-disclosure")).toHaveTextContent("Recent — not enough signal for trending yet");
   });
 
   it("prints age-only why-lines and never a play count", async () => {
@@ -205,6 +242,30 @@ describe("MusicSegment", () => {
     await waitFor(() => expect(playQueue).toHaveBeenCalledWith([`31683:${PK}:hit`], 0));
     expect(mockResolve).toHaveBeenCalledWith("track", PK, "hit");
     expect(processIncomingEvent).toHaveBeenCalledWith(expect.objectContaining({ id: "hit-id" }), "search");
+  });
+
+  it("search: narrows to tracks or albums, which the server answers as one list", async () => {
+    mockBrowse.mockResolvedValue({ data: { tracks: [], total: 0 } });
+    const hit = (kind: number, title: string) => ({ id: title, addressable_id: `${kind}:${PK}:${title}`, title, artist: "A", genre: "", image_url: "", hashtags: [], pubkey: PK, created_at: NOW });
+    mockApi.mockImplementation(async (path) => ({
+      data: path.includes("type=album")
+        ? [hit(33123, "Hit Album")]
+        : path.includes("type=track")
+          ? [hit(31683, "Hit Track")]
+          : { tracks: [hit(31683, "Hit Track")], albums: [hit(33123, "Hit Album")] },
+    }));
+    renderWithProviders(<MusicSegment query="hit" />);
+    await waitFor(() => expect(screen.getByText("Hit Track")).toBeInTheDocument());
+    expect(screen.getByText("Hit Album")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Albums" }));
+    await waitFor(() => expect(screen.queryByText("Hit Track")).not.toBeInTheDocument());
+    expect(mockApi).toHaveBeenLastCalledWith("/search/music?q=hit&limit=20&type=album", { auth: false });
+    expect(screen.getByText("ALBUM")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Tracks" }));
+    await waitFor(() => expect(screen.getByText("TRACK")).toBeInTheDocument());
+    expect(screen.queryByText("Hit Album")).not.toBeInTheDocument();
   });
 
   it("says so when a search hit cannot be resolved", async () => {

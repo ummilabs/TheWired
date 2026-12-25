@@ -179,7 +179,7 @@ export interface DMMediaKeyEnvelope {
   ts: number;
 }
 
-/** Largest |now − ts| a media-key envelope is accepted with (clock skew +
+/** Largest |arrival − ts| a media-key envelope is accepted with (clock skew +
  *  relay latency). Wider than the wrap's 45 s lifetime on purpose: receivers
  *  judge the wrap's expiry at arrival with a 60 s clock-skew allowance
  *  (DM_WIRE_CONTRACT §5), and this check must not be the tighter of the two. */

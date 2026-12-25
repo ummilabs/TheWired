@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, useState, useMemo } from "react";
+import { useStore } from "react-redux";
 import { useProfile } from "@/features/profile/useProfile";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useUserPopover } from "@/features/profile/UserPopoverContext";
 import { Avatar } from "@/components/ui/Avatar";
 import { DMMessage } from "./DMMessage";
@@ -18,12 +20,14 @@ import { useFriends } from "./useFriends";
 import { expireTyping } from "@/store/slices/dmSlice";
 import { Users } from "lucide-react";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
+import { useRetainedState } from "@/hooks/useRetainedState";
+import type { RootState } from "@/store";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { markConversationRead, clearDMUnreadDivider } from "@/store/slices/dmSlice";
 import type { DMMessage as DMMessageType } from "@/store/slices/dmSlice";
 import { markDMNotificationsRead } from "@/store/slices/notificationSlice";
 import { getDisplayName } from "./dmUtils";
-import { ArrowLeft, ChevronDown, Phone, Video, X, Pencil, ArrowDown, Reply, Search, Zap } from "lucide-react";
+import { AlertCircle, ArrowLeft, ChevronDown, Phone, Video, X, Pencil, ArrowDown, Reply, Search, Zap } from "lucide-react";
 import { useCall } from "@/features/calling/useCall";
 import { useZap } from "@/features/wallet/WalletProvider";
 import { SearchPanel } from "@/features/search/SearchPanel";
@@ -86,9 +90,14 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const listRef = useRef<VirtualMessageListHandle>(null);
   const [showScrollButton, setShowScrollButton] = useState(false);
 
+  // One view shows every conversation in turn. What is being written, attached,
+  // answered or edited belongs to the person it was started for, and waits there.
+  const conversation = `dm:${partnerPubkey}`;
+
   // File upload — owned here so dropZoneRef covers the entire DM view.
   // DM attachments are AES-GCM encrypted before upload (kind 15).
-  const upload = useFileUpload({ context: { kind: "dm" }, encrypt: true });
+  const upload = useFileUpload({ context: { kind: "dm" }, encrypt: true, scope: conversation });
+  const { restoreAttachments } = upload;
   const contact = useAppSelector((s) => s.dm.contacts.find((c) => c.pubkey === partnerPubkey));
   const isRoom = !!contact?.isRoom;
   const friends = useFriends();
@@ -172,8 +181,9 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   const displayName = getDisplayName(profile, partnerPubkey);
   const { startCall, isInCall } = useCall();
   const { openZap } = useZap();
-  const [editingMessage, setEditingMessage] = useState<DMMessageType | null>(null);
-  const [replyTo, setReplyTo] = useState<DMMessageType | null>(null);
+  const [editingMessage, setEditingMessage] = useRetainedState<DMMessageType | null>(`editing:${conversation}`, null);
+  const [replyTo, setReplyTo] = useRetainedState<DMMessageType | null>(`reply:${conversation}`, null);
+  const [sendError, setSendError] = useRetainedState<string | null>(`error:${conversation}`, null);
 
   const [searchOpen, setSearchOpen] = useState(false);
 
@@ -254,45 +264,63 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
   // The divider's row unmounts when scrolled away, so the list keeps its clock.
   const dividerRemainingMs = useUnreadDividerFade(dividerWrapId !== null, partnerPubkey, handleDividerFaded);
 
+  const store = useStore<RootState>();
   const handleSend = useCallback(
-    async (content: string, emojiTags?: string[][], encrypted?: UploadedAttachment[]) => {
+    async (content: string, emojiTags?: string[][], encrypted: UploadedAttachment[] = []) => {
+      // Every part goes out from the account that wrote the message. The rest
+      // from another one would tell its reader that both are the same person.
+      const send = <T,>(part: () => Promise<T>) => {
+        if (store.getState().identity.pubkey !== myPubkey) throw new Error("Another account was opened.");
+        return part();
+      };
+      // Reply anchor = the target's rumorId (shared by both parties); wrapId
+      // only for legacy rows that never stored one.
+      const reply = replyTo ? { wrapId: replyTo.wrapId, rumorId: replyTo.rumorId } : undefined;
+      setReplyTo(null);
+      setSendError(null);
+      // What has not gone out yet, and so goes back into the composer on a failure.
+      let text = content;
+      let files = encrypted;
       try {
-        // Reply anchor = the target's rumorId (shared by both parties); wrapId
-        // only for legacy rows that never stored one.
-        const reply = replyTo ? { wrapId: replyTo.wrapId, rumorId: replyTo.rumorId } : undefined;
-        if (encrypted && encrypted.length > 0) {
-          // kind-15 file messages; the text (if any) rides as a caption reply
-          // to the first one.
-          for (let i = 0; i < encrypted.length; i++) {
-            const meta = encrypted[i].dmFile!;
-            await sendDMFile(partnerPubkey, meta, { caption: i === 0 ? content : undefined, replyTo: reply });
-          }
-        } else {
-          await sendDM(partnerPubkey, content, reply, emojiTags);
+        if (files.length === 0) await send(() => sendDM(partnerPubkey, text, reply, emojiTags));
+        // kind-15 file messages; the text (if any) goes as a reply to the first one.
+        while (files.length > 0) {
+          const file = await send(() => sendDMFile(partnerPubkey, files[0].dmFile!, { replyTo: reply }));
+          files = files.slice(1);
+          if (text) await send(() => sendDM(partnerPubkey, text, file, emojiTags));
+          text = "";
         }
-        setReplyTo(null);
         // Scroll to bottom after sending
         requestAnimationFrame(() => {
           listRef.current?.scrollToBottom();
         });
       } catch (err) {
         console.error("Failed to send DM:", err);
+        const what = files.length < encrypted.length ? "Only a part was sent. The rest" : "Message not sent. It";
+        setSendError(`${what} is back in the message box. ${err instanceof Error ? err.message : ""}`);
+        // One text cannot answer two messages: then it answers none.
+        setReplyTo((now) => (now && replyTo && now.wrapId !== replyTo.wrapId ? null : (now ?? replyTo)));
+        restoreAttachments(files);
+        if (text) throw err;
       }
     },
-    [partnerPubkey, replyTo],
+    [store, myPubkey, partnerPubkey, replyTo, setReplyTo, setSendError, restoreAttachments],
   );
 
   const handleEditSubmit = useCallback(
     async (message: DMMessageType, newContent: string) => {
+      setEditingMessage(null);
+      setSendError(null);
       try {
         const rumorId = message.rumorId ?? message.wrapId;
         await editDM(partnerPubkey, rumorId, newContent, message.createdAt);
-        setEditingMessage(null);
       } catch (err) {
         console.error("Failed to edit DM:", err);
+        setSendError(`Edit not saved. ${err instanceof Error ? err.message : ""}`);
+        setEditingMessage((now) => now ?? message);
       }
     },
-    [partnerPubkey],
+    [partnerPubkey, setEditingMessage, setSendError],
   );
 
   const handleDeleteForEveryone = useCallback(
@@ -384,7 +412,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
             isGrouped={isGrouped}
             isRoom={isRoom}
             senderIsFriend={friendSet.has(msg.senderPubkey)}
-            onEdit={setEditingMessage}
+            // A copy: each edit is a new one, also of the same message again.
+            onEdit={(m) => setEditingMessage({ ...m })}
             onDeleteForEveryone={handleDeleteForEveryone}
             onReply={(m) => { setReplyTo(m); setEditingMessage(null); }}
             onReact={handleReact}
@@ -409,6 +438,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
       handleRetryChange,
       messages,
       scrollToMessage,
+      setEditingMessage,
+      setReplyTo,
     ],
   );
 
@@ -461,7 +492,12 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
           ) : isRoom ? (
             <div className="text-xs text-muted truncate">{contact?.participants?.length ?? 0} participants · encrypted room</div>
           ) : (
-            profile?.nip05 && <div className="truncate text-[11px] leading-tight text-muted">{profile.nip05}</div>
+            // One line, and nothing of an address that is too long for it: what
+            // does not fit goes to the next line, out of sight. Cut off, it
+            // would lose the end of its domain.
+            <div className="flex h-4 flex-wrap content-start overflow-hidden before:h-4 before:content-[''] empty:hidden">
+              <Nip05Handle pubkey={partnerPubkey} nip05={profile?.nip05} className="text-[11px] leading-4" />
+            </div>
           )}
         </div>
         <div className="flex items-center gap-1">
@@ -569,6 +605,16 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         </button>
       )}
 
+      {sendError && (
+        <div role="alert" className="flex items-center gap-2 border-t border-border px-4 py-2 text-xs text-red-400">
+          <AlertCircle size={14} className="shrink-0" />
+          <span className="flex-1">{sendError}</span>
+          <button onClick={() => setSendError(null)} className="text-muted hover:text-soft">
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Reply indicator */}
       {replyTo && !editingMessage && (
         <div className="flex items-center gap-2 border-t border-border bg-panel px-4 py-2">
@@ -611,6 +657,8 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
 
       {/* Input */}
       <DMInput
+        key={conversation}
+        conversation={conversation}
         onSend={handleSend}
         onTyping={() => void sendTyping(partnerPubkey)}
         attachments={upload.attachments}

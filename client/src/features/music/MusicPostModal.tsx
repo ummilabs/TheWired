@@ -20,6 +20,7 @@ import { signAndPublish } from "@/lib/nostr/publish";
 import { registerGifShare } from "@/lib/api/gif";
 import { gifAttachment, type AttachmentMeta } from "@/lib/nostr/eventBuilder";
 import type { MusicVisibility } from "@/types/music";
+import { CoverImage } from "./CoverImage";
 import type { GifItem } from "@/types/emoji";
 import type { EmojiSelectResult } from "@/components/chat/EmojiPicker";
 
@@ -287,11 +288,6 @@ function MusicPostModalInner({ open, onClose, target }: MusicPostModalProps) {
   }, [pubkey, originalEvent, reposting, gated, onClose, clearAttachments]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker) {
@@ -325,7 +321,7 @@ function MusicPostModalInner({ open, onClose, target }: MusicPostModalProps) {
         {/* Target preview */}
         <div className="flex items-center gap-3 border-b border-border/30 px-4 py-3">
           {target.imageUrl ? (
-            <img
+            <CoverImage
               src={target.imageUrl}
               alt={target.title}
               className="h-12 w-12 rounded-lg object-cover"
@@ -385,8 +381,7 @@ function MusicPostModalInner({ open, onClose, target }: MusicPostModalProps) {
                 updateAutocompleteState(e.target.value, e.target.selectionStart);
               }}
               onKeyDown={handleKeyDown}
-              onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-              onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+              onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
               onPaste={handlePaste}
               placeholder={`Say something about this ${kindLabel.toLowerCase()}...`}
               rows={3}

@@ -773,20 +773,6 @@ describe("relayManager — user-initiated requests get through a saturated cap",
     const page = relayManager.subscribe({ filters: [{ kinds: [1], limit: 30 }], onEvent: noop, priority: "page" });
     expect(relayManager.getSubscriptionDelivery(page)).toEqual({ relays: 0, sent: 0, sentUrls: [] });
   });
-
-  it("waitForReadRelay: true at once when connected, true when one connects in time, false otherwise", async () => {
-    const none = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(1000);
-    await expect(none).resolves.toBe(false);
-
-    relayManager.connect(HOST);
-    const later = relayManager.waitForReadRelay(1000);
-    vi.advanceTimersByTime(300);
-    lastSocket(HOST).open();
-    await expect(later).resolves.toBe(true);
-
-    await expect(relayManager.waitForReadRelay(1000)).resolves.toBe(true);
-  });
 });
 
 describe("relayManager — the app relay is left alone (sticky-contract regressions)", () => {
@@ -874,10 +860,10 @@ describe("relayManager — the app relay is left alone (sticky-contract regressi
     expect(app.readyState).toBe(MockWebSocket.OPEN);
   });
 
-  it("reconcile, pruning and repeated connect() calls still never recreate it", () => {
+  it("reconcile and repeated connect() calls still never recreate it", () => {
     const { app, subs } = session();
-    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }], { pruneBootstrap: true });
-    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }], { pruneBootstrap: true });
+    relayManager.reconcileUserRelays([{ url: "wss://mine.example", mode: "read+write" }]);
+    relayManager.reconcileUserRelays([{ url: APP_RELAY, mode: "read" }]);
     for (let i = 0; i < 10; i++) relayManager.connect(APP_RELAY, "read+write");
     relayManager.pinRelay(APP_RELAY);
     vi.advanceTimersByTime(5000);
@@ -904,16 +890,13 @@ describe("relayManager — account-switch redial (teardown, then everything at o
   function relogin() {
     relayManager.disconnectAll();
     relayManager.connectToBootstrap();
-    relayManager.reconcileUserRelays(
-      [
-        { url: "wss://read-a.example", mode: "read" },
-        { url: "wss://mine-1.example", mode: "read+write" },
-        { url: "wss://read-b.example", mode: "read" },
-        { url: "wss://mine-2.example", mode: "write" },
-        { url: "wss://mine-3.example", mode: "read+write" },
-      ],
-      { pruneBootstrap: false },
-    );
+    relayManager.reconcileUserRelays([
+      { url: "wss://read-a.example", mode: "read" },
+      { url: "wss://mine-1.example", mode: "read+write" },
+      { url: "wss://read-b.example", mode: "read" },
+      { url: "wss://mine-2.example", mode: "write" },
+      { url: "wss://mine-3.example", mode: "read+write" },
+    ]);
     // Outbox targets of whatever profile was on screen.
     relayManager.subscribe({
       filters: [{ kinds: [1], authors: ["a"] }],

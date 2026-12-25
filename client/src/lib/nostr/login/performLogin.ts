@@ -7,7 +7,7 @@ import {
 import type { SignerType } from "../../../store/slices/identitySlice";
 import { relayManager } from "../relayManager";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { saveUserState } from "../../db/userStateStore";
+import { getUserState, saveUserState } from "../../db/userStateStore";
 import { getProfile } from "../../db/profileStore";
 import { loadEnabledFeatures } from "../../../features/settings/featuresPersistence";
 import { setEnabledFeatures } from "../../../store/slices/featuresSlice";
@@ -17,6 +17,7 @@ import {
   startMusicLibrarySync,
 } from "../../../features/music/librarySync";
 import { BOOTSTRAP_RELAYS, PROFILE_RELAYS } from "../constants";
+import { withoutTurnedOff } from "../relayList";
 import { loadDMState, startDMPersistence } from "../../../features/dm/dmPersistence";
 import { loadDMReadState, startDMReadStateSync } from "../../../features/dm/dmReadState";
 import { loadFriendRequestState, startFriendRequestPersistence } from "../friendRequestPersistence";
@@ -120,17 +121,17 @@ export async function performLogin(
   // event (NIP-29 chat) on both query and broadcast paths.
   relayManager.replayAuth();
 
-  // Step 5 (5–5e): cached relay, DM relay, follow, pin and mute lists
-  await hydrateCachedUserLists();
+  // Step 5 (5–5f): cached relay, DM relay, follow, pin and mute lists
+  await hydrateCachedUserLists(pubkey);
 
   // Step 6: relay list (kind:10002)
   subscribeRelayList(pubkey);
 
   // Step 6b: DM relay list (kind:10050)
-  subscribeDMRelayList(pubkey, signerType);
+  subscribeDMRelayList(pubkey);
 
   // Step 7: Subscribe for user metadata from bootstrap relays
-  subscribeUserData(pubkey, BOOTSTRAP_RELAYS);
+  subscribeUserData(pubkey, withoutTurnedOff(BOOTSTRAP_RELAYS));
 
   // Step 7-a: Also fetch our OWN kind:0 from the profile indexers. subscribeUserData
   // bundles kinds 0/3/10000/10003, which makes relayManager strip the indexer-only
@@ -177,7 +178,6 @@ export async function performLogin(
 
   // Step 7e-b: Load persisted deleted message IDs from IndexedDB
   {
-    const { getUserState } = await import("../../db/userStateStore");
     const { restoreDeletedMessageIds } = await import("../../../store/slices/eventsSlice");
     const deletedIds = await getUserState<Record<string, true>>("deletedMessageIds");
     if (deletedIds) {
@@ -247,6 +247,19 @@ export async function performLogin(
     }
   } catch {
     // The chunk failed to load: the bell still gets everything else.
+  }
+
+  // Step 7j: the "listening to" status, which nobody loads who has not turned
+  // it on (LISTENING_KEY).
+  try {
+    if (await getUserState("listening_status")) {
+      const { startListening } = await import("../../../features/status/listening");
+      if (store.getState().identity.pubkey === pubkey) {
+        startListener("listening", () => startListening(pubkey));
+      }
+    }
+  } catch {
+    // The chunk failed to load: nothing is said until the next login.
   }
 
   // Step 8: Persist multi-account session

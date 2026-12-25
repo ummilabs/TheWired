@@ -12,6 +12,7 @@ vi.mock("../AIModelPicker", () => ({ AIModelPicker: () => null }));
 
 import { store } from "@/store";
 import { setActiveConversation, setConversations, selectConversationsSorted } from "@/store/slices/aiSlice";
+import { login } from "@/store/slices/identitySlice";
 import { getConversationsForAccount, putConversation, putMessage } from "@/lib/db/aiConversationStore";
 import { getDB } from "@/lib/db/database";
 import { AIChatView } from "../AIChatView";
@@ -40,6 +41,7 @@ beforeEach(async () => {
   const db = await getDB();
   await db.clear("aiConversations");
   await db.clear("aiMessages");
+  store.dispatch(login({ pubkey: "me", signerType: "nip07" })); // only the account signed in gets its list
   store.dispatch(setActiveConversation(null));
   store.dispatch(setConversations([]));
 });

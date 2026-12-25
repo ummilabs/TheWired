@@ -45,8 +45,6 @@
     "@tiptap/react": "^2.27.3",
     "@tiptap/starter-kit": "^2.27.3",
     "clsx": "^2.1.1",
-    "date-fns": "^4.4.0",
-    "highlight.js": "^11.12.0",
     "hls.js": "^1.7.5",
     "idb": "^8.0.4",
     "livekit-client": "^2.26.3",
