@@ -29,7 +29,7 @@ import { loadOnboardingState } from "../../../features/onboarding/onboardingPers
 import { createLogger, shortKey } from "../../debug/logger";
 import { hydrateMediaPrefs, fetchMediaPrefs } from "../../media/mediaPrefs";
 import { ensureMediaGrant } from "../../media/mediaGrant";
-import { loginState, startListener } from "./state";
+import { loginState, runLogin, startListener } from "./state";
 import { createSessionSigner, saveNip46Connection, type Nip46Connection } from "./signerSession";
 import { wireRelayStatusBridge } from "./relayBridge";
 import { hydrateCachedUserLists, ownProfileAnswered, showKeptProfile, subscribeUserData, takeOwnProfile } from "./userData";
@@ -51,7 +51,17 @@ const startupLog = createLogger("startup");
  * @param knownPubkey - skip getPublicKey() call if we already know the pubkey
  *                      (avoids extra keychain reads on macOS)
  */
-export async function performLogin(
+export function performLogin(
+  signerTypeOverride?: "nip07" | "tauri" | "nip46",
+  knownPubkey?: string,
+  nip46Connect?: Nip46Connection,
+): Promise<void> {
+  return runLogin((isLeft) => logIn(isLeft, signerTypeOverride, knownPubkey, nip46Connect));
+}
+
+/** `isLeft`: the person has left the account again (see `runLogin`). */
+async function logIn(
+  isLeft: () => boolean,
   signerTypeOverride?: "nip07" | "tauri" | "nip46",
   knownPubkey?: string,
   nip46Connect?: Nip46Connection,
@@ -89,6 +99,7 @@ export async function performLogin(
   // Persist the bunker connection (ephemeral key + URI) so we can reconnect on restart.
   if (signerType === "nip46" && nip46Connect) {
     await saveNip46Connection(pubkey, nip46Connect);
+    if (isLeft()) return;
   }
 
   // Replay NIP-42 AUTH on any relay that connected (and challenged) before the
@@ -139,6 +150,7 @@ export async function performLogin(
 
   // Step 7b (continued): the joined spaces
   const savedSpaces = await loadAndReconcileSpaces();
+  if (isLeft()) return;
 
   // Step 7c + 7d: music events and the music library, from IndexedDB
   await hydrateMusicFromCache(pubkey);
@@ -160,6 +172,7 @@ export async function performLogin(
       store.dispatch(restoreDeletedMessageIds(deletedIds));
     }
   }
+  if (isLeft()) return;
 
   // Step 7f: Load persisted DMs from IndexedDB BEFORE subscribing to relays.
   // This populates processedWrapIds so relay echoes are deduped and
@@ -239,6 +252,7 @@ export async function performLogin(
   }
 
   // Step 8: Persist multi-account session
+  if (isLeft()) return;
   await persistSessionAccount(pubkey, storeSignerType);
 
   // Step 9: Check onboarding state and trigger wizard for new users

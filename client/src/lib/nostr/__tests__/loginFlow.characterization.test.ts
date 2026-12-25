@@ -28,7 +28,7 @@
  * I/O (IndexedDB, IPC, network) resolve on a later macrotask, as the real
  * ones do.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, onTestFinished, vi } from "vitest";
 
 // Node's macrotask scheduler (jsdom's DOM typings do not declare it).
 declare function setImmediate(callback: () => void): unknown;
@@ -2395,6 +2395,91 @@ describe("account switching", () => {
 // saved, and still lists the account whose key just went. Left there, that
 // account is what the next start tries to open, and it sits in the account
 // menu as an entry nothing can open.
+describe("leaving an account while its login is still going on", () => {
+  /** The app is on screen, and the login waits for the server's list of spaces.
+   *  One that starts later gets its list at once. */
+  async function loginInProgress() {
+    let goOn = () => {};
+    const answers = [new Promise<void>((resolve) => (goOn = resolve))];
+    const io = h.io;
+    const held = vi
+      .spyOn(h, "io")
+      .mockImplementation(() => (h.log[h.log.length - 1] === "fetchMySpaces()" && answers.pop()) || io());
+    onTestFinished(() => held.mockRestore());
+    const login = performLogin("nip07", ME);
+    await settle();
+    expect(store.getState().identity.pubkey).toBe(ME);
+    take();
+    return { login, goOn };
+  }
+
+  const saved = async () => {
+    const session = await getUserState<{ accounts: { pubkey: string }[]; activePubkey: string }>("session");
+    return session && { accounts: session.accounts.map((a) => a.pubkey), active: session.activePubkey };
+  };
+
+  it.each([
+    ["performLogout", () => performLogout()],
+    ["removeAccount", () => removeAccount(ME)],
+  ])("%s: the login finishes first, and nothing of it is left", async (_name, leave) => {
+    const { login, goOn } = await loginInProgress();
+    const leaving = leave();
+    await settle();
+    expect(take()).toEqual([]);
+    goOn();
+    await Promise.all([login, leaving]);
+    await settle();
+    expect(store.getState().identity.pubkey).toBeNull();
+    expect(await saved()).toBeUndefined();
+    const lines = take();
+    const started = lines.filter((l) => /^start\w+\(/.test(l)).map((l) => l.replace(/\(.*/, ""));
+    expect(started).toContain("startDMPersistence");
+    for (const name of started) expect(lines.some((l) => l.startsWith(`stop:${name}(`)), name).toBe(true);
+  });
+
+  it("one that hangs is waited for five seconds, and goes no further when it wakes up", async () => {
+    const { login, goOn } = await loginInProgress();
+    const leaving = performLogout();
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(store.getState().identity.pubkey).toBe(ME);
+    await vi.advanceTimersByTimeAsync(200);
+    await leaving;
+    expect(store.getState().identity.pubkey).toBeNull();
+    take();
+    goOn();
+    await login;
+    await settle();
+    expect(take().filter((l) => /^start|^saveUserState|subscribe/.test(l))).toEqual([]);
+    expect(await saved()).toBeUndefined();
+  });
+
+  it("somebody who adds another account keeps the first", async () => {
+    const { login, goOn } = await loginInProgress();
+    const adding = addStoredAccount(ALT);
+    await settle();
+    expect(take()).toEqual([]);
+    goOn();
+    await Promise.all([login, adding]);
+    await settle();
+    expect(await saved()).toEqual({ accounts: [ME, ALT], active: ALT });
+    expect(store.getState().identity.pubkey).toBe(ALT);
+  });
+
+  it("nor does a switch lose it from the list", async () => {
+    await saveUserState("session", { accounts: [{ pubkey: ALT, signerType: "tauri_keystore", addedAt: 1 }], activePubkey: ALT });
+    const { login, goOn } = await loginInProgress();
+    const switching = switchAccount(ALT);
+    await settle();
+    expect(take()).toEqual([]);
+    goOn();
+    await Promise.all([login, switching]);
+    await settle();
+    expect(await saved()).toEqual({ accounts: [ALT, ME], active: ALT });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 describe("forgetSignedOutAccount — a stored key was removed with nobody signed in", () => {
   const keystore = (pubkey: string, addedAt: number) => ({ pubkey, signerType: "tauri_keystore", addedAt });
 
