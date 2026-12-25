@@ -414,6 +414,8 @@ export async function connectToRoom(
 
   const joinGraceMs = e2ee?.ctx.kind === "channel" ? ENCRYPTION_ERROR_JOIN_GRACE_MS : 0;
   room.on(RoomEvent.EncryptionError, (error: Error, participant?: Participant) => {
+    // Before the grace and the debounce below, which are about the banner.
+    if (participant) e2ee?.onCannotDecrypt(participant.identity);
     const who = participant?.identity ?? "local";
     const now = Date.now();
     const joined = joinedAt.get(who);

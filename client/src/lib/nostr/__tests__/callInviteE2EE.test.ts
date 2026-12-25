@@ -49,16 +49,19 @@ function wrap(): NostrEvent {
   };
 }
 
-async function deliver(r: { kind: number; content: string; tags?: string[][]; sender?: string }) {
+async function deliver(r: { kind: number; content: string; tags?: string[][]; sender?: string; onOpen?: () => void }) {
   const w = wrap();
-  mockUnwrap.mockResolvedValueOnce({
-    sender: r.sender ?? PARTNER,
-    content: r.content,
-    tags: r.tags ?? [["p", ME]],
-    createdAt: Math.floor(Date.now() / 1000) - 2,
-    wrapId: w.id,
-    rumorId: hex64(0xf000 + wrapCounter),
-    kind: r.kind,
+  mockUnwrap.mockImplementationOnce(async () => {
+    r.onOpen?.();
+    return {
+      sender: r.sender ?? PARTNER,
+      content: r.content,
+      tags: r.tags ?? [["p", ME]],
+      createdAt: Math.floor(Date.now() / 1000) - 2,
+      wrapId: w.id,
+      rumorId: hex64(0xf000 + wrapCounter),
+      kind: r.kind,
+    };
   });
   await processIncomingEvent(w, WS);
   await new Promise((res) => setTimeout(res, 0));
@@ -114,15 +117,27 @@ describe("media_key routing", () => {
 
   it("hands a kind-20016 rumor to the E2EE inbox with the sender and wrap id, and renders nothing", async () => {
     const w = await deliver({ kind: 20016, content: JSON.stringify(envelope) });
-    expect(mockDeliver).toHaveBeenCalledWith(PARTNER, envelope, w.id);
+    expect(mockDeliver).toHaveBeenCalledWith(PARTNER, envelope, w.id, expect.any(Number));
     expect(store.getState().dm.messages[PARTNER] ?? []).toHaveLength(0);
+  });
+
+  it("says when the wrap arrived, not when our signer had opened it", async () => {
+    const arrivedAt = 1_800_000_000_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: arrivedAt });
+    try {
+      const onOpen = () => void vi.setSystemTime(arrivedAt + 70_000);
+      const w = await deliver({ kind: 20016, content: JSON.stringify(envelope), onOpen });
+      expect(mockDeliver).toHaveBeenCalledWith(PARTNER, envelope, w.id, arrivedAt);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hands over one from ourselves too: our other device in the room sends us its key", async () => {
     // What THIS device sent and reads back is recognised by the key manager.
     const fromPhone = { ...envelope, v: 2, device: "phone" };
     const w = await deliver({ kind: 20016, content: JSON.stringify(fromPhone), sender: ME, tags: [["p", ME]] });
-    expect(mockDeliver).toHaveBeenCalledWith(ME, fromPhone, w.id);
+    expect(mockDeliver).toHaveBeenCalledWith(ME, fromPhone, w.id, expect.any(Number));
   });
 
   it("drops malformed envelopes", async () => {
