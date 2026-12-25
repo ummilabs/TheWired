@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { isNewerEvent } from "@/lib/nostr/replaceable";
-import { sameTags } from "@/lib/nostr/ownListWrite";
 import { pinnedIdsFromTags } from "../pinList";
 import { applyPinOps } from "../pinListWrite";
 import type { NostrEvent } from "@/types/nostr";
@@ -57,10 +56,5 @@ describe("applyPinOps", () => {
 
   it("drops every tag for an unpinned id", () => {
     expect(applyPinOps([...base, ["e", id("1")]], [{ id: id("1"), pin: false }])).toEqual([["client", "x"]]);
-  });
-
-  it("compares tag lists element-wise", () => {
-    expect(sameTags(base, base.map((t) => [...t]))).toBe(true);
-    expect(sameTags(base, [base[0]])).toBe(false);
   });
 });

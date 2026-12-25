@@ -7,7 +7,7 @@ import { useEventsByIds } from "@/store/eventSelectors";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
 import { useAuthorWriteRelays } from "./useProfileNotes";
-import { isTrustedList } from "@/lib/nostr/ownLists";
+import { isTrustedList } from "@/lib/nostr/trustedList";
 import { isNewerEvent } from "@/lib/nostr/replaceable";
 import { PIN_LIST_KIND, pinnedIdsFromTags } from "./pinList";
 

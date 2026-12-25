@@ -1,6 +1,6 @@
 import { store } from "@/store";
 import { setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
-import { saveUserState } from "@/lib/db/userStateStore";
+import { getActivePubkey, saveUserState } from "@/lib/db/userStateStore";
 import { muteEntries, sameMute } from "@/lib/nostr/muteList";
 import type { NostrEvent } from "@/types/nostr";
 
@@ -29,7 +29,9 @@ export function adoptMuteList(list: NostrEvent, again = false): void {
   void import("@/lib/nostr/ownListWriters")
     .then(({ openPrivateHalf }) => openPrivateHalf(pubkey, list.content))
     .then((tags) => {
-      if (tags && shown === list && store.getState().identity.pubkey === pubkey) {
+      // The signer can take a while, and the account may be on its way out.
+      const isOurs = store.getState().identity.pubkey === pubkey && getActivePubkey() === pubkey;
+      if (tags && shown === list && isOurs) {
         show(muteEntries(tags).map((m) => ({ ...m, private: true as const })));
       }
     })

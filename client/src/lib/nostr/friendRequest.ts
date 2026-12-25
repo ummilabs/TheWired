@@ -128,6 +128,8 @@ export async function sendFriendRequest(
  */
 export async function acceptFriendRequestAction(
   requesterPubkey: string,
+  /** False when the app answers by itself, because both had asked. */
+  clicked = true,
 ): Promise<void> {
   const myPubkey = store.getState().identity.pubkey;
   if (!myPubkey) throw new Error("Not logged in");
@@ -145,15 +147,9 @@ export async function acceptFriendRequestAction(
   store.dispatch(markOutgoingAccepted(requesterPubkey));
   store.dispatch(addKnownFollower(requesterPubkey));
 
-  // Auto-follow: friending implies following
-  const currentFollows = store.getState().identity.followList;
-  if (!currentFollows.includes(requesterPubkey)) {
-    try {
-      await followUser(requesterPubkey);
-    } catch (err) {
-      console.error("[FriendReq] Auto-follow failed after accept:", err);
-    }
-  }
+  // Auto-follow: friending implies following. Not waited for: it shows at once.
+  // Whoever clicked is told if it cannot be saved.
+  void followUser(requesterPubkey, { keepTrying: !clicked });
 }
 
 /**
@@ -188,15 +184,9 @@ export async function removeFriendAction(pubkey: string): Promise<void> {
     // Still proceed with local removal
   }
 
-  // Unfollow
-  const currentFollows = store.getState().identity.followList;
-  if (currentFollows.includes(pubkey)) {
-    try {
-      await unfollowUser(pubkey);
-    } catch (err) {
-      console.error("[FriendRequest] Unfollow failed during unfriend:", err);
-    }
-  }
+  // Unfollow. Not waited for: it shows at once, saving it reads the list from
+  // the relays first, and the person is told if that fails.
+  void unfollowUser(pubkey);
 
   // Remove friend request state (also adds to removedPubkeys to prevent relay resurrection)
   store.dispatch(removeFriend(pubkey));

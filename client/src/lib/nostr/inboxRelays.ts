@@ -4,7 +4,7 @@ import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { isSafeRelayUrl } from "../security/ssrfGuard";
 import { BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "./constants";
 import { parseRelayList } from "./nip65";
-import { isTrustedList } from "./ownLists";
+import { isTrustedList } from "./trustedList";
 import { INDEXER_URL_SET, relayManager } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { isNewerEvent } from "./replaceable";
