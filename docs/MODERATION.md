@@ -194,7 +194,10 @@ or its posts.
 
 A takedown deletes the event, refuses its id from then on (`relay.tombstones`) and
 keeps a copy of the event. The files its author uploaded here with it are deleted
-and refused for good, and removed music loses its audio.
+and refused for good, and removed music loses its audio. Someone may be sending the
+event again at that very moment: the relay and the backend take turns on one lock per
+event (`event_lock_key` in `db/event_store.rs`), so the copy is either there for the
+delete or refused. A moderator's delete works the same way.
 
 Putting it back publishes that copy again. The relay takes it whatever has become
 of its author since: muted, banned from the space, no longer in it, suspended. That

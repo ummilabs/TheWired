@@ -106,11 +106,17 @@ export async function getTombstone(
   return { event: rows[0].event, restored: rows[0].restored_at !== null };
 }
 
+/**
+ * Have the relay refuse this event from now on. Delete it afterwards: this
+ * waits for a copy the relay is storing right now, so the delete finds it. The
+ * lock is the relay's (`event_lock_key` in services/relay/src/db/event_store.rs).
+ */
 async function tombstone(row: RelayEventRow, ctx: ActionContext): Promise<void> {
   await db.execute(
     sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, event, reason, report_id, removed_by)
-        VALUES (${row.id}, ${row.pubkey}, ${row.kind}, ${JSON.stringify(row)}::jsonb,
-                ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor})
+        SELECT ${row.id}, ${row.pubkey}, ${row.kind}::int, ${JSON.stringify(row)}::jsonb,
+               ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor}
+        FROM (SELECT pg_advisory_xact_lock(('x' || left(${row.id}, 16))::bit(64)::bigint)) AS alone
         ON CONFLICT (event_id) DO UPDATE
           SET restored_at = NULL, restored_by = NULL, removed_at = NOW(),
               removed_by = EXCLUDED.removed_by, reason = EXCLUDED.reason,
