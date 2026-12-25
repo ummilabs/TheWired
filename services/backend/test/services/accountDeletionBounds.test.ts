@@ -394,6 +394,17 @@ describe("a purge that runs some time after the request", () => {
     expect(indexed("addDocuments")).toEqual([]);
   });
 
+  it("puts any number of posts back into search, some at a time", async () => {
+    await pendingRequest();
+    await db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
+      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+    await purge();
+    const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
+    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(new Set(indexed("addDocuments")).size).toBe(450);
+  });
+
   it("is told of new messages from the first phone it registers, also while a step is still failing", async () => {
     await pendingRequest();
     accountDeletionService.invalidate();
@@ -628,14 +639,16 @@ describe("a space the account created before the request and has used since", ()
     expect(await there()).toEqual([...used, ...orphaned].sort());
   });
 
-  it("knows a member that only the relay has", async () => {
+  it("knows a member that only the relay has, and the account itself among the relay's", async () => {
     await pendingRequest("delete");
-    await space("bounds-relay");
-    await channel("bounds-relay");
-    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('bounds-relay')`);
-    await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('bounds-relay', ${SAGE.pubkey})`);
+    for (const [id, member] of [["bounds-with-sage", SAGE.pubkey], ["bounds-own", pk]]) {
+      await space(id);
+      await channel(id);
+      await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${id})`);
+      await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES (${id}, ${member})`);
+    }
     await purge();
-    expect(await there()).toEqual([]);
+    expect(await there()).toEqual(["bounds-own"]);
   });
 
   it("keeps the account's place in it, and no other does", async () => {
