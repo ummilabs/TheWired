@@ -133,7 +133,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             (() => {
               const notice = finishReasonNotice(message.finishReason);
               return notice ? (
-                <div className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}>
+                <div className={cn("flex items-center gap-1.5 text-xs text-amber-400/90 light:text-amber-400", text && "mt-2")}>
                   <AlertTriangle size={13} />
                   <span>{notice}</span>
                 </div>

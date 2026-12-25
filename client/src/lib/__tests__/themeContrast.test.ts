@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import TAILWIND from "tailwindcss/theme.css?raw";
 import {
   applyDerivedVars,
   applyTokens,
@@ -18,13 +19,17 @@ import { PRESETS } from "../themePresets";
 
 type RGB = ReturnType<typeof hslToRGB>;
 
-const COMPONENTS = import.meta.glob<string>(["/src/**/*.tsx", "!/src/**/__tests__/**"], {
+const COMPONENTS = import.meta.glob<string>(["/src/**/*.{ts,tsx}", "!/src/**/__tests__/**"], {
   query: "?raw",
   import: "default",
   eager: true,
 });
 const [CODE_COLORS] = Object.values(
   import.meta.glob<string>("/src/features/ai/markdown/codeColors.css", { query: "?raw", import: "default", eager: true }),
+);
+
+const [INDEX_CSS] = Object.values(
+  import.meta.glob<string>("/src/index.css", { query: "?raw", import: "default", eager: true }),
 );
 
 const presets = Object.values(PRESETS);
@@ -64,6 +69,20 @@ function fromOklch([L, C, h]: RGB): RGB {
     const v = Math.min(1, Math.max(0, c));
     return v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055;
   }) as RGB;
+}
+
+/** A colour of Tailwind's own palette, `red-500`. */
+function tailwind(name: string): RGB {
+  const m = new RegExp(`--color-${name}: oklch\\(([\\d.]+)% ([\\d.]+) ([\\d.]+)\\)`).exec(TAILWIND);
+  expect(m, name).not.toBeNull();
+  const [l, c, h] = (m ?? []).slice(1).map(Number);
+  return fromOklch([l / 100, c, (h * Math.PI) / 180]);
+}
+
+/** How far apart two colours look: distance in OKLab. 0.02 can just be seen. */
+function difference(a: RGB, b: RGB): number {
+  const [p, q] = [a, b].map(toOklch).map(([l, c, h]) => [l, c * Math.cos(h), c * Math.sin(h)]);
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 }
 
 /** What text rests on: the opaque surfaces, and a glass dialog over the
@@ -172,6 +191,84 @@ describe("body, soft, muted and faint text", () => {
   });
 });
 
+describe("status and category text", () => {
+  const { style } = document.documentElement;
+  const SEMANTIC = new Map([["destructive", "red"], ["warning", "amber"], ["success", "green"]]);
+  const CHROMATIC = "red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose";
+  const text = new RegExp(`(?<![\\w-])text-((?:${CHROMATIC})-\\d+|destructive|warning|success)(?![\\w-])`, "g");
+  const [, onScrim] = /\.on-scrim \{\n([^}]*)\}/.exec(INDEX_CSS) ?? [];
+  /** The colours that index.css gives a text token of their own. */
+  const registered = [...INDEX_CSS.replace(onScrim, "").matchAll(/^ {2}--text-color-([\w-]+): var\(--color-\1\);$/gm)]
+    .map((m) => m[1])
+    .filter((name) => name !== "primary" && name !== "faint");
+  const apply = (preset: (typeof presets)[number]) =>
+    applyDerivedVars(preset.colors.background, preset.colors.primary, isDarkTheme(preset.colors.background), 0.5);
+  const ink = (name: string) => rgb(style.getPropertyValue(`--text-color-${name}`));
+
+  it("has a text token for every colour the app writes in", () => {
+    const used = new Set(Object.values(COMPONENTS).flatMap((source) => [...source.matchAll(text)].map((m) => m[1])));
+    expect(used.size).toBeGreaterThan(20);
+    expect([...used].filter((name) => !registered.includes(name))).toEqual([]);
+  });
+
+  it.each(light.map((p) => [p.key, p] as const))("reads on every surface of %s, plain and on a tint", (_key, preset) => {
+    const behind = surfaces(preset);
+    apply(preset);
+    for (const name of registered) {
+      const hue = SEMANTIC.get(name) ?? name.replace(/-\d+$/, "");
+      for (const [surface, colour] of behind) {
+        for (const tint of [0, 0.1, 0.15, 0.2]) {
+          expect(
+            contrastRatio(ink(name), blendRGB(tailwind(`${hue}-500`), colour, tint)),
+            `text-${name} on ${surface} + ${tint * 100}%`,
+          ).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST);
+        }
+      }
+    }
+  });
+
+  it.each(light.map((p) => [p.key, p] as const))("keeps red, amber, yellow and green apart on %s, and from its own text", (_key, preset) => {
+    apply(preset);
+    const t = tokensOf(preset);
+    const colours = Object.entries({
+      ...Object.fromEntries(["red-400", "amber-400", "yellow-400", "green-400"].map((name) => [name, ink(name)])),
+      accent: rgb(t.primaryText),
+      muted: rgb(t.muted),
+      body: rgb(t.body),
+    });
+    colours.slice(0, 4).forEach(([name, colour], i) => {
+      for (const [other, its] of colours.slice(i + 1)) {
+        expect(difference(colour, its), `${name} and ${other}`).toBeGreaterThan(0.04);
+      }
+    });
+  });
+
+  it("is Tailwind's own colour on dark themes, also after a light one", () => {
+    apply(light[0]);
+    for (const name of registered) expect(style.getPropertyValue(`--text-color-${name}`), name).not.toBe("");
+    apply(dark[0]);
+    for (const name of registered) expect(style.getPropertyValue(`--text-color-${name}`), name).toBe("");
+  });
+
+  it("stays bright over video, pictures and scrims", () => {
+    const reset = [...onScrim.matchAll(/--text-color-([\w-]+): var\(--color-\1\);/g)].map((m) => m[1]);
+    const files = Object.entries(COMPONENTS).filter(([, source]) => source.includes("on-scrim"));
+    expect(files.length).toBeGreaterThanOrEqual(6);
+    for (const [file, source] of files) {
+      for (const [, name] of source.matchAll(text)) expect(reset, `${name} in ${file}`).toContain(name);
+    }
+    // On the same element as a scrim, the class has to be there too.
+    const scrim = /(?<![\w:-])(bg-black\/[4-9]\d|from-black)/;
+    const missing = Object.entries(COMPONENTS).flatMap(([file, source]) =>
+      [...source.matchAll(/"[^"\n]*"|`[^`\n]*`/g)]
+        .map((m) => m[0])
+        .filter((s) => scrim.test(s) && s.search(text) >= 0 && !s.includes("on-scrim"))
+        .map((s) => `${file}: ${s}`),
+    );
+    expect(missing).toEqual([]);
+  });
+});
+
 describe("the text classes", () => {
   it("take the readable colours, and leave the background classes alone", () => {
     const t = tokensOf(light.find((p) => p.key === "sunset") ?? light[0]);
@@ -188,9 +285,9 @@ describe("the text classes", () => {
     expect(Object.keys(COMPONENTS).length).toBeGreaterThan(100);
     // A size or a weight marks words; icons have neither and may stay faded.
     const words = /(?<![\w:-])(text-(xs|sm|base|lg|\[\d+px\])|font-(medium|semibold|bold))(?![\w-])/;
-    const faded = /(?<![\w:-])text-(primary|primary-soft|muted)\/[1-9]\d*(?![\w-])/;
+    const faded = /(?<![\w:-])text-(primary|primary-soft|muted|(red|amber|yellow|green|blue|indigo)-\d+)\/[1-9]\d*(?![\w-])/;
     const missing = Object.entries(COMPONENTS).flatMap(([file, text]) =>
-      [...text.matchAll(/"[^"\n]*"/g)]
+      [...text.matchAll(/"[^"\n]*"|`[^`\n]*`/g)]
         .map((m) => m[0])
         .filter((s) => faded.test(s) && words.test(s) && !s.includes("light:text-"))
         .map((s) => `${file}: ${s}`),

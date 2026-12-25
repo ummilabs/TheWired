@@ -83,7 +83,7 @@ export function KeyStorageNotice({ status }: { status: KeyBackupStatus }) {
           ) : (
             <KeyRound size={14} className="mt-0.5 shrink-0 text-muted" />
           )}
-          <span className={warn ? "text-amber-200/90" : "text-muted"}>
+          <span className={warn ? "text-amber-200/90 light:text-amber-400" : "text-muted"}>
             <span className={warn ? "font-medium text-amber-200" : "font-medium text-soft"}>
               Stored in {tier.label}.
             </span>{" "}
@@ -93,7 +93,7 @@ export function KeyStorageNotice({ status }: { status: KeyBackupStatus }) {
       )}
       {reason && (
         <p
-          className={fileIsAProblem ? "text-xs text-amber-200/90" : "text-xs text-muted"}
+          className={fileIsAProblem ? "text-xs text-amber-200/90 light:text-amber-400" : "text-xs text-muted"}
           data-testid="key-storage-file"
           data-reason={reason}
         >

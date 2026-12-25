@@ -194,7 +194,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
 
       {/* Private indicator */}
       {annotation.isPrivate && (
-        <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-400/70">
+        <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-400/70 light:text-amber-400">
           <Lock size={10} />
           Only you can see this
         </div>
@@ -202,7 +202,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
 
       {/* Space indicator */}
       {annotation.spaceId && (
-        <div className="mt-1 text-[10px] text-blue-400/70">
+        <div className="mt-1 text-[10px] text-blue-400/70 light:text-blue-400">
           Space-only
         </div>
       )}

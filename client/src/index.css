@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Class names that only tests mention are not shipped */
+@source not "./**/__tests__/**";
 
 /* `light:` styles apply on light themes only (themeEngine.ts sets the class) */
 @custom-variant light (&:where(.light *));
@@ -87,6 +89,49 @@
   --chart-5: hsl(142 60% 52%);
 }
 
+/* Status and category colours used as text, apart from the same colours as
+   fills and borders: a light theme sets these to one readable ink per hue
+   (lightInks in themeEngine.ts). A new `text-<hue>-<step>` needs a line here. */
+@theme {
+  --text-color-destructive: var(--color-destructive);
+  --text-color-warning: var(--color-warning);
+  --text-color-success: var(--color-success);
+  --text-color-red-300: var(--color-red-300);
+  --text-color-red-400: var(--color-red-400);
+  --text-color-red-500: var(--color-red-500);
+  --text-color-amber-200: var(--color-amber-200);
+  --text-color-amber-300: var(--color-amber-300);
+  --text-color-amber-400: var(--color-amber-400);
+  --text-color-yellow-200: var(--color-yellow-200);
+  --text-color-yellow-300: var(--color-yellow-300);
+  --text-color-yellow-400: var(--color-yellow-400);
+  --text-color-yellow-500: var(--color-yellow-500);
+  --text-color-green-300: var(--color-green-300);
+  --text-color-green-400: var(--color-green-400);
+  --text-color-green-500: var(--color-green-500);
+  --text-color-green-600: var(--color-green-600);
+  --text-color-cyan-400: var(--color-cyan-400);
+  --text-color-sky-400: var(--color-sky-400);
+  --text-color-blue-400: var(--color-blue-400);
+  --text-color-indigo-300: var(--color-indigo-300);
+  --text-color-indigo-400: var(--color-indigo-400);
+  --text-color-purple-400: var(--color-purple-400);
+  --text-color-pink-400: var(--color-pink-400);
+}
+
+/* Over video, pictures and black scrims, which are dark on light themes too:
+   status text keeps its bright colour. */
+.on-scrim {
+  --text-color-red-300: var(--color-red-300);
+  --text-color-red-400: var(--color-red-400);
+  --text-color-red-500: var(--color-red-500);
+  --text-color-amber-400: var(--color-amber-400);
+  --text-color-yellow-400: var(--color-yellow-400);
+  --text-color-green-400: var(--color-green-400);
+  --text-color-indigo-300: var(--color-indigo-300);
+  --text-color-indigo-400: var(--color-indigo-400);
+}
+
 /* ═══════════════════════════════════════════════════
    Base Styles
    ═══════════════════════════════════════════════════ */
@@ -170,7 +215,6 @@ h1, h2, h3, h4 {
 
   /* Glow (scaled by --motion-intensity, set by JS) */
   --glow-primary: 0 0 12px hsl(235 55% 58% / 0.1);
-  --glow-primary-strong: 0 0 20px hsl(235 55% 58% / 0.15), 0 0 40px hsl(235 55% 58% / 0.04);
 
   /* Ambient (uses primary color tints) */
   --ambient-1: hsl(235 55% 58% / 0.06);
@@ -201,21 +245,12 @@ h1, h2, h3, h4 {
 
   /* Transitions */
   --transition-fast: 140ms cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-smooth: 240ms cubic-bezier(0.22, 1, 0.36, 1);
-  --transition-spring: 300ms cubic-bezier(0.34, 1.56, 0.64, 1);
 
   /* Motion intensity (0 = none, 0.5 = subtle, 1 = full) */
   --motion-intensity: 0.5;
 
   /* Z-index layers */
-  --z-base: 0;
-  --z-elevated: 10;
-  --z-sticky: 20;
   --z-dropdown: 30;
-  --z-overlay: 40;
-  --z-modal: 50;
-  --z-toast: 60;
-  --z-lightbox: 100;
 }
 
 /* ═══════════════════════════════════════════════════
@@ -254,10 +289,6 @@ h1, h2, h3, h4 {
 
 .glow-primary {
   box-shadow: var(--glow-primary);
-}
-
-.glow-primary-strong {
-  box-shadow: var(--glow-primary-strong);
 }
 
 /* ═══════════════════════════════════════════════════
@@ -324,15 +355,6 @@ h1, h2, h3, h4 {
 
 .border-primary-glow:hover {
   border-color: var(--primary-border-hover);
-}
-
-/* ═══════════════════════════════════════════════════
-   Focus Ring
-   ═══════════════════════════════════════════════════ */
-
-.focus-glow:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-ring);
 }
 
 /* ═══════════════════════════════════════════════════
@@ -467,14 +489,6 @@ h1, h2, h3, h4 {
   transform: scale(0.98);
 }
 
-.hover-scale {
-  transition: transform var(--transition-fast);
-}
-
-.hover-scale:hover {
-  transform: scale(1.02);
-}
-
 /* ═══════════════════════════════════════════════════
    Custom Scrollbar
    ═══════════════════════════════════════════════════ */
@@ -516,9 +530,6 @@ h1, h2, h3, h4 {
     transition-duration: 0.01ms !important;
   }
   .hover-lift:hover {
-    transform: none;
-  }
-  .hover-scale:hover {
     transform: none;
   }
 }

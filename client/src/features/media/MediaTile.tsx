@@ -155,7 +155,7 @@ export function MediaTile({
       )}
 
       {/* Name + status overlay */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-5">
+      <div className="on-scrim pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-2 pb-1.5 pt-5">
         <span className={cn("truncate font-medium text-white", compact ? "text-[10px]" : "text-xs")}>
           {isShare ? `${tile.isLocal ? "Your" : `${displayName}'s`} screen` : displayName}
           {/* No profile name falls back to "You" already; don't say it twice. */}
