@@ -115,6 +115,20 @@ describe("somebody without a list", () => {
     expect(asked).toHaveLength(1);
   });
 
+  it("gets one that is dated from before the relays were read, however long the signer takes", async () => {
+    useRelays(OWN);
+    const from = now();
+    signIn(me);
+    h.signer = {
+      signEvent: async (event) => {
+        await new Promise((resolve) => setTimeout(resolve, 40_000));
+        return me.sign(event);
+      },
+    };
+    await pass(60_000);
+    expect(world.relay(OWN).copy(DM_RELAYS)!.created_at - from).toBeLessThan(10);
+  });
+
   it("gets it although one of their relays is gone for good", async () => {
     useRelays(OWN, ALSO_OWN);
     world.relay(ALSO_OWN).mood = "down";

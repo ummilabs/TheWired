@@ -6,7 +6,7 @@ import { saveUserState } from "../db/userStateStore";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "./constants";
 import { takeRelayList } from "./loginFlow";
 import { parseRelayList } from "./nip65";
-import { changeOwnList, ListNotSaved } from "./ownListRelays";
+import { changeOwnList, ListNotSaved, ownRelaysKnown } from "./ownListRelays";
 import { DISABLED_KEY } from "./relayList";
 import { relayManager } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
@@ -85,9 +85,9 @@ export function applyRelayEdits(
 export async function publishRelayList(seen: RelayListEntry[], wanted: RelayListEntry[]): Promise<void> {
   const { pubkey } = store.getState().identity;
   if (!pubkey) throw new Error("Not logged in");
+  const list = { pubkey, kind: EVENT_KINDS.RELAY_LIST };
   await changeOwnList({
-    pubkey,
-    kind: EVENT_KINDS.RELAY_LIST,
+    ...list,
     // Where it is looked up, and the relays that are new on it. Not
     // `needsOwnRelay`: whoever replaces relays that are all gone needs none.
     alsoOn: [
@@ -104,6 +104,8 @@ export async function publishRelayList(seen: RelayListEntry[], wanted: RelayList
     },
     // Also hangs up the relays that were taken off. By then they have been sent
     // the new list.
-    adopt: (list) => void takeRelayList(pubkey, list),
+    adopt: (newest) => void takeRelayList(pubkey, newest),
   });
+  // This computer notes that this is the newest one now.
+  await ownRelaysKnown(list).catch(() => {});
 }

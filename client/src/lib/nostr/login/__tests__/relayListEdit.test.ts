@@ -32,7 +32,13 @@ vi.mock("../../loginFlow", () => ({
   takeRelayList: async (pubkey: string, event: NostrEvent) =>
     (await import("../relayBootstrap")).takeRelayList(pubkey, event),
 }));
-vi.mock("../userData", () => ({ subscribeUserData: vi.fn() }));
+vi.mock("../userData", async () => {
+  const { relayManager } = await import("../../relayManager");
+  return {
+    subscribeUserData: (pubkey: string, relayUrls: string[]) =>
+      relayManager.subscribe({ filters: [{ kinds: [0, 3], authors: [pubkey] }], relayUrls, onEvent: () => {} }),
+  };
+});
 
 const RELAY_LIST = 10002;
 const OWN = "wss://own.example";
@@ -166,6 +172,42 @@ describe("saving the relay list", () => {
     await signIn();
     expect(await save((rows) => [...rows, { url: NEW, mode: "read" }])).toBeNull();
     expect(shown().map((relay) => relay.url)).toEqual([OWN, NEW]);
+  });
+
+  it("sends one that only this computer has, also without an edit", async () => {
+    setActivePubkey(me.pubkey);
+    const keeping = saveUserState(`own_list:${RELAY_LIST}`, relayList(900, ["r", OWN]));
+    await pass(50);
+    await keeping;
+    await signIn();
+    store.dispatch(setRelayList({ entries: relays(OWN), createdAt: 0 })); // as kept
+    expect(receivedAnywhere()).toEqual([]);
+    expect(await save((rows) => rows)).toBeNull();
+    for (const url of [OWN, INDEXER, ...BOOTSTRAP_RELAYS]) expect(tagsOn(url)).toEqual([["r", OWN]]);
+  });
+
+  it("is dated from before the relays were read, however long the signer takes", async () => {
+    await signIn();
+    const sign = h.signer!.signEvent;
+    h.signer!.signEvent = async (event) => {
+      await new Promise((resolve) => setTimeout(resolve, 40_000));
+      return sign(event);
+    };
+    const began = now();
+    expect(await save((rows) => [...rows, ...relays(NEW)])).toBeNull();
+    expect(world.relay(NEW).copy(RELAY_LIST)!.created_at).toBe(began);
+  });
+
+  it("leaves no question open on the relays that it asks anew for each save", async () => {
+    world.relay(INDEXER).hold(relayList(900, ["r", OWN]));
+    await signIn();
+    const { openRequests } = world.relay(OWN);
+    expect(openRequests).toBeGreaterThan(0);
+    for (const mode of ["read", "write", "read"] as const) {
+      expect(await save(([own]) => [own!, { url: NEW, mode }])).toBeNull();
+      await pass(20_000); // a relay may still be sent the last save until then
+    }
+    expect(world.relay(OWN).openRequests).toBe(openRequests);
   });
 
   it("works for somebody whose own relays are all gone", async () => {

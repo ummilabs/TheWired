@@ -70,6 +70,8 @@ export interface ListChange {
    *  not turned off here: the app relay alone does not know what another
    *  client saved. */
   needsOwnRelay?: boolean;
+  /** See `OwnList` (ownListRelays). */
+  protectsPerson?: boolean;
   /** The list as it should read, or null when there is nothing to change.
    *  `base` is the newest copy, null when none was found; `silent` names the
    *  relays that did not answer and may hold one. */
@@ -153,6 +155,7 @@ function readList(pubkey: string, kind: number, relays: { asked: string[]; requi
 
 async function runChange(c: ListChange, restarts = 0): Promise<void> {
   const { pubkey, kind } = c;
+  const began = Math.floor(Date.now() / 1000);
   const stillOwn = () => store.getState().identity.pubkey === pubkey;
   const sameAccount = () => {
     if (!stillOwn()) throw new ListNotSaved("Another account is signed in now.");
@@ -163,7 +166,7 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
   };
   sameAccount();
   try {
-    await ownRelaysKnown(pubkey);
+    await ownRelaysKnown(c);
     sameAccount();
     // Relays can lag behind, or be unreachable: the last copy this computer
     // saw is never older than what the person knows of.
@@ -197,7 +200,9 @@ async function runChange(c: ListChange, restarts = 0): Promise<void> {
       pubkey,
       // Newer than the copy it replaces, or relays keep that one. The base is
       // at most a few minutes ahead (isTrustedList), so this is bounded.
-      created_at: Math.max(Math.floor(Date.now() / 1000), (base?.created_at ?? 0) + 1),
+      // Otherwise from before the relays were read: another device goes by the
+      // date to tell whether this list has seen its last change.
+      created_at: Math.max(began, (base?.created_at ?? 0) + 1),
       kind,
       tags: next.tags,
       content: next.content,

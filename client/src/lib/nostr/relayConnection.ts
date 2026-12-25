@@ -77,7 +77,7 @@ interface NegSession {
 
 export class RelayConnection {
   readonly url: string;
-  readonly mode: RelayMode;
+  mode: RelayMode;
 
   private ws: WebSocket | null = null;
   private status: RelayStatus = "disconnected";

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useStore } from "react-redux";
 import { Plus, Trash2, Wifi, WifiOff } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Spinner } from "../../components/ui/Spinner";
@@ -10,6 +11,9 @@ import { relayManager } from "../../lib/nostr/relayManager";
 import { isStruckOut } from "../../lib/nostr/reconnect";
 import { normalizeRelayUrl } from "../../lib/nostr/relayUrl";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../../lib/nostr/constants";
+import { tellNotSaved } from "../../lib/nostr/tellNotSaved";
+import type { RootState } from "../../store";
+import { EVENT_KINDS } from "../../types/nostr";
 import type { RelayMode, RelayListEntry } from "../../types/relay";
 
 const APP_RELAY_KEY = normalizeRelayUrl(APP_RELAY) ?? APP_RELAY;
@@ -18,6 +22,8 @@ const INDEXER_KEYS = new Set(INDEXER_RELAYS.map((u) => normalizeRelayUrl(u) ?? u
  *  up every change to their lists, so it can be turned off, whether or not it
  *  is in the relay list. */
 const LOOKUP_KEYS = new Set([...INDEXER_KEYS, ...BOOTSTRAP_RELAYS.map((u) => normalizeRelayUrl(u) ?? u)]);
+
+const nameOf = (url: string) => url.replace(/^wss?:\/\//, "");
 
 function rowKey(r: RelayListEntry): string {
   return normalizeRelayUrl(r.url) ?? r.url;
@@ -100,31 +106,91 @@ function RelaySwitch({ isOff, inList = false, onToggle }: { isOff: boolean; inLi
   );
 }
 
-/** Shown while nobody knows which relays the person has listed elsewhere: a
- *  list saved now could replace that one. Asks again whenever it is shown, and
- *  when a relay is turned off. */
-function RelayListSearch({ pubkey }: { pubkey: string }) {
+/** Is the relay list in the app the newest one there is? A list that is saved
+ *  before that is certain could replace a newer one. Asked again whenever the
+ *  tab is shown, and when a relay is turned off or on. */
+function useIsNewestKnown(pubkey: string | null) {
   const disabledRelays = useAppSelector((s) => s.relays.disabledRelays);
   const [attempt, tryAgain] = useReducer((n: number) => n + 1, 0);
+  const [isKnown, setIsKnown] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
+    if (!pubkey) return;
     let isOver = false;
+    const settle = (reason: string | null) => {
+      if (isOver) return;
+      setIsKnown(reason === null);
+      setProblem(reason);
+    };
     setProblem(null);
-    ownRelaysKnown(pubkey).catch((err: Error) => {
-      if (!isOver) setProblem(err.message);
-    });
+    ownRelaysKnown({ pubkey, kind: EVENT_KINDS.RELAY_LIST }).then(
+      () => settle(null),
+      (err: Error) => settle(err.message),
+    );
     return () => {
       isOver = true;
     };
   }, [pubkey, disabledRelays, attempt]);
+  return { isKnown, problem, tryAgain };
+}
 
-  if (!problem) return <p className="text-xs text-muted">Syncing relay list from relays…</p>;
+/** Nothing for the first moment: most of the time it is known already. */
+const SEARCH_NOTE_DELAY_MS = 300;
+
+function Searching() {
+  const [isSlow, setIsSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setIsSlow(true), SEARCH_NOTE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return isSlow ? <p className="mb-3 text-xs text-muted">Syncing relay list from relays…</p> : null;
+}
+
+/** What there is to know about the list before it is saved. */
+function RelayListNote({
+  isKnown,
+  problem,
+  onTryAgain,
+  isPublished,
+  isKept,
+  notAsked,
+}: {
+  isKnown: boolean;
+  problem: string | null;
+  onTryAgain: () => void;
+  /** A relay has it. */
+  isPublished: boolean;
+  /** This computer has it. */
+  isKept: boolean;
+  /** Relays that could have a newer one, and are turned off. */
+  notAsked: string[];
+}) {
+  if (problem) {
+    return (
+      <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-xs text-amber-400">
+        <p className="flex-1">{problem} A list saved before that could replace the one you use.</p>
+        <Button size="sm" variant="secondary" onClick={onTryAgain}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  if (!isKnown) return <Searching />;
   return (
-    <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-amber-400">
-      <p className="flex-1">{problem} A list saved before that could replace the one you use.</p>
-      <Button size="sm" variant="secondary" onClick={tryAgain}>
-        Try again
-      </Button>
+    <div className="mb-3 space-y-1 text-xs text-amber-400 empty:hidden">
+      {!isPublished && (
+        <p>
+          {isKept
+            ? "No relay has this list, only this computer. Save to publish it."
+            : "No relay list published yet — these are the default relays. Save to publish them as your relay list."}
+        </p>
+      )}
+      {notAsked.length > 0 && (
+        <p>
+          {notAsked.join(", ")} {notAsked.length > 1 ? "are turned off and were" : "is turned off and was"} not asked. A
+          newer list there would be replaced.
+        </p>
+      )}
     </div>
   );
 }
@@ -132,7 +198,10 @@ function RelayListSearch({ pubkey }: { pubkey: string }) {
 export function RelaySettingsTab() {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const savedRelayList = useAppSelector((s) => s.identity.relayList);
-  const relayListSynced = useAppSelector((s) => s.identity.relayListCreatedAt !== 0);
+  const isPublished = useAppSelector((s) => s.identity.relayListCreatedAt !== 0);
+  const answeredBy = useAppSelector((s) => s.identity.relayListAnsweredBy);
+  const { isKnown, problem, tryAgain } = useIsNewestKnown(pubkey);
+  const store = useStore<RootState>();
   const connections = useAppSelector((s) => s.relays.connections);
   const disabledRelays = useAppSelector((s) => s.relays.disabledRelays);
 
@@ -144,6 +213,13 @@ export function RelaySettingsTab() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const isShown = useRef(true);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   /** The list that `rows` were made from. */
   const seedRef = useRef(rows);
@@ -158,8 +234,8 @@ export function RelaySettingsTab() {
   }, [savedRelayList]);
 
   const disabledSet = useMemo(() => new Set(disabledRelays), [disabledRelays]);
-  const isDirty = listKey(rows) !== listKey(savedRelayList);
-  const hasPublishedList = savedRelayList.length > 0;
+  const isEdited = listKey(rows) !== listKey(relaysInUse(savedRelayList));
+  const notAsked = [...LOOKUP_KEYS].filter((k) => disabledSet.has(k) && !answeredBy.includes(k)).map(nameOf);
   const allDisabled = rows.length > 0 && rows.every((r) => disabledSet.has(rowKey(r)));
 
   const addRelay = () => {
@@ -221,7 +297,10 @@ export function RelaySettingsTab() {
       await publishRelayList(seedRef.current, rows);
       setSuccess(true);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to publish relay list");
+      if (isShown.current) setError(e instanceof Error ? e.message : "Failed to publish relay list");
+      // Saving can take minutes. Whoever has left the tab still thinks that it
+      // was done; another account has its own list.
+      else if (store.getState().identity.pubkey === pubkey) tellNotSaved("Your relay list was not changed", e);
     } finally {
       setSaving(false);
     }
@@ -262,22 +341,22 @@ export function RelaySettingsTab() {
           Your published relay list (NIP-65). The toggle disables a relay on
           this device only — it stays in your published list.
         </p>
-        {!relayListSynced && pubkey && (
-          <div className="mb-3">
-            <RelayListSearch pubkey={pubkey} />
-          </div>
-        )}
-        {!hasPublishedList && relayListSynced && (
-          <p className="mb-3 text-xs text-amber-400">
-            No relay list published yet — these are the default relays. Save to
-            publish them as your relay list.
-          </p>
+        {pubkey && (
+          <RelayListNote
+            isKnown={isKnown}
+            problem={problem}
+            onTryAgain={tryAgain}
+            isPublished={isPublished}
+            isKept={savedRelayList.length > 0}
+            notAsked={notAsked}
+          />
         )}
 
         {rows.length === 0 ? (
           <p className="text-sm text-muted">No relays configured</p>
         ) : (
-          <div className="space-y-2">
+          // An edit made while the list is saved would not be in it.
+          <fieldset disabled={saving} className="min-w-0 space-y-2">
             {rows.map((relay) => {
               const k = rowKey(relay);
               const isDisabled = disabledSet.has(k);
@@ -296,7 +375,7 @@ export function RelaySettingsTab() {
                     }
                   />
                   <span className="flex-1 truncate text-sm text-heading">
-                    {relay.url.replace("wss://", "").replace("ws://", "")}
+                    {nameOf(relay.url)}
                   </span>
                   {isAppRelay && (
                     <span
@@ -334,7 +413,7 @@ export function RelaySettingsTab() {
                 </div>
               );
             })}
-          </div>
+          </fieldset>
         )}
         {allDisabled && (
           <p className="mt-2 text-xs text-amber-400">
@@ -348,7 +427,7 @@ export function RelaySettingsTab() {
         <h3 className="mb-3 text-sm font-semibold text-heading">
           Add Relay
         </h3>
-        <div className="flex gap-2">
+        <fieldset disabled={saving} className="flex min-w-0 gap-2">
           <input
             type="text"
             value={newUrl}
@@ -374,7 +453,7 @@ export function RelaySettingsTab() {
           <Button size="sm" onClick={addRelay}>
             <Plus size={14} />
           </Button>
-        </div>
+        </fieldset>
       </div>
 
       {otherRelays.length > 0 && (
@@ -396,7 +475,9 @@ export function RelaySettingsTab() {
                 ? "App relay"
                 : INDEXER_KEYS.has(k)
                   ? "Indexer"
-                  : "Transient";
+                  : isLookup
+                    ? "Default"
+                    : "Transient";
               return (
                 <div
                   key={k}
@@ -407,7 +488,7 @@ export function RelaySettingsTab() {
                   )}
                   <RelayStatusBadge status={connections[k]?.status ?? "disconnected"} />
                   <span className="flex-1 truncate text-sm text-soft">
-                    {k.replace("wss://", "").replace("ws://", "")}
+                    {nameOf(k)}
                   </span>
                   <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted">
                     {label}
@@ -432,12 +513,12 @@ export function RelaySettingsTab() {
       )}
 
       <div className="flex justify-end gap-2">
-        {isDirty && hasPublishedList && (
-          <Button variant="secondary" onClick={handleReset}>
+        {isEdited && (
+          <Button variant="secondary" onClick={handleReset} disabled={saving}>
             Reset
           </Button>
         )}
-        <Button onClick={handleSave} disabled={saving || !relayListSynced || !isDirty}>
+        <Button onClick={handleSave} disabled={saving || !isKnown || (isPublished && !isEdited)}>
           {saving ? <Spinner size="sm" /> : "Save & Publish"}
         </Button>
       </div>

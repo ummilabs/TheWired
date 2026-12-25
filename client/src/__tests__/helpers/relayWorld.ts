@@ -38,6 +38,9 @@ export class WorldRelay {
   busyFor = 0;
   /** Closes every request with this text instead of answering it. */
   closesRequests: string | null = null;
+  /** Closes every request with this text right after the answer, and tells of
+   *  nothing that is saved later. */
+  endsRequests: string | null = null;
   /** Wants a sign-in (NIP-42) before it answers a request. */
   wantsSignIn = false;
   /** False: keeps events without confirming them. */
@@ -54,6 +57,11 @@ export class WorldRelay {
 
   constructor(readonly url: string) {}
 
+  /** Questions that are open now. */
+  get openRequests(): number {
+    return [...this.sockets].reduce((sum, socket) => sum + socket.requests.size, 0);
+  }
+
   copy(kind: number): NostrEvent | undefined {
     return this.kept.find((event) => event.kind === kind);
   }
@@ -69,6 +77,15 @@ export class WorldRelay {
     for (const socket of [...this.sockets]) socket.lost();
   }
 
+  /** Close the requests that are open. */
+  endRequests(reason: string): void {
+    for (const socket of this.sockets) {
+      const ids = [...socket.requests.keys()];
+      socket.requests.clear();
+      for (const id of ids) socket.say(["CLOSED", id, reason]);
+    }
+  }
+
   /** The other end has said goodbye, and the browser has not told the app yet. */
   closing(): void {
     for (const socket of this.sockets) socket.readyState = WorldSocket.CLOSING;
@@ -76,9 +93,8 @@ export class WorldRelay {
 
   dialed(socket: WorldSocket): void {
     this.dials++;
-    if (this.mood === "hanging") return;
     setTimeout(() => {
-      if (socket.readyState !== WorldSocket.CONNECTING) return;
+      if (socket.readyState !== WorldSocket.CONNECTING || this.mood === "hanging") return;
       if (this.mood === "down") return socket.lost();
       this.sockets.add(socket);
       socket.readyState = WorldSocket.OPEN;
@@ -113,6 +129,7 @@ export class WorldRelay {
         if (filters.some((filter) => matches(event, filter))) socket.say(["EVENT", id, event]);
       }
       socket.say(["EOSE", id]);
+      if (this.endsRequests !== null) this.endRequests(this.endsRequests);
     }, this.thinksFor);
   }
 

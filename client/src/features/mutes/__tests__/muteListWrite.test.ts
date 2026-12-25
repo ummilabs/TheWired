@@ -242,6 +242,15 @@ describe("a mute made here keeps what other clients saved", () => {
     expect(h.published[0].created_at).toBe(ahead + 1);
   });
 
+  it("is dated from before the relays were read, by which another device knows what it has seen", async () => {
+    vi.useFakeTimers();
+    const began = Math.floor(Date.now() / 1000);
+    h.relayCfg["wss://default.test"] = { delayMs: 5_000 };
+    void setMuted("pubkey", ANA, true);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(h.published.map((list) => list.created_at)).toEqual([began]);
+  });
+
   it("two quick mutes both land, and both stay on screen meanwhile", async () => {
     h.relayEvents = [muteList([["p", CAT]])];
     const first = setMuted("pubkey", ANA, true);

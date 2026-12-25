@@ -987,11 +987,12 @@ class RelayManagerImpl {
 
   /** Reconcile live connections with the user's relay list (NIP-65):
    *  - connects new entries (skipping locally-disabled ones)
-   *  - recreates connections whose mode changed (RelayConnection.mode is
-   *    readonly; pendingSubscriptions forwarding re-sends subs on reconnect)
-   *  - disconnects relays dropped since the previous reconcile
-   *  - with `pruneBootstrap`, disconnects bootstrap relays absent from a
-   *    non-empty list.
+   *  - recreates connections whose mode changed (pendingSubscriptions
+   *    forwarding re-sends subs on reconnect)
+   *  - only reads from the bootstrap relays that a non-empty list leaves out.
+   *    They stay connected: one may still have to say that it has a newer
+   *    list, and the inbox asks them for messages.
+   *  - disconnects any other relay dropped since the previous reconcile
    *
    *  APP_RELAY is sticky: it is the platform relay (space host chat, DM relays,
    *  profile lookups, NIP-29 group metadata) that most features hinge on, so it
@@ -1001,10 +1002,7 @@ class RelayManagerImpl {
    *  100-sub cap on each reconnect ("subscription cap reached" → dropped socket
    *  → "network connection was lost" death spiral). See commit 8fcaf79.
    */
-  reconcileUserRelays(
-    entries: RelayConfig[],
-    opts: { pruneBootstrap?: boolean } = {},
-  ): void {
+  reconcileUserRelays(entries: RelayConfig[]): void {
     const newMap = new Map<string, RelayMode>();
     for (const e of entries) {
       const k = normalizeRelayUrl(e.url);
@@ -1012,6 +1010,19 @@ class RelayManagerImpl {
     }
 
     const appRelayKey = this.key(APP_RELAY);
+
+    if (newMap.size > 0) {
+      for (const url of BOOTSTRAP_RELAYS.map((b) => this.key(b))) {
+        const conn = this.connections.get(url);
+        if (!conn || url === appRelayKey || newMap.has(url)) continue;
+        this.userRelayUrls.delete(url);
+        if (conn.mode === "read") continue;
+        conn.mode = "read";
+        // The row that shows it is made anew.
+        this.onRelayRemoved?.(url);
+        this.globalOnStatusChange?.(url, conn.getStatus());
+      }
+    }
 
     for (const [url, mode] of newMap) {
       if (this.userDisabled.has(url)) {
@@ -1038,15 +1049,6 @@ class RelayManagerImpl {
     // (never APP_RELAY — it is not governed by the user's NIP-65 list).
     for (const url of this.userRelayUrls) {
       if (url !== appRelayKey && !newMap.has(url)) this.disconnect(url);
-    }
-
-    if (opts.pruneBootstrap && newMap.size > 0) {
-      for (const b of BOOTSTRAP_RELAYS) {
-        const k = this.key(b);
-        if (k !== appRelayKey && !newMap.has(k) && this.connections.has(k)) {
-          this.disconnect(k);
-        }
-      }
     }
 
     this.userRelayUrls = new Set(newMap.keys());

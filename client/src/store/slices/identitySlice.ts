@@ -50,11 +50,11 @@ interface IdentityState {
   followListCreatedAt: number;
   muteListCreatedAt: number;
   pinnedNotesCreatedAt: number;
-  /** When `relayList` was signed. 0: which relays the person uses is not known;
-   *  the list is at best the one kept on this computer. 1: they have none. */
+  /** When `relayList` was signed. 0: no relay has sent one, and `relayList` is
+   *  at best the one kept on this computer. */
   relayListCreatedAt: number;
-  /** The relays that have answered the login's search for the relay list. While
-   *  one is missing, "not found" does not mean "there is none". */
+  /** The relays that have answered the question for the relay list. While one is
+   *  missing, a newer list may be there (ownListRelays). */
   relayListAnsweredBy: string[];
   dmRelayList: string[];
   dmRelayListCreatedAt: number;

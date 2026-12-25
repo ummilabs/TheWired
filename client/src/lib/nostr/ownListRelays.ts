@@ -1,12 +1,14 @@
 import { store } from "@/store";
-import { relayListAnswered, setRelayList } from "@/store/slices/identitySlice";
-import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
+import { relayListAnswered } from "@/store/slices/identitySlice";
+import { EVENT_KINDS, type NostrEvent, type NostrFilter } from "@/types/nostr";
+import { getUserState, saveUserState } from "../db/userStateStore";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "./constants";
 import { getSigner, takeRelayList } from "./loginFlow";
 import { keptOwnList, newestOwnList, takeOwnList } from "./ownListStore";
 import { signWithAccount } from "./publish";
 import { INDEXER_URL_SET, isIndexerSafe, relayManager } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
+import { isNewerEvent } from "./replaceable";
 import { verifyEventSync } from "./verifyEvent";
 
 /**
@@ -21,7 +23,7 @@ import { verifyEventSync } from "./verifyEvent";
  *     pubkey,
  *     kind: EVENT_KINDS.MUTE_LIST,
  *     needsOwnRelay: true,
- *     evenWithOwnRelaysOff: true,
+ *     protectsPerson: true,
  *     change: (base) => ({
  *       tags: [...(base?.tags ?? []), ["p", them]],
  *       content: base?.content ?? "",
@@ -42,6 +44,9 @@ import { verifyEventSync } from "./verifyEvent";
  *   change never saw.
  * - The question stays open until the change is saved. If a newer copy turns
  *   up, the change is made again on that one.
+ * - A list is dated from before the relays were read, however long the signer
+ *   takes. Another device that saved something in between can tell by the date
+ *   that this list has not seen it.
  * - Nothing is sent late: not from a connection's queue, not by the outbox.
  * - After every wait the account must still be signed in.
  * - Changes to a list run one at a time, so a quick second one builds on the
@@ -84,17 +89,24 @@ export interface OwnList {
    *  take the change: the app relay alone does not know what another app saved,
    *  and another app does not look there. */
   needsOwnRelay?: boolean;
-  /** For a list that protects the person, such as mutes: once they have turned
-   *  off all of their own relays, the app relay is enough. Without this the
-   *  change is refused then. */
-  evenWithOwnRelaysOff?: boolean;
+  /** For a list that protects the person, such as mutes: a change on what is
+   *  known is better than none. Once they have turned off all of their own
+   *  relays, the app relay is enough. And as soon as a copy of the list is known,
+   *  it is changed although nobody can say which relays are theirs. */
+  protectsPerson?: boolean;
+  /** Nobody has clicked for this change. It is made only when nothing at all is
+   *  uncertain, and can wait for that. */
+  isAutomatic?: boolean;
   /** Relays where this list lives besides the person's own and the app's. */
   alsoOn?: readonly string[];
   /** Relays that are asked too and never written to, such as the indexers for
    *  the kinds they serve.
    *
    *  Once one of these or of `alsoOn` has said that there is no list, a relay
-   *  that cannot be reached at all no longer stops a first one. */
+   *  that cannot be reached at all no longer stops a first one. For somebody
+   *  without a relay list any default relay can say so: those are the app's
+   *  choice, and one that is down must not stop them. The app relay alone never
+   *  counts, because other apps do not save there. */
   extraRelays?: readonly string[];
 }
 
@@ -105,9 +117,10 @@ export interface ListContent {
 
 /** What the relays said, next to the list itself. */
 export interface Reading {
-  /** The relays of the list that did not answer. `unreachable`: a connect made
-   *  for this reading failed. Otherwise the relay is silent, or still
-   *  connecting. */
+  /** The relays of the list that did not answer. `unreachable`: the app could
+   *  not connect to it, now or before. Otherwise the relay is silent, or still
+   *  connecting for the first time. When the person has turned off all of their
+   *  own relays, those are named too: nobody has asked them. */
   missing: { url: string; unreachable: boolean }[];
   /** One of `extraRelays` answered. */
   extraAnswered: boolean;
@@ -115,7 +128,8 @@ export interface Reading {
 
 export interface ListChange extends OwnList {
   /** The list as it should read, or null to leave it. `base` is the newest
-   *  copy; null means that there is none, for certain. */
+   *  copy. Null means that there is none, for certain, unless `reading` names
+   *  relays that nobody could ask. */
   change(base: NostrEvent | null, reading: Reading): ListContent | null | Promise<ListContent | null>;
   /** Show the newest copy in the app, whether the change was saved or not. */
   adopt?(list: NostrEvent): void;
@@ -125,6 +139,10 @@ const norm = (url: string) => normalizeRelayUrl(url) ?? url;
 const identity = () => store.getState().identity;
 const connectionOf = (url: string) => relayManager.getAllConnections().get(url);
 const socketOf = (url: string) => connectionOf(url)?.openSocket() ?? null;
+/** Not connected, and a dial since the login has failed. Asked only after a wait
+ *  that had it dialed again: if the new dial has not failed yet, the relay is one
+ *  where that takes longer than anything here waits. */
+const isOutOfReach = (url: string) => !socketOf(url) && (connectionOf(url)?.getFailedDials() ?? 0) > 0;
 
 /** The relays the person has not turned off, each once. */
 function turnedOn(urls: readonly string[]): string[] {
@@ -164,6 +182,7 @@ export async function whileSignedIn<T>(pubkey: string, work: Promise<T>): Promis
  *  stays open, so that a copy saved elsewhere meanwhile is noticed. */
 class ListRequest {
   private readonly subId: string;
+  private readonly filters: NostrFilter[];
   /** Who has answered, and on which socket. */
   private readonly answers = new Map<string, object>();
   /** Failed dials that say nothing about now. */
@@ -187,8 +206,9 @@ class ListRequest {
       relayManager.pinRelay(url);
       this.countFromNow(url);
     }
+    this.filters = [{ kinds: [kind], authors: [pubkey], limit: 1 }];
     this.subId = relayManager.subscribe({
-      filters: [{ kinds: [kind], authors: [pubkey], limit: 1 }],
+      filters: this.filters,
       relayUrls: [...urls, ...others],
       // On a full relay this must not wait for a slot, nor give its own back
       // while the signer is busy.
@@ -216,9 +236,20 @@ class ListRequest {
   }
 
   /** Before the next wait: relays that were lost after their answer get as good
-   *  a chance as at the start. */
-  renew(): void {
-    for (const url of this.answers.keys()) if (this.wasLost(url)) this.countFromNow(url);
+   *  a chance as at the start. One that has ended the question meanwhile, as
+   *  some do when nothing happens, would not have told of a newer copy: it is
+   *  asked again. Answers with those. */
+  renew(): string[] {
+    const ended: string[] = [];
+    for (const url of [...this.answers.keys()]) {
+      if (this.wasLost(url)) this.countFromNow(url);
+      else if (!connectionOf(url)!.hasSubscription(this.subId)) ended.push(url);
+    }
+    for (const url of ended) {
+      this.answers.delete(url);
+      connectionOf(url)!.subscribe(this.subId, this.filters, { priority: "view" });
+    }
+    return ended;
   }
 
   /** It answered, and the connection has stood ever since. */
@@ -243,11 +274,12 @@ class ListRequest {
   }
 
   /** Wait until `isDone`, `ms` at most. Relays that are not connected are
-   *  dialed meanwhile: one that waits out its backoff may well be back. */
+   *  dialed meanwhile: one that waits out its backoff may well be back. Not
+   *  one that the person turns off while this waits. */
   async until(isDone: () => boolean, ms: number): Promise<void> {
     const end = Date.now() + ms;
     while (!isDone() && Date.now() < end) {
-      for (const url of this.urls) {
+      for (const url of turnedOn(this.urls)) {
         const conn = connectionOf(url);
         if (!conn) {
           relayManager.connect(url, "read");
@@ -272,82 +304,146 @@ class ListRequest {
 
 // ── Where the lists live ──────────────────────────────────────────────
 
-const isKnown = () => identity().relayListCreatedAt !== 0;
+/** Where a person's relay list (kind 10002) is looked up. One of each has to
+ *  answer: the first are asked for such lists by most apps, the others are
+ *  where this app and many more save them. */
+const LOOKUP_RELAYS = [INDEXER_RELAYS, BOOTSTRAP_RELAYS];
 
-/** One search at a time, whoever waits for it. */
-let search: { pubkey: string; done: Promise<void> } | null = null;
+/** User-state key: the date of the relay list that was the newest one for
+ *  certain when this computer last knew, 0 for none. */
+const CERTAIN_KEY = "relay_list_certain";
+
+interface Lookup {
+  /** Relays that said nothing although a whole search went by. */
+  silent: Set<string>;
+  /** One search at a time, whoever waits for it. */
+  search: Promise<void> | null;
+}
+
+/** By signer: the next login starts afresh. */
+const lookups = new WeakMap<object, Lookup>();
+function lookup(): Lookup {
+  const signer = getSigner()!;
+  const known = lookups.get(signer) ?? { silent: new Set(), search: null };
+  lookups.set(signer, known);
+  return known;
+}
+
+/** Who has answered the question for the relay list in this session. */
+const answeredSearch = () => new Set(identity().relayListAnsweredBy.map(norm));
+
+/** The key was made here, in this session: nobody has saved anything with it
+ *  anywhere else. */
+function isNewKey(): boolean {
+  const { identity, onboarding } = store.getState();
+  return onboarding.loginMethod === "generate" && identity.signerType === "tauri_keystore";
+}
+
+/** The relays that may have a newer relay list than the newest one known, and
+ *  have not answered. None of them left: that one is the right one, or there is
+ *  none. A relay that `isGone` does not count, unless all of its kind are. */
+function uncertain(isGone: (url: string) => boolean, isAutomatic = false): string[] {
+  if (isNewKey()) return [];
+  const answered = answeredSearch();
+  return LOOKUP_RELAYS.flatMap((group) => {
+    const on = turnedOn(group);
+    const missing = on.filter((url) => !answered.has(url));
+    // Whoever clicks has turned the others off. A change they do not know of
+    // must not go past one that was never asked.
+    const off = isAutomatic ? group.map(norm).filter((url) => !on.includes(url) && !answered.has(url)) : [];
+    return [...(missing.length < on.length ? missing.filter((url) => !isGone(url)) : missing), ...off];
+  });
+}
+
+const newestRelayListDate = async (pubkey: string) =>
+  (await keptOwnList(pubkey, EVENT_KINDS.RELAY_LIST))?.created_at ?? 0;
+
+const lastCertainDate = () => getUserState<number>(CERTAIN_KEY).catch(() => undefined);
+
+/** Can this list be changed although a silent relay may have a newer relay
+ *  list? A click goes by the one that was certain in an earlier session, as long
+ *  as nobody has sent a newer one since. */
+async function isWellEnoughKnown({ pubkey, kind, protectsPerson, isAutomatic }: OwnList): Promise<boolean> {
+  if (kind === EVENT_KINDS.RELAY_LIST || isAutomatic) return false;
+  if (protectsPerson && (await keptOwnList(pubkey, kind))) return true;
+  return (await lastCertainDate()) === (await newestRelayListDate(pubkey));
+}
+
+async function noteCertain(pubkey: string): Promise<void> {
+  const date = await newestRelayListDate(pubkey);
+  if ((await lastCertainDate()) !== date && isSignedIn(pubkey)) await saveUserState(CERTAIN_KEY, date).catch(() => {});
+}
 
 /**
- * Nobody knows where the person's lists live until their relay list (kind
- * 10002) has arrived in this session, or the relays that could have it have
- * said that there is none. The one kept on this computer does not tell: they
- * may have changed it elsewhere.
+ * A person's lists live on the relays that their relay list (kind 10002) names,
+ * and they may have changed that list elsewhere. Which one is the newest is
+ * certain once every relay where it is looked up has answered. The first one
+ * that arrives settles nothing: a slower relay may have a newer one. A relay
+ * that cannot be reached does not count, or one that is gone for good would keep
+ * people from saving anything.
  *
- * Resolves once it is known. While it is not, the relays that kept silent at
- * login are asked once more; if that does not help, this throws with their
- * names. An indexer that cannot be reached at all does not count, or one that
- * is gone for good would keep new people from saving anything.
+ * Resolves when `list` can be changed: when that is certain, or known well
+ * enough for this list. Relays that have not answered are asked once more. If
+ * that does not help, this throws with their names.
  */
-export async function ownRelaysKnown(pubkey: string): Promise<void> {
+export async function ownRelaysKnown(list: OwnList): Promise<void> {
+  const problem = await whyUncertain(list);
+  if (problem) throw new ListNotSaved(problem, true);
+}
+
+async function whyUncertain(list: OwnList): Promise<string | null> {
+  const { pubkey, isAutomatic } = list;
   assertSignedIn(pubkey);
-  if (isKnown()) return;
-  if (search?.pubkey !== pubkey) {
-    const mine = { pubkey, done: findRelayList(pubkey) };
-    const over = () => {
-      if (search === mine) search = null;
-    };
-    mine.done.then(over, over);
-    search = mine;
+  const known = lookup();
+  const missing = () => uncertain((url) => known.silent.has(url) && isOutOfReach(url), isAutomatic);
+  const isEnough = () => whileSignedIn(pubkey, isWellEnoughKnown(list));
+
+  let relays = missing();
+  if (relays.length > 0) {
+    // They have had their time in this session.
+    if (relays.every((url) => known.silent.has(url)) && (await isEnough())) return null;
+    known.search ??= findRelayList(pubkey, known.silent).finally(() => (known.search = null));
+    await whileSignedIn(pubkey, known.search);
+    relays = missing();
   }
-  await whileSignedIn(pubkey, search.done);
+  if (relays.length === 0) {
+    await whileSignedIn(pubkey, noteCertain(pubkey));
+    return null;
+  }
+  if (await isEnough()) return null;
+  return identity().relayListAnsweredBy.length > 0
+    ? noAnswerFrom(relays, " about your relay list")
+    : "No relay answered. Try again in a moment.";
 }
 
-/** The relays that have not said whether they have the person's relay list. */
-export function silentLookupRelays(): string[] {
-  const answered = new Set(identity().relayListAnsweredBy.map(norm));
-  return turnedOn([...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS]).filter((url) => !answered.has(url));
-}
-
-async function findRelayList(pubkey: string): Promise<void> {
-  const nobodyYet = identity().relayListAnsweredBy.length === 0;
+/** Ask the relays that have not answered yet. Those that do not answer now
+ *  either are added to `silent`. */
+async function findRelayList(pubkey: string, silent: Set<string>): Promise<void> {
+  const answered = answeredSearch();
+  const asked = turnedOn(LOOKUP_RELAYS.flat()).filter((url) => !answered.has(url));
   const request = new ListRequest(
-    silentLookupRelays(),
+    asked,
     { pubkey, kind: EVENT_KINDS.RELAY_LIST },
     (event) => takeRelayList(pubkey, event),
     (url) => store.dispatch(relayListAnswered(url)),
   );
-  /** Every relay that could have the list has said no, apart from indexers
-   *  that are `gone`. */
-  const isNone = (gone: (url: string) => boolean) => {
-    const silent = silentLookupRelays();
-    return (
-      silent.every((url) => INDEXER_URL_SET.has(url) && gone(url)) &&
-      (silent.length === 0 || turnedOn(INDEXER_RELAYS).some((url) => !silent.includes(url)))
-    );
-  };
   try {
     await request.until(
-      () => !isSignedIn(pubkey) || isKnown() || isNone((url) => request.isUnreachable(url)),
-      nobodyYet ? START_TIMEOUT_MS : READ_TIMEOUT_MS,
+      () => !isSignedIn(pubkey) || uncertain((url) => request.isUnreachable(url)).length === 0,
+      answered.size === 0 ? START_TIMEOUT_MS : READ_TIMEOUT_MS,
     );
     assertSignedIn(pubkey);
-    if (isKnown()) return;
-    // A dial can take longer than this wait to fail. One that failed since the
-    // login tells as much.
-    if (isNone((url) => !socketOf(url) && (connectionOf(url)?.getFailedDials() ?? 0) > 0)) {
-      store.dispatch(setRelayList({ entries: identity().relayList, createdAt: 1 }));
-      return;
-    }
+    for (const url of asked) if (!answeredSearch().has(url)) silent.add(url);
   } finally {
     request.close();
   }
-  if (identity().relayListAnsweredBy.length === 0) throw new ListNotSaved("No relay answered. Try again in a moment.", true);
-  throw new ListNotSaved(noAnswerFrom(silentLookupRelays(), " about your relay list"), true);
 }
 
 interface ListRelays {
   /** The write relays the person has listed. */
   own: string[];
+  /** Those of them that are turned off. */
+  off: string[];
   /** Where the list lives: those, the app relay and `alsoOn`. For somebody who
    *  has listed none, the default relays. */
   home: string[];
@@ -369,25 +465,28 @@ function relaysOf(list: OwnList): ListRelays {
     ...(listed.length > 0 ? listed : BOOTSTRAP_RELAYS),
     ...serving(list.alsoOn ?? []),
   ]);
-  const isOwnRelayMissing = list.needsOwnRelay && listed.length > 0 && own.length === 0;
-  if (home.length === 0 || (isOwnRelayMissing && !list.evenWithOwnRelaysOff)) {
+  const off = listed.map(norm).filter((url) => !own.includes(url));
+  const isOwnRelayMissing = list.needsOwnRelay && off.length > 0 && own.length === 0;
+  if (home.length === 0 || (isOwnRelayMissing && !list.protectsPerson)) {
     throw new ListNotSaved(`All of your ${home.length > 0 ? "own " : ""}relays are turned off in Settings → Relays.`);
   }
   const extra = turnedOn(serving(list.extraRelays ?? [])).filter((url) => !home.includes(url));
   const others = turnedOn(serving(relayManager.getWriteRelays().map((c) => c.url)));
-  return { own, home, extra, others: others.filter((url) => !home.includes(url) && !extra.includes(url)) };
+  return { own, off, home, extra, others: others.filter((url) => !home.includes(url) && !extra.includes(url)) };
 }
 
 // ── Reading and writing ───────────────────────────────────────────────
 
 /** One look at a list, open until it is closed. */
 class ListReading {
+  /** The date of what comes of it, unless the copy it replaces is newer. */
+  private readonly began = Math.floor(Date.now() / 1000);
   private relays!: ListRelays;
   private request: ListRequest | null = null;
   /** Relays that kept silent in an earlier wait: not waited for again. */
   private readonly silent = new Set<string>();
-  /** Relays that have a copy. */
-  private readonly holders = new Set<string>();
+  /** Relays that have a copy, and the id of the last one they sent. */
+  private readonly copies = new Map<string, string>();
   /** The signer has been asked, and is not asked again without a click. */
   private wasSigned = false;
   /** Settles when no relay is being sent the change any more. */
@@ -401,12 +500,14 @@ class ListReading {
   async newest(): Promise<NostrEvent | null> {
     const { pubkey, kind } = this.list;
     for (let i = 0; i < MAX_TRIES; i++) {
-      await ownRelaysKnown(pubkey);
+      const uncertain = await whyUncertain(this.list);
+      if (uncertain) throw new ListNotSaved(uncertain, !this.wasSigned);
       await whileSignedIn(pubkey, keptOwnList(pubkey, kind));
+      let askedAgain: string[] = [];
       if (!this.request || this.hasMoved()) this.ask();
-      else this.request.renew();
+      else askedAgain = this.request.renew();
       const request = this.request!;
-      const waited = [...this.relays.home, ...this.relays.extra];
+      const waited = [...this.relays.home, ...this.relays.extra, ...askedAgain];
       const isSettled = () =>
         waited.every((url) => request.hasAnswered(url) || request.hasGivenUp(url) || (this.silent.has(url) && !request.wasLost(url)));
       await request.until(
@@ -434,14 +535,16 @@ class ListReading {
   private ask(): void {
     const { pubkey, kind } = this.list;
     this.request?.close();
-    this.silent.clear();
     this.relays = relaysOf(this.list);
     const { home, extra, others } = this.relays;
+    this.silent.clear();
+    // These had their time when the relay list was looked for.
+    for (const url of extra) if (lookup().silent.has(url) && !answeredSearch().has(url)) this.silent.add(url);
     this.request = new ListRequest(
       [...home, ...extra],
       this.list,
       async (event, url) => {
-        if (event.kind === kind && (await takeOwnList(event, pubkey))) this.holders.add(url);
+        if (event.kind === kind && (await takeOwnList(event, pubkey))) this.copies.set(url, event.id);
       },
       undefined,
       others,
@@ -449,31 +552,42 @@ class ListReading {
   }
 
   report(): Reading {
-    const request = this.request!;
+    const { own, off, home, extra } = this.relays;
+    const hasAnswered = (url: string) => this.request!.hasAnswered(url);
+    const notAsked = own.length === 0 || this.list.isAutomatic ? off : [];
     return {
-      missing: this.relays.home
-        .filter((url) => !request.hasAnswered(url))
-        .map((url) => ({ url, unreachable: request.isUnreachable(url) })),
-      extraAnswered: this.relays.extra.some((url) => request.hasAnswered(url)),
+      missing: [
+        ...home.filter((url) => !hasAnswered(url)).map((url) => ({ url, unreachable: isOutOfReach(url) })),
+        ...notAsked.map((url) => ({ url, unreachable: false })),
+      ],
+      extraAnswered: extra.some(hasAnswered),
     };
   }
 
   /** Why the answers so far do not tell what is on the list. */
   private problem(): string | null {
-    const { pubkey, kind, needsOwnRelay, alsoOn = [] } = this.list;
-    const { own, home } = this.relays;
-    const { missing, extraAnswered } = this.report();
-    if (missing.length === home.length) return "No relay answered. Try again in a moment.";
-    if (needsOwnRelay && own.length > 0 && !own.some((url) => this.request!.hasAnswered(url))) {
+    const { pubkey, kind, needsOwnRelay, isAutomatic, alsoOn = [] } = this.list;
+    const { own, off, home } = this.relays;
+    const hasAnswered = (url: string) => this.request!.hasAnswered(norm(url));
+    if (!home.some(hasAnswered)) return "No relay answered. Try again in a moment.";
+    if (needsOwnRelay && own.length > 0 && !own.some(hasAnswered)) {
       return "None of your own relays answered. Try again in a moment, or check Settings → Relays.";
     }
-    const elsewhere = extraAnswered || alsoOn.some((url) => this.request!.hasAnswered(norm(url)));
-    const isNone =
-      // `ownRelaysKnown` has made sure of that one.
-      kind === EVENT_KINDS.RELAY_LIST ||
-      missing.length === 0 ||
-      (elsewhere && missing.every((relay) => relay.unreachable));
-    return newestOwnList(pubkey, kind) || isNone ? null : noAnswerFrom(missing.map((relay) => relay.url));
+    // `whyUncertain` has made sure of the relay list.
+    if (newestOwnList(pubkey, kind) || kind === EVENT_KINDS.RELAY_LIST || isNewKey()) return null;
+    const { missing, extraAnswered } = this.report();
+    // Whoever clicks knows what they have turned off.
+    const unknown = isAutomatic ? missing : missing.filter((relay) => home.includes(relay.url));
+    const hasListedNone = own.length + off.length === 0;
+    const elsewhere = [...alsoOn, ...(hasListedNone ? home : [])].filter((url) => norm(url) !== norm(APP_RELAY));
+    const saysNone = extraAnswered || elsewhere.some(hasAnswered);
+    if (unknown.length === 0 || (saysNone && unknown.every((relay) => relay.unreachable))) return null;
+    return noAnswerFrom(unknown.map((relay) => relay.url));
+  }
+
+  /** One of the relays where the list lives has this very copy. */
+  isSaved(copy: NostrEvent): boolean {
+    return this.relays.home.some((url) => this.copies.get(url) === copy.id);
   }
 
   /** Sign what takes the place of `base`. */
@@ -488,15 +602,19 @@ class ListReading {
         tags,
         content,
         // Newer than the copy it replaces, or relays keep that one. Whoever took
-        // a copy from the future takes this one too.
-        created_at: Math.max(Math.floor(Date.now() / 1000), (base?.created_at ?? 0) + 1),
+        // a copy from the future takes this one too. Otherwise from before the
+        // relays were read, not from now: dated later, it would look as if it had
+        // seen what another device saves in between, and left that out on purpose.
+        created_at: Math.max(this.began, (base?.created_at ?? 0) + 1),
       }).catch(() => {
         throw new ListNotSaved("Your signer did not sign the change.");
       }),
     );
     // An extension signs with whichever account it has selected.
-    if (signed.kind !== kind || signed.pubkey !== pubkey || !verifyEventSync(signed)) {
-      throw new ListNotSaved("Your signer answered for another account.");
+    if (signed.pubkey !== pubkey) throw new ListNotSaved("Your signer answered for another account.");
+    const isThisChange = signed.kind === kind && isSame({ tags, content }, signed) && (!base || isNewerEvent(signed, base));
+    if (!isThisChange || !verifyEventSync(signed)) {
+      throw new ListNotSaved("Your signer signed something else than this change.");
     }
     return signed;
   }
@@ -518,7 +636,7 @@ class ListReading {
       if (!isCurrent()) return false;
 
       const { own, home, others } = this.relays;
-      const targets = [...home, ...others.filter((url) => this.holders.has(url))].filter(live);
+      const targets = [...home, ...others.filter((url) => this.copies.has(url))].filter(live);
       const first = needsOwnRelay && own.length > 0 ? targets.filter((url) => own.includes(url)) : targets;
       const sockets = first.map(socketOf);
       const isLost = (url: string, at: number) => socketOf(url) !== sockets[at];
@@ -573,8 +691,9 @@ async function runChange(c: ListChange): Promise<NostrEvent | null> {
     for (let i = 0; i < MAX_TRIES; i++) {
       const base = await reading.newest();
       const next = await whileSignedIn(pubkey, Promise.resolve(c.change(base, reading.report())));
-      // Also when there is no list: an empty one says nothing new.
-      if (!next || isSame(next, base)) return base;
+      // A copy that only this computer has is not saved: it is signed anew. An
+      // empty list where there is none says nothing new.
+      if (!next || (isSame(next, base) && (!base || reading.isSaved(base)))) return base;
       // `change` may have waited for the signer.
       if (newestOwnList(pubkey, kind)?.id !== base?.id) continue;
       const signed = await reading.sign(next, base);

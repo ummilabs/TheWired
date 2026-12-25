@@ -7,6 +7,7 @@ import {
 import { relayManager } from "../relayManager";
 import { parseRelayList } from "../nip65";
 import { parseDMRelayList } from "../dmRelayList";
+import { withoutTurnedOff } from "../relayList";
 import { takeOwnList } from "../ownListStore";
 import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
 import { saveUserState } from "../../db/userStateStore";
@@ -16,6 +17,9 @@ import { startListener } from "./state";
 
 // The two relay-list bootstraps of a login: NIP-65 (kind:10002) and DM
 // relays (kind:10050).
+
+/** Closes the subscription below. */
+let userDataSub: string | undefined;
 
 /** Take in a relay list (kind:10002) that a relay sent, if `pubkey` signed it.
  *  The newest one known is used, which can be the one kept on this computer. */
@@ -33,51 +37,31 @@ export async function takeRelayList(pubkey: string, event: NostrEvent): Promise<
   const entries = parseRelayList(list);
   store.dispatch(setRelayList({ entries, createdAt: list.created_at }));
   saveUserState("relay_list", entries);
-  // Connect the user's relays; the published list supersedes the
-  // bootstrap defaults, so bootstrap relays not in it are pruned.
-  relayManager.reconcileUserRelays(entries, { pruneBootstrap: true });
+  relayManager.reconcileUserRelays(entries);
   // Re-subscribe for user data on user's own relays
   const userRelayUrls = entries
     .filter((e) => e.mode === "read" || e.mode === "read+write")
     .map((e) => e.url);
-  if (userRelayUrls.length > 0) subscribeUserData(pubkey, userRelayUrls);
+  if (userDataSub) relayManager.closeSubscription(userDataSub);
+  userDataSub = userRelayUrls.length > 0 ? subscribeUserData(pubkey, userRelayUrls) : undefined;
 }
 
-/** performLogin step 6: the relay-list (kind:10002) bootstrap. */
+/** performLogin step 6: the relay-list (kind:10002) bootstrap. What the answers
+ *  are worth is decided when a list is changed (ownListRelays). */
 export function subscribeRelayList(pubkey: string): void {
-  // Step 6: Subscribe for relay list (kind:10002). The NIP-65 indexers
-  // (purplepag.es / user.kindpag.es) specialize in this kind — the
-  // 10002-only filter is indexer-safe, so they aren't stripped.
-  const relayListQueryUrls = [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS];
-  // Cached list but no fresh event → the bootstrap pruning that step 5
-  // deliberately deferred while this query still needed bootstrap.
-  const pruneBootstrap = () => {
-    // Stale-login guard (#77): account switched mid-query — don't touch state.
-    const { identity } = store.getState();
-    if (identity.pubkey !== pubkey || identity.relayListCreatedAt > 1 || identity.relayList.length === 0) return;
-    relayManager.reconcileUserRelays(identity.relayList, { pruneBootstrap: true });
-  };
-  const pruneTimer = setTimeout(pruneBootstrap, 10_000);
-  let taken: Promise<void> | undefined;
+  let taken: Promise<unknown> | undefined;
   relayManager.subscribe({
     filters: [{ kinds: [EVENT_KINDS.RELAY_LIST], authors: [pubkey], limit: 1 }],
-    relayUrls: relayListQueryUrls,
+    // The indexers (purplepag.es / user.kindpag.es) specialize in this kind. A
+    // filter for it alone is indexer-safe, so they aren't stripped.
+    relayUrls: withoutTurnedOff([...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS]),
     onEvent: (event) => {
-      taken = takeRelayList(pubkey, event);
+      taken = Promise.allSettled([taken, takeRelayList(pubkey, event)]);
     },
     onEOSE: async (_subId, relayUrl) => {
+      // An answer is not over before the list in it has been taken in.
       await taken;
-      if (store.getState().identity.pubkey !== pubkey) return;
-      store.dispatch(relayListAnswered(relayUrl));
-      const { relayList, relayListCreatedAt, relayListAnsweredBy } = store.getState().identity;
-      if (relayListCreatedAt !== 0 || relayListAnsweredBy.length < relayListQueryUrls.length) return;
-      // Every one of them has answered and none has a list: createdAt:1
-      // sentinel ("checked relays, confirmed none" — same pattern as kind:3).
-      // Not at the timeout: a relay that is silent may be the one that has it.
-      // What to make of that is decided when a list is changed (ownListRelays).
-      store.dispatch(setRelayList({ entries: relayList, createdAt: 1 }));
-      clearTimeout(pruneTimer);
-      pruneBootstrap();
+      if (store.getState().identity.pubkey === pubkey) store.dispatch(relayListAnswered(relayUrl));
     },
   });
 }
@@ -102,7 +86,7 @@ export function subscribeDMRelayList(pubkey: string): void {
   // Step 6b: Subscribe for DM relay list (kind:10050) from bootstrap relays
   relayManager.subscribe({
     filters: [{ kinds: [EVENT_KINDS.DM_RELAYS], authors: [pubkey], limit: 1 }],
-    relayUrls: BOOTSTRAP_RELAYS,
+    relayUrls: withoutTurnedOff(BOOTSTRAP_RELAYS),
     onEvent: (event) => void takeDMRelayList(pubkey, event),
   });
   // A little later, when the relays have had time to answer: see that the

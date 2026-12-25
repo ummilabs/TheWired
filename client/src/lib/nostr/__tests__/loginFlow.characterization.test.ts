@@ -106,6 +106,7 @@ const h = vi.hoisted(() => {
     categories: {} as Record<string, unknown>,
     eventsByKind: {} as Record<number, unknown[]>,
     heldProjectKeys: [] as string[],
+    turnedOff: [] as string[],
     secrets: new Map<string, string>(),
     connections: new Map<string, unknown>(),
     subs: [] as Sub[],
@@ -189,6 +190,7 @@ vi.mock("@/lib/nostr/relayList", async (orig) => ({
   loadAndApplyDisabledRelays: async () => {
     h.call("loadAndApplyDisabledRelays");
     await h.io();
+    if (h.cfg.turnedOff.length > 0) (await import("@/store")).store.dispatch(setDisabledRelays(h.cfg.turnedOff));
   },
 }));
 vi.mock("@/lib/nostr/dmRelayList", async (orig) => ({
@@ -612,6 +614,8 @@ import {
 // pinned here because this file is where that session is recorded.
 import { forgetSignedOutAccount } from "@/features/identity/forgetSignedOutAccount";
 import { store, resetAll } from "@/store";
+import { login as signedIn } from "@/store/slices/identitySlice";
+import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { saveUserState, setActivePubkey, clearAllUserState, getUserState } from "@/lib/db/userStateStore";
 import { nip46SecretKey } from "../secretStore";
@@ -701,7 +705,7 @@ beforeEach(async () => {
     signerPubkey: ME, detect: "nip07", bootstrapFails: false, bunkerOffline: false, missingKeys: [], keyNotSaved: false,
     secretPubkeys: {}, generatedPubkey: "", storedProfile: undefined, spaces: [], mySpaces: [],
     members: new Map(), channels: {}, categories: {}, eventsByKind: {}, heldProjectKeys: [],
-    secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
+    turnedOff: [], secrets: new Map(), connections: new Map(), subs: [], relayCallbacks: null, reconnectHandlers: [],
     projectKeyListener: null, authUrlHandler: null,
   });
   delete win.nostr;
@@ -915,7 +919,7 @@ describe("performLogin — the bootstrap order", () => {
         "dispatch identity/setProfile {"profile":{"name":"me","display_name":"Me","created_at":5},"createdAt":5}",
         "getUserState("relay_list")",
         "dispatch identity/setRelayList {"entries":[{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}],"createdAt":0}",
-        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}], {"pruneBootstrap":false})",
+        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"},{"url":"wss://write-only.example","mode":"write"}])",
         "getUserState("dm_relay_list")",
         "dispatch identity/setDMRelayList {"relays":["wss://dm.example","ws://localhost:7777"],"createdAt":0}",
         "relayManager.connect("wss://dm.example")",
@@ -1344,7 +1348,7 @@ describe("relay list bootstrap (kind 10002)", () => {
   const relayListEvent = (created_at: number, urls: string[][]) =>
     ev(10002, { created_at, tags: urls.map((u) => ["r", ...u]) });
 
-  it("a fresh list is applied, saved, reconciled with bootstrap pruning, and user data re-subscribed on its read relays", async () => {
+  it("a fresh list is applied, saved, reconciled, and user data re-subscribed on its read relays", async () => {
     await performLogin("nip07");
     await settle();
     take();
@@ -1360,58 +1364,76 @@ describe("relay list bootstrap (kind 10002)", () => {
       [
         "dispatch identity/setRelayList {"entries":[{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}],"createdAt":1767225590}",
         "saveUserState("relay_list", [{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}])",
-        "relayManager.reconcileUserRelays([{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}], {"pruneBootstrap":true})",
+        "relayManager.reconcileUserRelays([{"url":"wss://a.example","mode":"read+write"},{"url":"wss://w.example","mode":"write"},{"url":"wss://r.example","mode":"read"}])",
         "relayManager.subscribe({"filters":[{"kinds":[0],"authors":["#a11"],"limit":1},{"kinds":[3],"authors":["#a11"],"limit":1},{"kinds":[10000],"authors":["#a11"],"limit":1},{"kinds":[10001],"authors":["#a11"],"limit":1}],"relayUrls":["wss://a.example","wss://r.example"]})",
       ]
     `);
   });
 
-  it("with no list anywhere, the query settles with the checked-and-empty sentinel once every relay has answered", async () => {
+  it("with no list anywhere, it is noted who has answered, once their answer has been taken in", async () => {
     await performLogin("nip07");
     await settle();
     take();
     const s = relayListSub();
-    const urls = s.relayUrls ?? [];
-    for (const url of urls.slice(0, -1)) s.onEOSE?.("s", url);
-    vi.advanceTimersByTime(60_000); // the last one may be the one that has the list
+    s.onEOSE?.("s", APP_RELAY);
+    s.onEvent?.(relayListEvent(NOW - 10, [["wss://a.example"]]));
+    s.onEOSE?.("s", "wss://nos.lol");
     await settle();
-    expect(take().filter((l) => /setRelayList|reconcileUserRelays/.test(l))).toEqual([]);
-    s.onEOSE?.("s", urls[urls.length - 1]);
-    await settle();
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "dispatch identity/relayListAnswered "wss://nos.lol"",
-        "dispatch identity/setRelayList {"entries":[],"createdAt":1}",
-      ]
-    `);
+    expect(take().map((l) => l.replace(/ \{.*/, "")).filter((l) => l.startsWith("dispatch"))).toEqual([
+      `dispatch identity/relayListAnswered "${APP_RELAY}"`,
+      "dispatch identity/setRelayList",
+      'dispatch identity/relayListAnswered "wss://nos.lol"',
+    ]);
   });
 
-  it("with a cached list and no fresh event, the timeout prunes bootstrap relays that step 5 deliberately kept", async () => {
-    setActivePubkey(ME);
-    await saveUserState("relay_list", [{ url: "wss://mine.example", mode: "read+write" }]);
-    setActivePubkey(null);
+  it("an event that is no list does not stop the ones after it, nor the answer", async () => {
     await performLogin("nip07");
     await settle();
     take();
-    vi.advanceTimersByTime(9_999);
-    expect(take()).toEqual([]);
-    vi.advanceTimersByTime(1);
-    expect(take()).toMatchInlineSnapshot(`
-      [
-        "relayManager.reconcileUserRelays([{"url":"wss://mine.example","mode":"read+write"}], {"pruneBootstrap":true})",
-        "dispatch identity/setKnownFollowers []",
-      ]
-    `);
+    const s = relayListSub();
+    s.onEvent?.(ev(10002, { tags: undefined }));
+    s.onEvent?.(relayListEvent(NOW - 10, [["wss://a.example"]]));
+    s.onEOSE?.("s", "wss://nos.lol");
+    await settle();
+    const lines = take();
+    expect(lines.filter((l) => l.startsWith("dispatch identity/setRelayList"))).toHaveLength(1);
+    expect(lines).toContain('dispatch identity/relayListAnswered "wss://nos.lol"');
   });
 
-  it("settling after an account switch touches nothing", async () => {
+  it("lists that are still being taken in when the account changes touch nothing", async () => {
+    h.cfg.signerPubkey = ALT; // nothing is known of this one's lists
     await performLogin("nip07");
     await settle();
-    dispatchSpy.mockRestore();
+    const [list, messages] = [relayListSub(), dmRelaySub()];
+    list.onEvent?.(ev(10002, { pubkey: ALT, tags: [["r", "wss://a.example"]] }));
+    list.onEOSE?.("s", "wss://nos.lol");
+    messages.onEvent?.(ev(10050, { pubkey: ALT, tags: [["relay", "wss://dm.example"]] }));
+    // Before the disk has said whether it has a newer one.
     store.dispatch(resetAll());
+    store.dispatch(signedIn({ pubkey: OTHER, signerType: "nip07" }));
     take();
-    vi.advanceTimersByTime(10_000);
+    await settle();
     expect(take()).toEqual([]);
+  });
+});
+
+describe("a relay that the person has turned off", () => {
+  it("is not asked for the person's lists and messages", async () => {
+    const [, on, off, alsoOff] = BOOTSTRAP_RELAYS;
+    h.cfg.turnedOff = [off!, alsoOff!, INDEXER_RELAYS[0]!];
+    await performLogin("nip07");
+    await settle();
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) {
+      expect(s.relayUrls).toContain(on);
+      for (const url of h.cfg.turnedOff) expect(s.relayUrls).not.toContain(url);
+    }
+  });
+
+  it("is asked all the same if it is the app relay", async () => {
+    h.cfg.turnedOff = [APP_RELAY];
+    await performLogin("nip07");
+    await settle();
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) expect(s.relayUrls).toContain(APP_RELAY);
   });
 });
 
@@ -1419,6 +1441,7 @@ describe("relay list bootstrap (kind 10002)", () => {
 
 describe("DM relay bootstrap (kind 10050)", () => {
   const dmListEvent = (created_at: number, urls: string[]) => ev(10050, { created_at, tags: urls.map((u) => ["relay", u]) });
+
   it("a served list is applied, saved and dialled unless a newer one is known", async () => {
     await performLogin("nip07");
     await settle();

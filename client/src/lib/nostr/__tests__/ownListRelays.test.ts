@@ -7,10 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pass, person, relayWorld, type Person, type RelayWorld } from "@/__tests__/helpers/relayWorld";
 import { saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
 import { store } from "@/store";
-import { login, setRelayList } from "@/store/slices/identitySlice";
+import { login, relayListAnswered, setRelayList } from "@/store/slices/identitySlice";
 import { setDisabledRelays } from "@/store/slices/relaysSlice";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
-import { APP_RELAY, INDEXER_RELAYS } from "../constants";
+import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../constants";
 import { changeOwnList, ListNotSaved, readOwnList, whileSignedIn, type ListChange, type Reading } from "../ownListRelays";
 import { relayManager } from "../relayManager";
 
@@ -42,7 +42,8 @@ let me: Person;
 /** What signers were asked to sign. */
 let asked: UnsignedEvent[];
 
-/** Sign in with a relay list that has arrived from a relay. */
+/** Sign in with a relay list that is the newest one for certain. How that is
+ *  found out: relayListSearch.test.ts. */
 function signIn(who: Person, ownRelays: string[]): void {
   setActivePubkey(who.pubkey);
   store.dispatch({ type: "store/RESET_ALL" });
@@ -53,6 +54,7 @@ function signIn(who: Person, ownRelays: string[]): void {
       return who.sign(event);
     },
   };
+  for (const url of [...INDEXER_RELAYS, ...BOOTSTRAP_RELAYS]) store.dispatch(relayListAnswered(url));
   useRelays(ownRelays, 100);
 }
 
@@ -245,6 +247,27 @@ describe("reading a list", () => {
     expect((await over(add("cy", { needsOwnRelay: false }))).value).toBeDefined();
   });
 
+  it("starts over when the person's relays change while it waits", async () => {
+    world.relay(OWN).hold(list(200, "ann"));
+    world.relay(ALSO_OWN).mood = "silent";
+    world.relay(ELSEWHERE).hold(list(100, "ann", "bob"));
+    const saving = over(add("cy"));
+    await pass(1_000);
+    useRelays([ELSEWHERE], 200);
+    expect((await saving).ms).toBeLessThan(2_000);
+    expect(namesOn(ELSEWHERE)).toEqual(["ann", "bob", "cy"]);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("works with a relay that ends every question right after its answer", async () => {
+    world.relay(OWN).hold(list(200, "ann")).endsRequests = "closed: that was all";
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { value, ms } = await over(add("cy"));
+    expect(value).toBeDefined();
+    expect(ms).toBeLessThan(1_000);
+    expect(namesOn(OWN)).toEqual(["ann", "cy"]);
+  });
+
   it("says that no relay answered", async () => {
     for (const url of [APP_RELAY, OWN, ALSO_OWN]) world.relay(url).mood = "down";
     const { error } = await over(add("cy", { needsOwnRelay: false }));
@@ -327,6 +350,13 @@ describe("a list that was not found", () => {
     world.relay(ALSO_OWN).mood = mood;
     const { error } = await over(add("cy", { ...FIRST, kind: FOLLOWS, extraRelays: [INDEXER] }));
     expect(error?.message).toContain("No answer from also-own.example.");
+  });
+
+  it("is a new one once connecting to that relay has failed, however long that took", async () => {
+    world.relay(ALSO_OWN).mood = "hanging";
+    await pass(30_000);
+    expect((await over(add("cy", { kind: FOLLOWS, extraRelays: [INDEXER] }))).value).toBeDefined();
+    expect(namesOn(OWN, FOLLOWS)).toEqual(["cy"]);
   });
 
   it("names a few relays and counts the rest", async () => {
@@ -525,6 +555,32 @@ describe("when something happens while the signer is busy", () => {
     signer.sign();
     expect((await saving).value).toBeDefined();
     expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
+  });
+
+  it("asks a relay again that has ended the question meanwhile", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const signer = slowSigner();
+    const saving = over(add("cy"));
+    await pass(30_000);
+    world.relay(OWN).endRequests("closed: idle for too long");
+    world.relay(OWN).hold(list(60, "ann", "bob"));
+    signer.sign();
+    await pass(1_000);
+    expect(world.relay(OWN).received).toEqual([]);
+    signer.sign();
+    expect((await saving).value).toBeDefined();
+    expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
+  });
+
+  it("is dated from before the relays were read: by the date another device knows what it has seen", async () => {
+    const began = now();
+    world.relay(OWN).thinksFor = 3_000;
+    const signer = slowSigner();
+    const saving = over(add("cy"));
+    await pass(60_000);
+    signer.sign();
+    expect((await saving).value?.created_at).toBe(began);
+    expect(namesOn(OWN)).toEqual(["ann", "cy"]);
   });
 
   it("dials a relay again that was lost, also one that was slow to come at first", async () => {
@@ -778,6 +834,20 @@ describe("the account", () => {
     await pass(60_000);
     for (const url of [OWN, ALSO_OWN, APP_RELAY]) expect(world.relay(url).received).toEqual([]);
   });
+
+  it.each<[string, (event: UnsignedEvent) => NostrEvent]>([
+    ["other tags", (event) => me.sign({ ...event, tags: [["p", "bob"]] })],
+    ["other text", (event) => me.sign({ ...event, content: "?" })],
+    ["another kind", (event) => me.sign({ ...event, kind: FOLLOWS })],
+    ["a date before the last copy", (event) => me.sign({ ...event, created_at: now() - 300 })],
+    ["a signature that is none", (event) => ({ ...me.sign(event), sig: "0".repeat(128) })],
+  ])("gets nothing published that the signer sends back with %s", async (_name, answer) => {
+    world.relay(OWN).hold(list(200, "ann"));
+    h.signer = { signEvent: async (event) => answer(event) };
+    expect((await over(add("cy"))).error?.message).toBe("Your signer signed something else than this change.");
+    await pass(60_000);
+    for (const url of [OWN, ALSO_OWN, APP_RELAY]) expect(world.relay(url).received).toEqual([]);
+  });
 });
 
 describe("relays the person has turned off", () => {
@@ -804,7 +874,8 @@ describe("relays the person has turned off", () => {
   });
 
   describe("and a list that can be changed without them", () => {
-    const mute = (name: string) => over(add(name, { evenWithOwnRelaysOff: true }));
+    const mute = (name: string, options: Partial<ListChange> = {}) =>
+      over(add(name, { protectsPerson: true, ...options }));
 
     it("is changed on the app relay alone when all of them are off", async () => {
       store.dispatch(setDisabledRelays([OWN, ALSO_OWN]));
@@ -812,6 +883,14 @@ describe("relays the person has turned off", () => {
       expect((await mute("cy")).value).toBeDefined();
       expect(namesOn(APP_RELAY)).toEqual(["ann", "cy"]);
       for (const url of [OWN, ALSO_OWN]) expect(world.relay(url).received).toEqual([]);
+    });
+
+    it("is told that nobody has asked them", async () => {
+      store.dispatch(setDisabledRelays([OWN, ALSO_OWN]));
+      const change = vi.fn(adding("cy"));
+      await mute("cy", { change });
+      const missing = [OWN, ALSO_OWN].map((url) => ({ url, unreachable: false }));
+      expect(change).toHaveBeenCalledWith(null, { missing, extraAnswered: false });
     });
 
     it("is not started over when the app relay is silent", async () => {

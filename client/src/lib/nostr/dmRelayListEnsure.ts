@@ -21,7 +21,7 @@ import { APP_RELAY, BOOTSTRAP_RELAYS } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
 import { APP_RELAY_URL, parseDMRelayList } from "./dmRelayList";
 import { takeDMRelayList } from "./loginFlow";
-import { changeOwnList, ListNotSaved, whileSignedIn } from "./ownListRelays";
+import { changeOwnList, ListNotSaved, ownRelaysKnown, whileSignedIn } from "./ownListRelays";
 import { keptOwnList } from "./ownListStore";
 import { getUserState, saveUserState } from "../db/userStateStore";
 import { store } from "../../store";
@@ -104,6 +104,9 @@ export function planAppRelayAppend(input: {
  */
 export async function keepOwnDMRelayList(pubkey: string, look = 0): Promise<void> {
   const kind = EVENT_KINDS.DM_RELAYS;
+  // Once per session, also when nothing is to do here: this computer notes
+  // which relay list is the newest (ownListRelays).
+  if (look === 0) void ownRelaysKnown({ pubkey, kind: EVENT_KINDS.RELAY_LIST }).catch(() => {});
   try {
     const record = await whileSignedIn(pubkey, getUserState<AppRelayListRecord>(DM_RELAY_APP_RELAY_RECORD_KEY));
     const judge = (list: NostrEvent) =>
@@ -121,6 +124,7 @@ export async function keepOwnDMRelayList(pubkey: string, look = 0): Promise<void
       const change = changeOwnList({
         pubkey,
         kind,
+        isAutomatic: true,
         // Where other people's apps look it up.
         alsoOn: BOOTSTRAP_RELAYS,
         change: (base, { missing }) => {
