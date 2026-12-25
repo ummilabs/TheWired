@@ -31,6 +31,19 @@ const MAX_INDEXED_TAG_VALUES: usize = 25;
 /// transaction, which can outlast the per-REQ statement timeout.
 const VANISH_STATEMENT_TIMEOUT: &str = "5min";
 
+/// Key of the advisory lock that puts storing an event and taking it down in
+/// order. Storing holds it shared, from before it looks for a removal until the
+/// event is committed. Whoever takes the event down holds it alone while they
+/// record that, and deletes afterwards. So a copy sent at that moment is either
+/// stored in time for the delete to find it, or refused.
+///
+/// The backend takes the same lock when an operator removes an event
+/// (`tombstone` in services/backend/src/services/platformModeration.ts).
+fn event_lock_key(event_id: &str) -> i64 {
+    // The first 16 of the id's 64 hex digits.
+    event_id.get(..16).and_then(|head| u64::from_str_radix(head, 16).ok()).unwrap_or_default() as i64
+}
+
 /// Store an event in the database.
 /// Handles replaceable (kinds 0, 3, 10000-19999) and addressable (kinds 30000-39999)
 /// events by replacing older versions for the same pubkey+kind (or pubkey+kind+d_tag).
@@ -49,7 +62,9 @@ pub async fn store_event_flagged(
 
     // Replace + insert run in one transaction so a crash between them cannot
     // lose the only copy of a replaceable event (audit 2026-10).
-    let mut tx = pool.begin().await?;
+    let mut tx = pool
+        .begin_with(format!("BEGIN; SELECT pg_advisory_xact_lock_shared({})", event_lock_key(&event.id)))
+        .await?;
 
     // For replaceable/addressable events, delete the version this one
     // supersedes first: an older one, or — NIP-01 tie-break — one with the same
@@ -160,15 +175,17 @@ async fn insert_event(
     let e_tags = event.get_tag_values("e");
 
     // The NOT EXISTS legs refuse an event a prior NIP-09 / NIP-29 deletion or
-    // a NIP-62 request covers (security audit 2026-10). The handler checks
-    // `is_deleted` first and answers `deleted:`; this guard makes the store
-    // itself safe. A request to vanish is dated at its own bound, and no
-    // deletion of its address has an effect.
+    // a NIP-62 request covers (security audit 2026-10), or one the operator
+    // removed. The handler asks for all of it first and says so; this guard
+    // makes the store itself safe, also against one that arrived in between. A
+    // request to vanish is dated at its own bound, and no deletion of its
+    // address has an effect.
     let result = sqlx::query(
         r#"
         INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, d_tag, h_tag, visibility, p_tags, e_tags, h_tags, expires_at, self_published)
         SELECT $1::text, $2::text, $3::bigint, $4::int, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text[], $12::text[], $13::text[], $14::bigint, $15::boolean
         WHERE NOT EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2)
+          AND NOT EXISTS (SELECT 1 FROM relay.tombstones WHERE event_id = $1 AND restored_at IS NULL)
           AND ($4 = $16 OR (
               NOT EXISTS (SELECT 1 FROM relay.deleted_addresses
                           WHERE kind = $4 AND pubkey = $2 AND d_tag = COALESCE($8, '') AND deleted_upto >= $3)
@@ -603,7 +620,9 @@ pub async fn get_event_by_id(pool: &PgPool, event_id: &str) -> anyhow::Result<Op
 /// Remember that `event_id` (authored by `pubkey`) was deleted by `deleted_by`,
 /// so a re-publish is refused (`relay.deleted_events`, migrations 007 + 010).
 /// One row per (id, author): a row recorded for the same id under another
-/// pubkey does not stand in for this one.
+/// pubkey does not stand in for this one. Record first and delete afterwards:
+/// this waits for a copy that is being stored ([`event_lock_key`]), so the
+/// delete finds it.
 pub async fn record_deleted_event(
     pool: &PgPool,
     event_id: &str,
@@ -611,12 +630,14 @@ pub async fn record_deleted_event(
     deleted_by: &str,
 ) -> anyhow::Result<()> {
     sqlx::query(
-        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) VALUES ($1, $2, $3) \
+        "INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) \
+         SELECT $1, $2, $3 FROM (SELECT pg_advisory_xact_lock($4)) AS alone \
          ON CONFLICT (event_id, pubkey) DO NOTHING",
     )
     .bind(event_id)
     .bind(pubkey)
     .bind(deleted_by)
+    .bind(event_lock_key(event_id))
     .execute(pool)
     .await?;
     Ok(())
