@@ -21,7 +21,8 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("Starting {} on port {}", config.relay_name, config.port);
 
     let pool = db::pool::create_pool_with(&config.database_url, &config.pool_settings()).await?;
-    db::pool::run_migrations(&pool).await?;
+    db::migrations::apply_schema(&pool).await?;
+    db::migrations::spawn_index_builds(pool.clone());
 
     server::run(config, db::Db::Pg(pool)).await
 }

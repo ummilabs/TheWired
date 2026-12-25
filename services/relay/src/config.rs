@@ -258,6 +258,7 @@ impl Config {
             max_connections: self.db_max_connections,
             min_connections: self.db_min_connections,
             statement_timeout_ms: self.db_statement_timeout_ms,
+            anon_statement_timeout_ms: env_or("RELAY_DB_ANON_STATEMENT_TIMEOUT_MS", 2_000),
         }
     }
 
