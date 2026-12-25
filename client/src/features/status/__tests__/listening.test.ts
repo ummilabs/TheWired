@@ -4,6 +4,7 @@
  * is one event, and the player is driven the way the audio element does it.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import * as nip19 from "nostr-tools/nip19";
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent, NostrFilter, UnsignedEvent } from "@/types/nostr";
 
@@ -88,11 +89,12 @@ import {
 import { clearAllNotifications } from "@/store/slices/notificationSlice";
 import { setActiveSpace, setSpaces } from "@/store/slices/spacesSlice";
 import { setSidebarMode } from "@/store/slices/uiSlice";
-import { getUserState, setActivePubkey } from "@/lib/db/userStateStore";
+import { getUserState, saveUserState, setActivePubkey } from "@/lib/db/userStateStore";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { verifyEventSync } from "@/lib/nostr/verifyEvent";
 import type { Space } from "@/types/space";
 import { LISTENING_KEY, setListening, startListening } from "../listening";
+import { readStatus } from "../status";
 
 const NOW = 1_800_000_000;
 const ENCRYPTED = `e2e1-${"0".repeat(32)}`;
@@ -111,11 +113,16 @@ const OTHER = address("other");
 
 let me: string;
 let stop: (() => void) | undefined;
+let runs = 0;
 
 /** Let time pass the way it does for a player: its position moves along. */
 async function pass(seconds: number, { moves = true } = {}) {
   for (let i = 0; i < seconds; i++) {
     await vi.advanceTimersByTimeAsync(1_000);
+    // Storage does not go by the fake clock: whoever read from it before this
+    // has an answer now.
+    await getUserState(LISTENING_KEY);
+    await vi.advanceTimersByTimeAsync(0);
     const { player } = store.getState().music;
     if (moves && player.isPlaying) store.dispatch(updatePosition(player.position + 1));
   }
@@ -128,14 +135,17 @@ const said = () => h.published.map(({ event }) => event.content);
 const expiration = (event: NostrEvent) => Number(event.tags.find((t) => t[0] === "expiration")?.[1]);
 const notices = () => store.getState().notifications.notifications.map((n) => n.title);
 
-function start() {
+/** As a login does for somebody who has turned it on. */
+async function start() {
   stop?.();
+  await saveUserState(LISTENING_KEY, true);
   stop = startListening(me);
 }
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  vi.setSystemTime(NOW * 1000);
+  // A millisecond on in each test: the id of a notice is its time.
+  vi.setSystemTime(NOW * 1000 + runs++);
   const sk = generateSecretKey();
   me = getPublicKey(sk);
   Object.assign(h, {
@@ -172,7 +182,7 @@ afterEach(() => {
 
 describe("what is said", () => {
   it("names the track after 20 seconds of playing it, until its end", async () => {
-    start();
+    await start();
     play(SONG);
     await pass(19);
     expect(h.published).toEqual([]);
@@ -191,7 +201,7 @@ describe("what is said", () => {
   });
 
   it("says it once per play, and leaves the end to the date in it", async () => {
-    start();
+    await start();
     play(SONG, 60, [SONG]);
     await pass(60);
     store.dispatch(nextTrack());
@@ -200,7 +210,7 @@ describe("what is said", () => {
   });
 
   it("says nothing about a track that is skipped before", async () => {
-    start();
+    await start();
     for (const id of [SONG, OTHER, SONG, OTHER]) {
       play(id);
       await pass(15);
@@ -212,14 +222,14 @@ describe("what is said", () => {
   });
 
   it("says nothing about one that is over in a moment", async () => {
-    start();
+    await start();
     play(SONG, 28, [SONG]);
     await pass(28);
     expect(h.published).toEqual([]);
   });
 
   it("starts to count again after a jump, a pause and a stall", async () => {
-    start();
+    await start();
     play(SONG);
     await pass(15);
     store.dispatch(updatePosition(100));
@@ -235,14 +245,14 @@ describe("what is said", () => {
   });
 
   it("does not count time in which nothing plays", async () => {
-    start();
+    await start();
     play(SONG);
     await pass(60, { moves: false });
     expect(h.published).toEqual([]);
   });
 
   it("goes by the length of the track that plays, not of the one before", async () => {
-    start();
+    await start();
     play(SONG, 3_000);
     await pass(5);
     store.dispatch(setCurrentTrack({ trackId: SONG, queue: [SONG], queueIndex: 0 }));
@@ -256,16 +266,27 @@ describe("what is said", () => {
     h.relay = [
       finalizeEvent({ kind: 31683, created_at: NOW - 5, content: "", tags: [["d", "song"], ["title", "Song"]] }, band) as NostrEvent,
     ];
-    start();
+    await start();
     play(SONG);
     await pass(21);
     expect(said()).toEqual(["Song"]);
+  });
+
+  it("links by its event to a track whose name is too long for any other link", async () => {
+    const name = "a".repeat(300);
+    const long = track(name, "Song");
+    h.relay = [long];
+    await start();
+    play(address(name));
+    await pass(21);
+    const { url = "" } = readStatus(h.published[0].event)?.link ?? {};
+    expect(nip19.decode(new URL(url).pathname.slice(1)).data).toMatchObject({ id: long.id, author: BAND });
   });
 });
 
 describe("when it is taken back", () => {
   async function announced() {
-    start();
+    await start();
     play(SONG);
     await pass(30);
     expect(said()).toEqual(["Song - A Band"]);
@@ -307,7 +328,7 @@ describe("when it is taken back", () => {
   });
 
   it("nothing is said after it was turned off", async () => {
-    start();
+    await start();
     play(SONG);
     await pass(10);
     stop?.();
@@ -321,7 +342,7 @@ describe("when it is taken back", () => {
     ["the signer signed the status itself", 0, [0, 2_000], 2],
   ])("nothing is said when it was paused while %s", async (_, relayMs, signingMs, signed) => {
     Object.assign(h, { relayMs, signingMs });
-    start();
+    await start();
     play(SONG);
     await pass(21);
     store.dispatch(setIsPlaying(false));
@@ -333,7 +354,7 @@ describe("when it is taken back", () => {
 
 describe("what is never named", () => {
   async function plays(trackId = SONG) {
-    start();
+    await start();
     play(trackId, 200, [trackId]);
     await pass(60);
   }
@@ -400,7 +421,7 @@ describe("encrypted spaces", () => {
   };
 
   it("nothing that was started in one is named, also not after leaving it", async () => {
-    start();
+    await start();
     openSpace(ENCRYPTED);
     play(SONG);
     await pass(30);
@@ -419,7 +440,7 @@ describe("encrypted spaces", () => {
   });
 
   it("something else that is started after leaving it is named", async () => {
-    start();
+    await start();
     openSpace(ENCRYPTED);
     play(OTHER, 200, [OTHER]);
     await pass(30);
@@ -430,7 +451,7 @@ describe("encrypted spaces", () => {
   });
 
   it("a plain space next to it is no different from the music section", async () => {
-    start();
+    await start();
     openSpace("plain");
     play(SONG);
     await pass(30);
@@ -441,7 +462,7 @@ describe("encrypted spaces", () => {
     openSpace(ENCRYPTED);
     play(SONG);
     store.dispatch(setSidebarMode("music"));
-    start();
+    await start();
     await pass(30);
     expect(h.published).toEqual([]);
   });
@@ -467,6 +488,55 @@ describe("a signer that asks", () => {
     expect(h.published).toEqual([]);
   });
 
+  it.each([
+    ["paused", () => {
+      store.dispatch(setIsPlaying(false));
+      store.dispatch(setIsPlaying(true));
+    }],
+    ["skipped", () => {
+      const next = store.getState().music.player.currentTrackId === SONG ? "other" : "song";
+      h.relay = [track(next, "Next")];
+      play(address(next), 400);
+    }],
+    ["jumped", () => void store.dispatch(updatePosition(store.getState().music.player.position + 50))],
+  ])("a question counts also when the track is %s while it is open", async (_, leave) => {
+    await setListening(true);
+    h.signingMs = [10_000];
+    h.signed = 0;
+    play(SONG, 400);
+    for (const questions of [1, 2]) {
+      await pass(21);
+      expect(h.signed).toBe(questions);
+      expect(notices()).toEqual([]);
+      leave();
+    }
+    await pass(4);
+    expect(notices()).toEqual(["Your listening status is off now"]);
+    expect(await getUserState(LISTENING_KEY)).toBe(false);
+    await pass(60);
+    expect(h.signed).toBe(2);
+    expect(h.published).toEqual([]);
+  });
+
+  it("a question that is still open after an account change does not count for the next account", async () => {
+    await setListening(true);
+    h.signingMs = [10_000];
+    h.signed = 0;
+    play(SONG, 400);
+    await pass(30);
+    store.dispatch(updatePosition(100));
+    await pass(21);
+    expect(h.signed).toBe(2);
+    h.stop?.();
+    const next = getPublicKey(generateSecretKey());
+    store.dispatch(login({ pubkey: next, signerType: "tauri_keystore" }));
+    setActivePubkey(next);
+    await saveUserState(LISTENING_KEY, true);
+    await pass(10);
+    expect(notices()).toEqual([]);
+    expect(await getUserState(LISTENING_KEY)).toBe(true);
+  });
+
   it("a slow answer now and then is no reason to turn it off", async () => {
     await setListening(true);
     h.signed = 0;
@@ -483,7 +553,7 @@ describe("a signer that asks", () => {
   });
 
   it("nothing is published when only the way back was signed in time", async () => {
-    start();
+    await start();
     h.signingMs = [0, 10_000];
     play(SONG);
     await pass(40);
@@ -494,7 +564,7 @@ describe("a signer that asks", () => {
   it("nothing is published when an extension signs for another account", async () => {
     const other = generateSecretKey();
     h.signer = { signEvent: async (e) => finalizeEvent({ ...e }, other) as NostrEvent };
-    start();
+    await start();
     play(SONG);
     await pass(40);
     expect(h.published).toEqual([]);
@@ -502,7 +572,7 @@ describe("a signer that asks", () => {
 
   it("asks a remote signer in the lane of its own, so that nothing else waits behind it", async () => {
     store.dispatch(login({ pubkey: me, signerType: "nip46" }));
-    start();
+    await start();
     h.signingMs = [10_000];
     play(SONG);
     await pass(21);
@@ -537,6 +607,20 @@ describe("the setting", () => {
     await pass(60);
     expect(said()).toHaveLength(2);
     expect(await getUserState(LISTENING_KEY)).toBe(false);
+  });
+
+  it("counts in all windows: turned off or on in another one, this one keeps to it", async () => {
+    await setListening(true);
+    h.signed = 0;
+    await saveUserState(LISTENING_KEY, false);
+    play(SONG, 400);
+    await pass(60);
+    expect(h.asked).toEqual([]);
+    expect(h.signed).toBe(0);
+    await saveUserState(LISTENING_KEY, true);
+    store.dispatch(updatePosition(100));
+    await pass(21);
+    expect(said()).toEqual(["Song - A Band"]);
   });
 
   it("stays off when the signer refuses", async () => {

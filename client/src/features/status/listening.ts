@@ -5,7 +5,7 @@ import { buildMusicLink } from "@/features/music/musicLinks";
 import { parseTrackEvent } from "@/features/music/trackParser";
 import { fetchPage } from "@/features/notifications/activity/relayFetch";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
-import { saveUserState } from "@/lib/db/userStateStore";
+import { getUserState, saveUserState } from "@/lib/db/userStateStore";
 import { needsBunkerApproval } from "@/lib/nostr/bunkerApproval";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { getSigner, startListener } from "@/lib/nostr/loginFlow";
@@ -43,17 +43,19 @@ const JUMP_MS = 5_000;
 const LAST_WORDS_MS = 10_000;
 /** and nothing is taken back that is about to go away by itself. */
 const ENDING_MS = 3_000;
-/** A signer that needs longer is asking the person. */
+/** A signer that needs longer is asking the person, or cannot be reached. */
 const ALONE_MS = 3_000;
-/** How many times in a row it may, before this turns itself off. */
-const MAX_ASKED = 2;
+/** How many times in a row that may be, before this turns itself off. */
+const MAX_NOT_SIGNED = 2;
 
-const ASKS = "Your signer does not sign this without asking you. Allow it to sign events of kind 30315, then turn this on again.";
+/** Right for both. Short: a notice shows two lines. */
+const NOT_SIGNED = "Your signer did not sign right away. If it asks you each time, allow kind 30315 there, then turn this on again.";
 
 const seconds = () => Math.floor(Date.now() / 1000);
 
-/** Sign without a word to the person. Null when their signer does ask them, or
- *  signs for somebody else (an extension that is on another account by now). */
+/** Sign without a word to the person. Null when their signer does ask them,
+ *  does not answer, or signs for somebody else (an extension that is on another
+ *  account by now). */
 async function signAlone(unsigned: UnsignedEvent): Promise<NostrEvent | null> {
   const signer = getSigner();
   if (!signer) return null;
@@ -80,7 +82,7 @@ async function publicTrack(address: string): Promise<{ text: string; tags: strin
   if (hidden || !track.inCatalog || track.addressableId !== address) return null;
   return {
     text: statusText(isHexPubkey(track.artist) ? track.title : `${track.title} - ${track.artist}`),
-    tags: [["r", buildMusicLink(address)], ["a", address]],
+    tags: [["r", buildMusicLink(address, event.id)], ["a", address]],
   };
 }
 
@@ -103,7 +105,8 @@ interface Play {
 export function startListening(pubkey: string): () => void {
   let player: RootState["music"]["player"] | undefined;
   let play: Play | undefined;
-  let timesAsked = 0;
+  let timesNotSigned = 0;
+  let isStopped = false;
   // A queue that was started before this: from where is not known.
   let queue = store.getState().music.player.originalQueue;
   let hushed = store.getState().spaces.list.some((s) => isEncryptedSpaceId(s.id));
@@ -141,22 +144,28 @@ export function startListening(pubkey: string): () => void {
     play = started;
   };
 
-  const asked = () => {
-    timesAsked += 1;
-    if (timesAsked < MAX_ASKED) return;
+  /** Counts also when the track is over by now: the question was asked. */
+  const notSigned = () => {
+    // Too late: the setting may be that of another account by now.
+    if (isStopped) return;
+    timesNotSigned += 1;
+    if (timesNotSigned < MAX_NOT_SIGNED) return;
     void setListening(false);
     store.dispatch(
       addNotification({
         id: `listening-off-${Date.now()}`,
         type: "chat",
         title: "Your listening status is off now",
-        body: ASKS,
+        body: NOT_SIGNED,
         timestamp: Date.now(),
       }),
     );
   };
 
   const say = async (started: Play) => {
+    // Another window of the app may have turned it off since.
+    const isOn = await getUserState(LISTENING_KEY).catch(() => false);
+    if (!isOn || play !== started) return;
     const track = await publicTrack(started.trackId);
     if (!track || play !== started || started.endsAt - Date.now() < LAST_WORDS_MS) return;
     const createdAt = seconds();
@@ -164,12 +173,12 @@ export function startListening(pubkey: string): () => void {
     const expiration = ["expiration", String(until)];
 
     const taken = await signAlone(buildStatus(pubkey, "music", { text: "", createdAt: createdAt + 1, tags: [expiration] }));
+    if (!taken) return notSigned();
     if (play !== started) return;
-    if (!taken) return asked();
     const said = await signAlone(buildStatus(pubkey, "music", { text: track.text, createdAt, tags: [...track.tags, expiration] }));
+    if (!said) return notSigned();
     if (play !== started) return;
-    if (!said) return asked();
-    timesAsked = 0;
+    timesNotSigned = 0;
 
     const relays = relayManager.getWriteRelays().map((r) => r.url);
     const publish = (event: NostrEvent) => {
@@ -188,6 +197,7 @@ export function startListening(pubkey: string): () => void {
   window.addEventListener("pagehide", end);
   follow();
   return () => {
+    isStopped = true;
     unsubscribe();
     window.removeEventListener("pagehide", end);
     end();
@@ -218,7 +228,7 @@ export async function setListening(on: boolean): Promise<string | null> {
     return "Your signer did not sign, so this stays off.";
   }
   if (!isStillIn()) return null;
-  if (!(await signAlone(trial))) return ASKS;
+  if (!(await signAlone(trial))) return NOT_SIGNED;
   if (!isStillIn()) return null;
   await saveUserState(LISTENING_KEY, true);
   if (isStillIn()) startListener("listening", () => startListening(pubkey));
