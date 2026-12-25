@@ -22,15 +22,17 @@ vi.mock("../../src/services/livekitService.js", () => ({
 }));
 
 import type { FastifyInstance } from "fastify";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE, ZARA, DECKARD, JAYDEE } from "../helpers/testUsers.js";
+import { hold, waiting } from "../helpers/atOnce.js";
 import { db } from "../../src/db/connection.js";
 import { memberRoles, spaceMembers } from "../../src/db/schema/members.js";
 import { bans, timedMutes, moderationAuditLog } from "../../src/db/schema/moderation.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { KNOWN_PERMISSIONS, roleService } from "../../src/services/roleService.js";
 import { permissionService } from "../../src/services/permissionService.js";
+import { takeTurn } from "../../src/services/membershipService.js";
 import { voiceModeration } from "../../src/services/voiceModeration.js";
 
 const SPACE = "space-moderation";
@@ -650,6 +652,39 @@ describe("what someone above you decided", () => {
 
     await db.update(timedMutes).set({ expiresAt: now() - 1 }).where(eq(timedMutes.id, id));
     expect((await mute(DECKARD, { durationSeconds: 60 })).statusCode).toBe(200);
+  });
+
+  describe("at the moment it is decided", () => {
+    /** `undo` is asked for just before the creator's decision `above` and gets its turn after it. */
+    const lateFor = async (target: Who, above: SQL, undo: () => ReturnType<typeof ban>) => {
+      const turn = await hold((tx) => takeTurn(tx, SPACE, target.pubkey), above);
+      const undoing = undo();
+      await Promise.race([undoing, waiting()]);
+      await turn.letGo();
+      return undoing;
+    };
+    const banned = (who: Who) =>
+      sql`INSERT INTO app.bans (id, space_id, pubkey, banned_by) VALUES ('above', ${SPACE}, ${who.pubkey}, ${LUNA.pubkey})`;
+    const muted = (who: Who) =>
+      sql`INSERT INTO app.timed_mutes (id, space_id, pubkey, muted_by, expires_at) VALUES ('above', ${SPACE}, ${who.pubkey}, ${LUNA.pubkey}, ${now() + DAY})`;
+
+    it.each([
+      ["lifts", () => lift(DECKARD)],
+      ["cuts short", () => ban(DECKARD, { durationSeconds: 1 })],
+    ])("a moderator who %s a ban at that moment is refused", async (_, undo) => {
+      await refused(await lateFor(ZARA, banned(ZARA), undo), "undone");
+      expect((await mod("GET", "bans", LUNA)).json().data).toMatchObject([{ id: "above", bannedBy: LUNA.pubkey, expiresAt: null }]);
+    });
+
+    it("a moderator doesn't slip out of their own ban either", async () => {
+      await refused(await lateFor(DECKARD, banned(DECKARD), () => lift(DECKARD, DECKARD)), "undone");
+      expect((await standing(DECKARD)).ban).toEqual({ expiresAt: null });
+    });
+
+    it("nor cuts a mute short", async () => {
+      await refused(await lateFor(ZARA, muted(ZARA), () => mute(DECKARD, { durationSeconds: 1 })), "cut short");
+      expect((await mod("GET", "mutes", LUNA)).json().data).toMatchObject([{ id: "above", mutedBy: LUNA.pubkey }]);
+    });
   });
 
   it("someone they muted can still be banned: that is a decision of its own", async () => {

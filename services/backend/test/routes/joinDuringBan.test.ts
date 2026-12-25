@@ -5,12 +5,12 @@
  * as it can.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
 import { sql, type SQL } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { hold, waiting } from "../helpers/atOnce.js";
 import { db } from "../../src/db/connection.js";
 import { moderationService } from "../../src/services/moderationService.js";
 import { roleService } from "../../src/services/roleService.js";
@@ -54,38 +54,12 @@ const WAYS = [
   ["with an invite", () => post(`/invites/${CODE}/redeem`)],
 ] as const;
 
-/** Until `n` transactions in this database wait for a lock, for 5 s at most. */
-async function waiting(n: number): Promise<void> {
-  for (let i = 0; i < 500; i++) {
-    const now = await rows(
-      sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-    );
-    if (now >= n) return;
-    await sleep(10);
-  }
-}
-
-/** Hold a lock that stops one side half-way, until `letGo`. */
-async function hold(lock: SQL) {
-  let held!: () => void;
-  let letGo!: () => void;
-  const isHeld = new Promise<void>((resolve) => (held = resolve));
-  const over = new Promise<void>((resolve) => (letGo = resolve));
-  const done = db.transaction(async (tx) => {
-    await tx.execute(lock);
-    held();
-    await over;
-  });
-  await isHeld;
-  return { letGo: () => (letGo(), done) };
-}
-
 describe.each(WAYS)("joining %s at the moment of a ban", (_, join) => {
   it("is refused when the ban was first", async () => {
     // The ban is written and waits to be entered in the log.
     const log = await hold(sql`LOCK TABLE app.moderation_audit_log IN SHARE MODE`);
     const banning = ban();
-    await waiting(1);
+    await waiting();
     const joining = join();
     await Promise.race([joining, waiting(2)]);
     await log.letGo();
@@ -100,7 +74,7 @@ describe.each(WAYS)("joining %s at the moment of a ban", (_, join) => {
     // The join has written its row and waits to update the space's member count.
     const count = await hold(sql`SELECT 1 FROM app.spaces WHERE id = ${SPACE} FOR NO KEY UPDATE`);
     const joining = join();
-    await waiting(1);
+    await waiting();
     const banning = ban();
     await Promise.race([banning, waiting(2)]);
     await count.letGo();
@@ -115,7 +89,7 @@ it("a member who joins again at the moment of a ban isn't back when it is lifted
   await post(`/spaces/${SPACE}/members/me`);
   const log = await hold(sql`LOCK TABLE app.moderation_audit_log IN SHARE MODE`);
   const banning = ban();
-  await waiting(1);
+  await waiting();
   const again = post(`/spaces/${SPACE}/members/me`);
   await Promise.race([again, waiting(2)]);
   await log.letGo();

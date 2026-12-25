@@ -47,8 +47,8 @@ export async function bannedAmong(spaceId: string, pubkeys: string[]): Promise<s
 }
 
 /** Every active mute on someone: the whole-space one and per-channel ones. */
-export async function activeMutesOf(spaceId: string, pubkey: string): Promise<MuteRow[]> {
-  return db
+export async function activeMutesOf(spaceId: string, pubkey: string, exec: Executor = db): Promise<MuteRow[]> {
+  return exec
     .select()
     .from(timedMutes)
     .where(and(eq(timedMutes.spaceId, spaceId), eq(timedMutes.pubkey, pubkey), gt(timedMutes.expiresAt, nowSeconds())))

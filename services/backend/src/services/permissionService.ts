@@ -5,7 +5,7 @@ import { spaces } from "../db/schema/spaces.js";
 import { eq, and } from "drizzle-orm";
 import { can, loadOneSpaceAccess } from "./channelAccess.js";
 import { roleService } from "./roleService.js";
-import { refreshMemberCount } from "./membershipService.js";
+import { refreshMemberCount, type Executor } from "./membershipService.js";
 import { activeBanOf, activeMutesOf, covering } from "./spaceStanding.js";
 
 /** What a muted member keeps: seeing the space and listening in voice. The
@@ -109,13 +109,14 @@ export const permissionService = {
     spaceId: string,
     actorPubkey: string,
     targetPubkey: string,
+    exec: Executor = db,
   ): Promise<{ allowed: boolean; reason?: string }> {
     if (actorPubkey === targetPubkey) {
       return { allowed: false, reason: "Cannot moderate yourself" };
     }
 
     // Get actor's roles with positions
-    const actorRoleRows = await db
+    const actorRoleRows = await exec
       .select({ roleId: memberRoles.roleId })
       .from(memberRoles)
       .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, actorPubkey)));
@@ -123,7 +124,7 @@ export const permissionService = {
     let actorBestPosition = Infinity;
     let actorIsAdmin = false;
     for (const { roleId } of actorRoleRows) {
-      const [role] = await db
+      const [role] = await exec
         .select()
         .from(spaceRoles)
         .where(and(eq(spaceRoles.id, roleId), eq(spaceRoles.spaceId, spaceId)))
@@ -135,7 +136,7 @@ export const permissionService = {
     }
 
     // Get target's roles with positions
-    const targetRoleRows = await db
+    const targetRoleRows = await exec
       .select({ roleId: memberRoles.roleId })
       .from(memberRoles)
       .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, targetPubkey)));
@@ -143,7 +144,7 @@ export const permissionService = {
     let targetBestPosition = Infinity;
     let targetIsAdmin = false;
     for (const { roleId } of targetRoleRows) {
-      const [role] = await db
+      const [role] = await exec
         .select()
         .from(spaceRoles)
         .where(and(eq(spaceRoles.id, roleId), eq(spaceRoles.spaceId, spaceId)))
@@ -157,7 +158,7 @@ export const permissionService = {
     // The creator is the owner: they outrank every role (so they can moderate
     // other admins), and nobody moderates them. Resolved here rather than at
     // each call site so ban / mute / kick and both clients agree.
-    const [space] = await db
+    const [space] = await exec
       .select({ creatorPubkey: spaces.creatorPubkey })
       .from(spaces)
       .where(eq(spaces.id, spaceId))
