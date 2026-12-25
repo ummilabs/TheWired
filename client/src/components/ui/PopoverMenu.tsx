@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -221,6 +222,7 @@ interface PopoverMenuItemProps {
   label: ReactNode;
   onClick: () => void;
   variant?: "default" | "danger";
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function PopoverMenuItem({
@@ -228,10 +230,12 @@ export function PopoverMenuItem({
   label,
   onClick,
   variant = "default",
+  ref,
 }: PopoverMenuItemProps) {
   const inMenu = useContext(MenuRoleContext);
   return (
     <button
+      ref={ref}
       type="button"
       role={inMenu ? "menuitem" : undefined}
       onClick={(e) => {

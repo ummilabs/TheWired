@@ -7,4 +7,5 @@
 export { writeMute } from "@/features/mutes/muteListWrite";
 export { openPrivateHalf } from "@/features/mutes/privateHalf";
 export { updatePinnedNotes } from "@/features/profile/pinListWrite";
+export { openSavedList, readSavedList, writeSaved } from "@/features/saved/savedListWrite";
 export { followFriend, writeFollow } from "./followListWrite";

@@ -332,7 +332,7 @@ describe("the report dialog stays out of the startup bundle", () => {
 describe("what writes the person's own lists stays out of the startup bundle", () => {
   // `ownListWriters` is loaded with the first change, or for the encrypted half
   // of a list. A writer is named for its list: followListWrite, muteListWrite,
-  // pinListWrite.
+  // pinListWrite, savedListWrite.
   const isInside = (s: string) => /(^|\/)(\w+ListWrite|privateHalf)$/.test(s);
   const isWriter = (s: string) => isInside(s) || /(^|\/)ownListWriters$/.test(s);
   const inChunk = (rel: string) => rel === "lib/nostr/ownListWriters.ts" || rel.endsWith("ListWrite.ts");
@@ -633,7 +633,8 @@ describe("the saved list stays out of the startup bundle", () => {
   const LOADER = "features/saved/LazySaveControls.tsx";
 
   it("the rest of the app imports only the loader of its controls statically", () => {
-    expect(offenders((s) => /\/saved\/(?!LazySaveControls$)/.test(s), FEATURE)).toEqual([]);
+    const isWriters = (rel: string) => rel === "lib/nostr/ownListWriters.ts"; // a lazy chunk itself
+    expect(offenders((s) => /\/saved\/(?!LazySaveControls$)/.test(s), (rel) => FEATURE(rel) || isWriters(rel))).toEqual([]);
   });
 
   it("the loader brings in nothing of it", () => {

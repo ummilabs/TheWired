@@ -1,15 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import { isEncryptedSpaceId } from "@/features/spaces/e2ee/spaceIdFormat";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { normalizeRelayUrl } from "@/lib/nostr/relayUrl";
 import { subscriptionManager } from "@/lib/nostr/subscriptionManager";
 import { useAppSelector } from "@/store/hooks";
 import { eventsSelectors, selectEventByAddress } from "@/store/slices/eventsSlice";
 import type { NostrEvent } from "@/types/nostr";
 import { refOfKey, type SavedKey } from "./savedList";
-import { withoutDisabled } from "./savedSync";
 
 /** A row that is only scrolled past asks for nothing. */
 const SETTLE_MS = 150;
+
+const norm = (url: string) => normalizeRelayUrl(url) ?? url;
+
+/** The relays the person has not turned off, each once. */
+function withoutDisabled(urls: string[], disabled: string[]): string[] {
+  const off = new Set(disabled.map(norm));
+  return [...new Set(urls.map(norm))].filter((url) => !off.has(url));
+}
 
 /**
  * Where saved events are looked up, one group after the other: the default

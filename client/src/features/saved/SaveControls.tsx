@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, type Ref, type RefObject } from "react";
 import { Bookmark, Loader2 } from "lucide-react";
 import { PopoverMenuItem } from "@/components/ui/PopoverMenu";
 import { cn } from "@/lib/utils";
@@ -30,6 +30,8 @@ interface MenuItemProps {
   open: boolean;
   /** Clicked already, while this file was loading. */
   clicked: RefObject<boolean>;
+  /** Takes over the keyboard focus from what held its place. */
+  inPlace?: Ref<HTMLButtonElement>;
 }
 
 /** "Save note" in a menu. */
@@ -38,7 +40,7 @@ export function SaveMenuItem({ event, ...rest }: MenuItemProps & { event: NostrE
   return key && <MenuToggle key={key} savedKey={key} {...rest} />;
 }
 
-function MenuToggle({ savedKey, label, open, clicked }: MenuItemProps & { savedKey: SavedKey }) {
+function MenuToggle({ savedKey, label, open, clicked, inPlace }: MenuItemProps & { savedKey: SavedKey }) {
   const { saved, isPublic, change, reason, toggle } = useSaveToggle(savedKey, open);
   useEffect(() => {
     if (open) peekSaved();
@@ -57,6 +59,7 @@ function MenuToggle({ savedKey, label, open, clicked }: MenuItemProps & { savedK
       : "Only you can see it";
   return (
     <PopoverMenuItem
+      ref={inPlace}
       icon={<SaveIcon saved={saved} change={change} size={14} />}
       label={
         <span className="text-left">

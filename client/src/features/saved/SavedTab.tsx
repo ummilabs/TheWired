@@ -17,8 +17,8 @@ import { PROFILE_RELAYS } from "@/lib/nostr/constants";
 import { cn } from "@/lib/utils";
 import { EVENT_KINDS } from "@/types/nostr";
 import { SaveIcon } from "./SaveControls";
-import { isMusicKind, refOfKey, type SavedItem, type SavedKey } from "./savedList";
-import { refreshSaved, useSaved } from "./savedStore";
+import { isMusicKind, refOfKey, type SavedKey } from "./savedList";
+import { refreshSaved, useSaved, type SavedState } from "./savedStore";
 import { useSavedEvent, useSavedRelays } from "./useSavedEvent";
 import { useSaveToggle } from "./useSaveToggle";
 
@@ -37,14 +37,25 @@ const EMPTY: Record<Filter, string> = {
 const isArticle = (key: SavedKey) => key.startsWith(`a:${EVENT_KINDS.LONG_FORM}:`);
 const rowKey = (key: SavedKey) => key;
 
+/** What `rows` were made from. */
+interface Shown extends Pick<SavedState, "items" | "pending"> {
+  rows: readonly SavedKey[];
+  /** Taken off while the tab was open. */
+  kept: ReadonlySet<SavedKey>;
+}
+
 /**
  * The rows to show, newest first. While the tab is open the list only grows
- * at the top: a row that was taken off here keeps its place, so that nothing
- * moves under the pointer and it can be saved again.
+ * at the top: a row that is taken off here, with its button or in the menu of
+ * its card, keeps its place, so that nothing moves under the pointer and it
+ * can be saved again.
  */
-function useRows(items: readonly SavedItem[] | null) {
-  const [kept, setKept] = useState<readonly SavedKey[]>([]);
-  const [shown, setShown] = useState<{ items: typeof items; rows: readonly SavedKey[] }>({ items: null, rows: [] });
+function useRows({ items, pending }: SavedState): readonly SavedKey[] {
+  const [shown, setShown] = useState<Shown>({ items: null, pending: new Map(), rows: [], kept: new Set() });
+  if (shown.items === items && shown.pending === pending) return shown.rows;
+
+  const takenOff = [...pending].flatMap(([key, on]) => (on ? [] : [key]));
+  const kept = new Set([...shown.kept, ...takenOff]);
   let { rows } = shown;
   if (shown.items !== items) {
     const listed = items?.map((item) => item.key);
@@ -52,20 +63,20 @@ function useRows(items: readonly SavedItem[] | null) {
     rows = listed
       ? [
           ...listed.filter((key) => !shown.rows.includes(key)),
-          ...shown.rows.filter((key) => listed.includes(key) || kept.includes(key)),
+          ...shown.rows.filter((key) => listed.includes(key) || kept.has(key)),
         ]
       : [];
-    setShown({ items, rows });
   }
-  const keep = useCallback((key: SavedKey) => setKept((keys) => [...keys.filter((k) => k !== key), key]), []);
-  return { rows, keep };
+  setShown({ items, pending, rows, kept });
+  return rows;
 }
 
 /** The signed-in person's saved notes and articles, on their own profile. */
 export function SavedTab({ virtual }: { virtual: FeedVirtualProps }) {
-  const { items, reading, problem } = useSaved();
+  const saved = useSaved();
+  const { items, reading, problem } = saved;
   useEffect(() => void refreshSaved(), []);
-  const { rows, keep } = useRows(items);
+  const rows = useRows(saved);
   const [filter, setFilter] = useRetainedState<Filter>("saved:filter", "all");
   const shown = useMemo(
     () => (filter === "all" ? rows : rows.filter((key) => isArticle(key) === (filter === "reads"))),
@@ -73,10 +84,7 @@ export function SavedTab({ virtual }: { virtual: FeedVirtualProps }) {
   );
 
   const relays = useSavedRelays();
-  const renderRow = useCallback(
-    (key: SavedKey) => <SavedRow savedKey={key} relays={relays} onToggle={keep} />,
-    [relays, keep],
-  );
+  const renderRow = useCallback((key: SavedKey) => <SavedRow savedKey={key} relays={relays} />, [relays]);
   const listKey = `${virtual.listKey}:${filter}`;
   const showEngagement = useEngagementRange(PROFILE_RELAYS, listKey);
   const handleRange = ({ startIndex, endIndex }: VirtualFeedRange) =>
@@ -136,7 +144,7 @@ function Retry({ onClick }: { onClick: () => void }) {
   );
 }
 
-function SavedRow({ savedKey, relays, onToggle }: { savedKey: SavedKey; relays: string[]; onToggle: (key: SavedKey) => void }) {
+function SavedRow({ savedKey, relays }: { savedKey: SavedKey; relays: string[] }) {
   const { saved, isPublic, change, reason, toggle } = useSaveToggle(savedKey, true);
   const label = saved ? "Remove from saved" : "Save again";
   return (
@@ -153,10 +161,7 @@ function SavedRow({ savedKey, relays, onToggle }: { savedKey: SavedKey; relays: 
       </div>
       <button
         type="button"
-        onClick={() => {
-          onToggle(savedKey);
-          void toggle();
-        }}
+        onClick={toggle}
         title={label}
         aria-label={label}
         className="rounded-lg p-2 text-muted transition-colors hover:bg-surface-hover hover:text-heading"
@@ -192,13 +197,12 @@ function SavedEvent({ savedKey, relays }: { savedKey: SavedKey; relays: string[]
   switch (event.kind) {
     case EVENT_KINDS.LONG_FORM:
       return (
-        <>
-          <ArticleCard article={parseLongFormEvent(event)} onClick={() => navigate(`/article/${event.id}`)} />
+        <ArticleCard article={parseLongFormEvent(event)} onClick={() => navigate(`/article/${event.id}`)}>
           {/* The card does not say whose it is: elsewhere the page does. */}
           <p className="mt-1 text-xs text-muted">
             By <MentionLink pubkey={event.pubkey} />
           </p>
-        </>
+        </ArticleCard>
       );
     case EVENT_KINDS.SHORT_TEXT:
     case EVENT_KINDS.POLL:

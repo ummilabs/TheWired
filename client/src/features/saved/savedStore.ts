@@ -1,11 +1,11 @@
 import { useSyncExternalStore } from "react";
 import { store } from "@/store";
-import { savedItems, type SavedItem, type SavedKey } from "./savedList";
-import { SavedListError, changeList, openList, readList, takeKeptCopy, type ListSession } from "./savedSync";
+import { keptOwnList, newestOwnList } from "@/lib/nostr/ownListStore";
+import { SAVED_LIST_KIND, savedItems, type SavedItem, type SavedKey, type SavedTags } from "./savedList";
 
 /**
- * What the app shows of the signed-in person's saved list, and the queue its
- * changes go through.
+ * What the app shows of the signed-in person's saved list. How the list is
+ * read and changed: `savedListWrite`.
  *
  * A module-level store read with `useSyncExternalStore`, not a Redux slice: a
  * slice would have to be registered in the startup bundle. Nothing is read,
@@ -22,10 +22,10 @@ export interface SavedState {
   readonly pending: ReadonlyMap<SavedKey, boolean>;
 }
 
-/** One sign-in. Its changes run one after the other, each on what the one
- *  before it left, so two quick ones both end up in the list. */
-interface Account extends ListSession {
-  queue: Promise<unknown>;
+/** One sign-in. Signing in again makes a new one, and nothing that began under
+ *  another one is shown. */
+interface Account {
+  readonly pubkey: string;
 }
 
 const NOTHING_READ: SavedState = { items: null, reading: false, problem: null, pending: new Map() };
@@ -34,61 +34,69 @@ let state = NOTHING_READ;
 let account: Account | null = null;
 const listeners = new Set<() => void>();
 
+const writers = () => import("@/lib/nostr/ownListWriters");
+
 function update(change: Partial<SavedState>): void {
   state = { ...state, ...change };
   for (const listener of listeners) listener();
 }
 
-/** Forget everything the moment the account changes. Signing in again makes a
- *  new object, so work begun before that never carries on. */
+/** Forget everything the moment the account changes. */
 function followAccount(): void {
   const { pubkey } = store.getState().identity;
   if (pubkey === (account?.pubkey ?? null)) return;
-  const next: Account | null = pubkey
-    ? { pubkey, isCurrent: () => account === next, newest: null, opened: null, queue: Promise.resolve() }
-    : null;
-  account = next;
+  account = pubkey ? { pubkey } : null;
   update(NOTHING_READ);
 }
 store.subscribe(followAccount);
 followAccount();
 
 function reasonFor(err: unknown): string {
-  if (err instanceof SavedListError) return err.message;
+  // `ListNotSaved` (ownListRelays), which is written for the person.
+  if (err instanceof Error && err.name === "ListNotSaved") return err.message;
   console.warn("[saved] unexpected failure", err);
   return "Something went wrong. Try again.";
 }
 
-async function showNewest(list: Account): Promise<void> {
-  try {
-    const opened = await openList(list);
-    // A change that finished meanwhile has shown a newer copy.
-    if (list.isCurrent() && opened.list === list.newest) update({ items: savedItems(opened.tags) });
-  } catch (err) {
-    // The public half can be read without the signer.
-    if (list.isCurrent() && !state.items) {
-      update({ items: savedItems({ publicTags: list.newest?.tags ?? [], privateTags: [] }) });
+/** Show the newest copy that is known. */
+async function showNewest(mine: Account): Promise<void> {
+  const { openSavedList } = await writers();
+  for (;;) {
+    if (account !== mine) return; // another one's signer is not asked
+    const list = newestOwnList(mine.pubkey, SAVED_LIST_KIND);
+    let tags: SavedTags;
+    try {
+      tags = await openSavedList(mine.pubkey, list);
+    } catch (err) {
+      // The public half can be read without the signer.
+      if (account === mine && !state.items) {
+        update({ items: savedItems({ publicTags: list?.tags ?? [], privateTags: [] }) });
+      }
+      throw err;
     }
-    throw err;
+    // Otherwise a newer one has come in while the signer was busy.
+    if (newestOwnList(mine.pubkey, SAVED_LIST_KIND) === list) {
+      if (account === mine) update({ items: savedItems(tags) });
+      return;
+    }
   }
 }
 
 /** Read the list again: this computer's copy first, then the relays. Decrypts,
  *  so call it only where the person asked for the list. */
 export async function refreshSaved(): Promise<void> {
-  const list = account;
-  if (!list || state.reading) return;
+  const mine = account;
+  if (!mine || state.reading) return;
   update({ reading: true, problem: null });
   let problem: string | null = null;
   try {
-    await takeKeptCopy(list);
-    if (list.newest) await showNewest(list);
-    await readList(list);
-    await showNewest(list);
+    if (await keptOwnList(mine.pubkey, SAVED_LIST_KIND)) await showNewest(mine);
+    await (await writers()).readSavedList(mine.pubkey);
+    await showNewest(mine);
   } catch (err) {
     problem = reasonFor(err);
   }
-  if (list.isCurrent()) update({ reading: false, problem });
+  if (account === mine) update({ reading: false, problem });
 }
 
 /** Learn what is saved so that a menu can say so. Only the keystore of this
@@ -102,24 +110,22 @@ export function peekSaved(): void {
 /** Save an item or take it off the list. Resolves with null once that is so,
  *  or with the reason why not, in words for the person. */
 export async function setSaved(key: SavedKey, on: boolean): Promise<string | null> {
-  const list = account;
-  if (!list || state.pending.has(key)) return null;
+  const mine = account;
+  if (!mine || state.pending.has(key)) return null;
   update({ pending: new Map(state.pending).set(key, on) });
-  const change = list.queue.then(() => changeList(list, key, on));
-  list.queue = change.catch(() => {});
 
+  let tags: SavedTags | null = null;
   let reason: string | null = null;
   try {
-    const tags = await change;
-    if (list.isCurrent()) update({ items: savedItems(tags), problem: null });
+    tags = await (await writers()).writeSaved(mine.pubkey, key, on);
   } catch (err) {
     reason = reasonFor(err);
   }
   // The account was left: its list is no business of the one signed in now.
-  if (!list.isCurrent()) return null;
+  if (account !== mine) return null;
   const pending = new Map(state.pending);
   pending.delete(key);
-  update({ pending });
+  update({ pending, ...(tags && { items: savedItems(tags), problem: null }) });
   return reason;
 }
 

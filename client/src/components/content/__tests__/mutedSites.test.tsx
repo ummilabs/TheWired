@@ -38,6 +38,12 @@ vi.mock("@/lib/nostr/relayFetch", () => ({
   fetchPage: async () => ({ events: statuses, answered: 1, complete: true }),
 }));
 vi.mock("@/lib/nostr/verifyWorkerBridge", () => ({ verifyBridge: { verify: async () => true } }));
+const saved = vi.hoisted(() => ({ items: [] as { key: string }[], pending: new Map() }));
+vi.mock("@/features/saved/savedStore", () => ({
+  useSaved: () => saved,
+  refreshSaved: () => {},
+  peekSaved: () => {},
+}));
 vi.mock("@/features/spaces/useFeedPagination", () => ({
   useFeedPagination: () => ({
     meta: { isRefreshing: false, isLoadingMore: false, hasMore: false, loadMoreError: null },
@@ -70,6 +76,7 @@ import { PollCard } from "@/features/polls/PollCard";
 import { MutedProfile } from "@/features/profile/MutedProfile";
 import { NoteCard, ProfileNoteCard } from "@/features/profile/NoteCard";
 import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
+import { SavedTab } from "@/features/saved/SavedTab";
 import { useMessageSearch } from "@/features/search/useMessageSearch";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
@@ -282,6 +289,21 @@ describe("a conversation puts a line in the place of what is muted", () => {
     const inText = parseLongFormEvent(event(30023, { tags: [["d", "b"], ["title", SECRET]], content: "x" }));
     renderWithProviders(<ArticleReader article={inText} onBack={() => {}} />, { store: mutingStore() });
     expectHidden(BY_WORD);
+  });
+
+  it("saved note and article: neither says whose it is, and each can be taken off the list", () => {
+    const note = troll();
+    const article = event(30023, { pubkey: TROLL, tags: [["d", "a"], ["title", SECRET]] });
+    saved.items = [{ key: `e:${note.id}` }, { key: `a:30023:${TROLL}:a` }];
+    const page = { scrollParent: document.body, feedRef: null, listKey: "saved", initialAnchor: null };
+    renderWithProviders(inList(<SavedTab virtual={page} />), { store: mutingStore(note, article) });
+    expect(screen.getAllByText(BY_ACCOUNT)).toHaveLength(2);
+    expect(document.body.innerHTML).not.toContain(SECRET);
+    expect(screen.queryByText(/^By/)).toBeNull();
+    expect(screen.getAllByRole("button", { name: "Remove from saved" })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole("button", { name: "Show" })[1]);
+    expect(screen.getByText(SECRET)).toBeTruthy();
+    expect(screen.getByText(/^By/)).toBeTruthy();
   });
 
   const chat = {

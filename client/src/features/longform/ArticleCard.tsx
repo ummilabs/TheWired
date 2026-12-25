@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { BookOpen } from "lucide-react";
 import type { LongFormArticle } from "../../types/media";
 import { ContentWarning } from "../../components/content/ContentWarning";
@@ -11,9 +11,11 @@ import { articleEvent } from "./useLongForm";
 interface ArticleCardProps {
   article: LongFormArticle;
   onClick?: () => void;
+  /** Goes under the card. Hidden with it when its author is blocked. */
+  children?: ReactNode;
 }
 
-export function ArticleCard({ article, onClick }: ArticleCardProps) {
+export function ArticleCard({ article, onClick, children }: ArticleCardProps) {
   // The card opens the article: with click-to-load its picture waits for that.
   const autoLoad = useAppSetting("autoLoadMedia");
   const event = useMemo(() => articleEvent(article), [article]);
@@ -62,6 +64,7 @@ export function ArticleCard({ article, onClick }: ArticleCardProps) {
           </div>
         </button>
       </ContentWarning>
+      {children}
     </Muted>
   );
 }

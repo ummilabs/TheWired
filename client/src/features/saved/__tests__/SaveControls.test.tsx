@@ -1,7 +1,7 @@
 /** Saving from a note's menu and from an article's toolbar: what the control
  *  says in each state, and who is told when a change fails. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 
 const loaded = vi.hoisted(() => ({ times: 0 }));
 vi.mock("../SaveControls", async (importOriginal) => {
@@ -11,47 +11,37 @@ vi.mock("../SaveControls", async (importOriginal) => {
 vi.mock("@/store", async () => ({
   store: (await import("@/__tests__/helpers/createTestStore")).createTestStore(),
 }));
-vi.mock("@/lib/nostr/constants", async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  ...(await import("./fakeRelays")).constantsModule,
-}));
-vi.mock("@/lib/nostr/relayManager", async () => (await import("./fakeRelays")).relayManagerModule);
-vi.mock("@/lib/nostr/publish", async () => (await import("./fakeRelays")).publishModule);
-vi.mock("@/lib/nostr/nip44", async () => (await import("./fakeRelays")).nip44Module);
-vi.mock("@/lib/db/userStateStore", async () => (await import("./fakeRelays")).userStateModule);
+vi.mock("@/lib/nostr/nip44", async () => (await import("./signer")).nip44Module);
+vi.mock("@/lib/nostr/loginFlow", async () => (await import("./signer")).loginFlowModule);
 vi.mock("@/features/dm/dmService", () => ({ sendDM: vi.fn() }));
 
 import { store } from "@/store";
 import { addEvent } from "@/store/slices/eventsSlice";
-import { login, setRelayList, type SignerType } from "@/store/slices/identitySlice";
 import { NoteShareMenu } from "@/components/sharing/NoteShareMenu";
+import { pass } from "@/__tests__/helpers/relayWorld";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { retryFailedLazyImports, setLazyImportsFailingForTests } from "@/lib/lazyWithRetry";
 import type { TestStore } from "@/__tests__/helpers/createTestStore";
 import type { NostrEvent } from "@/types/nostr";
 import { LazySaveButton } from "../LazySaveControls";
-import { APP, fake, makeList, privateTagsOf, resetFake } from "./fakeRelays";
+import { eventually, savedWorld, type SavedWorld } from "./savedWorld";
+import { held } from "./signer";
 
-const OWN = "wss://own.test";
 const AUTHOR = "a".repeat(64);
 const ENCRYPTED_SPACE = `e2e1-${"ab".repeat(16)}`;
 const testStore = store as unknown as TestStore;
 let nextId = 1;
+let w: SavedWorld;
 
 function makeEvent(kind = 1, tags: string[][] = []): NostrEvent {
   const id = (nextId++).toString(16).padStart(64, "0");
   return { id, pubkey: AUTHOR, kind, created_at: 1, tags, content: "words", sig: "" };
 }
 
-function signIn(signerType: SignerType = "nip07") {
-  fake.active = fake.pubkey;
-  store.dispatch(login({ pubkey: fake.pubkey, signerType }));
-  store.dispatch(setRelayList({ entries: [{ url: OWN, mode: "read+write" }], createdAt: 1 }));
-}
-
-function signOut() {
-  fake.active = null;
-  store.dispatch({ type: "store/RESET_ALL" });
+/** Sign in again with the key in this computer's keystore. */
+function useKeystore() {
+  w.signOut();
+  w.signIn(w.me, "tauri_keystore");
 }
 
 /** The note's menu, open. `setOpen` closes and opens it as its button does. */
@@ -62,26 +52,25 @@ function openMenu(event = makeEvent(), isOpen = true) {
   return { event, setOpen: (open: boolean) => view.rerender(menu(open)) };
 }
 
-const menuItem = (name: RegExp) => screen.findByRole("menuitem", { name });
+const menuItem = (name: RegExp) => eventually(() => screen.getByRole("menuitem", { name }));
+const alert = () => eventually(() => screen.getByRole("alert"));
 const labels = () => screen.getAllByRole("menuitem").map((el) => el.textContent);
 const notices = () => store.getState().notifications.notifications.map((n) => [n.title, n.body]);
 /** The list on the relay, private half. */
-const listed = () => privateTagsOf(fake.relays[OWN].list!);
+const listed = () => w.privateTags(w.listed());
 
-beforeEach(() => {
-  signOut();
-  resetFake();
-  signIn();
-});
+beforeEach(() => void (w = savedWorld()));
 
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
+  await w.end();
   setLazyImportsFailingForTests(false);
   retryFailedLazyImports(); // or one failure in the first test fails them all
   vi.restoreAllMocks();
 });
 
 describe("in a note's menu", () => {
-  it("loads when the menu is opened, holds nothing back, and can be tried again when it could not load", async () => {
+  it("loads when the menu is opened, holds nothing back, can be tried again, and keeps the keyboard focus", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { event, setOpen } = openMenu(undefined, false);
     expect(screen.queryByText("Save note")).toBeNull();
@@ -96,10 +85,14 @@ describe("in a note's menu", () => {
     expect(labels()).toEqual(entries.map((l) => (l === "Save note" ? "Save note: not loaded. Try again." : l)));
 
     setLazyImportsFailingForTests(false);
+    failed.focus();
     fireEvent.click(failed);
     // A click on the line that holds its place is not lost.
-    fireEvent.click(screen.getByRole("menuitem", { name: "Save note" }));
-    expect(await menuItem(/Remove from saved/)).toBeTruthy();
+    const placeholder = screen.getByRole("menuitem", { name: "Save note" });
+    expect(placeholder).toHaveFocus();
+    fireEvent.click(placeholder);
+    expect(await menuItem(/Remove from saved/)).toHaveFocus();
+    expect(placeholder).not.toBeInTheDocument();
     expect(listed()).toEqual([["e", event.id]]);
     expect(loaded.times).toBe(1);
   });
@@ -117,63 +110,58 @@ describe("in a note's menu", () => {
   });
 
   it("says why it could not, stays usable, and forgets the reason when the menu closes", async () => {
-    fake.refuses = "sign";
+    held.refuses = "sign";
     const { setOpen } = openMenu();
     fireEvent.click(await menuItem(/Save note.*Only you/));
-    expect(await screen.findByRole("alert")).toHaveTextContent("Your signer did not sign the change.");
+    expect(await alert()).toHaveTextContent("Your signer did not sign the change.");
     expect(await menuItem(/Save note.*did not sign/)).toBeTruthy();
     expect(notices()).toEqual([]);
 
     setOpen(false);
     setOpen(true);
     expect(await menuItem(/Save note.*Only you/)).toBeTruthy();
-    fake.refuses = null;
+    held.refuses = null;
     fireEvent.click(await menuItem(/Save note/));
     expect(await menuItem(/Remove from saved/)).toBeTruthy();
   });
 
   it("tells a failure in a notification once the menu is closed", async () => {
-    let answer = () => {};
-    fake.beforeSign = () => new Promise<void>((resolve) => (answer = resolve));
-    fake.refuses = "sign";
+    const requests = w.askingSigner();
     const { setOpen } = openMenu();
     fireEvent.click(await menuItem(/Save note.*Only you/));
-    await waitFor(() => expect(fake.signs).toBe(1));
+    await eventually(() => expect(requests).toHaveLength(1));
     setOpen(false);
-    await act(async () => answer());
-    await waitFor(() =>
+    requests[0](false);
+    await eventually(() =>
       expect(notices()).toEqual([["Your saved items were not changed", "Your signer did not sign the change."]]),
     );
   });
 
   it("tells nobody about a change of an account that was left", async () => {
-    let answer = () => {};
-    fake.beforeSign = () => new Promise<void>((resolve) => (answer = resolve));
-    fake.refuses = "sign";
+    const requests = w.askingSigner();
     openMenu();
     fireEvent.click(await menuItem(/Save note.*Only you/));
-    await waitFor(() => expect(fake.signs).toBe(1));
-    act(signOut);
-    await act(async () => answer());
+    await eventually(() => expect(requests).toHaveLength(1));
+    act(w.signOut);
+    requests[0](false);
+    await act(() => pass(1_000));
     expect(notices()).toEqual([]);
     expect(screen.queryByText(/did not sign/)).toBeNull();
   });
 
   it("knows what is saved already where the keystore opens the list by itself", async () => {
-    signOut();
-    signIn("tauri_keystore");
+    useKeystore();
     const event = makeEvent();
-    fake.relays[OWN] = { list: makeList([["e", event.id]]) };
+    w.hold(w.list([["e", event.id]]));
     openMenu(event);
     expect(await menuItem(/Remove from saved/)).toBeTruthy();
-    expect(fake.signs).toBe(0);
+    expect(w.asked).toEqual([]);
   });
 
   it("takes a click that came before it had loaded for saving that one note, never for removing it", async () => {
-    signOut();
-    signIn("tauri_keystore");
+    useKeystore();
     const event = makeEvent();
-    fake.relays[OWN] = { list: makeList([["e", event.id]]) };
+    w.hold(w.list([["e", event.id]]));
     openMenu(event);
     await menuItem(/Remove from saved/); // the list is known
 
@@ -182,26 +170,25 @@ describe("in a note's menu", () => {
     const item = (e: NostrEvent) => <SaveMenuItem event={e} label="Save note" open clicked={clicked} />;
     const view = renderWithProviders(item(event), { store: testStore });
     view.rerender(item(makeEvent()));
-    await act(async () => {});
-    expect(fake.signs).toBe(0);
+    await act(() => pass(5_000));
+    expect(w.asked).toEqual([]);
   });
 
   it("does not make another signer open the list for a menu", async () => {
     const event = makeEvent();
-    fake.relays[OWN] = { list: makeList([["e", event.id]]) };
+    w.hold(w.list([["e", event.id]]));
     openMenu(event);
     fireEvent.click(await menuItem(/Save note.*Only you/));
     // It was on the list: nothing to publish, and the menu knows now.
     expect(await menuItem(/Remove from saved/)).toBeTruthy();
-    expect(fake.decrypts).toBe(1);
-    expect(fake.published).toEqual([]);
+    expect(held.opened).toBe(1);
+    expect(w.sent).toEqual([]);
   });
 
   it("marks one that another client saved for everybody to see", async () => {
-    signOut();
-    signIn("tauri_keystore");
+    useKeystore();
     const event = makeEvent();
-    fake.relays[OWN] = { list: makeList([], { publicTags: [["e", event.id]] }) };
+    w.hold(w.list([], { publicTags: [["e", event.id]] }));
     openMenu(event);
     expect(await menuItem(/Remove from saved.*Saved publicly by another app/)).toBeTruthy();
   });
@@ -217,7 +204,7 @@ describe("in a note's menu", () => {
     openMenu(makeEvent(1, [["h", ENCRYPTED_SPACE]]));
     expect(labels()).toContain("Copy link");
     expect(screen.queryByText(/^Save/)).toBeNull();
-    signOut();
+    act(w.signOut);
     openMenu();
     expect(screen.queryByText(/^Save/)).toBeNull();
   });
@@ -228,7 +215,7 @@ describe("in an article's toolbar", () => {
     store.dispatch(addEvent(event));
     return renderWithProviders(<LazySaveButton eventId={event.id} />, { store: testStore });
   }
-  const button = (name: string) => screen.findByRole("button", { name });
+  const button = (name: string) => eventually(() => screen.getByRole("button", { name }));
 
   it("saves the article by its address, so an edited version stays saved", async () => {
     open(makeEvent(30023, [["d", "post"]]));
@@ -241,24 +228,22 @@ describe("in an article's toolbar", () => {
   });
 
   it("says next to it why a change failed", async () => {
-    for (const url of [OWN, APP]) fake.relays[url] = { accepts: false };
+    w.refuse();
     open(makeEvent(30023, [["d", "post"]]));
     fireEvent.click(await button("Save"));
-    expect(await screen.findByRole("alert")).toHaveTextContent("No relay took the change.");
+    expect(await alert()).toHaveTextContent("None of your own relays took the change.");
     expect(await button("Save")).toBeTruthy();
     expect(notices()).toEqual([]);
   });
 
   it("tells a failure in a notification when the article was closed meanwhile", async () => {
-    let answer = () => {};
-    fake.beforeSign = () => new Promise<void>((resolve) => (answer = resolve));
-    fake.refuses = "sign";
+    const requests = w.askingSigner();
     const { unmount } = open(makeEvent(30023, [["d", "post"]]));
     fireEvent.click(await button("Save"));
-    await waitFor(() => expect(fake.signs).toBe(1));
+    await eventually(() => expect(requests).toHaveLength(1));
     unmount();
-    await act(async () => answer());
-    await waitFor(() => expect(notices()).toHaveLength(1));
+    requests[0](false);
+    await eventually(() => expect(notices()).toHaveLength(1));
   });
 
   it("is not there in an encrypted space, nor for somebody who is signed out", async () => {
@@ -266,7 +251,7 @@ describe("in an article's toolbar", () => {
     await act(async () => {});
     expect(container).toBeEmptyDOMElement();
     unmount();
-    signOut();
+    w.signOut();
     const view = open(makeEvent(30023, [["d", "post"]]));
     await act(async () => {});
     expect(view.container).toBeEmptyDOMElement();

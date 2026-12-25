@@ -9,7 +9,7 @@ import { pass, person, relayWorld, type Person } from "./relayWorld";
 
 /**
  * Somebody who is signed in and changes one of their own lists, for the tests of
- * the follow, mute and pin writers. The app's relay manager, signing queue and
+ * what writes each of them. The app's relay manager, signing queue and
  * storage are real. The relays (`relayWorld`) and the signer are made up.
  *
  * The test file mocks `@/store` and `loginFlow`, whose `getSigner` answers with
