@@ -56,7 +56,7 @@ async function conversation(): Promise<void> {
     say("q1", "user", "first question"),
     say("a1", "assistant", "first answer"),
     say("q2", "user", "second question", {
-      context: buildSelectionContext("gm"),
+      context: buildSelectionContext({ tags: [["h", "plain"]] } as never, "gm")!,
     }),
     say("a2", "assistant", "second answer"),
   ];

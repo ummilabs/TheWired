@@ -5,18 +5,17 @@ import { useAppSelector } from "../../store/hooks";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
 import { buildSelectionContext } from "../ai/context/aiContext";
+import type { NostrEvent } from "../../types/nostr";
 
 interface ChatMessageContextMenuProps {
   open: boolean;
   onClose: () => void;
   position: { x: number; y: number };
+  event: NostrEvent;
   content: string;
   isOwnMessage: boolean;
   canModDelete: boolean;
   canEdit: boolean;
-  /** Said by the caller, who knows the space: nothing of an encrypted one
-   *  reaches the assistant. */
-  canAskAI?: boolean;
   onDeleteForMe: () => void;
   onDeleteForEveryone: () => void;
   onModDelete: () => void;
@@ -27,11 +26,11 @@ export function ChatMessageContextMenu({
   open,
   onClose,
   position,
+  event,
   content,
   isOwnMessage,
   canModDelete,
   canEdit,
-  canAskAI,
   onDeleteForMe,
   onDeleteForEveryone,
   onModDelete,
@@ -40,6 +39,8 @@ export function ChatMessageContextMenu({
   const anchorRef = useRef<HTMLDivElement>(null);
   const askAI = useAskAI();
   const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
+  // None for a message of an encrypted space: then it is not offered.
+  const aiContext = aiEnabled ? buildSelectionContext(event, content) : null;
 
   function handleCopy() {
     navigator.clipboard.writeText(content).catch(() => {});
@@ -65,14 +66,11 @@ export function ChatMessageContextMenu({
           label="Copy text"
           onClick={handleCopy}
         />
-        {aiEnabled && canAskAI && (
+        {aiContext && (
           <PopoverMenuItem
             icon={<BrainCircuit size={14} />}
             label="Ask AI"
-            onClick={() => {
-              askAI(buildSelectionContext(content, "Space message"));
-              onClose();
-            }}
+            onClick={() => { askAI(aiContext); onClose(); }}
           />
         )}
         {isOwnMessage && canEdit && (

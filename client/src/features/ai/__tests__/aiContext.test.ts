@@ -103,10 +103,16 @@ describe("buildThreadContext", () => {
 });
 
 describe("buildSelectionContext", () => {
-  it("previews text and degrades image-only URLs to a marker", () => {
-    expect(buildSelectionContext("just some text", "Space message").preview).toBe("just some text");
-    expect(buildSelectionContext("https://cdn.example.com/pic.png").preview).toBe("🖼 image");
-    expect(buildSelectionContext("x", "Space message").label).toBe("Space message");
+  const message = (space: string) => ({ ...ev("m", "alice", "as first written"), kind: 9, tags: [["h", space]] });
+
+  it("has the text as it reads now, and degrades image-only URLs to a marker", () => {
+    const context = buildSelectionContext(message("plain"), "just some text");
+    expect(context).toMatchObject({ label: "Space message", preview: "just some text", text: "just some text" });
+    expect(buildSelectionContext(message("plain"), "https://cdn.example.com/pic.png")?.preview).toBe("🖼 image");
+  });
+
+  it("refuses a message of an encrypted space", () => {
+    expect(buildSelectionContext(message("e2e1-" + "0123456789abcdef".repeat(2)), "a secret")).toBeNull();
   });
 });
 

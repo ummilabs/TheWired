@@ -313,13 +313,15 @@ export function buildChannelContext(
   });
 }
 
-/** Arbitrary selected/quoted text. The caller answers for where it is from. */
-export function buildSelectionContext(text: string, sourceLabel?: string): AIContext {
+/** One chat message of a space. `shown` is its text as it reads now: an edit is
+ *  an event of its own. */
+export function buildSelectionContext(event: NostrEvent, shown: string): AIContext | null {
+  if (isEncryptedSpaceContent(event)) return null;
   return makeContext({
     kind: "selection",
-    label: sourceLabel ?? "Selected text",
-    preview: previewSnippet(text),
-    parts: [text],
+    label: "Space message",
+    preview: previewSnippet(shown),
+    parts: [shown],
     refs: {},
     defaultInstruction: "Explain this.",
   });
