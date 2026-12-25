@@ -5,7 +5,7 @@
  */
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { MemoryRouter } from "react-router-dom";
 
@@ -15,6 +15,9 @@ const h = vi.hoisted(() => ({
   found: [] as { pubkey: string; profile: { name: string } }[],
   query: "",
   sendDM: vi.fn(async () => {}),
+  sendDMFile: vi.fn(),
+  /** What the message box does when a message is sent. */
+  onSend: null as null | ((text: string, emoji: undefined, files: { dmFile: { url: string } }[]) => Promise<void>),
 }));
 const NAMES: Record<string, string> = {};
 
@@ -37,8 +40,13 @@ vi.mock("@/features/profile/UserPopoverCard", () => ({
   ),
 }));
 vi.mock("@/lib/api/invites", () => ({ createInvite: async () => ({ data: { code: "Ab3dEf9h" } }) }));
-vi.mock("../dmService", () => ({ sendDM: h.sendDM, sendReceipt: async () => false, createRoom: vi.fn() }));
-vi.mock("../DMInput", () => ({ DMInput: () => null }));
+vi.mock("../dmService", () => ({ sendDM: h.sendDM, sendDMFile: h.sendDMFile, sendReceipt: async () => false, createRoom: vi.fn() }));
+vi.mock("../DMInput", () => ({
+  DMInput: ({ onSend }: { onSend: typeof h.onSend }) => {
+    h.onSend = onSend;
+    return null;
+  },
+}));
 vi.mock("../DMMessage", () => ({
   DMMessage: ({ message, isGrouped }: { message: DMMessage; isGrouped: boolean }) => (
     <p>{isGrouped ? message.content : `${NAMES[message.senderPubkey]}: ${message.content}`}</p>
@@ -116,6 +124,30 @@ describe("a room", () => {
     store.dispatch(setActiveConversation(ROOM));
     show(<DMContactPanel />);
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["me", "marcus", "zara"]);
+  });
+});
+
+describe("several files that are sent at once", () => {
+  const GROUP = [ME, MARCUS, ZARA].join(",");
+  /** Where each of them goes, when they turn out to be in `place`. */
+  const send = async (place: string | undefined) => {
+    room(ROOM);
+    show(<DMConversation partnerPubkey={ROOM} onBack={noop} />);
+    h.sendDMFile.mockReset().mockResolvedValue(place);
+    await act(() => h.onSend!("look", undefined, ["1", "2", "3"].map((url) => ({ dmFile: { url } }))));
+    return h.sendDMFile.mock.calls.map(([to, file, { caption }]) => [to, file.url, caption]);
+  };
+
+  it("go to the room, the text with the first", async () => {
+    expect(await send(ROOM)).toEqual([[ROOM, "1", "look"], [ROOM, "2", undefined], [ROOM, "3", undefined]]);
+  });
+
+  it("go along when the room gets another id meanwhile", async () => {
+    expect(await send(GROUP)).toEqual([[ROOM, "1", "look"], [GROUP, "2", undefined], [GROUP, "3", undefined]]);
+  });
+
+  it("end there when the account is switched meanwhile", async () => {
+    expect(await send(undefined)).toEqual([[ROOM, "1", "look"]]);
   });
 });
 

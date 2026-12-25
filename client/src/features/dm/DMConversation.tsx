@@ -285,10 +285,12 @@ export function DMConversation({ partnerPubkey, onBack }: DMConversationProps) {
         const reply = replyTo ? { wrapId: replyTo.wrapId, rumorId: replyTo.rumorId } : undefined;
         if (encrypted && encrypted.length > 0) {
           // kind-15 file messages; the text (if any) rides as a caption reply
-          // to the first one.
-          for (let i = 0; i < encrypted.length; i++) {
+          // to the first one. Each goes where the last one is: the room can get
+          // another id in between. After an account switch the rest is not sent.
+          let to: string | undefined = partnerPubkey;
+          for (let i = 0; i < encrypted.length && to; i++) {
             const meta = encrypted[i].dmFile!;
-            await sendDMFile(partnerPubkey, meta, { caption: i === 0 ? content : undefined, replyTo: reply });
+            to = await sendDMFile(to, meta, { caption: i === 0 ? content : undefined, replyTo: reply });
           }
         } else {
           await sendDM(partnerPubkey, content, reply, emojiTags);

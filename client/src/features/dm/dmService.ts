@@ -425,27 +425,34 @@ interface DMReplyTarget {
 
 /**
  * Send a text DM (kind 14). Replies carry the target's RUMOR id in an `e` tag
- * (spec form); `q` is only written for a true quote.
+ * (spec form); `q` is only written for a true quote. Resolves to the
+ * conversation it is in, or to nothing when the account was switched.
  */
-export async function sendDM(conversationId: string, content: string, replyTo?: DMReplyTarget, emojiTags?: string[][]): Promise<void> {
+export async function sendDM(
+  conversationId: string,
+  content: string,
+  replyTo?: DMReplyTarget,
+  emojiTags?: string[][],
+): Promise<string | undefined> {
   const replyToWrapId = replyTo && (replyTo.rumorId ?? replyTo.wrapId);
-  await sendMessage(
+  const sent = await sendMessage(
     conversationId,
     { content, tags: textRumorTags({ replyTo: replyToWrapId, emojiTags }) },
     { content, replyToWrapId, emojiTags: emojiTags?.length ? emojiTags : undefined },
   );
+  return sent?.conversationId;
 }
 
 /**
  * Send an encrypted file message (kind 15). `meta` comes from
  * `encryptDMFile` + the Blossom upload; the caption (if any) follows as a
- * text reply to the file rumor.
+ * text reply to the file rumor. Resolves like `sendDM`.
  */
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
   opts: { caption?: string; replyTo?: DMReplyTarget } = {},
-): Promise<void> {
+): Promise<string | undefined> {
   const replyToWrapId = opts.replyTo && (opts.replyTo.rumorId ?? opts.replyTo.wrapId);
   const { url, ...rest } = meta;
   const file = await sendMessage(
@@ -454,7 +461,7 @@ export async function sendDMFile(
     { replyToWrapId, kind: KIND_DM_FILE, attachment: meta },
   );
   const caption = opts.caption?.trim();
-  if (file && caption) await sendDM(file.conversationId, caption, file);
+  return file && caption ? sendDM(file.conversationId, caption, file) : file?.conversationId;
 }
 
 /**

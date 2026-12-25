@@ -370,20 +370,29 @@ describe("a room whose id turns out to be somebody's key", () => {
     it("a message goes along", async () => {
       await openRoom();
       whenSigning();
-      await sendDM(LUNA, "mine");
+      expect(await sendDM(LUNA, "mine")).toBe(GROUP);
       await settled();
       expect(texts(GROUP)).toEqual(["one", "two", "mine"]);
       expect(peopleIn(GROUP)).toEqual([MARCUS, ZARA].sort());
       lunaAlone();
     });
 
-    it("a file and its caption go along", async () => {
+    it.each([
+      ["file", 0],
+      ["caption", 1],
+    ])("files and their caption go along, when it is the %s that is signed", async (_what, before) => {
       await openRoom();
-      whenSigning();
+      let asked = 0;
+      h.sign = async () => {
+        // Each message is signed for two people and for me.
+        if (asked++ === before * 3) await hey();
+      };
       const file = { url: "https://b/x", fileType: "image/png", key: "1".repeat(64), nonce: "2".repeat(24), x: "3".repeat(64), ox: "4".repeat(64) };
-      await sendDMFile(LUNA, file, { caption: "look" });
+      const to = await sendDMFile(LUNA, file, { caption: "look" });
+      expect(to).toBe(GROUP);
+      expect(await sendDMFile(to!, file)).toBe(GROUP);
       await settled();
-      expect(dm().messages[GROUP].slice(2)).toMatchObject([{ kind: 15, attachment: file }, { content: "look" }]);
+      expect(dm().messages[GROUP].slice(2)).toMatchObject([{ kind: 15, attachment: file }, { content: "look" }, { kind: 15 }]);
       lunaAlone();
     });
 
