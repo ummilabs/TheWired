@@ -21,11 +21,19 @@ const h = vi.hoisted(() => ({
   signingMs: [0] as number[],
   signed: 0,
   stop: undefined as undefined | (() => void),
+  storageFails: false,
 }));
 
 vi.mock("@/store", async () => {
   const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
   return { store: createTestStore() };
+});
+vi.mock("@/lib/db/userStateStore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/db/userStateStore")>();
+  return {
+    ...real,
+    getUserState: (key: string) => (h.storageFails ? Promise.reject(new Error("closed")) : real.getUserState(key)),
+  };
 });
 vi.mock("@/lib/nostr/relayManager", () => ({
   INDEXER_URL_SET: new Set<string>(),
@@ -121,7 +129,7 @@ async function pass(seconds: number, { moves = true } = {}) {
     await vi.advanceTimersByTimeAsync(1_000);
     // Storage does not go by the fake clock: whoever read from it before this
     // has an answer now.
-    await getUserState(LISTENING_KEY);
+    await getUserState(LISTENING_KEY).catch(() => {});
     await vi.advanceTimersByTimeAsync(0);
     const { player } = store.getState().music;
     if (moves && player.isPlaying) store.dispatch(updatePosition(player.position + 1));
@@ -156,6 +164,7 @@ beforeEach(() => {
     signingMs: [0],
     signed: 0,
     stop: undefined,
+    storageFails: false,
     signer: {
       signEvent: async (unsigned: UnsignedEvent) => {
         const ms = h.signingMs[Math.min(h.signed++, h.signingMs.length - 1)];
@@ -488,33 +497,39 @@ describe("a signer that asks", () => {
     expect(h.published).toEqual([]);
   });
 
+  const pause = () => {
+    store.dispatch(setIsPlaying(false));
+    store.dispatch(setIsPlaying(true));
+  };
+  const skip = () => {
+    const next = store.getState().music.player.currentTrackId === SONG ? "other" : "song";
+    h.relay = [track(next, "Next")];
+    play(address(next), 400);
+  };
+  const jump = () => void store.dispatch(updatePosition(store.getState().music.player.position + 50));
   it.each([
-    ["paused", () => {
-      store.dispatch(setIsPlaying(false));
-      store.dispatch(setIsPlaying(true));
-    }],
-    ["skipped", () => {
-      const next = store.getState().music.player.currentTrackId === SONG ? "other" : "song";
-      h.relay = [track(next, "Next")];
-      play(address(next), 400);
-    }],
-    ["jumped", () => void store.dispatch(updatePosition(store.getState().music.player.position + 50))],
-  ])("a question counts also when the track is %s while it is open", async (_, leave) => {
+    ["paused", pause, [10_000]],
+    ["skipped", skip, [10_000]],
+    ["jumped", jump, [10_000]],
+    // Of the two signatures for a track, the first one came in time.
+    ["paused", pause, [0, 10_000]],
+  ])("a question counts also when the track is %s while it is open", async (_, leave, signingMs) => {
     await setListening(true);
-    h.signingMs = [10_000];
-    h.signed = 0;
+    h.signingMs = signingMs;
     play(SONG, 400);
-    for (const questions of [1, 2]) {
+    for (let question = 1; question <= 2; question++) {
+      h.signed = 0;
       await pass(21);
-      expect(h.signed).toBe(questions);
+      expect(h.signed).toBe(signingMs.length);
       expect(notices()).toEqual([]);
       leave();
     }
     await pass(4);
     expect(notices()).toEqual(["Your listening status is off now"]);
     expect(await getUserState(LISTENING_KEY)).toBe(false);
+    h.signed = 0;
     await pass(60);
-    expect(h.signed).toBe(2);
+    expect(h.signed).toBe(0);
     expect(h.published).toEqual([]);
   });
 
@@ -621,6 +636,15 @@ describe("the setting", () => {
     store.dispatch(updatePosition(100));
     await pass(21);
     expect(said()).toEqual(["Song - A Band"]);
+  });
+
+  it("nothing is said while it cannot be read", async () => {
+    await start();
+    h.storageFails = true;
+    play(SONG);
+    await pass(60);
+    expect(h.signed).toBe(0);
+    expect(h.published).toEqual([]);
   });
 
   it("stays off when the signer refuses", async () => {

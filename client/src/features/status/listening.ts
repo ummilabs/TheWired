@@ -164,8 +164,7 @@ export function startListening(pubkey: string): () => void {
 
   const say = async (started: Play) => {
     // Another window of the app may have turned it off since.
-    const isOn = await getUserState(LISTENING_KEY).catch(() => false);
-    if (!isOn || play !== started) return;
+    if (!(await getUserState(LISTENING_KEY).catch(() => false))) return;
     const track = await publicTrack(started.trackId);
     if (!track || play !== started || started.endsAt - Date.now() < LAST_WORDS_MS) return;
     const createdAt = seconds();
