@@ -445,23 +445,22 @@ export async function sendDM(
 
 /**
  * Send an encrypted file message (kind 15). `meta` comes from
- * `encryptDMFile` + the Blossom upload; the caption (if any) follows as a
- * text reply to the file rumor. Resolves like `sendDM`.
+ * `encryptDMFile` + the Blossom upload. Resolves to the conversation the file
+ * is in and the anchor for a text that goes with it, sent as a reply to it, or
+ * to nothing when the account was switched.
  */
 export async function sendDMFile(
   conversationId: string,
   meta: DMFileMeta,
-  opts: { caption?: string; replyTo?: DMReplyTarget } = {},
-): Promise<string | undefined> {
+  opts: { replyTo?: DMReplyTarget } = {},
+): ReturnType<typeof sendMessage> {
   const replyToWrapId = opts.replyTo && (opts.replyTo.rumorId ?? opts.replyTo.wrapId);
   const { url, ...rest } = meta;
-  const file = await sendMessage(
+  return sendMessage(
     conversationId,
     { content: url, tags: fileRumorTags(rest, { replyTo: replyToWrapId }), kind: KIND_DM_FILE },
     { replyToWrapId, kind: KIND_DM_FILE, attachment: meta },
   );
-  const caption = opts.caption?.trim();
-  return file && caption ? sendDM(file.conversationId, caption, file) : file?.conversationId;
 }
 
 /**

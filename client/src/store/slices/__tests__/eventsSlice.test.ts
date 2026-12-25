@@ -23,7 +23,9 @@ const {
   removeChatMessage,
   indexEditedMessage,
   trackDeletedNote,
-  trackDeletedAddr,
+  trackDeletedAddrs,
+  trackPendingDeletions,
+  restorePendingDeletions,
   clearSpaceFeed,
   indexNotes,
   indexReplies,
@@ -180,14 +182,38 @@ describe("eventsSlice", () => {
 
   it("tracks deleted addressable IDs with max timestamp", () => {
     const store = createTestStore();
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 100 }));
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 100 }));
     expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(100);
     // Higher timestamp overwrites
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 200 }));
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 200, "30023:pk:other": 5 }));
     expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(200);
     // Lower timestamp does not overwrite
-    store.dispatch(trackDeletedAddr({ addr: "30023:pk:slug", deletedAt: 50 }));
-    expect(store.getState().events.deletedAddrIds["30023:pk:slug"]).toBe(200);
+    store.dispatch(trackDeletedAddrs({ "30023:pk:slug": 50 }));
+    expect(store.getState().events.deletedAddrIds).toEqual({ "30023:pk:slug": 200, "30023:pk:other": 5 });
+  });
+
+  it("restores saved deletions next to one that has already arrived, and drops the first ones over the cap", () => {
+    const store = createTestStore();
+    store.dispatch(trackPendingDeletions({ eventIds: ["both", "live-only"], deleter: "live" }));
+    const saved = Object.fromEntries(Array.from({ length: 4000 }, (_, i) => [`e${i}`, ["pk"]]));
+    store.dispatch(restorePendingDeletions({ ...saved, both: ["pk", "live"] }));
+    const pending = store.getState().events.pendingDeletions;
+    expect(Object.keys(pending)).toHaveLength(4000);
+    expect(pending.both).toEqual(["pk", "live"]);
+    expect(pending["live-only"]).toEqual(["live"]);
+    expect(pending.e1).toBeUndefined();
+    expect(pending.e2).toEqual(["pk"]);
+  });
+
+  it("remembers who asked for each pending deletion, once each, and drops the first ones over the cap", () => {
+    const store = createTestStore();
+    const all = Array.from({ length: 4000 }, (_, i) => `e${i}`);
+    store.dispatch(trackPendingDeletions({ eventIds: all, deleter: "one" }));
+    store.dispatch(trackPendingDeletions({ eventIds: ["e0", "e5"], deleter: "two" }));
+    store.dispatch(trackPendingDeletions({ eventIds: ["e5", "new", "newer"], deleter: "two" }));
+    const pending = store.getState().events.pendingDeletions;
+    expect(Object.keys(pending)).toEqual([...all.slice(2), "new", "newer"]);
+    expect(pending).toMatchObject({ e5: ["one", "two"], new: ["two"], e2: ["one"] });
   });
 
   // ─── removeChatMessage ─────────────────────────

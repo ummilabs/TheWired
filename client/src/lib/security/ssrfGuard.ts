@@ -3,9 +3,10 @@
  * kind:0 profile fields (lud16 / lud06 / picture …), relay hints in events,
  * LNURL `callback` strings, etc.
  *
- * Mirrors the backend guard (`services/backend/src/lib/relayUrlGuard.ts`,
- * `isUnsafeIp`) but is pure-JS (no `node:net`) so it runs in the Tauri webview /
- * browser. Keep the two in sync — or unify into `packages/shared-types` later.
+ * Refuses every host that the backend guard refuses (`isPrivateHost` in
+ * `services/backend/src/lib/relayUrlGuard.ts`), without `node:net`, so that it runs in
+ * the Tauri webview / browser. `ssrfGuardParity.test.ts` runs both over one list: a
+ * range or a name that is added there has to be added here.
  *
  * IMPORTANT — apply this at the *untrusted-data boundary* (the LNURL resolver,
  * the kind:10050 relay-list parser), NOT as a blanket block on the shared
@@ -30,53 +31,44 @@ export class SsrfBlockedError extends Error {
  *  (::a.b.c.d) and NAT64 (64:ff9b::a.b.c.d), or 6to4 (2002:…). The URL parser writes
  *  the dotted part as two groups of hex. */
 const V4_AT_END = /^(?:::(?:ffff:)?|64:ff9b::)(?:([0-9a-f]{1,4}):)?([0-9a-f]{1,4})$/;
-const V4_IN_6TO4 = /^2002:([0-9a-f]{1,4}):([0-9a-f]{0,4})/;
+const V4_IN_6TO4 = /^2002:([0-9a-f]{0,4}):([0-9a-f]{0,4})/;
 
-const BLOCKED_HOSTNAMES = new Set([
-  "localhost",
-  "ip6-localhost",
-  "ip6-loopback",
-  "broadcasthost",
-]);
+/** Names that only ever resolve on this computer or inside a private network. The one that
+ *  the backend does not have: some Linux systems call themselves "localhost.localdomain". */
+const PRIVATE_NAME = /\.(?:local|localhost|localdomain\d?|internal|home\.arpa|lan|intranet|corp)$/;
 
-/** Is a literal IP host loopback / private / link-local / CGNAT / multicast / etc.? */
+/** Is a literal IP host, as `URL.hostname` writes it, anything but a public address? */
 export function isUnsafeIp(rawHost: string): boolean {
   // URL.hostname keeps brackets on IPv6 literals ("[::1]"); strip them.
   const host = rawHost.replace(/^\[|\]$/g, "").toLowerCase();
 
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  if (v4) {
-    const o = v4.slice(1, 5).map((n) => parseInt(n, 10));
-    if (o.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return true;
-    const [a, b] = o;
-    if (a === 0) return true; // 0.0.0.0/8 "this network"
-    if (a === 127) return true; // loopback
-    if (a === 10) return true; // private
-    if (a === 172 && b >= 16 && b <= 31) return true; // private
-    if (a === 192 && b === 168) return true; // private
-    if (a === 169 && b === 254) return true; // link-local incl. 169.254.169.254 metadata
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
-    if (a >= 224) return true; // multicast / reserved
-    return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const [a, b, c] = host.split(".").map(Number);
+    return (
+      a === 0 || // 0.0.0.0/8 "this network"
+      a === 10 || // private
+      a === 127 || // loopback
+      (a === 100 && b >= 64 && b <= 127) || // CGNAT 100.64.0.0/10
+      (a === 169 && b === 254) || // link-local incl. 169.254.169.254 metadata
+      (a === 172 && b >= 16 && b <= 31) || // private
+      (a === 192 && b === 168) || // private
+      (a === 192 && b === 0 && (c === 0 || c === 2)) || // IETF protocols, TEST-NET-1
+      (a === 198 && (b === 18 || b === 19)) || // benchmarking 198.18.0.0/15
+      (a === 198 && b === 51 && c === 100) || // TEST-NET-2
+      (a === 203 && b === 0 && c === 113) || // TEST-NET-3
+      a >= 224 // multicast / reserved / broadcast
+    );
   }
 
   if (host.includes(":")) {
-    if (host === "::1" || host === "::") return true; // loopback / unspecified
-    if (host.startsWith("fc") || host.startsWith("fd")) return true; // ULA fc00::/7
-    if (
-      host.startsWith("fe8") ||
-      host.startsWith("fe9") ||
-      host.startsWith("fea") ||
-      host.startsWith("feb")
-    ) {
-      return true; // link-local fe80::/10
-    }
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(host); // IPv4-mapped
-    if (mapped) return isUnsafeIp(mapped[1]);
     const v4 = V4_AT_END.exec(host) ?? V4_IN_6TO4.exec(host);
-    if (!v4) return false;
-    const [hi, lo] = [v4[1], v4[2]].map((group) => parseInt(group || "0", 16));
-    return isUnsafeIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    if (v4) {
+      const [hi, lo] = [v4[1], v4[2]].map((group) => parseInt(group || "0", 16));
+      return isUnsafeIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+    }
+    // Public addresses are all in 2000::/3, except for its 2001:db8::/32 (documentation).
+    // Loopback, private, link-local, site-local, multicast and discard are outside.
+    return !/^[23][0-9a-f]{3}:/.test(host) || host.startsWith("2001:db8:");
   }
 
   return false; // not an IP literal
@@ -84,11 +76,11 @@ export function isUnsafeIp(rawHost: string): boolean {
 
 /** Is a host (any scheme) unsafe to reach with untrusted input? */
 export function isUnsafeHost(rawHost: string): boolean {
-  // "localhost." is the same name as "localhost".
+  // "localhost." is the same name as "localhost". No name ends with two dots.
   const host = rawHost.toLowerCase().replace(/\.$/, "");
-  if (!host) return true;
-  if (BLOCKED_HOSTNAMES.has(host)) return true;
-  if (/\.(?:local|localhost|internal)$/.test(host)) return true;
+  if (host.endsWith(".")) return true;
+  // A single label ("localhost", "router") only resolves on the computer or its network.
+  if (!/[.:]/.test(host) || PRIVATE_NAME.test(host)) return true;
   return isUnsafeIp(host);
 }
 

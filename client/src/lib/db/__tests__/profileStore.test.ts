@@ -88,4 +88,25 @@ describe("profileStore", () => {
     expect(result).not.toHaveProperty("_cachedAt");
     expect(result).not.toHaveProperty("pubkey");
   });
+
+  // Two relays often answer with two versions of a profile in the same moment.
+  it("keeps the newer of two versions written at the same time", async () => {
+    await Promise.all([
+      putProfile("pk1", { name: "New", created_at: 200 }),
+      putProfile("pk1", { name: "Old", created_at: 100 }),
+    ]);
+    expect((await getProfile("pk1"))!.name).toBe("New");
+  });
+
+  // A profile is JSON its author wrote, and unknown fields are kept.
+  it("files a profile under its author, whatever `pubkey` its content claims", async () => {
+    await putProfile("victim", { name: "Victim", created_at: 100 });
+    await putProfile("author", {
+      name: "Author",
+      pubkey: "victim",
+      created_at: 200,
+    } as unknown as Parameters<typeof putProfile>[1]);
+    expect((await getProfile("victim"))!.name).toBe("Victim");
+    expect((await getProfile("author"))!.name).toBe("Author");
+  });
 });

@@ -9,6 +9,7 @@ import {
 } from "../../db/spaceStore";
 import type { Space, SpaceChannel } from "../../../types/space";
 import { isBackendBacked } from "../../../features/spaces/spaceType";
+import { draftKey, forgetDrafts } from "../../../features/drafts/messageDrafts";
 import { loadAllMembers } from "../../db/spaceMembersStore";
 import { setMembers } from "../../../store/slices/spaceConfigSlice";
 import { updateSpaceMembers } from "../../../store/slices/spacesSlice";
@@ -80,6 +81,7 @@ function normalizeChannels(channels: MySpaceEntry["channels"]): SpaceChannel[] {
  * On fetch failure the cache stays exactly as-is.
  */
 async function reconcileMySpaces(cachedSpaces: Space[]): Promise<void> {
+  const me = store.getState().identity.pubkey;
   const res = await fetchMySpaces();
   const remoteById = new Map(res.data.map((e) => [e.space.id, e]));
   const cachedIds = new Set(cachedSpaces.map((s) => s.id));
@@ -94,6 +96,7 @@ async function reconcileMySpaces(cachedSpaces: Space[]): Promise<void> {
     if (!entry) {
       closeBgChatSub(cached.id);
       store.dispatch(removeSpace(cached.id));
+      forgetDrafts(draftKey(me, `chat:${cached.id}`));
       await removeSpaceFromStore(cached.id);
       removed++;
       continue;

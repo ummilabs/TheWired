@@ -10,11 +10,12 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
 import { eq, ne, sql, type SQL } from "drizzle-orm";
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { sha256Hex } from "../helpers/media.js";
+import { ownerRows, sha256Hex } from "../helpers/media.js";
 import { JAYDEE, LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertMusicEvent, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
@@ -22,15 +23,22 @@ import { config } from "../../src/config.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { blobOwners, blobs, blobScopes } from "../../src/db/schema/blobs.js";
+import { spaceChannels } from "../../src/db/schema/channels.js";
+import { invites } from "../../src/db/schema/invites.js";
+import { memberRoles, spaceFeedSources, spaceMembers } from "../../src/db/schema/members.js";
 import { musicUploads } from "../../src/db/schema/music.js";
 import { notificationPreferences, watchedBy } from "../../src/db/schema/notifications.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
+import { memberOnboardingState } from "../../src/db/schema/onboarding.js";
+import { spaceRoles } from "../../src/db/schema/permissions.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { accountDeletions, type OwnedSpacesMode } from "../../src/db/schema/reports.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
+import { lockBlob, recordBlobOwner, type Tx } from "../../src/services/blobStore.js";
 import { cloudflareTunnelService } from "../../src/services/cloudflareTunnelService.js";
+import { musicService } from "../../src/services/musicService.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 
 const pk = MARCUS.pubkey;
@@ -118,6 +126,11 @@ const keys = async (query: SQL): Promise<string[]> =>
 
 const release = (when: string) => `31683:${pk}:bounds-${when}`;
 
+/** An earlier version of a release, kept when the next one came. */
+const revision = (when: When, of: string = when) =>
+  sql`INSERT INTO app.music_revisions (id, addressable_id, kind, pubkey, version, event_id, event_json, created_at)
+      VALUES (${when}, ${release(of)}, 31683, ${pk}, ${when === "before" ? 1 : 2}, ${when}, '{}', ${sec(when)})`;
+
 /** One row of the account's per table and time, and what is left of them. */
 const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   [
@@ -189,6 +202,18 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
     sql`SELECT code FROM app.invites`,
   ],
   [
+    "listing_requests",
+    (w) => sql`INSERT INTO app.listing_requests (id, space_id, requester_pubkey, reason, created_at)
+               VALUES (${w}, 'joined-before', ${pk}, 'r', ${ts(w)})`,
+    sql`SELECT id FROM app.listing_requests`,
+  ],
+  [
+    "space_relays",
+    (w) => sql`INSERT INTO app.space_relays (relay_url, space_id, registered_by, created_at)
+               VALUES (${`wss://${w}`}, 'joined-before', ${pk}, ${ts(w)})`,
+    sql`SELECT replace(relay_url, 'wss://', '') FROM app.space_relays WHERE registered_by = ${pk}`,
+  ],
+  [
     "pinned_messages",
     (w) => sql`INSERT INTO app.pinned_messages (id, space_id, channel_id, event_id, pinned_by, pinned_at)
                VALUES (${w}, 'joined-before', 'c', ${w}, ${pk}, ${ts(w)})`,
@@ -249,8 +274,7 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
   ],
   [
     "music_revisions",
-    (w) => sql`INSERT INTO app.music_revisions (id, addressable_id, kind, pubkey, version, event_id, event_json, created_at)
-               VALUES (${w}, ${release(w)}, 31683, ${pk}, 1, ${w}, '{}', ${sec(w)})`,
+    (w) => revision(w),
     sql`SELECT id FROM app.music_revisions`,
   ],
   [
@@ -274,8 +298,8 @@ const DEPENDENT: Array<(when: When) => SQL> = [
   (w) => sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${`bounds-${w}`}, ${pk}, 'admin', ${ts(w)})`,
 ];
 
-const note = (when: When, over: { content?: string; tags?: string[][]; kind?: number } = {}) =>
-  finalizeEvent({ kind: over.kind ?? 1, created_at: sec(when), tags: over.tags ?? [], content: over.content ?? when }, MARCUS.secretKey);
+const note = (when: When, over: { content?: string; tags?: string[][]; kind?: number } = {}, by = MARCUS) =>
+  finalizeEvent({ kind: over.kind ?? 1, created_at: sec(when), tags: over.tags ?? [], content: over.content ?? when }, by.secretKey);
 
 const eventIds = (...ids: string[]) =>
   keys(sql`SELECT id FROM relay.events WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
@@ -300,6 +324,8 @@ describe("a purge that runs some time after the request", () => {
     await purge();
 
     for (const [table, , left] of TABLES) expect(await keys(left), table).toEqual(["after"]);
+    // The space itself keeps both relays.
+    expect(await keys(sql`SELECT relay_url FROM app.space_relays`)).toEqual(["wss://after", "wss://before"]);
     const counts = await db.select({ id: spaces.id, n: spaces.memberCount }).from(spaces).where(eq(spaces.creatorPubkey, SAGE.pubkey));
     expect(Object.fromEntries(counts.map((c) => [c.id, c.n]))).toEqual({ "joined-before": 1, "joined-after": 2 });
     expect(await getRedis().exists(`play_count:${release("before")}`, `daily_plays:${release("before")}:2026-12-01`)).toBe(0);
@@ -372,6 +398,28 @@ describe("a purge that runs some time after the request", () => {
     expect(indexed("addDocuments").sort()).toEqual([fresh.id, newList.id, newTrack].sort());
   });
 
+  it("leaves a release that is published again while the purge is at it", async () => {
+    await pendingRequest();
+    const at = { kind: 31683 as const, pubkey: pk, slug: "bounds-again" };
+    await insertMusicEvent({ ...at, createdAt: sec("before") });
+    await db.execute(revision("before", "again"));
+    let newer = "";
+    const real = musicService.deleteMusic;
+    vi.spyOn(musicService, "deleteMusic").mockImplementationOnce(async (...args) => {
+      await db.execute(sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND d_tag = ${at.slug}`);
+      newer = await insertMusicEvent({ ...at, createdAt: sec("after") });
+      await db.execute(revision("after", "again"));
+      await getRedis().set(`play_count:${release("again")}`, "1");
+      return real(...args);
+    });
+
+    await purge();
+
+    expect(await eventIds(newer)).toEqual([newer]);
+    expect(await keys(sql`SELECT id FROM app.music_revisions`)).toEqual(["after"]);
+    expect(await getRedis().get(`play_count:${release("again")}`)).toBe("1");
+  });
+
   it("does not put a suspended account back into search", async () => {
     await pendingRequest();
     await insertRelayEvent(note("after"));
@@ -379,6 +427,17 @@ describe("a purge that runs some time after the request", () => {
     suspensionService.invalidate();
     await purge();
     expect(indexed("addDocuments")).toEqual([]);
+  });
+
+  it("puts any number of posts back into search, some at a time", async () => {
+    await pendingRequest();
+    await db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
+      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+    await purge();
+    const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
+    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(new Set(indexed("addDocuments")).size).toBe(450);
   });
 
   it("is told of new messages from the first phone it registers, also while a step is still failing", async () => {
@@ -410,8 +469,8 @@ describe("files", () => {
     await db.insert(blobOwners).values([pk, ...owners].map((pubkey) => ({ sha256: sha, pubkey })));
     return sha;
   }
-  const upload = (sha: string, when: When) =>
-    db.insert(musicUploads).values({
+  const upload = (sha: string, when: When, conn: Pick<typeof db, "insert"> = db) =>
+    conn.insert(musicUploads).values({
       id: `${when}-${sha.slice(0, 8)}`, pubkey: pk, originalFilename: "a.mp3", storagePath: join(BLOB_DIR, sha),
       url: `${config.publicUrl}/${sha}`, sha256: sha, mimeType: "audio/mpeg", fileSize: 1, createdAt: new Date(sec(when) * 1000),
     });
@@ -450,18 +509,73 @@ describe("files", () => {
     expect([audio, cover, photo, unused].map((sha) => existsSync(join(BLOB_DIR, sha)))).toEqual([true, true, true, false]);
   });
 
+  it("of an older release stay when one published since has them too", async () => {
+    await pendingRequest();
+    const audio = await file("audio of both", "before");
+    const cover = await file("cover of both", "before");
+    const olderAudio = await file("audio of an older one", "before");
+    const olderCover = await file("cover of an older one", "before");
+    for (const sha of [audio, olderAudio]) await upload(sha, "before");
+    const track = (slug: string, when: When, imetaSha: string, image: string) =>
+      insertMusicEvent({
+        kind: 31683, pubkey: pk, slug: `bounds-${slug}`, createdAt: sec(when), imetaSha, imageUrl: `${config.publicUrl}/${image}`,
+      });
+    const older = [await track("single", "before", audio, olderCover), await track("b-side", "before", olderAudio, cover)];
+    const newer = await track("album-version", "after", audio, cover);
+
+    await purge();
+
+    expect(await eventIds(...older, newer)).toEqual([newer]);
+    expect(await mine()).toEqual([audio, cover].sort());
+    expect(await keys(sql`SELECT sha256 FROM app.music_uploads`)).toEqual([audio]);
+    expect([audio, cover, olderAudio, olderCover].map((sha) => existsSync(join(BLOB_DIR, sha)))).toEqual([true, true, false, false]);
+  });
+
   it("stay when the account has uploaded them again, though the bytes are older", async () => {
     await pendingRequest();
     const track = await file("track again", "before", [SAGE.pubkey]);
     const scoped = await file("scoped again", "before", [SAGE.pubkey]);
     const once = await file("uploaded once", "before", [SAGE.pubkey]);
+    await upload(track, "before");
     await upload(track, "after");
+    await upload(scoped, "before");
     await db.insert(blobScopes).values([
       { sha256: scoped, spaceId: "joined-after", pubkey: pk, createdAt: sec("after") },
       { sha256: once, spaceId: "joined-before", pubkey: pk, createdAt: sec("before") },
     ]);
     await purge();
     expect(await mine()).toEqual([track, scoped].sort());
+    // What is known of the uploads from before the request goes.
+    expect(await keys(sql`SELECT id FROM app.music_uploads`)).toEqual([`after-${track.slice(0, 8)}`]);
+  });
+
+  it.each<[string, string, (sha: string, tx: Tx) => Promise<unknown>]>([
+    ["somebody else", SAGE.pubkey, (sha, tx) => recordBlobOwner(sha, SAGE.pubkey, { state: "neutral" }, tx)],
+    ["the account", pk, (sha, tx) => upload(sha, "after", tx)],
+  ])("stay when %s uploads them at the moment the purge comes to them", async (_who, owner, store) => {
+    await pendingRequest();
+    const sha = await file(`uploaded meanwhile by ${owner}`, "before");
+    let run: Promise<unknown> = Promise.resolve();
+    await db.transaction(async (tx) => {
+      // As an upload does it: it has the file from here on, and commits last.
+      await lockBlob(sha, tx);
+      run = purge();
+      await Promise.race([run, sleep(500)]);
+      await store(sha, tx);
+    });
+    await run;
+    expect((await ownerRows(sha)).map((r) => r.pubkey)).toEqual([owner]);
+    expect(existsSync(join(BLOB_DIR, sha))).toBe(true);
+  });
+
+  it("go although only an upload row says that the account has them", async () => {
+    await pendingRequest();
+    const sha = await file("no ownership", "before");
+    await upload(sha, "before");
+    await db.delete(blobOwners).where(eq(blobOwners.sha256, sha));
+    await purge();
+    expect(await keys(sql`SELECT sha256 FROM app.blobs`)).toEqual([]);
+    expect(existsSync(join(BLOB_DIR, sha))).toBe(false);
   });
 });
 
@@ -565,6 +679,161 @@ describe("the choice for the spaces the account created", () => {
     expect(row).toMatchObject({ vanishEventId: second.id, ownedSpaces: "orphan", status: "complete" });
     expect(row.requestedAt.getTime()).toBeGreaterThan(Date.now() - 60_000);
     expect(await keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey IS NULL`)).toEqual(["since"]);
+  });
+});
+
+describe("a space the account created before the request and has used since", () => {
+  const space = (id: string) =>
+    db.insert(spaces).values({
+      id, name: id, hostRelay: "wss://relay.test", creatorPubkey: pk, createdAt: sec("before") * 1000, memberCount: 2,
+    });
+  const joins = (id: string, pubkey: string) =>
+    db.insert(spaceMembers).values({ spaceId: id, pubkey, joinedAt: new Date(sec("before") * 1000) });
+  const post = (id: string, when: When = "after", by = MARCUS) =>
+    insertRelayEvent(note(when, { kind: 9, tags: [["h", id]] }, by));
+  const invite = (id: string, when: When = "after", createdBy = pk) =>
+    db.insert(invites).values({ code: `${id}-${when}`, spaceId: id, createdBy, createdAt: new Date(sec(when) * 1000) });
+  const channel = (id: string, when: When = "after") =>
+    db.insert(spaceChannels).values({
+      id: `${id}-${when}`, spaceId: id, type: "chat", label: when, createdAt: new Date(sec(when) * 1000),
+    });
+  const owned = () => keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey = ${pk}`);
+  const there = () => keys(sql`SELECT id FROM app.spaces WHERE creator_pubkey IS DISTINCT FROM ${SAGE.pubkey}`);
+
+  it.each([
+    ["delete", []],
+    ["orphan", ["not-used", "used-by-others"]],
+  ] as const)("stays its own when the choice for its spaces was %s", async (choice, orphaned) => {
+    await pendingRequest(choice);
+    const used = ["a-channel", "an-invite", "written-in"];
+    for (const id of [...used, "not-used", "used-by-others"]) {
+      await space(id);
+      await joins(id, pk);
+    }
+    for (const id of ["an-invite", "written-in", "used-by-others"]) await joins(id, SAGE.pubkey);
+    await channel("a-channel");
+    await invite("an-invite");
+    await post("written-in");
+    // All of it from before the request.
+    await channel("not-used", "before");
+    await invite("not-used", "before");
+    await post("not-used", "before");
+    // Not the account's, and a channel that can be anybody's.
+    await channel("used-by-others");
+    await invite("used-by-others", "after", SAGE.pubkey);
+    await post("used-by-others", "after", SAGE);
+
+    await purge();
+
+    expect(await owned()).toEqual(used);
+    expect(await there()).toEqual([...used, ...orphaned].sort());
+  });
+
+  it("knows a member that only the relay has, and the account itself among the relay's", async () => {
+    await pendingRequest("delete");
+    for (const [id, member] of [["bounds-with-sage", SAGE.pubkey], ["bounds-own", pk]]) {
+      await space(id);
+      await channel(id);
+      await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${id})`);
+      await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES (${id}, ${member})`);
+    }
+    await purge();
+    expect(await there()).toEqual(["bounds-own"]);
+  });
+
+  it("keeps the account's place in it, and no other does", async () => {
+    await pendingRequest("orphan");
+    const at = new Date(sec("before") * 1000);
+    for (const spaceId of ["bounds-used", "bounds-left"]) {
+      await space(spaceId);
+      for (const pubkey of [pk, SAGE.pubkey]) await joins(spaceId, pubkey);
+      await db.insert(spaceRoles).values({ id: `role-${spaceId}`, spaceId, name: "Crew" });
+      await db.insert(memberRoles).values({ spaceId, pubkey: pk, roleId: `role-${spaceId}`, assignedAt: at });
+      await db.insert(memberOnboardingState).values({ spaceId, pubkey: pk, createdAt: at });
+      await db.insert(spaceFeedSources).values({ spaceId, pubkey: pk, addedAt: at });
+      await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES (${spaceId})`);
+      await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey, joined_at) VALUES (${spaceId}, ${pk}, ${ts("before")})`);
+      await db.execute(
+        sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${spaceId}, ${pk}, 'admin', ${ts("before")})`,
+      );
+    }
+    await post("bounds-used");
+
+    await purge();
+
+    for (const [table, column] of [
+      ["app.space_members", "space_id"], ["app.member_roles", "space_id"], ["app.member_onboarding_state", "space_id"],
+      ["app.space_feed_sources", "space_id"], ["relay.group_members", "group_id"], ["relay.group_roles", "group_id"],
+    ]) {
+      expect(await keys(sql`SELECT ${sql.raw(column)} FROM ${sql.raw(table)} WHERE pubkey = ${pk}`), table).toEqual(["bounds-used"]);
+    }
+    expect(await keys(sql`SELECT id || ' ' || member_count FROM app.spaces WHERE id LIKE 'bounds-%'`)).toEqual([
+      "bounds-left 1", "bounds-used 2",
+    ]);
+  });
+
+  it("counts what is being added at the moment the purge comes to it", async () => {
+    await pendingRequest("delete");
+    await space("busy");
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const adding = db.transaction(async (tx) => {
+      await tx.insert(invites).values({ code: "busy", spaceId: "busy", createdBy: pk });
+      await held;
+    });
+    const run = purge();
+    await vi.waitFor(async () => {
+      const waiting = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%app.spaces%'`);
+      expect(waiting).toHaveLength(1);
+    }, 10_000);
+    letGo();
+    await adding;
+    await run;
+    expect(await owned()).toEqual(["busy"]);
+  });
+});
+
+describe("a step that fails", () => {
+  it("is logged with what the database said, and not with the statement and the key in it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await pendingRequest();
+    // Nothing can be taken out of a list that is none.
+    await db.insert(notificationPreferences).values({
+      pubkey: SAGE.pubkey, watchedPubkeys: pk as never, updatedAt: new Date(sec("before") * 1000),
+    });
+    await accountDeletionService.resumePending();
+    expect(error.mock.calls).toEqual([
+      [`[account-deletion] step outbound failed for ${pk.slice(0, 12)}…:`, "cannot delete from scalar"],
+    ]);
+    error.mockRestore();
+    await db.delete(notificationPreferences);
+    await purge();
+  });
+
+  it.each([
+    ["the profile goes", "deleteDocument", 1],
+    ["a post since goes back", "addDocuments", 1],
+    ["a track since goes back", "addDocuments", 31683],
+    ["an album since goes back", "addDocuments", 33123],
+    ["the profile since goes back", "updateDocuments", 1],
+  ] as const)("runs again when the search engine fails as %s", async (_what, call, kind) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await pendingRequest();
+    await insertRelayEvent(note("after", { kind, tags: [["d", "since"], ["title", "since"]] }));
+    if (call === "updateDocuments") {
+      await db.insert(cachedProfiles).values({ pubkey: pk, name: "marcus", createdAt: now(), fetchedAt: Date.now() });
+    }
+    const engine = vi.mocked(getMeilisearchClient().index("events")[call]);
+    engine.mockRejectedValueOnce(new Error(`no answer about ${pk}`));
+
+    await accountDeletionService.resumePending();
+    expect((await accountDeletionService.get(pk))?.status).toBe("pending");
+    expect(error.mock.calls.map(([, reason]) => reason)).toEqual([`no answer about ${pk.slice(0, 12)}…`]);
+
+    await purge();
+    expect(engine).toHaveBeenCalledTimes(2);
+    error.mockRestore();
   });
 });
 

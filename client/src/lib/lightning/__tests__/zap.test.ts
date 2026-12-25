@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+const login = vi.hoisted(() => ({ signer: null as unknown }));
+
 // Isolate zap.ts from its heavy / side-effecting imports.
 vi.mock("../../nostr/loginFlow", () => ({
-  getSigner: () => null,
+  getSigner: () => login.signer,
   getSignerTimeoutMs: () => 12_000,
 }));
 vi.mock("../../nostr/relayManager", () => ({
@@ -19,6 +21,7 @@ vi.mock("../../nostr/nip65", () => ({
 
 import { makeZapRequest } from "nostr-tools/nip57";
 import type { Event } from "nostr-tools/pure";
+import { signingQueue } from "../../nostr/signingQueue";
 import { buildAndSignZapRequest, prepareZap } from "../zap";
 import type { NostrEvent } from "../../../types/nostr";
 
@@ -96,9 +99,74 @@ describe("buildAndSignZapRequest (anonymous)", () => {
   });
 });
 
+// 10 micro-BTC = 1000 sats.
+const INVOICE = "lnbc10u1p3unwfusp5t9r3yymhpfqculx78u027lxspgxcr2n2987";
+
+describe("prepareZap: whose zap it is", () => {
+  const ALICE = "a".repeat(64);
+  const CAROL = "c".repeat(64);
+  /** The key a signer uses is the one that is active when it is asked. */
+  let active: string;
+  const signEvent = vi.fn(async (event: object) => ({ ...event, id: "1".repeat(64), sig: "s" }));
+  let asked: URL[];
+
+  const zap = (account?: string) =>
+    prepareZap({ account, recipientPubkey: "b".repeat(64), amountSats: 1000, lud16: "bo@wallet.example", comment: "for Bo" });
+
+  beforeEach(() => {
+    active = ALICE;
+    asked = [];
+    signEvent.mockClear();
+    login.signer = { getPublicKey: async () => active, signEvent };
+    vi.stubGlobal("fetch", async (url: string) => {
+      asked.push(new URL(url));
+      return Response.json(
+        url.includes(".well-known")
+          ? { tag: "payRequest", callback: "https://wallet.example/cb", allowsNostr: true, nostrPubkey: "5".repeat(64) }
+          : { pr: INVOICE },
+      );
+    });
+  });
+  afterEach(() => {
+    login.signer = null;
+    vi.unstubAllGlobals();
+  });
+
+  it("is signed by the account that sends it", async () => {
+    await zap(ALICE);
+    expect(JSON.parse(asked[1].searchParams.get("nostr")!)).toMatchObject({ pubkey: ALICE, content: "for Bo" });
+  });
+
+  it.each([
+    ["another account is active", CAROL],
+    ["nobody said whose it is", undefined],
+  ])("is not signed when %s", async (_name, account) => {
+    await expect(zap(account)).rejects.toThrow("The account changed. Nothing was paid.");
+    expect(signEvent).not.toHaveBeenCalled();
+    expect(asked).toHaveLength(1);
+  });
+
+  it("is not signed by an account that was switched to while it waited for its turn", async () => {
+    let next = () => {};
+    const before = signingQueue.enqueue(() => new Promise<void>((resolve) => (next = resolve)), 12_000);
+    const zapping = zap(ALICE);
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve));
+    active = CAROL;
+    next();
+    await before;
+    await expect(zapping).rejects.toThrow("The account changed");
+    expect(signEvent).not.toHaveBeenCalled();
+  });
+
+  it("goes nowhere when the signer used another key", async () => {
+    signEvent.mockImplementationOnce(async (event) => ({ ...event, pubkey: CAROL, id: "1".repeat(64), sig: "s" }));
+    await expect(zap(ALICE)).rejects.toThrow("The account changed");
+    expect(asked).toHaveLength(1);
+  });
+});
+
 describe("prepareZap: comments", () => {
-  // 10 micro-BTC = 1000 sats.
-  const INVOICE = "lnbc10u1p3unwfusp5t9r3yymhpfqculx78u027lxspgxcr2n2987";
   let asked: URL[];
 
   /** A provider at wallet.example, answering what it is given. */
@@ -125,14 +193,14 @@ describe("prepareZap: comments", () => {
     provider({ allowsNostr: true, commentAllowed: 10 });
     await expect(prepare("eleven char")).rejects.toThrow("up to 10 characters");
     expect(asked).toHaveLength(1);
-    await expect(prepare("ten chars!")).resolves.toMatchObject({ invoice: INVOICE });
+    await expect(prepare("ten chars!")).resolves.toMatchObject({ bolt11: INVOICE });
   });
 
   it("says so when an address takes no comments", async () => {
     provider({ allowsNostr: false });
     await expect(prepare("hello")).rejects.toThrow("doesn't take comments");
     expect(asked).toHaveLength(1);
-    await expect(prepare()).resolves.toMatchObject({ invoice: INVOICE });
+    await expect(prepare()).resolves.toMatchObject({ bolt11: INVOICE });
   });
 
   it("puts the whole comment in the signed request of a zap", async () => {

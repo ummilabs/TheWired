@@ -9,6 +9,8 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore, type TestStore } from "@/__tests__/helpers/createTestStore";
 import { VirtualViewport, virtualListSettled } from "@/__tests__/helpers/virtualList";
 import { lunaVega, riverChen, zaraWilliams } from "@/__tests__/fixtures/testUsers";
+import { forgetDrafts } from "@/features/drafts/messageDrafts";
+import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 import {
   addDMMessage,
   pruneExpiredDMs,
@@ -63,6 +65,8 @@ let show: (partner: string) => void;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  forgetDrafts();
+  resetRetainedStateForTests();
   store = createTestStore();
   const mine = (wrapId: string, content: string, createdAt: number, expiresAt?: number) =>
     store.dispatch(

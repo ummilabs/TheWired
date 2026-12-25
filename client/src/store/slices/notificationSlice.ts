@@ -161,6 +161,11 @@ export interface NotificationPreferences {
   dndUntil?: number;
 }
 
+/** Do Not Disturb is on right now (it may have an end time). */
+export function dndActive({ dnd, dndUntil }: NotificationPreferences): boolean {
+  return dnd && (!dndUntil || dndUntil > Date.now());
+}
+
 const defaultPreferences: NotificationPreferences = {
   enabled: true,
   mentions: true,

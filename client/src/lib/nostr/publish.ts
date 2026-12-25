@@ -76,7 +76,8 @@ function assertRepostOfPublicNote({ kind, tags, content }: UnsignedEvent): void 
   }
 }
 
-async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
+/** Sign with the logged-in account or with `opts.signer`; nothing is sent. */
+export async function signWith(unsigned: UnsignedEvent, opts?: SignOptions): Promise<NostrEvent> {
   assertSealedForEncryptedSpace(unsigned);
   assertRepostOfPublicNote(unsigned);
   if (opts?.signer) return opts.signer.signEvent(unsigned);
@@ -108,7 +109,16 @@ export async function signAndPublish(
   targetRelays?: string[],
   opts?: PublishOptions,
 ): Promise<NostrEvent> {
-  const signed = await signWith(unsigned, opts);
+  return publishSigned(await signWith(unsigned, opts), targetRelays, opts);
+}
+
+/** The second half of signAndPublish, for when something has to happen between
+ *  signing an event and sending it. */
+export async function publishSigned(
+  signed: NostrEvent,
+  targetRelays?: string[],
+  opts?: Pick<PublishOptions, "notify">,
+): Promise<NostrEvent> {
   const targets = targetsFor(signed.kind, signed.tags, targetRelays);
   const sentTo = relayManager.publish(signed, targets);
 
@@ -134,8 +144,9 @@ export async function signAndPublish(
     });
   }
 
-  // Persist to IndexedDB so events survive page refresh
-  await putEvent(signed);
+  // Persist to IndexedDB so events survive page refresh. It is out by now, so
+  // a full disk must not make it look unsent: it would be sent a second time.
+  await putEvent(signed).catch(() => {});
 
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)
@@ -151,11 +162,12 @@ export async function signAndSaveLocally(
 ): Promise<NostrEvent> {
   const signed = await signWith(unsigned, opts);
 
+  // Track as a local-only event. Before the event itself, so there is never a
+  // moment when the cache upkeep could take it for one that relays have too.
+  await addLocalEventId(signed.id);
+
   // Persist to IndexedDB
   await putEvent(signed);
-
-  // Track as a local-only event
-  await addLocalEventId(signed.id);
 
   // Process through the pipeline so it shows up in Redux immediately
   processIncomingEvent(signed, "local");

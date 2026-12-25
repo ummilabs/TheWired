@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
+import { recordOf } from "../recordOf";
 
 /**
  * Aggregate of NIP-57 zap receipts (kind:9735), keyed by the zapped event id so
@@ -27,7 +28,7 @@ interface ZapsState {
   byTarget: Record<string, Record<string, ZapReceiptEntry>>;
 }
 
-const initialState: ZapsState = { byTarget: {} };
+const initialState: ZapsState = { byTarget: recordOf() };
 
 export interface ZapInput extends ZapReceiptEntry {
   targetEventId: string;

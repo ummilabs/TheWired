@@ -1,4 +1,13 @@
-import { useCallback, useContext, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { ReactReduxContext } from "react-redux";
 import { LRUCache } from "lru-cache";
 import type { RootState } from "@/store";
@@ -9,6 +18,9 @@ import type { RootState } from "@/store";
  * on reload.
  */
 const retained = new LRUCache<string, { value: unknown }>({ max: 2000 });
+
+/** The setters of the components that show a slot right now. */
+const showing = new Map<string, Set<(next: never) => void>>();
 
 /** One account's slot for a key. A pubkey is hex, so the separator is safe. */
 function slotOf(account: string | null, key: string): string {
@@ -24,6 +36,20 @@ export function peekRetained<T>(account: string | null, key: string): T | undefi
 export function retain(account: string | null, key: string, value: unknown): void {
   if (value === undefined) retained.delete(slotOf(account, key));
   else retained.set(slotOf(account, key), { value });
+}
+
+/** What was left under a key that ends with `from` is under `to` from now on. */
+export function moveRetained(account: string | null, from: string, to: string): void {
+  for (const slot of [...retained.keys()]) {
+    if (!slot.startsWith(slotOf(account, "")) || !slot.endsWith(`:${from}`)) continue;
+    retained.set(slot.slice(0, -from.length) + to, retained.get(slot)!);
+    retained.delete(slot);
+  }
+}
+
+/** Forget what an account that logged out left or, without one, everything. */
+export function forgetRetained(account = ""): void {
+  for (const slot of [...retained.keys()]) if (slot.startsWith(account)) retained.delete(slot);
 }
 
 const noSubscription = () => () => {};
@@ -74,20 +100,43 @@ export function useRetainedState<T>(key: string | null, initial: T): [T, Dispatc
     setState({ slot, value });
   }
 
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+    };
+  }, []);
+
   const set = useCallback<Dispatch<SetStateAction<T>>>(
     (next) => {
-      setState((prev) => {
-        const current = prev.slot === slot ? prev.value : read(slot, first);
+      const keep = (current: T) => {
         const resolved = typeof next === "function" ? (next as (p: T) => T)(current) : next;
         if (slot !== null) {
           if (Object.is(resolved, first)) retained.delete(slot);
           else retained.set(slot, { value: resolved });
         }
         return { slot, value: resolved };
-      });
+      };
+      if (!gone.current) setState((prev) => keep(prev.slot === slot ? prev.value : read(slot, first)));
+      // React drops the updates of a component that is gone. One that comes
+      // late (a send that failed after its view was left) goes to the view that
+      // has been opened again since, or else is kept until one is.
+      else if (slot !== null && showing.has(slot)) for (const show of showing.get(slot)!) (show as typeof set)(next);
+      else keep(read(slot, first));
     },
     [slot, first],
   );
+
+  useEffect(() => {
+    if (slot === null) return;
+    const here = showing.get(slot) ?? new Set();
+    showing.set(slot, here.add(set));
+    return () => {
+      here.delete(set);
+      if (here.size === 0) showing.delete(slot);
+    };
+  }, [slot, set]);
 
   return [value, set];
 }

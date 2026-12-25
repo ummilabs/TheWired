@@ -287,11 +287,6 @@ function MusicPostModalInner({ open, onClose, target }: MusicPostModalProps) {
   }, [pubkey, originalEvent, reposting, gated, onClose, clearAttachments]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker) {
@@ -385,8 +380,7 @@ function MusicPostModalInner({ open, onClose, target }: MusicPostModalProps) {
                 updateAutocompleteState(e.target.value, e.target.selectionStart);
               }}
               onKeyDown={handleKeyDown}
-              onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-              onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+              onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
               onPaste={handlePaste}
               placeholder={`Say something about this ${kindLabel.toLowerCase()}...`}
               rows={3}

@@ -379,8 +379,8 @@ describe("a room whose id turns out to be somebody's key", () => {
 
     it.each([
       ["file", 0],
-      ["caption", 1],
-    ])("files and their caption go along, when it is the %s that is signed", async (_what, before) => {
+      ["text", 1],
+    ])("files and their text go along, when it is the %s that is signed", async (_what, before) => {
       await openRoom();
       let asked = 0;
       h.sign = async () => {
@@ -388,9 +388,10 @@ describe("a room whose id turns out to be somebody's key", () => {
         if (asked++ === before * 3) await hey();
       };
       const file = { url: "https://b/x", fileType: "image/png", key: "1".repeat(64), nonce: "2".repeat(24), x: "3".repeat(64), ox: "4".repeat(64) };
-      const to = await sendDMFile(LUNA, file, { caption: "look" });
+      const sent = await sendDMFile(LUNA, file);
+      const to = await sendDM(sent!.conversationId, "look", sent);
       expect(to).toBe(GROUP);
-      expect(await sendDMFile(to!, file)).toBe(GROUP);
+      expect(await sendDMFile(to!, file)).toMatchObject({ conversationId: GROUP });
       await settled();
       expect(dm().messages[GROUP].slice(2)).toMatchObject([{ kind: 15, attachment: file }, { content: "look" }, { kind: 15 }]);
       lunaAlone();
@@ -634,7 +635,7 @@ describe("the account is switched meanwhile", () => {
 
   it.each([
     ["a message", (id: string) => sendDM(id, "sent")],
-    ["a file", (id: string) => sendDMFile(id, { url: "https://b/x", fileType: "image/png", key: "1".repeat(64), nonce: "2".repeat(24), x: "3".repeat(64), ox: "4".repeat(64) }, { caption: "sent" })],
+    ["a file", (id: string) => sendDMFile(id, { url: "https://b/x", fileType: "image/png", key: "1".repeat(64), nonce: "2".repeat(24), x: "3".repeat(64), ox: "4".repeat(64) })],
   ])("while %s goes out: it is not filed in the other account", async (_what, send) => {
     const sending = send(LUNA).catch(() => {});
     signIn(other.key);

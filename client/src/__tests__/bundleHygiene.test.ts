@@ -463,14 +463,15 @@ describe("the DM service stays out of the startup bundle", () => {
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
-  // account, and by performLogin for the feed. They may import each other.
+  // account, and by performLogin for the feed. They may import each other, and
+  // the receipt check, loaded on demand as well, asks relays the same way.
   const LAZY_DIRS = /^features\/notifications\/(activity|subscriptions)\//;
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    // clearOldPresence borrows the relay read, and is a lazy chunk itself (below).
-    const borrows = "features/voice/clearOldPresence.ts";
-    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || rel === borrows)).toEqual([]);
+    // Both borrow the relay read, and are in lazy chunks themselves.
+    const borrows = ["features/voice/clearOldPresence.ts", "lib/lightning/verifiedZap.ts"];
+    expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || borrows.includes(rel))).toEqual([]);
   });
 
   it("is loaded only by the evaluator and the sign-in flow", () => {
@@ -494,6 +495,15 @@ describe("taking back old voice presence stays out of the startup bundle", () =>
     expect(dynamicOffenders(isIt, () => false)).toEqual([
       'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
     ]);
+  });
+});
+
+describe("the listen requests stay out of the startup bundle", () => {
+  // The card of a release is in the startup bundle. It takes the button that
+  // asks the artist from LazyRequestAccessButton.
+  it("RequestAccessButton is imported statically only by the music views", () => {
+    const views = new Set(["features/music/MusicLinkResolver.tsx", "features/music/TrackRow.tsx"]);
+    expect(offenders((s) => /(^|\/)RequestAccessButton$/.test(s), (rel) => views.has(rel))).toEqual([]);
   });
 });
 
@@ -657,7 +667,10 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
     "features/discover/SpacePreviewPanel",
     "features/spaces/JoinSpaceModal",
     "features/settings/AppSettingsTab",
-    // Desktop background mode: loaded by `App` after the first paint.
+    // Desktop background mode, the cache upkeep and the saving of unsent
+    // messages: loaded by `App` after the first paint.
+    "/afterStart",
+    "/draftStorage",
     "features/settings/backgroundStartup",
     "features/settings/backgroundMode",
     // Project notices: loaded through `ProjectNotices` in lazyRoutes.
@@ -671,5 +684,19 @@ describe("the app shell reaches lazy routes only through their lazy wrappers", (
       .filter((imp) => LAZY_ONLY.some((target) => imp.spec.endsWith(target)))
       .map((imp) => imp.statement);
     expect(bad).toEqual([]);
+  });
+
+  // Nothing else fails when one of these calls is gone: the cache just grows
+  // again, as it did for as long as nobody called the upkeep, and an unsent
+  // message is lost on a restart.
+  it.each([
+    ["the cache upkeep", "startUpkeep", "/eviction"],
+    ["the saving of unsent messages", "startDraftStorage", "/draftStorage"],
+  ])("%s is started, after the first paint", (_what, start, module) => {
+    const text = (rel: string) => FILES.find((f) => f.rel === rel)!.text;
+    expect(dynamicImports(text("app/App.tsx"))).toContain("./afterStart");
+    expect(text("app/afterStart.ts")).toMatch(new RegExp(`^\\s*${start}\\(\\);`, "m"));
+    const isIt = (spec: string) => spec.endsWith(module);
+    expect(offenders(isIt, (rel) => rel === "app/afterStart.ts" || rel.startsWith("features/settings/"))).toEqual([]);
   });
 });

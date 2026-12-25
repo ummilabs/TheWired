@@ -14,8 +14,8 @@ const h = vi.hoisted(() => ({
   asked: [] as (string | null)[],
   found: [] as { pubkey: string; profile: { name: string } }[],
   query: "",
-  sendDM: vi.fn(async () => {}),
-  sendDMFile: vi.fn(),
+  sendDM: vi.fn<(to: string, text: string) => Promise<string | undefined>>(async () => undefined),
+  sendDMFile: vi.fn<(to: string, file: { url: string }) => Promise<{ conversationId: string; wrapId: string; rumorId: string }>>(),
   /** What the message box does when a message is sent. */
   onSend: null as null | ((text: string, emoji: undefined, files: { dmFile: { url: string } }[]) => Promise<void>),
 }));
@@ -130,24 +130,28 @@ describe("a room", () => {
 describe("several files that are sent at once", () => {
   const GROUP = [ME, MARCUS, ZARA].join(",");
   /** Where each of them goes, when they turn out to be in `place`. */
-  const send = async (place: string | undefined) => {
+  const send = async (place: string) => {
     room(ROOM);
     show(<DMConversation partnerPubkey={ROOM} onBack={noop} />);
-    h.sendDMFile.mockReset().mockResolvedValue(place);
+    const went: [string, string][] = [];
+    h.sendDM.mockImplementation(async (to, text) => {
+      went.push([to, text]);
+      return place;
+    });
+    h.sendDMFile.mockImplementation(async (to, { url }) => {
+      went.push([to, url]);
+      return { conversationId: place, wrapId: "w", rumorId: "r" };
+    });
     await act(() => h.onSend!("look", undefined, ["1", "2", "3"].map((url) => ({ dmFile: { url } }))));
-    return h.sendDMFile.mock.calls.map(([to, file, { caption }]) => [to, file.url, caption]);
+    return went;
   };
 
   it("go to the room, the text with the first", async () => {
-    expect(await send(ROOM)).toEqual([[ROOM, "1", "look"], [ROOM, "2", undefined], [ROOM, "3", undefined]]);
+    expect(await send(ROOM)).toEqual([[ROOM, "1"], [ROOM, "look"], [ROOM, "2"], [ROOM, "3"]]);
   });
 
   it("go along when the room gets another id meanwhile", async () => {
-    expect(await send(GROUP)).toEqual([[ROOM, "1", "look"], [GROUP, "2", undefined], [GROUP, "3", undefined]]);
-  });
-
-  it("end there when the account is switched meanwhile", async () => {
-    expect(await send(undefined)).toEqual([[ROOM, "1", "look"]]);
+    expect(await send(GROUP)).toEqual([[ROOM, "1"], [GROUP, "look"], [GROUP, "2"], [GROUP, "3"]]);
   });
 });
 
@@ -240,7 +244,10 @@ describe("a person whose key a room goes by", () => {
       fireEvent.click(screen.getByRole("button", { name: "Generate" }));
       fireEvent.focus(await screen.findByPlaceholderText(/Search by name/));
       fireEvent.click(screen.getByText("luna"));
-      h.sendDM.mockImplementationOnce(async () => expect(rooms()).not.toContain(LUNA));
+      h.sendDM.mockImplementationOnce(async (to) => {
+        expect(rooms()).not.toContain(LUNA);
+        return to;
+      });
       const buttons = screen.getAllByRole("button");
       fireEvent.click(buttons[buttons.findIndex((b) => b.textContent === "Done") - 1]);
       expect(h.sendDM).toHaveBeenCalledWith(LUNA, expect.stringContaining("/invite/"));

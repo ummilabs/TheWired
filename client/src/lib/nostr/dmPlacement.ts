@@ -2,6 +2,7 @@ import { addressOf, groupMembers, placeDM, roomKeyFromParticipants, type DMPlace
 import { store } from "@/store";
 import { moveDMs, type DMMessage } from "@/store/slices/dmSlice";
 import { getProfile } from "@/lib/db/profileStore";
+import { moveDrafts } from "@/features/drafts/messageDrafts";
 import { decryptQueue } from "./decryptQueue";
 import { profileCache } from "./profileCache";
 
@@ -47,6 +48,12 @@ function idOf(others: string[]): string {
   return others.length > 1 ? roomKeyFromParticipants([me, ...others]) : (others[0] ?? me);
 }
 
+/** The room `from` goes on as `to`, with these people. */
+function goOnAs(from: string, to: string, messages: DMMessage[], people: string[]): void {
+  moveDrafts(store.getState().identity.pubkey, `dm:${from}`, `dm:${to}`);
+  store.dispatch(moveDMs({ from, to, messages, people }));
+}
+
 /** This id is a person's. The room that went by it goes on as the room of its
  *  people. */
 function giveBack(id: string): void {
@@ -54,7 +61,7 @@ function giveBack(id: string): void {
   const room = contacts.find((c) => c.isRoom && c.pubkey === id);
   if (!room) return;
   const others = (room.participants ?? []).filter((p) => p !== id);
-  store.dispatch(moveDMs({ from: id, to: idOf(others), messages: messages[id].filter((m) => m.senderPubkey !== id), people: others }));
+  goOnAs(id, idOf(others), messages[id].filter((m) => m.senderPubkey !== id), others);
 }
 
 /** Somebody signed a message to me, or I picked this person: the key is theirs.
@@ -168,6 +175,6 @@ export async function settleSavedRooms(): Promise<void> {
       if (!others.includes(who)) store.dispatch(moveDMs({ from: id, to: who, messages: from(who), claim: others.length > 1 ? to : undefined }));
     }
     const rest = to === id ? [] : messages[id].filter((m) => !writers.includes(m.senderPubkey) || others.includes(m.senderPubkey));
-    store.dispatch(moveDMs({ from: id, to, messages: rest, people: others }));
+    goOnAs(id, to, rest, others);
   }
 }

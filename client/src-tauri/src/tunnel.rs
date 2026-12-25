@@ -294,7 +294,8 @@ fn is_valid_b64_32(s: &str) -> bool {
 /// the backend only at create time (so Cloudflare provisions the tunnel with it)
 /// and is never persisted server-side.
 fn load_or_create_tunnel_secret() -> Result<String, String> {
-    if let Ok(Some(existing)) = crate::keystore::keystore_get_secret(TUNNEL_SECRET_ID.to_string()) {
+    // An unreadable keychain is an error here. Cloudflare knows the tunnel by the secret in it.
+    if let Some(existing) = crate::keystore::keystore_get_secret(TUNNEL_SECRET_ID.to_string())? {
         if is_valid_b64_32(&existing) {
             return Ok(existing.trim().to_string());
         }
