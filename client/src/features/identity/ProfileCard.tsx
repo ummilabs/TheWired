@@ -1,6 +1,6 @@
 import { useState, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
-import { ChevronUp, Pencil, User, Settings, LogOut, Plus, Check } from "lucide-react";
+import { ChevronUp, Pencil, Smile, User, Settings, LogOut, Plus, Check } from "lucide-react";
 import { Avatar } from "../../components/ui/Avatar";
 import {
   PopoverMenu,
@@ -17,6 +17,10 @@ const ProfileEditModal = lazyModal(
   () => import("../profile/ProfileEditModal").then((m) => ({ default: m.ProfileEditModal })),
   "profile-edit",
 );
+const StatusModal = lazyModal(
+  () => import("../status/StatusModal").then((m) => ({ default: m.StatusModal })),
+  "status",
+);
 import { useIdentity } from "./useIdentity";
 import { useProfile } from "../profile/useProfile";
 import { useLogoutPrompt } from "./useLogoutPrompt";
@@ -27,6 +31,7 @@ export function ProfileCard() {
   const location = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [statusOpen, setStatusOpen] = useState(false);
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   // Switching / logging out ends a call: ask first when one is running.
   // Logging out of an account whose key is on this computer asks about the key.
@@ -92,6 +97,14 @@ export function ProfileCard() {
           onClick={() => {
             closeMenu();
             setEditOpen(true);
+          }}
+        />
+        <PopoverMenuItem
+          icon={<Smile size={14} />}
+          label="Set Status"
+          onClick={() => {
+            closeMenu();
+            setStatusOpen(true);
           }}
         />
         <PopoverMenuItem
@@ -161,6 +174,7 @@ export function ProfileCard() {
       </PopoverMenu>
 
       {editOpen && <ProfileEditModal onClose={() => setEditOpen(false)} />}
+      {statusOpen && <StatusModal onClose={() => setStatusOpen(false)} />}
       <AddAccountModal
         open={addAccountOpen}
         onClose={() => setAddAccountOpen(false)}

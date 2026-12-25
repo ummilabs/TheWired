@@ -1,9 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { profileToForm, syncProfileForm, PROFILE_FORM_FIELDS, type ProfileFormField } from "../profileFormSync";
-import { buildProfileEvent } from "../../../lib/nostr/eventBuilder";
-
-const PK = "f".repeat(64);
-const none = new Set<ProfileFormField>();
+import { profileToForm, readsSame, withEdits, PROFILE_FORM_FIELDS } from "../profileFormSync";
 
 describe("profileToForm", () => {
   it("returns all form fields as empty strings for a null profile", () => {
@@ -19,65 +15,48 @@ describe("profileToForm", () => {
   });
 });
 
-describe("syncProfileForm", () => {
-  it("fills every field from incoming when nothing is touched (cold-login race)", () => {
-    const prev = profileToForm(null); // mounted empty before relay arrived
-    const incoming = { name: "Luna", about: "bio", nip05: "luna@x", lud16: "luna@x.com" };
-    const next = syncProfileForm(prev, incoming, none);
-    expect(next.name).toBe("Luna");
-    expect(next.about).toBe("bio");
-    expect(next.nip05).toBe("luna@x");
-    expect(next.lud16).toBe("luna@x.com");
+describe("withEdits", () => {
+  it("fills an empty form that nobody has typed in", () => {
+    const next = withEdits(profileToForm(null), null, { name: "Luna", about: "bio", lud16: "luna@x.com" });
+    expect(next).toEqual(profileToForm({ name: "Luna", about: "bio", lud16: "luna@x.com" }));
   });
 
-  it("keeps a touched field but fills the untouched ones (no all-or-nothing)", () => {
-    // User typed `name` before the profile arrived; everything else untouched.
-    const prev = { ...profileToForm(null), name: "MyNewName" };
-    const incoming = { name: "OldName", about: "real bio", lud16: "me@wallet.com" };
-    const next = syncProfileForm(prev, incoming, new Set<ProfileFormField>(["name"]));
-    expect(next.name).toBe("MyNewName"); // user's edit preserved
-    expect(next.about).toBe("real bio"); // untouched → filled from relay
-    expect(next.lud16).toBe("me@wallet.com");
+  it("keeps what was typed before the profile arrived, and fills the rest", () => {
+    const typed = { ...profileToForm(null), name: "MyNewName" };
+    const next = withEdits(typed, null, { name: "OldName", about: "real bio", lud16: "me@wallet.com" });
+    expect(next).toMatchObject({ name: "MyNewName", about: "real bio", lud16: "me@wallet.com" });
   });
 
-  it("never reads fields outside the known form set", () => {
-    const next = syncProfileForm(profileToForm(null), { name: "Luna" }, none);
+  it("a field that was cleared on purpose stays empty; one that another app has cleared empties here too", () => {
+    const filled = { name: "Luna", about: "bio", website: "https://old.example" };
+    const next = withEdits({ ...profileToForm(filled), website: "" }, filled, { name: "Luna", website: "https://new.example" });
+    expect(next).toMatchObject({ name: "Luna", about: "", website: "" });
+  });
+
+  it("a field typed back to what it was is no edit", () => {
+    const filled = { name: "Luna", about: "bio" };
+    expect(withEdits(profileToForm(filled), filled, { name: "Luna", about: "new bio" }).about).toBe("new bio");
+  });
+
+  it("an address that the app has guessed gives way to the profile's own, a typed one does not", () => {
+    const form = { ...profileToForm(null), nip05: "luna@thewired.app" };
+    const newer = { nip05: "luna@own.example" };
+    expect(withEdits(form, null, newer, true).nip05).toBe("luna@own.example");
+    expect(withEdits(form, null, newer).nip05).toBe("luna@thewired.app");
+    // With none in the profile it stays, as the person was shown it.
+    expect(withEdits(form, null, {}, true).nip05).toBe("luna@thewired.app");
+  });
+
+  it("only has the fields of the form", () => {
+    const next = withEdits(profileToForm(null), null, { name: "Luna", lud06: "lnurl1", created_at: 5 });
     expect(Object.keys(next).sort()).toEqual([...PROFILE_FORM_FIELDS].sort());
   });
 });
 
-describe("form-sync + buildProfileEvent (end-to-end no-wipe)", () => {
-  it("typing only name then saving keeps relay's about/lud16 and preserves lud06", () => {
-    // Profile that arrived from relay (incl. an unmodeled lud06).
-    const relayProfile = {
-      name: "OldName",
-      about: "real bio",
-      lud16: "me@wallet.com",
-      lud06: "lnurl1keepme",
-      created_at: 1700000000,
-    };
-    // 1) form mounts empty, user types a name
-    const typed = { ...profileToForm(null), name: "MyNewName" };
-    // 2) relay event lands → per-field sync
-    const synced = syncProfileForm(typed, relayProfile, new Set<ProfileFormField>(["name"]));
-    // 3) save merges the form over the full profile
-    const ev = buildProfileEvent(PK, synced, relayProfile);
-    const parsed = JSON.parse(ev.content);
-
-    expect(parsed.name).toBe("MyNewName"); // user's edit
-    expect(parsed.about).toBe("real bio"); // NOT wiped
-    expect(parsed.lud16).toBe("me@wallet.com"); // NOT wiped
-    expect(parsed.lud06).toBe("lnurl1keepme"); // unmodeled field preserved
-    expect(parsed).not.toHaveProperty("created_at");
-  });
-
-  it("clearing a field publishes its removal (intentional)", () => {
-    const relayProfile = { name: "Luna", website: "https://old.example" };
-    const cleared = syncProfileForm(profileToForm(relayProfile), relayProfile, none);
-    cleared.website = ""; // user clears it
-    const ev = buildProfileEvent(PK, cleared, relayProfile);
-    const parsed = JSON.parse(ev.content);
-    expect(parsed.name).toBe("Luna");
-    expect(parsed).not.toHaveProperty("website");
+describe("readsSame", () => {
+  it("looks at the fields of the form, and takes a missing one for an empty one", () => {
+    expect(readsSame({ name: "Luna", lud06: "a" }, { ...profileToForm({ name: "Luna" }), lud06: "b" })).toBe(true);
+    expect(readsSame(null, profileToForm(null))).toBe(true);
+    expect(readsSame({ name: "Luna" }, { name: "luna" })).toBe(false);
   });
 });

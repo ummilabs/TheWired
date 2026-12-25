@@ -69,6 +69,21 @@ export async function getConversationsForAccount(
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/** Delete this account's conversations that hold no message and still carry
+ *  `title`, the one a new chat starts with. Versions up to 0.8.3 stored a row
+ *  for every "New chat". One transaction over both stores, so a first message
+ *  saved by another window cannot fall between the look and the delete. */
+export async function deleteBlankConversations(account: string, title: string): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction(["aiConversations", "aiMessages"], "readwrite");
+  const conversations = tx.objectStore("aiConversations");
+  const messages = tx.objectStore("aiMessages").index("by_conversation");
+  for (const c of await conversations.index("by_account").getAll(account)) {
+    if (c.title === title && (await messages.count(c.id)) === 0) await conversations.delete(c.id);
+  }
+  await tx.done;
+}
+
 export async function deleteConversation(conversationId: string): Promise<void> {
   const db = await getDB();
   const tx = db.transaction(

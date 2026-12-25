@@ -9,7 +9,6 @@ import {
   User,
   Globe,
   Zap,
-  AtSign,
   ArrowLeft,
   UserPlus,
   UserCheck,
@@ -17,11 +16,7 @@ import {
   Copy,
   Check,
   MoreHorizontal,
-  VolumeX,
-  EyeOff,
-  Eye,
   Ban,
-  Flag,
   HeartHandshake,
   Clock,
   FileText,
@@ -29,19 +24,22 @@ import {
   ImageIcon,
   BookOpen,
   Repeat2,
-  Loader2,
   Mic2,
   Music2,
   BrainCircuit,
   PenSquare,
+  Bookmark,
 } from "lucide-react";
 import { npubEncode } from "nostr-tools/nip19";
 import { Avatar } from "../../components/ui/Avatar";
 import { MediaLightbox } from "../../components/ui/MediaLightbox";
 import { Spinner } from "../../components/ui/Spinner";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { useProfile } from "./useProfile";
+import { Nip05Handle } from "./Nip05Handle";
 import { initialProfileTab } from "./profileSection";
 import { useZap } from "../wallet/WalletProvider";
+import { UserStatus } from "../status/UserStatus";
 import { useProfileFeed } from "./useProfileNotes";
 import { useMutualFollow } from "./useMutualFollow";
 import { SubscribeButton } from "../notifications/SubscribeButton";
@@ -51,35 +49,42 @@ import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { ProfileNoteCard } from "./NoteCard";
 import { ArticleCard } from "../longform/ArticleCard";
 import { DraftsList } from "../longform/DraftsList";
+import { LoadMoreButton } from "../spaces/LoadMoreButton";
+import { AccountMenuItems, MENU_ITEM } from "./AccountMenuItems";
+import { MutedProfile } from "./MutedProfile";
 import { NoteComposer } from "./NoteComposer";
 import { PinnedNotesSection } from "./PinnedNotesSection";
 import { ProfileMusicTab } from "./ProfileMusicTab";
 import { ProfileShowcaseTab } from "./ProfileShowcaseTab";
 import { followUser, unfollowUser } from "../../lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "../../lib/nostr/friendRequest";
-import { useAppSelector, useAppDispatch } from "../../store/hooks";
-import { setMuteList } from "../../store/slices/identitySlice";
-import { hideAccount, unhideAccount } from "../../store/slices/feedPrefsSlice";
-import { persistCurrentFeedPrefs } from "../friends/feedPrefsPersistence";
-import { addNotification } from "../../store/slices/notificationSlice";
-import { buildMuteListEvent } from "../../lib/nostr/eventBuilder";
-import { signAndPublish } from "../../lib/nostr/publish";
+import { useAppSelector } from "../../store/hooks";
+import { setMuted } from "../mutes/setMuted";
 import { useClickOutside } from "../../hooks/useClickOutside";
+import { selectMuteRules } from "../../lib/content/muted";
 import { RichContent } from "../../components/content/RichContent";
 import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
 import { useAskAI } from "../ai/context/useAskAI";
-import { buildProfileContext } from "../ai/context/aiContext";
+import { buildProfileContext } from "../ai/context/profileContext";
 import { useProfileSettings } from "./useProfileSettings";
-import { readProfileView, writeProfileView } from "./profileFeedViewState";
+import { readProfileView, writeProfileView, type ProfileTabKey } from "./profileFeedViewState";
 import type { ProfileTab } from "./profileSettings";
 import type { ProfileFeedItem } from "./useProfileNotes";
+import type { FeedMeta } from "../../store/slices/feedSlice";
 import type { LongFormArticle } from "../../types/media";
 import { createLogger, shortKey } from "../../lib/debug/logger";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
+import { PanelLoading } from "@/components/ui/LazyFallbacks";
+import { lazyView } from "@/components/ui/lazyView";
 
 const feedLog = createLogger("feed");
 
-type Tab = "notes" | "reposts" | "replies" | "media" | "reads" | "music" | "showcase";
+type Tab = ProfileTabKey;
+
+const SavedTab = lazyView(
+  () => import("../saved/SavedTab").then((m) => ({ default: m.SavedTab })),
+  <PanelLoading label="Loading saved items" />,
+);
 
 interface ProfilePageProps {
   pubkey: string;
@@ -93,17 +98,14 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const [searchParams] = useSearchParams();
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<Tab>(() =>
-    initialProfileTab(searchParams.get("section"), readProfileView(pubkey)?.activeTab as ProfileTab | undefined),
+    initialProfileTab(searchParams.get("section"), readProfileView(pubkey)?.activeTab),
   );
   const feed = useProfileFeed(pubkey);
   const { iFollow } = useMutualFollow(pubkey);
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
-  const muteList = useAppSelector((s) => s.identity.muteList);
-  const dispatch = useAppDispatch();
   const friendRequests = useAppSelector((s) => s.friendRequests.requests);
   const isMe = pubkey === myPubkey;
-  const isMuted = muteList.some((m) => m.type === "pubkey" && m.value === pubkey);
-  const isHidden = useAppSelector((s) => s.feedPrefs.hiddenPubkeys.includes(pubkey));
+  const isMuted = useAppSelector((s) => selectMuteRules(s).accounts.has(pubkey));
   const navigate = useNavigate();
   const { scrollPaddingClass } = usePlaybackBarSpacing();
   const { settings: profileDisplaySettings } = useProfileSettings(pubkey);
@@ -213,15 +215,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
     setActiveTab(newTab);
   }, [activeTab, pubkey, captureScroll]);
 
-  // Reload the remembered tab when the pubkey changes (the ProfilePage instance
-  // is reused across /profile/:pubkey navigations).
-  const tabPubkeyRef = useRef(pubkey);
-  useEffect(() => {
-    if (tabPubkeyRef.current === pubkey) return;
-    tabPubkeyRef.current = pubkey;
-    setActiveTab(readProfileView(pubkey)?.activeTab ?? "notes");
-  }, [pubkey]);
-
   // Scroll restoration is handled by useAnchoredScrollRestore above (anchor-based,
   // re-pins as media loads) — see containerRef on the scroll container below.
 
@@ -259,27 +252,16 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
   const askAI = useAskAI();
 
   const handleFollow = useCallback(async () => {
-    try {
-      if (iFollow) {
-        if (wouldBreakFriendship(pubkey)) {
-          setShowUnfollowConfirm(true);
-          return;
-        }
-        await unfollowUser(pubkey);
-      } else {
-        await followUser(pubkey);
+    if (iFollow) {
+      if (wouldBreakFriendship(pubkey)) {
+        setShowUnfollowConfirm(true);
+        return;
       }
-    } catch (err) {
-      console.error("[ProfilePage] Follow action failed:", err);
-      dispatch(addNotification({
-        id: `follow-error-${Date.now()}`,
-        type: "follow",
-        title: "Follow failed",
-        body: "Your contact list is still loading. Please wait a moment and try again.",
-        timestamp: Date.now(),
-      }));
+      await unfollowUser(pubkey);
+    } else {
+      await followUser(pubkey);
     }
-  }, [pubkey, iFollow, dispatch]);
+  }, [pubkey, iFollow]);
 
   const handleConfirmUnfollow = useCallback(async () => {
     setShowUnfollowConfirm(false);
@@ -290,33 +272,6 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
     setShowUnfriendConfirm(false);
     await removeFriendAction(pubkey);
   }, [pubkey]);
-
-  const handleMute = useCallback(async () => {
-    if (!myPubkey) return;
-    const newMutes = isMuted
-      ? muteList.filter((m) => !(m.type === "pubkey" && m.value === pubkey))
-      : [...muteList, { type: "pubkey" as const, value: pubkey }];
-
-    const now = Math.floor(Date.now() / 1000);
-    dispatch(setMuteList({ mutes: newMutes, createdAt: now }));
-
-    const unsigned = buildMuteListEvent(myPubkey, newMutes);
-    await signAndPublish(unsigned);
-    setShowOverflow(false);
-  }, [myPubkey, pubkey, isMuted, muteList, dispatch]);
-
-  const handleToggleHidden = useCallback(() => {
-    dispatch(isHidden ? unhideAccount(pubkey) : hideAccount(pubkey));
-    persistCurrentFeedPrefs();
-    setShowOverflow(false);
-  }, [isHidden, pubkey, dispatch]);
-
-  const handleCopyPubkey = useCallback(() => {
-    navigator.clipboard.writeText(npub);
-    setNpubCopied(true);
-    setTimeout(() => setNpubCopied(false), 2000);
-    setShowOverflow(false);
-  }, [npub]);
 
   if (!profile) {
     return (
@@ -351,9 +306,10 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       : null,
   };
 
-  // Own profile always shows all tabs; other profiles respect their display settings
+  // Own profile always shows all tabs, and what the person saved, which nobody
+  // else sees; other profiles respect their display settings
   const tabs = isMe
-    ? allTabs
+    ? [...allTabs, { id: "saved" as const, label: "Saved", icon: Bookmark, count: undefined }]
     : allTabs.filter((t) => profileDisplaySettings.visibleTabs.includes(t.id as ProfileTab));
 
   return (
@@ -407,7 +363,10 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
           {!isMe && (
             <div className="flex items-center gap-2 pb-1">
               <button
-                onClick={() => navigate(`/dm/${pubkey}`)}
+                onClick={() => {
+                  notePerson(pubkey);
+                  navigate(`/dm/${pubkey}`);
+                }}
                 className="flex items-center gap-1.5 rounded-lg bg-surface-hover px-4 py-2 text-sm font-medium text-heading hover:bg-surface-hover transition-colors"
               >
                 <MessageCircle size={14} />
@@ -580,7 +539,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                             askAI(buildProfileContext(pubkey));
                             setShowOverflow(false);
                           }}
-                          className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
+                          className={MENU_ITEM}
                         >
                           <BrainCircuit size={13} />
                           Ask AI about this account
@@ -589,62 +548,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
                       </>
                     )}
 
-                    <button
-                      onClick={handleCopyPubkey}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      <Copy size={13} />
-                      {npubCopied ? "Copied!" : "Copy Public Key"}
-                    </button>
-
-                    <div className="border-t border-border" />
-
-                    <button
-                      onClick={handleMute}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      <VolumeX size={13} />
-                      {isMuted ? "Unmute" : "Mute"}
-                    </button>
-                    <button
-                      onClick={handleToggleHidden}
-                      title="Hidden only from your Feed on this device — nothing is published"
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-heading hover:bg-surface-hover transition-colors"
-                    >
-                      {isHidden ? <Eye size={13} /> : <EyeOff size={13} />}
-                      {isHidden ? "Show in feed" : "Hide from feed"}
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (isMuted) {
-                          // Unblock: remove from mute list
-                          handleMute();
-                        } else {
-                          // Block: add to mute list + unfollow
-                          handleMute();
-                          if (iFollow) unfollowUser(pubkey);
-                        }
-                        setShowOverflow(false);
-                      }}
-                      className={`flex w-full items-center gap-2.5 px-3 py-2 text-xs transition-colors ${
-                        isMuted
-                          ? "text-heading hover:bg-surface-hover"
-                          : "text-red-400 hover:bg-red-500/10"
-                      }`}
-                    >
-                      <Ban size={13} />
-                      {isMuted ? "Unblock" : "Block"}
-                    </button>
-                    <button
-                      onClick={() => {
-                        console.warn(`Report user: ${pubkey}`);
-                        setShowOverflow(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 px-3 py-2 text-xs text-red-400 hover:bg-red-500/10 transition-colors"
-                    >
-                      <Flag size={13} />
-                      Report User
-                    </button>
+                    <AccountMenuItems pubkey={pubkey} onClose={() => setShowOverflow(false)} />
                   </div>
                 )}
               </div>
@@ -657,7 +561,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             <Ban size={14} className="text-red-400 shrink-0" />
             <span className="text-xs text-red-400 font-medium">You have blocked this user</span>
             <button
-              onClick={handleMute}
+              onClick={() => void setMuted("pubkey", pubkey, false)}
               className="ml-auto rounded-md bg-surface-hover px-2.5 py-1 text-[11px] font-medium text-heading hover:bg-surface-hover/80 transition-colors"
             >
               Unblock
@@ -681,11 +585,16 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
         </div>
 
         {profile?.nip05 && (
-          <div className="mt-1 flex items-center gap-1 text-sm text-primary">
-            <AtSign size={14} />
-            <span>{profile.nip05}</span>
-          </div>
+          <Nip05Handle
+            pubkey={pubkey}
+            nip05={profile.nip05}
+            whole
+            className="mt-1 text-sm"
+            fallback={<p className="mt-1 text-sm text-muted">The address in this profile could not be confirmed.</p>}
+          />
         )}
+
+        <UserStatus pubkey={pubkey} on="page" />
 
         {profile?.about && (
           <div className="mt-3 text-sm text-body">
@@ -733,8 +642,9 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       </div>
 
 
-      {/* Tab bar */}
-      <div className="flex border-b border-border">
+      {/* Tab bar. Wraps where it does not fit: beside the open right panel the
+          last tabs would otherwise be out of sight. */}
+      <div className="flex flex-wrap border-b border-border">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           return (
@@ -780,7 +690,7 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
       )}
 
       {/* Tab content — only active tab renders */}
-      <div className="flex-1 px-6 py-4">
+      <MutedProfile pubkey={pubkey} className="flex-1 px-6 py-4">
         {activeTab === "notes" && (
           <>
             <PinnedNotesSection pubkey={pubkey} />
@@ -790,8 +700,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
               eoseReceived={feed.eoseReceived}
               hasMore={feed.hasMoreNotes}
               onLoadMore={feed.loadMoreNotes}
-              fetchingMore={feed.fetchingMore}
-              onFetchOlder={feed.fetchOlderFromRelay}
+              meta={feed.notesMeta}
+              onFetchOlder={feed.fetchOlderNotes}
               emptyIcon={<FileText size={32} className="text-faint" />}
               emptyText="No notes yet"
               label="notes"
@@ -806,6 +716,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreReposts}
             onLoadMore={feed.loadMoreReposts}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             emptyIcon={<Repeat2 size={32} className="text-faint" />}
             emptyText="No reposts yet"
             label="reposts"
@@ -819,6 +731,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreReplies}
             onLoadMore={feed.loadMoreReplies}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             showThreadContext
             emptyIcon={<MessageSquare size={32} className="text-faint" />}
             emptyText="No replies yet"
@@ -833,6 +747,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreMedia}
             onLoadMore={feed.loadMoreMedia}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             emptyIcon={<ImageIcon size={32} className="text-faint" />}
             emptyText="No media posts yet"
             label="media"
@@ -860,13 +776,16 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
               loading={!feed.articlesEose && feed.articles.length === 0}
               hasMore={feed.hasMoreArticles}
               onLoadMore={feed.loadMoreArticles}
+              meta={feed.articlesMeta}
+              onFetchOlder={feed.fetchOlderArticles}
               virtual={virtual}
             />
           </>
         )}
+        {activeTab === "saved" && isMe && <SavedTab key={pubkey} virtual={virtual} />}
         {activeTab === "music" && <ProfileMusicTab pubkey={pubkey} />}
         {activeTab === "showcase" && <ProfileShowcaseTab pubkey={pubkey} />}
-      </div>
+      </MutedProfile>
     </div>
   );
 }
@@ -894,6 +813,24 @@ const INTRO_CARDS = 15;
 const feedItemKey = (item: ProfileFeedItem) => item.event.id;
 const articleKey = (article: LongFormArticle) => article.eventId;
 
+/** Older posts from the relays, once everything that is loaded shows. */
+interface OlderPosts {
+  meta?: FeedMeta;
+  onFetchOlder?: () => void;
+}
+
+function LoadOlder({ meta, onFetchOlder }: OlderPosts) {
+  if (!meta || meta.isRefreshing || !onFetchOlder) return null;
+  return (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={onFetchOlder}
+      error={meta.loadMoreError}
+    />
+  );
+}
+
 /** Generic feed tab for Notes/Replies/Media with pagination */
 export function FeedTab({
   items,
@@ -902,7 +839,7 @@ export function FeedTab({
   showThreadContext,
   hasMore,
   onLoadMore,
-  fetchingMore,
+  meta,
   onFetchOlder,
   emptyIcon,
   emptyText,
@@ -915,13 +852,11 @@ export function FeedTab({
   showThreadContext?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
-  fetchingMore?: boolean;
-  onFetchOlder?: () => void;
   emptyIcon: React.ReactNode;
   emptyText: string;
   label?: string;
   virtual: FeedVirtualProps;
-}) {
+} & OlderPosts) {
   // Engagement follows the rendered range: each note is fetched once, in feed
   // order, the first time it comes into the window.
   const reportVisible = useEngagementRange(PROFILE_RELAYS, virtual.listKey);
@@ -973,6 +908,7 @@ export function FeedTab({
       <div className="flex flex-col items-center gap-3 py-12 text-center">
         {emptyIcon}
         <p className="text-sm text-muted">{emptyText}</p>
+        {meta?.hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
       </div>
     );
   }
@@ -995,24 +931,7 @@ export function FeedTab({
         onLoadMore={onLoadMore ? revealMore : undefined}
       />
 
-      {/* Fetching more from relay indicator */}
-      {fetchingMore && (
-        <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted">
-          <Loader2 size={14} className="animate-spin" />
-          Loading older notes...
-        </div>
-      )}
-
-      {/* Fetch older from relay when all local items shown */}
-      {!hasMore && eoseReceived && items.length > 0 && onFetchOlder && (
-        <button
-          onClick={onFetchOlder}
-          disabled={fetchingMore}
-          className="mx-auto mt-2 rounded-lg bg-surface px-4 py-2 text-xs text-muted hover:bg-surface-hover hover:text-heading transition-colors disabled:opacity-50"
-        >
-          Load older notes
-        </button>
-      )}
+      {!hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
 
       {!eoseReceived && (
         <div className="flex justify-center py-4">
@@ -1029,6 +948,8 @@ export function ReadsTab({
   loading,
   hasMore,
   onLoadMore,
+  meta,
+  onFetchOlder,
   virtual,
 }: {
   articles: LongFormArticle[];
@@ -1036,7 +957,7 @@ export function ReadsTab({
   hasMore?: boolean;
   onLoadMore?: () => void;
   virtual: FeedVirtualProps;
-}) {
+} & OlderPosts) {
   const navigate = useNavigate();
 
   const renderArticle = useCallback(
@@ -1070,24 +991,28 @@ export function ReadsTab({
       <div className="flex flex-col items-center gap-3 py-12 text-center">
         <BookOpen size={32} className="text-faint" />
         <p className="text-sm text-muted">No articles yet</p>
+        {meta?.hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
       </div>
     );
   }
 
   return (
-    <VirtualFeed
-      handleRef={virtual.feedRef}
-      items={articles}
-      itemKey={articleKey}
-      renderItem={renderArticle}
-      scrollParent={virtual.scrollParent}
-      listKey={virtual.listKey}
-      heightScope="profile-reads"
-      estimatedItemHeight={ARTICLE_HEIGHT_ESTIMATE}
-      gap={CARD_GAP}
-      initialAnchor={virtual.initialAnchor}
-      hasMore={hasMore}
-      onLoadMore={onLoadMore}
-    />
+    <>
+      <VirtualFeed
+        handleRef={virtual.feedRef}
+        items={articles}
+        itemKey={articleKey}
+        renderItem={renderArticle}
+        scrollParent={virtual.scrollParent}
+        listKey={virtual.listKey}
+        heightScope="profile-reads"
+        estimatedItemHeight={ARTICLE_HEIGHT_ESTIMATE}
+        gap={CARD_GAP}
+        initialAnchor={virtual.initialAnchor}
+        hasMore={hasMore}
+        onLoadMore={onLoadMore}
+      />
+      {!hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
+    </>
   );
 }

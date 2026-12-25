@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   getTrendingGifs,
   searchGifs,
@@ -8,25 +8,38 @@ import {
 } from "../services/gifService.js";
 import { validate, nonEmptyString, limitParam } from "../lib/validation.js";
 
+/** What somebody typed: a long paste searches by its beginning. */
+const MAX_SEARCH_LENGTH = 100;
+const searchText = nonEmptyString.transform((text) => text.slice(0, MAX_SEARCH_LENGTH));
+/** Opaque values the GIF service hands out: refused when longer, never cut. */
+const cursorParam = z.string().max(512).optional();
+const gifId = nonEmptyString.max(128);
+
 const trendingQuerySchema = z.object({
   limit: limitParam(20, 50),
-  pos: z.string().optional(),
+  pos: cursorParam,
 });
 
 const searchQuerySchema = z.object({
-  q: nonEmptyString,
+  q: searchText,
   limit: limitParam(20, 50),
-  pos: z.string().optional(),
+  pos: cursorParam,
 });
 
 const autocompleteQuerySchema = z.object({
-  q: nonEmptyString,
+  q: searchText,
 });
 
 const registerShareBodySchema = z.object({
-  id: nonEmptyString,
-  searchTerm: z.string().optional(),
+  id: gifId,
+  searchTerm: z.string().transform((text) => text.slice(0, MAX_SEARCH_LENGTH)).optional(),
 });
+
+/** What failed goes to the log; the caller learns only that it did. */
+function sendGifError(request: FastifyRequest, reply: FastifyReply, err: unknown, what: string) {
+  request.log.error({ err }, what);
+  return reply.status(502).send({ error: "GIFs are not available right now", code: "GIF_API_ERROR" });
+}
 
 export async function gifRoutes(app: FastifyInstance) {
   /** GET /gif/trending -- Fetch trending GIFs */
@@ -40,9 +53,7 @@ export async function gifRoutes(app: FastifyInstance) {
       const result = await getTrendingGifs(query.limit, query.pos);
       return reply.send({ data: result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "GIF fetch failed";
-      request.log.error({ err }, "GIF trending fetch failed");
-      return reply.status(502).send({ error: message, code: "GIF_API_ERROR" });
+      return sendGifError(request, reply, err, "GIF trending fetch failed");
     }
   });
 
@@ -57,9 +68,7 @@ export async function gifRoutes(app: FastifyInstance) {
       const result = await searchGifs(query.q, query.limit, query.pos);
       return reply.send({ data: result });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "GIF search failed";
-      request.log.error({ err }, "GIF search failed");
-      return reply.status(502).send({ error: message, code: "GIF_API_ERROR" });
+      return sendGifError(request, reply, err, "GIF search failed");
     }
   });
 
@@ -74,9 +83,7 @@ export async function gifRoutes(app: FastifyInstance) {
       const results = await getAutocomplete(query.q);
       return reply.send({ data: results });
     } catch (err) {
-      const message = err instanceof Error ? err.message : "GIF autocomplete failed";
-      request.log.error({ err }, "GIF autocomplete failed");
-      return reply.status(502).send({ error: message, code: "GIF_API_ERROR" });
+      return sendGifError(request, reply, err, "GIF autocomplete failed");
     }
   });
 

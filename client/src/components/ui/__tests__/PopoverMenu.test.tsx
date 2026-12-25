@@ -1,8 +1,9 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { useRef, useState } from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "../PopoverMenu";
+import { captureResizeObservers } from "@/__tests__/helpers/virtualList";
+import { PopoverMenu, PopoverMenuItem, PopoverMenuItems, PopoverMenuSeparator } from "../PopoverMenu";
 
 function MenuHarness({ portal = true }: { portal?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -95,6 +96,26 @@ describe("PopoverMenu roles", () => {
     expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(1);
   });
 
+  it("stays a menu when some of its items are drawn by another component", () => {
+    const Late = () => (
+      <>
+        <PopoverMenuSeparator />
+        <PopoverMenuItem label="Save" onClick={() => {}} />
+      </>
+    );
+    render(
+      <PopoverMenu open onClose={() => {}}>
+        <PopoverMenuItem label="Copy" onClick={() => {}} />
+        <PopoverMenuItems>
+          <Late />
+        </PopoverMenuItems>
+      </PopoverMenu>,
+    );
+    expect(screen.getByRole("menu")).toBeTruthy();
+    expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Copy", "Save"]);
+    expect(screen.getByRole("separator")).toBeTruthy();
+  });
+
   it("stays a plain container when it holds anything else (role=menu forbids it)", () => {
     render(
       <PopoverMenu open onClose={() => {}}>
@@ -125,6 +146,51 @@ describe("PopoverMenu roles", () => {
       </PopoverMenu>,
     );
     expect(screen.getByRole("menuitem", { name: "one" })).toHaveAttribute("type", "button");
+  });
+});
+
+describe("PopoverMenu that grows while it is open", () => {
+  const observers = { restore: () => {} };
+  afterEach(() => {
+    observers.restore();
+    vi.restoreAllMocks();
+  });
+
+  /** A menu whose anchor ends at `anchorBottom` (20 high, window 768 high). */
+  function openAt(anchorBottom: number, position: "above" | "below") {
+    const resize = captureResizeObservers();
+    observers.restore = resize.restore;
+    const anchor = document.createElement("button");
+    vi.spyOn(anchor, "getBoundingClientRect").mockReturnValue(new DOMRect(900, anchorBottom - 20, 20, 20));
+    let height = 100;
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => height);
+    render(
+      <PopoverMenu open onClose={() => {}} position={position} anchorRef={{ current: anchor }}>
+        <PopoverMenuItem label="one" onClick={() => {}} />
+      </PopoverMenu>,
+    );
+    const menu = screen.getByRole("menu");
+    const growTo = (h: number) => {
+      height = h;
+      act(() => resize.fire(menu));
+    };
+    return { menu, growTo };
+  }
+
+  it("moves up from the lower edge of the window, on the side it opened on", () => {
+    const { menu, growTo } = openAt(600, "below");
+    expect(menu.style.top).toBe("604px");
+    growTo(300);
+    expect(menu.style.top).toBe("460px"); // 768 - 300 - 8
+    expect(menu.style.bottom).toBe("");
+  });
+
+  it("does the same at the upper edge", () => {
+    const { menu, growTo } = openAt(200, "above");
+    expect(menu.style.bottom).toBe("592px"); // 768 - 180 + 4
+    growTo(300);
+    expect(menu.style.bottom).toBe("460px");
+    expect(menu.style.top).toBe("");
   });
 });
 

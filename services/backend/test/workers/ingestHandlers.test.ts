@@ -25,9 +25,8 @@ const extCtx: IngestContext = {
 };
 
 describe("planIngest — own relay", () => {
-  it("indexes global kinds (profile/zap/music/proposal/deletion)", () => {
+  it("indexes global kinds (profile/music/proposal/deletion)", () => {
     expect(planIngest(ev(0), ownCtx).action).toBe("profile");
-    expect(planIngest(ev(9735, [["e", "x"]]), ownCtx).action).toBe("zap");
     expect(planIngest(ev(31683), ownCtx).action).toBe("musicTrack");
     expect(planIngest(ev(33123), ownCtx).action).toBe("musicAlbum");
     expect(planIngest(ev(31685), ownCtx).action).toBe("proposal");
@@ -43,9 +42,11 @@ describe("planIngest — own relay", () => {
   });
 
   it("indexes PUBLIC searchable content kinds to Meilisearch", () => {
-    for (const k of [1, 9, 22, 30023, 34236, 30119]) {
+    for (const k of [1, 20, 21, 22, 30023, 34235, 34236, 30119]) {
       expect(planIngest(ev(k), ownCtx).indexSearch).toBe(true);
     }
+    // Chat is not public content, even without an `h` tag.
+    expect(planIngest(ev(9), ownCtx).indexSearch).toBe(false);
   });
 
   it("never indexes space-scoped or private content into the public search index", () => {

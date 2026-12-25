@@ -4,7 +4,7 @@ This doc tracks the multi-layered NIP-29 chat read-path investigation. It serves
 
 The original symptom: **users (especially "9-Alpha", who had 27 cached spaces) reported that messages in spaces don't reliably send/receive**. Restarting the app sometimes briefly worked. "Switch spaces and back" sometimes recovered. Per-account variance was extreme: same machine, same build, same network — purely account-dependent.
 
-The investigation found **at least eight distinct issues** across client and relay. Five were fixed early. Phase 1 (this doc's primary cap fix) covers the dominant cause for power users. Phases 2-3 are not yet shipped.
+The investigation found **at least eight distinct issues** across client and relay. Five were fixed early. Phase 1 (this doc's primary cap fix) covers the dominant cause for power users. Phases 2 and 3 have shipped too; the sections below say how. Line numbers are from when each part was written.
 
 ---
 
@@ -55,6 +55,8 @@ This explained why 9-Alpha (27 spaces) was "most affected" while users with 1-3 
 
 100 subs × ~1KB/Filter ≈ 100KB per connection. For 1k concurrent users on the production host: ~100MB extra memory vs. the old cap. Negligible.
 
+A filter that names a whole follow list is much larger, up to about 200KB, so the count alone does not bound the memory. `Allowance` (`protocol/subscription.rs`) therefore limits the filters of a connection together as well: 100 subscriptions and 2 MiB of filters when it is signed in, half of both before that. A client at its limit before signing in is told `auth-required:`.
+
 The hot CPU path is `subs.matching_subs(&event)` on every broadcast. With cap 100 vs. 20, that's 5× more `Filter::matches` calls per connection per broadcast. Each call is ~1µs for chat-shaped filters. Even at 100 broadcasts/sec across 1k connections, total CPU is well under 10 cores. **If event rates ever spike to thousands/sec, the win is hashing `authors`/`#h` arrays into HashSets at sub-registration, not lowering the cap.**
 
 ### Tests
@@ -68,7 +70,7 @@ The hot CPU path is `subs.matching_subs(&event)` on every broadcast. With cap 10
   - `subscription cap` describe block: cap behavior, off-by-one regression, deferred-drain on close
   - `resubscribe respects cap` describe block: reconnect doesn't blow the cap, deferred queue rebuilt fresh, no subs lost
 - **Stress tests** (`services/relay/tests/stress_subs.rs`, `#[ignore]` by default):
-  - `cap_accepts_100_then_rejects_101` — full WS protocol verification of the cap
+  - `cap_before_sign_in_accepts_50_then_rejects_51` — full WS protocol verification of the cap; the test does not sign in, so it gets half
   - `many_concurrent_connections_each_50_subs` — 20 parallel connections × 50 subs each, sanity check under concurrent load
 
   Run against a live relay:
@@ -107,7 +109,7 @@ Per-connection cache populated from `app.space_members` on AUTH success, consult
 
 | File | Change |
 |---|---|
-| `services/relay/src/db/space_membership.rs` (new) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
+| `services/relay/src/db/space_membership.rs` (since replaced by `db/membership_source.rs`) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
 | `services/relay/src/db/mod.rs` | Registers the new module |
 | `services/relay/src/connection.rs` | Adds `space_memberships: HashSet<String>` per-connection. `is_event_visible_to` takes the set as parameter. For h-tagged events, returns true when `space_memberships.contains(h_tag)`, after the existing author / p-tag checks. Threads the cache through to `handler::handle_message`. |
 | `services/relay/src/protocol/handler.rs` | `handle_message` and `handle_auth` take `&mut HashSet<String>`. On AUTH success, calls `space_membership::query_for_pubkey` and replaces the cache. DB failures are logged at warn level and the cache stays empty (h-tagged broadcasts hide, which is the safe default; REQ history still works because the SQL filter is independent of this cache). |
@@ -132,75 +134,32 @@ This was chosen over the "refresh on inbound `kind:9000/9001/9021/9022` membersh
 
 ---
 
-## Phase 3 — REQ races AUTH on every WebSocket connect (NOT shipped)
+## Phase 3 — REQ races AUTH on every WebSocket connect (shipped)
 
 ### Problem
 
-In `relayConnection.ts::connect()`:
+The client sent every REQ as soon as the socket opened. The relay's AUTH challenge was read only after that, and signing the answer takes 50-200 ms (longer with a remote signer). The relay answered the REQs before it knew who was asking: no h-tagged events, then EOSE. Every cold start and every reconnect could therefore show a space without its history.
 
-```ts
-this.ws.onopen = () => {
-  ...
-  this.setStatus("connected");   // synchronous → forwardPendingSubscriptions
-  this.flushQueue();
-  this.resubscribe();             // synchronous → all REQs on the wire
-};
-```
+### Fix
 
-`setStatus("connected")` synchronously fires `onStatusChange`, which the relayManager wires to `forwardPendingSubscriptions` (line 67). `resubscribe()` then sends every entry in `this.subscriptions`. **All REQs are pushed onto the WS before the onmessage queue has been drained**, so the buffered AUTH challenge frame from the server hasn't been read yet.
+Both sides changed.
 
-The AUTH challenge is processed in the next onmessage, then `tryAuth` calls `signer.signEvent` (50-200ms async for Tauri keychain). The AUTH response is sent only after the promise resolves.
+- **Client** (`client/src/lib/nostr/relayConnection.ts`): once a relay has sent a challenge, REQs are held on every later connect until it accepts the AUTH, or until a short timeout, so that a signer that is not there cannot block reading. A relay that has never challenged gets its REQs at once, so nothing waits for a challenge that may never come.
+- **Relay** (`services/relay/src/protocol/handler.rs`): a read that needs a signed-in key is refused with `CLOSED … auth-required:` instead of an empty answer. The client keeps such a subscription, waits for the AUTH and sends it again. This also covers the first connection to a relay, before the client knows that it challenges.
 
-Server-side ordering:
+### Tests
 
-1. server receives REQ (no AUTH yet) → `event_store.rs:230-234` for `authed_pubkey: None` returns only `WHERE visibility IS NULL AND h_tag IS NULL` — zero h-tagged events.
-2. server sends EOSE.
-3. server receives AUTH (200ms later) → sets `authed_pubkey`. But the historical query is already done.
-
-Effect: cold-start initial fetches and every reconnect cause h-tagged subs to receive zero history. The bg chat sub at `loginFlow.ts:800` runs into this on cold start (though `startBackgroundChatSubs` is far enough into the login flow that AUTH is usually done by then). The channel REQ when a user enters chat after a reconnect always loses the race.
-
-### Fix sketch (client-side, gated)
-
-Add `authState` machine to `RelayConnection`:
-
-```ts
-type AuthState = "none" | "challenged" | "authed";
-private authState: AuthState = "none";
-private queuedReqs: Array<{ subId: string; filters: NostrFilter[] }> = [];
-```
-
-State transitions:
-
-- On AUTH challenge received → `challenged`
-- On `OK` for our AUTH event with `success=true` → `authed`, flush queued REQs
-- 1-second grace timeout from `connected`: if no challenge arrived → `authed` (relay doesn't require AUTH)
-- On `onclose` → reset to `none`
-
-`subscribe()` / `resubscribe()` behavior:
-
-- If `authState === "challenged"`, push to `queuedReqs` instead of sending.
-- If `authState !== "challenged"`, send normally (existing path).
-
-Non-REQ messages (publish events, AUTH responses, CLOSEs) still flush via the existing `messageQueue` regardless of authState.
-
-### Tests to add (write alongside fix)
-
-- `req_queued_until_auth_ok` — connect, simulate AUTH challenge from server, subscribe → REQ held; simulate AUTH OK → REQ goes on the wire.
-- `req_flushed_after_grace_timeout` — connect to a relay that never sends AUTH; after 1s, REQ flushes.
-- `req_sent_immediately_when_relay_doesnt_challenge` — relay accepts WS without sending AUTH; first REQ goes on the wire normally without a 1s wait (i.e., grace-timeout fallback only kicks in when needed).
-- Server-side integration: `req_before_auth_returns_zero` (current bug, marked `#[ignore]` → flips to passing once Phase 3 ships) and `req_after_auth_returns_history` (baseline).
+- `client/src/lib/nostr/__tests__/relayConnection.test.ts` and `relayConnectionWireV1.test.ts`: held REQs, the timeout, `auth-required`.
+- `services/relay/tests/gift_wrap_gate.rs`, `nip29_native.rs`: a read before AUTH is refused with that reason.
 
 ---
 
-## Lower-priority cleanups
+## Smaller items from the investigation
 
-These were noticed during the investigation but aren't urgent:
-
-- **Coalesce bg chat subs by host_relay.** Currently `startBackgroundChatSubs` opens one sub per space. With NIP-01's array-of-values semantics for `#h`, all spaces sharing a host_relay can be served by one sub: `{kinds: [9,5,9005], "#h": [id1, ..., idN], since}`. Server filter (`event_store.rs:172-176`) already binds `h_tag = ANY($N)`. This collapses the largest sub user from N to 1. Complication: `closeBgChatSub(spaceId)` would need to recreate the shared sub minus that space, since closing the shared sub closes it for everyone.
-- **`getReconnectSince` is dead code.** `subscriptionManager.ts:93-99` is defined but never called. `latestEventAt` tracking is wasted. Either wire it up to the reconnect path so resubscribed REQs use a fresh `since`, or delete both.
-- **Redundant Redux dispatch in `useChat.sendMessage`.** Lines 106-109 dispatch `addEvent` + `indexChatMessage`, but `signAndPublish → processIncomingEvent("local")` already does both via the event pipeline. The duplicate dispatches are no-ops thanks to the entity adapter, but wasteful.
-- **CLOSED handler doesn't `drainDeferred`.** Currently only `closeSubscription` calls drain. If we ever exceed cap and the relay CLOSEs us, we don't try to fill the freed slot. With cap=100 this rarely fires. **Caveat: drain-on-CLOSED can busy-loop if the relay is rejecting because of its own cap (server cap is hit; we send another deferred sub; server rejects it too).** Only safe to add when client and server caps are kept in lockstep.
-- **Concurrent `tryAuth` for the same challenge can double-sign.** `signer.signEvent` is called outside `signingQueue`. Two concurrent calls (e.g., handleMessage + replayAuth firing at nearly the same time) both sign and send. Server is idempotent on AUTH for the same challenge; harmless. Worth fixing if AUTH activity becomes noisy in metrics.
+- **One background chat subscription per host relay: done.** `groupSubscriptions.ts` opens one subscription for all spaces on the same relay (`"#h": [id1, …, idN]`) and opens it again when a space is joined or left, with `getReconnectSince` as its `since`.
+- **A CLOSED for "too many subscriptions": done.** The client puts the subscription back in line (a bounded number of times) and remembers the relay's real limit for that connection.
+- **One signature per AUTH challenge: done.** `tryAuth` does not ask the signer again while it is still working on the same challenge.
+- **Second Redux dispatch in `useChat.sendMessage`: still there, and harmless.** `signAndPublish` has already put the message through the pipeline, so `addEvent` and `indexChatMessage` change nothing.
 
 ---
 

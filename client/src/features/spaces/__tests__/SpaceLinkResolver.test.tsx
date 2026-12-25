@@ -4,8 +4,8 @@
  * non-member gets the Discover preview with its Join button; a space the
  * backend won't describe says so.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
@@ -13,7 +13,7 @@ import { SpaceLinkResolver } from "../SpaceLinkResolver";
 import type { Space, SpaceChannel } from "@/types/space";
 
 const calls = vi.hoisted(() => ({ selected: [] as string[], lastChannel: {} as Record<string, string> }));
-const api = vi.hoisted(() => ({ getSpace: vi.fn() }));
+const api = vi.hoisted(() => ({ getSpace: vi.fn(), fetchLayout: vi.fn() }));
 
 vi.mock("../useSpace", () => ({
   useSpace: () => ({ selectSpace: (id: string) => calls.selected.push(id) }),
@@ -24,6 +24,10 @@ vi.mock("@/lib/db/lastChannelCache", () => ({
   },
 }));
 vi.mock("@/lib/api/spaces", () => ({ getSpace: api.getSpace }));
+vi.mock("@/lib/api/channels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/channels")>()),
+  fetchLayout: api.fetchLayout,
+}));
 
 const MINE: Space = {
   id: "mine",
@@ -37,21 +41,23 @@ const MINE: Space = {
   creatorPubkey: "a".repeat(64),
   createdAt: 1,
 };
-const CHANNEL = { id: "ch1", spaceId: "mine", type: "chat", label: "general", position: 0 } as unknown as SpaceChannel;
+const channel = (id: string) => ({ id, spaceId: "mine", type: "chat", label: id, position: 0 }) as unknown as SpaceChannel;
+const CHANNEL = channel("ch1");
+const layout = (...ids: string[]) => ({ channels: ids.map(channel), categories: [], revision: 2 });
 
 function Where() {
   return <div data-testid="where">{useLocation().pathname}</div>;
 }
 
-function renderAt(path: string, channels: Record<string, SpaceChannel[]> = { mine: [CHANNEL] }) {
+function open(path: string, channels: Record<string, SpaceChannel[]> = { mine: [CHANNEL] }, space: Space = MINE) {
   const store = createTestStore({
     spaces: {
       ...createTestStore().getState().spaces,
-      list: [MINE],
+      list: [space],
       channels,
     },
   });
-  render(
+  const { unmount } = render(
     <Provider store={store}>
       <MemoryRouter initialEntries={[path]}>
         <Routes>
@@ -62,36 +68,77 @@ function renderAt(path: string, channels: Record<string, SpaceChannel[]> = { min
       </MemoryRouter>
     </Provider>,
   );
-  return store;
+  return { store, unmount };
 }
 
 beforeEach(() => {
   calls.selected = [];
   calls.lastChannel = {};
   api.getSpace.mockReset();
+  api.fetchLayout.mockReset();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("SpaceLinkResolver", () => {
   it("opens a space the reader is in, on the linked channel", async () => {
-    const store = renderAt("/space/mine/channel/ch1");
+    const { store } = open("/space/mine/channel/ch1");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
     expect(calls.lastChannel).toEqual({ mine: "ch1" });
     expect(calls.selected).toEqual(["mine"]);
     expect(store.getState().ui.sidebarMode).toBe("spaces");
     expect(api.getSpace).not.toHaveBeenCalled();
+    expect(api.fetchLayout).not.toHaveBeenCalled();
   });
 
-  it("ignores a channel the space doesn't have", async () => {
-    renderAt("/space/mine/channel/nope");
-    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
+  it("finds a channel newer than the list loaded here, or one with no list loaded yet", async () => {
+    const lists: Record<string, SpaceChannel[]>[] = [{ mine: [CHANNEL] }, {}];
+    for (const cached of lists) {
+      calls.selected = [];
+      calls.lastChannel = {};
+      api.fetchLayout.mockReset().mockResolvedValue(layout("ch1", "ch9"));
+      const { store, unmount } = open("/space/mine/channel/ch9", cached);
+      await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
+      expect(calls.lastChannel).toEqual({ mine: "ch9" });
+      expect(calls.selected).toEqual(["mine"]);
+      expect(store.getState().spaces.channels.mine.map((c) => c.id)).toEqual(["ch1", "ch9"]);
+      expect(api.fetchLayout).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  it("opens the space where the reader last was when it has no such channel, or can't say", async () => {
+    for (const answer of [() => Promise.resolve(layout("ch1")), () => Promise.reject(new Error("offline"))]) {
+      calls.selected = [];
+      api.fetchLayout.mockReset().mockImplementation(answer);
+      const { unmount } = open("/space/mine/channel/nope");
+      await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
+      expect(calls.lastChannel).toEqual({});
+      expect(calls.selected).toEqual(["mine"]);
+      expect(api.fetchLayout).toHaveBeenCalledOnce();
+      unmount();
+    }
+  });
+
+  it("doesn't wait long for the list", async () => {
+    vi.useFakeTimers();
+    api.fetchLayout.mockReturnValue(new Promise(() => {}));
+    open("/space/mine/channel/ch9");
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(calls.selected).toEqual([]);
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    expect(screen.getByTestId("where").textContent).toBe("/");
     expect(calls.lastChannel).toEqual({});
     expect(calls.selected).toEqual(["mine"]);
   });
 
-  it("keeps the linked channel for when the space's channels load", async () => {
-    renderAt("/space/mine/channel/ch9", {});
+  it("doesn't ask the backend for a relay-only space's channels", async () => {
+    open("/space/mine/channel/ch9", {}, { ...MINE, spaceType: "nip29-native" });
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
-    expect(calls.lastChannel).toEqual({ mine: "ch9" });
+    expect(api.fetchLayout).not.toHaveBeenCalled();
+    expect(calls.lastChannel).toEqual({});
     expect(calls.selected).toEqual(["mine"]);
   });
 
@@ -99,7 +146,7 @@ describe("SpaceLinkResolver", () => {
     api.getSpace.mockResolvedValue({
       data: { id: "other", name: "Other", hostRelay: "wss://relay.thewired.app", memberCount: 3, listed: true },
     });
-    const store = renderAt("/space/other");
+    const { store } = open("/space/other");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/discover"));
     expect(api.getSpace).toHaveBeenCalledWith("other");
     expect(store.getState().ui.discoverPreviewSpace).toMatchObject({ id: "other", name: "Other", memberCount: 3 });
@@ -108,7 +155,7 @@ describe("SpaceLinkResolver", () => {
 
   it("says so when the space can't be found", async () => {
     api.getSpace.mockRejectedValue(new Error("404"));
-    renderAt("/space/gone");
+    open("/space/gone");
     expect(await screen.findByText(/private or no longer exists/)).toBeTruthy();
   });
 });

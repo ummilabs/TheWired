@@ -19,7 +19,7 @@ import {
   type MediaPrefs,
 } from "@ishtarservices/core";
 import { Button } from "@/components/ui/Button";
-import { Modal, ModalTitle } from "@/components/ui/Modal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Spinner } from "@/components/ui/Spinner";
 import { Toggle } from "@/components/ui/Toggle";
 import { useAppSelector } from "@/store/hooks";
@@ -32,6 +32,7 @@ import {
   wouldReplaceForeignServerList,
 } from "@/lib/media/mediaPrefs";
 import { MEDIA_SERVER_URL_OPTS } from "@/lib/media/serverUrlOptions";
+import { OnThisComputer } from "./OnThisComputer";
 
 /** Order-sensitive identity of a prefs doc, for dirty checks and re-seeding. */
 function prefsKey(p: MediaPrefs): string {
@@ -74,7 +75,7 @@ function checkLabel(c: CheckState): { text: string; tone: string } {
  * Settings → Storage (docs/MEDIA_STORAGE.md §2). Most people only ever see
  * the calm "Stored on The Wired" card; custom Blossom servers and the
  * kind-10063 options sit behind "Advanced". Space media and music never
- * leave The Wired, whatever is set here.
+ * leave The Wired, whatever is set here. Below it: what this computer keeps.
  */
 export function StorageSettingsTab() {
   const saved = useAppSelector((s) => s.mediaPrefs.prefs);
@@ -409,44 +410,38 @@ export function StorageSettingsTab() {
           {saving ? <Spinner size="sm" /> : "Save"}
         </Button>
       </div>
+      <OnThisComputer />
 
-      <Modal open={confirmReplace} onClose={() => setConfirmReplace(false)}>
-        <div className="w-full max-w-sm rounded-2xl border border-border bg-panel p-5">
-          <ModalTitle as="h3" className="text-sm font-semibold text-heading">Replace your Nostr server list?</ModalTitle>
-          <p className="mt-2 text-xs leading-relaxed text-soft">
-            Another app set a different media server list for your account. Saving shares your
-            servers from here instead, and other apps will use them.
-          </p>
-          <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-            <div>
-              <div className="mb-1 font-medium text-muted">Current</div>
-              {(serverList10063 ?? []).map((s) => (
-                <div key={s} className="truncate text-soft">{hostOf(s)}</div>
-              ))}
+      <ConfirmDialog
+        open={confirmReplace}
+        title="Replace your Nostr server list?"
+        body={
+          <>
+            <p>
+              Another app set a different media server list for your account. Saving shares your
+              servers from here instead, and other apps will use them.
+            </p>
+            <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="mb-1 font-medium text-muted">Current</div>
+                {(serverList10063 ?? []).map((s) => (
+                  <div key={s} className="truncate text-soft">{hostOf(s)}</div>
+                ))}
+              </div>
+              <div>
+                <div className="mb-1 font-medium text-muted">New</div>
+                {(toPublish ?? []).map((s) => (
+                  <div key={s} className="truncate text-heading">{hostOf(s)}</div>
+                ))}
+              </div>
             </div>
-            <div>
-              <div className="mb-1 font-medium text-muted">New</div>
-              {(toPublish ?? []).map((s) => (
-                <div key={s} className="truncate text-heading">{hostOf(s)}</div>
-              ))}
-            </div>
-          </div>
-          <div className="mt-4 flex justify-end gap-2">
-            <Button variant="secondary" size="sm" onClick={() => setConfirmReplace(false)}>
-              Cancel
-            </Button>
-            <Button
-              size="sm"
-              onClick={() => {
-                setConfirmReplace(false);
-                void doSave(true);
-              }}
-            >
-              Replace
-            </Button>
-          </div>
-        </div>
-      </Modal>
+          </>
+        }
+        confirmLabel="Replace"
+        // Not waited for: the page itself says how the saving goes.
+        onConfirm={() => void doSave(true)}
+        onClose={() => setConfirmReplace(false)}
+      />
     </div>
   );
 }

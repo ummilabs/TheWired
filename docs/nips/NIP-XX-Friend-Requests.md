@@ -28,7 +28,7 @@ Three operations are defined:
 | Type Tag Value | Operation | Description |
 | --- | --- | --- |
 | `friend_request` | Request | Sender asks recipient to become friends. |
-| `friend_request_accept` | Accept | Recipient accepts a pending request. |
+| `friend_request_accept` | Accept | Recipient accepts a request. It answers a request and nothing else. |
 | `friend_request_remove` | Remove | Either party dissolves the friendship. |
 
 ## Protocol Flow
@@ -131,12 +131,22 @@ From a given user's perspective, the friendship state with another user follows 
 
 If Alice sends a friend request to Bob, and Bob independently sends a friend request to Alice before receiving hers, both clients SHOULD detect the mutual pending state and automatically transition to `friends` without requiring manual acceptance. This provides a seamless experience when two users request each other simultaneously.
 
-Specifically: when processing an incoming `friend_request`, if a `pending_outgoing` request to the same pubkey already exists locally, the client SHOULD immediately:
+Specifically: when processing an incoming `friend_request`, if a `pending_outgoing` request to the same pubkey already exists locally, the client SHOULD:
 1. Transition the state to `friends` (both the outgoing and the new incoming row become accepted).
 2. Publish a `friend_request_accept` to notify the other party.
 3. Update the kind `3` follow list.
 
+The first step is immediate. The other two follow the rule in [What a Client Sends on Its Own](#what-a-client-sends-on-its-own).
+
 The same applies when the local user *sends* a request while an incoming one from that pubkey is pending: the client SHOULD send `friend_request_accept` instead of a second `friend_request`. Both paths are required; a client implementing only the send-side rule leaves the peer stuck in `pending_outgoing` when requests cross in flight.
+
+### What a Client Sends on Its Own
+
+An accept or a follow that nobody clicked for (a mutual request, or an accept that answers a request of the local user) waits until the stored wraps have been read. It is then decided from the rows as they stand, once: a removal that was among the stored wraps ends it.
+
+Such an accept carries the `created_at` of the request it answers, or the current time if that is earlier. An accept of the same second as a request answers it.
+
+Read means decrypted, not only received: the `EOSE` of a subscription comes before its wraps are opened, and a `REQ` with a `limit` does not return everything. Until then the client sends nothing on its own. Rows, cards and notifications do not wait.
 
 ### Decline
 
@@ -167,16 +177,21 @@ Without this, an accept or removal performed on one device never reaches the use
 
 Relays replay every wrap on reconnect, typically newest first, and a new device receives the full history at once. Clients MUST order operations by the **rumor's `created_at`** (the wrap's own timestamp is randomised per NIP-59), never by receive time. Rows SHOULD be stamped with the rumor `created_at` of the wrap that produced them. The following rules keep replays from resurrecting dissolved or already-resolved state:
 
-- **Removal marker.** On `friend_request_remove` (own or peer's), record `removedAt[partner] = rumor.created_at`. Only rows with `created_at <= removedAt` are cleared; newer rows belong to a later cycle and survive.
-- **Stale replay.** A `friend_request` or `friend_request_accept` whose `created_at <= removedAt[partner]` is a replay from before the removal: record its wrap id and drop it. One that is newer starts a new cycle and clears the marker.
-- **Accept before request.** An accept may arrive before the request it resolves. The client MUST create the row already accepted; an older request arriving later MUST NOT reopen it (a pending request never replaces a resolved row with a later `created_at`).
+- **Removal marker.** On `friend_request_remove` (own or peer's), record `removedAt[partner] = rumor.created_at`. Only what was said by then is cleared: rows and claims (below) with `created_at <= removedAt`. Anything newer belongs to a later cycle and survives.
+- **Stale replay.** A `friend_request` or `friend_request_accept` whose `created_at <= removedAt[partner]` is a replay from before the removal: record its wrap id and drop it. One that is newer starts a new cycle. The marker stays, for what else is still to arrive from before the removal.
+- **The partner's accept.** It answers a request of the local user, and nothing else:
+  1. An accept that answers no request of the local user is a claim. The client MUST keep it aside and MUST NOT show it, make a friendship of it, or notify about it. The number of claims kept MAY be limited.
+  2. Any request of the local user to that person turns the claim into a friendship, whichever of the two arrived first: the wraps of one backlog arrive in any order.
+  3. A removal in between ends it. A claim from before the removal counts for nothing.
+  4. A request of the partner's own that waits for the local user's answer goes on waiting. The partner's accept does not answer it.
+- **The user's own accept.** The self-wrap of an accept given on another device may arrive before the request it answers. The client creates the row already accepted. An older request arriving later MUST NOT reopen it (a pending request never replaces a resolved row with the same or a later `created_at`).
 - **Sibling rows.** When any row for a partner becomes accepted, any pending row for the same partner in the other direction is resolved too, so the UI never shows a stale "accept" card once the pair are friends.
 
 ### Deduplication
 
 Clients SHOULD prevent duplicate requests:
 - If a `pending_outgoing` request to a pubkey already exists, or the pair are already `friends`, do not send another `friend_request`.
-- If a `friends` state already exists with a pubkey and an incoming `friend_request` arrives that is **older** than the row that established the friendship, ignore it (replay). If it is **newer** (the peer re-requested, e.g. after a removal this client never saw), treat it like a mutual request: mark it accepted and reply with `friend_request_accept` so the peer converges.
+- If a `friends` state already exists with a pubkey and an incoming `friend_request` arrives that is **older** than the row that established the friendship, ignore it (replay). If it is **newer** (the peer re-requested, e.g. after a removal this client never saw), treat it like a mutual request: mark it accepted and, once the stored wraps have been read, reply with `friend_request_accept` so the peer converges.
 
 ### Relay Selection
 

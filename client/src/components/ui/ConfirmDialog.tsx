@@ -1,6 +1,7 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Modal, ModalTitle } from "./Modal";
 import { Button } from "./Button";
+import { withModalBoundary } from "./withModalBoundary";
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -13,11 +14,13 @@ interface ConfirmDialogProps {
   onClose: () => void;
 }
 
-/** A small yes/no dialog. Shows the action's error inline instead of closing. */
-export function ConfirmDialog({ open, title, body, confirmLabel, danger, onConfirm, onClose }: ConfirmDialogProps) {
+function ConfirmDialogInner({ open, title, body, confirmLabel, danger, onConfirm, onClose }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const bodyId = useId();
+
+  // Asked again, it starts without the error of the last try.
+  useEffect(() => setError(null), [open]);
 
   async function handleConfirm() {
     setBusy(true);
@@ -40,7 +43,7 @@ export function ConfirmDialog({ open, title, body, confirmLabel, danger, onConfi
       describedBy={bodyId}
     >
       <div className="w-full max-w-sm rounded-2xl card-glass p-6 shadow-2xl">
-        <ModalTitle className="mb-2 text-base font-bold text-heading">{title}</ModalTitle>
+        <ModalTitle className="mb-2 break-words text-base font-bold text-heading">{title}</ModalTitle>
         <div id={bodyId} className="text-sm text-soft">{body}</div>
         {error && <p role="alert" className="mt-3 text-xs text-red-400">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
@@ -65,3 +68,6 @@ export function ConfirmDialog({ open, title, body, confirmLabel, danger, onConfi
     </Modal>
   );
 }
+
+/** A small yes/no dialog. Shows the action's error inline instead of closing. */
+export const ConfirmDialog = withModalBoundary(ConfirmDialogInner, "confirm");

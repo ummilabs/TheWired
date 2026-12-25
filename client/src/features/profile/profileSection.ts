@@ -1,5 +1,5 @@
-import type { ProfileTab } from "@ishtarservices/core";
 import { ALL_TABS } from "@ishtarservices/core";
+import type { ProfileTabKey } from "./profileFeedViewState";
 
 /**
  * Initial profile tab for a `/profile/:pubkey?section=…` link (the mobile
@@ -8,8 +8,8 @@ import { ALL_TABS } from "@ishtarservices/core";
  */
 export function initialProfileTab(
   sectionParam: string | null | undefined,
-  stored: ProfileTab | undefined,
-): ProfileTab {
+  stored: ProfileTabKey | undefined,
+): ProfileTabKey {
   const section = sectionParam?.toLowerCase();
   const known = ALL_TABS.find((t) => t === section);
   return known ?? stored ?? "notes";

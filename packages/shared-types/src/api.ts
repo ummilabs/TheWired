@@ -60,18 +60,6 @@ export interface InviteInfo {
   label?: string;
 }
 
-/** Feed DTOs */
-export interface TrendingFeedParams {
-  period?: "1h" | "6h" | "24h" | "7d";
-  kind?: number;
-  limit?: number;
-}
-
-export interface PersonalizedFeedParams {
-  page?: number;
-  pageSize?: number;
-}
-
 /** Push notification DTOs */
 export interface PushSubscribeRequest {
   endpoint: string;
@@ -84,6 +72,7 @@ export interface PushSubscribeRequest {
 
 /** POST /push/devices — a mobile device token (Expo push service for v1). */
 export interface PushDeviceRegisterRequest {
+  /** Only "expo" is accepted; the server refuses the other two (400). */
   provider: "expo" | "apns" | "fcm";
   token: string;
   platform: "ios" | "android";
@@ -94,13 +83,6 @@ export interface PushDeviceRegisterRequest {
 /** DELETE /push/devices */
 export interface PushDeviceUnregisterRequest {
   token: string;
-}
-
-/** POST /push/suppress — @deprecated no-op since DM wire contract v1: the
- *  relay flags self-published wraps itself (docs/DM_WIRE_CONTRACT.md §7.3).
- *  Clients should stop calling it; the route is removed two releases later. */
-export interface PushSuppressRequest {
-  eventIds: string[];
 }
 
 export type SpaceNotifMode = "all" | "mentions" | "nothing";
@@ -116,6 +98,10 @@ export interface NotificationPreferencesDto {
   mutedSpaces: string[];
   replies: boolean;
   reactions: boolean;
+  /** Reposts of my notes. Its own switch, not part of `reactions`. null: no
+   *  client ever sent it, so nothing is pushed, but nobody chose that either
+   *  (an older server leaves the field out). */
+  reposts?: boolean | null;
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;
@@ -125,7 +111,10 @@ export interface NotificationPreferencesDto {
   dndUntil: number | null;
 }
 
-export type NotificationPreferencesUpdate = Partial<NotificationPreferencesDto>;
+/** What PUT takes. `reposts` is true or false: null is only ever an answer. */
+export type NotificationPreferencesUpdate = Partial<Omit<NotificationPreferencesDto, "reposts">> & {
+  reposts?: boolean;
+};
 
 /** Analytics DTOs */
 export interface SpaceAnalytics {
@@ -151,16 +140,12 @@ export interface ScheduleMessageRequest {
   kind?: number;
 }
 
-/** Trending music params */
-export interface TrendingMusicParams {
-  period?: "1h" | "6h" | "24h" | "7d";
-  kind?: 31683 | 33123;
-  limit?: number;
-}
-
 /** Profile cache DTOs */
 export interface BatchProfileRequest {
   pubkeys: string[];
+  /** The `nip05` addresses of these people are on screen: check those that are
+   *  due (`nip05Due`). Only for somebody signed in. */
+  checkNip05?: boolean;
 }
 
 export interface CachedProfile {
@@ -170,5 +155,9 @@ export interface CachedProfile {
   picture?: string;
   about?: string;
   nip05?: string;
+  /** Whether `nip05` is this person's own address. Without it: unknown. */
+  nip05State?: "confirmed" | "mismatch" | "unknown" | null;
+  /** It is time to check `nip05` (again), and nobody has asked for that. */
+  nip05Due?: boolean;
   fetchedAt: number;
 }

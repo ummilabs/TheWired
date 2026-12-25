@@ -7,10 +7,9 @@ import { updateSpace } from "../../../store/slices/spacesSlice";
 import { updateSpaceInStore } from "../../../lib/db/spaceStore";
 import { useAutoResize } from "../../../hooks/useAutoResize";
 import { getSpace, updateSpaceApi } from "../../../lib/api/spaces";
-import { signAndPublish } from "../../../lib/nostr/publish";
 import { buildEditGroupMetadata } from "../../../lib/nostr/eventBuilder";
 import { isBackendBacked, isNip29Native } from "../spaceType";
-import { resolveRelaySet } from "../relaySet";
+import { publishToHost } from "../publishToHost";
 import {
   getDiscoverCategories,
   submitListingRequest,
@@ -78,13 +77,13 @@ export function GeneralTab({ spaceId }: GeneralTabProps) {
         if (!myPubkey || !space!.adminPubkeys.includes(myPubkey)) {
           throw new Error("Only the group's admins can edit it.");
         }
-        await signAndPublish(
+        await publishToHost(
           buildEditGroupMetadata(myPubkey, space!.id, {
             name: updated.name,
             about: updated.about,
             picture: updated.picture,
           }),
-          resolveRelaySet(space!),
+          space!,
         );
       }
     } catch (err) {

@@ -6,6 +6,7 @@ import { updateSpace, setChannelLayout } from "../../store/slices/spacesSlice";
 import { setMembers, setRoles } from "../../store/slices/spaceConfigSlice";
 import { updateSpaceInStore } from "../../lib/db/spaceStore";
 import { saveChannels, saveCategories } from "../../lib/db/channelStore";
+import { relayManager } from "../../lib/nostr/relayManager";
 import { isNip29Native } from "./spaceType";
 import { synthesizeNip29Members, synthesizeNip29Roles } from "./synthesizeNip29Roles";
 import {
@@ -242,6 +243,7 @@ export function applyNativeRelaySetEvent(event: NostrEvent): boolean {
     space.relayUrls?.length === relayUrls.length &&
     relayUrls.every((u) => space.relayUrls?.includes(u));
   if (!same) persist({ ...space, relayUrls });
+  for (const url of relayUrls) relayManager.pinRelay(url); // see pinSpaceRelays
   return true;
 }
 

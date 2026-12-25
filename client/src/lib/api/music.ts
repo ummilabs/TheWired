@@ -179,48 +179,19 @@ export async function getMusicAccess(addressableId: string): Promise<MusicAccess
  */
 export async function reportPlay(addressableId: string): Promise<void> {
   const url = `${getApiBaseUrl()}/music/play`;
+  const body = JSON.stringify({ trackId: addressableId });
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
+  Object.assign(headers, await buildAuthHeaders(url, "POST", { body }));
 
   fetch(url, {
     method: "POST",
     headers,
-    body: JSON.stringify({ trackId: addressableId }),
+    body,
   }).catch(() => {
     // fire-and-forget, don't block playback
   });
-}
-
-export async function getTrendingTracks(
-  opts?: { period?: string; limit?: number },
-): Promise<{ data: unknown[] }> {
-  const params = new URLSearchParams();
-  params.set("kind", "31683");
-  if (opts?.period) params.set("period", opts.period);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-
-  const res = await fetch(
-    `${getApiBaseUrl()}/feeds/trending?${params.toString()}`,
-  );
-  if (!res.ok) throw new Error("Failed to fetch trending tracks");
-  return res.json();
-}
-
-export async function getTrendingAlbums(
-  opts?: { period?: string; limit?: number },
-): Promise<{ data: unknown[] }> {
-  const params = new URLSearchParams();
-  params.set("kind", "33123");
-  if (opts?.period) params.set("period", opts.period);
-  if (opts?.limit) params.set("limit", String(opts.limit));
-
-  const res = await fetch(
-    `${getApiBaseUrl()}/feeds/trending?${params.toString()}`,
-  );
-  if (!res.ok) throw new Error("Failed to fetch trending albums");
-  return res.json();
 }
 
 interface ResolveAlbumResponse {
@@ -276,13 +247,15 @@ export async function getPopularTags(
   return res.json();
 }
 
+/** With `sort: "trending"`, `engaged` says how many of the first items people
+ *  played, zapped or talked about; the rest are the newest, to fill the page. */
 export async function browseMusic(params: {
   genre?: string;
   tag?: string;
   sort?: "trending" | "recent" | "plays";
   limit?: number;
   offset?: number;
-}): Promise<{ data: { tracks: unknown[]; total: number } }> {
+}): Promise<{ data: { tracks: unknown[]; total: number; engaged?: number } }> {
   const qs = new URLSearchParams();
   if (params.genre) qs.set("genre", params.genre);
   if (params.tag) qs.set("tag", params.tag);
@@ -301,7 +274,7 @@ export async function browseAlbums(params: {
   sort?: "trending" | "recent" | "plays";
   limit?: number;
   offset?: number;
-}): Promise<{ data: { albums: unknown[]; total: number } }> {
+}): Promise<{ data: { albums: unknown[]; total: number; engaged?: number } }> {
   const qs = new URLSearchParams();
   if (params.genre) qs.set("genre", params.genre);
   if (params.tag) qs.set("tag", params.tag);
@@ -314,48 +287,8 @@ export async function browseAlbums(params: {
   return res.json();
 }
 
-export async function getUnderground(_opts?: { genre?: string; limit?: number }) {
-  // TODO: Phase 4
-  return { data: [] };
-}
-
-export async function getRecommended(_opts?: { limit?: number }) {
-  // TODO: Phase 5
-  return { data: [] };
-}
-
-/**
- * Delete a music item (track or album) from the backend.
- * The backend verifies that the authenticated pubkey matches the content author.
- */
-export async function deleteMusic(
-  type: "track" | "album",
-  pubkey: string,
-  slug: string,
-  auth?: AuthSignerOptions,
-): Promise<void> {
-  const url = `${getApiBaseUrl()}/music/${type}/${pubkey}/${encodeURIComponent(slug)}`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "DELETE", auth));
-
-  const res = await fetch(url, { method: "DELETE", headers });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`Delete failed: ${res.statusText}`);
-  }
-}
-
-/**
- * Rebuild genre/tag counts from scratch (fixes stale Redis counters).
- */
-export async function rebuildMusicCounts(): Promise<{ data: { genres: number; tags: number; tracksAndAlbums: number } }> {
-  const url = `${getApiBaseUrl()}/music/rebuild-counts`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
-
-  const res = await fetch(url, { method: "POST", headers });
-  if (!res.ok) throw new Error(`Rebuild failed: ${res.statusText}`);
-  return res.json();
-}
+// Deleting a release is in deleteMusic.ts, which loads with the panels that do
+// it: this file is part of the startup bundle.
 
 export async function searchMusic(
   query: string,

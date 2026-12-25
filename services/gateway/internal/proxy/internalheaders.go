@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"net/http"
+	"net/textproto"
+	"slices"
+	"strings"
 
 	"github.com/thewired/gateway/internal/gatewayauth"
 )
@@ -26,6 +29,30 @@ func StripInternalHeaders(next http.Handler) http.Handler {
 		for _, h := range internalHeaders {
 			r.Header.Del(h)
 		}
+		unlistInternalHeaders(r.Header)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// unlistInternalHeaders takes the internal headers off the client's Connection
+// list, which names what a proxy must not pass on. The reverse proxy applies
+// that list last, after the gateway has set its own headers.
+func unlistInternalHeaders(header http.Header) {
+	if len(header["Connection"]) == 0 {
+		return
+	}
+	var kept []string
+	for _, line := range header["Connection"] {
+		for name := range strings.SplitSeq(line, ",") {
+			name = textproto.TrimString(name)
+			if name != "" && !slices.Contains(internalHeaders, http.CanonicalHeaderKey(name)) {
+				kept = append(kept, name)
+			}
+		}
+	}
+	if len(kept) == 0 {
+		header.Del("Connection")
+		return
+	}
+	header.Set("Connection", strings.Join(kept, ", "))
 }

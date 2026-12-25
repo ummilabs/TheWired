@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type Ref,
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -31,9 +32,10 @@ interface PopoverMenuProps {
 const MenuRoleContext = createContext(false);
 
 /**
- * A popup made of nothing but PopoverMenuItem / PopoverMenuSeparator is an
- * ARIA menu. Anything else (a slider, a text field, a custom list) is left as
- * a plain container: `role="menu"` forbids those children.
+ * A popup made of nothing but PopoverMenuItem / PopoverMenuSeparator (or a
+ * PopoverMenuItems group of them) is an ARIA menu. Anything else (a slider, a
+ * text field, a custom list) is left as a plain container: `role="menu"`
+ * forbids those children.
  */
 function isItemsOnly(children: ReactNode): boolean {
   let items = 0;
@@ -41,7 +43,7 @@ function isItemsOnly(children: ReactNode): boolean {
     Children.toArray(nodes).every((child) => {
       if (!isValidElement(child)) return false;
       if (child.type === Fragment) return walk((child.props as { children?: ReactNode }).children);
-      if (child.type === PopoverMenuItem) {
+      if (child.type === PopoverMenuItem || child.type === PopoverMenuItems) {
         items += 1;
         return true;
       }
@@ -109,43 +111,56 @@ export function PopoverMenu({ open, onClose, children, position = "above", ancho
 
   // Compute fixed position from anchor element when using portal mode.
   // Measures the menu after render and flips above/below if it would overflow.
+  // Measured again when the menu changes size: an item may load late or say
+  // more than it did. The side is picked once, so it never jumps across.
   useLayoutEffect(() => {
-    if (!usePortal || !open || !anchorRef?.current) return;
-    const rect = anchorRef.current.getBoundingClientRect();
-    const menuHeight = ref.current?.offsetHeight ?? 300;
-    const gap = 4;
-    const style: React.CSSProperties = {};
+    const anchor = anchorRef?.current;
+    const menu = ref.current;
+    if (!usePortal || !open || !anchor || !menu) return;
+    let placeBelow: boolean | undefined;
 
-    const spaceBelow = window.innerHeight - rect.bottom - gap;
-    const spaceAbove = rect.top - gap;
+    const place = () => {
+      const rect = anchor.getBoundingClientRect();
+      const menuHeight = menu.offsetHeight;
+      const gap = 4;
+      const style: React.CSSProperties = {};
 
-    const preferBelow = position === "below";
-    const fitsBelow = menuHeight <= spaceBelow;
-    const fitsAbove = menuHeight <= spaceAbove;
+      const spaceBelow = window.innerHeight - rect.bottom - gap;
+      const spaceAbove = rect.top - gap;
 
-    // Place below if preferred and fits, or if above doesn't fit either but below has more room
-    const placeBelow = preferBelow
-      ? (fitsBelow || !fitsAbove)
-      : (!fitsAbove && fitsBelow);
+      const preferBelow = position === "below";
+      const fitsBelow = menuHeight <= spaceBelow;
+      const fitsAbove = menuHeight <= spaceAbove;
 
-    if (placeBelow) {
-      // Clamp so menu doesn't overflow bottom
-      const top = rect.bottom + gap;
-      style.top = Math.min(top, window.innerHeight - menuHeight - 8);
-    } else {
-      // Clamp so menu doesn't overflow top
-      const bottom = window.innerHeight - rect.top + gap;
-      style.bottom = Math.min(bottom, window.innerHeight - 8);
-    }
+      // Place below if preferred and fits, or if above doesn't fit either but below has more room
+      placeBelow ??= preferBelow
+        ? (fitsBelow || !fitsAbove)
+        : (!fitsAbove && fitsBelow);
 
-    // Anchor right edge to the anchor's right edge
-    const rightOffset = window.innerWidth - rect.right;
-    if (rightOffset + 160 > window.innerWidth) {
-      style.left = rect.left;
-    } else {
-      style.right = rightOffset;
-    }
-    setCoords(style);
+      if (placeBelow) {
+        // Clamp so menu doesn't overflow bottom
+        const top = rect.bottom + gap;
+        style.top = Math.min(top, window.innerHeight - menuHeight - 8);
+      } else {
+        // Clamp so menu doesn't overflow top
+        const bottom = window.innerHeight - rect.top + gap;
+        style.bottom = Math.min(bottom, window.innerHeight - menuHeight - 8);
+      }
+
+      // Anchor right edge to the anchor's right edge
+      const rightOffset = window.innerWidth - rect.right;
+      if (rightOffset + 160 > window.innerWidth) {
+        style.left = rect.left;
+      } else {
+        style.right = rightOffset;
+      }
+      setCoords(style);
+    };
+
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(menu);
+    return () => observer.disconnect();
   }, [open, usePortal, anchorRef, position]);
 
   // Close on scroll when using portal (the fixed position goes stale) — but NOT
@@ -204,9 +219,10 @@ export function PopoverMenu({ open, onClose, children, position = "above", ancho
 
 interface PopoverMenuItemProps {
   icon?: ReactNode;
-  label: string;
+  label: ReactNode;
   onClick: () => void;
   variant?: "default" | "danger";
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function PopoverMenuItem({
@@ -214,10 +230,12 @@ export function PopoverMenuItem({
   label,
   onClick,
   variant = "default",
+  ref,
 }: PopoverMenuItemProps) {
   const inMenu = useContext(MenuRoleContext);
   return (
     <button
+      ref={ref}
       type="button"
       role={inMenu ? "menuitem" : undefined}
       onClick={(e) => {
@@ -240,4 +258,10 @@ export function PopoverMenuItem({
 export function PopoverMenuSeparator() {
   const inMenu = useContext(MenuRoleContext);
   return <div role={inMenu ? "separator" : undefined} className="my-1.5 border-t border-border" />;
+}
+
+/** Items drawn by another component, for example one that loads late. The menu
+ *  cannot look inside it: this says that it holds items and separators only. */
+export function PopoverMenuItems({ children }: { children: ReactNode }) {
+  return <>{children}</>;
 }

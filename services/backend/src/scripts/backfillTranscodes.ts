@@ -1,8 +1,9 @@
 /**
  * One-shot CLI: enqueue transcode jobs for all pending uploads.
  *
- * Run (after `pnpm --filter @thewired/backend build`):
- *   node --env-file=.env dist/scripts/backfillTranscodes.js
+ * Dev:        pnpm --filter @thewired/backend backfill:transcodes
+ * Production (inside the backend container):
+ *   node dist/scripts/backfillTranscodes.js
  *
  * Throttled at ~2 enqueues/sec to avoid swamping the worker. Re-runnable:
  * `jobId: sha256` dedup in BullMQ means a second run is a no-op for jobs
