@@ -14,9 +14,9 @@ vi.mock("@/lib/api/discover", () => ({
   getListingRequests: vi.fn(async () => ({ data: [] })),
   submitListingRequest: vi.fn(),
 }));
-const mockSignAndPublish = vi.fn();
-vi.mock("@/lib/nostr/publish", () => ({
-  signAndPublish: (...a: unknown[]) => mockSignAndPublish(...a),
+const mockPublishToHost = vi.fn();
+vi.mock("../../publishToHost", () => ({
+  publishToHost: (...a: unknown[]) => mockPublishToHost(...a),
 }));
 vi.mock("@/lib/db/spaceStore", () => ({ updateSpaceInStore: vi.fn(async () => {}) }));
 const mockUpload = vi.fn();
@@ -77,8 +77,8 @@ beforeEach(() => {
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
   mockUpdateSpaceApi.mockReset();
   mockUpdateSpaceApi.mockResolvedValue({ data: {} });
-  mockSignAndPublish.mockReset();
-  mockSignAndPublish.mockImplementation(async (u: UnsignedEvent) => ({ ...u, id: "signed", sig: "" }));
+  mockPublishToHost.mockReset();
+  mockPublishToHost.mockImplementation(async (u: UnsignedEvent) => ({ ...u, id: "signed", sig: "" }));
   mockUpload.mockReset();
 });
 
@@ -137,16 +137,27 @@ describe("GeneralTab picture", () => {
 
     await act(async () => fireEvent.click(saveButton()));
     expect(mockUpdateSpaceApi).not.toHaveBeenCalled();
-    expect(mockSignAndPublish).toHaveBeenCalledTimes(1);
-    const [event, relays] = mockSignAndPublish.mock.calls[0] as [UnsignedEvent, string[]];
+    expect(mockPublishToHost).toHaveBeenCalledTimes(1);
+    const [event, space] = mockPublishToHost.mock.calls[0] as [UnsignedEvent, Space];
     expect(event.kind).toBe(9002);
     expect(event.tags).toEqual([
       ["h", "group-1"],
       ["name", "Space"],
       ["picture", PIC],
     ]);
-    expect(relays).toEqual([HOST]);
+    expect(space.hostRelay).toBe(HOST);
     expect(store.getState().spaces.list[0].picture).toBe(PIC);
+  });
+
+  it("saves nothing when the group's relay refuses the edit, and says why", async () => {
+    mockPublishToHost.mockRejectedValue(new Error("The space's relay refused: no"));
+    store.dispatch(setSpaces([nativeSpace]));
+    renderTab("group-1");
+    typePictureUrl(PIC);
+
+    await act(async () => fireEvent.click(saveButton()));
+    expect(screen.getByText("The space's relay refused: no")).toBeTruthy();
+    expect(store.getState().spaces.list[0].picture).toBeUndefined();
   });
 
   it("refuses a native edit from a non-admin without saving locally", async () => {
@@ -155,7 +166,7 @@ describe("GeneralTab picture", () => {
     typePictureUrl(PIC);
 
     await act(async () => fireEvent.click(saveButton()));
-    expect(mockSignAndPublish).not.toHaveBeenCalled();
+    expect(mockPublishToHost).not.toHaveBeenCalled();
     expect(screen.getByText("Only the group's admins can edit it.")).toBeTruthy();
     expect(store.getState().spaces.list[0].picture).toBeUndefined();
   });

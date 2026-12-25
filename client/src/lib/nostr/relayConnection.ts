@@ -4,13 +4,14 @@ import type { RelayMode, RelayStatus } from "../../types/relay";
 import type { RelayEOSECallback, RelayOKCallback, RelayStatusCallback } from "./types";
 import { computeBackoff, isStruckOut, StormDetector, type RelayTier } from "./reconnect";
 import { RECONNECT } from "./constants";
+import { NIP46_APPROVAL_TIMEOUT_MS } from "./nip46Perms";
 import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
 const log = createLogger("relay");
 
 /** Internal callback that includes the subscription ID for routing */
-type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string) => void;
+type InternalEventCallback = (subId: string, event: NostrEvent, relayUrl: string, live: boolean) => void;
 
 /** Default subscription cap per relay if NIP-11 doesn't specify one.
  *  Sized for users in many spaces: bg chat sub per joined space + a handful of
@@ -34,16 +35,39 @@ const VIEW = 1;
 const ALERT = 2;
 const BACKGROUND = 3;
 const LOOKUP = 4;
-/** Rank of a lookup this relay has already answered: behind every class. */
-const ANSWERED_LOOKUP = 5;
+/** Rank of a one-shot (a lookup or a page) this relay has already answered:
+ *  behind every class. */
+const ANSWERED = 5;
 /** Our relay answers a client CLOSE with `CLOSED <id> ""`. For this long after
  *  parking a sub, that acknowledgement is ignored instead of being read as the
  *  relay dropping the sub. */
 const PARK_ACK_WINDOW_MS = 10_000;
 
-/** Wedge-safety: if a challenged relay never completes AUTH (signer offline),
- *  release held REQs after this long so subscriptions don't hang forever. */
+/** Posts of one answer we keep until its EOSE. Whatever a feed misses for that it
+ *  gets with the next page. */
+const MAX_ANSWER = 2_000;
+
+/** Wedge-safety: if a challenged relay never completes AUTH (signer offline, or
+ *  no OK), release held REQs and events after this long so they don't hang
+ *  forever. Starts again when the AUTH goes out. */
 const AUTH_WEDGE_MS = 3000;
+/** The signer could not be reached, so nobody was asked to sign in: when to
+ *  try the same challenge again. */
+const AUTH_RETRY_MS = 30_000;
+/** A relay that wants yet another AUTH after this many on one connection is not
+ *  going to be content with the next. */
+const MAX_AUTHS_PER_SOCKET = 3;
+/** A question to the signer that is older than this will not be answered: every
+ *  signer with a time limit of its own has given up by then. */
+const AUTH_QUESTION_MS = NIP46_APPROVAL_TIMEOUT_MS + 20_000;
+
+/** The relay takes this event only from a connection that has signed in. Its
+ *  "auth-required: not a member of this group" is about the author instead
+ *  (see kickHandler.ts), and signing in does not change that. */
+const SIGN_IN_FIRST_RE = /^auth-required:(?!.*not a member)/i;
+/** Events remembered per socket until their OK, for those that must be sent
+ *  again after signing in. Some relays never answer some kinds. */
+const MAX_UNANSWERED = 100;
 
 /** Max times a sub is re-deferred after a server CLOSED "too many subscriptions"
  *  before we give up — bounds the retry even if a relay's real cap is below ours. */
@@ -54,7 +78,7 @@ const MAX_CLOSED_RETRIES = 3;
 const MAX_RETRYABLE_CLOSED = 5;
 const RETRYABLE_CLOSED_BASE_MS = 1_000;
 const RETRYABLE_CLOSED_MAX_MS = 30_000;
-const RETRYABLE_CLOSED_RE = /^(rate-limited|error)\s*:/i;
+const RETRYABLE_CLOSED_RE = /^(rate-limited|error|auth-required)\s*:/i;
 
 interface NegSession {
   neg: Negentropy;
@@ -66,7 +90,7 @@ interface NegSession {
 
 export class RelayConnection {
   readonly url: string;
-  readonly mode: RelayMode;
+  mode: RelayMode;
 
   private ws: WebSocket | null = null;
   private status: RelayStatus = "disconnected";
@@ -76,6 +100,8 @@ export class RelayConnection {
    *  closed again before STABLE_AFTER. Reset by a stable connection and by
    *  resetBackoff() (browser `online`). */
   private strikes = 0;
+  /** Dials so far whose socket never opened. */
+  private failedDials = 0;
   /** The current socket has stayed open for STABLE_AFTER. */
   private stable = false;
   private stableTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,7 +110,6 @@ export class RelayConnection {
   private lastDialAt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private subscriptions = new Map<string, NostrFilter[]>();
-  private pendingEOSE = new Set<string>();
   private messageQueue: ClientMessage[] = [];
   private latencyMs = 0;
   private pingStart = 0;
@@ -111,6 +136,9 @@ export class RelayConnection {
   /** Subs whose REQ is live on the CURRENT socket (cleared when it closes) →
    *  how many were live, this one included, when it was sent. */
   private onWire = new Map<string, number>();
+  /** What the relay has sent for a REQ so far, from the moment it goes out (or
+   *  goes out again) until EOSE. What comes after that is new. */
+  private answers = new Map<string, NostrEvent[]>();
   /** Waiting subs that had a slot and gave it up (already CLOSEd on the wire).
    *  They wait at the head of their rank and are re-sent when a slot frees. */
   private parked = new Set<string>();
@@ -129,6 +157,10 @@ export class RelayConnection {
   private closedRetries = new Map<string, number>();
   /** subId → pending re-REQ timer after a retryable CLOSED (§7.7). */
   private reqRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Events written to this socket that have no OK yet. */
+  private unanswered = new Map<string, NostrEvent>();
+  /** Events this relay wants again once we have signed in, with its refusal. */
+  private awaitingAuth = new Map<NostrEvent, string>();
 
   // Callbacks
   private onEvent: InternalEventCallback | null = null;
@@ -137,6 +169,12 @@ export class RelayConnection {
   private onStatusChange: RelayStatusCallback | null = null;
   /** NIP-42 AUTH callback: receives (challenge, relayUrl) and should return a signed kind:22242 event */
   private onAuth: ((challenge: string, relayUrl: string) => Promise<NostrEvent | null>) | null = null;
+  /** Whether `onAuth` may be asked now. False: no AUTH is coming, so nothing
+   *  waits for one. */
+  private mayAuth = () => true;
+  /** Whether we do not sign in here because the relay is nobody's choice (see
+   *  relayManager.isForeign): what it keeps back for that counts as empty. */
+  private isForeign = () => false;
   /** Last AUTH challenge from this relay that hasn't been answered successfully yet.
    *  Cached so we can replay AUTH after the user's signer becomes available
    *  (when the relay connects before login completes). */
@@ -159,13 +197,18 @@ export class RelayConnection {
   // when an `onAuth` handler exists AND the relay has challenged before, so
   // non-AUTH relays (and tests without onAuth) pay nothing.
   private reqGate: "open" | "holding" = "open";
-  private heldReqs = new Map<string, NostrFilter[]>();
+  /** Subs whose REQ goes out once we are signed in: held by the gate, or
+   *  refused with `auth-required:` while it was open. */
+  private heldReqs = new Set<string>();
   private everChallenged = false;
   private authWedgeTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The challenge the signer is working on, and whether it was asked for
-   *  again meanwhile (see tryAuth). */
-  private signingChallenge: string | null = null;
+  private authRetryTimer?: ReturnType<typeof setTimeout>;
+  /** The question the signer is working on (for which connection, since when),
+   *  and whether an AUTH was wanted again meanwhile (see tryAuth). */
+  asking: { ws: WebSocket; at: number } | null = null;
   private authAskedAgain = false;
+  /** How often the signer said yes on this connection. */
+  private authsGiven = 0;
   /** Event id of the last AUTH (kind:22242) we sent, to match its OK. */
   private lastAuthEventId: string | null = null;
 
@@ -192,6 +235,8 @@ export class RelayConnection {
     onOK?: RelayOKCallback;
     onStatusChange?: RelayStatusCallback;
     onAuth?: (challenge: string, relayUrl: string) => Promise<NostrEvent | null>;
+    mayAuth?: () => boolean;
+    isForeign?: () => boolean;
     getTier?: () => RelayTier;
     onStrikeOut?: () => boolean;
   }) {
@@ -200,6 +245,8 @@ export class RelayConnection {
     if (cbs.onOK) this.onOK = cbs.onOK;
     if (cbs.onStatusChange) this.onStatusChange = cbs.onStatusChange;
     if (cbs.onAuth) this.onAuth = cbs.onAuth;
+    if (cbs.mayAuth) this.mayAuth = cbs.mayAuth;
+    if (cbs.isForeign) this.isForeign = cbs.isForeign;
     if (cbs.getTier) this.getTier = cbs.getTier;
     if (cbs.onStrikeOut) this.onStrikeOut = cbs.onStrikeOut;
   }
@@ -238,7 +285,7 @@ export class RelayConnection {
       ws = new WebSocket(this.url);
     } catch {
       this.setStatus("error", "Failed to create WebSocket");
-      this.handleDrop();
+      this.handleDrop(false);
       return;
     }
     this.ws = ws;
@@ -253,7 +300,7 @@ export class RelayConnection {
       this.ws = null;
       this.setStatus("error", "Connect timed out");
       this.setStatus("disconnected");
-      this.handleDrop();
+      this.handleDrop(false);
     }, RECONNECT.CONNECT_TIMEOUT);
 
     let opened = false;
@@ -271,6 +318,7 @@ export class RelayConnection {
       }, RECONNECT.STABLE_AFTER);
       // Hold REQs until AUTH if this relay is known to require it (see reqGate).
       this.learnedCap = Infinity;
+      this.authsGiven = 0;
       this.maybeBeginAuthHold();
       this.flushQueue();
       // Re-send our own subs BEFORE announcing "connected": the status callback
@@ -309,7 +357,10 @@ export class RelayConnection {
       this.reqGate = "open";
       this.heldReqs.clear();
       this.onWire.clear();
+      this.answers.clear();
       this.lastAuthEventId = null;
+      this.unanswered.clear();
+      this.settleAwaiting(false);
       if (this.authWedgeTimer) {
         clearTimeout(this.authWedgeTimer);
         this.authWedgeTimer = null;
@@ -321,14 +372,15 @@ export class RelayConnection {
         // to the storm cooldown.
         if (opened) this.stormDetector.recordDisconnect();
         this.setStatus("disconnected");
-        this.handleDrop();
+        this.handleDrop(opened);
       }
     };
   }
 
   /** The socket is gone (or never came up): count the strike and decide
    *  between another dial and giving up. */
-  private handleDrop(): void {
+  private handleDrop(opened: boolean): void {
+    if (!opened) this.failedDials++;
     this.clearConnectTimer();
     if (this.stableTimer) {
       clearTimeout(this.stableTimer);
@@ -363,6 +415,12 @@ export class RelayConnection {
     return this.strikes;
   }
 
+  /** How often the relay could not be reached. Unlike a strike, a connection
+   *  that opened and was cut is not one, and it never goes back. */
+  getFailedDials(): number {
+    return this.failedDials;
+  }
+
   /** Forget past failures (the browser came back online, or the network is
    *  evidently back). Cancels a pending retry; returns true when the caller
    *  should dial now, false when a socket is already up or on its way. */
@@ -390,13 +448,13 @@ export class RelayConnection {
       this.ws = null;
     }
     this.subscriptions.clear();
-    this.pendingEOSE.clear();
     this.messageQueue = [];
     this.waiting = [];
     this.classes.clear();
     this.reqSent.clear();
     this.eoseReceived.clear();
     this.onWire.clear();
+    this.answers.clear();
     this.parked.clear();
     this.lent.clear();
     this.parkAcks.clear();
@@ -407,6 +465,8 @@ export class RelayConnection {
     this.reqGate = "open";
     this.heldReqs.clear();
     this.lastAuthEventId = null;
+    this.unanswered.clear();
+    this.awaitingAuth.clear();
     if (this.authWedgeTimer) {
       clearTimeout(this.authWedgeTimer);
       this.authWedgeTimer = null;
@@ -421,7 +481,6 @@ export class RelayConnection {
       const filters = this.subscriptions.get(subId);
       if (!filters) return; // closed locally in the meantime
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return; // resubscribe() covers reconnects
-      this.pendingEOSE.add(subId);
       this.sendReq(subId, filters);
     }, delay);
     this.reqRetryTimers.set(subId, timer);
@@ -438,48 +497,56 @@ export class RelayConnection {
   /** Send a REQ, or hold it if the AUTH gate is engaged (see reqGate). */
   private sendReq(subId: string, filters: NostrFilter[]): void {
     if (this.reqGate === "holding") {
-      this.heldReqs.set(subId, filters); // last filters win; dedup by subId
+      this.heldReqs.add(subId);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       log.debug(`${this.shortUrl} REQ ${subId}`, filters);
       this.ws.send(JSON.stringify(["REQ", subId, ...filters]));
+      this.heldReqs.delete(subId);
+      this.clearReqRetry(subId);
       this.reqSent.add(subId);
+      this.answers.set(subId, []);
       this.onWire.set(subId, this.onWire.size + (this.onWire.has(subId) ? 0 : 1));
     }
   }
 
   /** On (re)connect, hold REQs if this relay is known to require AUTH. */
   private maybeBeginAuthHold(): void {
-    // No signer wired, or the relay has never challenged us → no point holding
-    // (sending REQs immediately is correct for non-AUTH relays).
-    if (!this.onAuth || !this.everChallenged) {
+    // No signer wired, the relay has never challenged us, or it would get no
+    // answer → no point holding (sending REQs immediately is correct then).
+    if (!this.onAuth || !this.everChallenged || !this.mayAuth()) {
       this.reqGate = "open";
       return;
     }
-    this.holdReqs();
-  }
-
-  private holdReqs(): void {
     this.reqGate = "holding";
-    if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
-    this.authWedgeTimer = setTimeout(() => this.releaseReqGate(), AUTH_WEDGE_MS);
+    this.startAuthWedge();
   }
 
-  /** Open the gate and flush any held REQs (on AUTH success or the wedge timeout). */
+  /** From here on, held REQs and events wait for the relay's OK no longer than this. */
+  private startAuthWedge(): void {
+    if (this.authWedgeTimer) clearTimeout(this.authWedgeTimer);
+    this.authWedgeTimer = setTimeout(() => {
+      this.releaseReqGate();
+      // The relay does not answer our AUTH: its refusals of our events stand.
+      if (this.lastAuthEventId) this.settleAwaiting(false);
+    }, AUTH_WEDGE_MS);
+  }
+
+  /** An AUTH went out, and the relay still has time to answer it. */
+  private authUnderWay(): boolean {
+    return !!this.lastAuthEventId && !!this.authWedgeTimer;
+  }
+
+  /** Open the gate and flush any held REQs: signed in, or no point in waiting
+   *  (no AUTH is coming, or its OK is overdue). */
   private releaseReqGate(): void {
-    if (this.reqGate === "open") return;
     this.reqGate = "open";
     if (this.authWedgeTimer) {
       clearTimeout(this.authWedgeTimer);
       this.authWedgeTimer = null;
     }
-    const held = [...this.heldReqs];
-    this.heldReqs.clear();
-    for (const [subId, filters] of held) {
-      // A sub may have been closed while held.
-      if (this.subscriptions.has(subId)) this.sendReq(subId, filters);
-    }
+    for (const subId of [...this.heldReqs]) this.sendReq(subId, this.subscriptions.get(subId)!);
     this.settle();
   }
 
@@ -493,49 +560,106 @@ export class RelayConnection {
    *  Used both at challenge-receipt time and after login, to handle the case
    *  where the relay connected before the user's signer was ready.
    *
-   *  One signature per challenge at a time: a bunker or an extension can take
-   *  a minute, and every read the relay refuses until then ends up here. A
-   *  call made meanwhile counts only if that signature never comes. */
-  tryAuth(): void {
+   *  One question at a time, whatever the challenge: a bunker or an extension
+   *  can take a minute, and every read the relay refuses until then ends up
+   *  here. A call made meanwhile is looked at once that question is answered:
+   *  a no settles it, a yes to a challenge that is no longer the current one
+   *  does not. `wanted`: the person asks for it, so earlier answers on this
+   *  connection do not count. */
+  tryAuth(wanted = false): void {
+    if (wanted) this.authsGiven = 0;
     const challenge = this.pendingAuthChallenge;
-    const wsOpen = this.ws?.readyState === WebSocket.OPEN;
+    const ws = this.ws;
     // No challenge cached, callback not wired, or WS not open: caller will
     // retry on the next replay. Silent — `replayAuth` already logs a summary.
-    if (!challenge || !this.onAuth || !wsOpen) return;
-    if (this.signingChallenge === challenge) {
-      this.authAskedAgain = true;
-      return;
+    if (!challenge || !this.onAuth || ws?.readyState !== WebSocket.OPEN) return;
+    if (!this.mayAuth() || this.authsGiven >= MAX_AUTHS_PER_SOCKET) return this.noAuth();
+    if (this.asking) {
+      const left = this.asking.at + AUTH_QUESTION_MS - Date.now();
+      const sameSocket = this.asking.ws === ws;
+      if (left > 0 || (sameSocket && !wanted)) {
+        this.authAskedAgain = true;
+        // An extension may never answer. The next connection must not wait for it.
+        if (!sameSocket) this.retryAuth(left);
+        return;
+      }
     }
-    this.signingChallenge = challenge;
+    const question = (this.asking = { ws, at: Date.now() });
     this.authAskedAgain = false;
 
     this.onAuth(challenge, this.url).then((signedEvent) => {
-      if (!signedEvent) {
-        // Common during cold-start: relay challenged before signer is ready.
-        // Subsequent replayAuth call (post-login) will succeed.
-        return;
-      }
-      if (this.ws?.readyState !== WebSocket.OPEN) {
-        console.warn(`[auth] ${this.shortUrl} WS closed between sign and send, dropping AUTH`);
-        return;
-      }
-      // Verify challenge hasn't been superseded between the await and now.
-      if (this.pendingAuthChallenge !== challenge) {
+      // Common during cold-start: relay challenged before signer is ready.
+      // Subsequent replayAuth call (post-login) will succeed. Or the person
+      // declined.
+      if (!signedEvent) return this.noAuth();
+      this.authsGiven++;
+      // The signature is for one challenge on one connection.
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN || this.pendingAuthChallenge !== challenge) {
         console.warn(`[auth] ${this.shortUrl} challenge superseded mid-sign, dropping`);
         return;
       }
-      this.ws.send(JSON.stringify(["AUTH", signedEvent]));
+      ws.send(JSON.stringify(["AUTH", signedEvent]));
       this.pendingAuthChallenge = null;
       // Remember the AUTH event id so the matching OK releases the REQ gate.
       this.lastAuthEventId = signedEvent.id;
+      this.startAuthWedge(); // not every relay sends that OK
     }).catch((err) => {
       console.warn(`[auth] ${this.shortUrl} AUTH error`, err);
+      this.retryAuth(AUTH_RETRY_MS);
     }).finally(() => {
-      if (this.signingChallenge !== challenge) return; // a newer one took over
-      this.signingChallenge = null;
+      if (this.asking !== question) return; // given up on: a newer one took over
+      this.asking = null;
       // Does nothing once the challenge was answered.
       if (this.authAskedAgain) this.tryAuth();
+      if (!this.asking && !this.authUnderWay()) this.settleAwaiting(false); // no AUTH is coming
     });
+  }
+
+  /** Hold back a refusal that asks us to sign in first, and send the event once
+   *  more when we have. False if this refusal is not one, or if there is no
+   *  sign-in to wait for: then it is the answer. */
+  private retryAfterAuth(event: NostrEvent, reason: string): boolean {
+    if (!SIGN_IN_FIRST_RE.test(reason)) return false;
+    if (!this.authUnderWay() && !(this.pendingAuthChallenge && this.onAuth)) return false;
+    this.awaitingAuth.set(event, reason);
+    this.tryAuth();
+    return true;
+  }
+
+  /** The sender gave up waiting for an answer, and the person was told that it
+   *  failed: a sign-in or a reconnect must not carry it out after that. */
+  takeBack(event: NostrEvent): void {
+    this.unanswered.delete(event.id);
+    this.awaitingAuth.delete(event);
+    this.messageQueue = this.messageQueue.filter((msg) => msg[1] !== event);
+  }
+
+  /** We have signed in, or will not: send the held events again, in order, or
+   *  hand on the refusals they got. */
+  private settleAwaiting(signedIn: boolean): void {
+    const held = [...this.awaitingAuth];
+    this.awaitingAuth.clear();
+    for (const [event, reason] of held) {
+      if (!signedIn) {
+        this.onOK?.(event.id, false, reason, this.url);
+        continue;
+      }
+      this.send(["EVENT", event]);
+      this.unanswered.delete(event.id); // the second answer counts
+    }
+  }
+
+  private retryAuth(delay: number): void {
+    clearTimeout(this.authRetryTimer);
+    this.authRetryTimer = setTimeout(() => this.tryAuth(), delay);
+  }
+
+  /** No AUTH is coming: nothing waits for it. Unless one went out already (its
+   *  OK or its timer decides), or a question is still open (its end does). */
+  private noAuth(): void {
+    if (this.authUnderWay()) return;
+    if (this.reqGate === "holding") this.releaseReqGate();
+    if (!this.asking) this.settleAwaiting(false);
   }
 
   /**
@@ -587,6 +711,11 @@ export class RelayConnection {
 
   send(msg: ClientMessage): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (msg[0] === "EVENT") {
+        this.unanswered.set(msg[1].id, msg[1]);
+        const [oldest] = this.unanswered.keys();
+        if (this.unanswered.size > MAX_UNANSWERED) this.unanswered.delete(oldest);
+      }
       this.ws.send(JSON.stringify(msg));
     } else {
       this.messageQueue.push(msg);
@@ -608,16 +737,20 @@ export class RelayConnection {
     return this.subscriptions.size - this.waiting.length;
   }
 
-  /** Order on a full relay: the sub's class, with a lookup this relay has
-   *  already answered behind everything else. */
+  /** Order on a full relay: the sub's class, with a one-shot this relay has
+   *  already answered behind everything else. It may stay open for as long as
+   *  another relay takes, and a sub that lent it the slot misses live events
+   *  until then. */
   private rank(subId: string): number {
     const cls = this.classes.get(subId) ?? BACKGROUND;
-    return cls === LOOKUP && this.eoseReceived.has(subId) ? ANSWERED_LOOKUP : cls;
+    return (cls === LOOKUP || cls === PAGE) && this.eoseReceived.has(subId) ? ANSWERED : cls;
   }
 
   /** Queue a sub without a slot behind (or, `first`, ahead of) its own rank. */
   private enqueue(subId: string, first = false): void {
     if (this.waiting.includes(subId)) return;
+    this.heldReqs.delete(subId);
+    this.clearReqRetry(subId);
     const r = this.rank(subId);
     const at = this.waiting.findIndex((id) => (first ? this.rank(id) >= r : this.rank(id) > r));
     this.waiting.splice(at === -1 ? this.waiting.length : at, 0, subId);
@@ -628,7 +761,7 @@ export class RelayConnection {
    * undefined when that one has to wait. `active` lists the subs holding a slot
    * by rank, oldest first.
    *
-   * A lookup the relay has answered goes first: its caller has its result.
+   * A lookup or page the relay has answered goes first: its caller has its result.
    * After that, a sub on screen and a "load more" take what they need from
    * below; the others leave the last RESERVED_SLOTS of a class below them
    * alone. Lookups borrow up to that many slots back, so names and counts keep
@@ -637,8 +770,8 @@ export class RelayConnection {
    */
   private victimFor(r: number, active: string[][]): string | undefined {
     const newest = (rank: number): string | undefined => active[rank][active[rank].length - 1];
-    const answered = active[ANSWERED_LOOKUP][0];
-    const lookups = active[LOOKUP].length + active[ANSWERED_LOOKUP].length;
+    const answered = active[ANSWERED][0];
+    const lookups = active[LOOKUP].length + active[ANSWERED].length;
     const spareLookup = active[LOOKUP].length > RESERVED_SLOTS ? newest(LOOKUP) : undefined;
     const canBorrow = this.lent.size < MAX_LENT_SLOTS;
     // What a lookup may borrow: not from a sub still waiting for its own answer.
@@ -680,8 +813,6 @@ export class RelayConnection {
       this.parkAcks.set(subId, { n: (this.parkAcks.get(subId)?.n ?? 0) + 1, at: Date.now() });
     }
     this.parked.add(subId);
-    this.pendingEOSE.delete(subId);
-    this.clearReqRetry(subId);
     this.enqueue(subId, true);
   }
 
@@ -700,7 +831,7 @@ export class RelayConnection {
         // A lookup that closed passes its reserved slot to the next one. Giving it
         // back to a background sub that the next lookup then borrows from again
         // would replay that sub's history once per lookup.
-        if (this.rank(next) === BACKGROUND && active[LOOKUP].length + active[ANSWERED_LOOKUP].length < RESERVED_SLOTS) {
+        if (this.rank(next) === BACKGROUND && active[LOOKUP].length + active[ANSWERED].length < RESERVED_SLOTS) {
           next = this.waiting.find((id) => this.rank(id) === LOOKUP) ?? next;
         }
       } else {
@@ -719,7 +850,6 @@ export class RelayConnection {
       this.waiting.splice(this.waiting.indexOf(next), 1);
       this.parked.delete(next);
       this.lent.delete(next);
-      this.pendingEOSE.add(next);
       this.sendReq(next, this.subscriptions.get(next)!);
     }
   }
@@ -732,7 +862,6 @@ export class RelayConnection {
    */
   subscribe(subId: string, filters: NostrFilter[], opts: { priority?: SubClass } = {}): void {
     this.subscriptions.set(subId, filters);
-    this.pendingEOSE.add(subId);
     this.classes.set(subId, CLASSES.indexOf(opts.priority ?? "background"));
 
     // slotsUsed() already includes this sub.
@@ -770,8 +899,8 @@ export class RelayConnection {
   /** Drop every trace of a sub and hand its slot on. */
   private forget(subId: string): void {
     for (const tracked of [
-      this.subscriptions, this.pendingEOSE, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
-      this.onWire, this.parkAcks, this.parked, this.lent,
+      this.subscriptions, this.classes, this.reqSent, this.eoseReceived, this.closedRetries,
+      this.onWire, this.answers, this.parkAcks, this.parked, this.lent,
       this.heldReqs, // so that opening the AUTH gate does not resurrect it
     ]) tracked.delete(subId);
     this.clearReqRetry(subId);
@@ -794,6 +923,12 @@ export class RelayConnection {
   publish(event: NostrEvent): void {
     this.lastUsedAt = Date.now();
     this.send(["EVENT", event]);
+  }
+
+  /** The socket while something can be sent on it, else null. The same one twice
+   *  means that the connection was not interrupted in between. */
+  openSocket(): object | null {
+    return this.ws?.readyState === WebSocket.OPEN ? this.ws : null;
   }
 
   /** Something written while the socket was down still waits to go out. */
@@ -821,19 +956,25 @@ export class RelayConnection {
     switch (msg[0]) {
       case "EVENT": {
         this.eventCount++;
-        this.onEvent?.(msg[1], msg[2], this.url);
+        const answer = this.answers.get(msg[1]);
+        if (answer && answer.length < MAX_ANSWER) answer.push(msg[2]);
+        this.onEvent?.(msg[1], msg[2], this.url, !answer);
         break;
       }
       case "EOSE": {
-        this.pendingEOSE.delete(msg[1]);
         if (this.subscriptions.has(msg[1])) this.eoseReceived.add(msg[1]);
         this.closedRetries.delete(msg[1]); // succeeded — reset any retry counter
-        this.onEOSE?.(msg[1], this.url);
+        const answer = this.answers.get(msg[1]);
+        this.answers.delete(msg[1]);
+        this.onEOSE?.(msg[1], this.url, answer);
         // An answered lookup may hand its slot on.
         this.settle();
         break;
       }
       case "OK": {
+        const event = this.unanswered.get(msg[1]);
+        this.unanswered.delete(msg[1]);
+        if (event && !msg[2] && this.retryAfterAuth(event, msg[3])) break;
         // If this OK acknowledges our AUTH event, AUTH succeeded — release any
         // REQs we held waiting for it.
         if (msg[1] === this.lastAuthEventId) {
@@ -849,6 +990,7 @@ export class RelayConnection {
               if (filters?.some((f) => "#h" in f) && this.onWire.has(subId)) this.sendReq(subId, filters);
             }
           }
+          this.settleAwaiting(msg[2] === true);
         }
         this.onOK?.(msg[1], msg[2], msg[3], this.url);
         break;
@@ -918,21 +1060,28 @@ export class RelayConnection {
         // the retry waits for a slot that exists.
         // MAX_CLOSED_RETRIES bounds it all the same.
         // NIP-42 `auth-required:` (e.g. a kind-1059 REQ sent before AUTH
-        // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked,
-        // hold it until the AUTH OK (or the wedge timeout) and re-send it.
+        // completed — docs/DM_WIRE_CONTRACT.md §7.1). Keep the sub tracked and
+        // re-send it after the AUTH OK. Until somebody signs, which may be
+        // never, the relay would only refuse it again. Where we do not sign
+        // in at all, that is the end of the read for whoever waits for it.
         if (/^auth-required/i.test(reason) && this.subscriptions.has(subId)) {
           this.everChallenged = true;
-          this.pendingEOSE.delete(subId);
-          this.heldReqs.set(subId, this.subscriptions.get(subId)!);
-          if (this.reqGate !== "holding") this.holdReqs();
-          this.tryAuth();
-          break;
+          this.heldReqs.add(subId);
+          if (this.isForeign()) {
+            this.handleMessage(["EOSE", subId]);
+            break;
+          }
+          if (this.pendingAuthChallenge || this.authUnderWay()) {
+            this.tryAuth();
+            break;
+          }
+          // Nothing to wait for (none came yet, or the relay does not answer
+          // our AUTH): the bounded retry below.
         }
         if (/too many subscriptions/i.test(reason) && this.subscriptions.has(subId)) {
           const tries = (this.closedRetries.get(subId) ?? 0) + 1;
           if (tries <= MAX_CLOSED_RETRIES) {
             this.closedRetries.set(subId, tries);
-            this.pendingEOSE.delete(subId);
             this.learnedCap = Math.max(1, Math.min(this.cap(), liveThen - 1));
             this.enqueue(subId);
             this.warnIfFirstDeferral();
@@ -946,7 +1095,8 @@ export class RelayConnection {
           // out of retries → fall through and drop it
         }
         // `rate-limited:` / `error:` (§7.7; checked after the cap case, whose
-        // text is `error: too many subscriptions`): the REQ was not registered and the
+        // text is `error: too many subscriptions`), or `auth-required:` with
+        // nothing left to sign: the REQ was not registered and the
         // relay is asking for it again later, not refusing it. Keep the sub
         // tracked and re-REQ with backoff (bounded); EOSE resets the counter.
         if (
@@ -957,7 +1107,6 @@ export class RelayConnection {
           const tries = (this.closedRetries.get(subId) ?? 0) + 1;
           if (tries <= MAX_RETRYABLE_CLOSED) {
             this.closedRetries.set(subId, tries);
-            this.pendingEOSE.delete(subId);
             this.scheduleReqRetry(
               subId,
               Math.min(RETRYABLE_CLOSED_BASE_MS * 2 ** (tries - 1), RETRYABLE_CLOSED_MAX_MS),
@@ -1035,7 +1184,6 @@ export class RelayConnection {
         const filters = this.subscriptions.get(subId);
         // Closed, sent or out of its slot since the batches were laid out.
         if (!filters || this.onWire.has(subId) || this.waiting.includes(subId)) continue;
-        this.pendingEOSE.add(subId);
         this.sendReq(subId, filters);
       }
     };

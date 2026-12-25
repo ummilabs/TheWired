@@ -4,6 +4,7 @@ import { db } from "../db/connection.js";
 import { notificationPreferences, watchedBy } from "../db/schema/notifications.js";
 import { eq, sql } from "drizzle-orm";
 import { validate, hexId } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const spaceMode = z.enum(["all", "mentions", "nothing"]);
 
@@ -19,7 +20,7 @@ const preferencesBody = z.object({
   mutedSpaces: z.array(z.string().min(1).max(128)).max(MAX_SPACE_MODES).optional(),
   replies: z.boolean().optional(),
   reactions: z.boolean().optional(),
-  /** Reposts of my notes; off until a client sends it. */
+  /** Reposts of my notes; null in the answer until a client sends it. */
   reposts: z.boolean().optional(),
   zaps: z.boolean().optional(),
   releases: z.boolean().optional(),
@@ -45,7 +46,7 @@ export const DEFAULT_PREFERENCES = {
   mutedSpaces: [] as string[],
   replies: true,
   reactions: true,
-  reposts: false,
+  reposts: null as boolean | null,
   zaps: true,
   releases: true,
   friendRequests: true,
@@ -61,8 +62,8 @@ export const DEFAULT_PREFERENCES = {
 export const notificationsRoutes: FastifyPluginAsync = async (server) => {
   /** GET /notifications/preferences */
   server.get("/preferences", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const rows = await db
       .select()
@@ -101,8 +102,8 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
   /** PUT /notifications/preferences — partial upsert. `watchedPubkeys`
    *  rewrites the watched_by inverted index in the same transaction. */
   server.put("/preferences", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const body = validate(preferencesBody, request.body, reply);
     if (!body) return;
@@ -132,7 +133,7 @@ export const notificationsRoutes: FastifyPluginAsync = async (server) => {
           mutedSpaces: body.mutedSpaces ?? [],
           replies: body.replies ?? true,
           reactions: body.reactions ?? true,
-          reposts: body.reposts ?? false,
+          reposts: body.reposts ?? null,
           zaps: body.zaps ?? true,
           releases: body.releases ?? true,
           friendRequests: body.friendRequests ?? true,

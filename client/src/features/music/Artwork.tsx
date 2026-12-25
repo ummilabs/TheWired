@@ -1,5 +1,6 @@
 import { memo, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useCover } from "./useCover";
 
 interface ArtworkProps {
   src?: string | null;
@@ -28,9 +29,8 @@ export const Artwork = memo(function Artwork({
   compact = false,
   loading = "lazy",
 }: ArtworkProps) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const { src: shown, onError } = useCover(src);
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const showImage = !!src && failedSrc !== src;
 
   return (
     <div
@@ -39,17 +39,17 @@ export const Artwork = memo(function Artwork({
         className,
       )}
     >
-      {showImage ? (
+      {shown ? (
         <img
-          src={src}
+          src={shown}
           alt={title}
           loading={loading}
           draggable={false}
-          onLoad={() => setLoadedSrc(src)}
-          onError={() => setFailedSrc(src)}
+          onLoad={() => setLoadedSrc(shown)}
+          onError={onError}
           className={cn(
             "h-full w-full object-cover transition-opacity duration-300",
-            loadedSrc === src ? "opacity-100" : "opacity-0",
+            loadedSrc === shown ? "opacity-100" : "opacity-0",
           )}
         />
       ) : (

@@ -4,8 +4,8 @@
  * All HTTP requests are routed through this queue so that:
  * 1. No more than `maxConcurrent` requests are in-flight at once
  * 2. Higher-priority requests (channels, permissions) execute before lower ones
- * 3. A single 429 response pauses ALL queued requests for the Retry-After period
- *    instead of each request retrying independently (thundering herd)
+ * 3. A single 429 response pauses ALL queued requests for a moment, instead of
+ *    each request retrying independently (thundering herd)
  */
 
 export type RequestPriority = "high" | "normal" | "low";
@@ -24,7 +24,10 @@ interface QueueEntry<T = unknown> {
 }
 
 const MAX_CONCURRENT = 6;
-const MAX_BACKOFF_SECONDS = 30;
+/** The longest a 429 holds up the queue, and the longest wait `api()` sits out
+ *  before it tries again. The server counts reads, writes, searches and media
+ *  apart: one of them being used up for a minute must not stop the others. */
+export const MAX_BACKOFF_SECONDS = 5;
 const MAX_QUEUE_SIZE = 50;
 
 class RequestQueue {

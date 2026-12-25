@@ -2,14 +2,14 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
   type ReactNode,
 } from "react";
 import { useAppSelector } from "../../store/hooks";
-import { loadWalletsForAccount, resetWalletManager } from "./walletManager";
-import { lazyModal } from "../../components/ui/lazyView";
+import { ErrorBoundary } from "../../components/ui/ErrorBoundary";
+import { lazyModal, lazyView } from "../../components/ui/lazyView";
+import type { NostrEvent } from "../../types/nostr";
 
 // The zap dialog (invoice, LNURL and wallet flows) loads the first time
 // someone zaps; the provider itself only has to be able to open it.
@@ -17,7 +17,10 @@ const ZapModal = lazyModal(
   () => import("./ZapModal").then((m) => ({ default: m.ZapModal })),
   "zap",
 );
-import type { NostrEvent } from "../../types/nostr";
+const WalletSession = lazyView(
+  () => import("./WalletSession").then((m) => ({ default: m.WalletSession })),
+  null,
+);
 
 export interface ZapTarget {
   recipientPubkey: string;
@@ -34,30 +37,26 @@ interface ZapContextValue {
 const ZapContext = createContext<ZapContextValue | null>(null);
 
 /**
- * Mounts once at the app root: auto-loads the active account's wallet and hosts the
- * single shared ZapModal. Surfaces call `useZap().openZap(...)` to launch it.
+ * Mounts once at the app root: keeps the active account's wallets connected and hosts
+ * the single shared ZapModal. Surfaces call `useZap().openZap(...)` to launch it.
  */
 export function WalletProvider({ children }: { children: ReactNode }) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const [target, setTarget] = useState<ZapTarget | null>(null);
 
-  useEffect(() => {
-    if (pubkey) {
-      void loadWalletsForAccount(pubkey);
-    } else {
-      resetWalletManager();
-    }
-  }, [pubkey]);
-
   const openZap = useCallback((t: ZapTarget) => setTarget(t), []);
+  const closeZap = useCallback(() => setTarget(null), []);
   const value = useMemo(() => ({ openZap }), [openZap]);
 
   return (
     <ZapContext.Provider value={value}>
       {children}
-      {target && (
-        <ZapModal target={target} onClose={() => setTarget(null)} />
+      {pubkey && (
+        <ErrorBoundary variant="inline" scope="overlay" label="wallet" fallback={null}>
+          <WalletSession pubkey={pubkey} />
+        </ErrorBoundary>
       )}
+      {target && <ZapModal target={target} onClose={closeZap} />}
     </ZapContext.Provider>
   );
 }

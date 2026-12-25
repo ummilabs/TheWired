@@ -1,4 +1,5 @@
-import { useEffect, useMemo } from "react";
+import { useEffect } from "react";
+import { repostTargetId } from "@ishtarservices/core";
 import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
@@ -13,10 +14,7 @@ import type { NostrEvent } from "../../types/nostr";
  * 2. Fall back to fetching by ID from relays
  */
 export function useRepostedEvent(repostEvent: NostrEvent): NostrEvent | null {
-  // Extract target event ID from "e" tag
-  const targetId = useMemo(() => {
-    return repostEvent.tags.find((t) => t[0] === "e")?.[1] ?? null;
-  }, [repostEvent.tags]);
+  const targetId = repostTargetId(repostEvent);
 
   // Try to parse embedded event from content — process through full pipeline
   // so music events (kind:31683/33123) get indexed into musicSlice

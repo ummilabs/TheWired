@@ -18,6 +18,14 @@ export interface MusicSearchResult {
   addressableId?: string;
 }
 
+// ─── Listen requests (kind 31685 with a `grant_access` change) ────────
+
+/** 7 days: how long a declined listen request keeps its sender from asking for
+ *  the same release again, counted from the artist's answer. Written as a
+ *  literal: the server has this package only while it is compiled, and holds
+ *  its own number to this one by type. */
+export const LISTEN_REQUEST_COOLDOWN_SEC = 604_800;
+
 // ─── Music library + folder sync (docs/MUSIC_LIBRARY_SYNC.md) ─────────
 // The listener's library (saved, favorited, followed artists) and folders,
 // shared by every client of an account as NIP-78 kind 30078 documents whose

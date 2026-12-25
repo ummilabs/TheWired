@@ -18,6 +18,7 @@ interface NoteTrackCardProps {
   onInCatalogChange: (v: boolean) => void;
   onRename: (id: string, title: string) => void;
   onRemove: (id: string) => void;
+  onLeaveOutPublished: () => void;
   disabled?: boolean;
 }
 
@@ -34,6 +35,7 @@ export function NoteTrackCard({
   onInCatalogChange,
   onRename,
   onRemove,
+  onLeaveOutPublished,
   disabled,
 }: NoteTrackCardProps) {
   if (drafts.length === 0 && publishedCount === 0) return null;
@@ -63,7 +65,7 @@ export function NoteTrackCard({
                 maxLength={200}
                 aria-label="Track title"
                 className={`w-full bg-transparent text-sm font-medium text-heading placeholder:text-muted focus:outline-none ${
-                  d.title.trim() ? "" : "placeholder:text-red-400/80"
+                  d.title.trim() ? "" : "placeholder:text-red-400/80 light:placeholder:text-red-400"
                 }`}
               />
               <p className="flex items-center gap-1 truncate text-[11px] tabular-nums text-muted">
@@ -86,25 +88,41 @@ export function NoteTrackCard({
         );
       })}
       {publishedCount > 0 && (
-        <p className={`px-3 py-2 text-[11px] text-muted ${drafts.length > 0 ? "border-t border-border/60" : ""}`}>
-          {publishedCount === 1
-            ? "1 track already published — it'll be attached, not uploaded again."
-            : `${publishedCount} tracks already published — they'll be attached, not uploaded again.`}
-        </p>
+        <div
+          className={`flex items-center gap-2 px-3 py-2 text-[11px] text-muted ${drafts.length > 0 ? "border-t border-border/60" : ""}`}
+        >
+          <p className="min-w-0 flex-1">
+            {publishedCount === 1
+              ? "1 track already published — it'll be attached, not uploaded again."
+              : `${publishedCount} tracks already published — they'll be attached, not uploaded again.`}
+          </p>
+          <button
+            type="button"
+            onClick={onLeaveOutPublished}
+            disabled={disabled}
+            className="shrink-0 rounded p-1 transition-colors hover:text-heading disabled:opacity-40"
+            title={publishedCount === 1 ? "Leave it out. It stays in your uploads." : "Leave them out. They stay in your uploads."}
+          >
+            <X size={14} />
+          </button>
+        </div>
       )}
-      <div className="border-t border-border/60 [&>div]:px-3 [&>div]:py-2">
-        <Toggle
-          label="Show in my music"
-          description={
-            inCatalog
-              ? "Listed on your profile and in your music, like any upload."
-              : "Off: it lives in this post only, still playable and saveable."
-          }
-          checked={inCatalog}
-          onChange={onInCatalogChange}
-        />
-      </div>
-      {!coverPreview && (
+      {/* A published track already has its listing and its cover. */}
+      {drafts.length > 0 && (
+        <div className="border-t border-border/60 [&>div]:px-3 [&>div]:py-2">
+          <Toggle
+            label="Show in my music"
+            description={
+              inCatalog
+                ? "Listed on your profile and in your music, like any upload."
+                : "Off: it lives in this post only, still playable and saveable."
+            }
+            checked={inCatalog}
+            onChange={onInCatalogChange}
+          />
+        </div>
+      )}
+      {drafts.length > 0 && !coverPreview && (
         <p className="border-t border-border/60 px-3 py-2 text-[11px] text-muted">
           {drafts.length + publishedCount === 1
             ? "Add a photo: it becomes the cover, and the post shows the track on it."

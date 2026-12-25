@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { shallowEqual } from "react-redux";
 import type { RootState } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { useEventsByIds } from "@/store/eventSelectors";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { loadSettings } from "@/features/settings/appSettingsStore";
+import { asWritten } from "@/features/dm/dmUtils";
 import { coveredText, withEditTags } from "@/lib/content/contentWarning";
+import { mutedBy, selectMuteRules, type MuteRules } from "@/lib/content/muted";
 import type { NostrEvent } from "@/types/nostr";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { SpaceChannel } from "@/types/space";
@@ -249,6 +251,7 @@ function searchSpaceMessages(
   channelEventIds: readonly (readonly string[])[],
   events: ReadonlyMap<string, NostrEvent>,
   editedMessages: Record<string, string>,
+  rules: MuteRules,
 ): MessageSearchResult[] {
   const results: MessageSearchResult[] = [];
   const textLower = filters.text.toLowerCase();
@@ -274,13 +277,12 @@ function searchSpaceMessages(
       if (filters.before && event.created_at >= filters.before) continue;
       if (filters.after && event.created_at <= filters.after) continue;
 
+      const flagged = withEditTags(event, events.get(editedMessages[event.id])?.tags);
+      if (mutedBy(flagged, rules)) continue;
+
       results.push({
         id: event.id,
-        content:
-          coveredText(
-            withEditTags(event, events.get(editedMessages[event.id])?.tags),
-            loadSettings().alwaysShowSensitive,
-          ) ?? event.content,
+        content: coveredText(flagged, loadSettings().alwaysShowSensitive) ?? event.content,
         authorPubkey: event.pubkey,
         timestamp: event.created_at,
         channelId: channel.id,
@@ -298,6 +300,7 @@ function searchDMMessages(
   filters: ParsedFilters,
   dmMessages: Record<string, DMMessage[]>,
   partnerPubkey: string | null,
+  rules: MuteRules,
 ): MessageSearchResult[] {
   const results: MessageSearchResult[] = [];
   const textLower = filters.text.toLowerCase();
@@ -317,6 +320,7 @@ function searchDMMessages(
       if (filters.has && !dmContentHasType(content, filters.has)) continue;
       if (filters.before && msg.createdAt >= filters.before) continue;
       if (filters.after && msg.createdAt <= filters.after) continue;
+      if (mutedBy(asWritten(msg), rules)) continue;
 
       results.push({
         id: msg.id,
@@ -367,6 +371,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
   );
   const spaceEvents = useEventsByIds(searchedIds);
   const dmMsgs = useAppSelector((s) => (searching && mode === "dm" ? s.dm.messages : NO_DMS));
+  const rules = useAppSelector(selectMuteRules);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -410,9 +415,10 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
           channelEventIds,
           new Map(spaceEvents.map((e) => [e.id, e])),
           editedMessages,
+          rules,
         );
       } else if (mode === "dm") {
-        found = searchDMMessages(parsed, dmMsgs, partnerPubkey ?? null);
+        found = searchDMMessages(parsed, dmMsgs, partnerPubkey ?? null, rules);
       } else {
         found = [];
       }
@@ -423,7 +429,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [query, mode, spaceId, channels, partnerPubkey, channelEventIds, spaceEvents, editedMessages, dmMsgs]);
+  }, [query, mode, spaceId, channels, partnerPubkey, channelEventIds, spaceEvents, editedMessages, dmMsgs, rules]);
 
   // ── History ──
 

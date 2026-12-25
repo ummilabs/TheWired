@@ -1,8 +1,11 @@
 import { store } from "../../store";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
-import { syncSpaceMembers } from "../../store/thunks/spaceMembers";
 import { addNotification } from "../../store/slices/notificationSlice";
+import { fetchMySpaces } from "../api/spaces";
 import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
+import { isBackendBacked } from "../../features/spaces/spaceType";
+import type { Space } from "../../types/space";
+import { normalizeRelayUrl } from "./relayUrl";
 
 /**
  * Pattern matching the relay's publish-gate rejection reason. The relay
@@ -16,58 +19,77 @@ const KICKED_RE = /^auth-required:.*not a member/i;
 /**
  * Reactive handler for the "you were kicked" relay rejection.
  *
- * Wired into the global `onOK` callback in `loginFlow.wireRelayStatusBridge`.
- * When a publish is rejected because we're no longer in `app.space_members`:
+ * Wired into the global `onOK` callback in `login/relayBridge.ts`. An event
+ * goes to several relays, and any of them can answer this, so the answer is
+ * only a reason to ask whoever decides:
  *
- *   1. Resolve the rejected event by id → its h-tag → spaceId.
- *   2. Refetch authoritative membership via `syncSpaceMembers`.
- *   3. If our pubkey is no longer in the member list, run the same cleanup
- *      path that handles "space deleted on backend" (`cleanupSpaceState`)
- *      and emit an in-app notification.
+ *   - Our server keeps the members of a platform space. The space goes when
+ *     the server's list of this account's spaces no longer has it. If the
+ *     server cannot be asked, the space stays.
+ *   - A relay-native group has no server: its own host relay decides. Another
+ *     relay's answer counts for nothing, and neither does one that contradicts
+ *     the member list the host relay published.
  *
- * If the membership refetch *does* still include us (rare race: server lag,
- * or we were re-added between publish and rejection), bail out so we don't
- * remove a space the user is actually in.
+ * A removed space gets the cleanup of a deleted one (`cleanupSpaceState`) and
+ * an in-app notification.
  */
 export async function handlePotentialKick(
   eventId: string,
   success: boolean,
   message: string,
+  relayUrl: string,
 ): Promise<void> {
   if (success) return;
   if (!KICKED_RE.test(message)) return;
 
   const event = eventsSelectors.selectById(store.getState().events, eventId);
-  if (!event) return;
+  const me = store.getState().identity.pubkey;
+  if (!event || !me) return;
 
-  const spaceId = event.tags.find((t) => t[0] === "h")?.[1];
-  if (!spaceId) return;
+  // A release can go to several spaces at once, and the relay does not say
+  // which one it refused.
+  const named = new Set(event.tags.filter((t) => t[0] === "h").map((t) => t[1]));
+  const spaces = store.getState().spaces.list.filter((s) => named.has(s.id));
 
-  const myPubkey = store.getState().identity.pubkey;
-  if (!myPubkey) return;
+  const mine = spaces.some(isBackendBacked) ? await askServer() : undefined;
+  if (store.getState().identity.pubkey !== me) return;
 
-  try {
-    await store.dispatch(syncSpaceMembers(spaceId));
-  } catch {
-    // Network / 4xx — fall through and decide based on current state.
+  for (const space of spaces) {
+    const removed = isBackendBacked(space)
+      ? mine !== undefined && !mine.has(space.id)
+      : isHostRelay(space, relayUrl) && !isListedMember(space.id, me);
+    if (removed) removeSpace(space);
   }
+}
 
-  const stillMember = store
-    .getState()
-    .spaceConfig.members[spaceId]?.some((m) => m.pubkey === myPubkey);
-  if (stillMember) return;
+/** The ids of the spaces this account is in, or undefined without an answer. */
+async function askServer(): Promise<Set<string> | undefined> {
+  try {
+    return new Set((await fetchMySpaces()).data.map((entry) => entry.space.id));
+  } catch {
+    return undefined;
+  }
+}
 
-  const space = store.getState().spaces.list.find((s) => s.id === spaceId);
-  const spaceName = space?.name ?? "this space";
+function isHostRelay(space: Space, relayUrl: string): boolean {
+  const host = normalizeRelayUrl(space.hostRelay);
+  return host !== null && host === normalizeRelayUrl(relayUrl);
+}
 
-  cleanupSpaceState(spaceId, store.dispatch);
+function isListedMember(spaceId: string, pubkey: string): boolean {
+  return store.getState().spaceConfig.members[spaceId]?.some((m) => m.pubkey === pubkey) ?? false;
+}
 
+function removeSpace(space: Space): void {
+  // Several refused messages can end here for the same space.
+  if (!store.getState().spaces.list.some((s) => s.id === space.id)) return;
+  cleanupSpaceState(space.id, store.dispatch);
   store.dispatch(
     addNotification({
-      id: `kicked-${spaceId}-${Date.now()}`,
+      id: `kicked-${space.id}-${Date.now()}`,
       type: "chat",
       title: "Removed from space",
-      body: `You are no longer a member of ${spaceName}.`,
+      body: `You are no longer a member of ${space.name}.`,
       timestamp: Math.floor(Date.now() / 1000),
     }),
   );

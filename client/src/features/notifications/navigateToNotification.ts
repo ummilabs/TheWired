@@ -37,7 +37,8 @@ export function navigateToNotification(
       const pubkey = notification.contextId;
       if (pubkey) {
         dispatch(setActiveConversation(pubkey));
-        navigate(`/dm/${pubkey}`);
+        // A room's id is whatever its creator chose.
+        navigate(`/dm/${encodeURIComponent(pubkey)}`);
       }
       break;
     }

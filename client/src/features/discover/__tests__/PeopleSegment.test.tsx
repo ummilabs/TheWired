@@ -5,6 +5,7 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import type { PersonHit } from "@/lib/api/people";
 
 vi.mock("@/lib/api/people", () => ({ searchPeople: vi.fn() }));
+vi.mock("@/lib/api/nip05", () => ({ getNip05States: async () => ({ data: [] }), requestNip05Checks: vi.fn() }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: { warmPubkeys: vi.fn() } }));
 vi.mock("@/lib/nostr/follow", () => ({ followUser: vi.fn(), unfollowUser: vi.fn() }));
 vi.mock("@/lib/nostr/friendRequest", () => ({
@@ -17,6 +18,7 @@ vi.mock("@/features/search/useUserSearch", () => ({ useUserSearch: () => localSe
 import { searchPeople } from "@/lib/api/people";
 import { followUser } from "@/lib/nostr/follow";
 import { profileCache } from "@/lib/nostr/profileCache";
+import { noteNip05States, resetNip05States } from "@/lib/nip05State";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { PeopleSegment } from "../PeopleSegment";
 
@@ -40,6 +42,7 @@ function hit(over: Partial<PersonHit> = {}): PersonHit {
 describe("PeopleSegment", () => {
   beforeEach(() => {
     mockPeople.mockReset();
+    resetNip05States();
     localSearch.results = [];
     vi.mocked(followUser).mockReset();
   });
@@ -77,6 +80,10 @@ describe("PeopleSegment", () => {
   });
 
   it("searches without the nip05 filter and marks verifiers only where the handle line lacks one", async () => {
+    noteNip05States([
+      { pubkey: PK("a"), nip05: "gothicmonk@thewired.app", state: "confirmed" },
+      { pubkey: PK("b"), nip05: "aria@elsewhere.xyz", state: "confirmed" },
+    ]);
     mockPeople.mockResolvedValue({
       data: [
         hit({ pubkey: PK("a") }), // handle dropped → domain vouches
@@ -90,6 +97,28 @@ describe("PeopleSegment", () => {
     expect(screen.getAllByTestId("verifier")).toHaveLength(1);
     expect(screen.getByTestId("verifier")).toHaveTextContent("thewired.app");
     expect(screen.queryByText("With handles")).not.toBeInTheDocument();
+  });
+
+  it("lets a domain vouch only for an address it confirmed, and drops one it gave to somebody else", async () => {
+    const [luna, liar] = [
+      { pubkey: PK("a"), nip05: "gothicmonk@thewired.app" },
+      { pubkey: PK("b"), nip05: "support@some-bank.com" },
+    ];
+    noteNip05States([{ ...liar, state: "mismatch" }]);
+    mockPeople.mockResolvedValue({
+      data: [hit(luna), hit({ ...liar, name: "Support", displayName: "Support", about: "Write to me" })],
+    });
+    renderWithProviders(<PeopleSegment query="go" />);
+    await waitFor(() => expect(screen.getByText("Gothic Monk")).toBeInTheDocument());
+    expect(screen.queryByTestId("verifier")).not.toBeInTheDocument();
+    // The bio takes the place of the address.
+    expect(screen.getByText("Write to me")).toBeInTheDocument();
+    expect(screen.queryByText(/some-bank/)).not.toBeInTheDocument();
+
+    act(() => noteNip05States([{ ...luna, state: "confirmed" }]));
+    // The row listens from a passive effect on, which can trail the line above
+    // on a slow runner. It looks again then, so poll.
+    await waitFor(() => expect(screen.getByTestId("verifier")).toHaveTextContent("thewired.app"));
   });
 
   it("merges local/relay results the index missed, server rows first", async () => {

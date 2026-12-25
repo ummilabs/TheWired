@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { setActiveSpace, setActiveChannel } from "@/store/slices/spacesSlice";
-import { selectIsInVoice, selectConnectedRoom, selectVoiceLocalState, selectVoiceParticipantCount } from "./voiceSelectors";
+import { selectIsInVoice, selectConnectedRoom, selectVoiceLocalState, selectOtherPeopleCount } from "./voiceSelectors";
 import { useVoiceChannel } from "./useVoiceChannel";
 import { Mic, MicOff, PhoneOff, Headphones, Video } from "lucide-react";
 
@@ -18,7 +18,7 @@ export function VoiceStatusBar() {
   const isInVoice = useAppSelector(selectIsInVoice);
   const connectedRoom = useAppSelector(selectConnectedRoom);
   const localState = useAppSelector(selectVoiceLocalState);
-  const participantCount = useAppSelector(selectVoiceParticipantCount);
+  const others = useAppSelector(selectOtherPeopleCount);
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const activeChannelId = useAppSelector((s) => s.spaces.activeChannelId);
   const channels = useAppSelector(
@@ -59,10 +59,10 @@ export function VoiceStatusBar() {
         title="Click to view channel"
       >
         <div className="text-xs font-semibold text-green-400">{statusLabel}</div>
-        <div className="text-[10px] text-green-400/70 truncate">
+        <div className="text-[10px] text-green-400/70 light:text-green-400 truncate">
           {channelLabel}
-          {participantCount > 0 && (
-            <span className="text-green-400/50"> — {participantCount + 1} in channel</span>
+          {others > 0 && (
+            <span className="text-green-400/50 light:text-green-400"> — {others + 1} in channel</span>
           )}
         </div>
       </button>

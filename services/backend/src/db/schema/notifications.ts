@@ -1,15 +1,25 @@
-import { text, boolean, timestamp, jsonb, integer, bigint, index, primaryKey } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { text, boolean, timestamp, jsonb, integer, bigint, index, primaryKey, uniqueIndex } from "drizzle-orm/pg-core";
 import { appSchema } from "./spaces.js";
 
-/** Web Push (desktop) subscriptions — VAPID endpoint + keys. */
-export const pushSubscriptions = appSchema.table("push_subscriptions", {
-  id: text("id").primaryKey(),
-  pubkey: text("pubkey").notNull(),
-  endpoint: text("endpoint").notNull(),
-  p256dh: text("p256dh").notNull(),
-  auth: text("auth").notNull(),
-  createdAt: timestamp("created_at").defaultNow(),
-});
+/** The endpoints the unique index covers: as long as POST /push/subscribe takes
+ *  them. An upsert has to name this condition (migration 0060). */
+export const INDEXED_ENDPOINT = sql`octet_length(endpoint) <= 2048`;
+
+/** Web Push (desktop) subscriptions — VAPID endpoint + keys. `endpoint` is
+ *  UNIQUE for the reason a device's token is (pushDevices below). */
+export const pushSubscriptions = appSchema.table(
+  "push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    pubkey: text("pubkey").notNull(),
+    endpoint: text("endpoint").notNull(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: timestamp("created_at").defaultNow(),
+  },
+  (t) => [uniqueIndex("idx_push_subs_endpoint").on(t.endpoint).where(INDEXED_ENDPOINT)],
+);
 
 /** Only `expo` can be delivered to, and only it can be registered (POST
  *  /push/devices). The column's CHECK still names the other two. */
@@ -81,9 +91,9 @@ export const notificationPreferences = appSchema.table("notification_preferences
   mutedSpaces: jsonb("muted_spaces").$type<string[]>().default([]),
   replies: boolean("replies").notNull().default(true),
   reactions: boolean("reactions").notNull().default(true),
-  /** Reposts of my notes. Off until a client sends it: a client that never
-   *  does has its own switch for them that we know nothing about. */
-  reposts: boolean("reposts").notNull().default(false),
+  /** Reposts of my notes. NULL = no client ever sent it: nothing is pushed,
+   *  as with false, but a client is told that this is not anybody's choice. */
+  reposts: boolean("reposts"),
   zaps: boolean("zaps").notNull().default(true),
   releases: boolean("releases").notNull().default(true),
   friendRequests: boolean("friend_requests").notNull().default(true),

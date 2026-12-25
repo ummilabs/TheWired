@@ -15,46 +15,8 @@ import { describe, it, expect, beforeEach, afterAll, afterEach, vi } from "vites
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools";
 import { eq, sql } from "drizzle-orm";
 
-const meili = vi.hoisted(() => {
-  type Doc = Record<string, unknown>;
-  const indexes = new Map<string, Map<string, Doc>>();
-  const docs = (name: string) => {
-    if (!indexes.has(name)) indexes.set(name, new Map());
-    return indexes.get(name)!;
-  };
-  // `field = "text"` and `field = 123` clauses, joined by AND.
-  const matches = (doc: Doc, filter?: string) =>
-    !filter ||
-    filter.split(" AND ").every((clause) => {
-      const m = clause.match(/^(\w+) = (?:"(.*)"|(\d+))$/);
-      if (!m) throw new Error(`fake meilisearch: unsupported filter clause ${clause}`);
-      return m[2] !== undefined ? doc[m[1]] === m[2] : doc[m[1]] === Number(m[3]);
-    });
-  // Writes apply at once. Like the client's EnqueuedTaskPromise, the result
-  // also carries waitTask.
-  const applied = (write: () => void) => {
-    write();
-    return Object.assign(Promise.resolve({ taskUid: 1 }), {
-      waitTask: async () => ({ status: "succeeded" }),
-    });
-  };
-  const index = (name: string) => ({
-    addDocuments: (batch: Doc[]) => applied(() => batch.forEach((d) => docs(name).set(d.id as string, d))),
-    deleteDocument: (id: string) => applied(() => docs(name).delete(id)),
-    deleteDocuments: (ids: string[]) => applied(() => ids.forEach((id) => docs(name).delete(id))),
-    getDocument: async (id: string) => {
-      const d = docs(name).get(id);
-      if (!d) throw Object.assign(new Error("document_not_found"), { code: "document_not_found" });
-      return d;
-    },
-    search: async (_q: string, opts: { filter?: string; limit?: number } = {}) => {
-      const hits = [...docs(name).values()].filter((d) => matches(d, opts.filter)).slice(0, opts.limit ?? 20);
-      return { hits, estimatedTotalHits: hits.length };
-    },
-  });
-  return { indexes, docs, client: { index } };
-});
-vi.mock("../../src/lib/meilisearch.js", () => ({ getMeilisearchClient: () => meili.client }));
+vi.mock("../../src/lib/meilisearch.js", async () =>
+  (await import("../helpers/fakeSearchEngine.js")).meilisearchMock);
 
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { config } from "../../src/config.js";
@@ -67,6 +29,7 @@ import { feedService } from "../../src/services/feedService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { nanoid } from "../../src/lib/id.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent } from "../helpers/relayEvents.js";
+import { searchEngine } from "../helpers/fakeSearchEngine.js";
 
 const own: IngestContext = { relayUrl: "ws://own", isOwnRelay: true, allowedSpaceIds: null };
 const redis = getRedis();
@@ -130,7 +93,7 @@ async function listedIn(id: string) {
 }
 
 beforeEach(async () => {
-  meili.indexes.clear();
+  searchEngine.reset();
   await redis.flushall();
 });
 
@@ -226,7 +189,7 @@ describe("kind 5 with an e tag → pins, trending, personalized feeds", () => {
     await insertRelayEvent(message);
     relayAuthors.push(message.pubkey);
     await listEverywhere(message.id);
-    expect(meili.docs("events").has(message.id)).toBe(false);
+    expect(searchEngine.index("events").has(message.id)).toBe(false);
 
     // The relay holds it as somebody else's: it records nothing for a stranger.
     await processEvent(signed(generateSecretKey(), { kind: 5, tags: [["e", message.id]] }), own);
@@ -301,43 +264,68 @@ describe("kind 5 with an e tag → pins, trending, personalized feeds", () => {
 });
 
 describe("kind 5 with an a tag → pins, trending, personalized feeds", () => {
-  it("clears an article deleted by its address, up to the deletion's time", async () => {
+  /** An article the relay holds and has sent us. */
+  const article = async (sk: Uint8Array, d: string, created_at: number) => {
+    const event = signed(sk, { kind: 30023, created_at, tags: [["d", d], ["title", d]], content: "body" });
+    await insertRelayEvent(event);
+    relayAuthors.push(event.pubkey);
+    await processEvent(event, own);
+    return event;
+  };
+  /** The relay drops the row before it sends us the kind 5. */
+  const relayDrops = (event: NostrEvent) => db.execute(sql`DELETE FROM relay.events WHERE id = ${event.id}`);
+
+  it("clears an article deleted by its address, and only its author can", async () => {
     const author = generateSecretKey();
     const address = `30023:${getPublicKey(author)}:essay`;
-    const article = (sk: Uint8Array, d: string, created_at: number) =>
-      signed(sk, { kind: 30023, created_at, tags: [["d", d], ["title", d]], content: "body" });
-    const deleted = article(author, "essay", T);
-    const newer = article(author, "essay", T + 100);
-    const otherSlug = article(author, "another", T);
-    const otherAuthor = article(generateSecretKey(), "essay", T);
-    for (const e of [deleted, newer, otherSlug, otherAuthor]) await processEvent(e, own);
-    await listEverywhere(deleted.id, newer.id, otherSlug.id, otherAuthor.id);
+    const deleted = await article(author, "essay", T);
+    const otherSlug = await article(author, "another", T);
+    const otherAuthor = await article(generateSecretKey(), "essay", T);
+    await listEverywhere(deleted.id, otherSlug.id, otherAuthor.id);
 
     // An address is only its own author's to delete.
     await processEvent(signed(generateSecretKey(), { kind: 5, created_at: T + 50, tags: [["a", address]] }), own);
     expect(await listedIn(deleted.id)).toEqual(LISTED);
 
+    await relayDrops(deleted);
     await processEvent(signed(author, { kind: 5, created_at: T + 50, tags: [["a", address]] }), own);
     expect(await listedIn(deleted.id)).toEqual(CLEARED);
-    for (const e of [newer, otherSlug, otherAuthor]) expect(await listedIn(e.id)).toEqual(LISTED);
+    for (const e of [otherSlug, otherAuthor]) expect(await listedIn(e.id)).toEqual(LISTED);
+  });
+
+  it("keeps the version that is newer than the deletion", async () => {
+    const author = generateSecretKey();
+    const current = await article(author, "essay", T + 100);
+    await listEverywhere(current.id);
+    const address = `30023:${current.pubkey}:essay`;
+    await processEvent(signed(author, { kind: 5, created_at: T + 50, tags: [["a", address]] }), own);
+    expect(await listedIn(current.id)).toEqual(LISTED);
+  });
+
+  it("clears an article whose deletion names its event id", async () => {
+    const author = generateSecretKey();
+    const deleted = await article(author, "essay", T);
+    await listEverywhere(deleted.id);
+    await relayDrops(deleted);
+    await processEvent(signed(author, { kind: 5, created_at: T + 50, tags: [["e", deleted.id]] }), own);
+    expect(await listedIn(deleted.id)).toEqual(CLEARED);
   });
 
   it("looks up many addresses of one kind with one search", async () => {
     const author = generateSecretKey();
     const pubkey = getPublicKey(author);
-    const essays = Array.from({ length: 5 }, (_, i) =>
-      signed(author, { kind: 30023, created_at: T, tags: [["d", `essay-${i}`]], content: "body" }),
-    );
-    for (const e of essays) await processEvent(e, own);
+    const essays: NostrEvent[] = [];
+    for (let i = 0; i < 5; i++) essays.push(await article(author, `essay-${i}`, T));
     await listEverywhere(...essays.map((e) => e.id));
-    const index = vi.spyOn(meili.client, "index");
+    for (const e of essays) await relayDrops(e);
+    searchEngine.index("events").searches = [];
 
     await processEvent(
       signed(author, { kind: 5, created_at: T + 50, tags: essays.map((_, i) => ["a", `30023:${pubkey}:essay-${i}`]) }),
       own,
     );
     for (const e of essays) expect(await listedIn(e.id)).toEqual(CLEARED);
-    expect(index).toHaveBeenCalledTimes(1);
+    expect(searchEngine.index("events").searches).toHaveLength(1);
   });
 
   it("clears a track deleted by its address", async () => {

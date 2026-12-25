@@ -12,6 +12,7 @@ import { useSpace } from "@/features/spaces/useSpace";
 import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
 import { joinSpaceApi } from "@/lib/api/spaces";
 import { BOOTSTRAP_RELAYS } from "@/lib/nostr/constants";
+import { relayManager } from "@/lib/nostr/relayManager";
 import type { Space, SpaceChannel } from "@/types/space";
 import { spaceSignalLabel } from "./ranking";
 import { SignalLine } from "./components/SignalLine";
@@ -69,6 +70,9 @@ export function SpacePreviewPanel() {
         listed: true,
         createdAt: Math.floor(Date.now() / 1000),
       };
+
+      // The person wants to be there, so a sign-in they declined is asked again.
+      relayManager.signIn(spaceObj.hostRelay);
 
       // joinSpace adds space to Redux + IndexedDB, sets it active, enters
       // subscriptions. But it can't find channels (stale closure), so we

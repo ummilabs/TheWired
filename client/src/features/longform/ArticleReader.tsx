@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { ArrowLeft, Zap, Pencil, Trash2 } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Avatar } from "../../components/ui/Avatar";
@@ -7,8 +7,9 @@ import { LazySaveButton } from "../saved/LazySaveControls";
 import { useZap } from "../wallet/WalletProvider";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
 import { ContentWarning } from "../../components/content/ContentWarning";
+import { Muted } from "../../components/content/Muted";
 import { ClickToLoad } from "../../components/media/ClickToLoad";
-import { articleWarning } from "./useLongForm";
+import { articleEvent } from "./useLongForm";
 import type { LongFormArticle } from "../../types/media";
 
 interface ArticleReaderProps {
@@ -123,12 +124,17 @@ export function ArticleReader({ article, onBack, onEdit, onDelete }: ArticleRead
   );
 }
 
-/** A flagged article waits whole behind its cover; the toolbar above stays. */
+/** A muted or flagged article waits whole behind its cover; the toolbar above stays. */
 function ArticleCover({ article, author, children }: { article: LongFormArticle; author: ReactNode; children: ReactNode }) {
+  const event = useMemo(() => articleEvent(article), [article]);
   const body = (
-    <ContentWarning event={articleWarning(article)} whileCovered={author}>
+    <ContentWarning event={event} whileCovered={author}>
       {children}
     </ContentWarning>
   );
-  return article.contentWarning === undefined ? body : <div className="px-6 py-4">{body}</div>;
+  return (
+    <Muted event={event} className="m-6">
+      {article.contentWarning === undefined ? body : <div className="px-6 py-4">{body}</div>}
+    </Muted>
+  );
 }

@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { X, ArrowLeft, Users, AlertCircle, Server } from "lucide-react";
 import { Modal, ModalTitle } from "../../components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
@@ -253,15 +253,13 @@ function ImportSpaceModalInner({ open, onClose, initialInput }: ImportSpaceModal
     setStep("joining");
     setError(null);
 
-    // The user has opted into this relay — allow AUTH again and answer any
-    // challenge received during preview (needed for private-group reads).
-    relayManager.allowAuth(target.relayUrl);
-
     // Best-effort: ask the relay to add us (open groups auto-admit; closed
     // groups may hold the request pending).
     try {
       relayManager.connect(target.relayUrl, "read+write");
-      relayManager.replayAuth();
+      // The user has opted into this relay — allow AUTH again and answer any
+      // challenge received during preview (needed for private-group reads).
+      relayManager.signIn(target.relayUrl);
       await signAndPublish(buildJoinRequest(myPubkey, target.groupId), [target.relayUrl]);
     } catch {
       // Non-fatal — we still add the group locally; the user can retry sending.

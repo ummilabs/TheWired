@@ -2,6 +2,7 @@ import { Play, Pause, Loader2, Music } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
 import { useAudioPlayer } from "../music/useAudioPlayer";
 import { useResolvedMusic } from "../music/useResolvedMusic";
+import { CoverImage } from "../music/CoverImage";
 import { getTrackImage } from "../music/trackImage";
 import { useAppSetting } from "../settings/useAppSetting";
 import type { PollTrackRef } from "./pollParser";
@@ -54,7 +55,7 @@ export function PollTrackChip({ trackRef, fallbackLabel }: PollTrackChipProps) {
         title={isPlaying ? "Pause" : "Play"}
       >
         {image ? (
-          <img src={image} alt="" className="h-full w-full object-cover" />
+          <CoverImage src={image} alt="" className="h-full w-full object-cover" />
         ) : (
           <span className="flex h-full w-full items-center justify-center bg-card">
             <Music size={14} className="text-muted" />

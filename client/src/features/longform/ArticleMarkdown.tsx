@@ -1,9 +1,12 @@
+import { useMemo } from "react";
 import Markdown, { type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import { ClickToLoad } from "@/components/media/ClickToLoad";
+import { SafeImage } from "@/features/ai/markdown/SafeImage";
 import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
 import { remarkRealHost } from "@/lib/content/remarkRealHost";
+import "./articleBody.css";
 
 /**
  * Renders long-form article markdown (kind:30023 body) — the SINGLE place this
@@ -43,22 +46,77 @@ const components: Components = {
     ) : (
       <span {...props}>{children}</span>
     ),
+  // A wide table scrolls by itself, not the page.
+  table: ({ children }) => (
+    <div className="my-3 overflow-x-auto">
+      <table>{children}</table>
+    </div>
+  ),
 };
 
-const remarkPlugins = [remarkGfm, remarkRealHost];
+/** For a text from the assistant: a picture waits for a click whatever the media setting says, as in the chat. */
+const withWaitingPictures = (shown: Set<string>): Components => ({
+  ...components,
+  img: ({ src, alt, node: _node, ...props }) => {
+    if (typeof src !== "string" || !src) return null;
+    return shown.has(src) ? (
+      <img src={src} alt={alt ?? ""} loading="lazy" {...props} />
+    ) : (
+      <SafeImage key={src} src={src} alt={alt} className="" onLoaded={() => shown.add(src)} />
+    );
+  },
+});
+
+/** What counts as Markdown in an article, here and in the rich text editor. */
+const syntax = [remarkGfm];
+const remarkPlugins = [...syntax, remarkRealHost];
 const rehypePlugins = [rehypeHighlight];
 
-export function ArticleMarkdown({ content }: { content: string }) {
+/** With `shownPictures`, all other pictures wait for a click (see `ArticleEditor`). */
+export function ArticleMarkdown({ content, shownPictures }: { content: string; shownPictures?: Set<string> }) {
+  const parts = useMemo(() => (shownPictures ? withWaitingPictures(shownPictures) : components), [shownPictures]);
   return (
-    <div className="prose prose-invert max-w-none prose-headings:text-heading prose-p:text-body prose-a:text-primary-soft prose-code:text-primary-soft prose-pre:bg-panel">
+    <div className="article-body">
       <Markdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         urlTransform={urlTransform}
-        components={components}
+        components={parts}
       >
         {content}
       </Markdown>
     </div>
   );
+}
+
+/** A node of the tree an article is drawn from. */
+export interface MdNode {
+  type: string;
+  children?: MdNode[];
+  value?: string;
+  identifier?: string;
+  url?: string;
+  title?: string | null;
+  alt?: string | null;
+  depth?: number;
+  ordered?: boolean | null;
+  start?: number | null;
+  spread?: boolean | null;
+  checked?: boolean | null;
+  lang?: string | null;
+  meta?: string | null;
+}
+
+/**
+ * The tree an article is drawn from. The rich text editor opens articles with
+ * it, so both read them the same way. `Markdown` is called for its parser alone.
+ */
+export function parseArticle(content: string): MdNode {
+  let tree: MdNode = { type: "root" };
+  const keep = () => (root: MdNode) => {
+    tree = root;
+    return { type: "root", children: [] };
+  };
+  Markdown({ children: content, remarkPlugins: [...syntax, keep] });
+  return tree;
 }

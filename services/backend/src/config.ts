@@ -154,6 +154,10 @@ export const config = {
   /** DNS zone under which each user's relay gets a stable subdomain
    *  (`<id>.relay.thewired.app`). Must live inside CLOUDFLARE_ZONE_ID. */
   tunnelHostnameZone: process.env.TUNNEL_HOSTNAME_ZONE ?? "relay.thewired.app",
+  /** How many people may have such a tunnel; whoever has one keeps it. Each
+   *  takes one of the zone's DNS records and one of the account's tunnels, and
+   *  Cloudflare limits both. 0 = no new ones. */
+  maxRelayTunnels: nonNegativeInt(process.env.MAX_RELAY_TUNNELS, 100),
   /** HMAC secret for minting/verifying media capability tokens (private-track
    *  playback via `?tk=`). Required in production — minting throws if empty and
    *  NODE_ENV=production; a deterministic dev fallback is used otherwise. */

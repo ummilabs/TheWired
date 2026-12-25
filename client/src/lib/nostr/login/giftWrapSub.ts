@@ -3,8 +3,9 @@ import { subscriptionManager } from "../subscriptionManager";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "../constants";
+import { withoutTurnedOff } from "../relayList";
 import { startGiftWrapReconciliation } from "../../../features/dm/dmSync";
-import { loginState } from "./state";
+import { startListener } from "./state";
 
 // The gift-wrap (kind:1059) inbox subscription opened at login.
 
@@ -29,9 +30,7 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   }
   // Subscribe on DM relays (if known) plus bootstrap for transition coverage
   const dmRelays = store.getState().identity.dmRelayList;
-  const giftWrapRelayUrls = dmRelays.length > 0
-    ? [...new Set([...dmRelays, ...BOOTSTRAP_RELAYS])]
-    : BOOTSTRAP_RELAYS;
+  const giftWrapRelayUrls = [...new Set([...dmRelays, ...withoutTurnedOff(BOOTSTRAP_RELAYS)])];
   const giftWrapSubStartedAt = Math.floor(Date.now() / 1000);
   subscriptionManager.subscribe({
     filters: [giftWrapFilter],
@@ -46,9 +45,8 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   });
   // NIP-77: reconcile the inbox by event id on relays that speak it
   // (docs/DM_WIRE_CONTRACT.md §7.5); the since-window sub above is the fallback.
-  loginState.cleanupGiftWrapReconciliation?.();
-  loginState.cleanupGiftWrapReconciliation = startGiftWrapReconciliation(pubkey, () => {
+  startListener("giftWraps", () => startGiftWrapReconciliation(pubkey, () => {
     const dm = store.getState().identity.dmRelayList;
     return dm.length > 0 ? [...new Set([...dm, ...BOOTSTRAP_RELAYS])] : [...BOOTSTRAP_RELAYS];
-  });
+  }));
 }

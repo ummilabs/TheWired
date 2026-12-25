@@ -1,7 +1,9 @@
-import type { NostrEvent } from "../../types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { normalizeRelayUrl } from "./relayUrl";
 import { isSafeRelayUrl } from "../security/ssrfGuard";
 import { relayManager } from "./relayManager";
+import { pickNamedRelays } from "./namedRelays";
+import { isTrustedList } from "./trustedList";
 import { BOOTSTRAP_RELAYS, APP_RELAY } from "./constants";
 import { store } from "../../store";
 
@@ -90,9 +92,8 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
       relayUrls: BOOTSTRAP_RELAYS,
       priority: "alert",
       onEvent: (event) => {
-        if (!bestEvent || event.created_at > bestEvent.created_at) {
-          bestEvent = event;
-        }
+        if (bestEvent && event.created_at <= bestEvent.created_at) return;
+        if (isTrustedList(event, EVENT_KINDS.DM_RELAYS, pubkey)) bestEvent = event;
       },
       onEOSE: () => {
         if (resolved) return;
@@ -123,22 +124,24 @@ export function fetchDMRelayList(pubkey: string): Promise<string[]> {
 
 /**
  * Get the relay URLs to publish a gift wrap to a recipient.
- * Fetches their kind:10050, connects to those relays (peer-only unless the user
- * chose them too — see relayManager.connectPeer), and waits briefly for connections.
+ * Fetches their kind:10050, connects to relays on it, six at most (peer-only unless
+ * the user chose them too — see relayManager.connectPeer), and waits briefly for connections.
  * Returns those relays plus APP_RELAY if found, or undefined to fall back to all write relays.
  */
 export async function getDMRelaysForPublish(
   recipientPubkey: string,
 ): Promise<string[] | undefined> {
-  const inbox = await fetchDMRelayList(recipientPubkey);
-  if (inbox.length === 0) return undefined;
+  const list = await fetchDMRelayList(recipientPubkey);
+  if (list.length === 0) return undefined;
 
   // The platform relay always gets a copy, even when the recipient's list
   // omits it: our push pipeline only ingests wraps from it, and it is the relay
   // that AUTH-gates wraps to their recipient (docs/DM_WIRE_CONTRACT.md §7, §8).
   // A relay of theirs that refused a wrap a moment ago is left out, but only
   // while another one of their own is connected (see below).
-  const taking = inbox.filter((url) => url === APP_RELAY_URL || !relayManager.refusesWraps(url, recipientPubkey));
+  const refuses = (url: string) => url !== APP_RELAY_URL && relayManager.refusesWraps(url, recipientPubkey);
+  const inbox = pickNamedRelays(list, refuses);
+  const taking = inbox.filter((url) => !refuses(url));
 
   // Dial what isn't connected yet (APP_RELAY is normally already up; dialing
   // it again is a no-op). A relay only the recipient's list names is dialed

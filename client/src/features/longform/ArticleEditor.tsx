@@ -1,7 +1,9 @@
-import { useCallback, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Loader2, Send, Pilcrow, Code, Eye } from "lucide-react";
 import { nanoid } from "nanoid";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
+import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
+import { lazyView } from "@/components/ui/lazyView";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useMarkdownShortcuts } from "@/hooks/useMarkdownShortcuts";
 import { useAppSelector } from "@/store/hooks";
@@ -9,6 +11,7 @@ import { buildArticle } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { uploadContextKey, type UploadContext } from "@ishtarservices/core";
 import { uploadWithContext } from "@/lib/media/uploadPlan";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ArticleToolbar } from "./ArticleToolbar";
 import { ArticleVisibilityPicker } from "./ArticleVisibilityPicker";
 import { LazyArticleMarkdown } from "./LazyArticleMarkdown";
@@ -36,16 +39,18 @@ const VISIBILITY_BY_CONTEXT_KEY: Record<string, ArticleVisibility> = {
 };
 
 // ProseMirror is heavy — only load the WYSIWYG surface when the editor opens.
-const RichArticleEditor = lazy(() =>
-  import("./RichArticleEditor").then((m) => ({ default: m.RichArticleEditor })),
+const RichArticleEditor = lazyView(
+  () => import("./RichArticleEditor").then((m) => ({ default: m.RichArticleEditor })),
+  <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border/60">
+    <Loader2 size={18} className="animate-spin text-muted" />
+  </div>,
 );
 
-/** External prefill for a new article (e.g. AI output handed to the editor). */
+/** A text from the assistant for a new article. It has no cover image: that would load without a click. */
 export interface ArticleSeed {
   title?: string;
   content?: string;
   summary?: string;
-  image?: string;
   /** Comma-separated topics. */
   tags?: string;
 }
@@ -63,6 +68,8 @@ interface ArticleEditorProps {
   /** Called with the published article's naddr so the route can open it. */
   onPublished: (naddr: string) => void;
   onCancel: () => void;
+  /** Set when another article is to open in this place. Called as soon as it can. */
+  onReplace?: () => void;
 }
 
 type ViewMode = "rich" | "markdown" | "preview";
@@ -84,6 +91,7 @@ export function ArticleEditor({
   resumeDraftId,
   onPublished,
   onCancel,
+  onReplace,
 }: ArticleEditorProps) {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
@@ -118,7 +126,7 @@ export function ArticleEditor({
       return {
         title: seed.title ?? "",
         summary: seed.summary ?? "",
-        image: seed.image ?? "",
+        image: "",
         tags: seed.tags ?? "",
         content: seed.content ?? "",
         visibility: initialSpaceId ? "space" : "public",
@@ -148,8 +156,14 @@ export function ArticleEditor({
   const [spaceId, setSpaceId] = useState(start.spaceId);
   const [channelId, setChannelId] = useState(start.channelId);
 
-  // WYSIWYG by default — the friendly, no-markdown surface.
+  // WYSIWYG by default — the friendly, no-markdown surface. It turns away an
+  // article it would lose a part of; that one is edited as Markdown.
   const [view, setView] = useState<ViewMode>("rich");
+  const [notKept, setNotKept] = useState<string | null>(null);
+  const openAsMarkdown = useCallback((what: string) => {
+    setNotKept(what);
+    setView("markdown");
+  }, []);
   const [publishing, setPublishing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A resumed draft loads from IndexedDB after mount; until then autosave is held
@@ -178,14 +192,19 @@ export function ArticleEditor({
     };
   }, [resumeDraftId]);
 
+  // In a text from the assistant every picture waits for a click, as in the
+  // chat. These need none: the person clicked on them or brought them in here.
+  const [shownPictures] = useState(() => (seed ? new Set<string>() : undefined));
+
   // Images uploaded in this session keep the audience they were uploaded
   // for. While the article still uses any of them, the audience picker is
   // locked to that audience (re-uploading would mean rewriting the body).
   const uploadContext = UPLOAD_CONTEXT[visibility];
   const [sessionUploads, setSessionUploads] = useState<{ url: string; contextKey: string }[]>([]);
   const recordUpload = useCallback((url: string, context: UploadContext) => {
+    shownPictures?.add(url);
     setSessionUploads((prev) => [...prev, { url, contextKey: uploadContextKey(context) }]);
-  }, []);
+  }, [shownPictures]);
   const uploadsInUse = useMemo(
     () => sessionUploads.filter((u) => image === u.url || content.includes(u.url)),
     [sessionUploads, image, content],
@@ -207,6 +226,20 @@ export function ArticleEditor({
     fields: draftFields,
     enabled: ownsDraft && hydrated && !publishing,
   });
+
+  // The way out that waits for an answer.
+  const [askToLeave, setAskToLeave] = useState<(() => void) | null>(null);
+  const leave = (goOn: () => void) => {
+    // Without the audience: its picker chooses a channel by itself.
+    const fields = ["title", "summary", "image", "tags", "content"] as const;
+    if (!ownsDraft && fields.some((name) => draftFields[name] !== start[name])) setAskToLeave(() => goOn);
+    else goOn();
+  };
+  useEffect(() => {
+    if (onReplace) leave(onReplace);
+    // Once for each article that wants in.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onReplace]);
 
   const discardDraft = useCallback(() => {
     if (ownsDraft) void deleteDraft(activeDraftId);
@@ -232,18 +265,19 @@ export function ArticleEditor({
         const ctx = uploadContext;
         const res = await uploadWithContext(img, ctx);
         recordUpload(res.url, ctx);
-        const ta = textareaRef.current;
-        const cur = ta?.value ?? content;
-        const pos = ta ? ta.selectionStart : cur.length;
-        const before = cur.slice(0, pos);
-        const after = cur.slice(pos);
-        const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
-        setContent(`${before}${lead}![](${res.url})\n${after}`);
+        const cursor = textareaRef.current?.selectionStart;
+        // Into the text as it is now: the rich editor may be open by the time
+        // the upload is done, with more typed there.
+        setContent((now) => {
+          const before = now.slice(0, cursor);
+          const lead = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+          return `${before}${lead}![](${res.url})\n${now.slice(before.length)}`;
+        });
       } catch {
         setError("Couldn't upload pasted image");
       }
     },
-    [content, uploadContext, recordUpload],
+    [uploadContext, recordUpload],
   );
 
   const handlePublish = useCallback(async () => {
@@ -310,9 +344,9 @@ export function ArticleEditor({
         relays: targetRelays ?? [],
       });
       onPublished(naddr);
+      // `publishing` stays on until the page changes: the draft must not be saved again.
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to publish article");
-    } finally {
       setPublishing(false);
     }
   }, [
@@ -337,7 +371,7 @@ export function ArticleEditor({
       {/* Top bar */}
       <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
         <button
-          onClick={onCancel}
+          onClick={() => leave(onCancel)}
           className="flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-sm text-soft transition-colors hover:bg-surface-hover hover:text-heading"
         >
           <ArrowLeft size={16} />
@@ -362,7 +396,10 @@ export function ArticleEditor({
               return (
                 <button
                   key={b.id}
-                  onClick={() => setView(b.id)}
+                  onClick={() => {
+                    setNotKept(null);
+                    setView(b.id);
+                  }}
                   title={b.title}
                   className={`rounded-md px-2 py-1 transition-colors ${
                     view === b.id ? "bg-primary/20 text-primary" : "text-soft hover:text-heading"
@@ -432,23 +469,27 @@ export function ArticleEditor({
 
             <hr className="my-5 border-border" />
 
+            {notKept && (
+              <p role="status" className="mb-3 text-xs text-soft">
+                The rich text view can't keep {notKept}, so this article is open in Markdown.
+              </p>
+            )}
+
             {/* Body editor — WYSIWYG (default) or raw Markdown source */}
             {view === "rich" ? (
-              <Suspense
-                fallback={
-                  <div className="flex min-h-[360px] items-center justify-center rounded-xl border border-border/60">
-                    <Loader2 size={18} className="animate-spin text-muted" />
-                  </div>
-                }
-              >
+              <ErrorBoundary label="rich-article-editor" className="min-h-[360px] rounded-xl border border-border/60">
                 <RichArticleEditor
+                  // A new one for a loaded draft: undo must not lead back to an empty article.
+                  key={String(hydrated)}
                   value={content}
                   onChange={setContent}
+                  onNotKept={openAsMarkdown}
+                  shownPictures={shownPictures}
                   uploadContext={uploadContext}
                   onUploaded={recordUpload}
                   placeholder="Write your article — use the toolbar to format, or paste images directly."
                 />
-              </Suspense>
+              </ErrorBoundary>
             ) : (
               <div className="overflow-hidden rounded-xl border border-border/60">
                 <ArticleToolbar
@@ -471,7 +512,9 @@ export function ArticleEditor({
             )}
 
             <p className="mt-3 text-[11px] text-muted">
-              Drafts save automatically on this device. Find and manage them under Reads on your profile.
+              {ownsDraft
+                ? "Drafts save automatically on this device. Find and manage them under Reads on your profile."
+                : `Nothing is saved until you ${mode === "edit" ? "press Update" : "publish"}. If you leave this page or quit before that, your changes are lost.`}
             </p>
           </div>
         ) : (
@@ -495,7 +538,7 @@ export function ArticleEditor({
             )}
             <div className="mt-6">
               {content.trim() ? (
-                <LazyArticleMarkdown content={content} />
+                <LazyArticleMarkdown content={content} shownPictures={shownPictures} />
               ) : (
                 <p className="text-sm text-muted">Your formatted article will appear here.</p>
               )}
@@ -503,6 +546,16 @@ export function ArticleEditor({
           </div>
         )}
       </div>
+
+      <ConfirmDialog
+        open={askToLeave !== null}
+        title="Leave without saving?"
+        body="Your changes are not saved. If you leave now, they are lost."
+        confirmLabel="Leave"
+        danger
+        onConfirm={() => askToLeave?.()}
+        onClose={() => setAskToLeave(null)}
+      />
     </div>
   );
 }

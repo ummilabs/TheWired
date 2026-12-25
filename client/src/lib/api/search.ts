@@ -1,17 +1,11 @@
+import type { NostrEvent } from "@/types/nostr";
 import { api } from "./client";
 
-interface SearchResult {
-  id: string;
-  kind: number;
-  pubkey: string;
-  content: string;
-  created_at: number;
-}
+/** What public posts can be narrowed to: notes, articles, pictures and videos. */
+export type PostType = "note" | "article" | "media";
 
-export async function search(query: string, opts?: { kind?: number; limit?: number; offset?: number }) {
-  const params = new URLSearchParams({ q: query });
-  if (opts?.kind != null) params.set("kind", String(opts.kind));
-  if (opts?.limit) params.set("limit", String(opts.limit));
-  if (opts?.offset) params.set("offset", String(opts.offset));
-  return api<SearchResult[]>(`/search?${params.toString()}`, { auth: false });
+/** Public posts whose text matches, best match first. */
+export async function searchPosts(query: string, opts: { type: PostType; limit: number; signal?: AbortSignal }) {
+  const params = new URLSearchParams({ q: query, type: opts.type, limit: String(opts.limit) });
+  return api<NostrEvent[]>(`/search?${params}`, { auth: false, signal: opts.signal });
 }

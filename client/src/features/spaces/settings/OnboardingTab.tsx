@@ -20,6 +20,11 @@ import { useSpaceChannels } from "../useSpaceChannels";
 import type { OnboardingQuestion, OnboardingAnswer } from "@/types/space";
 import { channelDisplayName } from "../channelKinds";
 
+/** As much text as the server takes (backend routes/onboarding.ts). */
+const MAX_LINE = 300;
+const MAX_TEXT = 2000;
+const MAX_WELCOME = 4000;
+
 interface OnboardingTabProps {
   spaceId: string;
 }
@@ -119,6 +124,36 @@ function SavedBadge({ visible }: { visible: boolean }) {
   );
 }
 
+// ── Refused Changes ─────────────────────────────────────────────────
+
+function useAttempt() {
+  const [refusal, setRefusal] = useState<string | null>(null);
+
+  /** Make a change. When the server refuses it, `refusal` is its reason and
+   *  the answer is false. */
+  async function attempt(change: Promise<void>): Promise<boolean> {
+    setRefusal(null);
+    try {
+      await change;
+      return true;
+    } catch (err) {
+      setRefusal(err instanceof Error && err.message ? err.message : "Couldn't save that. Try again.");
+      return false;
+    }
+  }
+
+  return { refusal, attempt };
+}
+
+function Refusal({ reason }: { reason: string | null }) {
+  if (!reason) return null;
+  return (
+    <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-400" role="alert">
+      {reason}
+    </p>
+  );
+}
+
 // ── Config Section ──────────────────────────────────────────────────
 
 function ConfigSection({
@@ -129,10 +164,10 @@ function ConfigSection({
   onUpdate: ReturnType<typeof useOnboarding>["updateConfig"];
 }) {
   const { saved, flash } = useSaveFlash();
+  const { refusal, attempt } = useAttempt();
 
   async function handleUpdate(params: Parameters<typeof onUpdate>[0]) {
-    await onUpdate(params);
-    flash();
+    if (await attempt(onUpdate(params))) flash();
   }
 
   return (
@@ -160,6 +195,7 @@ function ConfigSection({
         </label>
         <SavedBadge visible={saved} />
       </div>
+      <Refusal reason={refusal} />
 
       {/* Require completion */}
       <label className="flex items-center gap-2 text-xs text-body cursor-pointer">
@@ -212,6 +248,7 @@ function WelcomeMessageField({ value, onSave }: { value: string; onSave: (v: str
         if (local !== value) onSave(local);
       }}
       placeholder="Welcome to our community! Here's what we're about..."
+      maxLength={MAX_WELCOME}
       rows={3}
       className="w-full rounded-xl bg-field border border-border px-3 py-2 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none resize-none transition-colors"
     />
@@ -244,14 +281,14 @@ function QuestionsBuilder({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [adding, setAdding] = useState(false);
+  const { refusal, attempt } = useAttempt();
 
   const sorted = [...questions].sort((a, b) => a.position - b.position);
 
   async function handleAdd() {
     if (!newTitle.trim()) return;
     setAdding(true);
-    await onAddQuestion({ title: newTitle.trim() });
-    setNewTitle("");
+    if (await attempt(onAddQuestion({ title: newTitle.trim() }))) setNewTitle("");
     setAdding(false);
   }
 
@@ -279,12 +316,14 @@ function QuestionsBuilder({
         />
       ))}
 
+      <Refusal reason={refusal} />
       <div className="flex gap-2">
         <input
           type="text"
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
           placeholder="e.g. What are your interests?"
+          maxLength={MAX_LINE}
           onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           className="flex-1 rounded-xl bg-field border border-border px-3 py-1.5 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none transition-colors"
         />
@@ -323,16 +362,15 @@ function QuestionCard({
 }) {
   const [newAnswerLabel, setNewAnswerLabel] = useState("");
   const { saved, flash } = useSaveFlash();
+  const { refusal, attempt } = useAttempt();
 
   async function handleAddAnswer() {
     if (!newAnswerLabel.trim()) return;
-    await onAddAnswer(question.id, { label: newAnswerLabel.trim() });
-    setNewAnswerLabel("");
+    if (await attempt(onAddAnswer(question.id, { label: newAnswerLabel.trim() }))) setNewAnswerLabel("");
   }
 
   async function handleEdit(params: Parameters<typeof onEdit>[1]) {
-    await onEdit(question.id, params);
-    flash();
+    if (await attempt(onEdit(question.id, params))) flash();
   }
 
   return (
@@ -371,6 +409,7 @@ function QuestionCard({
             <input
               value={question.title}
               onChange={(e) => handleEdit({ title: e.target.value })}
+              maxLength={MAX_LINE}
               className="w-full rounded-xl bg-field border border-border px-2 py-1 text-sm text-heading focus:border-primary focus:outline-none"
             />
           </div>
@@ -384,6 +423,7 @@ function QuestionCard({
               value={question.description ?? ""}
               onChange={(e) => handleEdit({ description: e.target.value || null })}
               placeholder="Optional description shown below the question..."
+              maxLength={MAX_TEXT}
               className="w-full rounded-xl bg-field border border-border px-2 py-1 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none"
             />
           </div>
@@ -444,6 +484,7 @@ function QuestionCard({
                   value={newAnswerLabel}
                   onChange={(e) => setNewAnswerLabel(e.target.value)}
                   placeholder="Type an answer and press Enter..."
+                  maxLength={MAX_LINE}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
                       e.preventDefault();
@@ -464,13 +505,15 @@ function QuestionCard({
             </div>
           </div>
 
+          <Refusal reason={refusal} />
+
           {/* Delete question */}
           <div className="pt-1 border-t border-border">
             <Button
               variant="ghost"
               size="sm"
               className="text-red-400 hover:bg-red-500/10"
-              onClick={() => onRemove(question.id)}
+              onClick={() => attempt(onRemove(question.id))}
             >
               <Trash2 size={14} className="mr-1" />
               Delete Question
@@ -498,6 +541,7 @@ function AnswerRow({
   onSaveMappings: (id: string, m: Array<{ roleId?: string | null; channelId?: string | null }>) => Promise<void>;
 }) {
   const [showMappings, setShowMappings] = useState(false);
+  const { refusal, attempt } = useAttempt();
   const { roles } = useRoles(spaceId);
   const { channels } = useSpaceChannels(spaceId);
 
@@ -509,7 +553,7 @@ function AnswerRow({
         {/* Emoji */}
         <input
           value={answer.emoji ?? ""}
-          onChange={(e) => onEdit(answer.id, { emoji: e.target.value || null })}
+          onChange={(e) => attempt(onEdit(answer.id, { emoji: e.target.value || null }))}
           placeholder="?"
           maxLength={2}
           className="w-8 rounded bg-field border border-border px-1 py-0.5 text-center text-sm focus:border-primary focus:outline-none"
@@ -517,7 +561,8 @@ function AnswerRow({
         {/* Label */}
         <input
           value={answer.label}
-          onChange={(e) => onEdit(answer.id, { label: e.target.value })}
+          onChange={(e) => attempt(onEdit(answer.id, { label: e.target.value }))}
+          maxLength={MAX_LINE}
           className="flex-1 rounded-lg bg-field border border-border px-2 py-0.5 text-xs text-heading focus:border-primary focus:outline-none"
         />
         {/* Mapping toggle */}
@@ -535,12 +580,13 @@ function AnswerRow({
         </button>
         {/* Delete */}
         <button
-          onClick={() => onRemove(answer.id)}
+          onClick={() => attempt(onRemove(answer.id))}
           className="text-muted hover:text-red-400 transition-colors"
         >
           <Trash2 size={12} />
         </button>
       </div>
+      <Refusal reason={refusal} />
 
       {/* Mapping Editor */}
       {showMappings && (
@@ -576,6 +622,7 @@ function MappingEditor({
   );
   const [saving, setSaving] = useState(false);
   const { saved, flash } = useSaveFlash();
+  const { refusal, attempt } = useAttempt();
 
   function toggleRole(roleId: string) {
     setSelectedRoles((prev) =>
@@ -595,9 +642,8 @@ function MappingEditor({
       ...selectedRoles.map((roleId) => ({ roleId, channelId: null })),
       ...selectedChannels.map((channelId) => ({ roleId: null, channelId })),
     ];
-    await onSave(answer.id, mappings);
+    if (await attempt(onSave(answer.id, mappings))) flash();
     setSaving(false);
-    flash();
   }
 
   return (
@@ -652,6 +698,7 @@ function MappingEditor({
         </div>
       )}
 
+      <Refusal reason={refusal} />
       <div className="flex items-center gap-2">
         <Button variant="accent" size="sm" onClick={handleSave} disabled={saving}>
           {saving ? <Spinner size="sm" /> : "Save Mappings"}
@@ -676,11 +723,11 @@ function TodoSection({
   onRemove: (id: string) => Promise<void>;
 }) {
   const [newTitle, setNewTitle] = useState("");
+  const { refusal, attempt } = useAttempt();
 
   async function handleAdd() {
     if (!newTitle.trim()) return;
-    await onAdd({ title: newTitle.trim() });
-    setNewTitle("");
+    if (await attempt(onAdd({ title: newTitle.trim() }))) setNewTitle("");
   }
 
   const sorted = [...todoItems].sort((a, b) => a.position - b.position);
@@ -696,18 +743,20 @@ function TodoSection({
           <div className="flex-1 min-w-0">
             <input
               value={item.title}
-              onChange={(e) => onEdit(item.id, { title: e.target.value })}
+              onChange={(e) => attempt(onEdit(item.id, { title: e.target.value }))}
+              maxLength={MAX_LINE}
               className="w-full bg-transparent text-sm text-heading focus:outline-none"
             />
             <input
               value={item.description ?? ""}
-              onChange={(e) => onEdit(item.id, { description: e.target.value || null })}
+              onChange={(e) => attempt(onEdit(item.id, { description: e.target.value || null }))}
               placeholder="Optional description..."
-              className="w-full bg-transparent text-[11px] text-muted placeholder-muted/50 focus:outline-none"
+              maxLength={MAX_TEXT}
+              className="w-full bg-transparent text-[11px] text-muted placeholder-muted/50 light:placeholder-muted focus:outline-none"
             />
           </div>
           <button
-            onClick={() => onRemove(item.id)}
+            onClick={() => attempt(onRemove(item.id))}
             className="text-muted hover:text-red-400 transition-colors shrink-0"
           >
             <Trash2 size={12} />
@@ -715,12 +764,14 @@ function TodoSection({
         </div>
       ))}
 
+      <Refusal reason={refusal} />
       <div className="flex gap-2">
         <input
           type="text"
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
           placeholder="e.g. Say hello in #chat"
+          maxLength={MAX_LINE}
           onKeyDown={(e) => e.key === "Enter" && handleAdd()}
           className="flex-1 rounded-xl bg-field border border-border px-3 py-1.5 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none transition-colors"
         />

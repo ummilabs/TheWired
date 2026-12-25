@@ -5,6 +5,7 @@
 mod common;
 
 use common::{sign_event, try_connect_pool, TestIdentity};
+use serde_json::json;
 use sqlx::PgPool;
 use thewired_relay::db::migrations::{apply_schema, build_indexes, run_migrations};
 use thewired_relay::db::Db;
@@ -22,6 +23,9 @@ const BEFORE_THE_LEDGER: [&str; 10] = [
     include_str!("../migrations/009_community_authors.sql"),
     include_str!("../migrations/010_deleted_events_author_key.sql"),
 ];
+
+/// The newest migration.
+const LATEST: i32 = 14;
 
 macro_rules! empty_db_or_skip {
     () => {
@@ -77,7 +81,7 @@ async fn a_fresh_and_an_adopted_database_end_up_identical() {
     run_migrations(&pool).await.unwrap();
     let fresh = schema(&pool).await;
     let fresh_ledger = ledger(&pool).await;
-    assert_eq!(fresh_ledger, (1..=13).map(|v| (v, false)).collect::<Vec<_>>());
+    assert_eq!(fresh_ledger, (1..=LATEST).map(|v| (v, false)).collect::<Vec<_>>());
     assert!(fresh.iter().any(|l| l.contains("idx_events_pubkey_created")), "{fresh:#?}");
     assert!(!fresh.iter().any(|l| l.starts_with("invalid") || l.contains("idx_events_visibility")), "{fresh:#?}");
 
@@ -86,7 +90,7 @@ async fn a_fresh_and_an_adopted_database_end_up_identical() {
     start_an_old_relay(&pool, 10).await; // it did so at every start
     run_migrations(&pool).await.unwrap();
     assert_eq!(schema(&pool).await, fresh);
-    assert_eq!(ledger(&pool).await, (1..=13).map(|v| (v, v <= 10)).collect::<Vec<_>>());
+    assert_eq!(ledger(&pool).await, (1..=LATEST).map(|v| (v, v <= 10)).collect::<Vec<_>>());
 
     // Later starts change nothing.
     let recorded: Vec<String> = sqlx::query_scalar("SELECT applied_at::text FROM relay.schema_migrations ORDER BY version").fetch_all(&pool).await.unwrap();
@@ -139,7 +143,7 @@ async fn a_database_from_an_older_release_runs_only_what_it_lacks() {
         sqlx::raw_sql("DROP SCHEMA relay CASCADE").execute(&pool).await.unwrap();
         start_an_old_relay(&pool, files).await;
         run_migrations(&pool).await.unwrap();
-        assert_eq!(ledger(&pool).await, (1..=13).map(|v| (v, v <= files as i32)).collect::<Vec<_>>());
+        assert_eq!(ledger(&pool).await, (1..=LATEST).map(|v| (v, v <= files as i32)).collect::<Vec<_>>());
         assert_eq!(schema(&pool).await, fresh, "from {files} files");
     }
 }
@@ -160,7 +164,7 @@ async fn relays_starting_together_apply_each_file_once() {
     a.unwrap();
     b.unwrap();
     c.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), LATEST as usize);
 }
 
 /// A file that fails leaves neither its changes nor a ledger row.
@@ -184,7 +188,7 @@ async fn a_failed_file_is_rolled_back_and_tried_again() {
 
     sqlx::raw_sql("ALTER TABLE relay.events DROP CONSTRAINT events_h_tag_mirror").execute(&pool).await.unwrap();
     run_migrations(&pool).await.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), LATEST as usize);
 }
 
 /// A reader that holds the table only delays the start, and others get through
@@ -201,7 +205,7 @@ async fn a_table_in_use_delays_a_file_without_failing_it() {
     };
     let (applied, ()) = tokio::join!(run_migrations(&pool), release);
     applied.unwrap();
-    assert_eq!(ledger(&pool).await.len(), 13);
+    assert_eq!(ledger(&pool).await.len(), LATEST as usize);
 }
 
 /// The relay serves between the two phases: every query works, unindexed.
@@ -316,4 +320,59 @@ async fn filters_are_served_from_their_indexes() {
         let plan: Vec<String> = sqlx::query_scalar(&sql).fetch_all(&pool).await.unwrap();
         assert!(plan.iter().any(|l| l.contains(index)), "{condition}: {plan:#?}");
     }
+}
+
+/// 014 fills its columns from what is stored: which groups were deleted, and
+/// when each member and each group's settings last changed.
+#[tokio::test]
+async fn group_history_is_read_from_the_stored_events() {
+    let pool = empty_db_or_skip!();
+    start_an_old_relay(&pool, 10).await;
+    let group = "0123456789abcdef".repeat(4);
+    sqlx::query("INSERT INTO relay.groups (group_id, name) VALUES ($1, 'G'), ('made-again', 'M')").bind(&group).execute(&pool).await.unwrap();
+    let ahead = common::ws::now() + 100_000;
+    let [admin, bob, carol, dave, erin, frank] = ["a", "b", "c", "d", "e", "f"].map(|digit| digit.repeat(64));
+    // As long as the index over the `p` values of all events takes it.
+    let mut long: String = (1..=42).map(|seed| TestIdentity::from_seed(seed).pubkey).collect();
+    long.truncate(2660);
+    let rows = [
+        (&admin, 9008, 50, json!([["h", "gone"]])),
+        (&admin, 9008, 50, json!([["h", "made-again"]])),
+        (&admin, 9000, 100, json!([["h", group], ["p", bob], ["p", carol, "admin"], ["p"], ["e", "x"]])),
+        (&admin, 9001, 120, json!([["h", group], ["p", bob]])),
+        // No keys: nobody's change.
+        (&admin, 9001, 130, json!([["h", group], ["p", long], ["p", "bob"], ["p", bob.to_uppercase()]])),
+        (&dave, 9022, 95, json!([["h", group]])),
+        (&dave, 9021, 90, json!([["h", group]])),
+        (&erin, 9021, ahead, json!([["h", group]])),
+        (&frank, 9021, 10, json!([["h", "gone"]])),
+        (&frank, 9, 10, json!([["h", group], ["p", frank]])),
+        (&admin, 9002, 110, json!([["h", group], ["name", "G"]])),
+        (&admin, 9002, 105, json!([["h", group], ["name", "F"]])),
+    ];
+    for (i, (pubkey, kind, at, tags)) in rows.iter().enumerate() {
+        sqlx::query("INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig) VALUES ($1, $2, $3, $4, $5::jsonb, '', '')")
+            .bind(format!("event-{i}"))
+            .bind(pubkey)
+            .bind(at)
+            .bind(kind)
+            .bind(tags)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    run_migrations(&pool).await.unwrap();
+
+    let retired: Vec<String> = sqlx::query_scalar("SELECT group_id FROM relay.retired_groups").fetch_all(&pool).await.unwrap();
+    assert_eq!(retired, ["gone"], "a group that exists is not retired");
+    let changes: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT group_id, pubkey, changed_at FROM relay.group_member_changes ORDER BY pubkey").fetch_all(&pool).await.unwrap();
+    let changes: Vec<(&str, &str, i64)> = changes.iter().map(|(g, p, at)| (g.as_str(), p.as_str(), *at)).collect();
+    let g = group.as_str();
+    assert_eq!(changes[..3], [(g, bob.as_str(), 120), (g, carol.as_str(), 100), (g, dave.as_str(), 95)]);
+    assert!(matches!(changes[3..], [(in_group, who, at)] if in_group == g && who == erin && at < ahead), "a time ahead counts as now: {changes:?}");
+    let edited: Vec<(String, i64)> =
+        sqlx::query_as("SELECT group_id, edited_at FROM relay.groups ORDER BY group_id").fetch_all(&pool).await.unwrap();
+    assert_eq!(edited, [(group.clone(), 110), ("made-again".to_string(), 0)]);
 }

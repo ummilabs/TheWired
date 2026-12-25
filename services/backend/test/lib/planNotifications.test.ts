@@ -488,6 +488,16 @@ describe("planNotifications", () => {
     expect(planNotifications(few, own, deps())).toHaveLength(MAX_PUSH_RECIPIENTS);
   });
 
+  it("reads an event that names tens of thousands of people in one pass", () => {
+    const crowd = Array.from({ length: 60_000 }, (_, i) => ["p", i.toString(16).padStart(64, "0")]);
+    const release = ev({ kind: 31683, tags: [["d", "x"], ...crowd] });
+    const watchersOf = () => [...crowd.map(([, pk]) => pk), BOB];
+    const started = performance.now();
+    expect(planNotifications(ev({ tags: crowd }), own, deps())).toEqual([]);
+    expect(planNotifications(release, own, deps({ watchersOf })).map((i) => i.recipient)).toEqual([BOB]);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("kind 1: a top-level note fans out to watchers as a post, skipping tagged recipients", () => {
     const post = ev({ tags: [["p", ME]], content: "out friday" });
     const out = planNotifications(post, own, deps({ watchersOf: () => [ME, BOB, ALICE] }));
@@ -813,6 +823,19 @@ describe("planNotifications", () => {
     expect(isSignalWrap(w([["expiration", "soon"]]), now)).toBe(false);
     expect(isSignalWrap(w([["expiration", String(now + 30)]]), now)).toBe(true);
     expect(isSignalWrap(w([["expiration", String(now + 61)]]), now)).toBe(false);
+  });
+
+  it("a release link holds the whole address, whatever its d tag is", () => {
+    const urlOf = (kind: number, d: string) =>
+      planNotifications(ev({ kind, tags: [["d", d]] }), own, deps({ watchersOf: () => [ME] }))[0].url;
+    const names = ["a/b", "what?", "no#1", "50% off", "a:b", "über mir", "\u{1F3B5}"];
+    for (const d of names) {
+      const url = urlOf(31683, d);
+      expect(url).toMatch(/^soot:\/\/music\/track\/[A-Za-z0-9:%._~!'()*-]+$/);
+      expect(decodeURIComponent(url.slice("soot://music/track/".length))).toBe(`31683:${ALICE}:${d}`);
+    }
+    // Half of a surrogate pair is not text an address can hold.
+    expect(urlOf(33123, "x\ud83c")).toBe(`soot://music/album/33123:${ALICE}:x%EF%BF%BD`);
   });
 
   it("releases fan out to watchers with the public title; private ones never", () => {

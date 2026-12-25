@@ -1,7 +1,9 @@
 import { createSelector } from "@reduxjs/toolkit";
 import type { RootState } from "../../store";
 import { stableArray } from "../../store/eventSelectors";
+import { mutedBy, selectMuteRules, type MuteRules } from "../../lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
+import { articleTime } from "../longform/articleTime";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 
 /** Resolve the context ID for a channel type within a space */
@@ -36,6 +38,19 @@ const selectLongform = (state: RootState) => state.events.longform;
 const selectSpaceFeedIds = (state: RootState, contextId: string) =>
   state.events.spaceFeeds[contextId] ?? [];
 
+/** Where the list of a feed ends while there is more to load (see FeedMeta).
+ *  Music has no such end: the reader picks the order of that list. */
+const selectLoadedTo = (channelType: SpaceChannelType) => (state: RootState) =>
+  state.feed.meta[`${state.spaces.activeSpaceId}:${channelType}`]?.loadedTo ?? 0;
+
+/** The type of the channel on screen. In the Friends Feed, and before a space's
+ *  channels have arrived, the channel is named by its type. */
+export function selectActiveChannelType(state: RootState): string {
+  const { activeSpaceId, activeChannelId, channels } = state.spaces;
+  const id = parseChannelIdPart(activeChannelId);
+  return (activeSpaceId && channels[activeSpaceId]?.find((c) => c.id === id)?.type) || id;
+}
+
 // ── Memoized selectors ──
 
 /** Memoized: the currently active Space object (or null) */
@@ -58,19 +73,29 @@ export const selectSpaceFeedEvents = createSelector(
   stableArray,
 );
 
-/** Memoized: notes for active space, sorted desc */
-export const selectSpaceNotes = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectEntities],
-  (activeSpaceId, spaceFeeds, entities) => {
+/**
+ * What the person muted is in no feed: every list below ends here. It is a
+ * second step on purpose. The first runs again with each event that arrives
+ * and mostly gives back the same array; this one then has nothing to do.
+ * The events stay in the store, so an unmute shows them at once.
+ */
+const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
+
+const selectAllSpaceNotes = createSelector(
+  [selectActiveSpaceId, selectSpaceFeeds, selectEntities, selectLoadedTo("notes")],
+  (activeSpaceId, spaceFeeds, entities, loadedTo) => {
     if (!activeSpaceId) return [];
     const ids = spaceFeeds[`${activeSpaceId}:notes`] ?? [];
     return ids
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e)
+      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo)
       .sort((a, b) => b.created_at - a.created_at);
   },
   stableArray,
 );
+
+/** Memoized: notes for active space, sorted desc */
+export const selectSpaceNotes = createSelector([selectAllSpaceNotes, selectMuteRules], withoutMuted, stableArray);
 
 /** True when a kind:1 note is a thread root (not a reply). A root note has no
  *  "e" tags at all — NIP-10 root/reply markers and deprecated positional
@@ -107,22 +132,21 @@ const selectMediaEventIds = createSelector(
   stableArray,
 );
 
-/** Memoized: media events for active space (unsorted -- caller sorts).
- *  Two-stage selector so it only recomputes when the media ID list changes,
- *  not on every entity map mutation from unrelated subscriptions. */
-export const selectSpaceMediaEvents = createSelector(
-  [selectMediaEventIds, selectEntities],
-  (ids, entities) =>
+const selectAllSpaceMedia = createSelector(
+  [selectMediaEventIds, selectEntities, selectLoadedTo("media")],
+  (ids, entities, loadedTo) =>
     ids
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e),
+      .filter((e): e is NostrEvent => !!e && e.created_at >= loadedTo),
   stableArray,
 );
 
-/** Memoized: articles for active space */
-export const selectSpaceArticles = createSelector(
-  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities],
-  (activeSpaceId, spaceFeeds, longform, entities) => {
+/** Memoized: media events for active space (unsorted -- caller sorts). */
+export const selectSpaceMediaEvents = createSelector([selectAllSpaceMedia, selectMuteRules], withoutMuted, stableArray);
+
+const selectAllSpaceArticles = createSelector(
+  [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities, selectLoadedTo("articles")],
+  (activeSpaceId, spaceFeeds, longform, entities, loadedTo) => {
     if (!activeSpaceId) return [];
     // Articles may be in spaceFeeds or longform index
     const spaceFeedIds = spaceFeeds[`${activeSpaceId}:articles`] ?? [];
@@ -131,7 +155,11 @@ export const selectSpaceArticles = createSelector(
     const allIds = [...new Set([...spaceFeedIds, ...longformIds])];
     return allIds
       .map((id) => entities[id])
-      .filter((e): e is NostrEvent => !!e);
+      .filter((e): e is NostrEvent => !!e && articleTime(e) >= loadedTo)
+      .sort((a, b) => articleTime(b) - articleTime(a));
   },
   stableArray,
 );
+
+/** Memoized: articles for active space */
+export const selectSpaceArticles = createSelector([selectAllSpaceArticles, selectMuteRules], withoutMuted, stableArray);

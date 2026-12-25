@@ -3,6 +3,7 @@ import { motion, useMotionValue, useSpring } from "motion/react";
 import { useAudioPlayer } from "../useAudioPlayer";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { setBarMode, setMiniBarCorner } from "@/store/slices/musicSlice";
+import { CoverImage } from "../CoverImage";
 import { getTrackImage } from "../trackImage";
 import { useState, useRef, useCallback, useEffect } from "react";
 
@@ -198,7 +199,7 @@ export function MiniBar() {
         {/* Album art background */}
         <div className="absolute inset-0 overflow-hidden rounded-full">
           {imageUrl ? (
-            <img
+            <CoverImage
               src={imageUrl}
               alt={currentTrack.title}
               className="h-full w-full object-cover"

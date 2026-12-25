@@ -1,4 +1,4 @@
-import { verifyEvent } from "nostr-tools";
+import { validateEvent, verifyEvent, type NostrEvent } from "nostr-tools";
 import type { FastifyRequest } from "fastify";
 import { config } from "../config.js";
 
@@ -8,6 +8,9 @@ export interface BlossomAuthOk {
   xTags: string[];
   /** `h` tag values; an upload carries at most one (a scoped upload). */
   hTags: string[];
+  /** Does a `server` tag name this server? Without any the token is valid on
+   *  every Blossom server, so whichever one received it can replay it here. */
+  namesThisServer: boolean;
 }
 
 export interface BlossomAuthErr {
@@ -21,11 +24,26 @@ export type BlossomAuthResult = BlossomAuthOk | BlossomAuthErr;
 /** Longest an upload/delete token may be valid for (expiration − created_at).
  *  A write token is minted right before the request; a long-lived one is a
  *  standing capability if it leaks. get/list tokens are read-only and keep the
- *  plain "not yet expired" rule. One hour: the shared client builder mints
- *  5 minutes, the desktop's own builder (client/src/lib/api/blossomAuth.ts)
- *  still mints exactly an hour — tighten to 10 minutes once it uses the
- *  shared builder. */
+ *  plain "not yet expired" rule. Our own apps mint 5 minutes. An hour is what
+ *  the common Blossom client library mints unless told otherwise, so a lower
+ *  limit here refuses every upload from the apps built on it. */
 export const MAX_WRITE_TOKEN_LIFETIME_SEC = 60 * 60;
+
+/**
+ * The event in a `Nostr <base64>` header, or null when it isn't one. Buffer
+ * reads both base64 alphabets: BUD-11 asks for the URL-safe one, many clients
+ * send the standard one. The shape is checked here, before any rule looks at a
+ * field, so a malformed event is a refused token and never an exception.
+ */
+function readToken(header: string): NostrEvent | null {
+  let event: unknown;
+  try {
+    event = JSON.parse(Buffer.from(header.slice("Nostr ".length), "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+  return validateEvent(event) ? (event as NostrEvent) : null;
+}
 
 /**
  * Verify a Blossom kind 24242 Authorization header per BUD-11.
@@ -40,19 +58,9 @@ export function verifyBlossomAuth(
     return { ok: false, status: 401, reason: "Authorization required" };
   }
 
-  let eventJson: string;
-  try {
-    const token = header.slice(6);
-    eventJson = atob(token);
-  } catch {
-    return { ok: false, status: 401, reason: "Invalid base64 encoding" };
-  }
-
-  let event: Record<string, unknown>;
-  try {
-    event = JSON.parse(eventJson);
-  } catch {
-    return { ok: false, status: 401, reason: "Invalid JSON" };
+  const event = readToken(header);
+  if (!event) {
+    return { ok: false, status: 401, reason: "Token is not a base64 encoded Nostr event" };
   }
 
   // BUD-11: kind must be 24242
@@ -60,14 +68,11 @@ export function verifyBlossomAuth(
     return { ok: false, status: 401, reason: "Event kind must be 24242" };
   }
 
-  const tags = event.tags as string[][];
-  if (!Array.isArray(tags)) {
-    return { ok: false, status: 401, reason: "Missing tags" };
-  }
+  const tags = event.tags;
 
   // created_at must not be in the future (allow 60s clock drift)
   const now = Math.floor(Date.now() / 1000);
-  if ((event.created_at as number) > now + 60) {
+  if (event.created_at > now + 60) {
     return { ok: false, status: 401, reason: "Event created_at is in the future" };
   }
 
@@ -85,10 +90,9 @@ export function verifyBlossomAuth(
   }
 
   // Write tokens are short-lived (see MAX_WRITE_TOKEN_LIFETIME_SEC).
-  const createdAt = typeof event.created_at === "number" ? event.created_at : NaN;
   if (
     (requiredAction === "upload" || requiredAction === "delete") &&
-    (!Number.isFinite(createdAt) || expiresAt - createdAt > MAX_WRITE_TOKEN_LIFETIME_SEC)
+    expiresAt - event.created_at > MAX_WRITE_TOKEN_LIFETIME_SEC
   ) {
     return { ok: false, status: 401, reason: `Token lifetime too long (max ${MAX_WRITE_TOKEN_LIFETIME_SEC}s)` };
   }
@@ -96,11 +100,9 @@ export function verifyBlossomAuth(
   // Server tag validation (if present): one `server` tag per server the token
   // may be used on (BUD-11); at least one must name this server.
   const serverTags = getTagValues(tags, "server");
-  if (serverTags.length > 0) {
-    const ours = config.blossomServerNames;
-    if (!serverTags.some((v) => ours.includes(serverHostname(v)))) {
-      return { ok: false, status: 403, reason: "Server not authorized by auth token" };
-    }
+  const namesThisServer = serverTags.some((v) => config.blossomServerNames.includes(serverHostname(v)));
+  if (serverTags.length > 0 && !namesThisServer) {
+    return { ok: false, status: 403, reason: "Server not authorized by auth token" };
   }
 
   // Scope tag: a scoped upload names exactly one space (docs/MEDIA_STORAGE.md §3).
@@ -123,11 +125,11 @@ export function verifyBlossomAuth(
   }
 
   // Verify schnorr signature (most expensive, do last)
-  if (!verifyEvent(event as Parameters<typeof verifyEvent>[0])) {
+  if (!verifyEvent(event)) {
     return { ok: false, status: 401, reason: "Invalid signature" };
   }
 
-  return { ok: true, pubkey: event.pubkey as string, xTags, hTags };
+  return { ok: true, pubkey: event.pubkey, xTags, hTags, namesThisServer };
 }
 
 /** A `server` tag value as a bare lowercase hostname: BUD-11 sends just the

@@ -7,7 +7,9 @@ import { useEventsByIds } from "@/store/eventSelectors";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
 import { useAuthorWriteRelays } from "./useProfileNotes";
-import { isNewerEvent, isTrustedPinList, pinnedIdsFromTags } from "./pinList";
+import { isTrustedList } from "@/lib/nostr/trustedList";
+import { isNewerEvent } from "@/lib/nostr/replaceable";
+import { PIN_LIST_KIND, pinnedIdsFromTags } from "./pinList";
 
 /**
  * Hook to fetch and resolve pinned notes for a profile.
@@ -66,7 +68,7 @@ export function usePinnedNotes(pubkey: string) {
       onEvent: (event: NostrEvent) => {
         // Signed by the author and not dated far ahead: a forged future copy
         // from any relay the author lists would otherwise hide the real one.
-        if (!isTrustedPinList(event, pubkey)) return;
+        if (!isTrustedList(event, PIN_LIST_KIND, pubkey)) return;
         // Only accept newer replaceable events
         if (latest.current && !isNewerEvent(event, latest.current)) return;
         latest.current = event;

@@ -19,6 +19,8 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "tools/**/*.test.mjs"],
+    // Vitest empties stylesheets, also with `?raw`; themeContrast.test.ts reads these
+    css: { include: [/codeColors\.css/, /src\/index\.css\?/, /tailwindcss\/theme\.css\?/] },
     coverage: {
       provider: "v8",
       include: ["src/**"],

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA } from "../helpers/testUsers.js";
+import { LUNA, MARCUS } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { config } from "../../src/config.js";
@@ -127,6 +127,51 @@ describe("spaces routes", () => {
       expect(response.json().code).toBe("SPACE_EXISTS");
       const [row] = await db.select().from(spaces).where(eq(spaces.id, "native-group-taken"));
       expect(row).toBeUndefined();
+    });
+
+    it("does not give the id of a deleted space out again", async () => {
+      const create = (pubkey: string) =>
+        server.inject({
+          method: "POST",
+          url: "/spaces",
+          headers: { "x-auth-pubkey": pubkey },
+          payload: { id: "deleted-once", name: "Again", hostRelay: "wss://relay.test.com" },
+        });
+      expect((await create(LUNA.pubkey)).statusCode).toBe(200);
+      const gone = await server.inject({
+        method: "DELETE",
+        url: "/spaces/deleted-once",
+        headers: { "x-auth-pubkey": LUNA.pubkey },
+      });
+      expect(gone.statusCode).toBe(200);
+      for (const who of [MARCUS, LUNA]) {
+        const response = await create(who.pubkey);
+        expect(response.statusCode).toBe(403);
+        expect(response.json().code).toBe("SPACE_EXISTS");
+      }
+      expect(await db.select().from(spaces).where(eq(spaces.id, "deleted-once"))).toEqual([]);
+    });
+
+    it("refuses an id a deleted group had or stored events still name", async () => {
+      await db.execute(sql`INSERT INTO relay.retired_groups (group_id) VALUES ('native-group-gone') ON CONFLICT DO NOTHING`);
+      await db.execute(sql`
+        INSERT INTO relay.events (id, pubkey, created_at, kind, sig, h_tag, h_tags)
+        VALUES ('names-a-used-id', ${MARCUS.pubkey}, 1, 9, '', 'other-space', ARRAY['other-space', 'named-by-an-event'])`);
+      try {
+        for (const id of ["native-group-gone", "named-by-an-event"]) {
+          const response = await server.inject({
+            method: "POST",
+            url: "/spaces",
+            headers: { "x-auth-pubkey": LUNA.pubkey },
+            payload: { id, name: "Mine now", hostRelay: "wss://relay.test.com" },
+          });
+          expect(response.statusCode, id).toBe(403);
+          expect(response.json().code, id).toBe("SPACE_EXISTS");
+        }
+      } finally {
+        await db.execute(sql`DELETE FROM relay.events WHERE id = 'names-a-used-id'`);
+        await db.execute(sql`DELETE FROM relay.retired_groups`);
+      }
     });
 
     it("answers 503 (not 'already exists') when the relay group lookup fails", async () => {

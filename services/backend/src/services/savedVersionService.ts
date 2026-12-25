@@ -161,6 +161,21 @@ export const savedVersionService = {
     return row ? toApiRow(row) : null;
   },
 
+  /** The release itself is gone: every fan's row for it goes, or, when it was
+   *  published again after `upTo`, only the rows that know no newer version. */
+  async releaseDeleted(addressableId: string, upTo?: number): Promise<void> {
+    await db
+      .delete(savedAlbumVersions)
+      .where(
+        and(
+          eq(savedAlbumVersions.addressableId, addressableId),
+          upTo === undefined
+            ? undefined
+            : sql`GREATEST(${savedAlbumVersions.savedCreatedAt}, COALESCE(${savedAlbumVersions.latestCreatedAt}, 0)) <= ${upTo}`,
+        ),
+      );
+  },
+
   async forget(pubkey: string, addressableIds: string[]): Promise<void> {
     if (addressableIds.length === 0) return;
     await db

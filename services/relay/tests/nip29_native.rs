@@ -698,6 +698,34 @@ async fn create_group_rejects_takeover_of_existing_group() {
     assert!(ok, "creating a NEW group must still work");
 }
 
+/// The id of a deleted space is not given to a group, and neither is one that
+/// stored events name: an id stands for one group and its history.
+#[tokio::test]
+async fn create_group_rejects_an_id_that_was_used_before() {
+    let pool = pool_or_skip!();
+    let (state, tx) = make_app_state(pool.clone());
+    let (alice, bob) = (TestIdentity::from_seed(34), TestIdentity::from_seed(35));
+    sqlx::query("INSERT INTO app.retired_space_ids (space_id) VALUES ('deleted-space')").execute(&pool).await.unwrap();
+    let elsewhere = sign_event(&alice, 9, vec![vec!["h".into(), "x".into()], vec!["h".into(), "still-named".into()]], "", 1);
+    assert!(state.pool.store_event(&elsewhere).await.unwrap());
+
+    for id in ["deleted-space", "still-named"] {
+        let create = create_group_event(&bob, id, "Again");
+        let (ok, msg) = parse_ok(&send_event(&state, &tx, &create).await);
+        assert!(!ok && msg.contains("used before"), "{id}: got ok={ok} msg={msg}");
+        assert!(!state.pool.group_exists(id).await.unwrap());
+        assert!(state.pool.get_event_by_id(&create.id).await.unwrap().is_none());
+    }
+
+    // A backend from before that table: the rest is still checked.
+    sqlx::query("ALTER TABLE app.retired_space_ids RENAME TO retired_space_ids_away").execute(&pool).await.unwrap();
+    let unused = parse_ok(&send_event(&state, &tx, &create_group_event(&bob, "never-used", "New")).await);
+    let named = parse_ok(&send_event(&state, &tx, &create_group_event(&bob, "still-named", "Again, again")).await);
+    sqlx::query("ALTER TABLE app.retired_space_ids_away RENAME TO retired_space_ids").execute(&pool).await.unwrap();
+    assert!(unused.0, "{}", unused.1);
+    assert!(!named.0);
+}
+
 /// A group id the relay knows only as an admin-less row in `relay.groups`
 /// (the shape the test helper `insert_space` seeds for mirrors) is not
 /// claimable either.

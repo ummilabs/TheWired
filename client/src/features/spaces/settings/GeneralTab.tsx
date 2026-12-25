@@ -7,10 +7,9 @@ import { updateSpace } from "../../../store/slices/spacesSlice";
 import { updateSpaceInStore } from "../../../lib/db/spaceStore";
 import { useAutoResize } from "../../../hooks/useAutoResize";
 import { getSpace, updateSpaceApi } from "../../../lib/api/spaces";
-import { signAndPublish } from "../../../lib/nostr/publish";
 import { buildEditGroupMetadata } from "../../../lib/nostr/eventBuilder";
 import { isBackendBacked, isNip29Native } from "../spaceType";
-import { resolveRelaySet } from "../relaySet";
+import { publishToHost } from "../publishToHost";
 import {
   getDiscoverCategories,
   submitListingRequest,
@@ -78,13 +77,13 @@ export function GeneralTab({ spaceId }: GeneralTabProps) {
         if (!myPubkey || !space!.adminPubkeys.includes(myPubkey)) {
           throw new Error("Only the group's admins can edit it.");
         }
-        await signAndPublish(
+        await publishToHost(
           buildEditGroupMetadata(myPubkey, space!.id, {
             name: updated.name,
             about: updated.about,
             picture: updated.picture,
           }),
-          resolveRelaySet(space!),
+          space!,
         );
       }
     } catch (err) {
@@ -273,7 +272,7 @@ function DiscoverySection({ spaceId }: { spaceId: string }) {
           <div>
             <p className="text-xs font-medium text-green-300">Listed on Discover</p>
             {currentCategory && (
-              <p className="text-[11px] text-green-400/70 mt-0.5">
+              <p className="text-[11px] text-green-400/70 light:text-green-400 mt-0.5">
                 Category: {categories.find((c) => c.slug === currentCategory)?.name ?? currentCategory}
               </p>
             )}
@@ -287,7 +286,7 @@ function DiscoverySection({ spaceId }: { spaceId: string }) {
           <Clock size={14} className="text-yellow-400 shrink-0" />
           <div>
             <p className="text-xs font-medium text-yellow-300">Listing request pending</p>
-            <p className="text-[11px] text-yellow-400/70 mt-0.5">
+            <p className="text-[11px] text-yellow-400/70 light:text-yellow-400 mt-0.5">
               Your request is being reviewed. Spaces with 20+ members are auto-approved.
             </p>
           </div>

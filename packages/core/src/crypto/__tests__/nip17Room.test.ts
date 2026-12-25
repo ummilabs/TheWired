@@ -73,6 +73,21 @@ describe("createGroupMessageWraps", () => {
     expect(dm.rumorId).toBe(result.rumorId);
     expect(subjectOf(dm)).toBe("Trio");
     expect(isGroupDM(dm)).toBe(true);
+    // The sender keeps its own copy under the time everyone else reads.
+    expect(result.createdAt).toBe(dm.createdAt);
+  });
+
+  it("takes the rumor's time from the caller, like a 1:1 rumor", async () => {
+    const [alice, bob, carol] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const result = await createGroupMessageWraps(
+      { myPubkey: alice.pubkey, signer: alice.signer },
+      "fixed",
+      [alice.pubkey, bob.pubkey, carol.pubkey],
+      { createdAt: 1_700_000_000 },
+    );
+    const dm = await unwrapGiftWrap(bob.signer, result.wraps.find((w) => w.to === bob.pubkey)!.wrap);
+    expect(dm.createdAt).toBe(1_700_000_000);
+    expect(result.createdAt).toBe(1_700_000_000);
   });
 });
 

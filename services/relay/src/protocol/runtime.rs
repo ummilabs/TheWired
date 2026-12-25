@@ -4,6 +4,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+use crate::nostr::nip29::intake::GroupTurns;
+use crate::nostr::space_nudge::PassedNudges;
 use crate::protocol::rate_limit::PubkeyLimiter;
 
 /// While the relay is full it says so once per this interval, not per refusal.
@@ -13,6 +15,10 @@ const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
 pub struct Runtime {
     /// Events taken from each pubkey, over all its connections.
     pub pubkey_rate: Mutex<PubkeyLimiter>,
+    /// Taken for the handling of each group management event.
+    pub group_turns: GroupTurns,
+    /// The backend's nudges that went out in the last minute.
+    pub nudges: PassedNudges,
     /// Turns true once, when the relay is stopping: every connection then
     /// says goodbye and ends.
     pub stopping: watch::Sender<bool>,
@@ -23,6 +29,8 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             pubkey_rate: Mutex::default(),
+            group_turns: GroupTurns::default(),
+            nudges: PassedNudges::default(),
             stopping: watch::Sender::new(false),
             refusal_logged_at: Mutex::default(),
         }
