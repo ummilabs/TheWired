@@ -14,7 +14,7 @@
  *   relayBootstrap.ts  kind:10002 and kind:10050 bootstraps
  *   spaces.ts          joined spaces: cache, backend recovery, reconcile
  *   music.ts           music from IndexedDB, music subscriptions
- *   giftWrapSub.ts     kind:1059 inbox subscription     followers.ts  follower subscription
+ *   giftWrapSub.ts     kind:1059 inbox subscriptions    followers.ts  follower subscription
  *
  * Import from this file, not from `./login/*`.
  */

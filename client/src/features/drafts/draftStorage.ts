@@ -8,6 +8,7 @@ import {
   isEmptyDraft,
   isForgotten,
   onDraftChange,
+  placeOfSaved,
   putDraft,
   putDraftInFront,
   unsentAt,
@@ -126,8 +127,8 @@ async function loadDrafts(account: string): Promise<void> {
     }
     for (const { key, data } of rows) {
       const draft = draftIn(data);
-      if (isForgotten(key)) changed(key);
-      else if (!isEmptyDraft(draft)) putDraftInFront(key, draft);
+      if (isForgotten(key) || placeOfSaved(key) !== key) changed(key);
+      if (!isForgotten(key) && !isEmptyDraft(draft)) putDraftInFront(placeOfSaved(key), draft);
     }
   } catch {
     // Unreadable: drafts of this run still work, from memory.

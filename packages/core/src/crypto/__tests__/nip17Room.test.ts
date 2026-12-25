@@ -3,11 +3,13 @@ import {
   roomKeyFromParticipants,
   buildGroupRumor,
   createGroupMessageWraps,
+  newRoomId,
   participantsOf,
   isGroupDM,
   roomIdOf,
   subjectOf,
 } from "../nip17Room";
+import { schnorr } from "@noble/curves/secp256k1";
 import { isQuietWrap, unwrapGiftWrap } from "../giftWrap";
 import { controlRumorTags, receiptRumorTags } from "../../nostr/dmWire";
 import { DM_KINDS } from "@ishtarservices/shared-types";
@@ -19,6 +21,17 @@ describe("roomKeyFromParticipants", () => {
     expect(roomKeyFromParticipants(["a", "b", "c"])).toBe(
       roomKeyFromParticipants(["c", "b", "a"]),
     );
+  });
+});
+
+describe("newRoomId", () => {
+  it("is 64 hex characters that are nobody's key", () => {
+    const ids = Array.from({ length: 40 }, newRoomId);
+    expect(new Set(ids).size).toBe(40);
+    for (const id of ids) {
+      expect(id).toMatch(/^[0-9a-f]{64}$/);
+      expect(() => schnorr.utils.lift_x(BigInt(`0x${id}`))).toThrow();
+    }
   });
 });
 
@@ -88,6 +101,38 @@ describe("createGroupMessageWraps", () => {
     const dm = await unwrapGiftWrap(bob.signer, result.wraps.find((w) => w.to === bob.pubkey)!.wrap);
     expect(dm.createdAt).toBe(1_700_000_000);
     expect(result.createdAt).toBe(1_700_000_000);
+  });
+});
+
+describe("a room with a name nobody can hold a key for", () => {
+  /** 64 hex characters, but no point on the curve has this x (BIP-340's test vectors). */
+  const NO_KEY = "eefdea4cdb677750a420fee807eacf21eb9898ae79b9768766e4faa04a2d4a34";
+
+  it("reaches everybody else, and still names it", async () => {
+    const [alice, bob, carol] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const { wraps } = await createGroupMessageWraps(
+      { myPubkey: alice.pubkey, signer: alice.signer },
+      "hi",
+      [bob.pubkey, NO_KEY, "not even hex", carol.pubkey],
+    );
+    expect(wraps.map((w) => w.to)).toEqual([bob.pubkey, carol.pubkey, alice.pubkey]);
+    // The list of people says which conversation this is: it stays whole.
+    const dm = await unwrapGiftWrap(carol.signer, wraps[1].wrap);
+    expect(participantsOf(dm)).toEqual([alice.pubkey, bob.pubkey, NO_KEY, "not even hex", carol.pubkey]);
+  });
+
+  it("a signer that fails is an error, not somebody to leave out", async () => {
+    const [alice, bob, carol] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const signer = {
+      ...alice.signer,
+      nip44Encrypt: async (peer: string, text: string) => {
+        if (peer === carol.pubkey) throw new Error("signer timed out");
+        return alice.signer.nip44Encrypt(peer, text);
+      },
+    };
+    await expect(
+      createGroupMessageWraps({ myPubkey: alice.pubkey, signer }, "hi", [bob.pubkey, carol.pubkey]),
+    ).rejects.toThrow("signer timed out");
   });
 });
 

@@ -33,6 +33,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { Avatar } from "../../components/ui/Avatar";
 import { MediaLightbox } from "../../components/ui/MediaLightbox";
 import { Spinner } from "../../components/ui/Spinner";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { useProfile } from "./useProfile";
 import { Nip05Handle } from "./Nip05Handle";
 import { initialProfileTab } from "./profileSection";
@@ -353,7 +354,10 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
           {!isMe && (
             <div className="flex items-center gap-2 pb-1">
               <button
-                onClick={() => navigate(`/dm/${pubkey}`)}
+                onClick={() => {
+                  notePerson(pubkey);
+                  navigate(`/dm/${pubkey}`);
+                }}
                 className="flex items-center gap-1.5 rounded-lg bg-surface-hover px-4 py-2 text-sm font-medium text-heading hover:bg-surface-hover transition-colors"
               >
                 <MessageCircle size={14} />

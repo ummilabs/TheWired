@@ -8,6 +8,7 @@ import { Spinner } from "../../components/ui/Spinner";
 import { Avatar } from "../../components/ui/Avatar";
 import { createInvite } from "../../lib/api/invites";
 import { publicWebUrl } from "../../lib/publicLinks";
+import { notePerson } from "../../lib/nostr/dmPlacement";
 import { sendDM } from "../dm/dmService";
 import { useUserSearch } from "../search/useUserSearch";
 import { useProfile } from "../profile/useProfile";
@@ -224,6 +225,7 @@ function InviteGenerateModalInner({
   const handleSendDM = useCallback(async () => {
     if (!state.code || !state.dmTarget.trim()) return;
     dispatch({ type: "DM_START" });
+    notePerson(state.dmTarget);
     try {
       await sendDM(
         state.dmTarget.trim(),

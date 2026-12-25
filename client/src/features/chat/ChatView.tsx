@@ -9,6 +9,7 @@ import { useChat } from "./useChat";
 import { VirtualMessageList, type VirtualMessageListHandle } from "../../components/virtual/VirtualMessageList";
 import { useUnreadDividerFade } from "../../components/chat/useUnreadDividerFade";
 import { useFileUpload } from "../../hooks/useFileUpload";
+import { useJumpHighlight } from "../../hooks/useJumpHighlight";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
 import { useRetainedState } from "../../hooks/useRetainedState";
 import { Spinner } from "../../components/ui/Spinner";
@@ -180,7 +181,7 @@ export function ChatView() {
   }, []);
 
   // Reply jump navigation state
-  const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
+  const [highlightedEventId, highlight] = useJumpHighlight();
   const [jumpBackEventId, setJumpBackEventId] = useState<string | null>(null);
 
   const scrollToMessage = useCallback((targetEventId: string, sourceEventId?: string) => {
@@ -192,17 +193,15 @@ export function ChatView() {
       setJumpBackEventId(sourceEventId);
     }
 
-    setHighlightedEventId(targetEventId);
-    setTimeout(() => setHighlightedEventId(null), 1500);
-  }, []);
+    highlight(targetEventId);
+  }, [highlight]);
 
   const handleJumpBack = useCallback(() => {
     if (!jumpBackEventId) return;
     if (!listRef.current?.scrollToKey(jumpBackEventId)) return;
-    setHighlightedEventId(jumpBackEventId);
-    setTimeout(() => setHighlightedEventId(null), 1500);
+    highlight(jumpBackEventId);
     setJumpBackEventId(null);
-  }, [jumpBackEventId]);
+  }, [jumpBackEventId, highlight]);
 
   // Find the index of the first unread message (for divider placement)
   const unreadStartIndex = dividerTimestamp !== undefined

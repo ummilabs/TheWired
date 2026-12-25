@@ -7,7 +7,7 @@ import {
   type StampMap,
 } from "@ishtarservices/core";
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
-import { pruneExpiredDMs } from "./dmSlice";
+import { moveDMs, pruneExpiredDMs } from "./dmSlice";
 
 // ── Types ───────────────────────────────────────────────────────
 
@@ -872,6 +872,11 @@ export const notificationSlice = createSlice({
     builder.addCase(pruneExpiredDMs, (state, { payload: { now } }) => {
       const stays = (n: InAppNotification) => (n.expiresAt ?? Infinity) > now;
       if (!state.notifications.every(stays)) state.notifications = state.notifications.filter(stays);
+    });
+    // The entry of a message leads to where the message is.
+    builder.addCase(moveDMs, (state, { payload: { to, messages } }) => {
+      const ids = new Set(messages.map((m) => `dm-${m.rumorId}`));
+      for (const n of state.notifications) if (ids.has(n.id)) n.contextId = to;
     });
   },
 });

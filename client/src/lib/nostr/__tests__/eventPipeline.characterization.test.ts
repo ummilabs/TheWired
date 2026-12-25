@@ -80,9 +80,6 @@ vi.mock("@/features/music/savedVersionSync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/savedVersionSync")>()),
   notifyMusicUpdate: (addr: string) => h.call("notifyMusicUpdate", addr),
 }));
-vi.mock("@/lib/nostr/friendRequest", () => ({
-  acceptFriendRequestAction: async (pk: string) => h.call("acceptFriendRequestAction", pk),
-}));
 vi.mock("@/lib/nostr/follow", () => ({
   followUser: async (pk: string) => h.call("followUser", pk),
   unfollowUser: async () => {},
@@ -104,6 +101,7 @@ import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice"
 import { setSpaces, setChannels, setActiveSpace } from "@/store/slices/spacesSlice";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
 import { setActiveConversation } from "@/store/slices/dmSlice";
+import { resetPlacement } from "../dmPlacement";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -198,6 +196,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW_MS);
   store.dispatch(resetAll());
+  resetPlacement();
   store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
   h.native.group = h.native.layout = h.native.relaySet = false;
   h.unwrap = async () => {
@@ -1328,8 +1327,13 @@ describe("gift wraps", () => {
   });
 
   it("a room message is announced for its room, not for the sender's own chat", async () => {
-    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", "room-1"]] });
-    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
+    const ROOM = hex64(0x700);
+    store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
+    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", ROOM]] });
+    // It opens the room, so it waits until the backlog has been read.
+    expect(store.getState().notifications.notifications).toEqual([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: ROOM, actorPubkey: PARTNER }]);
   });
 
   it("an edit is passed on with the time it was written, not the time it arrived", async () => {
@@ -1346,6 +1350,7 @@ describe("gift wraps", () => {
 
   it("our own echo and a garbage sender raise nothing; a muted sender is dropped", async () => {
     const hs = harness();
+    store.dispatch(setFollowList({ follows: [PARTNER], createdAt: 5 }));
     const own = await open(hs, { kind: 14, sender: ME, content: "mine", tags: [["p", PARTNER]] });
     const garbage = await open(hs, { kind: 14, sender: "not-a-pubkey", content: "x" });
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: PARTNER }], createdAt: 5 }));
@@ -1375,20 +1380,15 @@ describe("gift wraps", () => {
       {
         "accept": [
           "unwrapGiftWrap("event:#9002", {"now":1767225540})",
-          "dispatch friendRequests/addProcessedWrapId "#9002"",
-          "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","direction":"outgoing","wrapId":"#9002","createdAt":1767225540}",
-          "dispatch identity/addKnownFollower "#beef"",
-          "followUser("#beef")",
-          "dispatch notifications/addNotification {"id":"friend-accept-#18002","type":"friend_request","title":"Friend request accepted","body":"","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-accept:#beef","read":true,"silent":true,"toastShown":true}",
+          "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","rumorId":"#18002","createdAt":1767225540,"wrapId":"#9002","direction":"outgoing"}",
         ],
         "remove": [
           "unwrapGiftWrap("event:#9003", {"now":1767225540})",
-          "dispatch friendRequests/addProcessedWrapId "#9003"",
-          "dispatch friendRequests/applyRemoveWrap {"pubkey":"#beef","createdAt":1767225540}",
+          "dispatch friendRequests/applyRemoveWrap {"pubkey":"#beef","rumorId":"#18003","createdAt":1767225540,"wrapId":"#9003"}",
         ],
         "request": [
           "unwrapGiftWrap("event:#9001", {"now":1767225540})",
-          "dispatch friendRequests/addFriendRequest {"id":"#9001","pubkey":"#beef","message":"be my friend","createdAt":1767225540,"status":"pending","direction":"incoming"}",
+          "dispatch friendRequests/addFriendRequest {"pubkey":"#beef","rumorId":"#18001","createdAt":1767225540,"id":"#9001","message":"be my friend","status":"pending","direction":"incoming"}",
           "dispatch notifications/addNotification {"id":"friend-req-#18001","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-req:#beef","actionType":"accept_friend","actionTarget":"#beef"}",
         ],
       }

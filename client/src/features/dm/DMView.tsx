@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { DMConversation } from "./DMConversation";
 import { NewDMModal } from "./NewDMModal";
@@ -13,22 +13,33 @@ export function DMView() {
   const activeConversation = useAppSelector((s) => s.dm.activeConversation);
   const [showNewDM, setShowNewDM] = useState(false);
 
-  // Use route param if available, fallback to redux state
-  const activePubkey = routePubkey || activeConversation;
+  // The store knows first: an open room can get another id, and the address
+  // follows then.
+  const activePubkey = activeConversation || routePubkey;
+  const kind = useAppSelector((s) => {
+    const contact = s.dm.contacts.find((c) => c.pubkey === routePubkey);
+    return contact && (contact.isRoom ? "room" : "person");
+  });
 
-  // Keep Redux activeConversation in sync with route param so that
-  // dmSlice unread checks work correctly when navigating via URL
+  const shown = useRef<{ id?: string; kind?: string }>({});
   useEffect(() => {
-    if (routePubkey && routePubkey !== activeConversation) {
-      dispatch(setActiveConversation(routePubkey));
+    const before = shown.current;
+    shown.current = { id: routePubkey, kind };
+    if (routePubkey !== before.id) {
+      // A link, a click or Back: the address says what is open.
+      if (routePubkey) dispatch(setActiveConversation(routePubkey));
+    } else if (before.kind && before.kind !== kind && activeConversation !== routePubkey) {
+      // The conversation was deleted, or the room has another id now.
+      navigate(activeConversation ? `/dm/${activeConversation}` : "/dm", { replace: true });
     }
-  }, [routePubkey, activeConversation, dispatch]);
+  }, [routePubkey, kind, activeConversation, dispatch, navigate]);
 
   // Clear activeConversation when leaving the DM view entirely.
   // Without this, new messages from this person raise no notification: the
   // conversation still counts as the one being viewed.
   useEffect(() => {
     return () => {
+      shown.current = {};
       dispatch(setActiveConversation(null));
     };
   }, [dispatch]);

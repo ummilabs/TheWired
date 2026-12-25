@@ -3,6 +3,7 @@ import { EVENT_KINDS } from "../../../types/nostr";
 import { clearPendingDeletion } from "../../../store/slices/eventsSlice";
 import { isValidEventStructure } from "../validation";
 import { addEvent, hideMessage, trackDeletedNote } from "../../../store/slices/eventsSlice";
+import { isWrapDone } from "../../../store/slices/dmSlice";
 import { incrementEventCount } from "../../../store/slices/relaysSlice";
 import { evaluateNotification } from "../notificationEvaluator";
 import { createLogger, shortKey, shortRelay } from "../../debug/logger";
@@ -103,6 +104,8 @@ export function createIngest(
       if ((await checking.get(event.id)) === false) return processIncomingEvent(event, relayUrl);
       return true;
     }
+    // Dealt with before the last restart: the signer need not open it again.
+    if (event.kind === EVENT_KINDS.GIFT_WRAP && isWrapDone(getState().dm, event.id)) return true;
     dedup.markSeen(event.id);
 
     // Step 3: Signature verification (Web Worker, async)

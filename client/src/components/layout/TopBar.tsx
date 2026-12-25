@@ -25,6 +25,7 @@ import { ThemeQuickPicker } from "./ThemeQuickPicker";
 import { useAppSelector } from "../../store/hooks";
 import { useNavigationHistory } from "../../hooks/useNavigationHistory";
 import { useProfile } from "../../features/profile/useProfile";
+import { roomTitle } from "../../store/slices/dmSlice";
 import { useRightPanelContext } from "./useRightPanelContext";
 import { channelDisplayName } from "../../features/spaces/channelKinds";
 import type { MusicView } from "../../types/music";
@@ -117,6 +118,10 @@ function TopBarInner({
     musicDetailId ? s.music.playlists[musicDetailId]?.title : undefined,
   );
   const dmPubkey = useAppSelector((s) => s.dm.activeConversation);
+  const dmRoomTitle = useAppSelector((s) => {
+    const room = s.dm.contacts.find((c) => c.isRoom && c.pubkey === s.dm.activeConversation);
+    return room && roomTitle(room);
+  });
 
   // Profile lookups — hooks are called unconditionally, pass null when not needed
   const profileMatch = location.pathname.match(/^\/profile\/([0-9a-f]+)$/);
@@ -125,8 +130,10 @@ function TopBarInner({
     musicView === "artist-detail" ? musicDetailId : null;
 
   const { profile: viewedProfile } = useProfile(profilePubkey);
-  const { profile: dmProfile } = useProfile(dmPubkey);
+  const { profile: dmProfile } = useProfile(dmRoomTitle ? null : dmPubkey);
   const { profile: artistProfile } = useProfile(artistPubkey);
+
+  const dmTitle = dmRoomTitle || (dmPubkey && (dmProfile?.display_name || dmProfile?.name)) || "Messages";
 
   // Compute context-aware location info
   const loc = getLocationInfo();
@@ -149,11 +156,7 @@ function TopBarInner({
     // A DM opened by link or from a profile shows the conversation whatever
     // the sidebar is on; name it, rather than the space left behind.
     if (location.pathname.startsWith("/dm")) {
-      return {
-        icon: <MessageCircle size={16} />,
-        title:
-          (dmPubkey && (dmProfile?.display_name || dmProfile?.name)) || "Messages",
-      };
+      return { icon: <MessageCircle size={16} />, title: dmTitle };
     }
     if (profilePubkey) {
       return {
@@ -213,14 +216,7 @@ function TopBarInner({
     }
 
     if (sidebarMode === "messages") {
-      if (dmPubkey && dmProfile) {
-        return {
-          icon: <MessageCircle size={16} />,
-          title:
-            dmProfile.display_name || dmProfile.name || "Messages",
-        };
-      }
-      return { icon: <MessageCircle size={16} />, title: "Messages" };
+      return { icon: <MessageCircle size={16} />, title: dmTitle };
     }
 
     return { icon: <LayoutGrid size={16} />, title: "The Wired" };

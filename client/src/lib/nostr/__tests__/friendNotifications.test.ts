@@ -9,7 +9,6 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 const unwrap = vi.hoisted(() => vi.fn());
 vi.mock("../giftWrap", () => ({ unwrapGiftWrap: (...a: unknown[]) => unwrap(...a) }));
 vi.mock("../follow", () => ({ followUser: vi.fn(async () => {}), unfollowUser: vi.fn(async () => {}) }));
-vi.mock("../friendRequest", () => ({ acceptFriendRequestAction: vi.fn(async () => {}) }));
 vi.mock("@/features/notifications/osNotify", () => ({ showOsNotification: vi.fn() }));
 
 import { store, resetAll } from "@/store";
@@ -39,7 +38,7 @@ async function arrive(type: string, rumorId: string, opts: { at?: number; from?:
     sender: opts.from ?? PEER,
     content: opts.text ?? "",
     kind: 14,
-    tags: [["p", ME], ["type", type]],
+    tags: [["p", opts.from === ME ? PEER : ME], ["type", type]],
     wrapId,
     rumorId,
     createdAt: opts.at ?? NOW,
@@ -131,6 +130,7 @@ describe("a friend request in the bell", () => {
 
 describe("the answer to my request in the bell", () => {
   it("is announced once, and stays dismissed when a relay sends it again", async () => {
+    await request("mine", { from: ME, at: NOW - 60 });
     await accept("a1");
     expect(bell()).toHaveLength(1);
     expect(attentionOf(bell()).count).toBe(1);
@@ -141,6 +141,7 @@ describe("the answer to my request in the bell", () => {
   });
 
   it("from long ago (a new device reading the history) is listed as read", async () => {
+    await request("mine", { from: ME, at: NOW - 30 * DAY });
     await accept("a1", { at: NOW - 29 * DAY });
     expect(bell()).toHaveLength(1);
     expect(bell()[0]).toMatchObject({ read: true, silent: true });

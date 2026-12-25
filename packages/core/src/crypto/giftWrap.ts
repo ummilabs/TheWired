@@ -251,6 +251,10 @@ export async function buildRumor(
   return { ...rumor, id: getEventId(rumor) };
 }
 
+function assertSealedBy(pubkey: string, rumor: Rumor): void {
+  if (pubkey !== rumor.pubkey) throw new Error("This message was written by another account");
+}
+
 /** Seal the rumor to `sealTo` with the user's key, then wrap the seal to
  *  `wrapTo` with a fresh ephemeral key. The recipient wrap uses
  *  sealTo = wrapTo = recipient; the self wrap uses sealTo = wrapTo = self. */
@@ -261,6 +265,9 @@ async function sealAndWrap(
   wrapTo: string,
   opts?: WrapOptions,
 ): Promise<NostrEvent> {
+  // Only its author seals a rumor: receivers refuse any other seal. Looked at
+  // again below, since a signer can change accounts on its own.
+  assertSealedBy(ctx.myPubkey, rumor);
   // Encrypt rumor and create seal (kind:13) with the user's key
   const encryptedRumor = await ctx.signer.nip44Encrypt(sealTo, JSON.stringify(rumor));
 
@@ -274,6 +281,7 @@ async function sealAndWrap(
     content: encryptedRumor,
   };
   const seal = await ctx.signer.signEvent(sealUnsigned);
+  assertSealedBy(seal.pubkey, rumor);
 
   // Ephemeral keypair → encrypt seal → sign gift wrap (kind:1059)
   const ephemeralSk = generateSecretKey();

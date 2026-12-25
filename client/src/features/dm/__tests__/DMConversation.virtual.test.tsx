@@ -227,6 +227,37 @@ describe("DMConversation (virtualized)", () => {
       expect(container.querySelector('[data-wrap-id="w-2"]')!.className).not.toContain("animate-highlight-flash");
     });
 
+    it("a second jump flashes for its whole time, however soon it follows the first", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { container } = renderDM([0, 1, 2, 3].map((n) => message(n)));
+      await virtualListSettled();
+      const flashing = () =>
+        [...container.querySelectorAll(".animate-highlight-flash")].map((el) => el.getAttribute("data-wrap-id"));
+
+      fireEvent.click(screen.getByRole("button", { name: "jump from w-3" }));
+      act(() => void vi.advanceTimersByTime(1_000));
+      fireEvent.click(screen.getByRole("button", { name: "Jump back" }));
+      act(() => void vi.advanceTimersByTime(1_000)); // the first jump's time is up
+      expect(flashing()).toEqual(["w-3"]);
+
+      fireEvent.click(screen.getByTitle("Search conversation"));
+      act(() => fixture.searchJump!({ wrapId: "w-1" }));
+      act(() => void vi.advanceTimersByTime(1_000)); // and the second one's
+      expect(flashing()).toEqual(["w-1"]);
+      act(() => void vi.advanceTimersByTime(600));
+      expect(flashing()).toEqual([]);
+    });
+
+    it("leaves no timer behind when the view goes away during a flash", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { unmount } = renderDM([0, 1, 2, 3].map((n) => message(n)));
+      await virtualListSettled();
+      fireEvent.click(screen.getByRole("button", { name: "jump from w-3" }));
+      act(() => void vi.advanceTimersByTime(1_000)); // the list's own timers are done
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it("a search result jumps to its message and flashes it; an unknown one does nothing", async () => {
       const { container } = renderDM([0, 1, 2, 3].map((n) => message(n)));
       await virtualListSettled();

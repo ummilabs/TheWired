@@ -1,4 +1,4 @@
-import { createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
+import { createSelector, createSlice, original, type PayloadAction } from "@reduxjs/toolkit";
 import { summarizeContent } from "../../lib/content/contentPreview";
 import { login } from "./identitySlice";
 import {
@@ -7,7 +7,13 @@ import {
   setDMFlag as coreSetDMFlag,
   setDMExpireAfter as coreSetDMExpireAfter,
   isDMFlagSet,
+  fitRoom,
+  roomAfter,
+  sortDate,
+  CLOCK_SLACK_SEC,
   MUTED_FOREVER,
+  type DMRoom,
+  type DMRoomMessage,
 } from "@ishtarservices/core";
 import type {
   DMExpireAfter,
@@ -38,7 +44,16 @@ export interface DMMessage {
   id: string;
   senderPubkey: string;
   content: string;
+  /** The date it is sorted by: when it was sent, or when it arrived if its own
+   *  date was too far ahead (core's `sortDate`). */
   createdAt: number;
+  /** The date it came with, where that is not `createdAt`. */
+  sentAt?: number;
+  /** The room this message may belong to (core's `DMPlace.claims`): it named
+   *  that room, although nobody in there had named its sender. It moves there
+   *  when somebody does. On one of mine that is addressed to a room's id and to
+   *  nobody else, it is that id. */
+  roomClaim?: string;
   wrapId: string;
   /** The rumor ID — used to reference this message for edits/deletes */
   rumorId?: string;
@@ -100,6 +115,8 @@ export const MAX_DM_REACTION_EMOJI = 16;
 const MAX_PENDING_DM_REACTION_TARGETS = 500;
 /** How far ahead of ours the clock of an honest sender may be, in seconds. */
 const CLOCK_SKEW_SEC = 60;
+/** Wraps with a shared-project key that are remembered. */
+const MAX_KEY_WRAPS = 200;
 /** Anchors with a parked edit/delete at once (oldest evicted). Exported for tests. */
 export const MAX_PENDING_DM_CONTROL_TARGETS = 500;
 /** People with a parked entry under one anchor: a room's size (oldest evicted).
@@ -125,18 +142,19 @@ interface PendingDMReaction {
 /** A conversation row. `pubkey` is the CONVERSATION ID: the peer's pubkey for
  *  1:1, the room id (`g` tag or sorted-participant key) for rooms — the field
  *  name is kept for persistence compatibility. */
-export interface DMContact {
+export interface DMContact extends Partial<DMRoom> {
   pubkey: string;
   lastMessageAt: number;
   lastMessagePreview: string;
   unreadCount: number;
-  /** NIP-17 room (3+ participants or an explicit `g` tag). */
+  /** A conversation of several people. What core's `DMRoom` holds is on the row
+   *  then, so the list of its people is saved together with its messages. */
   isRoom?: boolean;
-  /** Every participant including me (rooms only). */
-  participants?: string[];
-  /** Room title (`subject` tag; last one wins). */
-  subject?: string;
 }
+
+/** A row as it is saved. `people` is a room's list once more: an earlier
+ *  version, which somebody can go back to, writes its own to `participants`. */
+export type SavedDMContact = DMContact & { people?: string[] };
 
 /** Pin / archive / mute / disappearing timers — the v2 read-state record's
  *  flag maps (docs/DM_WIRE_CONTRACT.md §6), keyed by conversation id. */
@@ -155,6 +173,11 @@ function flagsToRecord(flags: DMFlags, lastRead: Record<string, number>): DMRead
 }
 function recordToFlags(rec: DMReadStateRecordV2): DMFlags {
   return { pinned: rec.pinned, archived: rec.archived, muted: rec.muted, expireAfter: rec.expireAfter, updatedAt: rec.updatedAt };
+}
+
+/** What a room is called. Its list holds everybody but me. */
+export function roomTitle({ subject, participants = [] }: Pick<DMContact, "subject" | "participants">): string {
+  return subject || `Room · ${participants.length + 1} people`;
 }
 
 /** Is a conversation currently pinned / archived / muted? */
@@ -183,6 +206,8 @@ interface DMState {
   processedWrapIds: string[];
   /** O(1) lookup mirror of processedWrapIds */
   processedWrapIdSet: Record<string, true>;
+  /** Those of them that brought a shared-project key. */
+  keyWrapIds: string[];
   /** Captured unread count when opening a conversation, for divider positioning */
   unreadDividers: Record<string, number>;
   /** Per-conversation timestamp of last read, synced to relays via NIP-78 */
@@ -208,6 +233,7 @@ const initialState: DMState = {
   activeConversation: null,
   processedWrapIds: [],
   processedWrapIdSet: {},
+  keyWrapIds: [],
   unreadDividers: {},
   lastReadTimestamps: {},
   mutationCounter: 0,
@@ -228,6 +254,15 @@ function truncatePreview(text: string, max = 50): string {
 function findAnchor(state: DMState, partnerPubkey: string, anchor: string): DMMessage | undefined {
   const msgs = state.messages[partnerPubkey];
   return msgs?.find((m) => m.rumorId === anchor) ?? msgs?.find((m) => m.wrapId === anchor);
+}
+
+/** A message by its wrap, in whatever conversation it is by now. */
+function findByWrap(state: DMState, wrapId: string): DMMessage | undefined {
+  // Looked for in the plain data: a draft of every message would be slow.
+  for (const [id, msgs] of Object.entries(original(state)!.messages)) {
+    const at = msgs.findIndex((m) => m.wrapId === wrapId);
+    if (at >= 0) return state.messages[id][at];
+  }
 }
 
 /** Is this somebody else's message, newer than the read cursor? */
@@ -295,6 +330,30 @@ function markWrapProcessed(state: DMState, wrapId: string): boolean {
   }
   return true;
 }
+
+/** Is it this computer's clock that is behind? It is when a message of mine is
+ *  here that was sent later than now. Then the dates of other people's messages
+ *  that are ahead are right as well. */
+export const isClockSlow = (messages: DMState["messages"], me: string | null, now: number): boolean =>
+  Object.values(messages).some((msgs) => msgs.some((m) => m.senderPubkey === me && m.createdAt > now + CLOCK_SLACK_SEC));
+
+/** The wraps of what we sent and do not know to have gone out. */
+const selectUnsettledWraps = createSelector(
+  (state: DMState) => state.messages,
+  (messages) =>
+    new Set(
+      Object.values(messages).flatMap((msgs) =>
+        msgs.flatMap((m) => [...(m.status && m.status !== "sent" ? [m.wrapId] : []), ...(m.unsent ?? []).map((c) => c.wrapId)]),
+      ),
+    ),
+);
+
+/** Nothing is left to do with this wrap, whoever sends it again. Two are opened
+ *  once more: one of ours while we do not know that it went out, since a relay
+ *  that gives it back has stored it, and one with a shared-project key, since
+ *  the key may have been lost here. */
+export const isWrapDone = (state: DMState, wrapId: string): boolean =>
+  !!state.processedWrapIdSet[wrapId] && !selectUnsettledWraps(state).has(wrapId) && !state.keyWrapIds.includes(wrapId);
 
 /** Is this change to a message seen for the first time? A relay that gives one
  *  of ours back has stored it, so it was sent: like a message (addDMMessage). */
@@ -393,6 +452,23 @@ function applyDMControl(msg: DMMessage, c: PendingDMControl): boolean {
   return true;
 }
 
+/** Reactions, edits and deletes that came before this message was in their
+ *  conversation: apply them now. Anchors are rumor ids; legacy senders anchored
+ *  an edit or a delete on the wrap id. */
+function applyWhatCameFirst(state: DMState, message: DMMessage): void {
+  const { rumorId, wrapId } = message;
+  if (rumorId && state.pendingReactions[rumorId]) {
+    for (const r of state.pendingReactions[rumorId]) applyDMReaction(message, r.emoji, r.reactor, r.remove);
+    delete state.pendingReactions[rumorId];
+  }
+  for (const anchor of rumorId ? [rumorId, wrapId] : [wrapId]) {
+    const parked = state.pendingControl[anchor];
+    if (!parked) continue;
+    for (const c of parked) applyDMControl(message, c);
+    delete state.pendingControl[anchor];
+  }
+}
+
 /** Keep the conversation-list preview in step with the latest visible message,
  *  and empty when there is none. Returns the conversation's row. */
 function refreshContactPreview(state: DMState, partnerPubkey: string): DMContact | undefined {
@@ -431,16 +507,33 @@ function handleDMReaction(
   }
 }
 
-/** Insert a message in sorted (ascending createdAt) order via binary search */
+/** Oldest first. Messages that arrived with a date too far ahead can share one:
+ *  then the date they came with decides. */
+function byDate(a: DMMessage, b: DMMessage): number {
+  return a.createdAt - b.createdAt || (a.sentAt ?? a.createdAt) - (b.sentAt ?? b.createdAt);
+}
+
+/** Insert a message where its date puts it, via binary search. Those of one
+ *  second stay in the order they came, but a reply never stands above what it
+ *  answers: a caption follows its file. */
 function insertSorted(arr: DMMessage[], msg: DMMessage): void {
   let lo = 0;
   let hi = arr.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (arr[mid].createdAt < msg.createdAt) lo = mid + 1;
+    if (byDate(arr[mid], msg) <= 0) lo = mid + 1;
     else hi = mid;
   }
+  for (let i = lo - 1; i >= 0 && byDate(arr[i], msg) === 0; i--) {
+    const answers = arr[i].replyToWrapId;
+    if (answers && (answers === msg.rumorId || answers === msg.wrapId)) lo = i;
+  }
   arr.splice(lo, 0, msg);
+}
+
+/** Keep on a room's row what a message in it says about the room. */
+function takeRoomMessage(contact: DMContact, msg: DMRoomMessage): void {
+  Object.assign(contact, roomAfter(contact.isRoom ? (contact as DMRoom) : undefined, msg), { isRoom: true });
 }
 
 /** Insert a contact in sorted (descending lastMessageAt) order */
@@ -465,11 +558,11 @@ export const dmSlice = createSlice({
         partnerPubkey: string;
         message: DMMessage;
         myPubkey: string;
-              /** Room metadata when the rumor p-tags 3+ participants / carries `g`. */
-        room?: { participants: string[]; subject?: string };
+        /** What a message in a room says about it: whom it names, its title. */
+        room?: Pick<DMRoomMessage, "names" | "subject" | "opening">;
       }>,
     ) {
-      const { partnerPubkey, message, myPubkey } = action.payload;
+      const { partnerPubkey, message, myPubkey, room } = action.payload;
       const isOwnMessage = message.senderPubkey === myPubkey;
 
       // A relay serving our own wrap back (live or on resync) proves it stored
@@ -483,89 +576,119 @@ export const dmSlice = createSlice({
         }
       }
 
-      // O(1) dedup via lookup map
-      if (state.processedWrapIdSet[message.wrapId]) return;
-      state.processedWrapIds.push(message.wrapId);
-      state.processedWrapIdSet[message.wrapId] = true;
-
-      // Keep processedWrapIds bounded
-      if (state.processedWrapIds.length > 5000) {
-        const evicted = state.processedWrapIds.splice(0, state.processedWrapIds.length - 3000);
-        for (const id of evicted) {
-          delete state.processedWrapIdSet[id];
-        }
-      }
+      if (!markWrapProcessed(state, message.wrapId)) return;
 
       // Add message (secondary dedup: skip if wrapId already in message list,
       // guards against processedWrapIds rolling over on very long histories)
       if (!state.messages[partnerPubkey]) {
         state.messages[partnerPubkey] = [];
       }
-      if (state.messages[partnerPubkey].some((m) => m.wrapId === message.wrapId)) return;
+      const msgs = state.messages[partnerPubkey];
+      if (msgs.some((m) => m.wrapId === message.wrapId)) return;
 
       // Binary insert instead of push+sort
-      insertSorted(state.messages[partnerPubkey], message);
+      insertSorted(msgs, message);
 
-      // Drain reactions that arrived ahead of this message.
-      if (message.rumorId && state.pendingReactions[message.rumorId]) {
-        for (const r of state.pendingReactions[message.rumorId]) {
-          applyDMReaction(message, r.emoji, r.reactor, r.remove);
-        }
-        delete state.pendingReactions[message.rumorId];
-      }
-      // Replay edits / deletes that arrived ahead of this message. Anchors are
-      // rumor ids; legacy senders anchored on the wrap id.
-      for (const anchor of message.rumorId ? [message.rumorId, message.wrapId] : [message.wrapId]) {
-        const parked = state.pendingControl[anchor];
-        if (!parked) continue;
-        for (const c of parked) applyDMControl(message, c);
-        delete state.pendingControl[anchor];
-      }
+      applyWhatCameFirst(state, message);
 
-      // Update contact
-      const contactIdx = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
-      const preview = truncatePreview(message.isDeleted ? "" : (message.editedContent ?? message.content));
-
-      if (contactIdx >= 0) {
-        const contact = state.contacts[contactIdx];
-        if (message.createdAt >= contact.lastMessageAt) {
-          contact.lastMessageAt = message.createdAt;
-          contact.lastMessagePreview = preview;
-        }
-        // Unread is what is newer than the read cursor, in the open conversation
-        // too: only the view knows whether the message can be seen, and it says
-        // so (markConversationRead).
-        if (isUnread(state, partnerPubkey, message, myPubkey)) contact.unreadCount += 1;
-        if (action.payload.room) {
-          contact.isRoom = true;
-          contact.participants = action.payload.room.participants;
-          if (action.payload.room.subject) contact.subject = action.payload.room.subject;
-        }
-        // Re-sort: remove and re-insert at correct position
-        state.contacts.splice(contactIdx, 1);
-        insertContactSorted(state.contacts, contact);
-      } else {
-        const newContact: DMContact = {
-          pubkey: partnerPubkey,
-          lastMessageAt: message.createdAt,
-          lastMessagePreview: preview,
-          unreadCount: isUnread(state, partnerPubkey, message, myPubkey) ? 1 : 0,
-        };
-        if (action.payload.room) {
-          newContact.isRoom = true;
-          newContact.participants = action.payload.room.participants;
-          if (action.payload.room.subject) newContact.subject = action.payload.room.subject;
-        }
-        insertContactSorted(state.contacts, newContact);
+      // Update contact: taken out of the list, and put back where it belongs now
+      const at = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
+      const contact: DMContact =
+        at >= 0 ? state.contacts.splice(at, 1)[0] : { pubkey: partnerPubkey, lastMessageAt: 0, lastMessagePreview: "", unreadCount: 0 };
+      if (message.createdAt >= contact.lastMessageAt && msgs[msgs.length - 1].wrapId === message.wrapId) {
+        contact.lastMessageAt = message.createdAt;
+        contact.lastMessagePreview = truncatePreview(message.isDeleted ? "" : (message.editedContent ?? message.content));
       }
+      // Unread is what is newer than the read cursor, in the open conversation
+      // too: only the view knows whether the message can be seen, and it says
+      // so (markConversationRead).
+      if (isUnread(state, partnerPubkey, message, myPubkey)) contact.unreadCount += 1;
+      if (room) takeRoomMessage(contact, { me: myPubkey, by: message.senderPubkey, at: message.createdAt, ...room });
+      insertContactSorted(state.contacts, contact);
 
       state.mutationCounter += 1;
     },
 
-    /** Record a wrap that carries no message (e.g. a shared-project key DM)
-     *  so the NIP-77 inbox reconcile stops re-requesting it. */
+    /** Messages belong in another conversation: a member of a room named the
+     *  person who wrote them, or an id turned out to be somebody's key. With
+     *  `people` it is the conversation itself that goes on as `to`, as the room
+     *  of these people or the chat with the one, and its settings go along. */
+    moveDMs(
+      state,
+      action: PayloadAction<{ from: string; to: string; messages: DMMessage[]; claim?: string; people?: string[] }>,
+    ) {
+      const { from, to, messages, claim, people } = action.payload;
+      const me = state.myPubkey;
+      const source = state.contacts.find((c) => c.pubkey === from);
+      if (!source) return;
+      let target = state.contacts.find((c) => c.pubkey === to);
+      if (!target) {
+        state.contacts.push({ pubkey: to, lastMessageAt: source.lastMessageAt, lastMessagePreview: "", unreadCount: 0 });
+        target = state.contacts[state.contacts.length - 1];
+      }
+      // What was not read there is not read here either.
+      const unread = Math.min(source.unreadCount, messages.filter((m) => isUnread(state, from, m, me)).length);
+      source.unreadCount -= unread;
+      target.unreadCount += unread;
+
+      const plain = original(state)!.messages;
+      const ids = new Set(messages.map((m) => m.wrapId));
+      const without = (id: string) => (plain[id] ?? []).filter((m) => !ids.has(m.wrapId));
+      const moved = messages.map((m) => ({ ...m, roomClaim: claim, reactions: structuredClone(m.reactions) }));
+      for (const m of moved) applyWhatCameFirst(state, m);
+      state.messages[from] = without(from);
+      state.messages[to] = [...without(to), ...moved].sort(byDate);
+
+      if (people) {
+        const { openedAt = source.lastMessageAt, since, subject, subjectAt = openedAt, writers } = source;
+        for (const field of ["isRoom", "participants", "subject", "subjectAt", "openedAt", "since", "writers"] as const) delete source[field];
+        // A room that is there already keeps what it has.
+        if (people.length > 1) Object.assign(target, { isRoom: true, participants: people, since, subject, subjectAt, openedAt, writers }, { ...target });
+        if (from !== to) {
+          const read = state.lastReadTimestamps;
+          read[to] = Math.max(read[to] ?? 0, read[from] ?? 0);
+          let rec = flagsToRecord(state.flags, {});
+          for (const field of ["pinned", "archived", "muted"] as const) {
+            if (!isDMFlagSet(rec, field, from)) continue;
+            rec = coreSetDMFlag(rec, field, to, true, { until: rec[field][from] });
+            rec = coreSetDMFlag(rec, field, from, false);
+          }
+          const timer = rec.expireAfter[from]?.s;
+          if (timer) rec = coreSetDMExpireAfter(coreSetDMExpireAfter(rec, to, timer), from, 0);
+          state.flags = recordToFlags(rec);
+          for (const map of [read, state.typing, state.unreadDividers]) delete map[from];
+          if (state.activeConversation === from) state.activeConversation = to;
+        }
+      } else if (target.isRoom) {
+        for (const m of messages) {
+          const names = m.senderPubkey === me ? [] : [m.senderPubkey];
+          takeRoomMessage(target, { me: me ?? "", by: m.senderPubkey, names, at: m.createdAt });
+        }
+      }
+
+      for (const c of [source, target]) {
+        const msgs = state.messages[c.pubkey];
+        if (msgs.length) c.lastMessageAt = msgs[msgs.length - 1].createdAt;
+        refreshContactPreview(state, c.pubkey);
+        capUnread(state, c, msgs, me);
+      }
+      if (!source.isRoom && !state.messages[from].length) {
+        delete state.messages[from];
+        state.contacts = state.contacts.filter((c) => c.pubkey !== from);
+      }
+      state.contacts.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+      state.mutationCounter += 1;
+    },
+
+    /** Record a wrap that carries no message so the NIP-77 inbox reconcile
+     *  stops re-requesting it. */
     markDMWrapProcessed(state, action: PayloadAction<string>) {
       markWrapProcessed(state, action.payload);
+    },
+
+    /** The same for one that brought a shared-project key (see isWrapDone). */
+    markDMKeyWrapProcessed(state, { payload: wrapId }: PayloadAction<string>) {
+      if (markWrapProcessed(state, wrapId)) state.keyWrapIds = [...state.keyWrapIds, wrapId].slice(-MAX_KEY_WRAPS);
     },
 
     setActiveConversation(state, action: PayloadAction<string | null>) {
@@ -784,9 +907,9 @@ export const dmSlice = createSlice({
 
     /** A relay answered (or none did in time) for an own message's recipient
      *  wrap. Only a pending row moves; an echo may have settled it first. */
-    dmSendResolved(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string; ok: boolean; relay?: string }>) {
-      const { partnerPubkey, wrapId, ok, relay } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    dmSendResolved(state, action: PayloadAction<{ wrapId: string; ok: boolean; relay?: string }>) {
+      const { wrapId, ok, relay } = action.payload;
+      const msg = findByWrap(state, wrapId);
       if (!msg || msg.status !== "pending") return;
       msg.status = ok ? "sent" : "failed";
       if (ok && relay) msg.sentVia = relay;
@@ -812,18 +935,17 @@ export const dmSlice = createSlice({
 
     /** The recipient wrap was accepted by an inbox relay but not by the
      *  platform relay: no push will follow (see DMMessage.pushMissed). */
-    markDMPushMissed(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string }>) {
-      const { partnerPubkey, wrapId } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    markDMPushMissed(state, action: PayloadAction<string>) {
+      const msg = findByWrap(state, action.payload);
       if (!msg || msg.pushMissed) return;
       msg.pushMissed = true;
       state.mutationCounter += 1;
     },
 
     /** Flag (or clear) a message whose self-wrap did not publish. */
-    markDMSyncWarning(state, action: PayloadAction<{ partnerPubkey: string; wrapId: string; warning: boolean }>) {
-      const { partnerPubkey, wrapId, warning } = action.payload;
-      const msg = state.messages[partnerPubkey]?.find((m) => m.wrapId === wrapId);
+    markDMSyncWarning(state, action: PayloadAction<{ wrapId: string; warning: boolean }>) {
+      const { wrapId, warning } = action.payload;
+      const msg = findByWrap(state, wrapId);
       if (!msg) return;
       if (warning) msg.syncWarning = true;
       else delete msg.syncWarning;
@@ -834,16 +956,10 @@ export const dmSlice = createSlice({
      *  session, or replayed after a relaunch): clear that message's sync
      *  warning, in whichever conversation it is. */
     clearDMSyncWarning(state, action: PayloadAction<string>) {
-      const wrapId = action.payload;
-      for (const msgs of Object.values(state.messages)) {
-        const msg = msgs.find((m) => m.wrapId === wrapId);
-        if (!msg) continue;
-        if (msg.syncWarning) {
-          delete msg.syncWarning;
-          state.mutationCounter += 1;
-        }
-        return;
-      }
+      const msg = findByWrap(state, action.payload);
+      if (!msg?.syncWarning) return;
+      delete msg.syncWarning;
+      state.mutationCounter += 1;
     },
 
     /** Disappearing messages whose time is up (docs/DM_WIRE_CONTRACT.md §5) go,
@@ -872,26 +988,15 @@ export const dmSlice = createSlice({
       }
     },
 
-    /** Create (or update) a room row before its first message arrives. */
-    upsertRoom(state, action: PayloadAction<{ conversationId: string; participants: string[]; subject?: string }>) {
-      const { conversationId, participants, subject } = action.payload;
-      const existing = state.contacts.find((c) => c.pubkey === conversationId);
-      if (existing) {
-        existing.isRoom = true;
-        existing.participants = participants;
-        if (subject) existing.subject = subject;
-      } else {
-        insertContactSorted(state.contacts, {
-          pubkey: conversationId,
-          lastMessageAt: Math.floor(Date.now() / 1000),
-          lastMessagePreview: "",
-          unreadCount: 0,
-          isRoom: true,
-          participants,
-          subject,
-        });
-        state.messages[conversationId] ??= [];
-      }
+    /** A room made here, before its first message. */
+    addRoom(state, action: PayloadAction<{ conversationId: string; participants: string[]; subject?: string }>) {
+      const { conversationId, participants: names, subject } = action.payload;
+      const me = state.myPubkey ?? "";
+      const at = Math.floor(Date.now() / 1000);
+      const contact: DMContact = { pubkey: conversationId, lastMessageAt: at, lastMessagePreview: "", unreadCount: 0 };
+      takeRoomMessage(contact, { me, by: me, names, subject, at });
+      insertContactSorted(state.contacts, contact);
+      state.messages[conversationId] = [];
       state.mutationCounter += 1;
     },
 
@@ -914,14 +1019,15 @@ export const dmSlice = createSlice({
       state,
       action: PayloadAction<{
         messages?: Record<string, DMMessage[]>;
-        contacts?: DMContact[];
+        contacts?: SavedDMContact[];
         processedWrapIds?: string[];
+        keyWrapIds?: string[];
         lastReadTimestamps?: Record<string, number>;
         flags?: DMFlags;
         pendingControl?: Record<string, PendingDMControl[]>;
       }>,
     ) {
-      const { messages, contacts, processedWrapIds, lastReadTimestamps, flags, pendingControl } = action.payload;
+      const { messages, contacts, processedWrapIds, keyWrapIds, lastReadTimestamps, flags, pendingControl } = action.payload;
 
       if (flags) {
         const merged = mergeDMReadState(flagsToRecord(state.flags, {}), flagsToRecord(flags, {}));
@@ -934,12 +1040,16 @@ export const dmSlice = createSlice({
         // and a body that is only an npub or a hex id is a real message
         // (docs/DM_WIRE_CONTRACT.md §1 step 9).
         const cleaned: Record<string, DMMessage[]> = {};
+        const now = Math.floor(Date.now() / 1000);
+        const slow = isClockSlow(messages, state.myPubkey, now);
         for (const [pubkey, msgs] of Object.entries(messages)) {
           const valid = msgs
             .filter((m) => typeof m.content === "string")
-            // What still waited for an answer in the previous session gets none.
             .map((m) => ({
               ...m,
+              // Saved with a date too far ahead: see `sortDate`.
+              ...(!slow && sortDate(m.createdAt, now, []) !== m.createdAt && { createdAt: now, sentAt: m.createdAt }),
+              // What still waited for an answer in the previous session gets none.
               ...(m.status === "pending" && { status: "failed" as const }),
               ...(m.unsent && { unsent: m.unsent.map((c) => ({ ...c, failed: true })) }),
             }));
@@ -951,7 +1061,15 @@ export const dmSlice = createSlice({
 
         // Rebuild contacts to match cleaned messages
         if (contacts) {
-          state.contacts = contacts.filter((c) => cleaned[c.pubkey]);
+          state.contacts = contacts
+            .filter((c) => cleaned[c.pubkey])
+            .map(({ people = [], ...c }) => ({
+              ...c,
+              lastMessageAt: slow ? c.lastMessageAt : Math.min(c.lastMessageAt, now),
+              // Earlier versions counted me in.
+              ...(c.participants &&
+                fitRoom({ ...c, participants: (people.length ? people : c.participants).filter((p) => p !== state.myPubkey) })),
+            }));
         }
       } else if (contacts) {
         state.contacts = contacts;
@@ -965,6 +1083,7 @@ export const dmSlice = createSlice({
           set[id] = true;
         }
         state.processedWrapIdSet = set;
+        state.keyWrapIds = keyWrapIds ?? [];
       }
 
       if (pendingControl) {
@@ -1008,11 +1127,13 @@ export const dmSlice = createSlice({
 
 export const {
   addDMMessage,
+  moveDMs,
   dmSendResolved,
   dmChangeStarted,
   dmChangeSettled,
   markDMPushMissed,
   markDMWrapProcessed,
+  markDMKeyWrapProcessed,
   setActiveConversation,
   markConversationRead,
   clearDMUnreadDivider,
@@ -1032,5 +1153,5 @@ export const {
   markDMSyncWarning,
   clearDMSyncWarning,
   pruneExpiredDMs,
-  upsertRoom,
+  addRoom,
 } = dmSlice.actions;

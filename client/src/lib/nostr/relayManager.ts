@@ -829,6 +829,12 @@ class RelayManagerImpl {
     return { relays, sent: sentUrls.length, sentUrls };
   }
 
+  /** Does this relay hold the subscription right now? An EOSE for one that it
+   *  does not hold is our own, so that nobody waits for it. */
+  isReqOpen(url: string, subId: string): boolean {
+    return this.connections.get(this.key(url))?.isReqOpen(subId) ?? false;
+  }
+
   closeSubscription(subId: string): void {
     this.onEventCallbacks.delete(subId);
     this.onEOSECallbacks.delete(subId);

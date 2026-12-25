@@ -83,7 +83,7 @@ const h = vi.hoisted(() => {
       filters: Array<Record<string, unknown>>;
       relayUrls?: string[];
       onEvent?: (event: unknown, relayUrl?: string) => void;
-      onEOSE?: (subId: string, relayUrl: string) => void;
+      onEOSE?: (subId: string, relayUrl: string, answer?: unknown[]) => void;
     };
   }
   const cfg = {
@@ -148,6 +148,7 @@ vi.mock("@/lib/nostr/relayManager", () => {
       return `rm-sub-${h.cfg.subs.length}`;
     },
     getAllConnections: () => h.cfg.connections,
+    isReqOpen: () => true,
   };
   const relayManager = new Proxy(base, {
     get(target, key: string) {
@@ -694,7 +695,9 @@ const dmRelaySub = () => sub((f) => f.length === 1 && kindsOf(f[0]).includes(100
 const userDataSub = (nth = 0) => sub((f) => f.length === 4, nth);
 const ownProfileSub = () => sub((f) => f.length === 1 && kindsOf(f[0]).length === 1 && kindsOf(f[0])[0] === 0);
 const followerSub = () => sub((f) => f.length === 1 && kindsOf(f[0])[0] === 3 && "#p" in f[0]);
-const giftWrapSub = () => sub((f) => f.length === 1 && kindsOf(f[0])[0] === 1059);
+const giftWrapSubs = () => h.cfg.subs.map((s) => s.params).filter(({ filters: f }) => f.length === 1 && kindsOf(f[0])[0] === 1059);
+/** They are one for each relay. */
+const inboxSubs = () => ({ relayUrls: giftWrapSubs().flatMap((s) => s.relayUrls) });
 
 function spaceRow(id: string, over: Record<string, unknown> = {}) {
   return {
@@ -829,8 +832,12 @@ describe("performLogin — the bootstrap order", () => {
         "loadFriendRequestState()",
         "startFriendRequestPersistence()",
         "publishOutbox.replay()",
+        "getUserState("gift_wraps_read_up_to")",
         "getUserState("last_gift_wrap_ts")",
-        "subscriptionManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["wss://relay.damus.io"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["wss://relay.primal.net"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["wss://nos.lol"]})",
         "startGiftWrapReconciliation("#a11", <fn>)",
         "loadFollowerState()",
         "startFollowerPersistence()",
@@ -1065,8 +1072,13 @@ describe("performLogin — the bootstrap order", () => {
         "startFriendRequestPersistence()",
         "startBackgroundChatSubs(["plat1","native1"])",
         "publishOutbox.replay()",
+        "getUserState("gift_wraps_read_up_to")",
         "getUserState("last_gift_wrap_ts")",
-        "subscriptionManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://dm.example","ws://localhost:7777","wss://relay.damus.io","wss://relay.primal.net","wss://nos.lol"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://dm.example"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["ws://localhost:7777"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://relay.damus.io"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://relay.primal.net"]})",
+        "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://nos.lol"]})",
         "startGiftWrapReconciliation("#a11", <fn>)",
         "loadFollowerState()",
         "startFollowerPersistence()",
@@ -1481,7 +1493,7 @@ describe("a relay that the person has turned off", () => {
     h.cfg.turnedOff = [off!, alsoOff!, INDEXER_RELAYS[0]!];
     await performLogin("nip07");
     await settle();
-    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) {
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), inboxSubs()]) {
       expect(s.relayUrls).toContain(on);
       for (const url of h.cfg.turnedOff) expect(s.relayUrls).not.toContain(url);
     }
@@ -1501,7 +1513,7 @@ describe("a relay that the person has turned off", () => {
     h.cfg.turnedOff = [APP_RELAY];
     await performLogin("nip07");
     await settle();
-    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), giftWrapSub()]) expect(s.relayUrls).toContain(APP_RELAY);
+    for (const s of [relayListSub(), dmRelaySub(), userDataSub(), inboxSubs()]) expect(s.relayUrls).toContain(APP_RELAY);
   });
 });
 
@@ -1657,18 +1669,18 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     `);
   });
 
-  it("the gift-wrap subscription: a first login takes a bounded batch; a returning one looks back three days from its watermark", async () => {
+  it("the gift-wrap subscriptions, one for each relay: a first login takes a bounded batch; a returning one looks back three days from where that relay was read to", async () => {
+    const asked = () => giftWrapSubs().map(({ relayUrls, filters }) => [relayUrls, filters[0]]);
+    const batch = { kinds: [1059], "#p": [ME], limit: 200 };
     await performLogin("nip07");
     await settle();
-    const first = giftWrapSub();
-    expect(first.filters).toEqual([{ kinds: [1059], "#p": [ME], limit: 200 }]);
-    expect(first.relayUrls).toEqual(BOOTSTRAP_RELAYS);
+    expect(asked()).toEqual(BOOTSTRAP_RELAYS.map((url) => [[url], batch]));
     take();
-    first.onEOSE?.("s", APP_RELAY);
+    giftWrapSubs()[0].onEOSE?.("s", APP_RELAY, []);
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "saveUserState("last_gift_wrap_ts", 1767225600)",
+        "saveUserState("gift_wraps_read_up_to", {"ws://localhost:7777":1767225600})",
       ]
     `);
 
@@ -1680,9 +1692,11 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     setActivePubkey(null);
     await performLogin("nip07");
     await settle();
-    const second = giftWrapSub();
-    expect(second.filters).toEqual([{ kinds: [1059], "#p": [ME], since: NOW - 3 * 24 * 60 * 60 }]);
-    expect(second.relayUrls).toEqual(["wss://dm.example", ...BOOTSTRAP_RELAYS]);
+    expect(asked()).toEqual([
+      [["wss://dm.example"], batch],
+      [[APP_RELAY], { kinds: [1059], "#p": [ME], since: NOW - 3 * 24 * 60 * 60 }],
+      ...BOOTSTRAP_RELAYS.slice(1).map((url) => [[url], batch]),
+    ]);
   });
 
   it("a shared-project key that arrives later widens the project subscription", async () => {

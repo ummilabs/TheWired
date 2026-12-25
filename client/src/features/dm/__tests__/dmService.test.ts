@@ -174,7 +174,7 @@ describe("dmService — wire v1 write shapes", () => {
       size: 10,
     });
     // What a text that goes with the file replies to.
-    expect(sent).toEqual({ wrapId: selfWrapId, rumorId: "r".repeat(64) });
+    expect(sent).toEqual({ conversationId: PEER, wrapId: selfWrapId, rumorId: "r".repeat(64) });
     expect(optsOf(buildRumorSpy)?.kind).toBe(15);
     expect(lastCall(buildRumorSpy)[2]).toBe("https://blossom/x.bin");
     const tags = tagsOf(buildRumorSpy);
@@ -271,7 +271,7 @@ describe("dmService — a send that fails has sent nothing", () => {
         partnerPubkey: ROOM,
         myPubkey: ME,
         message: { id: "m", senderPubkey: PEER, content: "hi", createdAt: 1, wrapId: "m" },
-        room: { participants: [PEER, TARGET] },
+        room: { names: [PEER, TARGET] },
       }),
     );
 

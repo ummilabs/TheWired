@@ -13,7 +13,7 @@ const {
   setConversationExpireAfter,
   markDMSyncWarning,
   pruneExpiredDMs,
-  upsertRoom,
+  addRoom,
   restoreDMState,
 } = dmSlice.actions;
 
@@ -88,9 +88,9 @@ describe("dmSlice — wire v1 additions", () => {
   it("sync warning toggles per message and expired messages are pruned", () => {
     const store = createTestStore();
     seed(store);
-    store.dispatch(markDMSyncWarning({ partnerPubkey: PEER, wrapId: "wa", warning: true }));
+    store.dispatch(markDMSyncWarning({ wrapId: "wa", warning: true }));
     expect(store.getState().dm.messages[PEER][0].syncWarning).toBe(true);
-    store.dispatch(markDMSyncWarning({ partnerPubkey: PEER, wrapId: "wa", warning: false }));
+    store.dispatch(markDMSyncWarning({ wrapId: "wa", warning: false }));
     expect(store.getState().dm.messages[PEER][0].syncWarning).toBeUndefined();
 
     store.dispatch(pruneExpiredDMs({ now: 499, myPubkey: ME }));
@@ -100,24 +100,25 @@ describe("dmSlice — wire v1 additions", () => {
     expect(store.getState().dm.contacts[0].lastMessagePreview).toBe("one");
   });
 
-  it("rooms: upsertRoom creates a row; a message with room meta fills participants and subject", () => {
+  it("rooms: addRoom creates a row; a message adds who it names, and its title if that is the newest", () => {
     const store = createTestStore();
     const roomId = "r".repeat(64);
-    store.dispatch(upsertRoom({ conversationId: roomId, participants: [ME, PEER, "c".repeat(64)], subject: "Trip" }));
-    let room = store.getState().dm.contacts.find((c) => c.pubkey === roomId)!;
-    expect(room.isRoom).toBe(true);
-    expect(room.subject).toBe("Trip");
-    store.dispatch(
-      addDMMessage({
-        partnerPubkey: roomId,
-        myPubkey: ME,
-        message: { id: "m", senderPubkey: PEER, content: "hey", createdAt: 10, wrapId: "wm", rumorId: R1 },
-        room: { participants: [ME, PEER, "c".repeat(64)], subject: "Trip 2" },
-      }),
-    );
-    room = store.getState().dm.contacts.find((c) => c.pubkey === roomId)!;
-    expect(room.subject).toBe("Trip 2");
-    expect(room.unreadCount).toBe(1);
+    const now = Math.floor(Date.now() / 1000);
+    store.dispatch(addRoom({ conversationId: roomId, participants: [PEER, "c".repeat(64)], subject: "Trip" }));
+    const room = () => store.getState().dm.contacts.find((c) => c.pubkey === roomId)!;
+    expect(room()).toMatchObject({ isRoom: true, subject: "Trip" });
+    const says = (wrapId: string, createdAt: number, subject: string) =>
+      store.dispatch(
+        addDMMessage({
+          partnerPubkey: roomId,
+          myPubkey: ME,
+          message: { id: wrapId, senderPubkey: PEER, content: "hey", createdAt, wrapId, rumorId: wrapId },
+          room: { names: [PEER, "d".repeat(64)], subject },
+        }),
+      );
+    says("w1", now + 1, "Trip 2");
+    says("w2", now - 10, "Trap");
+    expect(room()).toMatchObject({ subject: "Trip 2", participants: [PEER, "c".repeat(64), "d".repeat(64)], unreadCount: 2 });
   });
 
   it("restoreDMState merges persisted flags instead of dropping them", () => {
