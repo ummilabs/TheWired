@@ -10,6 +10,8 @@ import { SPACE_E2EE_PLAINTEXT_KINDS } from "@ishtarservices/shared-types";
 import { namesEncryptedSpace } from "../../../features/spaces/e2ee/spaceIdFormat";
 import { getSpaceE2eeHooks } from "../spaceE2eeHooks";
 import { noteSeenOn } from "../seenOn";
+import { APP_RELAY } from "../constants";
+import { normalizeRelayUrl } from "../relayUrl";
 import type { PipelineContext } from "./types";
 import type { Batching } from "./batching";
 import { DELETED_BY_ID } from "./deletionIndex";
@@ -73,6 +75,13 @@ export function createIngest(
       if ((event as { kind?: number })?.kind === 9) {
         console.warn("[pipeline] kind:9 dropped — invalid structure", event);
       }
+      return;
+    }
+
+    // The backend sends its word that a space changed to the app relay, which
+    // passes on nobody else's; from another relay it says nothing. Checked
+    // before the dedup, so that such a copy does not hide the real one.
+    if (event.kind === EVENT_KINDS.SPACE_CONFIG_CHANGED && normalizeRelayUrl(relayUrl) !== normalizeRelayUrl(APP_RELAY)) {
       return;
     }
 

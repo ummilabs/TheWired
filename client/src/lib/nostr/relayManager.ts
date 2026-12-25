@@ -1053,7 +1053,9 @@ class RelayManagerImpl {
 
   /**
    * Publish an event and wait for OK responses from relays.
-   * Resolves with relay responses when all relays respond or timeout.
+   * Resolves with relay responses when all relays respond or timeout. A relay
+   * that gave no answer by then does not get the event later either: the
+   * caller tells the person that it failed.
    */
   publishWithConfirmation(
     event: NostrEvent,
@@ -1080,6 +1082,7 @@ class RelayManagerImpl {
         settled = true;
         clearTimeout(timer);
         this.publishOKCallbacks.delete(event.id);
+        for (const conn of relays) if (pending.has(conn.url)) conn.takeBack(event);
         resolve(results);
       };
 

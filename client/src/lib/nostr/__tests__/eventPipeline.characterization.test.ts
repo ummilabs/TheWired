@@ -96,6 +96,7 @@ vi.mock("@/lib/webrtc/e2ee/mediaKeyInbox", async (orig) => ({
 }));
 
 import { createEventPipeline, type EventPipelineDeps } from "../eventPipeline";
+import { APP_RELAY } from "../constants";
 import { GiftWrapRejectedError } from "@ishtarservices/core";
 import { store, resetAll } from "@/store";
 import type { AppDispatch } from "@/store";
@@ -1012,23 +1013,30 @@ describe("indexEvent routing, kind by kind", () => {
 
   it("kind 20900 config nudge: schedules a config sync for a known space only", async () => {
     store.dispatch(setSpaces([space()]));
-    expect(
-      await route(
-        ev(20900, { tags: [["d", SPACE], ["what", "channels"], ["what", "roles"]] }),
-        ev(20900, { tags: [["d", "unknown-space"], ["what", "channels"]] }),
-        ev(20900, { tags: [["d", SPACE], ["what", "not-a-change"]] }),
-      ),
-    ).toMatchInlineSnapshot(`
-      [
-        "scheduleSpaceConfigSync("space1", ["channels","roles"])",
-        "dispatch events/addEvents ["event:#1"]",
-        "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/addEvents ["event:#2"]",
-        "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/addEvents ["event:#3"]",
-        "dispatch relays/incrementCounts {"local":1}",
-      ]
-    `);
+    const { pipeline } = harness();
+    take();
+    for (const nudge of [
+      ev(20900, { tags: [["d", SPACE], ["what", "channels"], ["what", "roles"]] }),
+      ev(20900, { tags: [["d", "unknown-space"], ["what", "channels"]] }),
+      ev(20900, { tags: [["d", SPACE], ["what", "not-a-change"]] }),
+    ]) {
+      await pipeline.processIncomingEvent(nudge, APP_RELAY);
+    }
+    expect(take().filter((l) => l.startsWith("scheduleSpaceConfigSync"))).toEqual([
+      'scheduleSpaceConfigSync("space1", ["channels","roles"])',
+    ]);
+  });
+
+  it("kind 20900 config nudge: only from the app relay, and a copy from elsewhere does not hide it", async () => {
+    store.dispatch(setSpaces([space()]));
+    const { pipeline } = harness();
+    take();
+    const nudge = ev(20900, { tags: [["d", SPACE], ["what", "deleted"]] });
+    for (const elsewhere of [WS, "local"]) await pipeline.processIncomingEvent(nudge, elsewhere);
+    pipeline.flushEventPipeline();
+    expect(take()).toEqual([]);
+    await pipeline.processIncomingEvent(nudge, `${APP_RELAY}/`);
+    expect(take()).toContain('scheduleSpaceConfigSync("space1", ["deleted"])');
   });
 
   it("kind 9005 moderator delete: an unknown space defers (unmarked, retried); an authorized one removes in-group targets", async () => {

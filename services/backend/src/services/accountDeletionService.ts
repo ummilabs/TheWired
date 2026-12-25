@@ -288,7 +288,7 @@ const STEPS: Array<[string, StepFn]> = [
   // 5. Memberships.
   [
     "memberships",
-    async (pk, { before, ms }) => {
+    async (pk, { before, ms, eventSec }) => {
       let n = 0;
       // A space step 4 has left to the account keeps its place in it: the
       // account could not get in without.
@@ -328,6 +328,9 @@ const STEPS: Array<[string, StepFn]> = [
       );
       n += await affected(
         sql`DELETE FROM relay.group_roles WHERE pubkey = ${pk} AND ${before("assigned_at")} AND ${elsewhere("group_id")}`,
+      );
+      n += await affected(
+        sql`DELETE FROM relay.group_member_changes WHERE pubkey = ${pk} AND changed_at <= ${eventSec} AND ${elsewhere("group_id")}`,
       );
       return n;
     },

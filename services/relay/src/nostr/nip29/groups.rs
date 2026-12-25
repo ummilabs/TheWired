@@ -1,4 +1,4 @@
-use crate::db::Db;
+use crate::db::{Db, GroupChange, GroupUpdate};
 use crate::nostr::event::Event;
 
 /// Handle kind:9007 -- Create group
@@ -21,37 +21,40 @@ pub async fn handle_create_group(db: &Db, event: &Event) -> anyhow::Result<Vec<S
     }
 
     // SECURITY (audit 2026-10): a 9007 naming an id this relay already hosts is
-    // NOT a create. Without this check (and the conditional seed inside
-    // `create_group`) any key could re-send 9007 for an existing group and be
-    // made its admin, then flip its private/closed flags below. An exact
-    // re-send of the original create (same event id) is a NIP-01 duplicate.
+    // NOT a create. Without this check (and the conditional seed in the store)
+    // any key could re-send 9007 for an existing group and be made its admin,
+    // with its own private/closed flags. An exact re-send of the original
+    // create was answered before this handler.
     if db.group_exists(&group_id).await? {
-        if db.get_event_by_id(&event.id).await?.is_some() {
-            return Ok(vec![format!(r#"["OK","{}",true,"duplicate:"]"#, event.id)]);
-        }
         return Ok(vec![format!(
             r#"["OK","{}",false,"error: group already exists"]"#,
             event.id
         )]);
     }
 
-    let name = event.content.clone();
-
-    // Atomic: the member/admin seed only happens when the group row was
-    // inserted by THIS call, so a concurrent create of the same id loses.
-    if !db.create_group(&group_id, &name, &event.pubkey).await? {
+    // The id of a deleted group or space is not given out again: an id stands
+    // for one of them and its history.
+    if db.group_id_used(&group_id).await? {
         return Ok(vec![format!(
-            r#"["OK","{}",false,"error: group already exists"]"#,
+            r#"["OK","{}",false,"error: group id was used before"]"#,
             event.id
         )]);
     }
 
-    // Apply NIP-29 policy marker tags from the create event (private = members-only
-    // read, closed = join requires invite/approval).
-    let is_private = event.tags.iter().any(|t| t.first().map(|s| s.as_str()) == Some("private"));
-    let is_closed = event.tags.iter().any(|t| t.first().map(|s| s.as_str()) == Some("closed"));
-    if is_private || is_closed {
-        db.set_group_flags(&group_id, is_private, is_closed).await?;
+    // NIP-29 policy marker tags (private = members-only read, closed = join
+    // requires invite/approval).
+    let marked = |marker: &str| event.tags.iter().any(|t| t.first().is_some_and(|name| name == marker));
+    let group = GroupChange::Create {
+        creator: &event.pubkey,
+        name: &event.content,
+        is_private: marked("private"),
+        is_closed: marked("closed"),
+    };
+    if db.manage_group(event, &group_id, group).await? == GroupUpdate::Taken {
+        return Ok(vec![format!(
+            r#"["OK","{}",false,"error: group already exists"]"#,
+            event.id
+        )]);
     }
 
     tracing::info!("Group created: {} by {}", group_id, event.pubkey);
@@ -76,14 +79,16 @@ pub async fn handle_edit_metadata(db: &Db, event: &Event) -> anyhow::Result<Vec<
         )]);
     }
 
-    // Only present tags update their column (COALESCE keeps the existing value),
-    // so a partial edit never wipes name/picture/about.
-    let name = event.get_tag_value("name");
-    let picture = event.get_tag_value("picture");
-    let about = event.get_tag_value("about");
-
-    db.edit_group_metadata(&group_id, name.as_deref(), picture.as_deref(), about.as_deref())
-        .await?;
+    // Only present tags update their column, so a partial edit never wipes
+    // name/picture/about.
+    let [name, picture, about] = ["name", "picture", "about"].map(|field| event.get_tag_value(field));
+    let edit = GroupChange::Edit { name: name.as_deref(), picture: picture.as_deref(), about: about.as_deref() };
+    if db.manage_group(event, &group_id, edit).await? == GroupUpdate::Outdated {
+        return Ok(vec![format!(
+            r#"["OK","{}",false,"invalid: the group was edited after this event was signed"]"#,
+            event.id
+        )]);
+    }
 
     tracing::info!("Group metadata edited: {} by {}", group_id, event.pubkey);
     Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])
@@ -103,7 +108,7 @@ pub async fn handle_delete_group(db: &Db, event: &Event) -> anyhow::Result<Vec<S
         )]);
     }
 
-    db.delete_group(&group_id).await?;
+    db.manage_group(event, &group_id, GroupChange::Delete).await?;
 
     tracing::info!("Group deleted: {} by {}", group_id, event.pubkey);
     Ok(vec![format!(r#"["OK","{}",true,""]"#, event.id)])

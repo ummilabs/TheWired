@@ -237,6 +237,11 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
     sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_roles WHERE pubkey = ${pk}`,
   ],
   [
+    "relay.group_member_changes",
+    () => sql`SELECT 1`,
+    sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_member_changes WHERE pubkey = ${pk}`,
+  ],
+  [
     "play counts of the account's releases",
     (w) => sql`INSERT INTO app.music_play_daily (addressable_id, date, play_count) VALUES (${release(w)}, '2026-12-01', 3)`,
     sql`SELECT split_part(addressable_id, ':bounds-', 2) FROM app.music_play_daily`,
@@ -296,6 +301,7 @@ const DEPENDENT: Array<(when: When) => SQL> = [
   (w) => sql`INSERT INTO app.member_roles (space_id, pubkey, role_id, assigned_at) VALUES (${`joined-${w}`}, ${pk}, ${w}, ${ts(w)})`,
   (w) => sql`INSERT INTO relay.group_members (group_id, pubkey, joined_at) VALUES (${`bounds-${w}`}, ${pk}, ${ts(w)})`,
   (w) => sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${`bounds-${w}`}, ${pk}, 'admin', ${ts(w)})`,
+  (w) => sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${`bounds-${w}`}, ${pk}, ${sec(w)})`,
 ];
 
 const note = (when: When, over: { content?: string; tags?: string[][]; kind?: number } = {}, by = MARCUS) =>
@@ -756,6 +762,9 @@ describe("a space the account created before the request and has used since", ()
       await db.execute(
         sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${spaceId}, ${pk}, 'admin', ${ts("before")})`,
       );
+      await db.execute(
+        sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${spaceId}, ${pk}, ${sec("before")})`,
+      );
     }
     await post("bounds-used");
 
@@ -764,6 +773,7 @@ describe("a space the account created before the request and has used since", ()
     for (const [table, column] of [
       ["app.space_members", "space_id"], ["app.member_roles", "space_id"], ["app.member_onboarding_state", "space_id"],
       ["app.space_feed_sources", "space_id"], ["relay.group_members", "group_id"], ["relay.group_roles", "group_id"],
+      ["relay.group_member_changes", "group_id"],
     ]) {
       expect(await keys(sql`SELECT ${sql.raw(column)} FROM ${sql.raw(table)} WHERE pubkey = ${pk}`), table).toEqual(["bounds-used"]);
     }

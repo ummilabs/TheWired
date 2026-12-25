@@ -64,6 +64,11 @@ pub fn is_relay_generated_kind(kind: i32) -> bool {
     (39000..=39009).contains(&kind)
 }
 
+/// The backend's "this space's settings changed" nudge (`["d", spaceId]`,
+/// ephemeral). Accepted from the ingest keys only, and told to the space's
+/// members only (`connection.rs`).
+pub const KIND_SPACE_CONFIG_CHANGED: i32 = 20900;
+
 /// How far into the future an event's `created_at` may lie (seconds). Covers
 /// honest clock skew; a timestamp beyond it would sit at the top of every
 /// newest-first feed and win every replaceable-event race forever (audit
@@ -352,7 +357,7 @@ mod tests {
     #[test]
     fn ephemeral_kind_range_is_20000_to_29999() {
         assert!(is_ephemeral_kind(20000));
-        assert!(is_ephemeral_kind(20900)); // backend space-config nudge
+        assert!(is_ephemeral_kind(KIND_SPACE_CONFIG_CHANGED));
         assert!(is_ephemeral_kind(29999));
         assert!(!is_ephemeral_kind(19999)); // replaceable range ends here
         assert!(!is_ephemeral_kind(30000)); // addressable range starts here

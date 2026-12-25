@@ -130,7 +130,8 @@ mirrored by the backend:
   relay does not know are ignored (the space may be hosted elsewhere), but at
   least one resolved membership is required — an event whose h tags are all
   unknown is rejected. More than 16 distinct `h` tags is rejected with
-  `invalid: too many h tags`. A single-`h` event behaves exactly as before.
+  `invalid: too many h tags`, on every kind and before any lookup. A single-`h`
+  event behaves exactly as before.
 - **Zap rollup:** a zap on a multi-space event counts toward each listed
   space (`discoveryService.rollupSpaceZaps` unnests `h_tags`).
 
