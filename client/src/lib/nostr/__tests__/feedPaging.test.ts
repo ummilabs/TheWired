@@ -15,11 +15,11 @@ import { loadMoreOf } from "../feedPager";
 import { store, resetAll } from "@/store";
 import { login, setFollowList } from "@/store/slices/identitySlice";
 import { setShowReposts } from "@/store/slices/feedPrefsSlice";
-import { addSpace, setActiveChannel, setActiveSpace } from "@/store/slices/spacesSlice";
+import { addSpace, setActiveChannel, setActiveSpace, setChannels } from "@/store/slices/spacesSlice";
 import { selectFriendsFeedMediaEvents, selectFriendsFeedNotes } from "@/features/friends/friendsFeedSelectors";
 import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 import type { NostrEvent, NostrFilter } from "@/types/nostr";
-import type { Space } from "@/types/space";
+import type { Space, SpaceChannel } from "@/types/space";
 
 /**
  * "Load more" leaves nothing out: relays that hold different amounts, behind the
@@ -499,6 +499,46 @@ describe("a relay that does not answer", () => {
     expect(shown()).toHaveLength(60);
     expect(meta().loadMoreError ?? null).toBeNull();
   });
+
+  it("is down when the feed is opened: nobody waits for it, and its posts are filled in once it is back", async () => {
+    const all = posts(60, HOUR);
+    const down = new ScriptedRelay("wss://down.example", all.filter((_, i) => i % 2 === 1));
+    down.reachable = false;
+    const up = new ScriptedRelay("wss://up.example", all.filter((_, i) => i % 2 === 0));
+    await online(up, down);
+    await openFeed();
+    while (meta().hasMore) await loadMore();
+    expect(new Set(ids(shown()))).toEqual(new Set(ids(up.stored)));
+
+    down.reachable = true;
+    await settle(5 * MINUTE * 1_000);
+    await loadToTheEnd(all);
+  });
+
+  it("goes silent after its newest posts: says that something is missing", async () => {
+    const all = posts(60, HOUR, 100 * HOUR);
+    const relay = new ScriptedRelay("wss://big.example", all);
+    await online(relay);
+    await openFeed();
+    await settle(6_000);
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = posts(80, HOUR);
+    relay.stored = [...relay.stored, ...meanwhile];
+    const answer = relay.answer.bind(relay);
+    relay.answer = (filters) => {
+      relay.silent = true;
+      return answer(filters);
+    };
+    switchFriendsFeedChannel("notes");
+    await settle(40_000);
+    expect(meta()).toMatchObject({ hasMore: true, isRefreshing: false, loadMoreError: "timeout" });
+
+    relay.answer = answer;
+    relay.silent = false;
+    await loadMore();
+    await loadToTheEnd([...meanwhile, ...all]);
+  });
 });
 
 describe("leaving and coming back", () => {
@@ -526,6 +566,57 @@ describe("leaving and coming back", () => {
     const meanwhile = posts(80, HOUR);
     relay.stored = [...relay.stored, ...meanwhile];
     await settle(20_000);
+    await loadToTheEnd([...meanwhile, ...all]);
+  });
+
+  it("nor when so much was posted that the relay cannot send it at one go", async () => {
+    const all = posts(60, HOUR, 1_000 * HOUR);
+    const relay = new ScriptedRelay("wss://big.example", all);
+    await online(relay);
+    await openFeed();
+    await settle(6_000);
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = posts(1_500, HOUR / 2);
+    relay.stored = [...relay.stored, ...meanwhile];
+    switchFriendsFeedChannel("notes");
+    await settle();
+    await loadToTheEnd([...meanwhile, ...all]);
+  });
+
+  it("nor when something is published before the relay's answer has been checked", async () => {
+    vi.spyOn(verifyBridge, "verify").mockImplementation(() => new Promise((done) => setTimeout(() => done(true), 200)));
+    const all = posts(60, HOUR, 100 * HOUR);
+    const relay = new ScriptedRelay("wss://big.example", all);
+    await online(relay);
+    await openFeed();
+    await settle(6_000);
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = posts(80, HOUR);
+    relay.stored = [...relay.stored, ...meanwhile];
+    switchFriendsFeedChannel("notes");
+    await settle(50);
+    const live = post(NOW + 5);
+    relay.publish(live);
+    await settle(3_000);
+    await loadToTheEnd([live, ...meanwhile, ...all]);
+  });
+
+  it("a relay that cuts a whole request short: what is new of a quiet group is found too", async () => {
+    follow(...Array.from({ length: 1_200 }, (_, i) => author(i)));
+    const all = [...posts(60, HOUR, 100 * HOUR, author(3)), ...posts(10, DAY, 101 * HOUR, author(1_100))];
+    const relay = new ScriptedRelay("wss://big.example", all);
+    relay.capPerReq = 12;
+    await online(relay);
+    await openFeed();
+    await loadToTheEnd(all);
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = [...posts(20, HOUR, MINUTE, author(3)), ...posts(5, HOUR, 90, author(1_100))];
+    relay.stored = [...relay.stored, ...meanwhile];
+    switchFriendsFeedChannel("notes");
+    await settle();
     await loadToTheEnd([...meanwhile, ...all]);
   });
 
@@ -681,5 +772,66 @@ describe("what a relay sends is somebody else's data", () => {
     await online(relay);
     await openFeed();
     await loadToTheEnd(all);
+
+    // Nor do they hide what is new when the reader comes back.
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = posts(5, MINUTE, 1);
+    relay.stored = [...relay.stored, ...meanwhile];
+    switchFriendsFeedChannel("notes");
+    await settle();
+    await loadToTheEnd([...meanwhile, ...all]);
+  });
+
+  it("nor do they hide a gap when something is published before the relay has sent those below", async () => {
+    const all = posts(60, HOUR, 100 * HOUR);
+    const relay = new ScriptedRelay("wss://big.example", [...posts(50, MINUTE, -2 * DAY), ...all]);
+    await online(relay);
+    await openFeed();
+    await settle(6_000);
+    switchFriendsFeedChannel("articles");
+    await settle();
+    const meanwhile = posts(80, HOUR);
+    relay.stored = [...relay.stored, ...meanwhile];
+    relay.delay = 100;
+    switchFriendsFeedChannel("notes");
+    await settle(150);
+    const live = post(NOW + 5);
+    relay.publish(live);
+    await settle(5_000);
+    await loadToTheEnd([live, ...meanwhile, ...all]);
+  });
+});
+
+describe("two channels of one type in a space", () => {
+  it("one that was added, or takes everything now, has what was loaded before", async () => {
+    const space: Space = {
+      id: "sp", hostRelay: "wss://host.example", name: "sp", isPrivate: false, adminPubkeys: [], memberPubkeys: [author(1)],
+      feedPubkeys: [], mode: "read-write", creatorPubkey: ME, createdAt: 0,
+    };
+    const channel = (id: string, feedMode: "all" | "curated" = "all"): SpaceChannel => ({
+      id, spaceId: "sp", type: "music", label: id, position: 0, isDefault: false, adminOnly: false, slowModeSeconds: 0, feedMode,
+    });
+    const listed = (id: string) => new Set(store.getState().events.spaceFeeds[`sp:${id}`]);
+    const tracks = Array.from({ length: 120 }, (_, i) =>
+      post(NOW - MINUTE - i * HOUR, author(1), { kind: 31683, tags: [["d", `t${i}`], ["title", "t"], ["url", "https://a.example/t.mp3"]] }),
+    );
+    await online(new ScriptedRelay("wss://big.example", tracks));
+    store.dispatch(addSpace(space));
+    store.dispatch(setChannels({ spaceId: "sp", channels: [channel("one")] }));
+    switchSpaceChannel(space, "music", "one");
+    await settle();
+    for (let clicks = 0; clicks < 2; clicks++) {
+      void loadMoreOf("sp:music");
+      await settle();
+    }
+    expect(listed("one")).toEqual(new Set(ids(tracks.slice(0, 90))));
+
+    for (const second of [channel("two", "curated"), channel("two")]) {
+      store.dispatch(setChannels({ spaceId: "sp", channels: [channel("one"), second] }));
+      switchSpaceChannel(space, "music", "two");
+      await settle();
+      expect(listed("two")).toEqual(second.feedMode === "curated" ? new Set() : listed("one"));
+    }
   });
 });

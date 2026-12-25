@@ -115,7 +115,8 @@ type EventsState = typeof initialState;
 
 /** Add events to feeds, that is to lists that "Load more" extends at the old end.
  *  Over the cap the oldest posts go, not the first to arrive: those are the top
- *  of the feed. Reads each list once, however many events come. */
+ *  of the feed. Of the same second it is the first to arrive. Reads each list
+ *  once, however many events come. */
 function addToFeeds(state: EventsState, index: Record<string, string[]>, entries: [key: string, eventId: string][]) {
   // The state before this action: reading it through the draft is slow.
   const before = original(index)!;
@@ -127,8 +128,8 @@ function addToFeeds(state: EventsState, index: Record<string, string[]>, entries
     if (ids.size === before[key]?.length) continue;
     let list = [...ids];
     if (list.length > FEED_INDEX_CAP) {
-      const oldest = list.map(date).sort((a, b) => b - a)[FEED_INDEX_CAP - 1];
-      list = list.filter((id) => date(id) >= oldest).slice(-FEED_INDEX_CAP);
+      const kept = new Set([...list].reverse().sort((a, b) => date(b) - date(a)).slice(0, FEED_INDEX_CAP));
+      list = list.filter((id) => kept.has(id));
     }
     index[key] = list;
   }

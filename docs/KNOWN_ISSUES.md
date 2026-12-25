@@ -343,9 +343,14 @@ relay that holds 200 posts and one that holds ten old ones, a reader could reach
 - **The end is an empty answer from every relay.** A short one proves nothing,
   because relays have limits of their own. A silent relay is not at its end: the
   message and Retry stay, a second try goes on without it, and its posts are filled
-  in when it is back.
+  in when it is back. Only a relay that has been down since before the feed was
+  opened is not waited for, or a dead one would hold every feed. What it has is
+  filled in too, once it is back.
 - **A refresh, a reconnect or coming back to a channel** asks for the newest posts
-  again and closes the gap to what was loaded before.
+  again and closes the gap to what was loaded before. An answer that does not say
+  what is new (only posts dated far ahead, a group of authors that got nothing next
+  to a busy one) is asked for again. If the relay goes silent before the gap is
+  closed, the message shows.
 - **A changed request** (somebody followed, reposts switched on) starts every relay
   at the top and brings it down to where the list ended, so the change is filled in
   there too.

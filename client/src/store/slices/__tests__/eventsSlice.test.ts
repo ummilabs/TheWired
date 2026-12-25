@@ -135,6 +135,20 @@ describe("eventsSlice", () => {
     expect(store.getState().events.spaceFeeds["f:notes"]).toEqual([...posts.slice(0, 1999), now].map((e) => e.id));
   });
 
+  it("also when many of them are from the same second", () => {
+    const store = createTestStore();
+    // Four posts a second, so the cap falls into the middle of one.
+    const posts = Array.from({ length: 2002 }, (_, i) => makeEvent({ id: `e${i}`, created_at: 1_000_000 - Math.floor((i + 2) / 4) }));
+    const live = Array.from({ length: 50 }, (_, i) => makeEvent({ id: `live${i}`, created_at: 1_000_001 + i }));
+    store.dispatch(addEvents([...posts, ...live]));
+    store.dispatch(indexSpaceFeeds(posts.map((e) => ({ contextId: "f:notes", eventId: e.id }))));
+    for (const e of live) store.dispatch(indexSpaceFeed({ contextId: "f:notes", eventId: e.id }));
+    const feed = store.getState().events.spaceFeeds["f:notes"];
+    expect(feed).toHaveLength(2000);
+    expect(feed.slice(0, 1940)).toEqual(posts.slice(0, 1940).map((e) => e.id));
+    expect(feed.slice(-50)).toEqual(live.map((e) => e.id));
+  });
+
   it("clears space feed", () => {
     const store = createTestStore();
     store.dispatch(

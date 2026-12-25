@@ -1,6 +1,6 @@
 import { subscriptionManager } from "./subscriptionManager";
 import { relayManager } from "./relayManager";
-import { forgetFeeds, openFeed, type FeedQuestion } from "./feedPager";
+import { fileAgain, forgetFeeds, openFeed, type FeedQuestion } from "./feedPager";
 import { buildChannelFilter, authorRequests, buildSpaceFeedFilter, splitChatFilters } from "./filterBuilder";
 import { getChannelRoute } from "./channelRoutes";
 import { getSpaceChannelRoute } from "../../features/spaces/spaceChannelRoutes";
@@ -513,9 +513,13 @@ export function switchSpaceChannel(
   }
 
   if (route.spaceOnly) pinSpaceRelays(space);
-  // Channels of one type ask the same, so they share how far it was loaded.
+  // Channels of one type ask the same, so they share how far it was loaded, and
+  // one that came later also needs what the others have been sent.
+  const typeKey = `${space.id}:${channelType}`;
+  const { spaceFeeds } = store.getState().events;
+  if ((spaceFeeds[subKey]?.length ?? 0) < (spaceFeeds[typeKey]?.length ?? 0)) fileAgain(typeKey);
   const questions = feedQuestions(space, channelType, route);
-  if (questions.length > 0) trackChannelSubs(subKey, openFeed(`${space.id}:${channelType}`, questions));
+  if (questions.length > 0) trackChannelSubs(subKey, openFeed(typeKey, questions));
 }
 
 /** Leave a client-defined space: close all subscriptions */
