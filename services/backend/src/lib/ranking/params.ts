@@ -25,7 +25,8 @@ export const TRENDING = {
    */
   points: { zap: 10, comment: 5, repost: 4, reaction: 3, play: 2 },
   /** The amount adds log2(1 + sats / unit) points. What one person paid counts
-   *  up to a limit: one deep pocket is still one person. */
+   *  up to a limit: one deep pocket is still one person. For a space the limit
+   *  is this much for each person who paid. */
   sats: { unit: 21, perPerson: 10_000 },
   /** Age takes points away: 1 / (1 + age / scale)^power. */
   age: { scaleHours: 24, power: 1.5 },

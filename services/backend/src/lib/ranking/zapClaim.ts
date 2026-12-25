@@ -34,7 +34,8 @@ function isSignedRequest(value: unknown): value is SignedRequest {
   );
 }
 
-/** Null for a receipt that is not for a post, or was never paid. */
+/** Null for a receipt that is not for a post, or whose invoice is for another
+ *  amount than the payer asked for. */
 export function parseZapClaim(receiptTags: string[][]): ZapClaim | null {
   const description = receiptTags.find((t) => t[0] === "description")?.[1];
   if (!description) return null;
@@ -48,6 +49,8 @@ export function parseZapClaim(receiptTags: string[][]): ZapClaim | null {
   const tag = (name: string) => (request as SignedRequest).tags.find((t) => t[0] === name)?.[1];
   // The address first: the event id is one version of it, gone after an edit.
   const ref = tag("a") ?? tag("e");
+  // Postgres refuses a text with these in it, so no stored post goes by it.
+  if (!ref || ref.includes("\0") || !ref.isWellFormed()) return null;
   const sats = parseZapSats(receiptTags);
-  return ref && sats > 0 ? { request, ref, sats } : null;
+  return sats > 0 ? { request, ref, sats } : null;
 }

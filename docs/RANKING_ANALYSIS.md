@@ -55,15 +55,18 @@ Every number is in `lib/ranking/params.ts`. The rules behind them:
 
 - **People count, not events.** One person adds to a post once for each kind of thing they did (zap,
   comment, repost, reaction, play), and n people give √n times the points of one. Sats add a
-  logarithm, up to a limit per person.
+  logarithm, up to a limit per person. The limit is for the points only: what a space is said to
+  have received is all of it.
 - **Who counts:** nobody who is suspended, and in a space's numbers nobody who is banned there. For
   what trends and for zaps, only accounts our relay has known for 72 hours, by the time it stored
   something of theirs, and never the author.
 - **A zap is what its payer signed**: the zap request inside the receipt names the payer and the post,
-  its signature is checked, and it counts once, however many receipts carry it.
+  its signature is checked, and it counts once, however many receipts carry it. A pass reads up to
+  5,000 receipts of accounts that count, at most 200 with the same payer, a page at a time.
 - **Nobody fills a list.** An author has at most five posts in one. Their second post keeps 62% of
-  its points, the third 44%, and none less than 25%. On the music rails, which are ordered by date,
-  what one person has beyond three goes to the end (`lib/ranking/rail.ts`).
+  its points, the third 44%, and none less than 25%. A post that is not public, or a release its
+  artist keeps out of lists, takes none of these places. On the music rails, which are ordered by
+  date, what one person has beyond three goes to the end (`lib/ranking/rail.ts`).
 - **New posts fill up, and say so.** Below what people engaged with come the newest posts, marked
   `engaged: false`. The client puts those under "Recent", never under "Trending".
 - **Every pass reads what happened again** from `relay.events` and `app.music_play_listeners`. There
@@ -163,15 +166,13 @@ rather than X's. We already collect the exact input:
   (`services/musicService.ts:532`). **Read by nothing.**
 - `app.music_play_listeners` — a full user×track matrix. **Read by no ranker.**
 
-And we have three dead output surfaces waiting for it:
+And we have two dead output surfaces waiting for it:
 
 - `routes/music.ts:314-322` — `/music/underground` and `/music/recommended` both `return { data: [] }`
   with `TODO: Phase 4` / `Phase 5`; the client wrappers (`client/src/lib/api/music.ts:303-311`) are
   stubs too.
 - `musicSlice.discovery.undergroundTrackIds` / `recommendedTrackIds` — setters and cleanup, **no
   readers**.
-- `newReleaseIds` — **readers but no writer**, so MusicHome's second rail silently degrades to the
-  user's own library (`MusicHome.tsx:102`).
 
 Item-item co-listen CF is a small, well-understood batch job in the existing worker style. The
 corpus problem does not apply: **we host the music.**
@@ -259,7 +260,7 @@ These outranked every algorithm change above. The first seven are fixed.
 | 7 | Kind:6 reposts and kind:1 replies were counted by nothing | Fixed |
 | 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | Open: `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
 | 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | Open: `store/slices/eventsSlice.ts` |
-| 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, and `app.spam_reports` is dropped. Still without use: `/feeds/personalized`, the empty table `app.reputation`, and the three `musicSlice.discovery` id lists that nothing fills |
+| 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, and `app.spam_reports` is dropped. Still without use: `/feeds/personalized`, the empty table `app.reputation`, and `undergroundTrackIds` / `recommendedTrackIds` in `musicSlice.discovery` |
 
 ---
 
@@ -268,8 +269,8 @@ These outranked every algorithm change above. The first seven are fixed.
 1. **Correctness** — done, #1 through #7 above.
 2. **Decide the dead surfaces** — for what is left of #10: wire it or delete it.
 3. **Music recommendation** — item-item co-listen CF over `music_play_listeners` / `listening_history`,
-   filling `/music/underground`, `/music/recommended`, and the New Releases rail. Author/artist
-   diversity decay on the result.
+   filling `/music/underground` and `/music/recommended`. Author/artist diversity decay on the
+   result.
 4. **Small ranking improvements where we own the corpus** — done: author diversity, decay instead of
    the step bonus in the discovery score, bans left out, named params.
 5. **People tab** — 2nd-degree follow suggestions per `DISCOVER_REMAINING_PHASES.md` §5.5.

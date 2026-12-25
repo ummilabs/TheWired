@@ -93,7 +93,7 @@ describe("the zaps of a space", () => {
     expect(await zapsOf("a")).toEqual([0, 0]);
   });
 
-  it("cannot be made up: not by new keys, the author, one payer again and again, or an amount", async () => {
+  it("are not those of new keys, of the author, or of a receipt that comes again", async () => {
     await seedSpace("a");
     const [author, fan] = await people(2);
     const id = await post(author, "a");
@@ -101,10 +101,28 @@ describe("the zaps of a space", () => {
     await zap(author, id, { sats: 1000 });
     expect(await zapsOf("a")).toEqual([0, 0]);
 
-    for (let i = 0; i < 10; i++) await zap(fan, await post(author, "a"), { sats: TRENDING.sats.perPerson });
     const request = zapRequest(fan, id);
     for (let i = 0; i < 3; i++) await zap(fan, id, { request });
-    expect(await zapsOf("a")).toEqual([1, TRENDING.sats.perPerson]);
+    expect(await zapsOf("a")).toEqual([1, 100]);
+  });
+
+  it("are added up in full, however much one person paid", async () => {
+    await seedSpace("a");
+    const [author, whale] = await people(2);
+    const much = 10 * TRENDING.sats.perPerson;
+    await zap(whale, await post(author, "a"), { sats: much });
+    await zap(whale, await post(author, "a"), { sats: much });
+    expect(await zapsOf("a")).toEqual([1, 2 * much]);
+    // Thirty bitcoin: more than a 32-bit number holds.
+    await zap(whale, await post(author, "a"), { sats: 3_000_000_000 });
+    expect(await zapsOf("a")).toEqual([1, 2 * much + 3_000_000_000]);
+  });
+
+  it("count once for a post that names the space twice", async () => {
+    await seedSpace("a");
+    const [author, fan] = await people(2);
+    await zap(fan, await post(author, "a", "a"), { sats: 100 });
+    expect(await zapsOf("a")).toEqual([1, 100]);
   });
 
   it("leave out who is banned from the space, as payer and as author, while the ban lasts", async () => {

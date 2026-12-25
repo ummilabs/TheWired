@@ -2,15 +2,23 @@
  * Whose engagement counts, and for which post. Read from the relay's table the
  * way it stores events, so each case is a small history.
  */
-import { describe, it, expect, beforeEach, afterAll } from "vitest";
-import { sql } from "drizzle-orm";
+import { describe, it, expect, beforeEach, afterAll, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { sql, type SQL } from "drizzle-orm";
+import { finalizeEvent } from "nostr-tools";
 import { db } from "../../src/db/connection.js";
-import { readEngagement, readNewest, readZaps } from "../../src/services/engagement.js";
+import { readEngagement, readNewest, readSpaceZaps, readZaps } from "../../src/services/engagement.js";
+import { verifyEvent } from "../../src/lib/nostr/eventVerifier.js";
 import { TRENDING } from "../../src/lib/ranking/params.js";
 import { suspensionService } from "../../src/services/suspensionService.js";
 import { resetRelayModeration } from "../helpers/relayEvents.js";
 import { invoiceForSats } from "../helpers/bolt11.js";
 import { act, people, person, stranger, zap, zapRequest, type Person } from "../helpers/people.js";
+
+vi.mock("../../src/lib/nostr/eventVerifier.js", async (original) => {
+  const real = await original<typeof import("../../src/lib/nostr/eventVerifier.js")>();
+  return { ...real, verifyEvent: vi.fn(real.verifyEvent) };
+});
 
 const NOW = Math.floor(Date.now() / 1000);
 const DAY = 24 * 3600;
@@ -191,6 +199,7 @@ describe("a zap counts", () => {
     await zap(famous, note.id, { request: { ...real, sig: "0".repeat(128) } });
     await zap(famous, note.id, { request: { ...zapRequest(stranger(), note.id), pubkey: famous.pubkey } });
     await zap(famous, note.id, { request: { ...real, tags: [["e", "f".repeat(64)], ["amount", "100000"]] } });
+    await zap(famous, note.id, { request: { ...zapRequest(stranger(), note.id), for: { pubkey: famous.pubkey } } });
     expect(await readZaps(window)).toEqual([]);
     await zap(famous, note.id, { request: real });
     expect(await readZaps(window)).toEqual([{ payer: famous.pubkey, ref: note.id, sats: 100 }]);
@@ -214,7 +223,7 @@ describe("a zap counts", () => {
     expect(await engagementOf(note.id)).toMatchObject({ zappers: 1 });
   });
 
-  it("only when it was paid, and one person's sats up to a limit", async () => {
+  it("only when the invoice is for what was asked, and one person's sats up to a limit", async () => {
     const [author, whale, fan] = await people(3);
     const note = await act(author, 1);
     // Asks for a million, pays 100.
@@ -225,6 +234,36 @@ describe("a zap counts", () => {
     expect(await engagementOf(note.id)).toEqual({ ...nothing, zappers: 2, sats: TRENDING.sats.perPerson + 10 });
   });
 
+  it("however the request inside is written", async () => {
+    const [author, fan] = await people(2);
+    const note = await act(author, 1);
+    const written = [
+      (r: object) => JSON.stringify(r, null, 2),
+      (r: object) => JSON.stringify(Object.fromEntries(Object.entries(r).reverse())),
+      (r: object) => JSON.stringify(r).replace('"pubkey":', '"pubkey"\t:\r\n '),
+    ];
+    for (const [i, write] of written.entries()) {
+      const request = finalizeEvent(
+        { kind: 9734, created_at: NOW - 60 - i, tags: [["e", note.id], ["amount", "5000"]], content: 'for "pubkey": thanks 🖤' },
+        fan.sk,
+      );
+      await act(stranger(), 9735, [["bolt11", invoiceForSats(5)], ["description", write(request)]]);
+    }
+    expect(await readZaps(window)).toHaveLength(written.length);
+  });
+
+  it("also next to one for something that cannot be stored", async () => {
+    const [author, fan, odd] = await people(3);
+    const note = await act(author, 1);
+    await zap(fan, note.id);
+    for (const target of [["e", "\0"], ["e", "\ud83d"], ["a", `31683:${author.pubkey}:\0`]]) {
+      await zap(odd, note.id, { target: [target] });
+    }
+    expect(await readZaps(window)).toEqual([{ payer: fan.pubkey, ref: note.id, sats: 100 }]);
+    expect(await engagementOf(note.id)).toMatchObject({ zappers: 1 });
+    expect(await readSpaceZaps(window)).toEqual([]);
+  });
+
   it("never when the receipt is not one", async () => {
     const [fan] = await people(1);
     for (const description of ["", "null", "[]", "{", '"x"', '{"kind":9734}', '{"kind":9734,"tags":[[1]]}', JSON.stringify(await act(fan, 1))]) {
@@ -232,6 +271,118 @@ describe("a zap counts", () => {
     }
     await act(stranger(), 9735, [["e", "f".repeat(64)]]);
     expect(await readZaps(window)).toEqual([]);
+  });
+});
+
+describe("a day with very many receipts", () => {
+  /** `count` receipts a second old. Their requests name `payer`, and have no
+   *  valid signature. Stored in one go. */
+  const receiptsNaming = (payer: SQL, count: number, id = "f".repeat(64)) =>
+    db.execute(sql`
+      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags)
+      SELECT encode(sha256(('receipt ' || i)::bytea), 'hex'), ${"d".repeat(64)}, ${NOW - 1}, 9735,
+             jsonb_build_array(
+               jsonb_build_array('bolt11', ${invoiceForSats(100)}::text),
+               jsonb_build_array('description', jsonb_build_object(
+                 'id', encode(sha256(('request ' || i)::bytea), 'hex'), 'pubkey', ${payer}, 'created_at', ${NOW - 1}::int,
+                 'kind', 9734, 'content', '', 'sig', ${"0".repeat(128)}::text,
+                 'tags', jsonb_build_array(jsonb_build_array('e', ${id}::text), jsonb_build_array('amount', '100000')))::text)),
+             '', '', '{}'
+      FROM generate_series(1, ${count}::int) i`);
+
+  let note: { id: string };
+  let fan: Person;
+  beforeEach(async () => {
+    const author = await person();
+    fan = await person();
+    note = await act(author, 1);
+    // Older than everything that follows.
+    await zap(fan, note.id, { at: NOW - 7200, receivedAt: NOW - 7200 });
+    vi.mocked(verifyEvent).mockClear();
+  });
+  const theZap = () => [{ payer: fan.pubkey, ref: note.id, sats: 100 }];
+
+  it("those of people we do not know take nobody's place", async () => {
+    await receiptsNaming(sql`encode(sha256(('nobody ' || i)::bytea), 'hex')`, 5_200);
+    expect(await readZaps(window)).toEqual(theZap());
+    expect(verifyEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it("those in the name of one person take only that person's", async () => {
+    const famous = await person();
+    await receiptsNaming(sql`${famous.pubkey}::text`, 5_200);
+    expect(await readZaps(window)).toEqual(theZap());
+    expect(vi.mocked(verifyEvent).mock.calls.length).toBeLessThanOrEqual(201);
+  });
+
+  it("everybody's newest is looked at before anybody's hundredth", async () => {
+    const names = await people(30);
+    const list = sql`(ARRAY[${sql.join(names.map((p) => sql`${p.pubkey}`), sql`, `)}]::text[])`;
+    await receiptsNaming(sql`${list}[1 + i % ${names.length}::int]`, 6_000);
+    expect(await readZaps(window)).toEqual(theZap());
+    expect(vi.mocked(verifyEvent).mock.calls.length).toBeLessThanOrEqual(5_000);
+  });
+
+  it("they are read a page at a time, and only what is needed of each", async () => {
+    const names = await people(3);
+    const list = sql`(ARRAY[${sql.join(names.map((p) => sql`${p.pubkey}`), sql`, `)}]::text[])`;
+    await receiptsNaming(sql`${list}[1 + i % ${names.length}::int]`, 450);
+    const execute = vi.spyOn(db, "execute");
+    expect(await readZaps(window)).toEqual(theZap());
+    const answers = (await Promise.all(execute.mock.results.map((r) => r.value))) as unknown as Record<string, unknown>[][];
+    execute.mockRestore();
+    const pages = answers.filter((rows) => rows.length > 0 && "request" in rows[0]);
+    expect(pages.flat()).toHaveLength(451);
+    expect(Math.max(...pages.map((rows) => rows.length))).toBeLessThanOrEqual(200);
+    expect(Object.keys(pages[0][0]).sort()).toEqual(["id", "invoice", "request"]);
+  });
+
+  it("one that is far too long is passed over", async () => {
+    const long = finalizeEvent(
+      { kind: 9734, created_at: NOW - 60, tags: [["e", note.id], ["amount", "100000"]], content: "x".repeat(20_000) },
+      fan.sk,
+    );
+    await zap(fan, note.id, { request: long });
+    const noise = Array.from({ length: 1500 }, (_, i) => ["p", createHash("sha256").update(String(i)).digest("hex")]);
+    await act(stranger(), 9735, [
+      ["bolt11", invoiceForSats(100)],
+      ["description", JSON.stringify(zapRequest(fan, note.id, { at: NOW - 61 }))],
+      ...noise,
+    ]);
+    expect(await readZaps(window)).toEqual(theZap());
+  });
+});
+
+describe("what will not be in a list", () => {
+  /** A listed track, then five newer ones that are not for everybody's list. */
+  const listedAndNot = async (artist: Person, unlisted: string[][]) => {
+    const track = (n: number, tags: string[][] = []) => act(artist, 31683, [["d", `track ${n}`], ...tags], "", NOW - 100 * n);
+    for (let n = 1; n <= TRENDING.author.maxPosts; n++) await track(n, unlisted);
+    return track(9);
+  };
+  const reasons: [string, string[][]][] = [
+    ["off its author's shelf", [["catalog", "none"]]],
+    ["moved away", [["moved", `31683:${"a".repeat(64)}:track`]]],
+    ["expired", [["expiration", String(NOW - 5)]]],
+  ];
+
+  it.each(reasons)("takes no place among the newest: %s", async (_, tags) => {
+    const listed = await listedAndNot(await person(), tags);
+    expect((await readNewest(KINDS, window)).map((p) => p.eventId)).toEqual([listed.id]);
+  });
+
+  it.each(reasons)("is not among what people engaged with: %s", async (_, tags) => {
+    const [artist, fan] = await people(2);
+    const listed = await listedAndNot(artist, tags);
+    const tracks = (await db.execute(sql`SELECT id FROM relay.events WHERE kind = 31683`)) as unknown as { id: string }[];
+    for (const { id } of tracks) await react(fan, id);
+    expect((await readEngagement(KINDS, window)).map((p) => p.eventId)).toEqual([listed.id]);
+  });
+
+  it("does not take a hashtag for a mark", async () => {
+    const artist = await person();
+    const track = await act(artist, 31683, [["d", "song"], ["t", "moved"], ["t", "none"], ["t", "catalog"], ["moved", ""]]);
+    expect((await readNewest(KINDS, window)).map((p) => p.eventId)).toEqual([track.id]);
   });
 });
 

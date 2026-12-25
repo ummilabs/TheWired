@@ -139,6 +139,21 @@ describe("what trends", () => {
     expect(await tracks()).toEqual([listed]);
     expect(await listOf(31683)).toEqual([listed]);
   });
+
+  it("is an artist's listed track, also after five newer ones that are not listed", async () => {
+    await known("new here", "well liked", "fan");
+    const expected = [];
+    for (const artist of ["well liked", "new here"]) {
+      expected.push(await post(31683, artist, { ageHours: 9 }));
+      for (let i = 0; i < TRENDING.author.maxPosts; i++) await post(31683, artist, { tags: [["catalog", "none"]] });
+    }
+    const byLiked = (await db.execute(
+      sql`SELECT id FROM relay.events WHERE kind = 31683 AND pubkey = ${key("well liked")}`,
+    )) as unknown as { id: string }[];
+    for (const { id } of byLiked) await react("fan", id);
+    await computeTrending(getRedis(), NOW);
+    expect(await tracks()).toEqual(expected);
+  });
 });
 
 describe("a pass", () => {

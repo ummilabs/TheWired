@@ -11,9 +11,10 @@ import { setImmediate } from "node:timers/promises";
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
+import { SQL_NOT_MOVED, SQL_NOT_UNLISTED } from "../lib/musicListing.js";
 import { ESTABLISHED_AFTER_HOURS, TRENDING } from "../lib/ranking/params.js";
 import type { EngagedPost, NewPost } from "../lib/ranking/trending.js";
-import { parseZapClaim, type ZapClaim } from "../lib/ranking/zapClaim.js";
+import { parseZapClaim } from "../lib/ranking/zapClaim.js";
 import { suspensionService } from "./suspensionService.js";
 
 export interface Window {
@@ -51,18 +52,16 @@ function isEstablished(pubkey: SQL): SQL {
     ORDER BY seen.created_at LIMIT 1), false)`;
 }
 
-/** Those of `pubkeys` that count. */
-async function countedAmong(pubkeys: string[]): Promise<Set<string>> {
-  if (pubkeys.length === 0) return new Set();
-  const pubkey = sql`p.pubkey`;
-  const rows = (await db.execute(
-    sql`SELECT ${pubkey} FROM ${textList(pubkeys)} AS p(pubkey)
-        WHERE ${isEstablished(pubkey)} AND ${await notSuspended(pubkey)}`,
-  )) as unknown as { pubkey: string }[];
-  return new Set(rows.map((r) => r.pubkey));
+/** Run a query without compiling it first. These have long plans over few rows:
+ *  for one this size Postgres would spend as long compiling as running. */
+async function readPlain<Row>(query: SQL): Promise<Row[]> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SET LOCAL jit = off`);
+    return (await tx.execute(query)) as unknown as Row[];
+  });
 }
 
-/** One paid zap by somebody who counts. */
+/** One zap by somebody who counts. */
 export interface Zap {
   payer: string;
   /** An event id, or an address. */
@@ -70,10 +69,59 @@ export interface Zap {
   sats: number;
 }
 
-/** Most receipts read per pass, the newest first. Each may cost a signature. */
+/** Receipts looked into per pass, and of those the most with one payer's name.
+ *  Each may cost a signature check. */
 const MAX_RECEIPTS = 5_000;
+const MAX_RECEIPTS_PER_PAYER = 200;
+/** How many are held in memory at a time. */
+const RECEIPTS_PER_PAGE = 200;
 /** Signatures checked before other work gets a turn. */
 const CHECKS_PER_TURN = 5;
+/** Characters. A request is about a thousand long, an invoice a few hundred. A
+ *  receipt with more than this is passed over. */
+const MAX_REQUEST_LENGTH = 16_384;
+const MAX_INVOICE_LENGTH = 4_096;
+/** Bytes as stored, for all tags of a receipt together. */
+const MAX_RECEIPT_SIZE = 32_768;
+
+/** SQL: the value of the receipt `e`'s first tag by this name. */
+const receiptTag = (name: string) =>
+  sql.raw(`jsonb_path_query_first(e.tags, 'strict $[*] ? (@[0] == "${name}")') ->> 1`);
+
+/**
+ * The receipts of the window worth looking into: those whose request names a
+ * payer who counts. Everybody's newest comes first, then everybody's second,
+ * and so on, so where the limit cuts, it cuts those with the most.
+ *
+ * The name is picked out of the request's text. Parsing it here would fail the
+ * whole query on one bad receipt; `readZaps` parses those that are left.
+ */
+async function receiptsOfPeople({ since, now }: Window): Promise<{ id: string; payer: string }[]> {
+  const person = sql`p.pubkey`;
+  return readPlain(sql`
+    WITH receipts AS MATERIALIZED (
+      SELECT e.id, e.created_at,
+             substr(ltrim(split_part(r.request, '"pubkey"', -1), E' :\\t\\r\\n'), 2, 64) AS payer
+      FROM relay.events e
+      CROSS JOIN LATERAL (
+        SELECT ${receiptTag("description")} AS request, ${receiptTag("bolt11")} AS invoice OFFSET 0
+      ) r
+      WHERE e.kind = 9735 AND e.created_at BETWEEN ${since} AND ${now}
+        AND pg_column_size(e.tags) <= ${MAX_RECEIPT_SIZE}
+        AND length(r.request) <= ${MAX_REQUEST_LENGTH} AND length(r.invoice) <= ${MAX_INVOICE_LENGTH}
+    ),
+    people AS MATERIALIZED (
+      SELECT p.pubkey FROM (SELECT DISTINCT payer AS pubkey FROM receipts) p
+      WHERE ${isEstablished(person)} AND ${await notSuspended(person)}
+    )
+    SELECT id, payer FROM (
+      SELECT receipts.*, ROW_NUMBER() OVER (PARTITION BY payer ORDER BY created_at DESC, id) AS nth
+      FROM receipts JOIN people ON people.pubkey = receipts.payer
+    ) r
+    WHERE nth <= ${MAX_RECEIPTS_PER_PAYER}
+    ORDER BY nth, created_at DESC
+    LIMIT ${MAX_RECEIPTS}`);
+}
 
 /**
  * The zaps of the window. The payer has to have signed the request inside the
@@ -81,24 +129,24 @@ const CHECKS_PER_TURN = 5;
  * last year's, adds nothing. Zaps without a name (their request is signed with
  * a throwaway key) are never from somebody the relay knows, and do not count.
  */
-export async function readZaps({ since, now }: Window): Promise<Zap[]> {
-  const receipts = (await db.execute(
-    sql`SELECT tags FROM relay.events
-        WHERE kind = 9735 AND created_at BETWEEN ${since} AND ${now}
-        ORDER BY created_at DESC
-        LIMIT ${MAX_RECEIPTS}`,
-  )) as unknown as { tags: string[][] }[];
-  const claims = receipts
-    .map((r) => parseZapClaim(r.tags))
-    .filter((c): c is ZapClaim => c !== null && c.request.created_at >= since);
-  const counted = await countedAmong([...new Set(claims.map((c) => c.request.pubkey))]);
-
+export async function readZaps(window: Window): Promise<Zap[]> {
+  const receipts = await receiptsOfPeople(window);
   const zaps = new Map<string, Zap>();
   let checked = 0;
-  for (const { request, ref, sats } of claims) {
-    if (zaps.has(request.id) || !counted.has(request.pubkey)) continue;
-    if (++checked % CHECKS_PER_TURN === 0) await setImmediate();
-    if (verifyEvent(request)) zaps.set(request.id, { payer: request.pubkey, ref, sats });
+  for (let at = 0; at < receipts.length; at += RECEIPTS_PER_PAGE) {
+    const payerOf = new Map(receipts.slice(at, at + RECEIPTS_PER_PAGE).map((r) => [r.id, r.payer]));
+    const page = (await db.execute(
+      sql`SELECT e.id, ${receiptTag("description")} AS request, ${receiptTag("bolt11")} AS invoice
+          FROM relay.events e WHERE e.id IN (SELECT ${textList([...payerOf.keys()])})`,
+    )) as unknown as { id: string; request: string; invoice: string }[];
+    for (const receipt of page) {
+      const claim = parseZapClaim([["description", receipt.request], ["bolt11", receipt.invoice]]);
+      if (!claim || zaps.has(claim.request.id)) continue;
+      const { request, ref, sats } = claim;
+      if (request.pubkey !== payerOf.get(receipt.id) || request.created_at < window.since) continue;
+      if (++checked % CHECKS_PER_TURN === 0) await setImmediate();
+      if (verifyEvent(request)) zaps.set(request.id, { payer: request.pubkey, ref, sats });
+    }
   }
   return [...zaps.values()];
 }
@@ -145,15 +193,6 @@ const REFS = sql.raw(`
         jsonb_path_query_first(e.tags, 'strict $[*] ? (@[0] == "a")') ->> 1]
   END`);
 
-/** Run a query without compiling it first. These have long plans over few rows:
- *  for one this size Postgres would spend as long compiling as running. */
-async function readPlain<Row>(query: SQL): Promise<Row[]> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`SET LOCAL jit = off`);
-    return (await tx.execute(query)) as unknown as Row[];
-  });
-}
-
 const kindList = (kinds: readonly number[]) => sql.raw(kinds.join(", "));
 
 /**
@@ -166,13 +205,23 @@ const kindList = (kinds: readonly number[]) => sql.raw(kinds.join(", "));
  */
 function withPosts(acts: string): SQL {
   const select = `SELECT ${acts}.*, post.id, post.pubkey AS author, post.kind, post.created_at,
-           post.h_tag, post.h_tags, post.visibility FROM ${acts}`;
+           post.tags, post.h_tag, post.h_tags, post.visibility, post.expires_at FROM ${acts}`;
   return sql.raw(`
     ${select} CROSS JOIN LATERAL (SELECT * FROM relay.events WHERE id = ${acts}.ref LIMIT 1) post
     UNION ALL
     ${select} JOIN relay.events post ON post.kind || ':' || post.pubkey || ':' || post.d_tag = ${acts}.ref
     WHERE post.kind BETWEEN 30000 AND 39999`);
 }
+
+/**
+ * SQL: may the post be in a list for everybody, going by its own row? The public
+ * gate has the last word (workers/trendingComputer.ts), but only on the posts
+ * that were chosen: what it would turn away must not take one of its author's
+ * few places first.
+ */
+const listable = (now: number) => sql`
+  h_tag IS NULL AND visibility IS NULL AND (expires_at IS NULL OR expires_at > ${now})
+  AND ${sql.raw(SQL_NOT_UNLISTED)} AND ${sql.raw(SQL_NOT_MOVED)}`;
 
 interface EngagementRow {
   id: string;
@@ -225,7 +274,7 @@ export async function readEngagement(kinds: readonly number[], window: Window): 
            COUNT(DISTINCT pubkey) FILTER (WHERE act = 'reaction')::int AS reactors,
            COUNT(DISTINCT pubkey) FILTER (WHERE act = 'play')::int AS listeners
     FROM hits
-    WHERE pubkey <> author AND kind IN (${kindList(kinds)}) AND h_tag IS NULL AND visibility IS NULL
+    WHERE pubkey <> author AND kind IN (${kindList(kinds)}) AND ${listable(now)}
     GROUP BY id, author, kind, created_at`);
 
   return rows.map((r) => ({
@@ -248,6 +297,8 @@ export interface SpaceZaps {
   spaceId: string;
   /** How many people zapped something in the space. */
   people: number;
+  /** All of their zaps together. The score has a limit of its own
+   *  (lib/ranking/spaces.ts). */
   sats: number;
 }
 
@@ -257,21 +308,18 @@ export interface SpaceZaps {
  * lifts it, by paying or by being paid.
  */
 export async function readSpaceZaps(window: Window): Promise<SpaceZaps[]> {
-  const zaps = JSON.stringify(paidPerPerson(await readZaps(window)));
-  return readPlain<SpaceZaps>(sql`
+  const zaps = JSON.stringify(await readZaps(window));
+  const rows = await readPlain<{ spaceId: string; people: number; sats: string }>(sql`
     WITH paid AS MATERIALIZED (
-      SELECT * FROM jsonb_to_recordset(${zaps}::jsonb) AS z(payer text, ref text, sats int)
+      SELECT * FROM jsonb_to_recordset(${zaps}::jsonb) AS z(payer text, ref text, sats bigint)
     )
-    SELECT "spaceId", COUNT(*)::int AS people, SUM(sats)::int AS sats
-    FROM (
-      SELECT space.id AS "spaceId", LEAST(SUM(zap.sats), ${TRENDING.sats.perPerson}) AS sats
-      FROM (${withPosts("paid")}) zap CROSS JOIN LATERAL unnest(zap.h_tags) AS space(id)
-      WHERE zap.payer <> zap.author
-        AND ${notBanned(sql`space.id`, sql`zap.payer`)} AND ${notBanned(sql`space.id`, sql`zap.author`)}
-        AND ${await notSuspended(sql`zap.author`)}
-      GROUP BY space.id, zap.payer
-    ) per_person
-    GROUP BY "spaceId"`);
+    SELECT space.id AS "spaceId", COUNT(DISTINCT zap.payer)::int AS people, SUM(zap.sats) AS sats
+    FROM (${withPosts("paid")}) zap CROSS JOIN LATERAL (SELECT DISTINCT unnest(zap.h_tags) AS id) space
+    WHERE zap.payer <> zap.author
+      AND ${notBanned(sql`space.id`, sql`zap.payer`)} AND ${notBanned(sql`space.id`, sql`zap.author`)}
+      AND ${await notSuspended(sql`zap.author`)}
+    GROUP BY space.id`);
+  return rows.map((r) => ({ ...r, sats: Math.min(Number(r.sats), Number.MAX_SAFE_INTEGER) }));
 }
 
 /** The newest posts of each of `kinds` in the window, for a list with room:
@@ -285,7 +333,7 @@ export async function readNewest(kinds: readonly number[], { since, now }: Windo
                ROW_NUMBER() OVER (PARTITION BY kind, pubkey ORDER BY created_at DESC) AS nth
         FROM relay.events
         WHERE kind IN (${kindList(kinds)}) AND created_at BETWEEN ${since} AND ${now}
-          AND h_tag IS NULL AND visibility IS NULL
+          AND ${listable(now)}
           AND NOT (kind = 1 AND COALESCE(cardinality(e_tags), 0) > 0)
       ) e
       WHERE nth <= ${TRENDING.author.maxPosts}

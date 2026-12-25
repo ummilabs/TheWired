@@ -1,7 +1,7 @@
 /** The score that orders listed spaces, without a database. */
 import { describe, it, expect } from "vitest";
 import { spaceScore, type SpaceStats } from "../../../src/lib/ranking/spaces.js";
-import { SPACE_SCORE } from "../../../src/lib/ranking/params.js";
+import { SPACE_SCORE, TRENDING } from "../../../src/lib/ranking/params.js";
 
 const NOW = 1_800_000_000_000;
 const DAY = 86_400_000;
@@ -36,6 +36,13 @@ describe("the score of a space", () => {
 
   it("puts many small zaps before a large one", () => {
     expect(score({ zapCount24h: 5, zapSats24h: 105 })).toBeGreaterThan(score({ zapCount24h: 1, zapSats24h: 100_000 }));
+  });
+
+  it("takes no more sats per person into account than the limit", () => {
+    const limit = TRENDING.sats.perPerson;
+    expect(score({ zapCount24h: 1, zapSats24h: 100 * limit })).toBe(score({ zapCount24h: 1, zapSats24h: limit }));
+    expect(score({ zapCount24h: 9, zapSats24h: 100 * limit })).toBe(score({ zapCount24h: 9, zapSats24h: 9 * limit }));
+    expect(score({ zapCount24h: 1, zapSats24h: limit })).toBeGreaterThan(score({ zapCount24h: 1, zapSats24h: limit / 10 }));
   });
 
   it("gives a crowd less than people who take part", () => {

@@ -1,5 +1,5 @@
 /** What puts a listed space where it is. Pure; the numbers are in params.ts. */
-import { SPACE_SCORE } from "./params.js";
+import { SPACE_SCORE, TRENDING } from "./params.js";
 import { ageDecay, satsPoints } from "./trending.js";
 
 export interface SpaceStats {
@@ -18,12 +18,13 @@ export interface SpaceStats {
 export function spaceScore(space: SpaceStats, now: number): number {
   const { points, messagesPerActiveMember, sats, newness } = SPACE_SCORE;
   const messages = Math.min(space.messagesLast24h, space.activeMembers24h * messagesPerActiveMember);
+  const paid = Math.min(space.zapSats24h, space.zapCount24h * TRENDING.sats.perPerson);
   return Math.round(
     points.member * Math.sqrt(space.memberCount) +
       points.activeMember * Math.sqrt(space.activeMembers24h) +
       points.message * Math.sqrt(messages) +
       points.zapper * Math.sqrt(space.zapCount24h) +
-      sats * satsPoints(space.zapSats24h) +
+      sats * satsPoints(paid) +
       newness.points * ageDecay(space.createdAt / 1000, now / 1000, newness),
   );
 }
