@@ -11,6 +11,9 @@ import type { Space, SpaceMember } from "@/types/space";
 vi.mock("@/lib/api/roles", () => ({
   fetchAllMemberRoles: vi.fn(),
 }));
+vi.mock("@/lib/api/moderation", () => ({
+  fetchMyStanding: vi.fn(),
+}));
 vi.mock("@/lib/nostr/groupSubscriptions", () => ({
   enterClientSpace: vi.fn(),
   leaveClientSpace: vi.fn(),
@@ -42,6 +45,7 @@ vi.mock("@/lib/db/lastChannelCache", () => ({
 
 import * as rolesApi from "@/lib/api/roles";
 import { _resetInFlight } from "@/store/thunks/spaceMembers";
+import { fetchMyStanding } from "@/lib/api/moderation";
 import { handlePotentialKick } from "../kickHandler";
 
 const mockFetchRoles = rolesApi.fetchAllMemberRoles as ReturnType<typeof vi.fn>;
@@ -87,6 +91,8 @@ beforeEach(() => {
   store.dispatch(resetAll());
   _resetInFlight();
   mockFetchRoles.mockReset();
+  // An older server, which has no such answer.
+  vi.mocked(fetchMyStanding).mockReset().mockRejectedValue(new Error("404"));
 });
 
 describe("handlePotentialKick", () => {
@@ -173,6 +179,23 @@ describe("handlePotentialKick", () => {
     );
     expect(kickNotif).toBeDefined();
     expect(kickNotif?.body).toContain("My Space");
+  });
+
+  it("says it was a ban, and until when, if the server tells", async () => {
+    store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    store.dispatch(addEvent(makeEvent()));
+    store.dispatch(addSpace(makeSpace()));
+    store.dispatch(setMembers({ spaceId: SPACE_ID, members: [makeMember(ME)] }));
+    mockFetchRoles.mockResolvedValue([makeMember("someone-else")]);
+    vi.mocked(fetchMyStanding).mockResolvedValue({ member: false, ban: { expiresAt: Date.UTC(2031, 4, 6, 12) / 1000 } });
+
+    await handlePotentialKick(EVENT_ID, false, "auth-required: not a member of this group");
+
+    expect(store.getState().spaces.list).toEqual([]);
+    // The list and the refusal both noticed. It is said once.
+    expect(store.getState().notifications.notifications.map((n) => n.body)).toEqual([
+      expect.stringMatching(/^You are banned from My Space until .*2031.*\.$/),
+    ]);
   });
 
   it("does NOT remove the space if the server still says we're a member (rare race)", async () => {

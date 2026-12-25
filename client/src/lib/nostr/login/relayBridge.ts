@@ -7,6 +7,7 @@ import {
 } from "../../../store/slices/relaysSlice";
 import { relayManager } from "../relayManager";
 import { handlePotentialKick } from "../kickHandler";
+import { catchUpAfterReconnect } from "../../../store/thunks/spaceConfigSync";
 import { wireSelfWrapOutboxAcks } from "../../../features/dm/dmPersistence";
 import { publishOutbox } from "../publishOutbox";
 
@@ -62,7 +63,11 @@ export function wireRelayStatusBridge(): void {
 
   // On any relay reconnect, re-publish un-acked outbox events (a relay that
   // dropped mid-publish never sent its OK). Idempotent + in-flight-guarded (#34).
-  relayManager.onReconnect(() => void publishOutbox.replay());
+  // And read the open space again: its nudges of that time are lost.
+  relayManager.onReconnect((url) => {
+    void publishOutbox.replay();
+    catchUpAfterReconnect(url, store);
+  });
   // A replayed DM self-wrap's OK also clears its message's sync warning.
   wireSelfWrapOutboxAcks();
 }

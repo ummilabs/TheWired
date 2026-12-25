@@ -117,6 +117,12 @@ when its mute runs out.
 - `/permissions/me` does not change with a mute: a mute ends without a nudge, so
   a client that only asks there would keep its composer closed.
 
+**Keeping up.** An open client hears of a change from a kind 20900 nudge. The relay
+passes it on once and never stores it, so a client reads the open space again when
+its connection is back. A feed of people's public posts asks for them by name
+(`authors`), one page at a time: that request is renewed whenever the list of people
+moves. Without that, a page someone had filled stays empty after their ban.
+
 ### API
 
 All under `/spaces/:id/moderation`:

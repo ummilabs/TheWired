@@ -1,6 +1,20 @@
 import { api } from "./client";
 import type { Ban, Mute } from "../../types/space";
 
+/** Where I stand in a space. */
+export interface MyStanding {
+  member: boolean;
+  /** No `expiresAt`: until someone lifts it. */
+  ban: { expiresAt?: number | null } | null;
+}
+
+/** Whether I'm in a space, and whether a ban keeps me out of it. Answers anyone
+ *  signed in, those outside the space included. */
+export async function fetchMyStanding(spaceId: string): Promise<MyStanding> {
+  const res = await api<MyStanding>(`/spaces/${spaceId}/moderation/me`);
+  return res.data;
+}
+
 export async function fetchBans(spaceId: string): Promise<Ban[]> {
   const res = await api<Ban[]>(`/spaces/${spaceId}/moderation/bans`);
   return res.data;

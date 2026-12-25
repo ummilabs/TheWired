@@ -18,6 +18,7 @@ import { getSpace, fetchFeedSources } from "../../lib/api/spaces";
 import { fetchRoles, fetchMyChannelPermissions } from "../../lib/api/roles";
 import { fetchBans, fetchMutes } from "../../lib/api/moderation";
 import { updateSpaceInStore } from "../../lib/db/spaceStore";
+import { normalizeRelayUrl } from "../../lib/nostr/relayUrl";
 import { isBackendBacked } from "../../features/spaces/spaceType";
 import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
 import { resubscribeActiveChannel } from "../../features/spaces/resubscribeActiveChannel";
@@ -96,7 +97,13 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     }
 
     if (wants.has("members")) {
-      jobs.push(dispatch(syncSpaceMembers(spaceId)));
+      jobs.push(
+        dispatch(syncSpaceMembers(spaceId)).catch(async () => {
+          // A private space hides its list from whoever is outside it.
+          const { leaveRemovedSpace } = await import("../../features/spaces/leaveRemovedSpace");
+          await leaveRemovedSpace(spaceId);
+        }),
+      );
     }
 
     // Curated feed sources moved: the open feed channel's author filter with them.
@@ -153,6 +160,22 @@ export function scheduleSpaceConfigSync(spaceId: string, changes: readonly Space
     if (entry) void dispatch(syncSpaceConfig(spaceId, [...entry.changes]));
   }, CONFIG_SYNC_DEBOUNCE_MS);
   pending.set(spaceId, { changes: new Set(changes), timer });
+}
+
+/**
+ * A nudge is sent once and never stored: whoever was offline has missed it. So
+ * when a space's relay is back, the space that is open is read again as if all
+ * of it had changed. The others are read when they are opened.
+ */
+export function catchUpAfterReconnect(
+  relayUrl: string,
+  { dispatch, getState }: { dispatch: AppDispatch; getState: () => RootState },
+): void {
+  const { activeSpaceId, list } = getState().spaces;
+  const space = list.find((s) => s.id === activeSpaceId);
+  if (!space || normalizeRelayUrl(space.hostRelay) !== normalizeRelayUrl(relayUrl)) return;
+  const changes = SPACE_CHANGE_KINDS.filter((k) => k !== "deleted" && (k !== "feed" || space.mode === "read"));
+  scheduleSpaceConfigSync(space.id, changes, dispatch);
 }
 
 /** Test-only. */

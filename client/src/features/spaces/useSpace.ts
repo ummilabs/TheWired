@@ -24,7 +24,6 @@ import {
 import {
   clearChannelUnread,
   updateLastRead,
-  addNotification,
   markChannelNotificationsRead,
   setUnreadDivider,
 } from "../../store/slices/notificationSlice";
@@ -36,6 +35,7 @@ import { updateSpaceFeedSources } from "../../store/slices/spacesSlice";
 import { setOnboardingPending } from "../../store/slices/spaceConfigSlice";
 import { selectActiveSpace, parseChannelIdPart } from "./spaceSelectors";
 import { cleanupSpaceState } from "./spaceCleanup";
+import { resubscribeActiveChannel } from "./resubscribeActiveChannel";
 import type { Space, SpaceChannel } from "../../types/space";
 import { getLastChannel, setLastChannel } from "../../lib/db/lastChannelCache";
 import { FRIENDS_FEED_ID, FRIENDS_FEED_CHANNELS } from "../friends/friendsFeedConstants";
@@ -82,8 +82,8 @@ export function useSpace() {
 
   /**
    * Fetch members from backend (authoritative) into both Redux slices + IndexedDB
-   * via the `syncSpaceMembers` thunk. Also re-subscribes the active channel when
-   * the membership changes, so feed content reflects the current author list.
+   * via the `syncSpaceMembers` thunk, which also renews an open member feed when
+   * the list moved.
    */
   const syncMembers = useCallback(
     async (spaceId: string) => {
@@ -92,46 +92,23 @@ export function useSpace() {
       try {
         await dispatch(syncSpaceMembers(spaceId));
       } catch (err) {
-        // Space deleted on backend — clean up locally
         if (err instanceof ApiRequestError && err.status === 404) {
-          cleanupSpaceState(spaceId, dispatch);
-          dispatch(
-            addNotification({
-              id: `space-gone-${spaceId}`,
-              type: "chat",
-              title: "Space removed",
-              body: "This space no longer exists and has been removed.",
-              timestamp: Math.floor(Date.now() / 1000),
-            }),
-          );
-          return;
+          const { leaveRemovedSpace } = await import("./leaveRemovedSpace");
+          await leaveRemovedSpace(spaceId, "hidden");
         }
         // Other errors: thunk has already kept existing state.
         return;
       }
 
-      // After the thunk resolves, mirror memberPubkeys into IndexedDB and re-subscribe
-      // the active channel if membership changed. The thunk already wrote spaceConfig.members
-      // to IDB — here we keep the legacy `spaceStore` row in sync as well.
-      const state = store.getState();
-      const updated = state.spaces.list.find((s) => s.id === spaceId);
+      // The thunk already wrote spaceConfig.members to IDB. Here we keep the legacy
+      // `spaceStore` row in sync as well.
+      const updated = store.getState().spaces.list.find((s) => s.id === spaceId);
       if (!updated) return;
 
       const same =
         updated.memberPubkeys.length === before.length &&
         updated.memberPubkeys.every((pk) => before.includes(pk));
-      if (same) return;
-
-      updateSpaceInStore(updated);
-
-      if (state.spaces.activeSpaceId === spaceId && state.spaces.activeChannelId) {
-        const spaceChannels = state.spaces.channels[spaceId];
-        const channelIdPart = parseChannelIdPart(state.spaces.activeChannelId);
-        const channel = spaceChannels?.find((c) => c.id === channelIdPart);
-        if (channel) {
-          switchSpaceChannel(updated, channel.type, channel.id);
-        }
-      }
+      if (!same) updateSpaceInStore(updated);
     },
     [dispatch],
   );
@@ -156,16 +133,7 @@ export function useSpace() {
           const updated: Space = { ...space, feedPubkeys: pubkeys };
           updateSpaceInStore(updated);
 
-          // Re-subscribe the active channel with updated feed sources
-          const state = store.getState();
-          if (state.spaces.activeSpaceId === spaceId && state.spaces.activeChannelId) {
-            const spaceChannels = state.spaces.channels[spaceId];
-            const channelIdPart = parseChannelIdPart(state.spaces.activeChannelId);
-            const channel = spaceChannels?.find((c) => c.id === channelIdPart);
-            if (channel) {
-              switchSpaceChannel(updated, channel.type, channel.id);
-            }
-          }
+          resubscribeActiveChannel(store.getState(), updated);
         }
       } catch {
         // Backend unavailable — keep local feed sources
@@ -262,18 +230,10 @@ export function useSpace() {
           .catch(() => {});
 
         // Background existence check — if the space was deleted, getSpace returns 404
-        getSpace(spaceId).catch((err) => {
+        getSpace(spaceId).catch(async (err) => {
           if (err instanceof ApiRequestError && err.status === 404) {
-            cleanupSpaceState(spaceId, dispatch);
-            dispatch(
-              addNotification({
-                id: `space-gone-${spaceId}`,
-                type: "chat",
-                title: "Space removed",
-                body: "This space no longer exists and has been removed.",
-                timestamp: Math.floor(Date.now() / 1000),
-              }),
-            );
+            const { leaveRemovedSpace } = await import("./leaveRemovedSpace");
+            await leaveRemovedSpace(spaceId, "hidden");
           }
         });
       }, 2000);
