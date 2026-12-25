@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import type { ReactNode } from "react";
 import { act, fireEvent, renderHook, screen } from "@testing-library/react";
 import { Provider } from "react-redux";
-import { resetRetainedStateForTests, useRetainedState } from "../useRetainedState";
+import { moveRetained, resetRetainedStateForTests, useRetainedState } from "../useRetainedState";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { identitySlice } from "@/store/slices/identitySlice";
@@ -61,6 +61,27 @@ describe("useRetainedState", () => {
     second.unmount();
     act(() => lateSet((now) => [...now, "d"]));
     expect(renderHook(() => useRetainedState<string[]>("files", [])).result.current[0]).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("sets what has moved to another key where it is now", () => {
+    const show = (key: string) => renderHook((props) => useRetainedState<string[]>(props.key, []), { initialProps: { key } });
+    const first = show("files:room");
+    const lateSet = first.result.current[1];
+    act(() => lateSet(["a"]));
+    moveRetained(null, "room", "group");
+    first.rerender({ key: "files:group" });
+    act(() => lateSet((now) => [...now, "b"]));
+    expect(first.result.current[0]).toEqual(["a", "b"]);
+    // The key itself is free for something else.
+    first.rerender({ key: "files:room" });
+    expect(first.result.current[0]).toEqual([]);
+    act(() => first.result.current[1](["z"]));
+    act(() => lateSet((now) => [...now, "c"]));
+    expect(first.result.current[0]).toEqual(["z"]);
+    first.unmount();
+    lateSet((now) => [...now, "d"]);
+    expect(show("files:group").result.current[0]).toEqual(["a", "b", "c", "d"]);
+    expect(show("files:room").result.current[0]).toEqual(["z"]);
   });
 
   it("keeps values apart by key", () => {
