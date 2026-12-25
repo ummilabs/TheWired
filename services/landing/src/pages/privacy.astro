@@ -13,7 +13,7 @@
 import LegalLayout from "../layouts/LegalLayout.astro";
 import legal from "../data/legal.json";
 
-const UPDATED = "2026-10-01";
+const UPDATED = "2026-12-24";
 const operator = legal.operator.name;
 const contact = Object.fromEntries(legal.contacts.map((c) => [c.kind, c.address]));
 ---
@@ -58,8 +58,9 @@ const contact = Object.fromEntries(legal.contacts.map((c) => [c.kind, c.address]
       </li>
       <li>
         <strong>Direct messages, encrypted.</strong> Messages are end-to-end encrypted on your device before they are
-        sent. Our relay stores only the encrypted envelope and can see whose inbox it is for — that is how we send a
-        "new message" notification, which carries no sender and no text. We cannot read your messages.
+        sent. Our relay stores only the encrypted envelope. It can see which account sends it, whose inbox it is for
+        and when, but not what it says. Knowing the inbox is how we send a "new message" notification, which carries
+        no sender and no text. We cannot read your messages.
       </li>
       <li>
         <strong>Push notification details</strong>: your device's push token, bound to your public key, with the

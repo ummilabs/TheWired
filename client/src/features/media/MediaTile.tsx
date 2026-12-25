@@ -81,7 +81,7 @@ export function MediaTile({
   const isLocalShare = isShare && tile.isLocal;
   const showVideo = tile.hasVideo && !isLocalShare;
 
-  const track = useLiveKitTrack(tile.pubkey, tile.source, tile.isLocal);
+  const track = useLiveKitTrack(tile.identity, tile.source, tile.isLocal);
   const effectiveFit: TileFit = isShare ? "contain" : (fit ?? (frame?.portrait ? "contain" : "cover"));
   // Picture on screen and moving. A paused stream keeps its element (it has
   // to stay attached for the SFU to resume it) under the placeholder.

@@ -4,7 +4,7 @@ import { validate, hexId } from "../lib/validation.js";
 import { requirePubkey } from "../lib/authz.js";
 import {
   accountDeletionService,
-  spacesCreatedBy,
+  undecidedSpaces,
   validateVanishEvent,
 } from "../services/accountDeletionService.js";
 
@@ -43,7 +43,10 @@ export const accountRoutes: FastifyPluginAsync = async (server) => {
     const body = validate(deleteBody, request.body ?? {}, reply);
     if (!body) return;
 
-    const existing = await accountDeletionService.get(pubkey);
+    // A request that came through the relay first says nothing about this one:
+    // nobody has called here for it.
+    const onRecord = await accountDeletionService.get(pubkey);
+    const existing = onRecord?.fromRelay ? null : onRecord;
     const nowSec = Math.floor(Date.now() / 1000);
     const rejection = validateVanishEvent(body.vanishEvent, pubkey, nowSec, {
       // A retry of the recorded request may arrive after the 10-minute window.
@@ -51,15 +54,16 @@ export const accountRoutes: FastifyPluginAsync = async (server) => {
     });
     if (rejection) return reply.status(rejection.status).send({ error: rejection.error, code: rejection.code });
 
-    // Ask whenever the purge is going to run and no choice is on record — also
-    // on a repeat, which re-runs it when pending or carrying a newer vanish,
-    // and may meet spaces created since the first request.
-    const purgeRuns =
-      !existing ||
-      existing.status !== "complete" ||
-      body.vanishEvent.created_at > existing.vanishCreatedAt;
-    if (purgeRuns && !body.ownedSpaces && !existing?.ownedSpaces) {
-      const owned = await spacesCreatedBy(pubkey);
+    // Ask whenever the purge is going to meet spaces nobody has decided on. It
+    // runs for a new request (one with a newer vanish) and again for one that
+    // is pending, whose choice still holds.
+    const pending = existing?.status === "pending" ? existing : null;
+    const recorded = existing && body.vanishEvent.created_at <= existing.vanishCreatedAt ? existing : null;
+    if (!body.ownedSpaces && (pending || !recorded)) {
+      const owned = await undecidedSpaces(pubkey, {
+        decided: pending?.ownedSpaces ? pending.requestedAt : undefined,
+        until: recorded?.requestedAt,
+      });
       if (owned.length > 0) {
         return reply.status(409).send({
           error: "You created spaces: choose ownedSpaces \"delete\" or \"orphan\"",

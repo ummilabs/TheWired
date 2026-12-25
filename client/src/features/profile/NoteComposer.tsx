@@ -1,11 +1,13 @@
-import { useState, useRef, useCallback, useImperativeHandle, lazy, Suspense, type Ref } from "react";
-import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe } from "lucide-react";
+import { useState, useRef, useCallback, useImperativeHandle, type Ref } from "react";
+import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe, EyeOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
+import { lazyModal } from "@/components/ui/lazyView";
 import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { GifPreview } from "@/components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker, LazyPollComposer } from "@/components/chat/lazyPickers";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useFileUpload } from "@/hooks/useFileUpload";
 import { useAppSelector } from "@/store/hooks";
@@ -21,16 +23,6 @@ import type { PollDraft } from "@/features/polls/PollComposer";
 import { isAudioFile } from "@/features/music/noteTrack";
 import { useNoteTracks, noteTrackErrorMessage } from "@/features/music/useNoteTracks";
 import { NoteTrackCard } from "@/features/music/NoteTrackCard";
-
-const LazyGifPicker = lazy(() =>
-  import("@/components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("@/components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
-const LazyPollComposer = lazy(() =>
-  import("@/features/polls/PollComposer").then((m) => ({ default: m.PollComposer })),
-);
 
 /** Match @query at cursor position */
 function detectMentionQuery(value: string, cursorPos: number): string | null {
@@ -67,6 +59,11 @@ interface NoteComposerProps {
   handleRef?: Ref<NoteComposerHandle>;
 }
 
+const PostedTracksDialog = lazyModal(
+  () => import("@/features/music/PostedTracksDialog").then((m) => ({ default: m.PostedTracksDialog })),
+  "posted-tracks",
+);
+
 const DEFAULT_PROMPT = "What's on your mind?";
 
 export function NoteComposer({
@@ -88,6 +85,9 @@ export function NoteComposer({
   const [pendingGif, setPendingGif] = useState<GifItem | null>(null);
   const [pollDraft, setPollDraft] = useState<PollDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Content warning (NIP-36): null = off, else the reason, which may be empty.
+  const [warning, setWarning] = useState<string | null>(null);
+  const [askingAboutTracks, setAskingAboutTracks] = useState(false);
   const mentionMapRef = useRef<Map<string, string>>(new Map());
   const customEmojiMapRef = useRef<Map<string, string>>(new Map());
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -258,11 +258,13 @@ export function NoteComposer({
             pollType: pollDraft.pollType,
             endsAt: pollDraft.endsAt,
             relays: writeRelays,
+            contentWarning: warning ?? undefined,
           },
         );
         await signAndPublish(unsigned);
         setValue("");
         setPollDraft(null);
+        setWarning(null);
         setShowPollComposer(false);
         setExpanded(false);
       } finally {
@@ -321,9 +323,11 @@ export function NoteComposer({
             attachments: attachmentMetas,
             musicRefs,
             customEmoji: customEmojiMapRef.current,
+            contentWarning: warning ?? undefined,
           }),
         );
       } catch (err) {
+        tracks.noteFailed();
         setError(
           musicRefs.length > 0
             ? `The ${musicRefs.length === 1 ? "track" : "tracks"} published, but the note didn't post — try again.`
@@ -339,6 +343,7 @@ export function NoteComposer({
       setMentionQuery(null);
       setEmojiQuery(null);
       setPendingGif(null);
+      setWarning(null);
       setShowGifPicker(false);
       setShowEmojiPicker(false);
       mentionMapRef.current.clear();
@@ -349,16 +354,9 @@ export function NoteComposer({
     } finally {
       setPublishing(false);
     }
-  }, [pubkey, profile, value, attachments, pendingGif, pollDraft, publishing, isUploading, clearAttachments, tracks]);
+  }, [pubkey, profile, value, attachments, pendingGif, pollDraft, warning, publishing, isUploading, clearAttachments, tracks]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Let autocomplete handle its own keys
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
-
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker || showPollComposer) {
@@ -376,6 +374,22 @@ export function NoteComposer({
       e.preventDefault();
       handleSubmit();
     }
+  };
+
+  /** Empty and close the composer. */
+  const discard = (keepPostedTracks = false) => {
+    setValue("");
+    clearAttachments();
+    tracks.reset(keepPostedTracks);
+    setError(null);
+    setPendingGif(null);
+    setPollDraft(null);
+    setWarning(null);
+    setShowPollComposer(false);
+    mentionMapRef.current.clear();
+    customEmojiMapRef.current.clear();
+    setAskingAboutTracks(false);
+    setExpanded(false);
   };
 
   if (!pubkey) return null;
@@ -445,18 +459,10 @@ export function NoteComposer({
         open={showGifPicker}
         onClose={() => setShowGifPicker(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[360px] h-[420px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyGifPicker
-            onSelect={handleGifSelect}
-            onClose={() => setShowGifPicker(false)}
-          />
-        </Suspense>
+        <LazyGifPicker
+          onSelect={handleGifSelect}
+          onClose={() => setShowGifPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Emoji Picker */}
@@ -465,18 +471,10 @@ export function NoteComposer({
         open={showEmojiPicker}
         onClose={() => setShowEmojiPicker(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[352px] h-[435px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyEmojiPicker
-            onEmojiSelect={handleEmojiPickerSelect}
-            onClose={() => setShowEmojiPicker(false)}
-          />
-        </Suspense>
+        <LazyEmojiPicker
+          onEmojiSelect={handleEmojiPickerSelect}
+          onClose={() => setShowEmojiPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Poll Composer */}
@@ -485,21 +483,13 @@ export function NoteComposer({
         open={showPollComposer}
         onClose={() => setShowPollComposer(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[min(460px,calc(100vw-24px))] h-[320px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyPollComposer
-            onSubmit={(draft) => {
-              setPollDraft(draft);
-              setShowPollComposer(false);
-            }}
-            onClose={() => setShowPollComposer(false)}
-          />
-        </Suspense>
+        <LazyPollComposer
+          onSubmit={(draft) => {
+            setPollDraft(draft);
+            setShowPollComposer(false);
+          }}
+          onClose={() => setShowPollComposer(false)}
+        />
       </AnchoredPopover>
 
       {/* Author header */}
@@ -523,8 +513,7 @@ export function NoteComposer({
             updateAutocompleteState(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={handleKeyDown}
-          onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-          onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+          onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
           onPaste={handlePaste}
           placeholder={tracks.hasTracks ? "Say something about it…" : prompt}
           rows={3}
@@ -538,12 +527,13 @@ export function NoteComposer({
       {/* Audio that posts as tracks */}
       <NoteTrackCard
         drafts={tracks.drafts}
-        publishedCount={tracks.postedRefs.length}
+        publishedCount={tracks.posted.length}
         coverPreview={coverAttachment?.previewUrl}
         inCatalog={tracks.inCatalog}
         onInCatalogChange={tracks.setInCatalog}
         onRename={tracks.rename}
         onRemove={tracks.remove}
+        onLeaveOutPublished={tracks.leaveOutPosted}
         disabled={publishing}
       />
 
@@ -582,6 +572,21 @@ export function NoteComposer({
           >
             <X size={14} />
           </button>
+        </div>
+      )}
+
+      {warning !== null && (
+        <div className="mx-4 mb-2 flex items-center gap-2 rounded-lg border border-border bg-field/60 px-3 py-1.5">
+          <EyeOff size={14} className="shrink-0 text-muted" />
+          <input
+            type="text"
+            value={warning}
+            onChange={(e) => setWarning(e.target.value)}
+            maxLength={140}
+            aria-label="Content warning reason"
+            placeholder="Content warning: reason (optional)"
+            className="min-w-0 flex-1 bg-transparent text-xs text-heading placeholder:text-muted focus:outline-none"
+          />
         </div>
       )}
 
@@ -677,6 +682,19 @@ export function NoteComposer({
           >
             <Smile size={18} />
           </button>
+          <button
+            type="button"
+            onClick={() => setWarning((prev) => (prev === null ? "" : null))}
+            aria-pressed={warning !== null}
+            className={`rounded-lg p-1.5 transition-colors ${
+              warning !== null
+                ? "bg-primary/20 text-primary"
+                : "text-muted hover:text-heading hover:bg-surface-hover"
+            }`}
+            title="Content warning"
+          >
+            <EyeOff size={18} />
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -686,21 +704,12 @@ export function NoteComposer({
               {tracks.progress}
             </span>
           )}
+          {/* Not while it posts: that would go on with the composer closed. */}
           <button
             type="button"
-            onClick={() => {
-              setValue("");
-              clearAttachments();
-              tracks.reset();
-              setError(null);
-              setPendingGif(null);
-              setPollDraft(null);
-              setShowPollComposer(false);
-              mentionMapRef.current.clear();
-              customEmojiMapRef.current.clear();
-              setExpanded(false);
-            }}
-            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors"
+            onClick={() => (tracks.posted.length > 0 ? setAskingAboutTracks(true) : discard())}
+            disabled={publishing}
+            className="rounded-lg px-3 py-1.5 text-xs text-muted hover:text-heading hover:bg-surface-hover transition-colors disabled:opacity-40"
           >
             Cancel
           </button>
@@ -740,6 +749,15 @@ export function NoteComposer({
           e.target.value = "";
         }}
       />
+
+      {askingAboutTracks && (
+        <PostedTracksDialog
+          tracks={tracks.posted}
+          onKeep={() => discard(true)}
+          onDeleted={() => discard()}
+          onClose={() => setAskingAboutTracks(false)}
+        />
+      )}
     </div>
   );
 }

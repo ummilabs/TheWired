@@ -1,10 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAppSelector } from "@/store/hooks";
 import { Spinner } from "@/components/ui/Spinner";
-import { Modal, ModalTitle } from "@/components/ui/Modal";
-import { Button } from "@/components/ui/Button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { ArticleReader } from "./ArticleReader";
 import { useArticle } from "./useArticle";
 import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
@@ -12,13 +11,28 @@ import { signAndPublish } from "@/lib/nostr/publish";
 
 /** Route component for `/article/:id` — accepts a hex event id or an naddr/nevent/note. */
 export function ArticlePage() {
-  const { id } = useParams<{ id: string }>();
+  const { id = "" } = useParams<{ id: string }>();
+  // Keyed, so that a link to another article does not leave the question about
+  // deleting this one open over it.
+  return <Article key={id} id={id} />;
+}
+
+function Article({ id }: { id: string }) {
   const navigate = useNavigate();
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const spaces = useAppSelector((s) => s.spaces.list);
-  const { article, raw, loading, notFound } = useArticle(id ?? "");
+  const { article, raw, loading, notFound } = useArticle(id);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+
+  // A remote signer can take minutes to answer. A link may have led to another
+  // page by then, and that one is not the one to go back from.
+  const isShown = useRef(false);
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   if (loading) {
     return (
@@ -52,19 +66,13 @@ export function ArticlePage() {
 
   const handleDelete = async () => {
     if (!myPubkey) return;
-    setDeleting(true);
-    try {
-      // Space-exclusive articles live on the space host relay — delete them there.
-      const hTag = raw?.tags.find((t) => t[0] === "h")?.[1];
-      const host = hTag ? spaces.find((s) => s.id === hTag)?.hostRelay : undefined;
-      const addr = `30023:${article.pubkey}:${article.dTag}`;
-      const unsigned = buildDeletionEvent(myPubkey, { addressableIds: [addr] });
-      await signAndPublish(unsigned, host ? [host] : undefined);
-      navigate(-1);
-    } catch {
-      setDeleting(false);
-      setConfirmDelete(false);
-    }
+    // Space-exclusive articles live on the space host relay — delete them there.
+    const hTag = raw?.tags.find((t) => t[0] === "h")?.[1];
+    const host = hTag ? spaces.find((s) => s.id === hTag)?.hostRelay : undefined;
+    const addr = `30023:${article.pubkey}:${article.dTag}`;
+    const unsigned = buildDeletionEvent(myPubkey, { addressableIds: [addr] });
+    await signAndPublish(unsigned, host ? [host] : undefined);
+    if (isShown.current) navigate(-1);
   };
 
   return (
@@ -76,29 +84,15 @@ export function ArticlePage() {
         onDelete={isAuthor ? () => setConfirmDelete(true) : undefined}
       />
 
-      {confirmDelete && (
-        <Modal open onClose={() => setConfirmDelete(false)}>
-          <div className="w-full max-w-sm rounded-2xl border border-border card-glass p-5">
-            <ModalTitle as="h3" className="text-base font-semibold text-heading">Delete this article?</ModalTitle>
-            <p className="mt-1 text-sm text-soft">
-              This publishes a deletion request to relays. It can't be guaranteed to remove every
-              copy, but compliant relays and clients will drop it.
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
-                Cancel
-              </Button>
-              <button
-                onClick={handleDelete}
-                disabled={deleting}
-                className="rounded-lg bg-red-500/20 px-3 py-1.5 text-sm font-medium text-red-400 transition-colors hover:bg-red-500/30 disabled:opacity-50"
-              >
-                {deleting ? "Deleting…" : "Delete article"}
-              </button>
-            </div>
-          </div>
-        </Modal>
-      )}
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete "${article.title.trim() || "Untitled"}"?`}
+        body="This publishes a deletion request to relays. It can't be guaranteed to remove every copy, but compliant relays and clients will drop it."
+        confirmLabel="Delete article"
+        danger
+        onConfirm={handleDelete}
+        onClose={() => setConfirmDelete(false)}
+      />
     </div>
   );
 }

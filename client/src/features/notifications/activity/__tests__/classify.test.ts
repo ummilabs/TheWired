@@ -42,6 +42,14 @@ describe("classifyActivity", () => {
     expect(classifyActivity(e, ME, authorOf)?.kind).toBe("mention");
   });
 
+  it("a note that tags a crowd mentions nobody, but may still answer me", () => {
+    const crowd = Array.from({ length: 20 }, (_, i) => ["p", String(i).padStart(64, "0")]);
+    expect(classifyActivity(ev(1, [["p", ME], ...crowd]), ME, authorOf)).toBeNull();
+    expect(classifyActivity(ev(1, [["e", BOS_NOTE, "", "root"], ["p", ME], ...crowd]), ME, authorOf)).toBeNull();
+    expect(classifyActivity(ev(1, [["e", MY_NOTE, "", "root"], ["p", ME], ...crowd]), ME, authorOf)?.kind).toBe("reply");
+    expect(classifyActivity(ev(1, [["p", ME], ...crowd.slice(1)]), ME, authorOf)?.kind).toBe("mention");
+  });
+
   it("follows the reply marker over the root", () => {
     const e = ev(1, [["e", BOS_NOTE, "", "root"], ["e", MY_NOTE, "", "reply"], ["p", ME]], "re");
     expect(classifyActivity(e, ME, authorOf)).toMatchObject({ kind: "reply", targetId: MY_NOTE });
@@ -69,6 +77,11 @@ describe("classifyActivity", () => {
 
   it.each([6, 16])("a kind-%i repost of my note", (kind) => {
     const e = ev(kind, [["e", MY_NOTE], ["p", ME]]);
+    expect(classifyActivity(e, ME, authorOf)).toEqual({ kind: "repost", noteId: MY_NOTE, targetId: MY_NOTE });
+  });
+
+  it("a repost that copied the e tags of my reply is about the reply, not the thread's first note", () => {
+    const e = ev(6, [["e", BOS_NOTE], ["p", BO], ["e", MY_NOTE], ["p", ME]]);
     expect(classifyActivity(e, ME, authorOf)).toEqual({ kind: "repost", noteId: MY_NOTE, targetId: MY_NOTE });
   });
 
@@ -101,7 +114,7 @@ describe("classifyActivity", () => {
     expect(classifyActivity(ev(1, [["e", "nope", "", "reply"], ["p", ME]], "x"), ME, authorOf)?.kind).toBe("mention");
   });
 
-  it("does not decide zap receipts (they need the zap gate)", () => {
+  it("does not decide zap receipts (verifyZap does)", () => {
     expect(classifyActivity(ev(9735, [["p", ME]]), ME, authorOf)).toBeNull();
   });
 });

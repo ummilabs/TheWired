@@ -1,4 +1,4 @@
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { decodeEntityRef } from "@/lib/content/platformLinks";
 import { isSafeRelayUrl } from "@/lib/security/ssrfGuard";
 

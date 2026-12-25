@@ -3,6 +3,7 @@ import { Play, Pause, MoreHorizontal, HardDriveDownload, Lock } from "lucide-rea
 import type { MusicTrack } from "@/types/music";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { useHoldsProjectKey, useIsMine } from "./sharedKey/ownership";
+import { isGranted } from "./releaseAccess";
 import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { useAudioPlayer } from "./useAudioPlayer";
 import { EditTrackModal } from "./EditTrackModal";
@@ -10,9 +11,6 @@ import { FeaturedArtistsDisplay } from "./FeaturedArtistsDisplay";
 import { TrackActionPanel } from "./TrackActionPanel";
 import { RequestAccessButton } from "./RequestAccessButton";
 import { useResolvedArtist, resolveArtistDetailTarget } from "./useResolvedArtist";
-import { publishExisting } from "@/lib/nostr/publish";
-import { getEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId } from "@/lib/db/musicStore";
 import { UpdateAvailableBadge } from "./UpdateAvailableBadge";
 import { useHasPendingUpdate } from "./useSavedVersions";
 import { acknowledgeUpdate } from "./savedVersionSync";
@@ -62,20 +60,14 @@ export const TrackRow = memo(function TrackRow({
   const holdsKey = useHoldsProjectKey(track.pubkey);
   const hasUpdate = useHasPendingUpdate(track.addressableId);
   const isLocal = track.visibility === "local";
-  // A private track the viewer isn't the owner/collaborator/artist for — its media is
-  // server-gated, so mark the row and gate play rather than firing a silent 404.
-  const locked =
-    track.visibility === "private" &&
-    !isOwner &&
-    !track.collaborators.includes(pubkey ?? "") &&
-    !track.artistPubkeys.includes(pubkey ?? "") &&
-    !track.featuredArtists.includes(pubkey ?? "");
+  // A private track the viewer has no access to: the server won't give out its
+  // media, so mark the row and gate play rather than firing a silent 404.
+  const locked = track.visibility === "private" && !isOwner && !isGranted(track, pubkey ?? "");
   const hasError = player.playbackError?.trackId === track.addressableId;
   const isCurrent = player.currentTrackId === track.addressableId;
   const isPlaying = isCurrent && player.isPlaying;
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [publishing, setPublishing] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handlePlay = () => {
@@ -92,20 +84,6 @@ export const TrackRow = memo(function TrackRow({
       playQueue(queueTracks, index);
     } else {
       play(track.addressableId);
-    }
-  };
-
-  const handlePublish = async () => {
-    setMenuOpen(false);
-    setPublishing(true);
-    try {
-      const event = await getEvent(track.eventId);
-      if (event) {
-        await publishExisting(event);
-        await removeLocalEventId(event.id);
-      }
-    } finally {
-      setPublishing(false);
     }
   };
 
@@ -270,8 +248,6 @@ export const TrackRow = memo(function TrackRow({
                 open={menuOpen}
                 onClose={() => setMenuOpen(false)}
                 onEdit={() => setEditOpen(true)}
-                onPublish={handlePublish}
-                publishing={publishing}
                 anchorRef={menuBtnRef}
               />
             </>

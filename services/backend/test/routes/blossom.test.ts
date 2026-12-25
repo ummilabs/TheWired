@@ -1,13 +1,19 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { createHash } from "crypto";
+import { access, mkdir, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import { finalizeEvent } from "nostr-tools";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
+import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
+import { musicUploads } from "../../src/db/schema/music.js";
+import { nanoid } from "../../src/lib/id.js";
 import { LUNA, MARCUS, type TestUser } from "../helpers/testUsers.js";
 
 let server: FastifyInstance;
+const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
 beforeAll(async () => {
   server = await buildTestServer();
@@ -381,6 +387,64 @@ describe("blossom routes", () => {
         url: `/${blob.sha256}.mp3`,
       });
       expect(getResp.statusCode).toBe(200);
+    });
+
+    describe("audio with a streaming ladder", () => {
+      /** What an upload through the music route leaves next to the blob. */
+      async function addLadder(owner: TestUser, sha256: string) {
+        const dir = join(BLOB_DIR, "hls", sha256, "128k");
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, "index.m3u8"), "#EXTM3U\n");
+        await writeFile(join(dir, "seg_00000.m4s"), Buffer.alloc(8));
+        await db.insert(musicUploads).values({
+          id: nanoid(16),
+          pubkey: owner.pubkey,
+          originalFilename: "song.mp3",
+          storagePath: join(BLOB_DIR, sha256),
+          url: `http://localhost/${sha256}`,
+          sha256,
+          mimeType: "audio/mpeg",
+          fileSize: 100,
+          transcodeStatus: "ready",
+        });
+      }
+
+      const segment = (sha256: string) => server.inject({ method: "GET", url: `/hls/${sha256}/128k/seg_00000.m4s` });
+      const remove = (user: TestUser, sha256: string) =>
+        server.inject({
+          method: "DELETE",
+          url: `/${sha256}`,
+          headers: { authorization: buildBlossomAuth(user, "delete", { sha256 }) },
+        });
+      const uploaders = async (sha256: string) =>
+        (await db.select().from(musicUploads).where(eq(musicUploads.sha256, sha256))).map((row) => row.pubkey);
+
+      it("takes the ladder and the upload row along with the last owner", async () => {
+        const blob = makeTestBlob("delete-ladder");
+        await uploadBlob(LUNA, blob);
+        await addLadder(LUNA, blob.sha256);
+        expect((await segment(blob.sha256)).statusCode).toBe(200);
+
+        expect((await remove(LUNA, blob.sha256)).statusCode).toBe(204);
+
+        expect((await segment(blob.sha256)).statusCode).toBe(404);
+        expect(await uploaders(blob.sha256)).toEqual([]);
+        await expect(access(join(BLOB_DIR, "hls", blob.sha256))).rejects.toThrow();
+      });
+
+      it("leaves another owner's ladder and upload row in place", async () => {
+        const blob = makeTestBlob("delete-ladder-shared");
+        await uploadBlob(LUNA, blob);
+        await uploadBlob(MARCUS, blob);
+        await addLadder(LUNA, blob.sha256);
+        await addLadder(MARCUS, blob.sha256);
+
+        expect((await remove(LUNA, blob.sha256)).statusCode).toBe(204);
+
+        expect((await segment(blob.sha256)).statusCode).toBe(200);
+        expect(await uploaders(blob.sha256)).toEqual([MARCUS.pubkey]);
+        await rm(join(BLOB_DIR, "hls", blob.sha256), { recursive: true, force: true });
+      });
     });
 
     it("returns 404 for blob not owned by user", async () => {

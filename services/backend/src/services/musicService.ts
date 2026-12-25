@@ -1,26 +1,32 @@
-import { createHash } from "crypto";
-import { createWriteStream, existsSync } from "fs";
-import { mkdir, unlink, rename, rm } from "fs/promises";
+import { existsSync } from "fs";
+import { mkdir, unlink } from "fs/promises";
 import { join, resolve } from "path";
-import { Readable } from "stream";
+import type { Readable } from "stream";
 import { eq, desc, sql, and, inArray } from "drizzle-orm";
+import type { Redis } from "ioredis";
 import { db } from "../db/connection.js";
 import { musicUploads } from "../db/schema/music.js";
-import { blobs, blobOwners } from "../db/schema/blobs.js";
+import { blobOwners } from "../db/schema/blobs.js";
 import { nanoid } from "../lib/id.js";
 import { config } from "../config.js";
-import { getTranscodeQueue } from "../lib/queue.js";
+import { enqueueTranscode } from "../lib/queue.js";
 import { buildMusicSearchDoc, chipGenre, chipHashtags } from "../lib/musicSearchDoc.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER, isIndexableMusic, isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
+import type { Listed } from "./trendingLists.js";
 import { clearBlobAccessCache } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
-import { isDenylisted, recordBlobOwner } from "./blobStore.js";
+import { noteProtectedFile } from "./protectedMedia.js";
+import { proposalService } from "./proposalService.js";
+import { revisionService } from "./revisionService.js";
+import { savedVersionService } from "./savedVersionService.js";
+import { dropClaim, isDenylisted, lockBlob, removeUnclaimed, storeBlob, type Tx } from "./blobStore.js";
 import { fileTypeFromFile } from "file-type";
 import { audioTypeFromSniff, canonicalAudioType } from "../lib/audioMime.js";
 import { probeDurationSec } from "../lib/transcode.js";
-import { MAX_COVER_BYTES, ensureCoverVariants, removeCoverVariants } from "../lib/coverVariants.js";
+import { MAX_COVER_BYTES, ensureCoverVariants } from "../lib/coverVariants.js";
+import { spoolUpload, type SpooledUpload } from "../lib/spoolUpload.js";
 
 const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 const MAX_AUDIO_SIZE = config.maxBlobSize;
@@ -62,8 +68,109 @@ export class UploadQuotaError extends UploadRejectedError {
   }
 }
 
+/** The sha a stored file's URL ends in: `/<sha>`, or the older `/<sha>.<ext>`. */
+const SHA_IN_URL = /\/([0-9a-f]{64})(?:\.[A-Za-z0-9]+)?(?:[?#].*)?$/;
+
+/**
+ * The files these events name, by sha, each with the image URLs that name it.
+ * Audio is named by the `x` hash of its imeta tag or only by the hash in its
+ * URL, as in a duplicated track.
+ */
+function storedFilesOf(events: { tags: string[][] }[]): Map<string, Set<string>> {
+  const files = new Map<string, Set<string>>();
+  const add = (sha: string | undefined, imageUrl?: string) => {
+    if (!sha || !/^[0-9a-f]{64}$/.test(sha)) return;
+    const urls = files.get(sha) ?? new Set();
+    if (imageUrl) urls.add(imageUrl);
+    files.set(sha, urls);
+  };
+  for (const [name, ...values] of events.flatMap((e) => e.tags)) {
+    if (name === "imeta") {
+      for (const field of values) {
+        if (field.startsWith("x ")) add(field.slice(2));
+        else if (field.startsWith("url ")) add(SHA_IN_URL.exec(field)?.[1]);
+      }
+    } else if ((name === "image" || name === "thumb") && values[0]) {
+      add(SHA_IN_URL.exec(values[0])?.[1], values[0]);
+    }
+  }
+  return files;
+}
+
+/** Which of these files does `pubkey` own or have an upload row for? Sorted. */
+async function claimedFiles(pubkey: string, shas: string[], tx: Tx): Promise<string[]> {
+  if (shas.length === 0) return [];
+  const owned = await tx
+    .select({ sha256: blobOwners.sha256 })
+    .from(blobOwners)
+    .where(and(eq(blobOwners.pubkey, pubkey), inArray(blobOwners.sha256, shas)));
+  const uploaded = await tx
+    .select({ sha256: musicUploads.sha256 })
+    .from(musicUploads)
+    .where(and(eq(musicUploads.pubkey, pubkey), inArray(musicUploads.sha256, shas)));
+  return [...new Set([...owned, ...uploaded].map((r) => r.sha256))].sort();
+}
+
+/**
+ * Does something else use a file of a release that its author deletes? The same
+ * bytes are stored once, so a cover can also be their avatar, a picture in one
+ * of their notes or a space's image, and another release can share the
+ * recording. So any event of this account, or a space, that names the sha keeps
+ * it, and so does anybody's event that shows one of these image URLs, like a
+ * collaborator's track with the project cover.
+ *
+ * Not every use is on this server: the picture can be in the chat of a space
+ * with its own relay, or in the draft of an article. But then it was uploaded
+ * for that as well, and its owner row says so: the music routes write `neutral`
+ * and nothing else. Rows from before the states were kept all say `public`,
+ * though, so for the audio of a track from that time it means nothing.
+ */
+async function isStillUsed(pubkey: string, sha256: string, imageUrls: Set<string>, tx: Tx): Promise<boolean> {
+  const mention = `%${sha256}%`;
+  const uses = (await tx.execute(
+    sql`SELECT 1 FROM app.blob_owners o
+        WHERE o.sha256 = ${sha256} AND o.pubkey = ${pubkey} AND o.upload_state <> 'neutral'
+          AND NOT EXISTS (
+            SELECT 1 FROM app.music_uploads u, app.schema_migrations m
+            WHERE u.sha256 = o.sha256 AND u.pubkey = o.pubkey
+              AND m.filename = '0035_media_storage.sql' AND u.created_at < m.applied_at)
+        UNION ALL
+        SELECT 1 FROM relay.events
+        WHERE pubkey = ${pubkey} AND (tags::text LIKE ${mention} OR content LIKE ${mention})
+        UNION ALL
+        SELECT 1 FROM app.spaces WHERE picture LIKE ${mention}
+        UNION ALL
+        SELECT 1 FROM app.onboarding_config WHERE welcome_image LIKE ${mention}
+        LIMIT 1`,
+  )) as unknown[];
+  if (uses.length > 0) return true;
+  for (const url of imageUrls) {
+    const shown = (await tx.execute(
+      sql`SELECT 1 FROM relay.events WHERE tags @> ${JSON.stringify([["image", url]])}::jsonb LIMIT 1`,
+    )) as unknown[];
+    if (shown.length > 0) return true;
+  }
+  return false;
+}
+
 async function ensureDir(dir: string) {
   await mkdir(dir, { recursive: true });
+}
+
+/** Take an upload's bytes into a temp file (we can't name it by its hash until
+ *  we know it), within both the size limit and what is left of the quota. */
+async function receive(
+  body: Readable,
+  limits: UploadLimits,
+  maxBytes: number,
+  tooLarge: string,
+): Promise<SpooledUpload> {
+  const limit = Math.min(maxBytes, limits.quotaRemaining ?? maxBytes);
+  const upload = await spoolUpload(body, BLOB_DIR, limit);
+  if (upload) return upload;
+  throw limit === maxBytes
+    ? new UploadRejectedError(tooLarge, 413, "FILE_TOO_LARGE")
+    : new UploadQuotaError(limits.quotaRetryAfter ?? 60);
 }
 
 /** Whole seconds — `music_uploads.duration` is BIGINT, so a fractional value
@@ -110,6 +217,29 @@ async function recentListedFromPostgres(
     hits: rows.map((r) => ({ id: r.id, addressableId: `${kind}:${r.pubkey}:${r.d_tag ?? ""}` })),
     total: rows[0]?.total ?? 0,
   };
+}
+
+/** Plays of one track that count per listener and UTC day. */
+export const MAX_DAILY_PLAYS_PER_TRACK = 10;
+/** Plays of any track that count per listener and UTC day: about 24 hours of
+ *  three-minute songs, so nobody who really listens reaches it. */
+export const MAX_DAILY_PLAYS = 500;
+
+/**
+ * Does this play still count today? One hash per listener holds the plays
+ * reported for each track and the total, and is gone at midnight UTC. A play
+ * over a track's own ceiling is not charged to the total, so a song on repeat
+ * does not use up the plays of the rest of the day.
+ */
+async function countsToday(redis: Redis, addressableId: string, pubkey: string): Promise<boolean> {
+  const key = `plays_today:${pubkey}`;
+  const midnight = (Math.floor(Date.now() / 86_400_000) + 1) * 86_400;
+  const charge = async (field: string): Promise<number> => {
+    const [count] = await Promise.all([redis.hincrby(key, field, 1), redis.expireat(key, midnight)]);
+    return count;
+  };
+  if ((await charge(addressableId)) > MAX_DAILY_PLAYS_PER_TRACK) return false;
+  return (await charge("total")) <= MAX_DAILY_PLAYS;
 }
 
 type MusicIndex = "tracks" | "albums";
@@ -161,7 +291,7 @@ async function pruneMusicDocs(
 
 export const musicService = {
   async uploadAudio(
-    file: { filename: string; mimetype: string; file: NodeJS.ReadableStream },
+    file: { filename: string; mimetype: string; file: Readable },
     pubkey: string,
     clientDuration?: number,
     limits: UploadLimits = {},
@@ -181,36 +311,8 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    // Stream to a temp file first (we can't name by hash until we know it)
-    const tempId = nanoid(16);
-    const tempPath = join(BLOB_DIR, `.tmp_${tempId}`);
-
-    let size = 0;
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    const readable = file.file instanceof Readable ? file.file : Readable.from(file.file as AsyncIterable<Buffer>);
-
-    for await (const chunk of readable) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_AUDIO_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadRejectedError("File too large (max 100MB)", 413, "FILE_TOO_LARGE");
-      }
-      if (limits.quotaRemaining !== undefined && size > limits.quotaRemaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadQuotaError(limits.quotaRetryAfter ?? 60);
-      }
-      hash.update(chunk as Buffer);
-      writeStream.write(chunk);
-    }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const upload = await receive(file.file, limits, MAX_AUDIO_SIZE, "File too large (max 100MB)");
+    const { tempPath, sha256, size } = upload;
     const storagePath = join(BLOB_DIR, sha256);
 
     // The bytes decide the type. ffprobe/ffmpeg run on this file, and
@@ -233,25 +335,31 @@ export const musicService = {
       throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
     }
 
-    // Dedup: if blob already exists on disk, skip the rename
-    if (existsSync(storagePath)) {
-      await unlink(tempPath).catch(() => {});
-    } else {
-      await rename(tempPath, storagePath);
-    }
-
+    // Music owners are `neutral`: the music gate decides access, and an
+    // existing public/scoped row is kept.
+    await storeBlob(upload, mimeType, pubkey, { state: "neutral" });
     const url = `${config.publicUrl}/${sha256}`;
-    const uploaded = Math.floor(Date.now() / 1000);
 
     // Duration: ffprobe ground truth when it can read the file (mobile clients
     // send none — expo's native multipart carries no probed length), else the
     // client's claim. Stored and returned in whole seconds (BIGINT column).
     const duration = wholeSeconds((await probeDurationSec(storagePath, mimeType)) ?? clientDuration);
 
-    // Insert into blobs table (dedup-safe). Music owners are `neutral`: the
-    // music gate decides access, and an existing public/scoped row is kept.
-    await db.insert(blobs).values({ sha256, size, type: mimeType, uploaded }).onConflictDoNothing();
-    await recordBlobOwner(sha256, pubkey, { state: "neutral" });
+    // The same bytes may have been transcoded for an earlier upload. That
+    // ladder serves this one too, so there is nothing left to queue.
+    const [transcoded] = await db
+      .select({
+        transcodeStatus: musicUploads.transcodeStatus,
+        hlsMasterPath: musicUploads.hlsMasterPath,
+        loudnessI: musicUploads.loudnessI,
+        loudnessTp: musicUploads.loudnessTp,
+        transcodedAt: musicUploads.transcodedAt,
+      })
+      .from(musicUploads)
+      .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.transcodeStatus, "ready")))
+      .limit(1);
+    const ladder =
+      transcoded?.hlsMasterPath && existsSync(join(BLOB_DIR, transcoded.hlsMasterPath)) ? transcoded : undefined;
 
     // Insert into music_uploads for music-specific metadata
     const id = nanoid(16);
@@ -265,17 +373,12 @@ export const musicService = {
       mimeType,
       fileSize: size,
       duration: duration ?? null,
+      ...ladder,
     });
 
-    // Enqueue transcode job if the pipeline is enabled. `jobId: sha256` dedupes:
-    // re-uploads of the same audio by different users produce one job.
-    if (config.transcodeEnqueue) {
+    if (config.transcodeEnqueue && !ladder) {
       try {
-        await getTranscodeQueue().add(
-          "transcode",
-          { sha256, mimeType, storagePath },
-          { jobId: sha256 },
-        );
+        await enqueueTranscode({ sha256, mimeType, storagePath });
       } catch (err) {
         console.warn("[transcode] enqueue failed:", (err as Error).message);
       }
@@ -291,7 +394,7 @@ export const musicService = {
   },
 
   async uploadCover(
-    file: { filename: string; mimetype: string; file: NodeJS.ReadableStream },
+    file: { filename: string; mimetype: string; file: Readable },
     pubkey: string,
     limits: UploadLimits = {},
   ) {
@@ -306,35 +409,8 @@ export const musicService = {
 
     await ensureDir(BLOB_DIR);
 
-    const tempId = nanoid(16);
-    const tempPath = join(BLOB_DIR, `.tmp_${tempId}`);
-
-    let size = 0;
-    const writeStream = createWriteStream(tempPath);
-    const hash = createHash("sha256");
-    const readable = file.file instanceof Readable ? file.file : Readable.from(file.file as AsyncIterable<Buffer>);
-
-    for await (const chunk of readable) {
-      size += (chunk as Buffer).length;
-      if (size > MAX_COVER_SIZE) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadRejectedError("Image too large (max 10MB)", 413, "FILE_TOO_LARGE");
-      }
-      if (limits.quotaRemaining !== undefined && size > limits.quotaRemaining) {
-        writeStream.destroy();
-        await unlink(tempPath).catch(() => {});
-        throw new UploadQuotaError(limits.quotaRetryAfter ?? 60);
-      }
-      hash.update(chunk as Buffer);
-      writeStream.write(chunk);
-    }
-    await new Promise<void>((resolve, reject) => {
-      writeStream.end(() => resolve());
-      writeStream.on("error", reject);
-    });
-
-    const sha256 = hash.digest("hex");
+    const upload = await receive(file.file, limits, MAX_COVER_SIZE, "Image too large (max 10MB)");
+    const { tempPath, sha256, size } = upload;
     const storagePath = join(BLOB_DIR, sha256);
 
     // Stored (and served) as the image the bytes are, not the one declared.
@@ -350,18 +426,9 @@ export const musicService = {
       throw new UploadRejectedError("This file was removed by moderation", 451, "BLOB_DENYLISTED");
     }
 
-    if (existsSync(storagePath)) {
-      await unlink(tempPath).catch(() => {});
-    } else {
-      await rename(tempPath, storagePath);
-    }
-
+    // A `neutral` owner, as above.
+    await storeBlob(upload, imageType, pubkey, { state: "neutral" });
     const url = `${config.publicUrl}/${sha256}`;
-    const uploaded = Math.floor(Date.now() / 1000);
-
-    // Insert into blobs table (covers now tracked in DB); a `neutral` owner, as above.
-    await db.insert(blobs).values({ sha256, size, type: imageType, uploaded }).onConflictDoNothing();
-    await recordBlobOwner(sha256, pubkey, { state: "neutral" });
 
     // Resized copies for `GET /<sha>?w=`; the original stays as uploaded. A
     // cover that gets none (a type we don't resize, a render that is refused
@@ -374,8 +441,9 @@ export const musicService = {
   /**
    * Move the signer's ownership of `shas` to `to` (key rotation). Per sha:
    * the signer's blob_owners row becomes `to`'s (merged with a row `to`
-   * already has: public > scoped > neutral), its blob_scopes rows move with it,
-   * and music_uploads rows the signer holds for that sha are re-attributed.
+   * already has: public > scoped > neutral), its blob_scopes and protected_media
+   * rows move with it, and music_uploads rows the signer holds for that sha are
+   * re-attributed.
    * Shas the signer does not own are skipped, so a replay changes nothing.
    */
   async transferBlobs(signer: string, to: string, shas: string[]): Promise<{ moved: string[]; skipped: string[] }> {
@@ -399,6 +467,12 @@ export const musicService = {
         await tx.execute(
           sql`INSERT INTO app.blob_scopes (sha256, space_id, pubkey, created_at)
               SELECT sha256, space_id, ${to}, created_at FROM app.blob_scopes
+              WHERE sha256 = ${sha} AND pubkey = ${signer}
+              ON CONFLICT DO NOTHING`,
+        );
+        await tx.execute(
+          sql`INSERT INTO app.protected_media (sha256, pubkey, kind, d_tag)
+              SELECT sha256, ${to}, kind, d_tag FROM app.protected_media
               WHERE sha256 = ${sha} AND pubkey = ${signer}
               ON CONFLICT DO NOTHING`,
         );
@@ -611,6 +685,7 @@ export const musicService = {
     const offset = params.offset ?? 0;
 
     let eventIds: string[] = [];
+    let trending: Listed[] = [];
     let total = 0;
 
     if (params.sort === "plays") {
@@ -652,11 +727,10 @@ export const musicService = {
         eventIds = scored.slice(offset, offset + limit).map((s) => s.eventId);
       }
     } else if (params.sort === "trending") {
-      // Use Redis trending sorted sets
-      const key = params.genre
-        ? `trending:music:tracks:genre:${escapeMsFilter(params.genre).toLowerCase()}`
-        : "trending:music:tracks";
-      eventIds = await redis.zrevrange(key, offset, offset + limit - 1);
+      const { TRENDING_TRACKS, readTrendingList, trendingTracksOf } = await import("./trendingLists.js");
+      const list = params.genre ? trendingTracksOf(params.genre) : TRENDING_TRACKS;
+      trending = await readTrendingList(list, offset, limit);
+      eventIds = trending.map((t) => t.eventId);
       total = eventIds.length;
     } else {
       // Meilisearch filtered search — "recent" sort. `["catalog","none"]`
@@ -683,7 +757,7 @@ export const musicService = {
     }
 
     if (eventIds.length === 0) {
-      return { tracks: [], total: 0 };
+      return { tracks: [], total: 0, engaged: 0 };
     }
 
     // Fetch full events from the relay DB so the client can render them
@@ -710,7 +784,9 @@ export const musicService = {
     const byId = new Map(normalized.map((r) => [r.id, r]));
     const events = eventIds.map((id) => byId.get(id)).filter(Boolean);
 
-    return { tracks: events, total };
+    // How many of a trending list are in it for more than being new; they come first.
+    const engaged = trending.filter((t) => t.engaged && byId.has(t.eventId)).length;
+    return { tracks: events, total, engaged };
   },
 
   async browseAlbums(params: {
@@ -721,18 +797,18 @@ export const musicService = {
     offset?: number;
   }) {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
-    const { getRedis } = await import("../lib/redis.js");
     const ms = getMeilisearchClient();
-    const redis = getRedis();
     const limit = params.limit ?? 20;
     const offset = params.offset ?? 0;
 
     let eventIds: string[] = [];
+    let trending: Listed[] = [];
     let total = 0;
 
     if (params.sort === "trending") {
-      // Use Redis trending sorted set for albums
-      eventIds = await redis.zrevrange("trending:music:albums", offset, offset + limit - 1);
+      const { TRENDING_ALBUMS, readTrendingList } = await import("./trendingLists.js");
+      trending = await readTrendingList(TRENDING_ALBUMS, offset, limit);
+      eventIds = trending.map((a) => a.eventId);
       total = eventIds.length;
     } else {
       const filters: string[] = [];
@@ -757,7 +833,7 @@ export const musicService = {
     }
 
     if (eventIds.length === 0) {
-      return { albums: [], total: 0 };
+      return { albums: [], total: 0, engaged: 0 };
     }
 
     const idPlaceholders = sql.join(eventIds.map((id) => sql`${id}`), sql`, `);
@@ -782,23 +858,16 @@ export const musicService = {
     const byId = new Map(normalized.map((r) => [r.id, r]));
     const events = eventIds.map((id) => byId.get(id)).filter(Boolean);
 
-    return { albums: events, total };
+    const engaged = trending.filter((a) => a.engaged && byId.has(a.eventId)).length;
+    return { albums: events, total, engaged };
   },
 
-  /** Whether any version of this `31683:<pubkey>:<d>` track is stored. */
-  async trackAddressExists(addressableId: string): Promise<boolean> {
-    const first = addressableId.indexOf(":");
-    const second = addressableId.indexOf(":", first + 1);
-    if (first < 0 || second < 0) return false;
-    const kind = Number(addressableId.slice(0, first));
-    const pubkey = addressableId.slice(first + 1, second);
-    const d = addressableId.slice(second + 1);
-    const rows = (await db.execute(
-      sql`SELECT 1 FROM relay.events WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${d} LIMIT 1`,
-    )) as unknown as unknown[];
-    return rows.length > 0;
-  },
-
+  /**
+   * Count one play of a track the listener may hear (the route checks that).
+   * False when it doesn't count: a second report within 30 seconds, or a
+   * listener over a daily ceiling. The number feeds the trending list and the
+   * artist's insights, so one account must not be able to run it up.
+   */
   async recordPlay(addressableId: string, pubkey: string) {
     const { getRedis } = await import("../lib/redis.js");
     const redis = getRedis();
@@ -807,16 +876,13 @@ export const musicService = {
     const dedupKey = `played:${pubkey}:${addressableId}`;
     const wasSet = await redis.set(dedupKey, "1", "EX", 30, "NX");
     if (!wasSet) return false;
+    if (!(await countsToday(redis, addressableId, pubkey))) return false;
 
     const today = new Date().toISOString().split("T")[0];
 
     // Redis writes (fast path for trending)
     const redisPipeline = redis.pipeline();
     redisPipeline.incr(`play_count:${addressableId}`);
-    redisPipeline.pfadd(`unique_listeners:${addressableId}`, pubkey);
-    const dailyKey = `daily_plays:${addressableId}:${today}`;
-    redisPipeline.incr(dailyKey);
-    redisPipeline.expire(dailyKey, 90 * 24 * 3600);
     redisPipeline.zadd(`listening_history:${pubkey}`, Math.floor(Date.now() / 1000), addressableId);
     redisPipeline.zremrangebyrank(`listening_history:${pubkey}`, 0, -501);
     await redisPipeline.exec();
@@ -948,24 +1014,95 @@ export const musicService = {
     }
   },
 
+  /**
+   * Drop what is stored under a release's address once the release is gone:
+   * its plays and listeners, its old versions, the versions fans saved, and
+   * the open requests to hear it. An address can be used again, and a new
+   * release must inherit none of it.
+   */
+  async forgetRelease(addressableId: string): Promise<void> {
+    const { getRedis } = await import("../lib/redis.js");
+    const results = await Promise.allSettled([
+      // `unique_listeners` is no longer written; older tracks still have one.
+      getRedis().del(`play_count:${addressableId}`, `unique_listeners:${addressableId}`),
+      db.execute(sql`DELETE FROM app.music_play_daily WHERE addressable_id = ${addressableId}`),
+      db.execute(sql`DELETE FROM app.music_play_listeners WHERE addressable_id = ${addressableId}`),
+      revisionService.deleteRevisions(addressableId),
+      savedVersionService.releaseDeleted(addressableId),
+      proposalService.releaseDeleted(addressableId),
+    ]);
+    for (const result of results) {
+      if (result.status === "fulfilled") continue;
+      console.error("[music] Failed to clear a deleted release's data:", (result.reason as Error).message);
+    }
+  },
+
+  /**
+   * Delete a release and everything the backend keeps for it, with its files.
+   *
+   * `own` is for the author who deletes it: a file that something else still
+   * uses stays. `own.keep` names files they use where the server cannot see it
+   * (a draft on their computer, an encrypted private release), and `own.files`
+   * more files of this release, for one the server cannot read or never had.
+   * What stays of a private or space release is closed to everyone else.
+   *
+   * An account's deletion takes a version dated up to `own.upTo`, and keeps the
+   * files here: it goes through them all in a step of its own.
+   *
+   * Without `own` the files go whatever else names them: a moderator takes a
+   * release down because of what is in them.
+   *
+   * Null when there was nothing to delete.
+   */
   async deleteMusic(
     kind: number,
     pubkey: string,
     slug: string,
-  ) {
+    own?: { keep?: string[] | "all"; files?: string[]; upTo?: number },
+  ): Promise<{ wasPublic: boolean } | null> {
     const { getMeilisearchClient } = await import("../lib/meilisearch.js");
     const { getRedis } = await import("../lib/redis.js");
 
-    // Delete from relay.events and get the deleted rows
-    const result = await db.execute(
-      sql`DELETE FROM relay.events
-          WHERE kind = ${kind}
-            AND pubkey = ${pubkey}
-            AND tags @> ${JSON.stringify([["d", slug]])}::jsonb
-          RETURNING id, tags`,
-    );
-    const deleted = result as unknown as { id: string; tags: string[][] }[];
-    if (deleted.length === 0) return false;
+    const addressableId = `${kind}:${pubkey}:${slug}`;
+    // The event is the only record of which files the release has, so it goes
+    // together with the claims on them: a deletion that breaks off has done
+    // nothing, and can be made again.
+    const { deleted, versions, dropped } = await db.transaction(async (tx) => {
+      const deleted = (await tx.execute(
+        sql`DELETE FROM relay.events
+            WHERE kind = ${kind} AND pubkey = ${pubkey} AND d_tag = ${slug}
+              AND created_at <= COALESCE(${own?.upTo ?? null}::bigint, created_at)
+            RETURNING id, tags, visibility IS NOT NULL OR h_tag IS NOT NULL AS protected`,
+      )) as unknown as { id: string; tags: string[][]; protected: boolean }[];
+      const versions = await revisionService.deleteRevisions(addressableId, own?.upTo, tx);
+
+      const files = storedFilesOf(deleted);
+      const closed = storedFilesOf(deleted.filter((e) => e.protected));
+      for (const sha of own?.files ?? []) {
+        files.set(sha, (files.get(sha) ?? new Set()).add(`${config.publicUrl}/${sha}`));
+      }
+      const dropped: string[] = [];
+      for (const sha256 of await claimedFiles(pubkey, [...files.keys()], tx)) {
+        await lockBlob(sha256, tx); // an upload that makes use of it now waits
+        const stays =
+          own &&
+          (own.keep === "all" ||
+            own.keep?.includes(sha256) ||
+            (await isStillUsed(pubkey, sha256, files.get(sha256)!, tx)));
+        if (!stays) {
+          if (await dropClaim(sha256, pubkey, tx)) dropped.push(sha256);
+        } else if (closed.has(sha256)) {
+          await noteProtectedFile(sha256, { kind, pubkey, slug }, tx);
+        }
+      }
+      return { deleted, versions, dropped };
+    });
+    // A newer version is at the address now, with everything kept for it.
+    if (own?.upTo !== undefined && deleted.length === 0) return null;
+    // Those the author names also when their claim is gone already: a first try
+    // can have come as far as that.
+    for (const sha256 of new Set([...dropped, ...(own?.files ?? [])])) await removeUnclaimed(sha256);
+    await musicService.forgetRelease(addressableId);
 
     // Clean up Meilisearch and Redis for each deleted event
     const ms = getMeilisearchClient();
@@ -974,136 +1111,30 @@ export const musicService = {
     const docIds = deleted.map((r) => r.id);
 
     try {
-      await ms.index(indexName).deleteDocuments(docIds);
+      if (docIds.length > 0) await ms.index(indexName).deleteDocuments(docIds);
     } catch { /* doc may not exist */ }
 
-    // Construct the stable addressableId for play data cleanup
-    const addressableId = `${kind}:${pubkey}:${slug}`;
-
-    // Decrement genre/tag counts and clean up play/listener keys
-    for (const row of deleted) {
-      const tags = row.tags;
-      const genre = chipGenre(tags);
-      const hashtags = chipHashtags(tags);
-      // Only undo counts this event added (an unlisted or private one never did).
-      if (!(await redis.srem("music:counted_events", row.id))) continue;
-      if (genre) await redis.zincrby("music:genre_counts", -1, genre);
-      for (const t of hashtags) await redis.zincrby("music:tag_counts", -1, t);
-    }
-    await redis.zremrangebyscore("music:genre_counts", "-inf", "0");
-    await redis.zremrangebyscore("music:tag_counts", "-inf", "0");
-
-    // Clean up play data from Redis (keyed by addressableId)
-    await redis.del(`play_count:${addressableId}`, `unique_listeners:${addressableId}`);
-    // Scan and delete daily play keys
-    let cursor = "0";
-    do {
-      const [next, keys] = await redis.scan(cursor, "MATCH", `daily_plays:${addressableId}:*`, "COUNT", 100);
-      cursor = next;
-      if (keys.length > 0) await redis.del(...keys);
-    } while (cursor !== "0");
-
-    // Clean up play data from PostgreSQL
-    db.execute(sql`DELETE FROM app.music_play_daily WHERE addressable_id = ${addressableId}`)
-      .catch((err) => console.error("[music] Failed to delete daily plays:", (err as Error).message));
-    db.execute(sql`DELETE FROM app.music_play_listeners WHERE addressable_id = ${addressableId}`)
-      .catch((err) => console.error("[music] Failed to delete listeners:", (err as Error).message));
-
-    // Clean up uploaded files from disk + music_uploads table.
-    // Extract sha256 hashes and cover URLs from the deleted event tags.
-    const audioHashes = new Set<string>();
-    const coverUrls = new Set<string>();
-    for (const row of deleted) {
-      for (const tag of row.tags) {
-        if (tag[0] === "imeta") {
-          for (let i = 1; i < tag.length; i++) {
-            if (tag[i].startsWith("x ")) audioHashes.add(tag[i].slice(2));
-          }
-        }
-        if ((tag[0] === "image" || tag[0] === "thumb") && tag[1]) {
-          coverUrls.add(tag[1]);
-        }
+    // Decrement genre/tag counts. A failure must not stop the clean-up below.
+    try {
+      for (const row of deleted) {
+        const tags = row.tags;
+        const genre = chipGenre(tags);
+        const hashtags = chipHashtags(tags);
+        // Only undo counts this event added (an unlisted or private one never did).
+        if (!(await redis.srem("music:counted_events", row.id))) continue;
+        if (genre) await redis.zincrby("music:genre_counts", -1, genre);
+        for (const t of hashtags) await redis.zincrby("music:tag_counts", -1, t);
       }
+      await redis.zremrangebyscore("music:genre_counts", "-inf", "0");
+      await redis.zremrangebyscore("music:tag_counts", "-inf", "0");
+    } catch (err) {
+      console.error("[music] Failed to undo genre and tag counts:", (err as Error).message);
     }
 
-    // Delete audio files tracked in music_uploads -- look up by sha256 (not URL)
-    for (const sha256 of audioHashes) {
-      try {
-        // Another of the owner's events (a second track, a release that
-        // shares the recording) may still carry this hash in its imeta; then
-        // the upload, the ownership and the bytes stay. Covers already do this.
-        const stillReferenced = (await db.execute(
-          sql`SELECT 1 FROM relay.events
-              WHERE pubkey = ${pubkey}
-                AND tags @> ${JSON.stringify([["imeta", `x ${sha256}`]])}::jsonb
-              LIMIT 1`,
-        )) as unknown[];
-        if (stillReferenced.length > 0) continue;
-
-        // Remove music_uploads rows for this pubkey + hash
-        const uploads = await db.select().from(musicUploads)
-          .where(and(eq(musicUploads.sha256, sha256), eq(musicUploads.pubkey, pubkey)));
-        for (const upload of uploads) {
-          await db.delete(musicUploads).where(eq(musicUploads.id, upload.id));
-        }
-
-        // Remove blob ownership (its blob_scopes rows cascade)
-        await db.delete(blobOwners)
-          .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)));
-        invalidateBlobScope(sha256);
-
-        // If no owners remain, purge blob from disk and DB
-        const remaining = await db.select().from(blobOwners)
-          .where(eq(blobOwners.sha256, sha256)).limit(1);
-        if (remaining.length === 0) {
-          const [blob] = await db.select().from(blobs).where(eq(blobs.sha256, sha256)).limit(1);
-          if (blob) {
-            await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-            // Purge derived HLS output too — other owners' events can't reference
-            // derivatives once the source blob is gone.
-            await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-            await removeCoverVariants(BLOB_DIR, sha256);
-            await db.delete(blobs).where(eq(blobs.sha256, sha256));
-          }
-        }
-      } catch (err) {
-        console.error("[music] Failed to clean up audio blob:", sha256, (err as Error).message);
-      }
-    }
-
-    // Delete cover blobs if no other events still reference them
-    for (const url of coverUrls) {
-      try {
-        const refs = (await db.execute(
-          sql`SELECT 1 FROM relay.events
-              WHERE tags @> ${JSON.stringify([["image", url]])}::jsonb
-              LIMIT 1`,
-        )) as unknown[];
-        if (refs.length === 0) {
-          // Extract sha256 from the URL (accepts bare `/<sha>` and legacy `/<sha>.<ext>`)
-          const urlPath = new URL(url, "http://localhost").pathname;
-          const filename = urlPath.split("/").pop() ?? "";
-          const sha256Match = filename.match(/^([0-9a-f]{64})(?:\.[A-Za-z0-9]+)?$/);
-          if (sha256Match) {
-            const sha256 = sha256Match[1];
-            await db.delete(blobOwners)
-              .where(and(eq(blobOwners.sha256, sha256), eq(blobOwners.pubkey, pubkey)));
-            invalidateBlobScope(sha256);
-            const remaining = await db.select().from(blobOwners)
-              .where(eq(blobOwners.sha256, sha256)).limit(1);
-            if (remaining.length === 0) {
-              await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-              await removeCoverVariants(BLOB_DIR, sha256);
-              await db.delete(blobs).where(eq(blobs.sha256, sha256));
-            }
-          }
-        }
-      } catch (err) {
-        console.error("[music] Failed to clean up cover blob:", url, (err as Error).message);
-      }
-    }
-
-    return true;
+    if (deleted.length + versions + dropped.length === 0) return null;
+    // Only public versions are kept as revisions. A copy of one can still be on
+    // other relays, also when the release has been private since.
+    return { wasPublic: versions > 0 };
   },
 
   async listUploads(

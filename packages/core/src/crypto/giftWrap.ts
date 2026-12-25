@@ -12,7 +12,7 @@
 
 import { generateSecretKey, getPublicKey, finalizeEvent } from "nostr-tools/pure";
 import { sha256 } from "@noble/hashes/sha256";
-import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
+import { bytesToHex, randomBytes, utf8ToBytes } from "@noble/hashes/utils";
 import { nip44EncryptWithKey } from "./nip44";
 import { verifyEventSync } from "./verifyEvent";
 import { KIND_SEAL, KIND_DM_MESSAGE, KIND_GIFT_WRAP, DM_RUMOR_KINDS } from "../kinds";
@@ -29,9 +29,13 @@ const TWO_DAYS = 2 * 24 * 60 * 60;
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 /** NIP-59: seal/wrap timestamps are randomized up to 2 days in the past so
- *  relay metadata can't order conversations. (The rumor keeps the real time.) */
+ *  relay metadata can't order conversations. (The rumor keeps the real time.)
+ *  Secure random numbers: the output of `Math.random` can be predicted from
+ *  earlier values, and with it the real time. */
 function randomTimestamp(): number {
-  return Math.round(Date.now() / 1000 - Math.random() * TWO_DAYS);
+  const bytes = randomBytes(4);
+  const share = new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0) / 2 ** 32;
+  return Math.round(Date.now() / 1000 - share * TWO_DAYS);
 }
 
 /** NIP-01 event id via @noble sha256 (no Web Crypto). Unlike nostr-tools'
@@ -155,7 +159,8 @@ export interface GiftWrapResult {
 export interface BuildRumorOptions {
   /** Rumor kind; defaults to 14. */
   kind?: number;
-  /** Override created_at (tests / replays). */
+  /** Override created_at (tests / replays; an edit dated after the one it
+   *  replaces). */
   createdAt?: number;
 }
 
@@ -246,6 +251,10 @@ export async function buildRumor(
   return { ...rumor, id: getEventId(rumor) };
 }
 
+function assertSealedBy(pubkey: string, rumor: Rumor): void {
+  if (pubkey !== rumor.pubkey) throw new Error("This message was written by another account");
+}
+
 /** Seal the rumor to `sealTo` with the user's key, then wrap the seal to
  *  `wrapTo` with a fresh ephemeral key. The recipient wrap uses
  *  sealTo = wrapTo = recipient; the self wrap uses sealTo = wrapTo = self. */
@@ -256,6 +265,9 @@ async function sealAndWrap(
   wrapTo: string,
   opts?: WrapOptions,
 ): Promise<NostrEvent> {
+  // Only its author seals a rumor: receivers refuse any other seal. Looked at
+  // again below, since a signer can change accounts on its own.
+  assertSealedBy(ctx.myPubkey, rumor);
   // Encrypt rumor and create seal (kind:13) with the user's key
   const encryptedRumor = await ctx.signer.nip44Encrypt(sealTo, JSON.stringify(rumor));
 
@@ -269,6 +281,7 @@ async function sealAndWrap(
     content: encryptedRumor,
   };
   const seal = await ctx.signer.signEvent(sealUnsigned);
+  assertSealedBy(seal.pubkey, rumor);
 
   // Ephemeral keypair → encrypt seal → sign gift wrap (kind:1059)
   const ephemeralSk = generateSecretKey();

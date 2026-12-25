@@ -3,12 +3,15 @@ import { sql, eq } from "drizzle-orm";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceActivityDaily, memberEngagement } from "../../src/db/schema/analytics.js";
+import { bans } from "../../src/db/schema/moderation.js";
+import { suspensionService } from "../../src/services/suspensionService.js";
 import {
   refreshRollingStats,
   runDailyAggregation,
   mergeMemberEngagement,
 } from "../../src/workers/analyticsAggregator.js";
-import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { resetRelayModeration } from "../helpers/relayEvents.js";
+import { LUNA, MARCUS, SAGE } from "../helpers/testUsers.js";
 
 /**
  * DB-backed tests for the analytics aggregator. relay.events is normally
@@ -110,6 +113,37 @@ describe("refreshRollingStats", () => {
       messagesLast24h: 0,
       activeMembers24h: 0,
     });
+  });
+
+  it("leaves out who is banned from the space, while the ban lasts, or suspended", async () => {
+    await seedSpace("space-a");
+    await seedSpace("space-b");
+    const recent = Math.floor(Date.now() / 1000) - 3600;
+    for (const hTag of ["space-a", "space-b"]) {
+      for (const pubkey of [LUNA.pubkey, MARCUS.pubkey, MARCUS.pubkey, SAGE.pubkey]) {
+        await insertRelayEvent({ kind: 9, pubkey, hTag, createdAt: recent });
+      }
+    }
+    const ban = (pubkey: string, expiresAt: number | null) =>
+      db.insert(bans).values({ id: pubkey, spaceId: "space-a", pubkey, bannedBy: LUNA.pubkey, expiresAt });
+    await ban(MARCUS.pubkey, null);
+    await ban(SAGE.pubkey, recent);
+
+    await refreshRollingStats();
+    expect(await getSpaceStats("space-a")).toEqual({ messagesLast24h: 2, activeMembers24h: 2 });
+    expect(await getSpaceStats("space-b")).toEqual({ messagesLast24h: 4, activeMembers24h: 3 });
+
+    await resetRelayModeration();
+    await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${LUNA.pubkey}, 'test')`);
+    suspensionService.invalidate();
+    try {
+      await refreshRollingStats();
+      expect(await getSpaceStats("space-a")).toEqual({ messagesLast24h: 1, activeMembers24h: 1 });
+      expect(await getSpaceStats("space-b")).toEqual({ messagesLast24h: 3, activeMembers24h: 2 });
+    } finally {
+      await resetRelayModeration();
+      suspensionService.invalidate();
+    }
   });
 
   it("is idempotent across repeated runs", async () => {

@@ -7,7 +7,6 @@ import {
   setMediaError,
 } from "@/store/slices/voiceSlice";
 import { fetchVoiceToken } from "@/lib/api/voice";
-import { api } from "@/lib/api/client";
 import {
   connectToRoom,
   disconnectFromRoom,
@@ -20,7 +19,6 @@ import { E2EE_REQUIRED_CODE } from "@/lib/api/voice";
 import { setRemoteAudioOutputMuted } from "@/lib/webrtc/remoteAudio";
 import { describeMediaError } from "@/lib/webrtc/mediaDevices";
 import { isMediaEngineLoadError, MEDIA_ENGINE_LOAD_MESSAGE } from "@/lib/webrtc/loadError";
-import { publishRoomPresence, clearRoomPresence } from "@/lib/nostr/roomPresence";
 import { assertMediaEpoch, isMediaSessionAborted, mediaEpoch } from "@/lib/webrtc/mediaSession";
 
 /**
@@ -51,8 +49,9 @@ export async function retryMicrophone(): Promise<void> {
 }
 
 /**
- * Join a voice channel in a space.
- * Fetches a LiveKit token, connects to the room, and publishes presence.
+ * Join a voice channel in a space: fetch a LiveKit token and connect to the
+ * room. No event about it is published: who is in a channel is for the people
+ * who may view it, and they ask the backend (docs/VOICE_CONTRACT.md §7).
  */
 export async function joinVoiceChannel(
   spaceId: string,
@@ -107,12 +106,6 @@ export async function joinVoiceChannel(
         serverUrl: url,
       }),
     );
-
-    // Publish Nostr presence
-    const roomRef = `30312:${spaceId}:${channelId}`;
-    await publishRoomPresence(roomRef).catch((err) => {
-      console.warn("[voice] Failed to publish presence:", err);
-    });
   } catch (err) {
     // Overtaken by an account change: the store belongs to the next account
     // now, and nothing failed. Don't write a join error into it.
@@ -151,19 +144,8 @@ function describeJoinError(err: unknown): string {
  * Leave the current voice channel.
  */
 export async function leaveVoiceChannel(): Promise<void> {
-  // Disconnect from LiveKit
   await disconnectFromRoom();
-
-  // Clear Nostr presence
-  await clearRoomPresence().catch((err) => {
-    console.warn("[voice] Failed to clear presence:", err);
-  });
-
-  // Update Redux state
   store.dispatch(disconnectRoom());
-
-  // Trigger temporary channel cleanup (non-blocking)
-  api("/voice/cleanup-temporary", { method: "POST" }).catch(() => {});
 }
 
 /**
