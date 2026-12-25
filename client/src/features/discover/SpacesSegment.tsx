@@ -57,7 +57,7 @@ export function SpacesSegment({
   const [scene, setScene] = useState("all");
   const [category, setCategory] = useState("all");
   const [categoriesExpanded, setCategoriesExpanded] = useState(false);
-  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState(() => query.trim());
   const [paging, setPaging] = useState(false);
   const [exhausted, setExhausted] = useState(false);
 

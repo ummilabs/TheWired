@@ -10,7 +10,7 @@ export interface TrendingPost {
 }
 
 /** What trends now, best first. */
-export async function getTrending(opts: { type: PostType; limit: number }) {
+export async function getTrending(opts: { type: PostType; limit: number; signal?: AbortSignal }) {
   const params = new URLSearchParams({ type: opts.type, limit: String(opts.limit) });
-  return api<TrendingPost[]>(`/feeds/trending?${params}`, { auth: false });
+  return api<TrendingPost[]>(`/feeds/trending?${params}`, { auth: false, signal: opts.signal });
 }

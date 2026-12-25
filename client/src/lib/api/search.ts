@@ -5,7 +5,7 @@ import { api } from "./client";
 export type PostType = "note" | "article" | "media";
 
 /** Public posts whose text matches, best match first. */
-export async function searchPosts(query: string, opts: { type: PostType; limit: number }) {
+export async function searchPosts(query: string, opts: { type: PostType; limit: number; signal?: AbortSignal }) {
   const params = new URLSearchParams({ q: query, type: opts.type, limit: String(opts.limit) });
-  return api<NostrEvent[]>(`/search?${params}`, { auth: false });
+  return api<NostrEvent[]>(`/search?${params}`, { auth: false, signal: opts.signal });
 }
