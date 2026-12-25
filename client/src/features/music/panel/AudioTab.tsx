@@ -2,7 +2,6 @@ import { Upload, Download } from "lucide-react";
 import type { MusicTrack } from "@/types/music";
 import { useAudioPlayer } from "../useAudioPlayer";
 import { useWaveform } from "./useWaveform";
-import { selectAudioSource } from "../trackParser";
 import { useDownload } from "../useDownload";
 
 function formatDuration(seconds?: number): string {
@@ -41,15 +40,23 @@ interface AudioTabProps {
   onReplaceAudio: () => void;
   onExport: () => void;
   exporting: boolean;
+  exportError: string | null;
 }
 
-export function AudioTab({ track, isOwner, isCollaborator = false, onReplaceAudio, onExport, exporting }: AudioTabProps) {
+export function AudioTab({
+  track,
+  isOwner,
+  isCollaborator = false,
+  onReplaceAudio,
+  onExport,
+  exporting,
+  exportError,
+}: AudioTabProps) {
   const { seek, player } = useAudioPlayer();
-  const { downloadTrack, removeDownload, isDownloaded, downloading } = useDownload();
+  const { downloadTrack, removeDownload, isDownloaded, downloading, error: downloadError } = useDownload();
   const downloaded = isDownloaded(track.addressableId);
   const isDownloading = downloading === track.addressableId;
 
-  const audioUrl = selectAudioSource(track.variants);
   const isCurrent = player.currentTrackId === track.addressableId;
 
   const handleSeek = (fraction: number) => {
@@ -59,7 +66,7 @@ export function AudioTab({ track, isOwner, isCollaborator = false, onReplaceAudi
   };
 
   const { canvasRef, loading: waveformLoading } = useWaveform(
-    audioUrl,
+    track,
     isCurrent,
     isCurrent ? handleSeek : undefined,
   );
@@ -146,6 +153,9 @@ export function AudioTab({ track, isOwner, isCollaborator = false, onReplaceAudi
             <Download size={14} />
             {exporting ? "Exporting..." : "Export File"}
           </button>
+        )}
+        {(downloadError || exportError) && (
+          <p role="alert" className="px-3 text-xs text-red-400">{downloadError ?? exportError}</p>
         )}
       </div>
     </div>

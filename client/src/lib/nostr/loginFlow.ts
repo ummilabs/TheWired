@@ -35,3 +35,4 @@ export {
 export type { AddAccountResult } from "./login/accounts";
 export type { MultiAccountSession } from "./login/sessionStore";
 export { performCleanup, performLogout } from "./login/cleanup";
+export { startListener } from "./login/state";

@@ -18,11 +18,12 @@ import { selectMessageById, selectAIPrefs, selectIsStreaming } from "@/store/sli
 import type { AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
 import { AIMarkdown } from "./markdown/AIMarkdown";
-import { AIContextChip } from "./context/AIContextChip";
+import { AIUserMessage } from "./AIUserMessage";
 import { ArtifactChip } from "./artifacts/ArtifactChip";
 import { artifactId } from "./artifacts/artifactSync";
 import { parseArtifactSegments } from "./artifacts/parseArtifacts";
 import { AIPublishMenu } from "./publish/AIPublishMenu";
+import { focusComposer } from "./composerFocus";
 import { regenerateLastTurn } from "./conversationActions";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 
@@ -42,8 +43,15 @@ function finishReasonNotice(reason?: string): string | null {
   }
 }
 
+/** What to know about a finished reply: it is incomplete, or was given without tools. */
+const noticesFor = (message: AIMessage) => [
+  message.status !== "error" && finishReasonNotice(message.finishReason),
+  message.withoutTools &&
+    "This model can't use tools, so it can't look things up or draft posts for you. To let it try again, turn tools off and on in Settings → AI.",
+];
+
 /**
- * One chat bubble. User turns render plain text; assistant turns render markdown
+ * One chat bubble. User turns are AIUserMessage; assistant turns render markdown
  * once complete (parse-once) and stream as plain text. Reasoning is shown in a
  * collapsible panel (gated by the Show-reasoning pref); a hover footer offers
  * copy / regenerate and, when enabled, token stats.
@@ -60,12 +68,12 @@ export const AIMessageBubble = memo(function AIMessageBubble({
   const message = useAppSelector(selectMessageById(messageId));
   const prefs = useAppSelector(selectAIPrefs);
   // TURN-scoped (set through tool execution, not just while a message streams):
-  // gates Regenerate so it can't remove the message the tool loop is writing
-  // into (audit #12).
+  // gates Regenerate and editing so they can't remove the message the tool loop
+  // is writing into (audit #12).
   const turnInFlight = useAppSelector(selectIsStreaming(conversationId));
   if (!message || message.role === "system") return null;
+  if (message.role === "user") return <AIUserMessage message={message} turnInFlight={turnInFlight} />;
 
-  const isUser = message.role === "user";
   const text = partsToText(message.parts);
   const isStreaming = message.status === "streaming";
   const reasoning = message.reasoning;
@@ -75,28 +83,12 @@ export const AIMessageBubble = memo(function AIMessageBubble({
   const showDots = thinking && !showReasoningPanel;
 
   return (
-    <div className={cn("group flex gap-3 px-4 py-3", isUser && "flex-row-reverse")}>
-      {!isUser && (
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-          <BrainCircuit size={15} />
-        </div>
-      )}
-      <div className={cn("min-w-0 max-w-[80%]", isUser && "flex flex-col items-end")}>
-        {isUser && message.context && (
-          <div className="mb-1.5 flex max-w-full justify-end">
-            <AIContextChip
-              kind={message.context.kind}
-              label={message.context.label}
-              preview={message.context.preview}
-            />
-          </div>
-        )}
-        <div
-          className={cn(
-            "rounded-2xl px-4 py-2.5 text-sm",
-            isUser ? "bg-primary/15 text-heading" : "bg-panel ring-1 ring-border",
-          )}
-        >
+    <div className="group flex gap-3 px-4 py-3">
+      <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+        <BrainCircuit size={15} />
+      </div>
+      <div className="min-w-0 max-w-[80%]">
+        <div className="rounded-2xl bg-panel px-4 py-2.5 text-sm ring-1 ring-border">
           {showReasoningPanel && (
             <ReasoningBlock
               messageId={messageId}
@@ -106,9 +98,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             />
           )}
 
-          {isUser ? (
-            <p className="whitespace-pre-wrap break-words text-body">{text}</p>
-          ) : text ? (
+          {text ? (
             isStreaming ? (
               <AIMarkdown content={text} streaming />
             ) : (
@@ -122,23 +112,26 @@ export const AIMessageBubble = memo(function AIMessageBubble({
             <ThinkingDots />
           ) : null}
 
-          {!isUser && !isStreaming && message.toolCalls && message.toolCalls.length > 0 && (
+          {!isStreaming && message.toolCalls && message.toolCalls.length > 0 && (
             <div className={cn("flex items-center gap-1.5 text-xs text-muted", text && "mt-2")}>
               <Wrench size={12} />
               <span>Used {message.toolCalls.map((t) => t.name).join(", ")}</span>
             </div>
           )}
 
-          {!isUser && !isStreaming && message.status !== "error" &&
-            (() => {
-              const notice = finishReasonNotice(message.finishReason);
-              return notice ? (
-                <div className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}>
-                  <AlertTriangle size={13} />
-                  <span>{notice}</span>
-                </div>
-              ) : null;
-            })()}
+          {!isStreaming &&
+            noticesFor(message).map(
+              (notice) =>
+                notice && (
+                  <div
+                    key={notice}
+                    className={cn("flex items-center gap-1.5 text-xs text-amber-400/90", text && "mt-2")}
+                  >
+                    <AlertTriangle size={13} className="shrink-0" />
+                    <span>{notice}</span>
+                  </div>
+                ),
+            )}
 
           {message.status === "error" && (
             <div className="mt-2 flex items-center gap-1.5 rounded-lg bg-red-500/10 px-2.5 py-1.5 text-xs text-red-400">
@@ -148,7 +141,7 @@ export const AIMessageBubble = memo(function AIMessageBubble({
           )}
         </div>
 
-        {!isUser && !isStreaming && !turnInFlight && (text || message.status === "error") && (
+        {!isStreaming && !turnInFlight && (text || message.status === "error") && (
           <MessageFooter
             text={text}
             message={message}
@@ -230,31 +223,46 @@ function MessageFooter({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
+  // Why there can't be another answer now. This one stays.
+  const [problem, setProblem] = useState<string | null>(null);
+  const regenerate = async () => {
+    const reason = await regenerateLastTurn(conversationId);
+    setProblem(reason);
+    // The button went with the old answer.
+    if (!reason) focusComposer();
+  };
 
   return (
-    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
-      <span className="tabular-nums" title="When this reply was generated">
-        {time}
-      </span>
-      <button
-        onClick={copy}
-        className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
-        title="Copy"
-      >
-        {copied ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
-      </button>
-      {isLast && (
+    <>
+      <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
+        <span className="tabular-nums" title="When this reply was generated">
+          {time}
+        </span>
         <button
-          onClick={() => void regenerateLastTurn(conversationId)}
+          onClick={copy}
           className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
-          title="Regenerate"
+          title="Copy"
         >
-          <RotateCcw size={12} />
+          {copied ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
         </button>
+        {isLast && (
+          <button
+            onClick={() => void regenerate()}
+            className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
+            title="Regenerate"
+          >
+            <RotateCcw size={12} />
+          </button>
+        )}
+        {text && <AIPublishMenu text={text} />}
+        {showStats && <TokenStats message={message} />}
+      </div>
+      {isLast && problem && (
+        <p role="alert" className="mt-1 px-1 text-xs text-red-400">
+          {problem}
+        </p>
       )}
-      {text && <AIPublishMenu text={text} />}
-      {showStats && <TokenStats message={message} />}
-    </div>
+    </>
   );
 }
 

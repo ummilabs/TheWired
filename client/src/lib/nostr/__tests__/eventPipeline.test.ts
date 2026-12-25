@@ -62,7 +62,7 @@ describe("eventPipeline — zap receipts", () => {
     await processIncomingEvent(zap, "wss://other.example");
     await vi.dynamicImportSettled();
     vi.advanceTimersByTime(50);
-    expect(countZap.mock.calls).toEqual([[zap]]);
+    expect(countZap.mock.calls).toEqual([[zap, WS]]);
     expect(store.getState().zaps.byTarget).toEqual({});
     expect(eventsSelectors.selectById(store.getState().events, zap.id)).toBeUndefined();
   });

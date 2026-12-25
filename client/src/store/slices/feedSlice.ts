@@ -9,6 +9,11 @@ export interface FeedMeta {
   newestAt: number;
   /** Timestamp of the oldest event in this feed (for until param on loadMore) */
   oldestAt: number;
+  /** For a feed filled by more than one question: how far back each has been
+   *  answered, which is where its next page starts. `oldestAt` can't say: one
+   *  with few answers reaches years back while another is still in last week,
+   *  and paging both from there would skip what lies between. */
+  reached?: Record<number, number>;
   /** Why the last "load more" produced nothing, when it failed rather than
    *  reached the end: `unreachable` = the request could not be sent to any
    *  relay, `timeout` = it was sent and no relay answered in time. Cleared when
@@ -67,6 +72,15 @@ export const feedSlice = createSlice({
       }
     },
 
+    /** Record how far back a question has been answered (see `reached`) */
+    trackReached(
+      state,
+      { payload: { contextId, question, at } }: PayloadAction<{ contextId: string; question: number; at: number }>,
+    ) {
+      const reached = (ensureMeta(state, contextId).reached ??= {});
+      reached[question] = Math.min(reached[question] ?? at, at);
+    },
+
     setRefreshing(
       state,
       action: PayloadAction<{ contextId: string; value: boolean }>,
@@ -119,6 +133,7 @@ export const feedSlice = createSlice({
 export const {
   trackFeedTimestamp,
   trackFeedTimestamps,
+  trackReached,
   setRefreshing,
   setLoadingMore,
   setLoadMoreError,

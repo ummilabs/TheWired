@@ -1,10 +1,16 @@
 import { getMeilisearchClient } from "../lib/meilisearch.js";
-import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { escapeMsFilter, hasSearchWords } from "../lib/meiliFilter.js";
 import { MS_LISTED_FILTER } from "../lib/musicListing.js";
 import { newestPerAddress } from "../lib/musicSearchDoc.js";
+import { eventsIndex, publicEventsById } from "./eventSearchIndex.js";
+import type { PublicEvent } from "./publicEvents.js";
 import { suspensionService } from "./suspensionService.js";
 import { nip05CheckService } from "./nip05CheckService.js";
 import type { Nip05State } from "../db/schema/nip05.js";
+
+/** Most hits one post search looks at, and how many at a time after the first page. */
+const MAX_HITS = 500;
+const HITS_PER_PAGE = 200;
 
 /** Sort fields a people query may order by. Allowlisted — never pass user input through. */
 const PEOPLE_SORT_FIELDS = new Set(["note_count"]);
@@ -35,17 +41,37 @@ function normalizePeopleSort(sort: string | undefined): string | undefined {
 }
 
 export const searchService = {
-  async search(query: string, opts: { kind?: number; limit?: number }) {
-    const client = getMeilisearchClient();
-    const index = client.index<{ pubkey?: string }>("events");
-    const filters: string[] = [];
-    if (opts.kind !== undefined) filters.push(`kind = ${opts.kind}`);
-
-    const results = await index.search(query, {
-      limit: opts.limit ?? 20,
-      filter: filters.length > 0 ? filters.join(" AND ") : undefined,
-    });
-    return suspensionService.withoutSuspended(results.hits, (h) => h.pubkey);
+  /**
+   * Public posts whose text matches, best match first. The index only says
+   * which events to look at: each one is read from the relay's table through
+   * the public gate, so a replaced, deleted, expired, private or suspended
+   * author's post is left out however long its document lingers, and one event
+   * is one answer. Such documents take up hits, so twice as many are asked for
+   * as are wanted, then further pages, up to a limit that keeps a search cheap.
+   */
+  async search(query: string, opts: { kinds?: readonly number[]; limit?: number }): Promise<PublicEvent[]> {
+    if (!hasSearchWords(query)) return [];
+    const limit = opts.limit ?? 20;
+    const found = new Map<string, PublicEvent>();
+    let looked = 0;
+    while (found.size < limit && looked < MAX_HITS) {
+      const size = Math.min(looked === 0 ? limit * 2 : HITS_PER_PAGE, MAX_HITS - looked);
+      const { hits } = await eventsIndex().search(query, {
+        offset: looked,
+        limit: size,
+        filter: opts.kinds ? `kind IN [${opts.kinds.join(", ")}]` : undefined,
+        attributesToRetrieve: ["id", "event_id"],
+      });
+      const ids = [...new Set(hits.map((hit) => hit.event_id ?? hit.id))];
+      const events = await publicEventsById(ids);
+      for (const id of ids) {
+        const event = events.get(id);
+        if (event) found.set(id, event);
+      }
+      if (hits.length < size) break;
+      looked += size;
+    }
+    return [...found.values()].slice(0, limit);
   },
 
   /**

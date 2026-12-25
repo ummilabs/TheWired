@@ -16,9 +16,7 @@ import { syncSpaceMembers } from "../../../store/thunks/spaceMembers";
 import type { AppDispatch, RootState } from "../../../store";
 import type { Ban, Mute, Space } from "../../../types/space";
 import { isBackendBacked, isNip29Native } from "../spaceType";
-import { resolveRelaySet } from "../relaySet";
 import { buildRemoveUser } from "../../../lib/nostr/eventBuilder";
-import { signAndPublish } from "../../../lib/nostr/publish";
 import * as moderationApi from "../../../lib/api/moderation";
 import { isEncryptedSpaceId } from "../e2ee/spaceIdFormat";
 
@@ -165,12 +163,14 @@ export function useModeration(spaceId: string | null, enabled = true) {
         rotateAfterRemoval(spaceId, pubkey);
         return;
       }
-      // #40 — nip29-native spaces have no backend; kick by publishing a relay-
-      // enforced kind:9001 remove-user to the space's relay set. The host relay
-      // verifies is_admin and republishes its members list (39002), which
-      // resynthesizes membership; the optimistic local removal covers the gap.
+      // #40 — nip29-native spaces have no backend; kick with a kind:9001
+      // remove-user. The host relay decides: when it refuses, the person is
+      // still a member there and keeps the key, so nothing changes here either.
+      // It republishes its members list (39002), which resynthesizes
+      // membership; the local removal covers the gap.
       if (!space || !myPubkey || !isNip29Native(space)) return;
-      await signAndPublish(buildRemoveUser(myPubkey, spaceId, pubkey), resolveRelaySet(space));
+      const { publishToHost } = await import("../publishToHost");
+      await publishToHost(buildRemoveUser(myPubkey, spaceId, pubkey), space);
       dispatch(removeMemberLocallyThunk(spaceId, pubkey));
       rotateAfterRemoval(spaceId, pubkey);
     },

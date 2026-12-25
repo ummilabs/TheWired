@@ -32,6 +32,7 @@ import {
   wouldReplaceForeignServerList,
 } from "@/lib/media/mediaPrefs";
 import { MEDIA_SERVER_URL_OPTS } from "@/lib/media/serverUrlOptions";
+import { OnThisComputer } from "./OnThisComputer";
 
 /** Order-sensitive identity of a prefs doc, for dirty checks and re-seeding. */
 function prefsKey(p: MediaPrefs): string {
@@ -74,7 +75,7 @@ function checkLabel(c: CheckState): { text: string; tone: string } {
  * Settings → Storage (docs/MEDIA_STORAGE.md §2). Most people only ever see
  * the calm "Stored on The Wired" card; custom Blossom servers and the
  * kind-10063 options sit behind "Advanced". Space media and music never
- * leave The Wired, whatever is set here.
+ * leave The Wired, whatever is set here. Below it: what this computer keeps.
  */
 export function StorageSettingsTab() {
   const saved = useAppSelector((s) => s.mediaPrefs.prefs);
@@ -337,7 +338,7 @@ export function StorageSettingsTab() {
                   <button
                     type="button"
                     onClick={importList}
-                    className="text-xs font-medium text-primary hover:underline"
+                    className="text-xs font-medium text-primary light:text-primary-soft hover:underline"
                   >
                     Import from my Nostr server list ({serverList10063!.length})
                   </button>
@@ -350,7 +351,7 @@ export function StorageSettingsTab() {
                 <button
                   type="button"
                   onClick={importList}
-                  className="text-xs font-medium text-primary hover:underline"
+                  className="text-xs font-medium text-primary light:text-primary-soft hover:underline"
                 >
                   Import from my Nostr server list ({serverList10063!.length})
                 </button>
@@ -409,6 +410,7 @@ export function StorageSettingsTab() {
           {saving ? <Spinner size="sm" /> : "Save"}
         </Button>
       </div>
+      <OnThisComputer />
 
       <ConfirmDialog
         open={confirmReplace}

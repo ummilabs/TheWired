@@ -1,18 +1,15 @@
-import { resolve, join } from "node:path";
-import { rm, unlink } from "node:fs/promises";
 import { and, eq, gt, lte, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { accountDeletions, type OwnedSpacesMode } from "../db/schema/reports.js";
-import { blobs, blobOwners } from "../db/schema/blobs.js";
 import { spaces } from "../db/schema/spaces.js";
 import { config } from "../config.js";
 import { getRedis } from "../lib/redis.js";
 import { getMeilisearchClient } from "../lib/meilisearch.js";
 import { escapeMsFilter } from "../lib/meiliFilter.js";
+import { failureReason } from "../lib/failureReason.js";
 import { verifyEvent } from "../lib/nostr/eventVerifier.js";
-import { removeCoverVariants } from "../lib/coverVariants.js";
 import { musicService } from "./musicService.js";
-import { invalidateBlobScope } from "./blobReadAccess.js";
+import { dropClaim, lockBlob, removeUnclaimed } from "./blobStore.js";
 import { cloudflareTunnelService } from "./cloudflareTunnelService.js";
 import { suspensionService } from "./suspensionService.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
@@ -32,19 +29,19 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  *
  * Retained on purpose (and why): the tombstone + kind 62 (proof of the request,
  * blocks re-ingest); bans / timed mutes targeting the pubkey (abuse prevention
- * in surviving spaces); moderation_audit_log, relay.tombstones and
- * relay.suspended_pubkeys (moderation / legal record); reports against the
- * pubkey; aggregate counters. Reports the user FILED keep their row with the
- * reporter nulled, and the reputation row is deleted (owner decision
- * 2026-09-30).
+ * in surviving spaces); what it decided about others as a moderator or admin
+ * (`banned_by`, `muted_by`, `resolved_by`, `reviewer_pubkey`),
+ * moderation_audit_log, relay.tombstones and relay.suspended_pubkeys
+ * (moderation / legal record); the relay's list of deleted events, which keeps
+ * them from coming back; reports against the pubkey; aggregate counters.
+ * Reports the user FILED keep their row with the reporter nulled (owner
+ * decision 2026-09-30).
  */
 
 export const KIND_VANISH = 62;
 export const ALL_RELAYS = "ALL_RELAYS";
 /** How far the signed kind 62 may be from now. */
 export const VANISH_MAX_SKEW_SEC = 600;
-
-const BLOB_DIR = resolve(process.cwd(), config.blobDir);
 
 export interface VanishEvent {
   id: string;
@@ -197,6 +194,22 @@ const filesNamedSince = (pubkey: string, eventSec: number) => sql`
   CROSS JOIN LATERAL regexp_matches(e.tags::text || ' ' || e.content, '[0-9a-f]{64}', 'g') AS found(sha)
   WHERE e.pubkey = ${pubkey} AND e.created_at > ${eventSec}`;
 
+/** Nobody but the account is in the space `s`. */
+const nobodyElseIn = (pubkey: string) => sql`(
+  NOT EXISTS (SELECT 1 FROM app.space_members m WHERE m.space_id = s.id AND m.pubkey <> ${pubkey})
+  AND NOT EXISTS (SELECT 1 FROM relay.group_members g WHERE g.group_id = s.id AND g.pubkey <> ${pubkey}))`;
+
+/** The account has used its space `s` since the request: it has written there
+ *  or made an invite. A channel does not say who made it, so a new one counts
+ *  where nobody else could have. */
+const usedSince = (pubkey: string, { before, eventSec }: Bound) => sql`(
+  EXISTS (SELECT 1 FROM relay.events e
+          WHERE e.pubkey = ${pubkey} AND e.created_at > ${eventSec} AND e.h_tags @> ARRAY[s.id])
+  OR EXISTS (SELECT 1 FROM app.invites i
+             WHERE i.space_id = s.id AND i.created_by = ${pubkey} AND NOT ${before("i.created_at")})
+  OR (${nobodyElseIn(pubkey)}
+      AND EXISTS (SELECT 1 FROM app.space_channels c WHERE c.space_id = s.id AND NOT ${before("c.created_at")})))`;
+
 /** The purge, in the order the spec lists it. */
 const STEPS: Array<[string, StepFn]> = [
   // 2. Outbound contact — nothing may reach this person any more.
@@ -235,19 +248,11 @@ const STEPS: Array<[string, StepFn]> = [
       n += await affected(sql`DELETE FROM app.nip05_identities WHERE pubkey = ${pk} AND ${before("created_at")}`);
       // A profile's `created_at` is the date of its event.
       n += await affected(sql`DELETE FROM app.cached_profiles WHERE pubkey = ${pk} AND COALESCE(created_at, 0) <= ${eventSec}`);
-      n += await affected(sql`DELETE FROM app.reputation WHERE pubkey = ${pk}`);
       n += await affected(sql`DELETE FROM app.account_clients WHERE pubkey = ${pk} AND ${before("last_seen")}`);
       // Reports this person filed stay (moderation record), reporter removed.
       n += await affected(
         sql`UPDATE app.reports SET reporter_pubkey = NULL WHERE reporter_pubkey = ${pk} AND ${before("created_at")}`,
       );
-      if (!(await exists(sql`SELECT 1 FROM app.cached_profiles WHERE pubkey = ${pk}`))) {
-        try {
-          await getMeilisearchClient().index("profiles").deleteDocument(pk);
-        } catch {
-          // not indexed
-        }
-      }
       // Every start of the account's tunnel renews `updated_at`.
       if (await exists(sql`SELECT 1 FROM app.relay_tunnels WHERE owner_pubkey = ${pk} AND ${before("updated_at")}`)) {
         n += await cloudflareTunnelService.deprovision(pk);
@@ -255,47 +260,77 @@ const STEPS: Array<[string, StepFn]> = [
       return n;
     },
   ],
-  // 4. Owned spaces — per the caller's explicit choice.
+  // 4. Owned spaces — per the caller's explicit choice. One the account has
+  //    used since the request stays, and stays its own.
   [
     "ownedSpaces",
-    async (pk, { ms }) => {
+    async (pk, until) => {
       const [row] = await db
         .select({ choice: accountDeletions.ownedSpaces })
         .from(accountDeletions)
         .where(eq(accountDeletions.pubkey, pk));
-      if (row?.choice === "delete") {
-        // Same as DELETE /spaces/:id: CASCADE clears channels, members, roles, invites, tags.
-        return affected(sql`DELETE FROM app.spaces WHERE creator_pubkey = ${pk} AND created_at <= ${ms}`);
-      }
-      // Orphan: remaining MANAGE_SPACE holders keep it (authz's legacy fallback).
-      return affected(sql`UPDATE app.spaces SET creator_pubkey = NULL WHERE creator_pubkey = ${pk} AND created_at <= ${ms}`);
+      const owned = sql`s.creator_pubkey = ${pk} AND s.created_at <= ${until.ms}`;
+      return db.transaction(async (tx) => {
+        // Whoever is adding something to one of them holds a lock on it: wait
+        // for that, and the next statement sees what it was.
+        await tx.execute(sql`SELECT 1 FROM app.spaces s WHERE ${owned} ORDER BY s.id FOR UPDATE`);
+        const unused = sql`${owned} AND NOT ${usedSince(pk, until)}`;
+        if (row?.choice === "delete") {
+          // Same as DELETE /spaces/:id: CASCADE clears channels, members, roles, invites, tags.
+          return affected(sql`DELETE FROM app.spaces s WHERE ${unused}`, tx);
+        }
+        // Orphan: remaining MANAGE_SPACE holders keep it (authz's legacy fallback).
+        return affected(sql`UPDATE app.spaces s SET creator_pubkey = NULL WHERE ${unused}`, tx);
+      });
     },
   ],
   // 5. Memberships.
   [
     "memberships",
-    async (pk, { before, ms }) => {
+    async (pk, { before, ms, eventSec }) => {
       let n = 0;
+      // A space step 4 has left to the account keeps its place in it: the
+      // account could not get in without.
+      const elsewhere = (space: "space_id" | "group_id") =>
+        sql`${sql.raw(space)} NOT IN (SELECT id FROM app.spaces WHERE creator_pubkey = ${pk})`;
       // One statement: the count drops only for membership rows this run
       // actually deleted, so a retry or a concurrent run (the request and the
       // pending-deletion worker) can never decrement twice.
       const left = (await db.execute(
         sql`WITH gone AS (DELETE FROM app.space_members WHERE pubkey = ${pk} AND ${before("joined_at")}
-                              RETURNING space_id),
+                              AND ${elsewhere("space_id")} RETURNING space_id),
                  dec AS (UPDATE app.spaces SET member_count = GREATEST(member_count - 1, 0)
                          WHERE id IN (SELECT space_id FROM gone) RETURNING 1)
             SELECT COUNT(*)::int AS n FROM gone`,
       )) as unknown as Array<{ n: number }>;
       n += left[0]?.n ?? 0;
-      n += await affected(sql`DELETE FROM app.member_roles WHERE pubkey = ${pk} AND ${before("assigned_at")}`);
-      n += await affected(sql`DELETE FROM app.member_onboarding_state WHERE pubkey = ${pk} AND ${before("created_at")}`);
+      n += await affected(
+        sql`DELETE FROM app.member_roles WHERE pubkey = ${pk} AND ${before("assigned_at")} AND ${elsewhere("space_id")}`,
+      );
+      n += await affected(
+        sql`DELETE FROM app.member_onboarding_state WHERE pubkey = ${pk} AND ${before("created_at")} AND ${elsewhere("space_id")}`,
+      );
       n += await affected(sql`DELETE FROM app.member_engagement WHERE pubkey = ${pk} AND date <= ${new Date(ms).toISOString().slice(0, 10)}`);
-      n += await affected(sql`DELETE FROM app.space_feed_sources WHERE pubkey = ${pk} AND ${before("added_at")}`);
+      n += await affected(
+        sql`DELETE FROM app.space_feed_sources WHERE pubkey = ${pk} AND ${before("added_at")} AND ${elsewhere("space_id")}`,
+      );
       n += await affected(sql`DELETE FROM app.invites WHERE created_by = ${pk} AND ${before("created_at")}`);
+      n += await affected(sql`DELETE FROM app.listing_requests WHERE requester_pubkey = ${pk} AND ${before("created_at")}`);
+      // A space keeps its relay, not who named it (the column takes no NULL).
+      n += await affected(
+        sql`UPDATE app.space_relays SET registered_by = '' WHERE registered_by = ${pk} AND ${before("created_at")}`,
+      );
       n += await affected(sql`DELETE FROM app.pinned_messages WHERE pinned_by = ${pk} AND ${before("pinned_at")}`);
       n += await affected(sql`DELETE FROM app.scheduled_messages WHERE scheduled_by = ${pk} AND ${before("created_at")}`);
-      n += await affected(sql`DELETE FROM relay.group_members WHERE pubkey = ${pk} AND ${before("joined_at")}`);
-      n += await affected(sql`DELETE FROM relay.group_roles WHERE pubkey = ${pk} AND ${before("assigned_at")}`);
+      n += await affected(
+        sql`DELETE FROM relay.group_members WHERE pubkey = ${pk} AND ${before("joined_at")} AND ${elsewhere("group_id")}`,
+      );
+      n += await affected(
+        sql`DELETE FROM relay.group_roles WHERE pubkey = ${pk} AND ${before("assigned_at")} AND ${elsewhere("group_id")}`,
+      );
+      n += await affected(
+        sql`DELETE FROM relay.group_member_changes WHERE pubkey = ${pk} AND changed_at <= ${eventSec} AND ${elsewhere("group_id")}`,
+      );
       return n;
     },
   ],
@@ -309,8 +344,9 @@ const STEPS: Array<[string, StepFn]> = [
         sql`SELECT DISTINCT kind, d_tag FROM relay.events
             WHERE pubkey = ${pk} AND kind IN (31683, 33123) AND d_tag IS NOT NULL AND created_at <= ${eventSec}`,
       )) as unknown as Array<{ kind: number; d_tag: string }>;
+      // Which of their files go is for step 7 to say.
       for (const m of owned) {
-        if (await musicService.deleteMusic(m.kind, pk, m.d_tag)) n += 1;
+        if (await musicService.deleteMusic(m.kind, pk, m.d_tag, { keep: "all", upTo: eventSec })) n += 1;
       }
       // Whatever is kept per release goes by its owner's key: when the relay
       // honoured the request first, the loop above finds no release any more.
@@ -327,10 +363,6 @@ const STEPS: Array<[string, StepFn]> = [
       n += await affected(
         sql`DELETE FROM relay.events WHERE pubkey = ${pk} AND kind IN (30119, 31685) AND created_at <= ${eventSec}`,
       );
-      n += await affected(
-        sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk} AND ${before("created_at")}
-            AND sha256 NOT IN (${filesNamedSince(pk, eventSec)})`,
-      );
       n += await affected(sql`DELETE FROM app.music_revisions WHERE pubkey = ${pk} AND created_at <= ${eventSec}`);
       n += await affected(sql`DELETE FROM app.saved_album_versions WHERE pubkey = ${pk} AND ${before("saved_at")}`);
       n += await affected(
@@ -338,39 +370,52 @@ const STEPS: Array<[string, StepFn]> = [
       );
       n += await affected(sql`DELETE FROM app.music_play_listeners WHERE pubkey = ${pk} AND ${before("first_played_at")}`);
       n += await getRedis().zremrangebyscore(`listening_history:${pk}`, "-inf", sec);
-      n += await getRedis().del(`personalized:${pk}:feed`);
+      n += await getRedis().del(`plays_today:${pk}`, `listen_request_waits:${pk}`, `personalized:${pk}:feed`);
       return n;
     },
   ],
-  // 7. Blobs — ownership (its blob_scopes rows cascade), then any blob nobody
-  //    else owns (file, HLS, cover variants, row). A blob other owners keep is
-  //    gated by THEIR states from now on (docs/MEDIA_STORAGE.md §6).
+  // 7. Blobs — the claims on them (blob_scopes rows cascade), then any blob
+  //    nobody else owns (file, HLS, cover variants, row). A blob other owners
+  //    keep is gated by THEIR states from now on (docs/MEDIA_STORAGE.md §6).
+  //    One by one: a run that breaks off leaves the rest for the next.
   [
     "blobs",
     async (pk, { before, sec, eventSec }) => {
-      // An ownership has no time of its own. It is from before the request
-      // when the bytes are, unless the account has uploaded them again since.
-      const owned = (await db.execute(
-        sql`DELETE FROM app.blob_owners o
-            WHERE o.pubkey = ${pk}
-              AND EXISTS (SELECT 1 FROM app.blobs b WHERE b.sha256 = o.sha256 AND b.uploaded <= ${sec})
-              AND NOT EXISTS (SELECT 1 FROM app.music_uploads u
-                              WHERE u.sha256 = o.sha256 AND u.pubkey = o.pubkey AND NOT ${before("u.created_at")})
-              AND NOT EXISTS (SELECT 1 FROM app.blob_scopes s
-                              WHERE s.sha256 = o.sha256 AND s.pubkey = o.pubkey AND s.created_at > ${sec})
-              AND o.sha256 NOT IN (${filesNamedSince(pk, eventSec)})
-            RETURNING o.sha256`,
+      const claimed = (await db.execute(
+        sql`SELECT sha256 FROM app.blob_owners WHERE pubkey = ${pk}
+            UNION SELECT sha256 FROM app.music_uploads WHERE pubkey = ${pk}`,
       )) as unknown as Array<{ sha256: string }>;
-      for (const { sha256 } of owned) {
-        invalidateBlobScope(sha256);
-        const [other] = await db.select().from(blobOwners).where(eq(blobOwners.sha256, sha256)).limit(1);
-        if (other) continue;
-        await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-        await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-        await removeCoverVariants(BLOB_DIR, sha256);
-        await db.delete(blobs).where(eq(blobs.sha256, sha256));
+      let n = 0;
+      for (const { sha256 } of claimed) {
+        const dropped = await db.transaction(async (tx) => {
+          await lockBlob(sha256, tx); // an upload of it waits from here on
+          // An ownership has no time of its own. It is from before the request
+          // when the bytes are, unless the account has uploaded them again
+          // since, or has published something that names them.
+          const since = (await tx.execute(
+            sql`SELECT 1 FROM app.blobs WHERE sha256 = ${sha256} AND uploaded > ${sec}
+                UNION ALL
+                SELECT 1 FROM app.music_uploads
+                WHERE sha256 = ${sha256} AND pubkey = ${pk} AND NOT ${before("created_at")}
+                UNION ALL
+                SELECT 1 FROM app.blob_scopes WHERE sha256 = ${sha256} AND pubkey = ${pk} AND created_at > ${sec}
+                UNION ALL
+                SELECT 1 FROM relay.events
+                WHERE pubkey = ${pk} AND created_at > ${eventSec} AND strpos(tags::text || ' ' || content, ${sha256}) > 0
+                LIMIT 1`,
+          )) as unknown as unknown[];
+          return since.length === 0 && (await dropClaim(sha256, pk, tx));
+        });
+        if (!dropped) continue;
+        await removeUnclaimed(sha256);
+        n += 1;
       }
-      return owned.length;
+      // Older upload rows of the files that stay. A release needs its own.
+      n += await affected(
+        sql`DELETE FROM app.music_uploads WHERE pubkey = ${pk} AND ${before("created_at")}
+            AND sha256 NOT IN (${filesNamedSince(pk, eventSec)})`,
+      );
+      return n;
     },
   ],
   // 8. Relay events, in one transaction: everything authored up to the
@@ -411,6 +456,9 @@ const STEPS: Array<[string, StepFn]> = [
       const filter = `pubkey = "${escapeMsFilter(pk)}"`;
       for (const index of ["events", "tracks", "albums"]) {
         await ms.index(index).deleteDocuments({ filter });
+      }
+      if (!(await exists(sql`SELECT 1 FROM app.cached_profiles WHERE pubkey = ${pk}`))) {
+        await ms.index("profiles").deleteDocument(pk);
       }
       // That took every document of the account. What is still there goes back.
       if (!(await suspensionService.isSuspended(pk))) await suspensionService.reindexSearchDocs(pk);
@@ -510,7 +558,7 @@ export const accountDeletionService = {
         steps[name] = (steps[name] ?? 0) + (await step(row.pubkey, until));
       } catch (err) {
         failed = true;
-        console.error(`[account-deletion] step ${name} failed for ${row.pubkey.slice(0, 12)}…:`, (err as Error).message);
+        console.error(`[account-deletion] step ${name} failed for ${row.pubkey.slice(0, 12)}…:`, failureReason(err));
       }
       await db.update(accountDeletions).set({ steps }).where(eq(accountDeletions.pubkey, row.pubkey));
     }

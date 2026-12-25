@@ -5,6 +5,7 @@ import { RelayConnection } from "./relayConnection";
 import { StormDetector, type RelayTier } from "./reconnect";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT, SEARCH_RELAY } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
+import { noteRefusal } from "./publishRefusals";
 import type { SubClass } from "./subClass";
 import { createLogger, shortRelay } from "../debug/logger";
 
@@ -252,7 +253,10 @@ class RelayManagerImpl {
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
         this.publishOKCallbacks.get(eventId)?.forEach((cb) => cb(relayUrl, success, message));
-        if (!success) this.noteWrapRefusal(eventId, relayUrl, message);
+        if (!success) {
+          this.noteWrapRefusal(eventId, relayUrl, message);
+          noteRefusal(eventId, message, relayUrl);
+        }
       },
       onStatusChange: (relayUrl, status, error) => {
         if (this.tearingDown) return;
@@ -1066,7 +1070,9 @@ class RelayManagerImpl {
 
   /**
    * Publish an event and wait for OK responses from relays.
-   * Resolves with relay responses when all relays respond or timeout.
+   * Resolves with relay responses when all relays respond or timeout. A relay
+   * that gave no answer by then does not get the event later either: the
+   * caller tells the person that it failed.
    */
   publishWithConfirmation(
     event: NostrEvent,
@@ -1093,6 +1099,7 @@ class RelayManagerImpl {
         settled = true;
         clearTimeout(timer);
         stopListening();
+        for (const conn of relays) if (pending.has(conn.url)) conn.takeBack(event);
         resolve(results);
       };
 

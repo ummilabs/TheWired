@@ -17,16 +17,20 @@ import { useNoteEngagement } from "../spaces/useNoteEngagement";
 import { EngagementCollectorProvider, useEngagementReporter } from "./engagementCollector";
 import { parseQuoteRef } from "../spaces/noteParser";
 import { useMusicNote } from "../../lib/media/useNoteMedia";
+import { useMediaGrant } from "../../lib/media/mediaGrant";
 import { MusicPostMedia } from "../../components/content/MusicPostMedia";
+import { embedMediaForEvent } from "../../components/content/EmbeddedNote";
 import { useAppSelector } from "../../store/hooks";
 import { useEventsByIds } from "../../store/eventSelectors";
 import { eventsSelectors } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
-import type { NostrEvent } from "../../types/nostr";
+import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { NoteNotFound } from "./NoteNotFound";
 import { FollowThreadButton } from "@/features/notifications/FollowThreadButton";
+import { useAskAI, useCanAskAI } from "@/features/ai/context/useAskAI";
+import { buildThreadContext } from "@/features/ai/context/aiContext";
 import { parseThreadRef } from "../spaces/noteParser";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { Muted } from "@/components/content/Muted";
@@ -177,7 +181,15 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
 
   const displayName = profile?.display_name || profile?.name || event.pubkey.slice(0, 12) + "...";
   const quoteRef = useMemo(() => parseQuoteRef(event), [event]);
-  const { media, text: cleanedContent, musicRefs } = useMusicNote(event);
+  const { media: linked, text: cleanedContent, musicRefs } = useMusicNote(event);
+  // A picture or a video posted as one has its file and its title in tags.
+  const grant = useMediaGrant();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const tagged = useMemo(() => embedMediaForEvent(event), [event, grant]);
+  const media = tagged.length > 0 ? tagged : linked;
+  const title = event.kind === EVENT_KINDS.SHORT_TEXT ? undefined : event.tags.find((t) => t[0] === "title")?.[1];
+  const askAI = useAskAI();
+  const canAskAI = useCanAskAI(event);
 
   const engagementRef = useEngagementReporter(event.id, 0);
 
@@ -203,6 +215,7 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
       </div>
 
       <ContentWarning event={event}>
+        {title && <h3 className="mb-2 break-words text-lg font-semibold text-heading">{title}</h3>}
         {/* Content — larger text for expanded view */}
         {cleanedContent && (
           <div className="text-[15px] leading-relaxed text-body mb-3">
@@ -238,6 +251,7 @@ function RootNoteExpanded({ event }: { event: NostrEvent }) {
         onLike={actions.like}
         onQuote={() => setShowQuoteComposer((v) => !v)}
         onZap={() => openZap({ recipientPubkey: event.pubkey, event })}
+        onAskAI={canAskAI ? () => askAI(buildThreadContext(event.id)) : undefined}
       />
 
       {showReplyComposer && (

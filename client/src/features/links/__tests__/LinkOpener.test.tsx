@@ -140,7 +140,10 @@ describe("links clicked in another program", () => {
 });
 
 describe("a link while something typed could be lost", () => {
-  const upload = {
+  const box = {
+    conversation: "with a friend",
+    onSend: async () => {},
+    onEditSubmit: () => {},
     attachments: [],
     onRemoveAttachment: () => {},
     onClearAttachments: () => {},
@@ -226,10 +229,10 @@ describe("a link while something typed could be lost", () => {
       eager: true,
     });
     expect(Object.keys(sources).filter((path) => sources[path].includes("<form")).sort()).toEqual([
-      "../../chat/ChatInput.tsx",
-      "../../dm/DMInput.tsx",
+      "../../drafts/MessageComposer.tsx",
       "../../reports/ReportDialog.tsx", // in a dialog, where a link asks first
       "../../search/SearchPanel.tsx",
+      "../../status/StatusModal.tsx", // in a dialog too
     ]);
   });
 
@@ -237,8 +240,8 @@ describe("a link while something typed could be lost", () => {
     ["a search", <input placeholder="Search music..." />, "Search music..."],
     ["a filter", <input type="search" placeholder="Find people" />, "Find people"],
     ["a slider", <input type="range" aria-label="Volume" />, "Volume"],
-    ["a chat message, which has a draft of its own", <ChatInput onSend={() => {}} memberPubkeys={[]} {...upload} />, "Send a message..."],
-    ["a direct message, the same", <DMInput onSend={() => {}} {...upload} />, "Send a message..."],
+    ["a chat message, which has a draft of its own", <ChatInput memberPubkeys={[]} {...box} />, "Send a message..."],
+    ["a direct message, the same", <DMInput {...box} />, "Send a message..."],
   ])("does not ask over %s", async (_what, field, name) => {
     open(field);
     type(screen.queryByPlaceholderText(name) ?? screen.getByLabelText(name), "50");

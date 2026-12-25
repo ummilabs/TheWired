@@ -269,9 +269,18 @@ pub fn run() {
             // older builds (permissions only; never touches contents).
             keystore::harden_on_startup();
 
+            // Versions up to 0.8.3 kept the cookies of the servers they talked to here.
+            if let Ok(dir) = tauri::Manager::path(app).app_cache_dir() {
+                let _ = std::fs::remove_file(dir.join(".cookies"));
+            }
+
             // An AI engine process left over from a previous run must not keep
             // holding memory.
             llm::reap_on_startup(app.handle());
+
+            // Installers that earlier updates left in the temp folder
+            // (Windows). On a thread of its own, a little later.
+            app_update::leftovers::clear_at_startup(app.handle());
 
             // In production, serve the bundle on the port we already own and
             // navigate to it for IPC access. Never navigate without owning it:
@@ -332,6 +341,7 @@ pub fn run() {
             llm::llm_server_status,
             llm::llm_request,
             llm::llm_request_cancel,
+            llm::local::llm_local_request,
             os_notifications::os_notifications_trim,
             background::background_set_keep_running,
             background::background_set_live_session,

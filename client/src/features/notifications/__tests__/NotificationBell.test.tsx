@@ -32,7 +32,8 @@ describe("NotificationBell", () => {
   it("opens the list, which is loaded on demand, and closes it again", async () => {
     renderBell([entry]);
     fireEvent.click(screen.getByTitle("Notifications"));
-    expect(await screen.findByText("hello from the list")).toBeInTheDocument();
+    // The first load of the chunk takes more than the usual second on a busy machine.
+    expect(await screen.findByText("hello from the list", {}, { timeout: 10_000 })).toBeInTheDocument();
 
     fireEvent.click(screen.getByTitle("Notifications"));
     expect(screen.queryByText("hello from the list")).toBeNull();

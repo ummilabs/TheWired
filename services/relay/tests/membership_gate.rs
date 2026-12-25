@@ -11,8 +11,8 @@
 mod common;
 
 use common::{
-    add_member, insert_space, make_app_state, remove_member, send_event, setup_test_pool,
-    sign_h_tagged, TestIdentity,
+    add_member, insert_platform_space, insert_space, make_app_state, remove_member, send_event,
+    setup_test_pool, sign_event, sign_h_tagged, TestIdentity,
 };
 
 const SPACE_ID: &str = "space-it-1";
@@ -149,6 +149,41 @@ async fn join_request_from_non_member_passes_gate() {
         ok,
         "kind:9021 join request from non-member must not be gated, got msg={msg:?}"
     );
+}
+
+/// The members of a space the backend has are the backend's: it knows the
+/// invites, roles and bans. Nobody joins or is added over the relay, not even
+/// where the relay has an open group with an admin under the same id. A space
+/// marked NIP-29-native is the relay's.
+#[tokio::test]
+async fn the_backends_spaces_take_no_members_over_the_relay() {
+    let pool = pool_or_skip!();
+    let admin = TestIdentity::from_seed(0x22);
+    let outsider = TestIdentity::from_seed(0x23);
+    let (state, broadcast_tx) = make_app_state(pool.clone());
+    assert!(state.pool.create_group(SPACE_ID, "Both", &admin.pubkey).await.unwrap());
+    for space in [SPACE_ID, "platform-only"] {
+        insert_platform_space(&pool, space, &admin.pubkey).await.unwrap();
+    }
+
+    let join = |space: &str| sign_h_tagged(&outsider, 9021, space, "");
+    let add = |space: &str| {
+        let tags = vec![vec!["h".into(), space.into()], vec!["p".into(), outsider.pubkey.clone()]];
+        sign_event(&admin, 9000, tags, "", 1_700_000_000)
+    };
+    for event in [join(SPACE_ID), add(SPACE_ID), join("platform-only"), add("platform-only")] {
+        let (_, ok, msg) = parse_ok(&send_event(&state, &broadcast_tx, &event).await);
+        assert!(!ok && msg.starts_with("restricted:"), "kind {}: got ok={ok} msg={msg:?}", event.kind);
+        assert!(state.pool.get_event_by_id(&event.id).await.unwrap().is_none(), "a refused event is not stored");
+    }
+    for space in [SPACE_ID, "platform-only"] {
+        assert!(!state.pool.is_member(space, &outsider.pubkey).await.unwrap());
+    }
+
+    sqlx::query("UPDATE app.spaces SET space_mode = 'nip29' WHERE id = $1").bind(SPACE_ID).execute(&pool).await.unwrap();
+    let (_, ok, msg) = parse_ok(&send_event(&state, &broadcast_tx, &join(SPACE_ID)).await);
+    assert!(ok, "{msg}");
+    assert!(state.pool.is_member(SPACE_ID, &outsider.pubkey).await.unwrap());
 }
 
 /// A kind:9022 is a member leaving. From someone who is not a member (kicked,

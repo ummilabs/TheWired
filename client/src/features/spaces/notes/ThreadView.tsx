@@ -11,6 +11,8 @@ import { ReplyIndicator } from "./ReplyIndicator";
 import { parseThreadRef } from "../noteParser";
 import type { NostrEvent } from "../../../types/nostr";
 import { ContentWarning } from "@/components/content/ContentWarning";
+import { MusicPostMedia } from "@/components/content/MusicPostMedia";
+import { useMusicNote } from "@/lib/media/useNoteMedia";
 
 interface ThreadViewProps {
   note: NostrEvent;
@@ -33,6 +35,7 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
 
   const threadRef = parseThreadRef(event);
   const isNestedReply = threadRef.replyId !== null && threadRef.replyId !== rootId;
+  const { media, text, musicRefs } = useMusicNote(event);
 
   return (
     <div className="border-l-2 border-border pl-4 py-2.5">
@@ -54,9 +57,14 @@ const ThreadReply = memo(function ThreadReply({ event, rootId }: { event: NostrE
         <span className="text-xs text-muted">{timeStr}</span>
       </div>
       <ContentWarning event={event}>
-        <div className="text-sm leading-relaxed text-body">
-          <RichContent content={event.content} event={event} onMentionClick={openUserPopover} />
-        </div>
+        {text && (
+          <div className="text-sm leading-relaxed text-body">
+            <RichContent content={text} event={event} onMentionClick={openUserPopover} />
+          </div>
+        )}
+        {(media.length > 0 || musicRefs.length > 0) && (
+          <MusicPostMedia media={media} refs={musicRefs} density="compact" heroHeight="h-[16rem]" />
+        )}
       </ContentWarning>
     </div>
   );

@@ -13,12 +13,23 @@ import { TauriSigner } from "../tauriSigner";
 import { deleteSecret, nip46SecretKey } from "../secretStore";
 import { setLoginMethod } from "../../../features/onboarding/onboardingSlice";
 import { endMediaSessionsForAccountChange } from "../../../features/calling/accountChangeMedia";
+import { forgetDrafts } from "../../../features/drafts/messageDrafts";
+import { forgetRetained } from "../../../hooks/useRetainedState";
 import { performLogin } from "./performLogin";
-import { performCleanup, performLogout } from "./cleanup";
+import { performCleanup, performLogout, tidyCache } from "./cleanup";
 import { loadNip46Connection, type Nip46Connection } from "./signerSession";
 import type { MultiAccountSession } from "./sessionStore";
 
 // Accounts: switching, adding (import / generate / bunker) and removing.
+
+/** What an account has in memory and in `user_state` goes: messages, drafts,
+ *  settings. Its AI chats, article drafts and unpublished releases stay. */
+async function forgetAccount(pubkey: string): Promise<void> {
+  // Unsent messages leave the memory first, or their next save would write them back.
+  forgetDrafts(pubkey);
+  forgetRetained(pubkey);
+  await clearAccountState(pubkey).catch(() => {});
+}
 
 /** Switch to a different stored account */
 export async function switchAccount(targetPubkey: string): Promise<void> {
@@ -42,7 +53,13 @@ export async function switchAccount(targetPubkey: string): Promise<void> {
     await drainMusicLibrarySync();
 
     // 1. Run cleanup (cancels timers, unsubs listeners, clears caches, disconnects relays)
+    const leaving = store.getState().identity.pubkey;
     performCleanup();
+
+    // 1b. That saved the account being left. If it has just been logged out,
+    //    its decrypted messages must not stay on disk until the next account
+    //    is signed in: that can take long, and the app can be closed meanwhile.
+    if (leaving && !session.accounts.some((a) => a.pubkey === leaving)) await forgetAccount(leaving);
 
     // 2. Switch keystore if Tauri account
     if (account.signerType === "tauri_keystore") {
@@ -230,6 +247,9 @@ export async function removeAccount(pubkeyToRemove: string): Promise<void> {
       store.dispatch(setAccounts(remaining));
     }
   } finally {
+    // Again: what finished while the keystore was asked was saved for it.
+    await forgetAccount(pubkeyToRemove);
     await forgetKey();
+    tidyCache();
   }
 }

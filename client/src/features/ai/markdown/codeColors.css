@@ -1,0 +1,92 @@
+/* Colours of highlighted code in AI answers (`.ai-code`, set by CodeBlock):
+   GitHub's dark palette. A light theme gets the same hues, darkened to one
+   lightness that reads on every light panel, so there is one palette to keep
+   and little CSS (the budget is tight). Each kind of token only names its
+   colour here; the rules at the end draw it. A webview without relative colours
+   (Safari before 16.4) shows plain code on light themes.
+   `light` is on the root element (themeEngine.ts); themeContrast.test.ts checks every
+   colour on every preset. */
+
+.ai-code,
+.hljs-subst,
+.hljs-emphasis,
+.hljs-strong {
+  --code: #c9d1d9;
+}
+[class*="hljs-attr"],
+[class*="hljs-selector"],
+.hljs-literal,
+.hljs-meta,
+.hljs-number,
+.hljs-operator,
+.hljs-variable {
+  --code: #79c0ff;
+}
+[class*="hljs-template"],
+.hljs-doctag,
+.hljs-keyword,
+.hljs-type,
+.hljs-variable.language_ {
+  --code: #ff7b72;
+}
+.hljs-title {
+  --code: #d2a8ff;
+}
+.hljs-regexp,
+.hljs-string {
+  --code: #a5d6ff;
+}
+.hljs-built_in,
+.hljs-symbol {
+  --code: #ffa657;
+}
+.hljs-comment,
+.hljs-code,
+.hljs-formula {
+  --code: #8b949e;
+}
+.hljs-name,
+.hljs-quote,
+.hljs-selector-tag,
+.hljs-selector-pseudo {
+  --code: #7ee787;
+}
+.hljs-section {
+  --code: #1f6feb;
+}
+.hljs-bullet {
+  --code: #f2cc60;
+}
+.hljs-addition {
+  --code: #aff5b4;
+}
+.hljs-deletion {
+  --code: #ffdcd7;
+}
+
+.ai-code,
+.ai-code span {
+  color: var(--code);
+}
+.ai-code .hljs-addition {
+  background: #033a16;
+}
+.ai-code .hljs-deletion {
+  background: #67060c;
+}
+.ai-code :is(.hljs-section, .hljs-strong) {
+  font-weight: 700;
+}
+.ai-code .hljs-emphasis {
+  font-style: italic;
+}
+
+.light .ai-code {
+  --code: var(--color-body);
+}
+.light .ai-code span {
+  color: oklch(from var(--code) 0.45 c h);
+}
+.light .ai-code :is(.hljs-addition, .hljs-deletion) {
+  background: oklch(from var(--code) 0.94 0.05 h);
+}

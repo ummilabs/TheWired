@@ -323,7 +323,7 @@ function EmbedRefLink({ idRef }: EmbeddedNoteProps) {
     <button
       onClick={() => target && navigate(target)}
       disabled={!target}
-      className="text-sm text-primary hover:underline disabled:cursor-default disabled:text-muted disabled:no-underline"
+      className="text-sm text-primary light:text-primary-soft hover:underline disabled:cursor-default disabled:text-muted disabled:no-underline"
     >
       ↗ quoted note
     </button>
@@ -333,7 +333,7 @@ function EmbedRefLink({ idRef }: EmbeddedNoteProps) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /** Build a media list for any embeddable kind (notes, picture, video posts). */
-function embedMediaForEvent(event: NostrEvent): ExtractedMedia[] {
+export function embedMediaForEvent(event: NostrEvent): ExtractedMedia[] {
   const source = {
     author: event.pubkey,
     ...(hasSpaceTag(event.tags) ? { gated: true } : {}),

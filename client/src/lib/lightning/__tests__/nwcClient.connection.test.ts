@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWallet } from "@/__tests__/helpers/fakeWalletRelay";
+import { makeInvoice } from "@/__tests__/helpers/invoice";
 import { NwcClient, NwcError, type NwcClientOptions } from "../nwcClient";
 
 /** The rejection of a request, for a look at what it says is known. */
@@ -13,6 +14,10 @@ async function failure(call: Promise<unknown>): Promise<NwcError> {
   expect(error).toBeInstanceOf(NwcError);
   return error as NwcError;
 }
+
+const { bolt11, preimage } = makeInvoice();
+/** What LND has in the field while there is no preimage. */
+const ZEROS = "0".repeat(64);
 
 let wallet: FakeWallet;
 let clients: NwcClient[];
@@ -82,6 +87,15 @@ describe("one connection per wallet", () => {
     await pass(10 * 60_000);
     expect(wallet.sockets).toHaveLength(1);
     expect(wallet.openSockets).toHaveLength(0);
+  });
+});
+
+describe("the wallet's relay", () => {
+  it("is not believed when it says something that the wallet did not sign", async () => {
+    // Without an `encryption` tag the client would go back to the old, weaker one.
+    wallet.forgedInfo = [];
+    await expect(connect().getBalance()).resolves.toEqual({ balance: 1_000_000 });
+    expect(wallet.requests[0].tags).toContainEqual(["encryption", "nip44_v2"]);
   });
 });
 
@@ -164,12 +178,12 @@ describe("a connection that went quiet", () => {
     // The computer slept: the socket still says it is open.
     wallet.dead = true;
     await pass(60_000);
-    wallet.answer = () => ({ result: { preimage: "aa" } });
-    const paying = client.payInvoice("lnbc1");
+    wallet.answer = () => ({ result: { preimage } });
+    const paying = client.payInvoice(bolt11);
     await pass(4_000);
     wallet.dead = false; // a new connection gets through
     await pass(2_000);
-    await expect(paying).resolves.toEqual({ preimage: "aa" });
+    await expect(paying).resolves.toBe("proven");
     expect(wallet.sockets).toHaveLength(2);
     expect(wallet.openSockets).toHaveLength(1);
     expect(wallet.paid()).toHaveLength(1);
@@ -268,14 +282,14 @@ describe("what is known about a payment that brought no result", () => {
     "RESTRICTED",
     "UNAUTHORIZED",
     "UNSUPPORTED_ENCRYPTION",
-    "PAYMENT_FAILED",
   ])("the wallet answers %s: refused", async (code) => {
     const client = connect();
     wallet.answer = () => ({ error: { code, message: "no" } });
     expect(await failure(client.payInvoice("lnbc1"))).toMatchObject({ outcome: "refused", code, message: "no" });
   });
 
-  it.each(["INTERNAL", "OTHER", "SOMETHING_NEW", undefined])(
+  // NIP-47 names a timeout as one cause of PAYMENT_FAILED.
+  it.each(["PAYMENT_FAILED", "INTERNAL", "OTHER", "SOMETHING_NEW", undefined])(
     "the wallet answers %s: unknown, because the payment can still be under way",
     async (code) => {
       const client = connect();
@@ -287,10 +301,17 @@ describe("what is known about a payment that brought no result", () => {
     },
   );
 
-  it("counts a result as paid even when the preimage is missing", async () => {
+  it.each([
+    ["the preimage of the invoice", { preimage }, "proven"],
+    ["another one", { preimage: makeInvoice().preimage }, "open"],
+    ["an empty one, as Zeus does while it is still sending", { preimage: "" }, "open"],
+    ["zeros", { preimage: ZEROS }, "open"],
+    ["null", { preimage: null }, "open"],
+    ["none, as cashu.me does", {}, "claimed"],
+  ])("a result with %s", async (_name, result, answer) => {
     const client = connect();
-    wallet.answer = () => ({ result: {} });
-    await expect(client.payInvoice("lnbc1")).resolves.toEqual({});
+    wallet.answer = () => ({ result });
+    await expect(client.payInvoice(bolt11)).resolves.toBe(answer);
   });
 });
 
@@ -343,35 +364,86 @@ describe("a payment request does not outlive the wait for its answer", () => {
 describe("lookupInvoice", () => {
   const lookup = async (result: unknown) => {
     wallet.answer = () => ({ result });
-    return connect().lookupInvoice("lnbc1");
+    return connect().lookupInvoice(bolt11);
   };
 
   it.each([
     [{ type: "outgoing", state: "settled" }, "paid"],
-    [{ type: "outgoing", settled_at: 1_700_000_000 }, "paid"],
-    [{ type: "outgoing", preimage: "aa" }, "paid"],
+    [{ type: "outgoing", state: "settled", preimage: ZEROS }, "paid"],
     [{ type: "outgoing", state: "failed" }, "failed"],
-    [{ type: "incoming", state: "expired" }, "failed"],
     [{ type: "outgoing", state: "pending" }, "pending"],
-    [{ type: "outgoing", state: "accepted", preimage: "" }, "pending"],
-    // Its own invoice, not paid yet: the wallet has known this preimage all along.
-    [{ type: "incoming", preimage: "aa" }, "pending"],
-    [{}, "pending"],
-  ])("%j is %s", async (result, state) => {
+    // Paid from one person to another in the same wallet: the record can be the invoice's.
+    [{ type: "incoming", state: "settled" }, "paid"],
+    // Electrum, of an invoice that it never saw.
+    [{ state: "pending" }, "unpaid"],
+  ])("goes by the state: %j is %s", async (result, state) => {
     expect(await lookup(result)).toBe(state);
   });
 
-  it("tells a wallet without a record of it from one that could not say", async () => {
+  it.each([
+    // Alby Hub, of a payment under way whose invoice has run out.
+    [{ type: "outgoing", state: "expired" }],
+    [{ type: "outgoing", state: "accepted" }],
+    [{ type: "outgoing", state: "something new" }],
+    // That an invoice of its own is not paid yet says nothing about the payment.
+    [{ type: "incoming", state: "pending" }],
+    [{ type: "incoming", state: "failed" }],
+    [{ type: "incoming", state: "expired" }],
+  ])("does not take %j for the end of it", async (result) => {
+    expect(await lookup(result)).toBe("unclear");
+    expect(await lookup({ ...result, settled_at: 1_700_000_000, preimage })).toBe("unclear");
+  });
+
+  it.each([
+    [{ type: "outgoing", state: "failed", preimage: ZEROS }, "failed"],
+    [{ type: "outgoing", state: "failed", settled_at: 1_700_000_000, preimage: ZEROS }, "failed"],
+    [{ type: "outgoing", state: "pending", preimage: ZEROS }, "pending"],
+  ])("lets no other field speak against the state: %j is %s", async (result, state) => {
+    expect(await lookup(result)).toBe(state);
+  });
+
+  it("goes by the preimage where there is no state", async () => {
+    expect(await lookup({ type: "outgoing", preimage })).toBe("paid");
+  });
+
+  it.each([
+    [{ type: "outgoing", settled_at: 1_700_000_000, preimage: ZEROS }],
+    [{ type: "outgoing", settled_at: 1_700_000_000 }],
+    [{ type: "outgoing", preimage: makeInvoice().preimage }],
+    // Its own invoice, not paid yet: the wallet has known this preimage all along.
+    [{ type: "incoming", preimage }],
+    [{ preimage }],
+    [{}],
+  ])("finds nothing said in %j", async (result) => {
+    expect(await lookup(result)).toBe("silent");
+  });
+
+  it("finds nothing said in the record of another payment", async () => {
+    // cashu.me answers with the newest one, whatever it was asked for.
+    expect(await lookup({ type: "outgoing", state: "settled", invoice: makeInvoice().bolt11 })).toBe("silent");
+    expect(await lookup({ type: "outgoing", state: "settled", invoice: bolt11.toUpperCase() })).toBe("paid");
+  });
+
+  it("tells a wallet without a record from one that cannot say, and from no answer", async () => {
     wallet.answer = () => ({ error: { code: "NOT_FOUND" } });
-    await expect(connect().lookupInvoice("lnbc1")).resolves.toBe("not-found");
+    await expect(connect().lookupInvoice(bolt11)).resolves.toBe("not-found");
     wallet.answer = () => ({ error: { code: "INTERNAL" } });
-    await expect(connect().lookupInvoice("lnbc1")).rejects.toBeInstanceOf(NwcError);
+    await expect(connect().lookupInvoice(bolt11)).resolves.toBe("silent");
+    wallet.answer = () => undefined;
+    const asking = failure(connect().lookupInvoice(bolt11));
+    await pass(60_000);
+    expect(await asking).toMatchObject({ outcome: "unknown" });
   });
 
   it("does not ask a wallet that says it cannot look invoices up", async () => {
     wallet.methods = "pay_invoice get_balance";
-    await expect(connect().lookupInvoice("lnbc1")).rejects.toBeInstanceOf(NwcError);
+    await expect(connect().lookupInvoice(bolt11)).resolves.toBe("silent");
     expect(wallet.requests).toHaveLength(0);
+  });
+
+  it("asks a wallet that does not say what it can do", async () => {
+    wallet.info = null;
+    expect(await lookup({ type: "outgoing", state: "settled" })).toBe("paid");
   });
 });
 

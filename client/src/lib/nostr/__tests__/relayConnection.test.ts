@@ -682,6 +682,20 @@ describe("RelayConnection — server-CLOSED retry (A5)", () => {
     expect(conn.hasSubscription("sub-1")).toBe(false);
   });
 
+  it("does not take a refusal over the size of the filters for a lower cap (§7.7)", () => {
+    const conn = createConn();
+    conn.connect();
+    latestWs().simulateOpen();
+    conn.subscribe("feed", [{ kinds: [1] }]);
+    conn.subscribe("refresh", [{ kinds: [1] }]);
+    latestWs().simulateMessage(["CLOSED", "refresh", "error: the filters of this connection take too much memory"]);
+
+    conn.subscribe("profile", [{ kinds: [0] }]);
+    expect(reqSubIds(latestWs())).toEqual(["feed", "refresh", "profile"]);
+    vi.advanceTimersByTime(1_000);
+    expect(reqSubIds(latestWs())).toEqual(["feed", "refresh", "profile", "refresh"]);
+  });
+
   it("still drops immediately on a final CLOSED (e.g. blocked); rate-limited/error retry instead (§7.7)", () => {
     const conn = createConn();
     conn.connect();

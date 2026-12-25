@@ -207,6 +207,39 @@ describe("subscriptionManager — discriminated EOSE reason", () => {
     expect(onEOSE).toHaveBeenCalledWith({ reason: "all-eose", sentTo: 1, silent: 0 });
   });
 
+  describe("how far back the relays have answered", () => {
+    /** What onEOSE says after each relay sent events of these times. */
+    function reached(limit: number | undefined, ...answers: unknown[][]) {
+      const urls = [LOCAL, DAMUS, "wss://third.example"].slice(0, answers.length);
+      const onEOSE = vi.fn();
+      subscriptionManager.subscribe({ filters: [{ kinds: [1], limit }], relayUrls: urls, onEOSE });
+      const opts = lastSubOpts();
+      answers.forEach((times, i) => times.forEach((created_at) => opts.onEvent({ created_at }, urls[i])));
+      for (const url of urls) opts.onEOSE("sub", url);
+      return onEOSE.mock.calls[0][0].reached;
+    }
+
+    it("is the oldest event when every relay sent all it has", () => {
+      expect(reached(5, [300, 200], [250, 100])).toBe(100);
+      expect(reached(undefined, [300, 200], [100])).toBe(100);
+    });
+
+    it("stops where a relay's answer was cut off, whatever the others reached", () => {
+      expect(reached(2, [300, 290], [250])).toBe(290);
+      expect(reached(2, [300, 290], [280, 100])).toBe(290);
+    });
+
+    it("isn't moved by a relay that makes times up", () => {
+      expect(reached(2, [300, 290], [1], [0])).toBe(290);
+      expect(reached(2, [300, 290], ["1", null, undefined, NaN, -Infinity])).toBe(290);
+    });
+
+    it("is absent when nothing came", () => {
+      expect(reached(2, [], [])).toBeUndefined();
+      expect(reached(2, [null])).toBeUndefined();
+    });
+  });
+
   it("reports 'no-relays' when every relay is stripped (nothing to wait on)", async () => {
     const onEOSE = vi.fn();
     // kind:[1] is non-indexer-safe, so the indexer relays are stripped → empty quorum.

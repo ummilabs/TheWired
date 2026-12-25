@@ -1,6 +1,6 @@
 # Voice contract: the apps ↔ the backend ↔ LiveKit
 
-**Document version:** 1.0.0 (2026-12-24)
+**Document version:** 1.1.0 (2026-12-24)
 **Owner:** the TheWiredV1 monorepo. An app implements this contract; it does not change it.
 **In code:** `services/backend/src/routes/voice.ts`, `services/voicePeople.ts` and `workers/temporaryChannelSweep.ts` there; `client/src/lib/webrtc/`; `packages/core/src/voice/identity.ts`; `packages/shared-types/src/voice.ts`.
 
@@ -109,6 +109,8 @@ Every room is end-to-end encrypted and there is no plaintext mode ([E2EE_CALLS.m
 - The signature on the seal says whose keys they are; the envelope can only name one of that person's devices. `v: 1` is the sender's bare identity. `v: 2` has a `device` and is `<sender>:<device>`. The keys are filed under that identity (§3.2).
 - An app drops an envelope whose version it does not know. That is why a device means a new version and not one more field on `v: 1`: an app that overlooks the field would put the key in the place of the bare identity's good one.
 - A new key is due when a person's **last** device leaves. The devices that stay could read the envelope of the next key anyway.
+- An envelope lives 45 seconds on the app relay, so an app that was cut off from it may have missed some. An app MUST make up for that: hand its key to everybody again when that connection was gone for more than 30 seconds, answer a member's key with its own, and hand its key to a member whose media can't be decrypted, or of whom no key has arrived since they joined. How often, and to whom not: [DM_WIRE_CONTRACT.md](./DM_WIRE_CONTRACT.md) §2, "Media keys that were missed".
+- An envelope does not prove that its sender is in the room. An app MUST NOT answer anybody LiveKit does not list there at that moment.
 - Calls derive their keys from the invite, for bare identities only.
 
 ## 6. Data messages
@@ -127,7 +129,7 @@ The sender is the person in the participant's identity, never a pubkey written i
 - **What these versions left behind.** Somebody who quit, crashed or was kicked never sent the empty event, so the last channel they were in stayed public. The desktop takes that back once. Half a minute after signing in it asks every relay it publishes to for the account's kind 10312, and replaces one that names a channel with an empty one. A relay that does not answer, or does not take it, is asked again after the next sign-in. Two things it leaves alone:
   - the event of another app. There is one per person for all apps together, and with others the `a` tag is `30312:<pubkey>:<id>`; ours was `30312:<spaceId>:<channelId>`.
   - an account with a remote signer (NIP-46). The signer may ask its owner before it signs, and nothing tells the app whether it would. There the event stays until something else replaces it.
-- **What relays still see** is that frame keys are handed out (§5). When somebody joins, when a person has left, every 30 minutes and after a reconnect, the apps in a channel send each other gift wraps (kind 1059), one for each receiver: to the app relay and to the space's host relay, and to the receiver's own DM relays if the app relay does not take it. From the outside a wrap names its receiver and says that it expires after 45 seconds, and the relay knows whose connection it came over. It names neither the space nor the channel. But a relay that looks for it can tell that these people are in voice together.
+- **What relays still see** is that frame keys are handed out (§5). When somebody joins, when a person has left, every 30 minutes, after a reconnect and when keys were missed, the apps in a channel send each other gift wraps (kind 1059), one for each receiver: to the app relay and to the space's host relay, and to the receiver's own DM relays if the app relay does not take it. From the outside a wrap names its receiver and says that it expires after 45 seconds, and the relay knows whose connection it came over. It names neither the space nor the channel. But a relay that looks for it can tell that these people are in voice together.
 
 ## 8. Moderation
 
@@ -165,7 +167,7 @@ A voice or video channel can be made with `temporary: true`. It is set once: an 
 | Room that everybody left | 20 seconds | LiveKit |
 | Temporary channel without a room | 10 minutes | the backend (§9) |
 | Keys in one envelope | 4 | `parseMediaKeyEnvelope` in core |
-| Age of an envelope | 120 seconds either way | the key manager |
+| Age of an envelope when it arrives | 120 seconds either way | the key manager |
 
 ## 11. Who enforces what
 
@@ -187,11 +189,12 @@ What that leaves open: in a channel an app gives its key to everybody LiveKit li
 2. Read identities as in §3.1, and not ask for a device identity before §3.2 allows it.
 3. Not rejoin by itself after `DUPLICATE_IDENTITY` (§3.3).
 4. Look people up by pubkey, and show nothing about them that §4 does not carry.
-5. Send one media-key envelope per person, accept `v: 1` and `v: 2` and file the keys under sender and device (§3.2), drop any other version, and make a new key when a person's last device leaves (§5).
+5. Send one media-key envelope per person, accept `v: 1` and `v: 2` and file the keys under sender and device (§3.2), drop any other version, make a new key when a person's last device leaves, and make up for keys that were missed (§5).
 6. Take the sender of a data message from the participant, and drop plaintext ones (§6).
 7. Count people, not participants, and publish no event that says where somebody is (§7).
 8. Send the pubkey to kick or mute somebody, and leave the devices to the backend (§8).
 
 ## 13. Document history
 
+- **1.1.0 (2026-12-24)** — an app makes up for media keys that were missed (§5, §12). Nothing changes about rooms, tokens or identities, and no event is new.
 - **1.0.0 (2026-12-24)** — first version. New with it: device identities, readable by the backend, `core` and the desktop, and asked for by no app (§3); `v: 2` of the media-key envelope (§5); kick and mute for every device of a person (§8); the backend removes temporary channels (§9); no public event says where somebody is any more, and what old versions left behind is taken back (§7).

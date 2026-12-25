@@ -12,7 +12,11 @@ import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
 import type { NostrEvent } from "@/types/nostr";
 
-const fixture = vi.hoisted(() => ({ event: null as NostrEvent | null, notes: [] as NostrEvent[] }));
+const fixture = vi.hoisted(() => ({
+  event: null as NostrEvent | null,
+  notes: [] as NostrEvent[],
+  trending: [] as NostrEvent[],
+}));
 
 // Names and replies are looked up over relays: these tests stay off the network.
 vi.hoisted(() => {
@@ -28,12 +32,21 @@ vi.mock("@/components/content/useEmbeddedEvent", () => ({
   useEmbeddedEvent: () => ({ event: fixture.event, status: "ready", loading: false }),
 }));
 vi.mock("@/features/wallet/WalletProvider", () => ({ useZap: () => ({ openZap: () => {} }) }));
+/** What the relays say when they are asked for statuses. */
+const statuses = vi.hoisted(() => [] as NostrEvent[]);
+vi.mock("@/lib/nostr/relayFetch", () => ({
+  fetchPage: async () => ({ events: statuses, answered: 1, complete: true }),
+}));
+vi.mock("@/lib/nostr/verifyWorkerBridge", () => ({ verifyBridge: { verify: async () => true } }));
 vi.mock("@/features/spaces/useFeedPagination", () => ({
   useFeedPagination: () => ({
     meta: { isRefreshing: false, isLoadingMore: false, hasMore: false, loadMoreError: null },
     refresh: () => {},
     loadMore: () => {},
   }),
+}));
+vi.mock("@/lib/api/feeds", () => ({
+  getTrending: async () => ({ data: fixture.trending.map((event) => ({ engaged: true, event })) }),
 }));
 vi.mock("@/features/spaces/FeedToolbar", () => ({ FeedToolbar: () => null }));
 vi.mock("@/features/profile/NoteComposer", () => ({ NoteComposer: () => null }));
@@ -44,6 +57,7 @@ import { ChatMessage } from "@/features/chat/ChatMessage";
 import { DMMessage } from "@/features/dm/DMMessage";
 import { DMSidebar } from "@/features/dm/DMSidebar";
 import { useLastMessagePreview } from "@/features/dm/useDMContacts";
+import { PostsSegment } from "@/features/discover/PostsSegment";
 import { FRIENDS_FEED_ID } from "@/features/friends/friendsFeedConstants";
 import { ArticleCard } from "@/features/longform/ArticleCard";
 import { ArticleReader } from "@/features/longform/ArticleReader";
@@ -59,7 +73,10 @@ import { NoteThreadPage } from "@/features/profile/NoteThreadPage";
 import { useMessageSearch } from "@/features/search/useMessageSearch";
 import { NotesFeed } from "@/features/spaces/NotesFeed";
 import { ThreadView } from "@/features/spaces/notes/ThreadView";
+import { forgetStatuses } from "@/features/status/statusStore";
+import { UserStatusView } from "@/features/status/UserStatusView";
 import { ZapSummary } from "@/features/wallet/ZapSummary";
+import { store as appStore } from "@/store";
 import type { DMContact, DMMessage as DM } from "@/store/slices/dmSlice";
 import { addEvent, indexChatMessage, indexReel, indexReply, indexSpaceFeed } from "@/store/slices/eventsSlice";
 import { setShowReposts } from "@/store/slices/feedPrefsSlice";
@@ -424,6 +441,18 @@ describe("a list leaves out what is muted", () => {
     nothingOfIt();
   });
 
+  it("posts in Discover, judged by their title too", async () => {
+    const video = (title: string, over: Partial<NostrEvent> = {}) =>
+      event(21, { tags: [["title", title]], sig: "s", ...over });
+    fixture.trending = [video("a fine video"), video(`${SECRET}!`, { pubkey: TROLL }), video(SECRET)];
+    fixture.event = fixture.trending[0];
+    renderWithProviders(inList(<PostsSegment query="" scrollEl={document.createElement("div")} />), {
+      store: mutingStore(...fixture.trending),
+    });
+    expect(await screen.findByText("a fine video")).toBeTruthy();
+    nothingOfIt();
+  });
+
   it("notes on a track", () => {
     const store = mutingStore();
     const targetRef = `31683:${FRIEND}:song`;
@@ -463,6 +492,19 @@ describe("a list leaves out what is muted", () => {
     const list = screen.getByRole("dialog");
     expect(list.textContent).toContain("600 sats· 3 zaps");
     expect(list.textContent).toContain("a fine note");
+    nothingOfIt();
+  });
+
+  it("statuses", async () => {
+    const says = (pubkey: string, content: string) =>
+      event(30315, { pubkey, content, tags: [["d", "general"]], sig: "0".repeat(128) });
+    statuses.push(says("ef".repeat(32), "a fine status"), says(TROLL, SECRET), says(FRIEND, SECRET));
+    // They are kept outside Redux and follow the app's own store.
+    appStore.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+    appStore.dispatch(setMuteList({ mutes: mutingStore().getState().identity.muteList, createdAt: 1 }));
+    forgetStatuses();
+    renderWithProviders(<>{statuses.map(({ pubkey }) => <UserStatusView key={pubkey} pubkey={pubkey} on="card" />)}</>);
+    expect(await screen.findByText("a fine status")).toBeTruthy();
     nothingOfIt();
   });
 

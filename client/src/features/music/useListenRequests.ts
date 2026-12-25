@@ -4,6 +4,7 @@ import { selectMuteRules } from "@/lib/content/muted";
 import { collapseListenRequests, type ListenRequestGroup } from "./listenRequestInbox";
 import { settledAccessSync } from "./listenRequestActions";
 import {
+  checkListenAccessRequests,
   forgetListenAccessRequest,
   hydrateListenAccessRequests,
   loadIncomingListenRequests,
@@ -75,6 +76,11 @@ export function useListenAccessRequest(targetRef: string | null | undefined) {
     if (me && hydratedFor !== me) void dispatch(hydrateListenAccessRequests());
   }, [me, hydratedFor, dispatch]);
 
+  const waiting = !!record && !record.declinedAt;
+  useEffect(() => {
+    if (waiting) void dispatch(checkListenAccessRequests());
+  }, [waiting, dispatch]);
+
   const target = targetRef ? parseListenTarget(targetRef) : null;
   const canRequest = !!me && !!target && target.ownerPubkey !== me;
 
@@ -92,7 +98,7 @@ export function useListenAccessRequest(targetRef: string | null | undefined) {
   return {
     record,
     canRequest,
-    mayAskAgain: !!record && canAskAgain(record.requestedAt),
+    mayAskAgain: !!record && canAskAgain(record),
     request,
     askAgain,
   };

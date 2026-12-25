@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
+import { isTrustedList } from "@/lib/nostr/ownLists";
 import { signAndPublish } from "@/lib/nostr/publish";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { NostrEvent } from "@/types/nostr";
@@ -70,6 +71,7 @@ export function useProfileSettings(pubkey: string | null) {
         if (cancelled) return;
         // Addressable events: keep the newest created_at
         if (event.created_at <= newestAt.current) return;
+        if (!isTrustedList(event, EVENT_KINDS.APP_SPECIFIC_DATA, pubkey)) return;
         newestAt.current = event.created_at;
 
         const parsed = parseProfileSettings(event.content);

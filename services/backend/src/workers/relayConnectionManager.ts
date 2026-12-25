@@ -185,10 +185,11 @@ function wrapsReq(): string {
  *  A kind that is not listed here never reaches `processEvent`, whatever
  *  the indexers or the push planner say about it: reposts (6, 16) were
  *  planned as pushes and listed as notifying kinds while this list left
- *  them out, so no repost was ever pushed. The planner's kinds are checked
- *  against this list in test/workers/ingestKinds.test.ts. */
+ *  them out, so no repost was ever pushed. The planner's kinds and the ones
+ *  search answers with are checked against this list in
+ *  test/workers/ingestKinds.test.ts. */
 export const OWN_RELAY_INGEST_KINDS: readonly number[] = [
-  0, 1, 5, 6, 7, 9, 16, 22, 30023, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
+  0, 1, 5, 6, 7, 9, 16, 20, 21, 22, 30023, 34235, 34236, 31683, 33123, 30119, 31685, 9735, 9021, 9022, 39000,
 ];
 
 export const REPORT_LOOKBACK_SEC = 3600;
@@ -233,6 +234,9 @@ interface Conn {
   pendingAuthId?: string;
   /** Own relay only: NIP-42 completed on this socket. */
   authed: boolean;
+  /** Own relay only: the main REQ, if it went out before we had answered the
+   *  relay's challenge. */
+  askedAsStranger?: string;
   /** Own relay only: the gated REQs (wraps, reports) wait for AUTH to
    *  complete — never sent yet, or CLOSED auth-required. */
   gatedPendingAuth: Set<string>;
@@ -525,6 +529,7 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       ingestRelayConnects.inc({ scope: scopeOf(url) });
       publishConnectionGauges();
       conn.pendingAuthId = undefined;
+      conn.askedAsStranger = undefined;
       conn.sinceReady = false;
       conn.gatedSent.clear();
       // Armed BEFORE the first await: the relay sends its AUTH challenge on
@@ -548,7 +553,9 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
         // The space-scoped kinds here (9, 7, 9021, 9022) only arrive because the
         // relay grants the ingest role every space (ReadCtx::serve_all_spaces);
         // without the role this socket is a non-member and never sees them.
-        ws.send(JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]));
+        const main = JSON.stringify(["REQ", "ingester", { kinds: OWN_RELAY_INGEST_KINDS, since }]);
+        ws.send(main);
+        if (gated && !conn.authed && !conn.pendingAuthId) conn.askedAsStranger = main;
         ws.send(JSON.stringify(["REQ", "ingester-music-backfill", { kinds: [31683, 33123] }]));
         // 1059 (NIP-59 gift wraps) is ingested for ONE reason: a content-free
         // "new message" push to the `p` recipient. Never indexed. Separate REQ:
@@ -702,6 +709,14 @@ export function startRelayIngester(opts: RelayIngesterOptions = {}): { stop: () 
       const auth = buildAuthEvent(msg[1], sk);
       conn.pendingAuthId = auth.id;
       ws.send(JSON.stringify(["AUTH", auth]));
+      // The relay answers a REQ for whoever is asking at that moment, and a
+      // stranger gets nothing that was said in a space while we were away. It
+      // takes frames in order, so asking again right after the answer is
+      // enough; the same id replaces the first subscription.
+      if (conn.askedAsStranger) {
+        ws.send(conn.askedAsStranger);
+        conn.askedAsStranger = undefined;
+      }
       return true;
     }
     if (type === "OK" && typeof msg[1] === "string" && msg[1] === conn.pendingAuthId) {

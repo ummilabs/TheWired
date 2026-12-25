@@ -179,14 +179,15 @@ export async function checkEventVisibility(
   return allowed;
 }
 
-/** Fetch the latest event for an addressable id (`kind:pubkey:d`), or null. */
+/** Fetch the latest event for an addressable id (`kind:pubkey:d`), or null.
+ *  `d` may be empty: a title with no ASCII letters is published that way. */
 export async function fetchLatestByAddressableId(
   addressableId: string,
 ): Promise<RelayEvent | null> {
   const [kindStr, pubkey, ...dParts] = addressableId.split(":");
   const dTag = dParts.join(":");
   const kind = parseInt(kindStr, 10);
-  if (!Number.isInteger(kind) || !pubkey || !dTag) return null;
+  if (!Number.isInteger(kind) || !pubkey || dParts.length === 0) return null;
 
   const rows = (await db.execute(
     sql`SELECT id, pubkey, created_at, kind, tags, content, sig

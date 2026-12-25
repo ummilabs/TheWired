@@ -1,8 +1,8 @@
 import { store } from "@/store";
+import { fetchPages } from "@/lib/nostr/relayFetch";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { markSpacePostsSeen } from "@/store/slices/notificationSlice";
 import type { NostrFilter } from "@/types/nostr";
-import { fetchPages } from "./relayFetch";
 import { SPACE_MUSIC_KINDS, spacePostAddress, spaceWantsPosts } from "./spacePosts";
 
 /**

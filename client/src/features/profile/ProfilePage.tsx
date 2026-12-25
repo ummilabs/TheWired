@@ -38,6 +38,7 @@ import { useProfile } from "./useProfile";
 import { Nip05Handle } from "./Nip05Handle";
 import { initialProfileTab } from "./profileSection";
 import { useZap } from "../wallet/WalletProvider";
+import { UserStatus } from "../status/UserStatus";
 import { useProfileFeed } from "./useProfileNotes";
 import { useMutualFollow } from "./useMutualFollow";
 import { SubscribeButton } from "../notifications/SubscribeButton";
@@ -591,6 +592,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             fallback={<p className="mt-1 text-sm text-muted">The address in this profile could not be confirmed.</p>}
           />
         )}
+
+        <UserStatus pubkey={pubkey} on="page" />
 
         {profile?.about && (
           <div className="mt-3 text-sm text-body">

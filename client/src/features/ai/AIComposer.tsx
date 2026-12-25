@@ -13,6 +13,7 @@ import { createConversation, sendUserMessage } from "./conversationActions";
 import { stopTurn } from "./engine/streamRunner";
 import { AIContextChip } from "./context/AIContextChip";
 import { AIModelPicker } from "./AIModelPicker";
+import { COMPOSER_ID } from "./composerFocus";
 
 const SUGGESTIONS = [
   "Explain how Nostr relays work",
@@ -88,7 +89,7 @@ export function AIComposer({
         {!hasProviders && (
           <button
             onClick={() => navigate("/settings?tab=ai")}
-            className="mb-1.5 text-xs text-primary hover:underline"
+            className="mb-1.5 text-xs text-primary light:text-primary-soft hover:underline"
           >
             Add a provider in Settings → AI
           </button>
@@ -121,6 +122,7 @@ export function AIComposer({
 
         <div className="flex items-end gap-2 rounded-2xl bg-field p-2 ring-1 ring-border focus-within:ring-primary/30">
           <textarea
+            id={COMPOSER_ID}
             ref={taRef}
             value={text}
             onChange={(e) => {

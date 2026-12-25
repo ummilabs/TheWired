@@ -14,7 +14,7 @@ use sqlx::sqlite::SqlitePoolOptions;
 use sqlx::{QueryBuilder, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::nostr::access;
-use crate::nostr::event::Event;
+use crate::nostr::event::{is_addressable_kind as is_addressable, is_replaceable_kind as is_replaceable, Event};
 use crate::nostr::filter::Filter;
 use crate::nostr::report_gate::KIND_REPORT;
 use crate::nostr::vanish::{VanishOutcome, KIND_VANISH};
@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS groups (
     picture    TEXT,
     about      TEXT,
     is_private INTEGER NOT NULL DEFAULT 0,
-    is_closed  INTEGER NOT NULL DEFAULT 0
+    is_closed  INTEGER NOT NULL DEFAULT 0,
+    edited_at  INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS group_members (
     group_id TEXT NOT NULL REFERENCES groups(group_id) ON DELETE CASCADE,
@@ -97,6 +98,19 @@ CREATE TABLE IF NOT EXISTS group_roles (
     pubkey   TEXT NOT NULL,
     role     TEXT NOT NULL DEFAULT 'member',
     PRIMARY KEY (group_id, pubkey, role)
+);
+
+-- Ids of deleted groups, never given out again, and when each member of a
+-- group last changed (mirrors Postgres migration 014).
+CREATE TABLE IF NOT EXISTS retired_groups (
+    group_id   TEXT PRIMARY KEY,
+    retired_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS group_member_changes (
+    group_id   TEXT NOT NULL REFERENCES groups(group_id) ON DELETE CASCADE,
+    pubkey     TEXT NOT NULL,
+    changed_at INTEGER NOT NULL,
+    PRIMARY KEY (group_id, pubkey)
 );
 
 -- Deletions stick (security audit 2026-10; mirrors Postgres migrations 007 +
@@ -142,6 +156,7 @@ pub async fn connect(path: &str) -> anyhow::Result<SqlitePool> {
     ensure_wire_v1_columns(&pool).await?;
     ensure_first_seen_column(&pool).await?;
     ensure_deleted_events_author_key(&pool).await?;
+    ensure_group_history(&pool).await?;
     Ok(pool)
 }
 
@@ -268,6 +283,59 @@ async fn ensure_deleted_events_author_key(pool: &SqlitePool) -> anyhow::Result<(
     Ok(())
 }
 
+/// Databases created before groups kept a history have no `groups.edited_at`
+/// (CREATE TABLE IF NOT EXISTS won't add it), and their retired ids and last
+/// changes are only in the stored management events. Fill both once, gated on
+/// `user_version` 5 (same step as Postgres migration 014).
+async fn ensure_group_history(pool: &SqlitePool) -> anyhow::Result<()> {
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await
+        .unwrap_or(0);
+    if version >= 5 {
+        return Ok(());
+    }
+    let has_edited_at: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pragma_table_info('groups') WHERE name = 'edited_at')")
+            .fetch_one(pool)
+            .await?;
+    let mut steps = vec![
+        "INSERT OR IGNORE INTO retired_groups (group_id)
+            SELECT DISTINCT e.h_tag FROM events e
+             WHERE e.kind = 9008
+               AND e.h_tag IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.group_id = e.h_tag)",
+        "INSERT OR IGNORE INTO group_member_changes (group_id, pubkey, changed_at)
+            SELECT c.group_id, c.pubkey, MIN(MAX(c.created_at), unixepoch())
+              FROM (SELECT h_tag AS group_id, pubkey, created_at
+                      FROM events WHERE kind IN (9021, 9022)
+                    UNION ALL
+                    SELECT e.h_tag, json_extract(t.value, '$[1]'), e.created_at
+                      FROM events e, json_each(e.tags) t
+                     WHERE e.kind IN (9000, 9001)
+                       AND json_extract(t.value, '$[0]') = 'p'
+                       AND length(json_extract(t.value, '$[1]')) = 64
+                       AND json_extract(t.value, '$[1]') NOT GLOB '*[^0-9a-f]*') c
+              JOIN groups g ON g.group_id = c.group_id
+             GROUP BY c.group_id, c.pubkey",
+        "UPDATE groups
+            SET edited_at = (SELECT MIN(MAX(e.created_at), unixepoch())
+                               FROM events e WHERE e.kind = 9002 AND e.h_tag = groups.group_id)
+          WHERE EXISTS (SELECT 1 FROM events e WHERE e.kind = 9002 AND e.h_tag = groups.group_id)",
+    ];
+    if !has_edited_at {
+        steps.insert(0, "ALTER TABLE groups ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0");
+    }
+    // One statement per call, for the reason given above.
+    let mut tx = pool.begin().await?;
+    for step in steps {
+        sqlx::query(step).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    sqlx::query("PRAGMA user_version = 5").execute(pool).await?;
+    Ok(())
+}
+
 /// One-time backfill: older builds indexed only p/e tags into `event_tags`, so
 /// generic `#x` filters would miss historical events. Re-derive the index to
 /// cover ALL single-letter tags, gated on `user_version` so it runs once (#69).
@@ -307,14 +375,8 @@ pub async fn connect_memory() -> anyhow::Result<SqlitePool> {
     ensure_wire_v1_columns(&pool).await?;
     ensure_first_seen_column(&pool).await?;
     ensure_deleted_events_author_key(&pool).await?;
+    ensure_group_history(&pool).await?;
     Ok(pool)
-}
-
-fn is_replaceable(kind: i32) -> bool {
-    kind == 0 || kind == 3 || (10000..20000).contains(&kind)
-}
-fn is_addressable(kind: i32) -> bool {
-    (30000..40000).contains(&kind)
 }
 
 
@@ -331,13 +393,7 @@ pub async fn store_event_flagged(
     event: &Event,
     self_published: bool,
 ) -> anyhow::Result<bool> {
-    // NIP-01: an addressable event without `d` has the empty-string address
-    // (NULL would escape the unique index; audit 2026-10).
-    let d_tag = match event.get_tag_value("d") {
-        Some(d) => Some(d),
-        None if is_addressable(event.kind) => Some(String::new()),
-        None => None,
-    };
+    let d_tag = stored_d_tag(event);
     let mut tx = pool.begin().await?;
 
     // Supersede an older version, or — NIP-01 tie-break — one with the same
@@ -372,6 +428,24 @@ pub async fn store_event_flagged(
     let inserted = insert_event(&mut tx, event, d_tag.as_deref(), self_published).await?;
     tx.commit().await?;
     Ok(inserted)
+}
+
+/// NIP-01: an addressable event without `d` has the empty-string address (NULL
+/// would escape the unique index; audit 2026-10).
+fn stored_d_tag(event: &Event) -> Option<String> {
+    match event.get_tag_value("d") {
+        Some(d) => Some(d),
+        None if is_addressable(event.kind) => Some(String::new()),
+        None => None,
+    }
+}
+
+/// Store an event as part of a larger change, which is not made when the event
+/// cannot be stored.
+pub(super) async fn store_within(tx: &mut SqliteConnection, event: &Event) -> anyhow::Result<()> {
+    let stored = insert_event(tx, event, stored_d_tag(event).as_deref(), false).await?;
+    anyhow::ensure!(stored, "event {} was not stored", event.id);
+    Ok(())
 }
 
 /// Insert one row and its tag index, unless its id is stored or a recorded
@@ -891,40 +965,64 @@ pub async fn is_deleted(pool: &SqlitePool, event: &Event) -> anyhow::Result<bool
 /// Delete an event by id. A NIP-62 request to vanish stays: a kind 5 against
 /// one has no effect (see the Postgres twin).
 pub async fn delete_event(pool: &SqlitePool, event_id: &str) -> anyhow::Result<bool> {
-    let r = sqlx::query("DELETE FROM events WHERE id = ? AND (kind <> ? OR h_tag IS NOT NULL)")
-        .bind(event_id)
-        .bind(KIND_VANISH)
-        .execute(pool)
-        .await?;
-    Ok(r.rows_affected() > 0)
+    Ok(delete_events(&mut *pool.acquire().await?, &[event_id]).await? > 0)
 }
 
-/// Unconditionally delete the addressable event for `(kind, pubkey, d_tag)`
-/// (relay re-publishing its own group metadata; same-second replace).
-pub async fn replace_addressable(
+async fn delete_events(conn: &mut SqliteConnection, ids: &[&str]) -> sqlx::Result<u64> {
+    let mut deleted = 0;
+    for id in ids {
+        deleted += sqlx::query("DELETE FROM events WHERE id = ? AND (kind <> ? OR h_tag IS NOT NULL)")
+            .bind(id)
+            .bind(KIND_VANISH)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
+    }
+    Ok(deleted)
+}
+
+/// Carry out a deletion (kind 5 or 9005) and store it, all of it or nothing
+/// (same contract as the Postgres store).
+pub async fn delete_and_store(
     pool: &SqlitePool,
-    kind: i32,
-    pubkey: &str,
-    d_tag: &str,
-) -> anyhow::Result<()> {
+    deletion: &Event,
+    ids: &[&str],
+    addresses: &[(i32, &str)],
+) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let mut removed = delete_events(&mut tx, ids).await?;
+    for (kind, d_tag) in addresses {
+        removed += delete_addressable_upto(&mut tx, *kind, &deletion.pubkey, d_tag, deletion.created_at).await?;
+    }
+    store_within(&mut tx, deletion).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// Store an addressable event in place of any other at its address, whatever
+/// their dates (what the relay signs itself; see the Postgres twin).
+pub async fn replace_addressable(pool: &SqlitePool, event: &Event) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM events WHERE kind = ? AND pubkey = ? AND d_tag = ?")
-        .bind(kind)
-        .bind(pubkey)
-        .bind(d_tag)
-        .execute(pool)
+        .bind(event.kind)
+        .bind(&event.pubkey)
+        .bind(stored_d_tag(event))
+        .execute(&mut *tx)
         .await?;
+    store_within(&mut tx, event).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// NIP-09 `a`-tag deletion: delete the addressable event for `(kind, pubkey,
 /// d_tag)` only if created at or before `created_at`. Returns rows removed.
-pub async fn delete_addressable_upto(
-    pool: &SqlitePool,
+async fn delete_addressable_upto(
+    conn: &mut SqliteConnection,
     kind: i32,
     pubkey: &str,
     d_tag: &str,
     created_at: i64,
-) -> anyhow::Result<u64> {
+) -> sqlx::Result<u64> {
     let r = sqlx::query(
         "DELETE FROM events WHERE kind = ? AND pubkey = ? AND d_tag = ? AND created_at <= ?",
     )
@@ -932,7 +1030,7 @@ pub async fn delete_addressable_upto(
     .bind(pubkey)
     .bind(d_tag)
     .bind(created_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(r.rows_affected())
 }
@@ -1070,6 +1168,73 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(version, 4);
+    }
+
+    /// A database from before the group history (`user_version` 4) gets it from
+    /// its stored events, once.
+    #[tokio::test]
+    async fn group_history_is_read_from_the_stored_events_once() {
+        let p = pool().await;
+        sqlx::raw_sql(
+            "ALTER TABLE groups DROP COLUMN edited_at;
+             DROP TABLE retired_groups;
+             DROP TABLE group_member_changes;
+             PRAGMA user_version = 4;",
+        )
+        .execute(&p)
+        .await
+        .unwrap();
+        // What the next start does first.
+        sqlx::raw_sql(SCHEMA).execute(&p).await.unwrap();
+        sqlx::raw_sql("INSERT INTO groups (group_id) VALUES ('g'), ('made-again')").execute(&p).await.unwrap();
+        let ahead = chrono::Utc::now().timestamp() + 100_000;
+        let [admin, bob, carol, dave, erin, frank] = ["a", "b", "c", "d", "e", "f"].map(|digit| digit.repeat(64));
+        let [admin, bob, carol, dave, erin, frank] = [&admin, &bob, &carol, &dave, &erin, &frank].map(String::as_str);
+        let (long, capitals) = (bob.repeat(200), bob.to_uppercase());
+        for (i, (pubkey, kind, at, tags)) in [
+            (admin, 9008, 50, vec![vec!["h", "gone"]]),
+            (admin, 9008, 50, vec![vec!["h", "made-again"]]),
+            (admin, 9000, 100, vec![vec!["h", "g"], vec!["p", bob], vec!["p", carol, "admin"], vec!["p"], vec!["e", "x"]]),
+            (admin, 9001, 120, vec![vec!["h", "g"], vec!["p", bob]]),
+            // No keys: nobody's change.
+            (admin, 9001, 130, vec![vec!["h", "g"], vec!["p", &long], vec!["p", "bob"], vec!["p", &capitals]]),
+            (dave, 9022, 95, vec![vec!["h", "g"]]),
+            (dave, 9021, 90, vec![vec!["h", "g"]]),
+            (erin, 9021, ahead, vec![vec!["h", "g"]]),
+            (frank, 9021, 10, vec![vec!["h", "gone"]]),
+            (frank, 9, 10, vec![vec!["h", "g"], vec!["p", frank]]),
+            (admin, 9002, 110, vec![vec!["h", "g"], vec!["name", "G"]]),
+            (admin, 9002, 105, vec![vec!["h", "g"], vec!["name", "F"]]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(store_event(&p, &ev(&format!("event-{i}"), pubkey, kind, at, tags, "")).await.unwrap());
+        }
+
+        ensure_group_history(&p).await.unwrap();
+
+        let retired: Vec<String> = sqlx::query_scalar("SELECT group_id FROM retired_groups").fetch_all(&p).await.unwrap();
+        assert_eq!(retired, ["gone"], "a group that exists is not retired");
+        let changes: Vec<(String, String, i64)> =
+            sqlx::query_as("SELECT group_id, pubkey, changed_at FROM group_member_changes ORDER BY pubkey").fetch_all(&p).await.unwrap();
+        let changes: Vec<(&str, &str, i64)> = changes.iter().map(|(g, m, at)| (g.as_str(), m.as_str(), *at)).collect();
+        assert_eq!(changes[..3], [("g", bob, 120), ("g", carol, 100), ("g", dave, 95)]);
+        assert!(matches!(changes[3..], [("g", who, at)] if who == erin && at < ahead), "a time ahead counts as now: {changes:?}");
+        let edited: Vec<(String, i64)> =
+            sqlx::query_as("SELECT group_id, edited_at FROM groups ORDER BY group_id").fetch_all(&p).await.unwrap();
+        assert_eq!(edited, [("g".to_string(), 110), ("made-again".to_string(), 0)]);
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&p).await.unwrap();
+        assert_eq!(version, 5);
+
+        // The next start reads nothing again.
+        sqlx::raw_sql("DELETE FROM retired_groups; DELETE FROM group_member_changes;").execute(&p).await.unwrap();
+        ensure_group_history(&p).await.unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT (SELECT COUNT(*) FROM retired_groups) + (SELECT COUNT(*) FROM group_member_changes)")
+            .fetch_one(&p)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
     }
 
     #[tokio::test]

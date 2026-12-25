@@ -38,6 +38,16 @@
 //! data folder, and for a week the check answers that this version is not to
 //! be installed unasked. Installing it by hand (Settings → App) stays
 //! possible throughout.
+//!
+//! **So is a download the updater refused.** The plugin checks the file it
+//! downloaded against the release list's signature and the version that
+//! signature was made for, inside `Update::download`. A file that fails is
+//! the same file on the next start, so it is kept and said like a failed
+//! install, in its own words (`download_failure`). Only a download that did
+//! not arrive is left to the next start without a word.
+//!
+//! **Old installers are cleared away** on Windows, where each attempt leaves
+//! one in the temp folder (`leftovers`).
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,7 +55,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_updater::{Updater, UpdaterExt};
+use tauri_plugin_updater::{Error as UpdaterError, Updater, UpdaterExt};
+
+pub(crate) mod leftovers;
 
 /// Which Windows entry of `latest.json` this app reads:
 /// `windows-<arch>-<this>`. A new name is how installed copies are kept from
@@ -166,7 +178,9 @@ pub enum Stage {
     /// Finding or downloading it. Nothing was changed, and the next start
     /// tries again.
     Fetch,
-    /// Installing the downloaded and checked file.
+    /// The file arrived, and the updater's check refused it or installing it
+    /// failed. The same file would end the same way, so this is kept
+    /// (`record_of`) and said.
     Install,
 }
 
@@ -190,6 +204,66 @@ fn install_error_text(windows: bool, reason: &str) -> String {
     } else {
         reason.to_string()
     }
+}
+
+/// Why the updater's check refused a file, when `error` is one of the check's
+/// own (`verify_signature` in the plugin): the signature, or the version it
+/// was made for.
+fn check_reason(error: &UpdaterError) -> Option<String> {
+    Some(match error {
+        UpdaterError::SignedVersionMismatch { signed, announced } => {
+            format!("it is signed as version {signed}, and the release list announced version {announced}")
+        }
+        UpdaterError::MissingSignedVersion => "its signature does not say which version it is".to_string(),
+        // The plugin's text for these two repeats the whole signature.
+        UpdaterError::Base64(_) | UpdaterError::SignatureUtf8(_) => "its signature cannot be read".to_string(),
+        UpdaterError::Minisign(reason) => reason.to_string(),
+        _ => return None,
+    })
+}
+
+/// A file the updater's check refused, as the person reads it.
+fn refused_file(reason: &str) -> InstallFailure {
+    InstallFailure { stage: Stage::Install, message: format!("The downloaded update failed its check: {reason}") }
+}
+
+/// What an error of `Update::download` was: the file did not arrive, or it
+/// did and the check refused it. `arrived` is the plugin's own word that the
+/// download finished; the check is all it does after that, so an error that
+/// follows is the check's even when it is not one named in `check_reason`.
+fn download_failure(arrived: bool, error: &UpdaterError) -> InstallFailure {
+    match check_reason(error) {
+        Some(reason) => refused_file(&reason),
+        None if arrived => refused_file(&error.to_string()),
+        None => InstallFailure::fetching(error),
+    }
+}
+
+/// What an error of `Update::install` was. It checks the file once more
+/// before it installs it.
+fn install_failure(windows: bool, error: &UpdaterError) -> InstallFailure {
+    match check_reason(error) {
+        Some(reason) => refused_file(&reason),
+        None => InstallFailure { stage: Stage::Install, message: install_error_text(windows, &error.to_string()) },
+    }
+}
+
+/// What is kept of a failure of `version`: nothing for one the next start may
+/// not meet again.
+fn record_of(version: &str, failure: &InstallFailure, at: u64) -> Option<FailedInstall> {
+    (failure.stage == Stage::Install).then(|| FailedInstall {
+        version: version.to_string(),
+        at,
+        message: failure.message.clone(),
+    })
+}
+
+/// Keeps what is to be kept of a failure, and hands it on for the page.
+fn failed(app: &AppHandle, version: &str, failure: InstallFailure) -> InstallFailure {
+    if let Some(record) = record_of(version, &failure, now()) {
+        remember_failure(app, &record);
+    }
+    failure
 }
 
 /// Download progress, in the shape the plugin's own command reports it.
@@ -233,7 +307,8 @@ pub async fn app_update_install(
         return Ok(None);
     };
     let mut started = false;
-    let bytes = update
+    let mut arrived = false;
+    let downloaded = update
         .download(
             |chunk_length, content_length| {
                 if !started {
@@ -243,27 +318,32 @@ pub async fn app_update_install(
                 let _ = on_event.send(InstallEvent::Progress { chunk_length });
             },
             || {
+                arrived = true;
                 let _ = on_event.send(InstallEvent::Finished);
             },
         )
-        .await
-        .map_err(|e| {
+        .await;
+    let bytes = match downloaded {
+        Ok(bytes) => bytes,
+        Err(e) => {
             log::error!("update download failed: {e}");
-            InstallFailure::fetching(e)
-        })?;
+            return Err(failed(&app, &update.version, download_failure(arrived, &e)));
+        }
+    };
 
-    if let Err(e) = update.install(&bytes) {
+    let installed = {
+        // The plugin now writes the installer to the temp folder and starts
+        // it from there: the sweep of old ones stays out meanwhile.
+        let _installing = leftovers::begin_install();
+        update.install(&bytes)
+    };
+    if let Err(e) = installed {
         log::error!("update install failed: {e}");
         if cfg!(windows) {
             // Taken out of sight for an installer that then did not start.
             crate::background::set_tray_visible(&app, true);
         }
-        let message = install_error_text(cfg!(windows), &e.to_string());
-        remember_failure(
-            &app,
-            &FailedInstall { version: update.version.clone(), at: now(), message: message.clone() },
-        );
-        return Err(InstallFailure { stage: Stage::Install, message });
+        return Err(failed(&app, &update.version, install_failure(cfg!(windows), &e)));
     }
     forget_failure(&app);
     Ok(Some(update.version.clone()))
@@ -425,6 +505,95 @@ mod tests {
             "Windows did not start the installer: Access is denied. (os error 5)"
         );
         assert_eq!(install_error_text(false, "read-only volume"), "read-only volume");
+    }
+
+    // ── a download the updater refused ─────────────────────────────────────
+
+    /// The release list announced 0.8.4 for a file signed as 0.8.3.
+    fn mismatch() -> UpdaterError {
+        UpdaterError::SignedVersionMismatch { signed: "0.8.3".into(), announced: "0.8.4".into() }
+    }
+
+    #[test]
+    fn a_download_the_check_refused_is_kept_and_said_in_its_own_words() {
+        // The plugin says the download finished, then checks the file.
+        let failure = download_failure(true, &mismatch());
+        assert_eq!(failure.stage, Stage::Install);
+        assert_eq!(
+            failure.message,
+            "The downloaded update failed its check: it is signed as version 0.8.3, \
+             and the release list announced version 0.8.4"
+        );
+        // No installer was ever started, or refused.
+        assert!(!failure.message.contains("installer"));
+
+        let record = record_of("0.8.4", &failure, 42);
+        assert_eq!(
+            record,
+            Some(FailedInstall { version: "0.8.4".into(), at: 42, message: failure.message.clone() })
+        );
+        // From there it is held back and said like any failed install.
+        let next_start = available("0.8.4".into(), record, 43);
+        assert!(!next_start.install_unasked);
+        assert_eq!(next_start.failed_before, Some(failure.message));
+    }
+
+    #[test]
+    fn every_error_of_the_check_is_a_refused_file() {
+        let cases = [
+            (mismatch(), "it is signed as version 0.8.3, and the release list announced version 0.8.4"),
+            (UpdaterError::MissingSignedVersion, "its signature does not say which version it is"),
+            (UpdaterError::SignatureUtf8("dW50cnVzdGVkIGNvbW1lbnQ".into()), "its signature cannot be read"),
+            (UpdaterError::Base64(base64::DecodeError::InvalidLength(3)), "its signature cannot be read"),
+        ];
+        for (error, reason) in cases {
+            // Whatever the plugin said about the download before.
+            for arrived in [true, false] {
+                let failure = download_failure(arrived, &error);
+                assert_eq!(failure, refused_file(reason), "{error:?}, arrived: {arrived}");
+                assert!(record_of("0.8.4", &failure, 42).is_some(), "{error:?}");
+            }
+            // The install checks the file again: the same words, not the
+            // installer's.
+            assert_eq!(install_failure(true, &error), refused_file(reason), "{error:?}");
+        }
+        // The signature itself is not put on screen.
+        assert!(!refused_file("its signature cannot be read").message.contains("dW50"));
+    }
+
+    #[test]
+    fn an_error_after_the_file_arrived_is_the_check_s_whatever_its_name() {
+        // Not one of the errors the check is known for today.
+        let failure = download_failure(true, &UpdaterError::InvalidUpdaterFormat);
+        assert_eq!(failure, refused_file("invalid updater binary format"));
+        assert!(record_of("0.8.4", &failure, 42).is_some());
+    }
+
+    #[test]
+    fn a_download_that_did_not_arrive_is_left_to_the_next_start() {
+        let errors = [
+            UpdaterError::Network("Download request failed with status: 503".into()),
+            UpdaterError::Io(std::io::Error::other("connection reset")),
+        ];
+        for error in errors {
+            let failure = download_failure(false, &error);
+            assert_eq!(failure, InstallFailure::fetching(&error));
+            assert_eq!(failure.stage, Stage::Fetch);
+            assert_eq!(record_of("0.8.4", &failure, 42), None, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn an_install_that_failed_is_kept_with_what_did_not_happen() {
+        let denied = UpdaterError::Io(std::io::Error::other("Access is denied."));
+        let failure = install_failure(true, &denied);
+        assert_eq!(failure.stage, Stage::Install);
+        assert_eq!(failure.message, "Windows did not start the installer: Access is denied.");
+        assert_eq!(
+            record_of("0.8.4", &failure, 42),
+            Some(FailedInstall { version: "0.8.4".into(), at: 42, message: failure.message.clone() })
+        );
+        assert_eq!(install_failure(false, &denied).message, "Access is denied.");
     }
 
     // ── permissions ────────────────────────────────────────────────────────
