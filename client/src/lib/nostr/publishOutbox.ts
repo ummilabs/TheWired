@@ -1,6 +1,9 @@
 import type { NostrEvent } from "../../types/nostr";
 import { relayManager } from "./relayManager";
 import { store } from "../../store";
+import { selectEventByAddress } from "../../store/slices/eventsSlice";
+import { addressOf } from "../../features/music/sharedKey/members";
+import { isReplaceable } from "./replaceable";
 import { putOutbox, deleteOutbox, getAllOutbox } from "../db/outboxStore";
 import { createLogger } from "../debug/logger";
 import { normalizeRelayUrl } from "./relayUrl";
@@ -10,18 +13,6 @@ const log = createLogger("outbox");
 /** Replay rows newer than this; older ones are dropped (audit decision #12 —
  *  auto-replay <24h on next launch, then drop). */
 const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
-
-/** Replaceable + parameterized-replaceable kinds. Replaying a stale one would
- *  clobber a newer profile/contacts/relay-list, so we skip if the store already
- *  holds a newer version for the same (kind, pubkey, d-tag). */
-function isReplaceable(kind: number): boolean {
-  return (
-    kind === 0 ||
-    kind === 3 ||
-    (kind >= 10000 && kind < 20000) ||
-    (kind >= 30000 && kind < 40000)
-  );
-}
 
 /**
  * Durable publish backstop (audit #34/#2). signAndPublish records every signed
@@ -71,7 +62,8 @@ class PublishOutbox {
   }
 
   /** Re-publish un-acked events. Called on next launch (after login) and on every
-   *  relay reconnect. Drops >24h rows and stale replaceable events. */
+   *  relay reconnect. Drops >24h rows, stale replaceable events and events past
+   *  their NIP-40 expiration (a disappearing message must not go out again). */
   async replay(now = Date.now()): Promise<void> {
     if (this.replaying) return;
     this.replaying = true;
@@ -84,7 +76,8 @@ class PublishOutbox {
     }
     let replayed = 0;
     for (const row of rows) {
-      if (now - row.queuedAt > OUTBOX_TTL_MS) {
+      const expiration = row.event.tags.find((t) => t[0] === "expiration")?.[1];
+      if (now - row.queuedAt > OUTBOX_TTL_MS || Number(expiration) * 1000 <= now) {
         deleteOutbox(row.id).catch(() => {});
         continue;
       }
@@ -100,17 +93,11 @@ class PublishOutbox {
     this.replaying = false;
   }
 
-  /** True if the entity store holds a newer event for this replaceable address. */
+  /** True if the entity store holds a newer event for this replaceable address.
+   *  Replaying a stale one would clobber a newer profile/contacts/relay-list. */
   private hasNewerReplaceable(event: NostrEvent): boolean {
-    const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    const events = store.getState().events;
-    for (const id of events.ids) {
-      const e = events.entities[id];
-      if (!e || e.kind !== event.kind || e.pubkey !== event.pubkey) continue;
-      const ed = e.tags.find((t) => t[0] === "d")?.[1] ?? "";
-      if (ed === dTag && e.created_at > event.created_at) return true;
-    }
-    return false;
+    const newest = selectEventByAddress(store.getState().events, addressOf(event));
+    return !!newest && newest.created_at > event.created_at;
   }
 }
 

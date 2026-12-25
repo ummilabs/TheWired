@@ -26,6 +26,14 @@ describe("isUnsafeIp", () => {
     "fe80::1",
     "[::1]", // bracketed
     "::ffff:127.0.0.1", // IPv4-mapped loopback
+    "::ffff:7f00:1", // the same, as the URL parser writes it
+    "::ffff:a00:0", // 10.0.0.0
+    "::ffff:0:1", // 0.0.0.1
+    "::c0a8:101", // 192.168.1.1, compatible form
+    "::5", // 0.0.0.5
+    "64:ff9b::a9fe:a9fe", // 169.254.169.254 through NAT64
+    "2002:7f00:1::1", // 127.0.0.1 through 6to4
+    "2002:a00::", // 10.0.0.0 through 6to4
   ];
   it.each(unsafe)("flags %s as unsafe", (ip) => expect(isUnsafeIp(ip)).toBe(true));
 
@@ -36,16 +44,19 @@ describe("isUnsafeIp", () => {
     "172.32.0.1",
     "192.167.0.1",
     "2606:4700:4700::1111", // public IPv6 (Cloudflare)
+    "::ffff:808:808", // 8.8.8.8, mapped
+    "64:ff9b::808:808", // 8.8.8.8 through NAT64
+    "2002:808:808::1", // 8.8.8.8 through 6to4
   ];
   it.each(safe)("allows public %s", (ip) => expect(isUnsafeIp(ip)).toBe(false));
 });
 
 describe("isUnsafeHost", () => {
-  it.each(["localhost", "ip6-localhost", "foo.local", "svc.internal"])(
+  it.each(["localhost", "ip6-localhost", "foo.local", "svc.internal", "localhost.", "foo.local.", "x.localhost"])(
     "flags %s",
     (h) => expect(isUnsafeHost(h)).toBe(true),
   );
-  it.each(["example.com", "walletofsatoshi.com", "abcdef.onion"])(
+  it.each(["example.com", "example.com.", "walletofsatoshi.com", "abcdef.onion", "notlocalhost.com"])(
     "allows %s",
     (h) => expect(isUnsafeHost(h)).toBe(false),
   );
@@ -68,6 +79,11 @@ describe("assertSafeFetchUrl", () => {
     "https://2130706433/", // == 127.0.0.1
     "https://0x7f.0.0.1/", // hex
     "https://0177.0.0.1/", // octal
+    // IPv4 inside IPv6 — normalised to hex groups
+    "https://[::ffff:127.0.0.1]/",
+    "https://[::ffff:192.168.1.1]/x",
+    "https://[64:ff9b::10.0.0.1]/x",
+    "https://localhost./x",
     // disallowed schemes
     "http://example.com/x", // plain http (non-onion)
     "ftp://example.com/x",

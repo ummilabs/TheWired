@@ -1,11 +1,10 @@
 import { useMemo, useRef, useState } from "react";
 import { Copy, Link2, Send, Users } from "lucide-react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { PopoverMenu, PopoverMenuItem } from "@/components/ui/PopoverMenu";
 import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
 import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
 import { useAppSelector } from "@/store/hooks";
-import { sendDM } from "@/features/dm/dmService";
 import { copyToClipboard } from "@/lib/clipboard";
 import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
@@ -72,6 +71,8 @@ export function NoteShareMenu({ event, anchorEl, onClose, relays }: NoteShareMen
   };
 
   const handleShareToDM = async (recipientPubkey: string) => {
+    // Loaded when it is needed: every note card brings this menu to startup.
+    const { sendDM } = await import("@/features/dm/dmService");
     await sendDM(recipientPubkey, nostrUri);
   };
 

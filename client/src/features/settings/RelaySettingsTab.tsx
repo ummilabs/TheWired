@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { Plus, Trash2, Wifi, WifiOff } from "lucide-react";
 import { Button } from "../../components/ui/Button";
 import { Spinner } from "../../components/ui/Spinner";
 import { RelayStatusBadge } from "../relay/RelayStatusBadge";
 import { useAppSelector } from "../../store/hooks";
 import { publishRelayList, setRelayDisabled } from "../../lib/nostr/relayList";
+import { relayManager } from "../../lib/nostr/relayManager";
+import { isStruckOut } from "../../lib/nostr/reconnect";
 import { normalizeRelayUrl } from "../../lib/nostr/relayUrl";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS } from "../../lib/nostr/constants";
 import type { RelayMode, RelayListEntry } from "../../types/relay";
@@ -32,6 +34,50 @@ function seedRows(saved: RelayListEntry[]): RelayListEntry[] {
   return saved.length > 0
     ? saved
     : BOOTSTRAP_RELAYS.map((url) => ({ url, mode: "read+write" as RelayMode }));
+}
+
+/** The relay manager doesn't report what `RelayProblem` shows: look again this often. */
+const PROBLEM_REFRESH_MS = 2_000;
+
+/** Why a relay gives less than it should, and what the person can do about it:
+ *  the app itself only keeps trying, or keeps quiet. A line of its own at the
+ *  end of the relay's row. */
+function RelayProblem({ url, inList = false, online }: { url: string; inList?: boolean; online: boolean }) {
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const timer = setInterval(refresh, PROBLEM_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, []);
+
+  if (relayManager.isSignInRefused(url)) {
+    return (
+      <div className="flex w-full items-center gap-2 text-xs text-amber-400">
+        <p className="flex-1">
+          You declined to sign in to this relay, or didn't answer. It may keep
+          private messages and spaces back until you do.
+        </p>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            relayManager.signIn(url);
+            refresh();
+          }}
+        >
+          Sign in
+        </Button>
+      </div>
+    );
+  }
+  // With nothing else connected it is the network, not this relay.
+  const strikes = relayManager.getAllConnections().get(url)?.getStrikes() ?? 0;
+  if (!online || !isStruckOut(strikes)) return null;
+  return (
+    <p className="w-full text-xs text-amber-400">
+      Not answering. The app keeps trying about once a minute.
+      {inList && " Turn it off or remove it if it is gone for good."}
+    </p>
+  );
 }
 
 export function RelaySettingsTab() {
@@ -94,6 +140,8 @@ export function RelaySettingsTab() {
 
   const toggleDisabled = (url: string) => {
     const k = normalizeRelayUrl(url) ?? url;
+    // Turning a relay back on also takes back a declined sign-in.
+    if (disabledSet.has(k)) relayManager.signIn(k);
     setRelayDisabled(k, !disabledSet.has(k)).catch((err) => {
       console.warn("[relays] failed to persist disabled state", err);
     });
@@ -180,7 +228,7 @@ export function RelaySettingsTab() {
               return (
                 <div
                   key={relay.url}
-                  className={`flex items-center gap-2 rounded-xl border border-border bg-field px-3 py-2 transition-opacity ${isDisabled ? "opacity-50" : ""}`}
+                  className={`flex flex-wrap items-center gap-2 rounded-xl border border-border bg-field px-3 py-2 transition-opacity ${isDisabled ? "opacity-50" : ""}`}
                 >
                   <button
                     role="switch"
@@ -237,6 +285,7 @@ export function RelaySettingsTab() {
                   >
                     <Trash2 size={14} />
                   </button>
+                  {!isDisabled && <RelayProblem url={k} inList online={connectedCount > 0} />}
                 </div>
               );
             })}
@@ -303,7 +352,7 @@ export function RelaySettingsTab() {
               return (
                 <div
                   key={c.url}
-                  className="flex items-center gap-2 rounded-xl border border-border bg-field px-3 py-2"
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-field px-3 py-2"
                 >
                   <RelayStatusBadge status={c.status} />
                   <span className="flex-1 truncate text-sm text-soft">
@@ -312,6 +361,7 @@ export function RelaySettingsTab() {
                   <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] text-muted">
                     {label}
                   </span>
+                  <RelayProblem url={k} online={connectedCount > 0} />
                 </div>
               );
             })}

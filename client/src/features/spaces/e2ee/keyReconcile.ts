@@ -4,7 +4,7 @@
 //  - a holder of the current key who is no longer on the roster (kicked,
 //    banned or left) triggers a rotation to everyone still there.
 
-import { compareEpochsForSend } from "@ishtarservices/core";
+import { compareEpochsForSend } from "@ishtarservices/core/space-keys";
 import type { SpaceEpochInfo, SpaceHistoryPolicy } from "@ishtarservices/shared-types";
 import { store } from "@/store";
 import { fetchFreshRoster, type RosterSource } from "./freshRoster";

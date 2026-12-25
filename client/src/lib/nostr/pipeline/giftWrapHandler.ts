@@ -111,7 +111,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
 
       // One parser for the spec form (kind 15 / kind 7 / `e` replies / typing /
       // receipts) and the legacy typed-rumor form (docs/DM_WIRE_CONTRACT.md §2).
-      const w = parseDMWire(dm, myPubkey);
+      // The keys of a single device too: ChannelKeyManager files them by device.
+      const w = parseDMWire(dm, myPubkey, { deviceKeys: true });
       const nowSec = Math.round(Date.now() / 1000);
       switch (w.type) {
         case "unknown":
@@ -139,7 +140,9 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "media_key":
           // Frame-E2EE sender key for a LiveKit room we are in (docs/E2EE_CALLS.md).
           // Never rendered; the active E2EE session picks it up (or nobody does).
-          if (dm.sender !== myPubkey) deliverMediaKey(dm.sender, w.envelope, dm.wrapId);
+          // From ourselves too: our other device in the room has a key of its own.
+          // It goes by when the wrap arrived, which can be long before we opened it.
+          deliverMediaKey(dm.sender, w.envelope, dm.wrapId, receivedAt * 1000);
           return;
         case "edit":
           dispatch(
@@ -147,9 +150,10 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
               partnerPubkey: w.conversationId,
               rumorId: w.targetRumorId,
               newContent: w.content,
-              editedAt: nowSec,
+              editedAt: dm.createdAt,
               senderPubkey: dm.sender,
               wrapId: dm.wrapId,
+              expiresAt: w.expiration,
             }),
           );
           return;
@@ -255,12 +259,10 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
       if (!isOwnMessage && !alreadyProcessed) {
         // Delivered receipt (friends only, batched; docs/DM_WIRE_CONTRACT.md §2).
         queueDeliveredReceipt(partnerPubkey, dm.rumorId);
-        // Only fire notification for genuinely new incoming messages that we're
-        // not currently viewing. Prevents spurious notifications on app reload
-        // when old wraps are re-fetched from relays.
-        if (dmState.activeConversation !== partnerPubkey) {
-          evaluateDMNotification(dm.sender, w.type === "text" ? w.content : "Sent an attachment");
-        }
+        // Only for genuinely new incoming messages: no spurious notifications on
+        // app reload when old wraps are re-fetched from relays.
+        const text = w.type === "text" ? w.content : "Sent an attachment";
+        evaluateDMNotification(dm.sender, text, partnerPubkey, dm.createdAt, dm.rumorId, w.expiration);
       }
     } catch {
       // Routing failed on a decrypted wrap — a malformed rumor, not a transient.

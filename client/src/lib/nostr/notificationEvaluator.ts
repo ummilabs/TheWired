@@ -10,9 +10,12 @@ import {
   type NotificationType,
 } from "../../store/slices/notificationSlice";
 import { addKnownFollower } from "../../store/slices/identitySlice";
+import { isConversationFlagged } from "../../store/slices/dmSlice";
 import { profileCache } from "./profileCache";
 import { isEncryptedSpaceId } from "../../features/spaces/e2ee/spaceIdFormat";
 import type { SpaceChannel } from "../../types/space";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText } from "@/lib/content/contentWarning";
 
 /** Kinds that are activity on my notes when they tag me: replies and
  *  mentions (1), reposts (6, 16), reactions (7), zap receipts (9735). */
@@ -104,11 +107,27 @@ export function evaluateNotification(event: NostrEvent): void {
 
 /**
  * Evaluate a DM for notification (called separately from handleGiftWrap).
+ * `conversationId` is the peer of a 1:1 chat or the id of a room: the entry
+ * opens that conversation, and reading it there clears the entry. `rumorId`
+ * is the message's own id: several can arrive in one millisecond.
  */
-export function evaluateDMNotification(senderPubkey: string, content: string): void {
+export function evaluateDMNotification(
+  senderPubkey: string,
+  content: string,
+  conversationId: string = senderPubkey,
+  createdAt?: number,
+  rumorId?: string,
+  expiresAt?: number,
+): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
   if (!myPubkey || senderPubkey === myPubkey) return;
+
+  // On screen already. A conversation left open behind another app, or in a
+  // window closed to the background, is not.
+  if (state.dm.activeConversation === conversationId && windowInFront()) return;
+  // A muted conversation still counts its unread messages, and says nothing.
+  if (isConversationFlagged(state.dm.flags, "muted", conversationId)) return;
 
   const prefs = state.notifications.preferences;
   if (!prefs.enabled || !prefs.dms) return;
@@ -122,23 +141,28 @@ export function evaluateDMNotification(senderPubkey: string, content: string): v
 
   store.dispatch(
     addNotification({
-      id: `dm-${senderPubkey}-${Date.now()}`,
+      id: `dm-${rumorId ?? senderPubkey + Date.now()}`,
       type: "dm",
       title: "New direct message",
       body: preview,
       actorPubkey: senderPubkey,
-      contextId: senderPubkey,
+      contextId: conversationId,
       timestamp: Date.now(),
+      createdAt,
+      expiresAt,
     }),
   );
 }
 
 /**
- * Evaluate an incoming friend request for notification.
+ * Evaluate an incoming friend request for notification. The entry's id is the
+ * request's (its rumor id): a replay of it is known, the next request is not.
  */
 export function evaluateFriendRequestNotification(
   senderPubkey: string,
   message: string,
+  createdAt: number,
+  rumorId: string,
 ): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
@@ -151,18 +175,17 @@ export function evaluateFriendRequestNotification(
     return;
   }
 
-  const body = message
-    ? message.length > 80 ? message.slice(0, 80) + "..." : message
-    : "wants to be your friend";
-
   store.dispatch(
     addNotification({
-      id: `friend-req-${senderPubkey}`,
+      id: `friend-req-${rumorId}`,
       type: "friend_request",
       title: "Friend request",
-      body,
+      body: message.length > 80 ? message.slice(0, 80) + "..." : message,
       actorPubkey: senderPubkey,
       timestamp: Date.now(),
+      createdAt,
+      // Asking again while the first is unread does not add a second entry.
+      groupKey: `friend-req:${senderPubkey}`,
       actionType: "accept_friend",
       actionTarget: senderPubkey,
     }),
@@ -170,10 +193,13 @@ export function evaluateFriendRequestNotification(
 }
 
 /**
- * Evaluate an incoming friend request acceptance for notification.
+ * Evaluate the answer to a friend request of mine for notification. The words
+ * are built when it is shown (`notificationText.ts`).
  */
 export function evaluateFriendAcceptNotification(
   senderPubkey: string,
+  createdAt: number,
+  rumorId: string,
 ): void {
   const state = store.getState();
   const myPubkey = state.identity.pubkey;
@@ -182,16 +208,19 @@ export function evaluateFriendAcceptNotification(
   const prefs = state.notifications.preferences;
   if (!prefs.enabled) return;
 
-  const body = `${getDisplayName(senderPubkey)} accepted your friend request`;
-
   store.dispatch(
     addNotification({
-      id: `friend-accept-${senderPubkey}-${Date.now()}`,
+      id: `friend-accept-${rumorId}`,
       type: "friend_request",
       title: "Friend request accepted",
-      body,
+      body: "",
       actorPubkey: senderPubkey,
       timestamp: Date.now(),
+      createdAt,
+      groupKey: `friend-accept:${senderPubkey}`,
+      // A device that reads the history for the first time meets every answer
+      // there ever was: the old ones are listed, not announced.
+      ...(entryAge(createdAt) === "history" ? { read: true, silent: true, toastShown: true } : null),
     }),
   );
 }
@@ -318,7 +347,7 @@ function evaluateChatMessage(
     }
 
     // A mention far in the past (a page of history) is listed without a pop-up.
-    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId), entryAge(event) === "history");
+    dispatchToast("mention", "You were mentioned", event, channelId, isEncryptedSpaceId(spaceId), entryAge(event.created_at) === "history");
   } else if (effectiveMode === "mentions") {
     // "Mentions only" mode: track unread silently (no toast for regular messages)
     if (!isViewing) {
@@ -330,7 +359,7 @@ function evaluateChatMessage(
     // app, where the unread dot shows it). The channel left open counts as
     // not viewed while the window is hidden or another app is in front.
     if (!isViewing) store.dispatch(incrementUnread({ spaceId, channelId }));
-    const age = entryAge(event);
+    const age = entryAge(event.created_at);
     const label = age === "history" ? null : visibleChatChannelLabel(state, spaceId, channelTag, chatChannel);
     if (label) {
       raiseChannelMessage(event, channelId, `${label} · ${space.name}`, isEncryptedSpaceId(spaceId), age === "earlier");
@@ -352,9 +381,9 @@ const ENTRY_LOOKBACK_SEC = 2 * 24 * 60 * 60;
  * "history" is older than that, the kind a page of scrollback brings for a
  * channel never opened on this device.
  */
-function entryAge(event: NostrEvent): "live" | "earlier" | "history" {
-  if (event.created_at >= SESSION_START_SEC) return "live";
-  return event.created_at >= SESSION_START_SEC - ENTRY_LOOKBACK_SEC ? "earlier" : "history";
+function entryAge(createdAt: number): "live" | "earlier" | "history" {
+  if (createdAt >= SESSION_START_SEC) return "live";
+  return createdAt >= SESSION_START_SEC - ENTRY_LOOKBACK_SEC ? "earlier" : "history";
 }
 
 /** Is the space muted right now (a timed mute that ran out is not)? */
@@ -409,6 +438,11 @@ function visibleChatChannelLabel(
   return channel.label.startsWith("#") ? channel.label : `#${channel.label}`;
 }
 
+/** The words of a message, or its content warning in their place. */
+function visibleText(event: NostrEvent): string {
+  return coveredText(event, loadSettings().alwaysShowSensitive) ?? resolveNostrMentions(event.content);
+}
+
 /** A message in a channel set to "all", as a quiet entry grouped per channel. */
 function raiseChannelMessage(
   event: NostrEvent,
@@ -417,7 +451,7 @@ function raiseChannelMessage(
   encrypted: boolean,
   silent: boolean,
 ): void {
-  const resolved = encrypted ? "" : resolveNostrMentions(event.content);
+  const resolved = encrypted ? "" : visibleText(event);
   const preview = resolved.length > 80 ? resolved.slice(0, 80) + "..." : resolved;
   store.dispatch(
     addNotification({
@@ -511,7 +545,7 @@ function dispatchToast(
   /** Listed only: no pop-up and no system banner. */
   silent = false,
 ): void {
-  const resolved = hideText ? "" : resolveNostrMentions(event.content);
+  const resolved = hideText ? "" : visibleText(event);
   const preview =
     resolved.length > 80
       ? resolved.slice(0, 80) + "..."

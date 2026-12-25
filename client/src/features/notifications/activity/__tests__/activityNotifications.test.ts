@@ -7,6 +7,11 @@ const lnurl = vi.hoisted(() => ({ resolveZapEndpoint: vi.fn() }));
 vi.mock("@/lib/lightning/lnurl", () => lnurl);
 const profiles = vi.hoisted(() => ({ getCached: vi.fn() }));
 vi.mock("@/lib/nostr/profileCache", () => ({ profileCache: profiles }));
+// Signatures matter here; the shared setup says yes to all of them.
+vi.mock("@/lib/nostr/verifyWorkerBridge", async () => {
+  const { verifyEventSync } = await import("@/lib/nostr/verifyEvent");
+  return { verifyBridge: { verify: async (event: NostrEvent) => verifyEventSync(event), drainPending: vi.fn() } };
+});
 
 import { store, resetAll } from "@/store";
 import { login, markProfileChecked, setMuteList, setProfile } from "@/store/slices/identitySlice";
@@ -15,7 +20,7 @@ import { markReleasesSeen, setPreferences, setThreadFollow, watchPubkey } from "
 import { evaluateNotification } from "@/lib/nostr/notificationEvaluator";
 import { openFeedWindow, closeFeedWindow, markFeedCaughtUp } from "../feedWindow";
 import { evaluateActivityEvent, replayEarly, resetActivity } from "../activityNotifications";
-import { resetZapGate } from "../zapGate";
+import { forgetProviderKeys } from "@/lib/lightning/verifiedZap";
 import { describeNotification } from "../../notificationText";
 
 const ME_SK = generateSecretKey();
@@ -40,7 +45,7 @@ const bell = () => store.getState().notifications.notifications;
 /** Lets the dynamic import in the evaluator and any awaits settle. */
 const settled = async () => {
   await vi.dynamicImportSettled();
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  for (let i = 0; i < 20; i++) await Promise.resolve();
 };
 
 beforeEach(() => {
@@ -53,7 +58,7 @@ beforeEach(() => {
     pk === ME ? { lud16: "me@wallet.example" } : pk === ADA ? { name: "ada" } : null,
   );
   lnurl.resolveZapEndpoint.mockReset().mockResolvedValue({ allowsNostr: true, nostrPubkey: PROVIDER });
-  resetZapGate();
+  forgetProviderKeys();
   resetActivity();
   openFeedWindow({ pubkey: ME, floor: NOW - 3600, liveFrom: LIVE_FROM, firstRun: false });
 });
@@ -348,6 +353,12 @@ describe("zaps", () => {
     expect(bell()).toHaveLength(0);
   });
 
+  it("a zap to myself raises nothing", async () => {
+    evaluateActivityEvent(zapReceipt({ requestSigner: ME_SK }));
+    await settled();
+    expect(bell()).toHaveLength(0);
+  });
+
   it("a muted person's zap raises nothing", async () => {
     store.dispatch(setMuteList({ mutes: [{ type: "pubkey", value: ADA }], createdAt: 1 }));
     evaluateActivityEvent(zapReceipt());
@@ -393,6 +404,11 @@ describe("people I subscribe to", () => {
     evaluateActivityEvent(signed(ADA_SK, 1, [["h", "space1"]], "in a space"));
     evaluateActivityEvent(signed(ADA_SK, 1, [], "before I subscribed", NOW - 2000));
     expect(bell()).toHaveLength(0);
+  });
+
+  it("a note with a content warning is announced by its warning, not its words", () => {
+    evaluateActivityEvent(signed(ADA_SK, 1, [["p", ME], ["content-warning", "spoilers"]], "the butler did it"));
+    expect(bell()[0]).toMatchObject({ type: "mention", body: "Content warning: spoilers" });
   });
 
   it("a note that mentions me is a mention, not a post", () => {

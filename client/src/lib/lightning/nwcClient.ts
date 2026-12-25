@@ -4,7 +4,14 @@
  * this can't reuse the keystore's nip44 commands or our relayManager.
  *
  * Built on nostr-tools primitives (nip44.v2 / nip04 / Relay / finalizeEvent). We only
- * need a few methods: get_info, get_balance, pay_invoice.
+ * need a few methods: get_balance, pay_invoice, lookup_invoice.
+ *
+ * The answer to a payment can get lost on its way back. Every failure therefore says
+ * what is known about it (`NwcError.outcome`), and `unknown` is not a failure: look the
+ * invoice up before anyone is offered to pay again.
+ *
+ * Logs name the method and how it ended, nothing else. Invoices, preimages and
+ * balances stay out of the console and out of the trace people export.
  */
 import { Relay } from "nostr-tools/relay";
 import {
@@ -13,9 +20,11 @@ import {
   type Event as NostrToolsEvent,
 } from "nostr-tools/pure";
 import * as nip44 from "nostr-tools/nip44";
-import { nip04, nip47 } from "nostr-tools";
+import * as nip04 from "nostr-tools/nip04";
 import { hexToBytes } from "@noble/hashes/utils";
 import { createLogger } from "../debug/logger";
+import { RECONNECT } from "../nostr/constants";
+import { computeBackoff } from "../nostr/reconnect";
 
 const nwcLog = createLogger("nwc");
 
@@ -27,9 +36,10 @@ export interface ParsedNwc {
 }
 
 export interface NwcClientOptions {
-  /** Fired when the wallet relay closes unexpectedly. Use to mark the wallet offline.
-   *  Suppressed on intentional `close()` calls (we null `relay.onclose` first). */
+  /** The wallet's relay went away. Not called for our own `close()`. */
   onClose?: () => void;
+  /** The relay is back after `onClose`. */
+  onRestored?: () => void;
 }
 
 /** NIP-47 notification payload pushed by the wallet (e.g. payment_received/sent). */
@@ -38,21 +48,49 @@ export interface WalletNotification {
   notification: Record<string, unknown>;
 }
 
-/** Parse a `nostr+walletconnect://` URI into its parts. */
+/**
+ * What is known about a request that did not come back with a result.
+ * - `not-sent`: it never reached the wallet.
+ * - `refused`: the wallet answered that it did not do it.
+ * - `unknown`: it may have been carried out.
+ */
+export type NwcOutcome = "not-sent" | "refused" | "unknown";
+
+export class NwcError extends Error {
+  constructor(
+    message: string,
+    readonly outcome: NwcOutcome,
+    /** The wallet's error code. Set only when it is the wallet that says no. */
+    readonly code?: string,
+    /** A payment that got no answer: until when (ms) the wallet may still act on it. */
+    readonly openUntil?: number,
+  ) {
+    super(message);
+    this.name = "NwcError";
+  }
+}
+
+/** What a wallet knows about an invoice it was asked to pay. */
+export type InvoiceState = "paid" | "failed" | "pending" | "not-found";
+
+/**
+ * Parse a `nostr+walletconnect://` URI into its parts. Not with `URL`: its error can
+ * quote the whole string, with the secret, and the form shows the message.
+ */
 export function parseNwcUri(uri: string): ParsedNwc {
-  const trimmed = uri.trim();
-  const conn = nip47.parseConnectionString(trimmed);
-  let lud16: string | undefined;
-  try {
-    lud16 = new URL(trimmed).searchParams.get("lud16") ?? undefined;
-  } catch {
-    /* no lud16 in URI */
+  const [, walletPubkey, query] =
+    /^[a-z+]+:(?:\/\/)?([0-9a-f]{64})\/?\?([^#]+)/i.exec(uri.replace(/\s/g, "")) ?? [];
+  const params = new URLSearchParams(query);
+  const relayUrl = params.get("relay");
+  const secretHex = params.get("secret");
+  if (!walletPubkey || !relayUrl || !secretHex || !/^[0-9a-f]{64}$/i.test(secretHex)) {
+    throw new Error("This is not a complete wallet connection string.");
   }
   return {
-    walletPubkey: conn.pubkey,
-    relayUrl: conn.relay,
-    secretHex: conn.secret,
-    lud16,
+    walletPubkey: walletPubkey.toLowerCase(),
+    relayUrl,
+    secretHex,
+    lud16: params.get("lud16") ?? undefined,
   };
 }
 
@@ -65,13 +103,63 @@ interface NwcInfo {
   notifications: string[];
 }
 
+/** Assumed when the relay has no info event: what current wallets speak. */
+const NO_INFO: NwcInfo = { encryption: "nip44_v2", methods: [], notifications: [] };
+
+interface Ready {
+  relay: Relay;
+  info: NwcInfo;
+}
+
 const CALL_TIMEOUT_MS = 30_000;
-const INFO_TIMEOUT_MS = 10_000;
+const INFO_TIMEOUT_MS = 5_000;
+
+/** A connection nothing was heard from for this long is checked before it is used. */
+const QUIET_MS = 30_000;
+
+/**
+ * How long a payment request is good for. It carries this as its `expiration`, so a
+ * wallet that wakes up later ignores it, and we wait for the answer just as long: once
+ * we stop waiting, the request can no longer be picked up behind the person's back.
+ */
+const PAY_TTL_S = 90;
+/** For clocks that differ a little, and an answer given at the last moment. */
+const PAY_GRACE_S = 5;
+
+/** Codes that mean "I did not pay". Any other one (INTERNAL, OTHER, one we do not
+ *  know) can come from a wallet whose payment is still under way. */
+const REFUSED = new Set([
+  "RATE_LIMITED",
+  "NOT_IMPLEMENTED",
+  "INSUFFICIENT_BALANCE",
+  "QUOTA_EXCEEDED",
+  "RESTRICTED",
+  "UNAUTHORIZED",
+  "UNSUPPORTED_ENCRYPTION",
+  "PAYMENT_FAILED",
+]);
+
+const LOST = "The connection to your wallet was lost.";
+
+/** Text from the wallet or its relay ends up on screen: keep it short. */
+const brief = (text: unknown) => String(text).slice(0, 200);
 
 export class NwcClient {
   private relay: Relay | null = null;
+  private connecting: Promise<Relay> | null = null;
+  private preparing: Promise<Ready> | null = null;
   private info: NwcInfo | null = null;
-  private notifSub: { close: () => void } | null = null;
+  /** Set once notifications are wanted. From then on the connection is kept. */
+  private onNotification: ((notif: WalletNotification) => void) | null = null;
+  private listeningOn: Relay | null = null;
+  private closed = false;
+  private down = false;
+  private attempts = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private openedAt = 0;
+  private heardAt = 0;
+  /** Seconds the wallet's clock is ahead of ours, from its last answer. */
+  private walletAhead = 0;
   private readonly secretBytes: Uint8Array;
   private readonly convKey: Uint8Array;
   private readonly clientPubkey: string;
@@ -92,69 +180,132 @@ export class NwcClient {
     return new NwcClient(parseNwcUri(uri), opts);
   }
 
-  get walletPubkey(): string {
-    return this.parsed.walletPubkey;
+  /** The open connection, or the one being opened. Everybody who asks meanwhile gets
+   *  the same one: a second socket would be nobody's to close. */
+  private getRelay(): Promise<Relay> {
+    if (this.relay?.connected) return Promise.resolve(this.relay);
+    this.connecting ??= this.open().finally(() => {
+      this.connecting = null;
+    });
+    return this.connecting;
   }
 
-  private async getRelay(): Promise<Relay> {
-    if (this.relay && this.relay.connected) return this.relay;
-    this.relay = await Relay.connect(this.parsed.relayUrl);
-    // Hook the close handler so the owner (walletManager) can mark the wallet
-    // offline as soon as the relay drops, instead of only on the next failed call.
-    if (this.opts.onClose) {
-      this.relay.onclose = this.opts.onClose;
+  private async open(): Promise<Relay> {
+    let relay: Relay | undefined;
+    if (!this.closed) {
+      try {
+        relay = await Relay.connect(this.parsed.relayUrl, {
+          timeout: RECONNECT.CONNECT_TIMEOUT,
+        });
+      } catch {
+        /* the library rejects with a bare string; said in our words below */
+      }
     }
-    return this.relay;
+    if (this.closed) {
+      relay?.close();
+      throw new NwcError("The wallet connection was closed.", "not-sent");
+    }
+    if (!relay) {
+      this.wentDown();
+      throw new NwcError("Couldn't reach your wallet's relay.", "not-sent");
+    }
+
+    // A publish may only fail because the relay said no or the socket closed. A relay
+    // that is slow to confirm has the request all the same.
+    relay.publishTimeout = 2 * PAY_TTL_S * 1000;
+    relay.onclose = () => {
+      if (this.relay !== relay) return;
+      this.relay = null;
+      if (Date.now() - this.openedAt > RECONNECT.STABLE_AFTER) this.attempts = 0;
+      this.wentDown();
+    };
+    this.relay = relay;
+    this.openedAt = this.heardAt = Date.now();
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    // Not awaited: it needs the connection this call is about to hand out.
+    this.listen().catch(() => {});
+    if (this.down) {
+      this.down = false;
+      this.opts.onRestored?.();
+    }
+    return relay;
   }
 
-  /** Read the 13194 info event once to negotiate encryption + list capabilities. */
-  async getInfo(): Promise<NwcInfo> {
-    if (this.info) return this.info;
-    const relay = await this.getRelay();
-    const infoEvent = await new Promise<NostrToolsEvent | null>((resolve) => {
+  /** Tell the owner, once, and get a connection that is being kept back by itself. */
+  private wentDown(): void {
+    if (!this.down) {
+      this.down = true;
+      this.opts.onClose?.();
+    }
+    if (!this.onNotification || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.getRelay().catch(() => {}); // a failure comes through here again
+    }, computeBackoff(this.attempts++));
+  }
+
+  /** Read the 13194 info event: encryption, methods, notifications. Resolves to
+   *  whether the relay answered at all. */
+  private readInfo(relay: Relay): Promise<boolean> {
+    return new Promise((resolve) => {
       let settled = false;
       let sub: { close: () => void } | undefined;
-      const finish = (v: NostrToolsEvent | null) => {
+      const finish = (answered: boolean, event?: NostrToolsEvent) => {
         if (settled) return;
         settled = true;
-        try {
-          sub?.close();
-        } catch {
-          /* noop */
+        clearTimeout(timer);
+        sub?.close();
+        if (answered) this.heardAt = Date.now();
+        if (event) {
+          const tag = (name: string) =>
+            event.tags.find((t) => t[0] === name)?.[1] ?? "";
+          this.info = {
+            // No `encryption` tag means nip04 only (NIP-47).
+            encryption: tag("encryption").includes("nip44_v2") ? "nip44_v2" : "nip04",
+            methods: event.content.split(/\s+/).filter(Boolean),
+            notifications: tag("notifications").split(/\s+/).filter(Boolean),
+          };
+        } else if (answered) {
+          this.info ??= NO_INFO;
         }
-        resolve(v);
+        resolve(answered);
       };
+      const timer = setTimeout(() => finish(false), INFO_TIMEOUT_MS);
       sub = relay.subscribe(
         [{ kinds: [13194], authors: [this.parsed.walletPubkey], limit: 1 }],
-        { onevent: (evt) => finish(evt), oneose: () => finish(null) },
+        {
+          onevent: (evt) => finish(true, evt),
+          oneose: () => finish(true),
+          onclose: () => finish(false),
+          // The library makes up an EOSE after a while. That one is no answer.
+          eoseTimeout: 2 * INFO_TIMEOUT_MS,
+        },
       );
-      setTimeout(() => finish(null), INFO_TIMEOUT_MS);
     });
+  }
 
-    let encryption: EncryptionMode = "nip44_v2";
-    let methods: string[] = [];
-    let notifications: string[] = [];
-    if (infoEvent) {
-      const encTag =
-        infoEvent.tags.find((t) => t[0] === "encryption")?.[1] ?? "";
-      // Prefer nip44_v2; fall back to nip04 only when nip44 isn't advertised
-      // (absent tag ⇒ nip04 per NIP-47).
-      if (encTag.includes("nip44_v2")) encryption = "nip44_v2";
-      else encryption = "nip04";
-      methods = infoEvent.content.split(/\s+/).filter(Boolean);
-      const notifTag =
-        infoEvent.tags.find((t) => t[0] === "notifications")?.[1] ?? "";
-      notifications = notifTag.split(/\s+/).filter(Boolean);
-    }
-    // No info event found on this relay ⇒ assume nip44_v2 (modern default).
-    this.info = { encryption, methods, notifications };
-    nwcLog.info("info", {
-      foundEvent: !!infoEvent,
-      encryption: this.info.encryption,
-      methods: this.info.methods,
-      notifications: this.info.notifications,
+  /** A connection that answers, and what the wallet supports. */
+  private ready(): Promise<Ready> {
+    this.preparing ??= this.prepare().finally(() => {
+      this.preparing = null;
     });
-    return this.info;
+    return this.preparing;
+  }
+
+  private async prepare(): Promise<Ready> {
+    let relay = await this.getRelay();
+    const quiet = Date.now() - this.heardAt > QUIET_MS;
+    if ((quiet || !this.info) && !(await this.readInfo(relay)) && quiet) {
+      // The socket died without telling us (the computer slept, the network
+      // changed), and a payment sent into it would end as "maybe paid". Nothing was
+      // sent yet, so a new connection costs nothing.
+      if (this.relay === relay) this.relay = null;
+      relay.close();
+      relay = await this.getRelay();
+      if (!this.info) await this.readInfo(relay);
+    }
+    return { relay, info: this.info ?? NO_INFO };
   }
 
   private encrypt(plaintext: string, mode: EncryptionMode): string {
@@ -169,108 +320,115 @@ export class NwcClient {
       : nip44.v2.decrypt(payload, this.convKey);
   }
 
-  /** Send an NWC request and await the matching 23195 response (correlated by `e` tag). */
-  async call<T = unknown>(
+  /** Send an NWC request and await the matching 23195 response (correlated by `e` tag).
+   *  Rejects with an `NwcError`. */
+  private async call<T extends object>(
     method: string,
     params: Record<string, unknown> = {},
   ): Promise<T> {
-    const info = await this.getInfo();
-    const relay = await this.getRelay();
-    const mode = info.encryption;
+    const { relay, info } = await this.ready();
+    // Nothing can close the socket between here and the publish below.
+    if (!relay.connected) throw new NwcError(LOST, "not-sent");
 
+    const pays = method === "pay_invoice";
+    const mode = info.encryption;
+    const now = Math.floor(Date.now() / 1000);
     const tags: string[][] = [["p", this.parsed.walletPubkey]];
     if (mode === "nip44_v2") tags.push(["encryption", "nip44_v2"]);
-    const reqEvent = finalizeEvent(
+    let openUntil: number | undefined;
+    if (pays) {
+      // On a computer whose clock is behind, our "in 90 seconds" is over already.
+      const walletNow = now + Math.max(0, this.walletAhead);
+      tags.push(["expiration", String(walletNow + PAY_TTL_S)]);
+      // A wallet whose clock is behind ours takes it for that much longer.
+      const behind = Math.max(0, -this.walletAhead);
+      openUntil = Date.now() + (PAY_TTL_S + PAY_GRACE_S + behind) * 1000;
+    }
+    const request = finalizeEvent(
       {
         kind: 23194,
-        created_at: Math.floor(Date.now() / 1000),
+        created_at: now,
         tags,
         content: this.encrypt(JSON.stringify({ method, params }), mode),
       },
       this.secretBytes,
     );
-    nwcLog.info("call", { method, params, reqId: reqEvent.id.slice(0, 12) });
 
-    // Single-promise pattern: the subscription, the timeout AND the publish failure
-    // path all funnel through `finish` so the promise is always settled and the timer
-    // is always cleared. Otherwise a publish rejection orphans the promise and the
-    // 30s timeout later fires `reject` on it (unhandled-rejection bug).
+    // The answer, the timeout, a closed socket and a refused publish all end here,
+    // so the promise always settles, once, and leaves nothing running.
     return new Promise<T>((resolve, reject) => {
       let settled = false;
       let sub: { close: () => void } | undefined;
-      let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (run: () => void) => {
         if (settled) return;
         settled = true;
-        try {
-          sub?.close();
-        } catch {
-          /* noop */
-        }
-        if (timer !== undefined) clearTimeout(timer);
+        clearTimeout(timer);
+        sub?.close();
         run();
       };
+      const fail = (message: string, outcome: NwcOutcome, code?: string) =>
+        finish(() => {
+          nwcLog.warn("call failed", { method, outcome, code });
+          reject(new NwcError(message, outcome, code, code ? undefined : openUntil));
+        });
+
+      const timer = setTimeout(
+        () => fail("Your wallet did not answer in time.", "unknown"),
+        pays ? (PAY_TTL_S + PAY_GRACE_S) * 1000 : CALL_TIMEOUT_MS,
+      );
       sub = relay.subscribe(
         [
           {
             kinds: [23195],
             authors: [this.parsed.walletPubkey],
-            "#e": [reqEvent.id],
+            "#e": [request.id],
           },
         ],
         {
           onevent: (evt) => {
+            this.heardAt = Date.now();
+            this.walletAhead = evt.created_at - Math.floor(this.heardAt / 1000);
+            let answer: {
+              result?: T | null;
+              error?: { code?: string; message?: string } | null;
+            };
             try {
-              const parsed = JSON.parse(this.decrypt(evt.content, mode)) as {
-                result?: T;
-                error?: { code?: string; message?: string };
-              };
-              if (parsed.error) {
-                nwcLog.warn("call error", { method, error: parsed.error });
-                finish(() =>
-                  reject(
-                    new Error(
-                      parsed.error?.message ||
-                        parsed.error?.code ||
-                        "Wallet error",
-                    ),
-                  ),
-                );
-              } else {
-                nwcLog.info("call ok", { method, result: parsed.result });
-                finish(() => resolve(parsed.result as T));
-              }
-            } catch (e) {
-              finish(() =>
-                reject(
-                  e instanceof Error
-                    ? e
-                    : new Error("Failed to decode wallet response"),
-                ),
+              answer = JSON.parse(this.decrypt(evt.content, mode));
+            } catch {
+              answer = {};
+            }
+            const { result, error } = answer;
+            if (error) {
+              const code = brief(error.code || "OTHER");
+              fail(
+                brief(error.message || code),
+                REFUSED.has(code) ? "refused" : "unknown",
+                code,
               );
+            } else if (result && typeof result === "object") {
+              nwcLog.info("call ok", { method });
+              finish(() => resolve(result));
+            } else {
+              fail("Your wallet's answer could not be read.", "unknown");
             }
           },
+          onclose: () => fail(LOST, "unknown"),
         },
       );
-      timer = setTimeout(() => {
-        nwcLog.warn("call timeout", { method });
-        finish(() => reject(new Error("Wallet did not respond in time.")));
-      }, CALL_TIMEOUT_MS);
-      // Funnel publish errors through `finish` so the promise always settles and
-      // the caller's `await` rejects fast (no 30s "buffering" on a dead relay).
-      relay.publish(reqEvent).catch((e) => {
-        nwcLog.warn("publish fail", {
-          method,
-          err: e instanceof Error ? e.message : String(e),
-        });
-        finish(() =>
-          reject(
-            e instanceof Error
-              ? e
-              : new Error("Failed to send request to wallet"),
-          ),
-        );
-      });
+      relay.publish(request).then(
+        () => {
+          this.heardAt = Date.now();
+        },
+        (e) => {
+          // Still connected: the relay itself turned the request down.
+          if (relay.connected) {
+            const reason = e instanceof Error ? e.message : e;
+            fail(`Your wallet's relay refused the request: ${brief(reason)}`, "not-sent");
+          } else {
+            fail(LOST, "unknown");
+          }
+        },
+      );
     });
   }
 
@@ -278,62 +436,82 @@ export class NwcClient {
     return this.call<{ balance: number }>("get_balance");
   }
 
-  getWalletInfo(): Promise<{ alias?: string; methods?: string[] }> {
-    return this.call<{ alias?: string; methods?: string[] }>("get_info");
-  }
-
+  /** Resolves only when the wallet says it paid. See `NwcOutcome` for the rest. */
   payInvoice(
     invoice: string,
     amountMsat?: number,
-  ): Promise<{ preimage: string; fees_paid?: number }> {
+  ): Promise<{ preimage?: string; fees_paid?: number }> {
     const params: Record<string, unknown> = { invoice };
     if (amountMsat !== undefined) params.amount = amountMsat;
-    return this.call<{ preimage: string; fees_paid?: number }>(
-      "pay_invoice",
-      params,
-    );
+    return this.call<{ preimage?: string; fees_paid?: number }>("pay_invoice", params);
   }
 
   /**
-   * Subscribe to NWC push notifications (kind 23197 nip44_v2, 23196 nip04 legacy).
-   * No-op if the wallet's info event doesn't advertise any. Idempotent — calling
-   * again replaces the previous subscription.
+   * Ask the wallet what became of an invoice it was told to pay. `not-found` is not
+   * "not paid": some wallets only keep a record of invoices they issued themselves.
+   */
+  async lookupInvoice(invoice: string): Promise<InvoiceState> {
+    const { methods } = (await this.ready()).info;
+    if (methods.length > 0 && !methods.includes("lookup_invoice")) {
+      throw new NwcError("Your wallet can't look up payments.", "not-sent", "NOT_IMPLEMENTED");
+    }
+    try {
+      const found = await this.call<{
+        type?: string;
+        state?: string;
+        preimage?: string;
+        settled_at?: number;
+      }>("lookup_invoice", { invoice });
+      if (
+        found.state === "settled" ||
+        found.settled_at ||
+        // The wallet knows the preimage of its own invoices from the start. Only for
+        // a payment it made does it prove anything.
+        (found.type === "outgoing" && found.preimage)
+      ) {
+        return "paid";
+      }
+      return found.state === "failed" || found.state === "expired" ? "failed" : "pending";
+    } catch (e) {
+      if (e instanceof NwcError && e.code === "NOT_FOUND") return "not-found";
+      throw e;
+    }
+  }
+
+  /**
+   * Receive the wallet's push notifications (kind 23197 nip44_v2, 23196 nip04 legacy),
+   * if it sends any. From here on the client keeps itself connected: a relay that drops
+   * is dialed again until `close()`, and the subscription comes back with it.
    */
   async startNotifications(
     onNotification: (notif: WalletNotification) => void,
   ): Promise<void> {
-    const info = await this.getInfo();
-    if (info.notifications.length === 0) {
-      nwcLog.info("notifications skipped", { reason: "wallet advertises none" });
-      return;
-    }
-    const relay = await this.getRelay();
-    const notifKind = info.encryption === "nip44_v2" ? 23197 : 23196;
-    try {
-      this.notifSub?.close();
-    } catch {
-      /* noop */
-    }
-    nwcLog.info("notifications subscribed", {
-      kind: notifKind,
-      types: info.notifications,
-    });
-    this.notifSub = relay.subscribe(
+    this.onNotification = onNotification;
+    await this.listen();
+  }
+
+  private async listen(): Promise<void> {
+    if (!this.onNotification) return;
+    const { relay, info } = await this.ready();
+    if (info.notifications.length === 0 || this.listeningOn === relay) return;
+    this.listeningOn = relay;
+    relay.subscribe(
       [
         {
-          kinds: [notifKind],
+          kinds: [info.encryption === "nip44_v2" ? 23197 : 23196],
           authors: [this.parsed.walletPubkey],
           "#p": [this.clientPubkey],
+          // Some relays keep these. Old ones are not news.
+          limit: 1,
         },
       ],
       {
         onevent: (evt) => {
+          this.heardAt = Date.now();
           try {
-            const parsed = JSON.parse(
-              this.decrypt(evt.content, info.encryption),
-            ) as WalletNotification;
-            nwcLog.info("notification", { type: parsed.notification_type });
-            onNotification(parsed);
+            this.onNotification?.(
+              JSON.parse(this.decrypt(evt.content, info.encryption)),
+            );
           } catch {
             /* malformed notification — ignore */
           }
@@ -342,27 +520,14 @@ export class NwcClient {
     );
   }
 
+  /** Close for good. Requests still waiting for an answer end as `unknown`. */
   close(): void {
-    try {
-      this.notifSub?.close();
-    } catch {
-      /* noop */
-    }
-    this.notifSub = null;
-    if (this.relay) {
-      // Null the handler BEFORE closing so an intentional close doesn't trip the
-      // onClose hook (which would falsely mark the wallet as offline).
-      try {
-        this.relay.onclose = null;
-      } catch {
-        /* noop */
-      }
-      try {
-        this.relay.close();
-      } catch {
-        /* noop */
-      }
-    }
+    this.closed = true;
+    this.onNotification = null;
+    clearTimeout(this.retryTimer);
+    const relay = this.relay;
+    // Forgotten before it closes, so its close handler tells nobody.
     this.relay = null;
+    relay?.close();
   }
 }

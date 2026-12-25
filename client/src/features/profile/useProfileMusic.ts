@@ -35,6 +35,7 @@ export function useProfileMusic(pubkey: string) {
         },
       ],
       relayUrls: PROFILE_RELAYS,
+      priority: "view",
       onEOSE: () => {
         setLoading(false);
         fetchedRef.current = pubkey;

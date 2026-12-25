@@ -71,8 +71,9 @@ Implementation notes:
   clips. Docs indexed before the field existed have no attribute and still
   match the `NOT` clause (verified on Meilisearch 1.6), so a deploy does not
   blank browse/search; already-indexed clips are purged by
-  `POST /music/rebuild-counts` (admin), which also resets genre/tag counts to
-  listed-only.
+  the index rebuild, which also resets genre/tag counts to listed-only. The
+  backend runs it at every start; `node dist/scripts/rebuildMusicIndex.js`
+  (`pnpm music:rebuild-index` in development) runs it by hand, on the host only.
 - **Postgres surfaces** (trending computer, `getListedSpaceMusic`,
   `fetchPublicCatalogByPubkey`) add `NOT (tags @> '[["catalog","none"]]'::jsonb)`;
   the relay's GIN index on `tags` covers it. No relay column.

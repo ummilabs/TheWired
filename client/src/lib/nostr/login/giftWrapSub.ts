@@ -4,7 +4,7 @@ import { EVENT_KINDS } from "../../../types/nostr";
 import { saveUserState, getUserState } from "../../db/userStateStore";
 import { BOOTSTRAP_RELAYS } from "../constants";
 import { startGiftWrapReconciliation } from "../../../features/dm/dmSync";
-import { loginState } from "./state";
+import { startListener } from "./state";
 
 // The gift-wrap (kind:1059) inbox subscription opened at login.
 
@@ -36,6 +36,7 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   subscriptionManager.subscribe({
     filters: [giftWrapFilter],
     relayUrls: giftWrapRelayUrls,
+    priority: "alert",
     // Persist the watermark only once the backlog actually arrived: advancing
     // it before EOSE silently narrowed the next window after a failed sync.
     onEOSE: () => {
@@ -45,9 +46,8 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   });
   // NIP-77: reconcile the inbox by event id on relays that speak it
   // (docs/DM_WIRE_CONTRACT.md §7.5); the since-window sub above is the fallback.
-  loginState.cleanupGiftWrapReconciliation?.();
-  loginState.cleanupGiftWrapReconciliation = startGiftWrapReconciliation(pubkey, () => {
+  startListener("giftWraps", () => startGiftWrapReconciliation(pubkey, () => {
     const dm = store.getState().identity.dmRelayList;
     return dm.length > 0 ? [...new Set([...dm, ...BOOTSTRAP_RELAYS])] : [...BOOTSTRAP_RELAYS];
-  });
+  }));
 }
