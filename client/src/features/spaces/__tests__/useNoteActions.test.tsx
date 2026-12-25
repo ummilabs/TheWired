@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { renderHook, act } from "@testing-library/react";
+import { render, renderHook, act } from "@testing-library/react";
 import { Provider } from "react-redux";
 import type { ReactNode } from "react";
 import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
@@ -17,6 +17,7 @@ import { relayManager } from "@/lib/nostr/relayManager";
 import { login } from "@/store/slices/identitySlice";
 import { setSpaces, setActiveSpace } from "@/store/slices/spacesSlice";
 import { addReaction, selectReactionCount } from "@/store/slices/reactionsSlice";
+import { NoteActionBar } from "../notes/NoteActionBar";
 import { useNoteActions } from "../useNoteActions";
 import { useProfileNoteActions } from "@/features/profile/useProfileNoteActions";
 
@@ -100,5 +101,41 @@ describe("useProfileNoteActions.like (profile / thread / embeds)", () => {
     await act(() => result.current.like());
     expect(published()[1].kind).toBe(5);
     expect(published()[1].tags).toEqual([["e", "signed"], ["k", "7"]]);
+  });
+});
+
+describe("a repost is for public notes", () => {
+  const inSpace: NostrEvent = { ...note, tags: [["h", "space-1"]] };
+
+  beforeEach(() => {
+    store.dispatch(setSpaces([space]));
+    store.dispatch(setActiveSpace("space-1"));
+  });
+
+  it("a public note can be reposted, in the feed of a space too", async () => {
+    const { result } = renderHook(() => [useNoteActions(note), useProfileNoteActions(note)], { wrapper });
+    await act(() => result.current[0].repost!());
+    await act(() => result.current[1].repost!());
+    expect(published().map((e) => e.kind)).toEqual([6, 6]);
+    expect(mockSignAndPublish.mock.calls.map((c) => c[1])).toEqual([[HOST], undefined]);
+  });
+
+  it("a message of the space cannot, and shows no button for it", () => {
+    const { result } = renderHook(() => [useNoteActions(inSpace), useProfileNoteActions(inSpace)], { wrapper });
+    expect(result.current.map((actions) => actions.repost)).toEqual([undefined, undefined]);
+
+    const bar = (onRepost?: () => void) =>
+      render(
+        <NoteActionBar
+          engagement={{ replyCount: 0, reactionCount: 0, repostCount: 0, quoteCount: 0, liked: false, reposted: false }}
+          canInteract
+          canWrite
+          onReply={() => {}}
+          onRepost={onRepost}
+          onLike={() => {}}
+          onQuote={() => {}}
+        />,
+      ).container.querySelectorAll("button").length;
+    expect(bar(undefined)).toBe(bar(() => {}) - 1);
   });
 });

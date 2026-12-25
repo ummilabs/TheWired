@@ -1,9 +1,10 @@
 import { nanoid } from "nanoid";
-import type { NostrFilter } from "../../types/nostr";
+import type { NostrEvent, NostrFilter } from "../../types/nostr";
 import { relayManager, isIndexerSafe, INDEXER_URL_SET } from "./relayManager";
 import { normalizeRelayUrl } from "./relayUrl";
 import { processIncomingEvent } from "./eventPipeline";
 import { SUBSCRIPTION } from "./constants";
+import type { SubClass } from "./subClass";
 import { createLogger } from "../debug/logger";
 
 const log = createLogger("sub");
@@ -26,6 +27,9 @@ export interface EoseInfo {
    *  timeout means every relay that got the request answered (the ones that
    *  never got it were down). Absent when `sentTo` is. */
   silent?: number;
+  /** How far back the relays have answered: older than this, one of them may
+   *  have more. Absent when nothing came. */
+  reached?: number;
 }
 
 /** Backstop for the all-EOSE wait: if some relay never EOSEs (was stripped by
@@ -51,6 +55,8 @@ interface ManagedSubscription {
   createdAt: number;
   /** Most recent event created_at we've seen on this sub */
   latestEventAt: number;
+  /** Up to EOSE: how many events each relay sent, and how old the oldest is. */
+  answers: Map<string, { count: number; oldest: number }>;
   /** Backstop timer to fire onEOSE if the all-relays-EOSE quorum never resolves. */
   eoseTimer: ReturnType<typeof setTimeout> | null;
   /** Whether onEOSE has already been invoked (idempotent). */
@@ -60,25 +66,47 @@ interface ManagedSubscription {
   eventCount: number;
 }
 
+/** A relay that sent less than it was asked for has nothing older. Of the
+ *  others, the one that got least far counts, so what a single relay says never
+ *  stands for the rest. */
+function reachedBy({ answers, filters }: ManagedSubscription): number | undefined {
+  const all = [...answers.values()];
+  if (all.length === 0) return undefined;
+  const limit = Math.min(...filters.map((f) => f.limit ?? Infinity));
+  const cutShort = all.filter((a) => a.count >= limit);
+  return cutShort.length > 0 ? Math.max(...cutShort.map((a) => a.oldest)) : Math.min(...all.map((a) => a.oldest));
+}
+
 class SubscriptionManagerImpl {
   private subscriptions = new Map<string, ManagedSubscription>();
 
   subscribe(opts: {
     filters: NostrFilter[];
     relayUrls?: string[];
+    /** Without `relayUrls`: ask the person's own relays, those that connect
+     *  later included (see relayManager.getOwnReadRelays). */
+    ownRelays?: boolean;
+    /** A relay has answered the REQ, with everything it sent for it. Again after
+     *  a reconnect, when the REQ goes out again. */
+    onAnswer?: (relayUrl: string, events: NostrEvent[]) => void;
+    /** Something was published since the relay answered. */
+    onLive?: (relayUrl: string, event: NostrEvent) => void;
     onEOSE?: (info: EoseInfo) => void;
     /** EOSE backstop timeout (ms). Defaults to EOSE_TIMEOUT_MS; pagination passes
      *  a longer value so a slow relay doesn't falsely report "done". */
     timeoutMs?: number;
-    /** A request the user is waiting on (see SubscribeOptions.priority). */
-    priority?: boolean;
+    /** Who gets a slot first on a full relay (see SubClass). */
+    priority?: SubClass;
   }): string {
     const id = nanoid(SUBSCRIPTION.MAX_SUB_ID_LENGTH);
     // Normalize so the EOSE quorum keys match relayManager's connection keys —
     // EOSE callbacks deliver the normalized URL, so an unnormalized caller URL
     // (e.g. a host relay with a trailing slash) would otherwise never count.
+    const own = !opts.relayUrls && opts.ownRelays;
     const requestedUrls = (
-      opts.relayUrls ?? relayManager.getReadRelays().map((c) => c.url)
+      own
+        ? relayManager.getOwnReadRelays().filter((u) => relayManager.isConnected(u))
+        : (opts.relayUrls ?? relayManager.getReadRelays().map((c) => c.url))
     ).map((u) => normalizeRelayUrl(u) ?? u);
 
     // Mirror relayManager's indexer strip: if the filters aren't all in indexer
@@ -111,7 +139,7 @@ class SubscriptionManagerImpl {
           : delivery
             ? (delivery.sentUrls ?? []).filter((u) => sub.eoseReceived.get(u) !== true).length
             : undefined;
-      sub.onEOSE?.({ reason, sentTo, silent });
+      sub.onEOSE?.({ reason, sentTo, silent, reached: reachedBy(sub) });
     };
 
     const sub: ManagedSubscription = {
@@ -124,6 +152,7 @@ class SubscriptionManagerImpl {
       isActive: true,
       createdAt: Date.now(),
       latestEventAt: 0,
+      answers: new Map(),
       eoseTimer: null,
       eoseFired: false,
       eventCount: 0,
@@ -148,19 +177,27 @@ class SubscriptionManagerImpl {
     // does its own strip). The tracking map only governs the EOSE quorum.
     sub.relaySubId = relayManager.subscribe({
       filters: opts.filters,
-      relayUrls: requestedUrls,
+      relayUrls: own ? undefined : requestedUrls,
+      own,
       priority: opts.priority,
-      onEvent: (event, relayUrl) => {
+      onEvent: (event, relayUrl, live) => {
         if (!sub.isActive) return;
         sub.eventCount++;
         // Track latest event time for reconnect `since`
         if (event.created_at > sub.latestEventAt) {
           sub.latestEventAt = event.created_at;
         }
+        // Not validated yet, so the time could be anything
+        if (!sub.eoseFired && Number.isSafeInteger(event.created_at)) {
+          const { count, oldest } = sub.answers.get(relayUrl) ?? { count: 0, oldest: Infinity };
+          sub.answers.set(relayUrl, { count: count + 1, oldest: Math.min(oldest, event.created_at) });
+        }
         processIncomingEvent(event, relayUrl);
+        if (live) opts.onLive?.(relayUrl, event);
       },
-      onEOSE: (_subId, relayUrl) => {
+      onEOSE: (_subId, relayUrl, answer) => {
         if (!sub.isActive) return;
+        if (answer) opts.onAnswer?.(relayUrl, answer);
         // Untracked (indexer) relays don't count — guard so a forwarded sub
         // doesn't accidentally flip the quorum.
         if (!sub.eoseReceived.has(relayUrl)) return;
@@ -189,7 +226,8 @@ class SubscriptionManagerImpl {
     filters: NostrFilter[];
     relayUrls?: string[];
     timeoutMs?: number;
-    priority?: boolean;
+    priority?: SubClass;
+    onAnswer?: (relayUrl: string, events: NostrEvent[]) => void;
   }): Promise<EoseInfo> {
     return new Promise((resolve) => {
       // onEOSE can run before subscribe() has returned the id (a relay that
@@ -201,6 +239,7 @@ class SubscriptionManagerImpl {
         relayUrls: opts.relayUrls,
         timeoutMs: opts.timeoutMs,
         priority: opts.priority,
+        onAnswer: opts.onAnswer,
         onEOSE: (info) => {
           done = true;
           if (subId) this.close(subId);

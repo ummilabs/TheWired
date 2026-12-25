@@ -24,6 +24,7 @@
  * SDK into a bundle chunk by itself.
  */
 import type { Track } from "livekit-client";
+import { voiceIdentityPubkey } from "@ishtarservices/core";
 import { createLogger } from "../debug/logger";
 import {
   getParticipantAudio,
@@ -35,8 +36,9 @@ const log = createLogger("call");
 
 interface Attached {
   el: HTMLAudioElement;
-  /** Publishing participant (pubkey) — null for tracks attached without one. */
-  identity: string | null;
+  /** The person publishing it, whichever device from: volume and mute are set
+   *  per person. Null for tracks attached without a participant. */
+  pubkey: string | null;
   /** When we last called `play()` on a paused element (0 = never). */
   lastResumeAt: number;
 }
@@ -67,7 +69,7 @@ export function setRemoteAudioBlockedHandler(fn: (() => void) | null): void {
 const RESUME_RETRY_MS = 1000;
 
 function applyState(entry: Attached): void {
-  const p = entry.identity ? getParticipantAudio(entry.identity) : DEFAULT_PARTICIPANT_AUDIO;
+  const p = entry.pubkey ? getParticipantAudio(entry.pubkey) : DEFAULT_PARTICIPANT_AUDIO;
   const muted = outputMuted || p.muted;
   // Assign only on a real difference: `volumechange` re-enters here, and a
   // platform that ignores `volume` (iOS) must not turn that into a loop.
@@ -115,7 +117,7 @@ function watchElement(track: Track, entry: Attached): void {
 
 subscribeParticipantAudio((pubkey) => {
   for (const entry of attached.values()) {
-    if (entry.identity === pubkey) applyState(entry);
+    if (entry.pubkey === pubkey) applyState(entry);
   }
 });
 
@@ -135,7 +137,7 @@ export function attachRemoteAudio(track: Track, identity?: string): void {
   // Keep the element in the DOM — some WebViews won't play detached elements.
   el.style.display = "none";
   document.body.appendChild(el);
-  const entry: Attached = { el, identity: identity ?? null, lastResumeAt: 0 };
+  const entry: Attached = { el, pubkey: identity ? voiceIdentityPubkey(identity) : null, lastResumeAt: 0 };
   applyState(entry);
   attached.set(track, entry);
   watchElement(track, entry);
@@ -214,8 +216,8 @@ export function attachedRemoteAudioCount(): number {
 
 /** Playback state of every attached element (`wiredDebug.calls()`). */
 export function remoteAudioDiagnostics(): Array<Record<string, unknown>> {
-  return [...attached.values()].map(({ el, identity }) => ({
-    participant: identity ? identity.slice(0, 8) : "(unknown)",
+  return [...attached.values()].map(({ el, pubkey }) => ({
+    participant: pubkey ? pubkey.slice(0, 8) : "(unknown)",
     paused: el.paused,
     muted: el.muted,
     volume: el.volume,
@@ -223,11 +225,11 @@ export function remoteAudioDiagnostics(): Array<Record<string, unknown>> {
   }));
 }
 
-/** Elements attached for a participant (diagnostics + tests). */
-export function attachedElementsFor(identity: string): HTMLAudioElement[] {
+/** Elements attached for a person (diagnostics + tests). */
+export function attachedElementsFor(pubkey: string): HTMLAudioElement[] {
   const out: HTMLAudioElement[] = [];
   for (const entry of attached.values()) {
-    if (entry.identity === identity) out.push(entry.el);
+    if (entry.pubkey === pubkey) out.push(entry.el);
   }
   return out;
 }

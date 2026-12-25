@@ -136,6 +136,20 @@ describe("CreateChannelModal", () => {
     expect(h.createChannel).toHaveBeenCalledWith(expect.objectContaining({ type: "media", label: "#gallery" }));
   });
 
+  it("offers 'temporary' for call rooms only, and sends it", async () => {
+    const onClose = vi.fn();
+    renderWithProviders(<CreateChannelModal open onClose={onClose} spaceId="s" />);
+    expect(screen.queryByLabelText("Temporary channel")).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /^Voice/ }));
+    fireEvent.click(screen.getByLabelText("Temporary channel"));
+    fireEvent.change(screen.getByLabelText(/Channel Name/), { target: { value: "Pop up" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Channel" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(h.createChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ type: "voice", label: "#pop-up", temporary: true }),
+    );
+  });
+
   it("starts fresh every time it opens", () => {
     const { rerender } = renderWithProviders(<CreateChannelModal open onClose={() => {}} spaceId="s" />);
     fireEvent.change(screen.getByLabelText(/Channel Name/), { target: { value: "draft" } });

@@ -2,9 +2,11 @@ mod app_update;
 mod background;
 mod build_target;
 mod cloudflared;
+mod dropped_files;
 #[cfg(test)]
 mod ipc_acl_tests;
 mod keystore;
+mod links;
 mod llm;
 #[cfg(not(dev))]
 mod localhost;
@@ -16,6 +18,7 @@ mod relay;
 mod tunnel;
 #[cfg(test)]
 mod version_parity_tests;
+mod window_state;
 
 /// Top-level navigation guard for the privileged webview.
 ///
@@ -192,13 +195,14 @@ pub fn run() {
 
     // Starting the app while it is already running (its window may be closed
     // to the background) brings that window back instead of starting a second
-    // copy. Must be the first plugin: it ends a second copy before anything
-    // else is set up. Built apps only, where the fixed asset port already
-    // rules out two copies; `tauri dev` instances stay independent.
+    // copy, and passes on the link the second one was started for. Must be the
+    // first plugin: it ends a second copy before anything else is set up.
+    // Built apps only, where the fixed asset port already rules out two
+    // copies; `tauri dev` instances stay independent.
     #[cfg(not(dev))]
     {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            background::show_main_window(app);
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            links::on_second_start(app, args);
         }));
     }
 
@@ -207,7 +211,12 @@ pub fn run() {
         .manage(tunnel::TunnelState::default())
         .manage(llm::LlmState::default())
         .manage(background::BackgroundState::default())
+        .manage(dropped_files::DroppedFiles::default())
+        .manage(window_state::WindowState::default())
+        .manage(links::WaitingLink::default())
+        .on_window_event(window_state::on_window_event)
         .on_window_event(background::on_window_event)
+        .on_window_event(dropped_files::on_window_event)
         .plugin(
             tauri::plugin::Builder::<tauri::Wry>::new("navigation-guard")
                 .on_navigation(move |_webview, url| {
@@ -221,7 +230,6 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_notification::init())
@@ -245,6 +253,10 @@ pub fn run() {
 
     let app = builder
         .setup(move |app| {
+            // First, so that nothing below can leave the app without a window.
+            window_state::restore(app.handle());
+            links::on_start(app.handle());
+
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -256,6 +268,11 @@ pub fn run() {
             // Tighten any secret files left at umask-default permissions by
             // older builds (permissions only; never touches contents).
             keystore::harden_on_startup();
+
+            // Versions up to 0.8.3 kept the cookies of the servers they talked to here.
+            if let Ok(dir) = tauri::Manager::path(app).app_cache_dir() {
+                let _ = std::fs::remove_file(dir.join(".cookies"));
+            }
 
             // An AI engine process left over from a previous run must not keep
             // holding memory.
@@ -324,6 +341,7 @@ pub fn run() {
             llm::llm_server_status,
             llm::llm_request,
             llm::llm_request_cancel,
+            llm::local::llm_local_request,
             os_notifications::os_notifications_trim,
             background::background_set_keep_running,
             background::background_set_live_session,
@@ -332,6 +350,8 @@ pub fn run() {
             app_update::app_update_check,
             app_update::app_update_install,
             build_target::app_build_target,
+            dropped_files::dropped_file_read,
+            links::link_take,
         ])
         .build(context)
         .expect("error while running tauri application");
@@ -347,9 +367,11 @@ pub fn run() {
 
     app.run(|app, event| {
         background::on_run_event(app, &event);
+        links::on_run_event(app, &event);
         // The managed AI engine is a child process: never leave it running
         // after the app has gone.
         if let tauri::RunEvent::Exit = event {
+            window_state::remember(app);
             llm::shutdown(app);
         }
     });

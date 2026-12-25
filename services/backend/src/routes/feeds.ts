@@ -1,17 +1,23 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { SEARCH_TYPE_KINDS, type SearchType } from "../lib/eventSearchDoc.js";
 import { feedService } from "../services/feedService.js";
 import { validate, limitParam, positiveInt } from "../lib/validation.js";
+import { MAX_CHIP_CHARS } from "../lib/musicSearchDoc.js";
+import { requirePubkey } from "../lib/authz.js";
 
+/** There is one window, the last day. A `period` some client still sends is
+ *  ignored, like any other parameter this route does not know. */
 const trendingQuery = z.object({
-  period: z.enum(["1h", "6h", "24h", "7d"]).optional(),
-  kind: z.coerce.number().int().optional(),
+  /** Notes, articles or media, as in GET /search. */
+  type: z.enum(Object.keys(SEARCH_TYPE_KINDS) as [SearchType, ...SearchType[]]).optional(),
+  kind: z.coerce.number().int().min(0).max(65_535).optional(),
   limit: limitParam(50, 200),
-  genre: z.string().optional(),
+  genre: z.string().max(MAX_CHIP_CHARS).optional(),
 });
 
 const personalizedQuery = z.object({
-  page: positiveInt().default(1),
+  page: positiveInt(1000).default(1),
   pageSize: positiveInt(100).default(20),
 });
 
@@ -20,18 +26,14 @@ export const feedsRoutes: FastifyPluginAsync = async (server) => {
     const query = validate(trendingQuery, request.query, reply);
     if (!query) return;
 
-    const results = await feedService.getTrending({
-      period: query.period ?? "24h",
-      kind: query.kind,
-      limit: query.limit,
-      genre: query.genre,
-    });
+    const kinds = query.type ? SEARCH_TYPE_KINDS[query.type] : query.kind === undefined ? undefined : [query.kind];
+    const results = await feedService.getTrending({ kinds, limit: query.limit, genre: query.genre });
     return { data: results };
   });
 
   server.get("/personalized", async (request, reply) => {
-    const pubkey = (request as any).pubkey;
-    if (!pubkey) return { error: "Unauthorized", code: "UNAUTHORIZED", statusCode: 401 };
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const query = validate(personalizedQuery, request.query, reply);
     if (!query) return;

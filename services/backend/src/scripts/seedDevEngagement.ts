@@ -1,36 +1,33 @@
 /**
- * Seed synthetic engagement so trending/discovery rails have something to rank
- * in a local dev stack.
+ * Invent some engagement for a local dev stack, so that trending and the order
+ * of spaces have something to rank.
  *
- * The trending computer scores zaps, reactions, plays and comments. A fresh dev
- * environment has none of those, so `/feeds/trending`, `/music/browse?sort=trending`
- * and `/music/tags/popular` come back empty — the server-side recency fallback
- * keeps them non-empty, but you still can't see *ranking* work. This fills in
- * plausible counters over content that already exists.
+ * A fresh dev database has posts and nobody who reacts to them: trending then
+ * shows the newest, which works but says nothing about the ranking. This adds a
+ * few test people the relay "has known" for a month, and what they did today
+ * with the newest posts: likes, comments and zaps as signed events in
+ * relay.events, plays in app.music_play_listeners. It also bumps the play,
+ * genre and hashtag counters in Redis.
  *
  * DEV ONLY. Refuses to run against NODE_ENV=production.
  *
- * Writes Redis counters (zap/play), the music tag/genre zsets, and — so the
- * per-space zap rollup has anything to roll up — synthetic kind:9735 receipts in
- * relay.events. Every synthetic row's id starts with {@link SEED_PREFIX}, so
- * `--clean` removes exactly what this script added and nothing else. Receipt ids
- * are deterministic, so a re-run refreshes the existing rows' created_at instead
- * of inserting duplicates — the rollup only counts receipts younger than 24h, and
- * receipts written by yesterday's run must not silently age out of it.
+ * The people are the same on every run and do the same things, so running it
+ * again only moves the dates to today, and `--clean` takes out exactly what
+ * they did and nothing else.
  *
  *   pnpm --filter @thewired/backend exec tsx --env-file=.env src/scripts/seedDevEngagement.ts
  *   pnpm --filter @thewired/backend exec tsx --env-file=.env src/scripts/seedDevEngagement.ts --clean
  */
 import { pathToFileURL } from "node:url";
-import { db } from "../db/connection.js";
+import { sha256 } from "@noble/hashes/sha256";
 import { sql } from "drizzle-orm";
+import { finalizeEvent, getPublicKey, type Event as NostrEvent } from "nostr-tools";
+import { db } from "../db/connection.js";
 import { getRedis } from "../lib/redis.js";
 import { discoveryService } from "../services/discoveryService.js";
-import { computeTrendingPeriod } from "../workers/trendingComputer.js";
+import { computeTrending } from "../workers/trendingComputer.js";
 import { computeProfileStats } from "../workers/profileStatsComputer.js";
 
-/** Every synthetic relay.events row this script writes carries this id prefix. */
-export const SEED_PREFIX = "deadseed";
 /** Events whose Redis counters this script has already bumped. */
 const SEED_APPLIED_KEY = "seed:engagement_applied";
 
@@ -65,52 +62,92 @@ function hashUnit(seed: string): number {
   return ((h >>> 0) % 10000) / 10000;
 }
 
-/**
- * Upsert one synthetic kind:9735 receipt per (deterministically) zapped space
- * event. The receipt id is derived from the target event id, so a re-run hits
- * the same rows — and must refresh created_at rather than DO NOTHING, because
- * rollupSpaceZaps only counts receipts younger than 24h: rows written by a
- * previous day's run would otherwise age out and a re-run would silently
- * leave the rollup empty while claiming it seeded receipts.
- */
-export async function seedSpaceZapReceipts(
-  spaceEvents: EventRow[],
-  nowSec: number,
-): Promise<{ inserted: number; refreshed: number }> {
-  let inserted = 0;
-  let refreshed = 0;
+interface TestPerson {
+  name: string;
+  sk: Uint8Array;
+  pubkey: string;
+}
 
-  for (const event of spaceEvents) {
-    const roll = hashUnit(`zap:${event.id}`);
-    if (roll >= 0.7) continue;
-    const sats = 21 + Math.floor(roll * 2000);
-    const request = JSON.stringify({ kind: 9734, tags: [["amount", String(sats * 1000)]] });
-    const id = (SEED_PREFIX + event.id).slice(0, 64).padEnd(64, "0");
+function testPerson(name: string): TestPerson {
+  const sk = sha256(new TextEncoder().encode(`the wired dev seed: ${name}`));
+  return { name, sk, pubkey: getPublicKey(sk) };
+}
 
-    // xmax = 0 iff the row was freshly inserted (a conflict-update stamps the
-    // old version's xmax) — this is what lets us count writes, not attempts.
-    const result = (await db.execute(sql`
-      INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags)
-      VALUES (
-        ${id}, ${event.pubkey}, ${nowSec - Math.floor(roll * 6 * 3600)}, 9735,
-        ${JSON.stringify([
-          ["e", event.id],
-          // HRP must encode the same amount (n = 100 msat units) or the
-          // rollup's bolt11 cross-check counts the receipt as unsettled.
-          ["bolt11", `lnbc${sats * 10}n1qqdevseed`],
-          ["description", request],
-        ])}::jsonb,
-        '', ${"0".repeat(128)}, ARRAY[${event.id}]::text[]
-      )
-      ON CONFLICT (id) DO UPDATE SET created_at = EXCLUDED.created_at
-      RETURNING (xmax = 0) AS inserted
-    `)) as unknown as Array<{ inserted: boolean }>;
+const PEOPLE = Array.from({ length: 12 }, (_, i) => testPerson(`Test fan ${i + 1}`));
+/** Signs the zap receipts, as a wallet service does. */
+const WALLET = testPerson("Test wallet");
+const EVERYBODY = [...PEOPLE, WALLET];
 
-    if (result[0]?.inserted) inserted++;
-    else if (result.length > 0) refreshed++;
+const pubkeyList = () => sql.join(EVERYBODY.map((p) => sql`${p.pubkey}`), sql`, `);
+
+/** What one person did with one post today. Nothing, for most of them. */
+function actsOn(person: TestPerson, post: EventRow, nowSec: number): NostrEvent[] {
+  const roll = (what: string) => hashUnit(`${what}:${person.name}:${post.id}`);
+  // Some posts are liked by nearly everybody, most by hardly anyone.
+  const popularity = hashUnit(post.id) ** 2;
+  const at = nowSec - Math.floor(roll("when") * 6 * 3600);
+  const d = post.tags.find((t) => t[0] === "d")?.[1];
+  const target = [["e", post.id], ["p", post.pubkey], ...(d === undefined ? [] : [["a", `${post.kind}:${post.pubkey}:${d}`]])];
+  const sign = (by: TestPerson, kind: number, tags: string[][], content = "") =>
+    finalizeEvent({ kind, created_at: at, tags, content }, by.sk);
+
+  const acts: NostrEvent[] = [];
+  if (roll("zap") < popularity / 2) {
+    const sats = 21 + Math.floor(roll("sats") ** 3 * 5000);
+    const request = sign(person, 9734, [...target, ["amount", String(sats * 1000)]]);
+    // The invoice states the same amount (n = 100 millisats) or it is no payment.
+    const invoice = `lnbc${sats * 10}n1qqdevseed`;
+    acts.push(sign(WALLET, 9735, [...target, ["bolt11", invoice], ["description", JSON.stringify(request)]]));
   }
+  // What is said in a space stays there: only the zaps count for one.
+  if (post.h_tag) return acts;
+  if (roll("like") < popularity) acts.push(sign(person, 7, target, "+"));
+  if (roll("comment") < popularity / 3) {
+    acts.push(sign(person, 1111, [["E", post.id], ["K", String(post.kind)], ...target], "Nice one"));
+  }
+  return acts;
+}
 
-  return { inserted, refreshed };
+/** Take out everything the test people did. */
+export async function removeSeeded(): Promise<void> {
+  // The rows of earlier versions of this script start with "deadseed".
+  await db.execute(sql`DELETE FROM relay.events WHERE pubkey IN (${pubkeyList()}) OR id LIKE 'deadseed%'`);
+  await db.execute(sql`DELETE FROM app.music_play_listeners WHERE pubkey IN (${pubkeyList()})`);
+}
+
+/** Replace whatever the test people did before. Returns how many acts and
+ *  plays there are now. */
+export async function seedEngagement(posts: EventRow[], nowSec: number): Promise<{ acts: number; plays: number }> {
+  await removeSeeded();
+
+  const month = 30 * 24 * 3600;
+  const hello = EVERYBODY.map((p) =>
+    finalizeEvent({ kind: 0, created_at: nowSec - month, tags: [], content: JSON.stringify({ name: p.name }) }, p.sk),
+  );
+  const acts = posts.flatMap((post) => PEOPLE.flatMap((person) => actsOn(person, post, nowSec)));
+  const values = (event: NostrEvent, name: string) => event.tags.filter((t) => t[0] === name).map((t) => t[1]);
+  const rows = [...hello, ...acts].map((e) => ({ ...e, e_tags: values(e, "e"), p_tags: values(e, "p") }));
+  await db.execute(sql`
+    INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, e_tags, p_tags, first_seen)
+    SELECT id, pubkey, created_at, kind, tags, content, sig, e_tags, p_tags, to_timestamp(created_at)
+    FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
+      AS r(id text, pubkey text, created_at bigint, kind int, tags jsonb, content text, sig text, e_tags text[], p_tags text[])
+  `);
+
+  const plays = posts
+    .filter((post) => post.kind === 31683)
+    .flatMap((post) =>
+      PEOPLE.filter((p) => hashUnit(`play:${p.name}:${post.id}`) < hashUnit(post.id)).map((p) => ({
+        address: `31683:${post.pubkey}:${post.tags.find((t) => t[0] === "d")?.[1] ?? ""}`,
+        pubkey: p.pubkey,
+      })),
+    );
+  await db.execute(sql`
+    INSERT INTO app.music_play_listeners (addressable_id, pubkey)
+    SELECT address, pubkey FROM jsonb_to_recordset(${JSON.stringify(plays)}::jsonb) AS r(address text, pubkey text)
+    ON CONFLICT DO NOTHING
+  `);
+  return { acts: acts.length, plays: plays.length };
 }
 
 async function main() {
@@ -122,13 +159,12 @@ async function main() {
   const redis = getRedis();
 
   if (process.argv.includes("--clean")) {
-    const removed = await db.execute(
-      sql`DELETE FROM relay.events WHERE id LIKE ${SEED_PREFIX + "%"}`,
-    );
-    console.log(`[seed] Removed synthetic zap receipts (${SEED_PREFIX}*)`, removed);
+    await removeSeeded();
     await redis.del(SEED_APPLIED_KEY);
+    await computeTrending(redis);
     await discoveryService.rollupSpaceZaps();
     await discoveryService.computeDiscoveryScores();
+    console.log("[seed] Removed the test people and everything they did");
     return;
   }
 
@@ -147,37 +183,26 @@ async function main() {
 
   // Every counter this script touches is an INCR, so re-running it would
   // otherwise double the numbers. Two dedup sets keep the script idempotent:
-  // SEED_APPLIED_KEY for the zap/play counters it invents, and the ingest path's
+  // SEED_APPLIED_KEY for the play counters it invents, and the ingest path's
   // own music:counted_events for the genre/tag zsets it shares with ingest.
   const alreadySeeded = await memberSet(redis, SEED_APPLIED_KEY, events.map((e) => e.id));
   const musicIds = events.filter((e) => e.kind === 31683 || e.kind === 33123).map((e) => e.id);
   const alreadyCounted = await memberSet(redis, "music:counted_events", musicIds);
 
   const pipeline = redis.pipeline();
-  let zapped = 0;
   let played = 0;
   let hashtagged = 0;
 
   for (const event of events) {
     if (alreadySeeded.has(event.id)) continue;
     pipeline.sadd(SEED_APPLIED_KEY, event.id);
-    const roll = hashUnit(event.id);
-
-    // ~60% of items get zapped, so ranking has real separation.
-    if (roll < 0.6) {
-      const zapCount = 1 + Math.floor(roll * 12);
-      const sats = 21 * zapCount + Math.floor(roll * 5000);
-      pipeline.incrby(`zap_count:${event.id}`, zapCount);
-      pipeline.incrby(`zap_total:${event.id}`, sats);
-      zapped++;
-    }
 
     // Music gets plays, keyed by addressable id (stable across edits) exactly
     // like musicService.recordPlay writes them.
     if (event.kind === 31683 || event.kind === 33123) {
       const dTag = event.tags?.find((t) => t[0] === "d")?.[1];
       const key = dTag ? `play_count:${event.kind}:${event.pubkey}:${dTag}` : `play_count:${event.id}`;
-      pipeline.incrby(key, 5 + Math.floor(roll * 400));
+      pipeline.incrby(key, 5 + Math.floor(hashUnit(event.id) * 400));
       played++;
 
       // Genre/tag zsets back /music/genres and /music/tags/popular.
@@ -193,10 +218,7 @@ async function main() {
   }
 
   await pipeline.exec();
-  console.log(
-    `[seed] ${events.length} events (${alreadySeeded.size} already seeded) → ` +
-      `${zapped} zapped, ${played} music items played`,
-  );
+  console.log(`[seed] play counters: ${played} music items (${alreadySeeded.size} events were already counted)`);
 
   if (played > 0 && hashtagged === 0) {
     // /music/tags/popular ranks `t` tags, which uploads simply may not carry —
@@ -207,59 +229,26 @@ async function main() {
     );
   }
 
-  // Space-scoped events need real kind:9735 receipts: rollupSpaceZaps derives
-  // the 24h window from the receipts themselves, not from the all-time Redis
-  // counters above (which can't answer "in the last 24 hours").
-  const spaceEvents = events.filter((e) => e.h_tag);
   const nowSec = Math.floor(Date.now() / 1000);
-  const { inserted, refreshed } = await seedSpaceZapReceipts(spaceEvents, nowSec);
-
-  console.log(
-    `[seed] ${inserted + refreshed} synthetic zap receipts over ${spaceEvents.length} space events ` +
-      `(${inserted} new, ${refreshed} refreshed)`,
-  );
+  const { acts, plays } = await seedEngagement(events, nowSec);
+  console.log(`[seed] ${PEOPLE.length} test people: ${acts} likes, comments and zaps, ${plays} plays`);
 
   // Recompute the derived layers so the effect is visible immediately rather
   // than up to 30 minutes later.
-  const trending = await computeTrendingPeriod("24h", redis);
-  console.log(
-    `[seed] trending: ${trending.stored} stored from ${trending.candidates} candidates` +
-      (trending.usedFallback ? " (recency fallback)" : ""),
-  );
-
-  if (trending.candidates === 0) {
-    // Distinguish "nothing scored" (which the recency fallback fixes) from
-    // "nothing is in the window at all" (which it cannot): a dev database whose
-    // newest post is weeks old has an empty 24h trending window by definition,
-    // and no amount of seeded engagement changes that.
-    const [newest] = (await db.execute(sql`
-      SELECT MAX(created_at)::bigint AS created_at
-      FROM relay.events
-      WHERE kind IN (1, 22, 30023, 34236, 31683, 33123) AND h_tag IS NULL
-    `)) as unknown as Array<{ created_at: string | null }>;
-
-    if (!newest?.created_at) {
-      console.log("[seed] No public rankable content exists — publish a note or a track first.");
-    } else {
-      const ageDays = Math.floor((nowSec - Number(newest.created_at)) / 86400);
-      console.log(
-        `[seed] The 24h trending window is empty: the newest public post is ${ageDays} day(s) ` +
-          `old. Trending is correctly empty here — publish something recent to see it rank.`,
-      );
-    }
-  }
+  const trending = await computeTrending(redis);
+  console.log(`[seed] trending: ${trending.stored} posts listed, ${trending.engaged} of all posts were engaged with`);
 
   const rollup = await discoveryService.rollupSpaceZaps();
   await discoveryService.computeDiscoveryScores();
-  console.log(`[seed] space zap rollup: ${rollup.receipts} receipts → ${rollup.spaces} spaces`);
+  console.log(`[seed] ${rollup.spaces} spaces have zaps`);
 
   const stats = await computeProfileStats();
   console.log(`[seed] profile note_count: ${stats.profiles} profiles`);
 
   if (stats.profiles > 0) {
     // note_count backs /search/people ordering and is a 30-day window over
-    // public kind:1 notes — same trap as the trending window above: seeded
-    // engagement can't put anything in a window no content falls into.
+    // public kind:1 notes: seeded engagement can't put anything in a window no
+    // content falls into.
     const noteWindowStart = nowSec - 30 * 24 * 3600;
     const [newestNote] = (await db.execute(sql`
       SELECT MAX(created_at)::bigint AS created_at
@@ -283,7 +272,7 @@ async function main() {
   }
 }
 
-// Guard so tests can import seedSpaceZapReceipts without running the script.
+// Guard so tests can import from here without running the script.
 const isMain =
   process.argv[1] != null && import.meta.url === pathToFileURL(process.argv[1]).href;
 

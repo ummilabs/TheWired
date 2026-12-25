@@ -82,7 +82,7 @@ async function doRestoreSession(): Promise<boolean> {
     }
   } else if (factoryType === "nip46") {
     // NIP-46 works in both web and desktop builds — gate on a stored connection.
-    const conn = await loadNip46Connection(pubkey);
+    const conn = await loadNip46Connection(pubkey).catch(() => null);
     if (!conn) return false;
     nip46Connect = conn;
   } else {

@@ -32,6 +32,21 @@ describe("AIMarkdown", () => {
     expect(container.querySelector("strong")?.textContent).toContain("bold");
   });
 
+  it("has no link into the app: a model's text must not send the person anywhere in it", () => {
+    const content = [
+      "[a profile](nostr:npub1abc)",
+      "<nostr:note1abc>",
+      "[a space](thewired:space/abc)",
+      "[settings](/settings)",
+      "[a page][1]",
+      "",
+      "[1]: nostr:naddr1abc",
+    ].join("\n");
+    const { container } = render(<AIMarkdown content={content} />);
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.textContent).toContain("a profile");
+  });
+
   describe("safe inline HTML allowlist (remarkInlineTags)", () => {
     it("renders <u> (Markdown has no underline syntax)", () => {
       const { container } = render(<AIMarkdown content={"a <u>underlined</u> word"} />);

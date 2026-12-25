@@ -1,13 +1,14 @@
 import { db } from "../db/connection.js";
 import {
   DEVICE_CAPS,
+  INDEXED_ENDPOINT,
   pushDevices,
   pushSubscriptions,
   type DeviceCap,
   type PushPlatform,
   type PushProvider,
 } from "../db/schema/notifications.js";
-import { eq, and, lt, ne } from "drizzle-orm";
+import { eq, and, lt, ne, sql } from "drizzle-orm";
 import { nanoid } from "../lib/id.js";
 import { getRedis } from "../lib/redis.js";
 import { isPrivateHost } from "../lib/relayUrlGuard.js";
@@ -94,6 +95,18 @@ const lastDmKey = (pubkey: string) => `notif:lastdm:${pubkey}`;
 /** Global: unix ms of the newest kind-1059 the ingester took from the own
  *  relay. Stale or missing while dms flow = the wraps subscription is dead. */
 export const INGEST_LAST_WRAP_KEY = "ingest:lastwrap";
+/** How closely `GET /push/devices` gives that time to anyone but a platform
+ *  admin: the half day (UTC) it falls in. Enough to see that messages are
+ *  being taken in, and no record of when somebody wrote one. */
+export const LAST_WRAP_STEP_MS = 12 * 3600 * 1000;
+
+/** How long "this account has (no) push target" is remembered. Most events
+ *  the planner sees tag people who never registered a phone or a browser,
+ *  and each of those must not cost a queue row and a dispatcher pass. Short,
+ *  and cleared when a device or subscription is added, so a first
+ *  registration is seen at once. */
+export const TARGETS_CACHE_SEC = 60;
+const targetsKey = (pubkey: string) => `notif:targets:${pubkey}`;
 
 /** Compare-and-delete: drop the remembered error only if it is still the
  *  record we judged, so a newer one written meanwhile survives. */
@@ -136,6 +149,15 @@ export function normalizeCaps(raw: readonly string[] | null | undefined): Device
   return DEVICE_CAPS.filter((cap) => raw.includes(cap));
 }
 
+/** A device or subscription was added: the cached "no target" is stale. */
+async function forgetTargets(pubkey: string): Promise<void> {
+  try {
+    await getRedis().del(targetsKey(pubkey));
+  } catch {
+    // the cache expires on its own
+  }
+}
+
 export const pushService = {
   // ── Web Push (desktop) ──
   /** Upsert on endpoint: a browser's subscription belongs to whoever is
@@ -144,22 +166,20 @@ export const pushService = {
    *  the endpoint is new (soft cap — count and insert don't race-proof each
    *  other). The endpoint has already passed isAllowedPushEndpoint. */
   async subscribe(pubkey: string, endpoint: string, keys: { p256dh: string; auth: string }): Promise<boolean> {
-    return db.transaction(async (tx) => {
-      const others = await tx
-        .select({ id: pushSubscriptions.id })
-        .from(pushSubscriptions)
-        .where(and(eq(pushSubscriptions.pubkey, pubkey), ne(pushSubscriptions.endpoint, endpoint)));
-      if (others.length >= MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY) return false;
-      await tx.delete(pushSubscriptions).where(eq(pushSubscriptions.endpoint, endpoint));
-      await tx.insert(pushSubscriptions).values({
-        id: nanoid(),
-        pubkey,
-        endpoint,
-        p256dh: keys.p256dh,
-        auth: keys.auth,
-      });
-      return true;
-    });
+    const others = await db
+      .select({ id: pushSubscriptions.id })
+      .from(pushSubscriptions)
+      .where(and(eq(pushSubscriptions.pubkey, pubkey), ne(pushSubscriptions.endpoint, endpoint)));
+    if (others.length >= MAX_WEB_PUSH_SUBSCRIPTIONS_PER_PUBKEY) return false;
+    const owner = { pubkey, p256dh: keys.p256dh, auth: keys.auth, createdAt: sql`now()` };
+    await db
+      .insert(pushSubscriptions)
+      .values({ id: nanoid(), endpoint, ...owner })
+      .onConflictDoUpdate({ target: pushSubscriptions.endpoint, targetWhere: INDEXED_ENDPOINT, set: owner });
+    // After the row is there: before it, a reader could cache "no target"
+    // again and hold this browser's pushes back for a minute.
+    await forgetTargets(pubkey);
+    return true;
   },
 
   async unsubscribe(pubkey: string, endpoint: string) {
@@ -226,7 +246,41 @@ export const pushService = {
         },
       })
       .returning({ id: pushDevices.id });
+    await forgetTargets(params.pubkey);
     return { id: rows[0]?.id ?? id };
+  },
+
+  /** Does this account have anywhere a push could go — a registered phone
+   *  or a browser subscription? Cached for TARGETS_CACHE_SEC; a failure to
+   *  read the cache or the tables answers yes (queue the row, as before). */
+  async hasTargets(pubkey: string): Promise<boolean> {
+    try {
+      const cached = await getRedis().get(targetsKey(pubkey));
+      if (cached === "1") return true;
+      if (cached === "0") return false;
+    } catch {
+      // no cache — ask the tables
+    }
+    try {
+      const [device] = await db
+        .select({ id: pushDevices.id })
+        .from(pushDevices)
+        .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")))
+        .limit(1);
+      let has = !!device;
+      if (!has) {
+        const [sub] = await db
+          .select({ id: pushSubscriptions.id })
+          .from(pushSubscriptions)
+          .where(eq(pushSubscriptions.pubkey, pubkey))
+          .limit(1);
+        has = !!sub;
+      }
+      await getRedis().set(targetsKey(pubkey), has ? "1" : "0", "EX", TARGETS_CACHE_SEC).catch(() => {});
+      return has;
+    } catch {
+      return true;
+    }
   },
 
   /** The app reported in (it left or returned to the foreground): what it
@@ -252,8 +306,12 @@ export const pushService = {
     return rows.length > 0;
   },
 
+  /** The account's devices this server can send to. */
   async devicesFor(pubkey: string) {
-    return db.select().from(pushDevices).where(eq(pushDevices.pubkey, pubkey));
+    return db
+      .select()
+      .from(pushDevices)
+      .where(and(eq(pushDevices.pubkey, pubkey), eq(pushDevices.provider, "expo")));
   },
 
   /** The account a token is registered to, if any. */

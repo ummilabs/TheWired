@@ -21,9 +21,10 @@ import {
   addRecentlyPlayed,
 } from "@/store/slices/musicSlice";
 import { selectAudioSource } from "./trackParser";
+import { audioAddressFor } from "./audioAddress";
+import { coverSrc } from "./useCover";
 import { reportPlay, getAudioVariants } from "@/lib/api/music";
 import { getCachedAudio } from "@/lib/db/audioCache";
-import { resolveMusicAccess } from "@/lib/cache/tokenCache";
 import { loadHls } from "@/lib/media/hls";
 import { createLogger } from "@/lib/debug/logger";
 import { hasRecentMicCaptureStart, takeRecentMicCaptureStart } from "@/lib/audio/micCapture";
@@ -101,46 +102,48 @@ async function prefetchNextTrack() {
   const lowPri = { signal, priority: "low" } as RequestInit;
 
   const primaryHash = nextTrack.variants[0]?.hash ?? null;
-  const remoteUrl = selectAudioSource(nextTrack.variants);
 
   try {
-    if (PREFER_HLS && primaryHash) {
+    // The addresses the player will ask for: a protected track's carry its token.
+    const address = await audioAddressFor(nextTrack);
+    if (!address || signal.aborted) return;
+    let hlsMaster = address.hlsMaster;
+    if (!hlsMaster && PREFER_HLS && primaryHash) {
       const variants = await getAudioVariants(primaryHash);
       if (signal.aborted) return;
-      if (variants?.status === "ready" && variants.hlsMaster) {
-        const masterAbs = new URL(variants.hlsMaster, location.href);
-        const masterRes = await fetch(masterAbs, lowPri);
-        if (!masterRes.ok || signal.aborted) return;
-        const masterText = await masterRes.text();
-        if (signal.aborted) return;
-        const firstVariantRel = masterText
-          .split("\n")
-          .find((l) => l && !l.startsWith("#"));
-        if (!firstVariantRel) return;
-        const mediaAbs = new URL(firstVariantRel, masterAbs);
-        const mediaRes = await fetch(mediaAbs, lowPri);
-        if (!mediaRes.ok || signal.aborted) return;
-        const mediaText = await mediaRes.text();
-        if (signal.aborted) return;
-        const initMatch = mediaText.match(/#EXT-X-MAP:URI="([^"]+)"/);
-        const firstSegRel = mediaText
-          .split("\n")
-          .find((l) => l && !l.startsWith("#"));
-        const warm = (rel: string) =>
-          fetch(new URL(rel, mediaAbs), lowPri).catch(() => {});
-        if (initMatch?.[1]) await warm(initMatch[1]);
-        if (firstSegRel) await warm(firstSegRel);
-        return;
-      }
+      if (variants?.status === "ready") hlsMaster = variants.hlsMaster ?? null;
     }
-    if (remoteUrl) {
-      // Progressive fallback — Range request for the first 128 KB. Enough to
-      // decode headers + start playback immediately on track advance.
-      await fetch(remoteUrl, {
-        ...lowPri,
-        headers: { Range: "bytes=0-131071" },
-      }).catch(() => {});
+    if (hlsMaster) {
+      const masterAbs = new URL(hlsMaster, location.href);
+      const masterRes = await fetch(masterAbs, lowPri);
+      if (!masterRes.ok || signal.aborted) return;
+      const masterText = await masterRes.text();
+      if (signal.aborted) return;
+      const firstVariantRel = masterText
+        .split("\n")
+        .find((l) => l && !l.startsWith("#"));
+      if (!firstVariantRel) return;
+      const mediaAbs = new URL(firstVariantRel, masterAbs);
+      const mediaRes = await fetch(mediaAbs, lowPri);
+      if (!mediaRes.ok || signal.aborted) return;
+      const mediaText = await mediaRes.text();
+      if (signal.aborted) return;
+      const initMatch = mediaText.match(/#EXT-X-MAP:URI="([^"]+)"/);
+      const firstSegRel = mediaText
+        .split("\n")
+        .find((l) => l && !l.startsWith("#"));
+      const warm = (rel: string) =>
+        fetch(new URL(rel, mediaAbs), lowPri).catch(() => {});
+      if (initMatch?.[1]) await warm(initMatch[1]);
+      if (firstSegRel) await warm(firstSegRel);
+      return;
     }
+    // Progressive fallback — Range request for the first 128 KB. Enough to
+    // decode headers + start playback immediately on track advance.
+    await fetch(address.url, {
+      ...lowPri,
+      headers: { Range: "bytes=0-131071" },
+    }).catch(() => {});
   } catch {
     // AbortError or network — silent by design.
   } finally {
@@ -402,8 +405,7 @@ export function useAudioPlayer() {
     if (loadedTrackId === currentTrack.addressableId) return;
 
     const el = getAudio();
-    const remoteUrl = selectAudioSource(currentTrack.variants);
-    if (!remoteUrl) return;
+    if (!selectAudioSource(currentTrack.variants)) return;
 
     const targetId = currentTrack.addressableId;
     loadedTrackId = targetId;
@@ -450,39 +452,25 @@ export function useAudioPlayer() {
         return;
       }
 
-      // Resolve media URLs. Private tracks are server-gated: fetch a capability
-      // token (?tk=) so header-less <audio>/HLS can fetch the blob + segments.
-      let blobUrl = remoteUrl;
-      let hlsMasterUrl: string | null = null;
-
-      // Space (members-only) tracks are gated exactly like private ones. A track
-      // known only from a peer's hint (Listen Together) may be either, so probe:
-      // /music/access answers {gated:false} for a public track.
-      const gated = currentTrack.visibility === "private" || currentTrack.visibility === "space";
-      if (gated || currentTrack.accessUnknown) {
-        const access = await resolveMusicAccess(targetId);
-        if (loadedTrackId !== targetId) return;
-        if (!access && !gated) {
-          // Probe failed (signed out / backend never saw the event): fall back to
-          // the plain URL — the element's error listener reports a gated 404.
-        } else if (!access) {
-          // Not authorized / signed out / network error → show an unavailable state
-          // rather than firing a bare 404 that stalls silently.
-          dispatch(
-            setPlaybackError({
-              trackId: targetId,
-              kind: "private",
-              message: "This track is private.",
-            }),
-          );
-          return;
-        }
-        if (access?.gated) {
-          blobUrl = access.blobUrl;
-          hlsMasterUrl = access.hlsMaster;
-        }
-        // access.gated === false → play the plain URL (encrypted-direct).
+      // Private and members-only tracks are server-gated: their addresses carry
+      // a capability token (?tk=) so header-less <audio>/HLS can fetch the blob
+      // + segments.
+      const address = await audioAddressFor(currentTrack);
+      if (loadedTrackId !== targetId) return;
+      if (!address) {
+        // Not authorized / signed out / network error → show an unavailable state
+        // rather than firing a bare 404 that stalls silently.
+        dispatch(
+          setPlaybackError({
+            trackId: targetId,
+            kind: "private",
+            message: "This track is private.",
+          }),
+        );
+        return;
       }
+      const blobUrl = address.url;
+      let hlsMasterUrl = address.hlsMaster;
 
       // Discover HLS via the variants endpoint for public tracks (or a gated track
       // whose grant carried no HLS master) when we have the raw blob hash.
@@ -549,7 +537,7 @@ export function useAudioPlayer() {
         title: currentTrack.title,
         artist: currentTrack.artist,
         artwork: currentTrack.imageUrl
-          ? [{ src: currentTrack.imageUrl, sizes: "512x512", type: "image/jpeg" }]
+          ? [{ src: coverSrc(currentTrack.imageUrl), sizes: "512x512", type: "image/jpeg" }]
           : [],
       });
     }

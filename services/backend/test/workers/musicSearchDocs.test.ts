@@ -11,7 +11,7 @@
  * `thewired_test` (saved-version flagging, revisions, relay.events).
  */
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
-import { finalizeEvent } from "nostr-tools";
+import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { searchService } from "../../src/services/searchService.js";
 import { getRedis } from "../../src/lib/redis.js";
@@ -64,6 +64,11 @@ const meili = vi.hoisted(() => {
     addDocuments: (batch: Doc[]) => enqueued(() => batch.forEach((d) => docs(name).set(d.id as string, d))),
     deleteDocuments: (ids: string[]) => enqueued(() => ids.forEach((id) => docs(name).delete(id))),
     deleteDocument: (id: string) => enqueued(() => docs(name).delete(id)),
+    getDocument: async (id: string) => {
+      const doc = docs(name).get(id);
+      if (!doc) throw Object.assign(new Error(`Document ${id} not found.`), { cause: { code: "document_not_found" } });
+      return doc;
+    },
     search: async (_q: string, opts: { filter?: string; limit?: number } = {}) => {
       await sleep(10);
       const hits = [...docs(name).values()].filter((d) => matches(d, opts.filter)).slice(0, opts.limit ?? 20);
@@ -240,6 +245,57 @@ describe("kind 5 deletion of a release", () => {
 
     expect(ids("tracks")).not.toContain(clip.id);
     expect(await genreCount("house")).toBe(1);
+  });
+
+  describe("by event id, when the release now lives on another relay", () => {
+    const byId = (secretKey: Uint8Array, id: string, more: string[][] = []) =>
+      finalizeEvent(
+        { kind: 5, created_at: T0 + 200, tags: [["e", id], ...more], content: "" },
+        secretKey,
+      ) as NostrEvent;
+
+    it.each([
+      ["track", 31683, "tracks"],
+      ["project", 33123, "albums"],
+    ] as const)("takes a %s out of search and the counts", async (noun, kind, index) => {
+      const old = release(kind, `moved-${noun}`, T0);
+      const other = release(kind, `stays-${noun}`, T0, { genre: "techno" });
+      await ingest(old, other);
+
+      await ingest(byId(LUNA.secretKey, old.id, [["k", String(kind)]]));
+
+      expect(ids(index)).toEqual([other.id]);
+      expect(await genreCount("house")).toBe(0);
+      expect(await genreCount("techno")).toBe(1);
+      expect(await redis.smembers("music:counted_events")).toEqual([other.id]);
+    });
+
+    it("does so for a kind 5 that doesn't say which kinds it deletes", async () => {
+      const old = track("unsaid", T0);
+      await ingest(old);
+      await ingest(byId(LUNA.secretKey, old.id));
+
+      expect(await searchTracks()).toEqual([]);
+    });
+
+    it("leaves the version that replaced the one it names", async () => {
+      const v1 = track("edited", T0);
+      const v2 = track("edited", T0 + 100);
+      await ingest(v1, v2);
+      await ingest(byId(LUNA.secretKey, v1.id, [["k", "31683"]]));
+
+      expect(ids("tracks")).toEqual([v2.id]);
+      expect(await genreCount("house")).toBe(1);
+    });
+
+    it("ignores one from anybody else", async () => {
+      const mine = track("mine", T0);
+      await ingest(mine);
+      await ingest(byId(generateSecretKey(), mine.id, [["k", "31683"]]));
+
+      expect(ids("tracks")).toEqual([mine.id]);
+      expect(await genreCount("house")).toBe(1);
+    });
   });
 });
 
