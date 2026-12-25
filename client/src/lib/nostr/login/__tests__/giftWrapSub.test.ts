@@ -110,7 +110,7 @@ async function wait(ms = 1000) {
   await vi.advanceTimersByTimeAsync(ms);
   for (let i = 0; i < 20; i++) await new Promise<void>((done) => setImmediate(done));
 }
-const readUpTo = () => getUserState("last_gift_wrap_ts");
+const readUpTo = () => getUserState("gift_wraps_read_up_to");
 /** The relay can be reached again: the next attempt gets through. */
 async function comesBack(url: string) {
   const before = at(url);
@@ -151,7 +151,8 @@ afterEach(() => {
 
 describe("where reading for gift wraps goes on", () => {
   it("is known for each relay by itself: three days before it was read, or a first batch", async () => {
-    await saveUserState("last_gift_wrap_ts", { [APP]: EARLIER, [DAMUS]: EARLIER - DAY, [NOS]: EARLIER + DAY });
+    await saveUserState("last_gift_wrap_ts", EARLIER - 9 * DAY);
+    await saveUserState("gift_wraps_read_up_to", { [APP]: EARLIER, [DAMUS]: EARLIER - DAY, [NOS]: EARLIER + DAY });
     await start([INBOX, `${NOS}/`]);
     for (const url of [...RELAYS, INBOX]) at(url).open();
     const asked = (url: string) => at(url).asked.map(({ filter: { since, limit } }) => ({ since, limit }));
@@ -178,6 +179,7 @@ describe("where reading for gift wraps goes on", () => {
     for (const url of [APP, PRIMAL, NOS]) at(url).answer(wrap());
     await wait(10 * 60_000);
     expect(await readUpTo()).toEqual({ [APP]: NOW, [DAMUS]: EARLIER, [PRIMAL]: NOW, [NOS]: NOW });
+    expect(await getUserState("last_gift_wrap_ts")).toBe(EARLIER);
 
     vi.setSystemTime((NOW + DAY) * 1000);
     await start();
@@ -193,7 +195,7 @@ describe("where reading for gift wraps goes on", () => {
       for (const s of sockets) if (s.readyState === Relay.CONNECTING) s.drop();
       await wait(60_000);
     }
-    expect(await readUpTo()).toBe(EARLIER);
+    expect(await readUpTo()).toBeUndefined();
 
     await comesBack(DAMUS);
     expect(at(DAMUS).asked[0].filter.since).toBe(EARLIER - 3 * DAY);

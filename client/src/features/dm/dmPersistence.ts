@@ -4,7 +4,7 @@ import {
   clearDMSyncWarning,
   pruneExpiredDMs,
   type DMMessage,
-  type DMContact,
+  type SavedDMContact,
   type DMFlags,
   type PendingDMControl,
 } from "@/store/slices/dmSlice";
@@ -25,7 +25,7 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 interface PersistedDMState {
   messages: Record<string, DMMessage[]>;
-  contacts: DMContact[];
+  contacts: SavedDMContact[];
   processedWrapIds: string[];
   lastReadTimestamps?: Record<string, number>;
   flags?: DMFlags;
@@ -48,7 +48,7 @@ function buildPersistedState(): PersistedDMState {
 
   return {
     messages: trimmedMessages,
-    contacts: state.contacts,
+    contacts: state.contacts.map((c) => (c.isRoom ? { ...c, people: c.participants } : c)),
     processedWrapIds: state.processedWrapIds.slice(-MAX_PERSISTED_WRAP_IDS),
     lastReadTimestamps: state.lastReadTimestamps,
     flags: state.flags,

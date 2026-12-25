@@ -9,7 +9,7 @@ import {
   type UnwrappedDM,
 } from "@ishtarservices/core";
 import { store } from "@/store";
-import { moveDMs, type DMMessage } from "@/store/slices/dmSlice";
+import { deleteDMConversation, moveDMs, type DMMessage } from "@/store/slices/dmSlice";
 import { getProfile } from "@/lib/db/profileStore";
 import { moveDrafts } from "@/features/drafts/messageDrafts";
 import { decryptQueue } from "./decryptQueue";
@@ -61,9 +61,9 @@ function idOf(others: string[]): string {
 }
 
 /** The room `from` goes on as `to`, with these people. */
-function goOnAs(from: string, to: string, messages: DMMessage[], people: string[]): void {
+function goOnAs(from: string, to: string, messages: DMMessage[], people: string[], claim?: string): void {
   moveDrafts(store.getState().identity.pubkey, `dm:${from}`, `dm:${to}`);
-  store.dispatch(moveDMs({ from, to, messages, people }));
+  store.dispatch(moveDMs({ from, to, messages, people, claim: people.length > 1 ? undefined : claim }));
 }
 
 /** This id is a person's. The room that went by it goes on as the room of its
@@ -152,45 +152,76 @@ export function resetPlacement(): void {
 
 // ── Rooms saved by an earlier version ────────────────────────────────────────
 
+/** Whom such a room keeps. Its list is the one its last message brought, so it
+ *  counts when the author of that does: me, somebody I know, or somebody I have
+ *  answered there. Otherwise the writers count for whom this holds. If there
+ *  are none, it is those who wrote after me: they have what I wrote. */
+function peopleOf(list: string[], messages: DMMessage[]): string[] {
+  const { identity, dm } = store.getState();
+  const me = identity.pubkey;
+  // Dates are the sender's word, so it takes the order of arrival too.
+  const arrival = new Map(dm.processedWrapIds.map((wrapId, i) => [wrapId, i]));
+  const nth = (m: DMMessage) => arrival.get(m.wrapId) ?? -1;
+  const mine = messages.filter((m) => m.senderPubkey === me);
+  const iKnow = (who: string) =>
+    who === me || identity.followList.includes(who) || !!dm.messages[who]?.some((m) => m.senderPubkey === me);
+  const answered = (who: string) =>
+    messages.some((m) => m.senderPubkey === who && mine.some((a) => a.createdAt >= m.createdAt && nth(a) >= nth(m)));
+
+  const writers = [...new Set(messages.map((m) => m.senderPubkey))].filter((who) => who !== me);
+  const last = messages.reduce<DMMessage | undefined>((a, b) => (a && nth(a) > nth(b) ? a : b), undefined);
+  if (!last || iKnow(last.senderPubkey) || answered(last.senderPubkey)) return [...new Set([...list, ...writers.filter(iKnow)])];
+  const sure = writers.filter((who) => iKnow(who) || answered(who));
+  return sure.length || !mine.length ? sure : writers;
+}
+
 /**
- * Sort by the rules what was saved before them, once. A room kept only whom its
- * last message named, and took every message that gave its id. Nothing is
- * deleted: a message that is not the room's goes to the chat with its sender.
+ * Sort by the rules what an earlier version has saved: its rooms once, and what
+ * it put into ours when somebody went back to it for a while. Nothing is
+ * deleted: a message that is not the room's goes to the chat with its sender,
+ * and back when a message opens the room again.
  *
  * A room of this version whose id is known to be a person's by now is given
  * back here too: whom I follow, or whose profile is here.
  */
 export async function settleSavedRooms(): Promise<void> {
-  for (const { pubkey: id, isRoom, openedAt, participants = [] } of store.getState().dm.contacts) {
-    if (!isRoom) continue;
-    const isKey = isPersonKey(id, false) || (KEY_RE.test(id) && !!(await getProfile(id).catch(() => undefined)));
-    if (isKey) people.add(id);
-    if (openedAt !== undefined) {
-      if (isKey) giveBack(id);
-      continue;
-    }
+  const me = store.getState().identity.pubkey;
+  for (const { pubkey: id } of store.getState().dm.contacts.filter((c) => c.isRoom)) {
+    const hasProfile = KEY_RE.test(id) && !!(await getProfile(id).catch(() => undefined));
     const { identity, dm } = store.getState();
-    const { messages } = dm;
-    // Deleted meanwhile, or another account has signed in.
-    if (!messages[id]) continue;
-    const writers = [...new Set(messages[id].map((m) => m.senderPubkey))].filter((who) => who !== identity.pubkey);
-    const wroteTo = (who: string) => messages[who]?.some((m) => m.senderPubkey === identity.pubkey);
+    // Another account has signed in.
+    if (!me || identity.pubkey !== me) return;
+    const room = dm.contacts.find((c) => c.isRoom && c.pubkey === id);
+    const messages = dm.messages[id];
+    // Deleted meanwhile.
+    if (!room || !messages) continue;
+
+    const ours = room.openedAt !== undefined;
+    const writers = [...new Set(messages.map((m) => m.senderPubkey))].filter((who) => who !== me);
+    const isKey = hasProfile || isPersonKey(id, false) || (!ours && writers.includes(id));
+    if (isKey) people.add(id);
     const keys = groupMembers(id);
-    let others = participants.filter((who) => KEY_RE.test(who));
+    let others = (room.participants ?? []).filter((who) => KEY_RE.test(who));
     let to = id;
-    if (isKey || writers.includes(id)) {
+    if (ours) {
+      if (isKey) to = idOf(others);
+    } else if (isKey) {
       others = [id];
-    } else if (keys?.includes(identity.pubkey ?? "")) {
-      others = keys.filter((who) => who !== identity.pubkey);
+    } else if (keys?.includes(me)) {
+      others = keys.filter((who) => who !== me);
     } else {
-      others = [...new Set([...others, ...writers.filter((who) => identity.followList.includes(who) || wroteTo(who))])];
+      others = peopleOf(others, messages);
       if (!KEY_RE.test(id) || others.length < 2) to = idOf(others);
     }
-    const from = (who: string): DMMessage[] => messages[id].filter((m) => m.senderPubkey === who);
+
+    const claim = KEY_RE.test(id) && !isKey ? id : undefined;
     for (const who of writers) {
-      if (!others.includes(who)) store.dispatch(moveDMs({ from: id, to: who, messages: from(who), claim: others.length > 1 ? to : undefined }));
+      if (who === id || others.includes(who)) continue;
+      store.dispatch(moveDMs({ from: id, to: who, messages: messages.filter((m) => m.senderPubkey === who), claim }));
     }
-    const rest = to === id ? [] : messages[id].filter((m) => !writers.includes(m.senderPubkey) || others.includes(m.senderPubkey));
-    goOnAs(id, to, rest, others);
+    if (ours && to === id) continue;
+    const rest = to === id ? [] : messages.filter((m) => m.senderPubkey === me || others.includes(m.senderPubkey));
+    if (others.length || rest.length) goOnAs(id, to, rest, others, claim);
+    else store.dispatch(deleteDMConversation(id));
   }
 }

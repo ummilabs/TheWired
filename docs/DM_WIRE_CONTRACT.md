@@ -161,7 +161,7 @@ Voice notes are kind 15 with `file-type` `audio/mp4` or `audio/ogg` and an optio
 
 **Size.** A message of somebody else that names more than 10 people besides me opens no room and belongs to the chat with its sender. No message takes the list of a room that is here beyond 10 people besides me, not even one of mine from another device: whoever would be the eleventh is not added. A stored list that is longer leaves out those who joined last (`fitRoom`). People a room opened with are never left out, so one that a client stored with more before 1.14.0, or that a message of mine to more people opened, stays readable; nothing can be sent to it.
 
-**Rooms stored before 1.14.0** are sorted once, by every message stored in them and not only by those that are loaded. Nothing is deleted: a message that is not the room's goes to the chat with its sender.
+**Rooms stored before 1.14.0** are sorted once, by every message stored in them and not only by those that are loaded. The stored list counts when it came with a message of mine, or of somebody I follow, have written to, or have answered in that room. Otherwise the room keeps the writers for whom this holds; if there are none, those who wrote after me; and when I never wrote there, it is opened again by its next message. Nothing is deleted: a message that is not the room's goes to the chat with its sender, with the room noted as in rule 6.
 
 **An id is somebody else's string.** Look a room up as an own property of the record that holds it.
 

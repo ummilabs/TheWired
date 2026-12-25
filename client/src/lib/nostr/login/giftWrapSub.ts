@@ -16,6 +16,9 @@ import { startListener } from "./state";
  *  3 days before the time it has been read up to. */
 const LOOK_BACK_SEC = 3 * 24 * 60 * 60;
 
+/** The time each relay has been read up to. */
+const READ_UP_TO_KEY = "gift_wraps_read_up_to";
+
 /** Our DM relays (if known) plus bootstrap for transition coverage. */
 const inboxRelays = () => [
   ...new Set([...store.getState().identity.dmRelayList, ...BOOTSTRAP_RELAYS].map((url) => normalizeRelayUrl(url) ?? url)),
@@ -25,10 +28,11 @@ const inboxRelays = () => [
 export async function subscribeGiftWraps(pubkey: string): Promise<void> {
   // Step 7g: Subscribe for gift-wrapped DMs (kind:1059) addressed to us, on
   // each relay from the time it has been read up to. An earlier version saved
-  // one time for all of them.
-  const saved = await getUserState<number | Record<string, number>>("last_gift_wrap_ts");
+  // one time for all of them. It stays as it is, for whoever goes back to that.
   const relays = inboxRelays();
-  const readUpTo = typeof saved === "number" ? Object.fromEntries(relays.map((url) => [url, saved])) : { ...saved };
+  const saved = await getUserState<Record<string, number>>(READ_UP_TO_KEY);
+  const one = saved ? undefined : await getUserState<number>("last_gift_wrap_ts");
+  const readUpTo = typeof one === "number" ? Object.fromEntries(relays.map((url) => [url, one])) : { ...saved };
   const startedAt = Math.floor(Date.now() / 1000);
 
   for (const url of relays) {
@@ -54,7 +58,7 @@ export async function subscribeGiftWraps(pubkey: string): Promise<void> {
         if (!(await decryptQueue.allOpened(sent, live)) || !live()) return;
         sent = null;
         readUpTo[url] = startedAt;
-        saveUserState("last_gift_wrap_ts", readUpTo).catch(() => {});
+        saveUserState(READ_UP_TO_KEY, readUpTo).catch(() => {});
       },
     });
   }

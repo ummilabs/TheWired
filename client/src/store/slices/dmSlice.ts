@@ -147,6 +147,10 @@ export interface DMContact extends Partial<DMRoom> {
   isRoom?: boolean;
 }
 
+/** A row as it is saved. `people` is a room's list once more: an earlier
+ *  version, which somebody can go back to, writes its own to `participants`. */
+export type SavedDMContact = DMContact & { people?: string[] };
+
 /** Pin / archive / mute / disappearing timers — the v2 read-state record's
  *  flag maps (docs/DM_WIRE_CONTRACT.md §6), keyed by conversation id. */
 export interface DMFlags {
@@ -613,7 +617,10 @@ export const dmSlice = createSlice({
           if (state.activeConversation === from) state.activeConversation = to;
         }
       } else if (target.isRoom) {
-        for (const m of messages) takeRoomMessage(target, { me: me ?? "", by: m.senderPubkey, names: [m.senderPubkey], at: m.createdAt });
+        for (const m of messages) {
+          const names = m.senderPubkey === me ? [] : [m.senderPubkey];
+          takeRoomMessage(target, { me: me ?? "", by: m.senderPubkey, names, at: m.createdAt });
+        }
       }
 
       for (const c of [source, target]) {
@@ -964,7 +971,7 @@ export const dmSlice = createSlice({
       state,
       action: PayloadAction<{
         messages?: Record<string, DMMessage[]>;
-        contacts?: DMContact[];
+        contacts?: SavedDMContact[];
         processedWrapIds?: string[];
         lastReadTimestamps?: Record<string, number>;
         flags?: DMFlags;
@@ -1006,11 +1013,12 @@ export const dmSlice = createSlice({
         if (contacts) {
           state.contacts = contacts
             .filter((c) => cleaned[c.pubkey])
-            .map((c) => ({
+            .map(({ people = [], ...c }) => ({
               ...c,
               lastMessageAt: Math.min(c.lastMessageAt, now),
               // Earlier versions counted me in.
-              ...(c.participants && fitRoom({ ...c, participants: c.participants.filter((p) => p !== state.myPubkey) })),
+              ...(c.participants &&
+                fitRoom({ ...c, participants: (people.length ? people : c.participants).filter((p) => p !== state.myPubkey) })),
             }));
         }
       } else if (contacts) {

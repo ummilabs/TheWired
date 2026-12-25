@@ -796,6 +796,7 @@ describe("performLogin — the bootstrap order", () => {
         "loadFriendRequestState()",
         "startFriendRequestPersistence()",
         "publishOutbox.replay()",
+        "getUserState("gift_wraps_read_up_to")",
         "getUserState("last_gift_wrap_ts")",
         "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["ws://localhost:7777"]})",
         "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"limit":200}],"relayUrls":["wss://relay.damus.io"]})",
@@ -1018,6 +1019,7 @@ describe("performLogin — the bootstrap order", () => {
         "startFriendRequestPersistence()",
         "startBackgroundChatSubs(["plat1","native1"])",
         "publishOutbox.replay()",
+        "getUserState("gift_wraps_read_up_to")",
         "getUserState("last_gift_wrap_ts")",
         "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["wss://dm.example"]})",
         "relayManager.subscribe({"filters":[{"kinds":[1059],"#p":["#a11"],"since":1766965400}],"relayUrls":["ws://localhost:7777"]})",
@@ -1599,7 +1601,7 @@ describe("own user data, followers and the gift-wrap subscription", () => {
     await settle();
     expect(take()).toMatchInlineSnapshot(`
       [
-        "saveUserState("last_gift_wrap_ts", {"ws://localhost:7777":1767225600})",
+        "saveUserState("gift_wraps_read_up_to", {"ws://localhost:7777":1767225600})",
       ]
     `);
 

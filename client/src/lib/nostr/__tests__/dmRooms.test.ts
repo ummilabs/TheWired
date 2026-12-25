@@ -589,9 +589,9 @@ describe("who is in a room", () => {
     await backlog(opens);
     flushPendingSave();
     const saved = JSON.parse(h.saved.get("dm_state")!);
-    const { participants, since, openedAt } = saved.contacts[0];
+    const { people, since, openedAt } = saved.contacts[0];
     MANY.slice(0, 12).forEach((who, i) => {
-      participants.push(who);
+      people.push(who);
       since[who] = { at: openedAt + 1 + i, by: ME };
     });
     h.saved.set("dm_state", JSON.stringify(saved));
@@ -741,13 +741,13 @@ describe("rooms that an earlier version has saved", () => {
     const id = `old${++saved}`;
     return { id, wrapId: id, rumorId: `r-${id}`, senderPubkey, content, createdAt: now() - ago };
   };
-  /** The state on disk: `participants` had me in it, and was whatever the last message named. */
+  /** That is what the disk has: these messages, in the order they came, and this list, with me on it. */
   async function had(id: string, participants: string[], messages: DMMessage[], more: Partial<DMContact> = {}, others: Record<string, DMMessage[]> = {}) {
     const contact = (pubkey: string, msgs: DMMessage[]) => ({
       pubkey, lastMessageAt: msgs[msgs.length - 1].createdAt, lastMessagePreview: msgs[msgs.length - 1].content, unreadCount: 0,
     });
     h.saved.set("dm_state", JSON.stringify({
-      messages: { [id]: messages, ...others },
+      messages: { [id]: [...messages].sort((a, b) => a.createdAt - b.createdAt), ...others },
       contacts: [{ ...contact(id, messages), isRoom: true, participants, ...more }, ...Object.entries(others).map(([k, m]) => contact(k, m))],
       processedWrapIds: [...messages, ...Object.values(others).flat()].map((m) => m.wrapId),
       lastReadTimestamps: {},
@@ -780,7 +780,7 @@ describe("rooms that an earlier version has saved", () => {
     expect(await answer(LUNA)).toEqual({ to: [LUNA], g: undefined });
   });
 
-  it("a room with a random id stays, with whom its last message named and the writers I know", async () => {
+  it("a room with a random id stays, with the people on its list and the writers I know", async () => {
     await had(
       ROOM,
       [ZARA, ME, MARCUS],
@@ -799,6 +799,63 @@ describe("rooms that an earlier version has saved", () => {
     await backlog({ from: ZARA, to: [ME, MARCUS, KAI], g: ROOM, text: "all of us" });
     expect(texts(ROOM)).toEqual(["from marcus", "from kai", "from luna", "mine", "answer", "all of us"]);
     expect(row(KAI)).toBeUndefined();
+  });
+
+  it.each([["", 300], [", also with an older date", 600]])(
+    "a list from somebody I neither know nor have answered does not count%s",
+    async (_when, ago) => {
+      const theirs = [said(MARCUS, "from marcus", 500), said(ZARA, "from zara", 450)];
+      await had(ROOM, [KAI, ME, LUNA], [...theirs, said(ME, "mine", 400), said(KAI, "from kai", ago)], { subject: "Trip" });
+      expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+      expect(texts(ROOM)).toEqual(["from marcus", "from zara", "mine"]);
+      expect(texts(KAI)).toEqual(["from kai"]);
+      expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
+    },
+  );
+
+  it("a list from somebody I have answered there counts", async () => {
+    await had(ROOM, [MARCUS, ME, ZARA], [said(MARCUS, "one", 500), said(ME, "mine", 400), said(MARCUS, "two", 300)]);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+  });
+
+  it("whoever wrote after me stays when there is nobody else", async () => {
+    await had(ROOM, [KAI, ME, ZARA], [said(ME, "mine", 500), said(MARCUS, "from marcus", 400), said(ZARA, "from zara", 300)]);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+    expect(texts(ROOM)).toEqual(["mine", "from marcus", "from zara"]);
+  });
+
+  it("the messages of a room without anybody I know wait with their senders until it is opened again", async () => {
+    await had(ROOM, [ZARA, ME, MARCUS], [said(MARCUS, "from marcus", 500), said(ZARA, "from zara", 400)], { subject: "Trip" });
+    expect(dm().contacts.map((c) => [c.pubkey, !!c.isRoom]).sort()).toEqual([[MARCUS, false], [ZARA, false]].sort());
+    await backlog({ from: MARCUS, to: [ME, ZARA], g: ROOM, subject: "Trip", text: "again" });
+    expect(texts(ROOM)).toEqual(["from marcus", "from zara", "again"]);
+    expect(dm().contacts).toHaveLength(1);
+  });
+
+  it("the chat with the only one I am sure of goes back into the room when they name its people", async () => {
+    await had(ROOM, [KAI, ME, LUNA], [said(MARCUS, "from marcus", 500), said(ME, "mine", 400), said(KAI, "from kai", 300)]);
+    expect(texts(MARCUS)).toEqual(["from marcus", "mine"]);
+    expect(await answer(MARCUS)).toEqual({ to: [MARCUS], g: undefined });
+    await backlog({ from: MARCUS, to: [ME, ZARA], g: ROOM, text: "all of us" });
+    expect(texts(ROOM)).toEqual(["from marcus", "mine", "all of us"]);
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+    expect(texts(MARCUS)).toEqual(["answer"]);
+  });
+
+  it("our own list counts when somebody has gone back to that version for a while", async () => {
+    await backlog({ from: MARCUS, to: [ME, ZARA], g: ROOM, text: "hi all", ago: 900 });
+    flushPendingSave();
+    const state = JSON.parse(h.saved.get("dm_state")!);
+    const fromKai = said(KAI, "from kai", 50);
+    state.messages[ROOM].push(fromKai);
+    state.processedWrapIds.push(fromKai.wrapId);
+    state.contacts[0].participants = [KAI, LUNA, ME];
+    h.saved.set("dm_state", JSON.stringify(state));
+    await start();
+    expect(peopleIn(ROOM)).toEqual([MARCUS, ZARA].sort());
+    expect(texts(ROOM)).toEqual(["hi all"]);
+    expect(texts(KAI)).toEqual(["from kai"]);
+    expect(await answer(ROOM)).toEqual({ to: [MARCUS, ZARA].sort(), g: ROOM });
   });
 
   it("a room under the key of its people stays theirs", async () => {
@@ -841,8 +898,21 @@ describe("rooms that an earlier version has saved", () => {
     expect(all()).toEqual([]);
   });
 
+  it("are left alone when another account that has the same room signs in meanwhile", async () => {
+    const message = said(MARCUS, "from marcus");
+    const contact = { pubkey: ROOM, isRoom: true, participants: [MARCUS, ZARA], lastMessageAt: message.createdAt, lastMessagePreview: "", unreadCount: 0 };
+    const saved = { messages: { [ROOM]: [message] }, contacts: [contact] };
+    store.dispatch(restoreDMState(saved));
+    const sorting = settleSavedRooms();
+    signIn(KAI);
+    store.dispatch(restoreDMState(saved));
+    const before = dm();
+    await sorting;
+    expect(dm()).toBe(before);
+  });
+
   it("are sorted once", async () => {
-    await had(ROOM, [ZARA, ME, MARCUS], [said(MARCUS, "from marcus", 500), said(KAI, "from kai", 400)]);
+    await had(ROOM, [ZARA, ME, MARCUS], [said(MARCUS, "from marcus", 500), said(KAI, "from kai", 400), said(ME, "mine", 300)]);
     const before = dm();
     await restart();
     expect(dm().contacts).toEqual(before.contacts);
