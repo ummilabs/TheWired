@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { requestQueue } from "../requestQueue";
 
 describe("requestQueue", () => {
@@ -81,5 +81,21 @@ describe("requestQueue", () => {
     ]);
 
     expect(results).toContain("ok");
+  });
+
+  it("does not let one used-up limit hold up everything else for its whole length", async () => {
+    vi.useFakeTimers();
+    try {
+      requestQueue.triggerGlobalBackoff(60);
+      const ran = vi.fn(async () => {});
+      const other = requestQueue.enqueue(ran);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(ran).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ran).toHaveBeenCalledTimes(1);
+      await other;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

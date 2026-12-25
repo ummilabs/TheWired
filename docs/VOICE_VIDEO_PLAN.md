@@ -1,5 +1,7 @@
 # Voice & Video Calling for The Wired — Implementation Plan
 
+> **Superseded.** This is the plan from before voice was built, kept for its reasoning. How it works is in [VOICE_CONTRACT.md](./VOICE_CONTRACT.md) and [E2EE_CALLS.md](./E2EE_CALLS.md).
+
 ## Part 1: Current Architecture Analysis
 
 ### Spaces (Extension Points)

@@ -5,6 +5,8 @@ import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
 import { eq, and, asc, inArray } from "drizzle-orm";
 import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
+import type { Executor } from "./membershipService.js";
+import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -37,6 +39,21 @@ const DEFAULT_MEMBER_PERMISSIONS = [
   "ADD_REACTIONS", "CONNECT", "SPEAK", "VIDEO", "SCREEN_SHARE",
   "VIEW_CHANNEL", "READ_MESSAGE_HISTORY",
 ];
+
+/** The space has as many roles as one order takes. Answered as it is by the
+ *  app's error handler. */
+export class RoleLimitError extends Error {
+  readonly statusCode = 400;
+  readonly code = "ROLE_LIMIT";
+  constructor() {
+    super(`A space can have at most ${MAX_ORDERED_ITEMS} roles`);
+  }
+}
+
+/** One change to a space's role order at a time, until the transaction ends. */
+async function lockRoleOrder(tx: Executor, spaceId: string): Promise<void> {
+  await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for("no key update");
+}
 
 /**
  * In-memory lock to serialize concurrent seedDefaultRoles calls for the same space.
@@ -89,32 +106,32 @@ export const roleService = {
 
   /** Create a new role */
   async createRole(spaceId: string, params: CreateRoleParams) {
-    const existing = await db
-      .select()
-      .from(spaceRoles)
-      .where(eq(spaceRoles.spaceId, spaceId));
-    const nextPosition = existing.length;
-
     const id = nanoid(12);
-    const [role] = await db
-      .insert(spaceRoles)
-      .values({
-        id,
-        spaceId,
-        name: params.name,
-        position: nextPosition,
-        color: params.color,
-        isDefault: false,
-        isAdmin: params.isAdmin ?? false,
-      })
-      .returning();
-
-    // Insert permissions
-    if (params.permissions.length > 0) {
-      await db.insert(rolePermissions).values(
-        params.permissions.map((p) => ({ roleId: id, permission: p })),
-      );
-    }
+    const role = await db.transaction(async (tx) => {
+      await lockRoleOrder(tx, spaceId);
+      const existing = await tx
+        .select({ position: spaceRoles.position })
+        .from(spaceRoles)
+        .where(eq(spaceRoles.spaceId, spaceId));
+      if (existing.length >= MAX_ORDERED_ITEMS) throw new RoleLimitError();
+      const position = Math.max(-1, ...existing.map((r) => r.position)) + 1;
+      const [created] = await tx
+        .insert(spaceRoles)
+        .values({
+          id,
+          spaceId,
+          name: params.name,
+          position,
+          color: params.color,
+          isDefault: false,
+          isAdmin: params.isAdmin ?? false,
+        })
+        .returning();
+      if (params.permissions.length > 0) {
+        await tx.insert(rolePermissions).values(params.permissions.map((p) => ({ roleId: id, permission: p })));
+      }
+      return created;
+    });
 
     return { ...role, permissions: params.permissions };
   },

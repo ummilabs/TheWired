@@ -17,10 +17,8 @@ import { LoadMoreButton } from "./LoadMoreButton";
 import { VirtualFeed, type VirtualFeedHandle, type VirtualFeedRange } from "../../components/virtual/VirtualFeed";
 import { useEngagementRange } from "../profile/engagementCollector";
 import { parseQuoteRef } from "./noteParser";
-import { useIsBlocked } from "../../hooks/useIsBlocked";
-import { useUnblock } from "../../hooks/useUnblock";
+import { useMutedBy } from "../../hooks/useMutedBy";
 import { FRIENDS_FEED_ID } from "../friends/friendsFeedConstants";
-import { BlockedMessage } from "../../components/ui/BlockedMessage";
 import { QuotedNote } from "./notes/QuotedNote";
 import { NoteFooter } from "./notes/NoteFooter";
 import type { NostrEvent } from "../../types/nostr";
@@ -33,14 +31,8 @@ import { NoteComposer, type NoteComposerHandle } from "../profile/NoteComposer";
 import { Button } from "../../components/ui/Button";
 import { isEncryptedSpaceId } from "./e2ee/spaceIdFormat";
 import { PollNoteCard } from "../polls/PollNoteCard";
-import {
-  selectFriendsFeedNotes,
-  selectFriendsFeedNoteIds,
-  selectMutedPubkeySet,
-  selectMutedWordList,
-} from "../friends/friendsFeedSelectors";
+import { selectFriendsFeedNotes, selectFriendsFeedNoteIds } from "../friends/friendsFeedSelectors";
 import { selectHiddenPubkeySet } from "../../store/slices/feedPrefsSlice";
-import { isEventVisibleInFeed } from "../friends/feedVisibility";
 import { FeedPrefsButton } from "../friends/FeedPrefsButton";
 import { ContentWarning } from "@/components/content/ContentWarning";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
@@ -56,7 +48,6 @@ const noteKey = (event: NostrEvent) => event.id;
 
 const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
   const { profile } = useProfile(event.pubkey);
-  const isBlocked = useIsBlocked(event.pubkey);
   const { openUserPopover } = useUserPopover();
   // Kept while the card is outside the feed's rendered window.
   const [showMedia, setShowMedia] = useRetainedState(`note:${event.id}:media`, true);
@@ -78,12 +69,6 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
 
   const imageCount = media.filter((m) => m.type === "image").length;
   const videoCount = media.filter((m) => m.type === "video").length;
-
-  const unblock = useUnblock(event.pubkey);
-
-  if (isBlocked) {
-    return <BlockedMessage variant="note" onUnblock={unblock}><div /></BlockedMessage>;
-  }
 
   return (
     <div className="rounded-lg border-primary-glow bg-card p-4 hover-lift transition-all duration-150 hover:glow-primary">
@@ -163,9 +148,8 @@ const NoteCard = memo(function NoteCard({ event }: { event: NostrEvent }) {
  *  never rendered directly). */
 const RepostCard = memo(function RepostCard({ event }: { event: NostrEvent }) {
   const original = useRepostedEvent(event);
-  const muted = useAppSelector(selectMutedPubkeySet);
+  const muted = useMutedBy(original ?? undefined);
   const hidden = useAppSelector(selectHiddenPubkeySet);
-  const words = useAppSelector(selectMutedWordList);
 
   if (!original) {
     return (
@@ -176,9 +160,9 @@ const RepostCard = memo(function RepostCard({ event }: { event: NostrEvent }) {
     );
   }
 
-  // The feed selector vets the reposter; the original resolves async, so its
-  // author/content gets the same mute/hidden/word check here.
-  if (!isEventVisibleInFeed(original, muted, hidden, words)) return null;
+  // The feed selectors vet the reposter; the original resolves async, so it
+  // gets the same two checks here.
+  if (muted || hidden.has(original.pubkey)) return null;
 
   if (
     original.kind === EVENT_KINDS.MUSIC_TRACK ||
@@ -222,9 +206,9 @@ export function NotesFeed() {
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const activeSpace = useAppSelector(selectActiveSpace);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering + reply/repost prefs; spaces keep
-  // the plain root-notes selectors. Selector identity only flips on space
-  // switch, so the conditional is safe for memoization.
+  // The Feed also leaves out accounts hidden on this device, and has reply and
+  // repost settings. Selector identity only flips on space switch, so the
+  // conditional is safe for memoization.
   const notes = useAppSelector(
     isFriendsFeed ? selectFriendsFeedNotes : selectSpaceRootNotes,
   );

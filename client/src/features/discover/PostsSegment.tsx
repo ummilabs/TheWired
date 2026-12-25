@@ -9,13 +9,12 @@ import { searchPosts, type PostType } from "@/lib/api/search";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 import { PROFILE_RELAYS } from "@/lib/nostr/constants";
 import { contentWarningOf } from "@/lib/content/contentWarning";
+import { mutedBy, selectMuteRules } from "@/lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "@/types/nostr";
 import { Avatar } from "@/components/ui/Avatar";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 import { EmbeddedNote } from "@/components/content/EmbeddedNote";
 import { VirtualFeed, type VirtualFeedHandle } from "@/components/virtual/VirtualFeed";
-import { matchesMutedWord } from "@/features/friends/feedVisibility";
-import { selectMutedPubkeySet, selectMutedWordList } from "@/features/friends/friendsFeedSelectors";
 import { ArticleCard } from "@/features/longform/ArticleCard";
 import { parseLongFormEvent } from "@/features/longform/useLongForm";
 import { useEngagementRange } from "@/features/profile/engagementCollector";
@@ -105,12 +104,8 @@ export function PostsSegment({ query, scrollEl }: { query: string; scrollEl: HTM
   }, [settled, type, words, searching, account, store]);
 
   const events = useEventsByIds(answer?.ids);
-  const mutedPubkeys = useAppSelector(selectMutedPubkeySet);
-  const mutedWords = useAppSelector(selectMutedWordList);
-  const posts = useMemo(
-    () => events.filter((e) => !mutedPubkeys.has(e.pubkey) && !matchesMutedWord(e.content, mutedWords)),
-    [events, mutedPubkeys, mutedWords],
-  );
+  const rules = useAppSelector(selectMuteRules);
+  const posts = useMemo(() => events.filter((e) => mutedBy(e, rules) === null), [events, rules]);
   const rows = useMemo(() => (answer ? toRows(posts, answer) : []), [posts, answer]);
 
   // Results stay while the next word is looked up. That nothing matched, or

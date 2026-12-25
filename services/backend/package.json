@@ -10,6 +10,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx --env-file=.env src/db/migrate-cli.ts",
     "backfill:covers": "tsx --env-file=.env src/scripts/backfillCoverVariants.ts",
+    "backfill:transcodes": "tsx --env-file=.env src/scripts/backfillTranscodes.ts",
+    "music:rebuild-index": "tsx --env-file=.env src/scripts/rebuildMusicIndex.ts",
     "reports": "tsx --env-file=.env src/scripts/reports.ts",
     "reports:list": "tsx --env-file=.env src/scripts/reports.ts list",
     "reports:show": "tsx --env-file=.env src/scripts/reports.ts show",

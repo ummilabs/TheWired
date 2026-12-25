@@ -62,7 +62,7 @@ function trackEvent(d: string, title: string, over: { created_at?: number; tags?
       ["d", d],
       ["title", title],
       ["artist", "Some Artist"],
-      ["imeta", "url https://x/a.mp3", "m audio/mpeg"],
+      ["imeta", "url https://x.example/a.mp3", "m audio/mpeg"],
       ...(over.tags ?? []),
     ],
   };

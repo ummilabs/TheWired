@@ -2,6 +2,8 @@ import { useEffect, useState, useRef } from "react";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { buildFollowersFilter } from "../../lib/nostr/filterBuilder";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
+import { isTrustedList } from "../../lib/nostr/ownLists";
+import { EVENT_KINDS } from "../../types/nostr";
 
 export function useFollowData(pubkey: string, fetchFollowers = false) {
   const [following, setFollowing] = useState<string[]>([]);
@@ -27,6 +29,7 @@ export function useFollowData(pubkey: string, fetchFollowers = false) {
       onEvent: (event) => {
         if (cancelled) return;
         if (event.created_at <= followingTimestamp.current) return;
+        if (!isTrustedList(event, EVENT_KINDS.FOLLOW_LIST, pubkey)) return;
         followingTimestamp.current = event.created_at;
 
         const pTags = event.tags

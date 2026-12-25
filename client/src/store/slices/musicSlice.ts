@@ -25,6 +25,7 @@ import {
   type MusicLibraryRecord,
 } from "@ishtarservices/core";
 import type { MusicLibraryShardWire } from "@ishtarservices/shared-types";
+import { recordOf } from "../recordOf";
 import type { MusicTrack, MusicAlbum, MusicPlaylist, MusicView, RepeatMode, MusicAnnotation, MusicRevision, TrackInsights, MusicProposal, SavedAlbumVersion, TrackSortKey, AlbumSortKey, SortDir, PlaybackError } from "../../types/music";
 
 /** The requester's record of one listen request they sent. */
@@ -32,6 +33,8 @@ export interface ListenRequestRecord {
   /** Unix seconds. */
   requestedAt: number;
   eventId: string;
+  /** When the artist declined it (Unix seconds). */
+  declinedAt?: number;
 }
 
 interface MusicState {
@@ -83,8 +86,6 @@ interface MusicState {
      *  played before this was recorded have no entry. */
     recentlyPlayedAt: Record<string, number>;
     newReleaseIds: string[];
-    undergroundTrackIds: string[];
-    recommendedTrackIds: string[];
   };
 
   explore: {
@@ -190,16 +191,16 @@ const initialState: MusicState = {
   tracks: {},
   albums: {},
   playlists: {},
-  annotations: {},
+  annotations: recordOf(),
   revisions: {},
   insights: {},
   proposals: {},
   savedVersions: {},
-  tracksByArtist: {},
-  tracksByArtistName: {},
+  tracksByArtist: recordOf(),
+  tracksByArtistName: recordOf(),
   tracksByAlbum: {},
-  albumsByArtist: {},
-  albumsByArtistName: {},
+  albumsByArtist: recordOf(),
+  albumsByArtistName: recordOf(),
 
   library: {
     savedTrackIds: [],
@@ -233,8 +234,6 @@ const initialState: MusicState = {
     recentlyPlayedIds: [],
     recentlyPlayedAt: {},
     newReleaseIds: [],
-    undergroundTrackIds: [],
-    recommendedTrackIds: [],
   },
 
   explore: {
@@ -345,6 +344,13 @@ function isSupersededByStub(state: MusicState, item: { addressableId: string; cr
 
 function pushUnique(arr: string[], id: string) {
   if (!arr.includes(id)) arr.push(id);
+}
+
+/** Releases to file under one artist or album. */
+export interface ReleaseIndexEntry {
+  index: "tracksByArtist" | "tracksByArtistName" | "tracksByAlbum" | "albumsByArtist" | "albumsByArtistName";
+  key: string;
+  ids: string[];
 }
 
 export const musicSlice = createSlice({
@@ -548,8 +554,6 @@ export const musicSlice = createSlice({
       state.discovery.recentlyPlayedIds = state.discovery.recentlyPlayedIds.filter((t) => t !== id);
       delete state.discovery.recentlyPlayedAt[id];
       state.discovery.newReleaseIds = state.discovery.newReleaseIds.filter((t) => t !== id);
-      state.discovery.undergroundTrackIds = state.discovery.undergroundTrackIds.filter((t) => t !== id);
-      state.discovery.recommendedTrackIds = state.discovery.recommendedTrackIds.filter((t) => t !== id);
       state.explore.browseResults = state.explore.browseResults.filter((t) => t !== id);
       state.search.trackResults = state.search.trackResults.filter((t) => t !== id);
     },
@@ -632,6 +636,12 @@ export const musicSlice = createSlice({
       const { normalizedName, addressableId } = action.payload;
       if (!state.albumsByArtistName[normalizedName]) state.albumsByArtistName[normalizedName] = [];
       pushUnique(state.albumsByArtistName[normalizedName], addressableId);
+    },
+    /** Many entries of these indices at once: each action copies a whole index. */
+    indexReleases(state, action: PayloadAction<ReleaseIndexEntry[]>) {
+      for (const { index, key, ids } of action.payload) {
+        state[index][key] = [...new Set([...(state[index][key] ?? []), ...ids])];
+      }
     },
 
     // ── Library ─────────────────────────────────────────────
@@ -1091,12 +1101,6 @@ export const musicSlice = createSlice({
     setNewReleaseIds(state, action: PayloadAction<string[]>) {
       state.discovery.newReleaseIds = action.payload;
     },
-    setUndergroundTrackIds(state, action: PayloadAction<string[]>) {
-      state.discovery.undergroundTrackIds = action.payload;
-    },
-    setRecommendedTrackIds(state, action: PayloadAction<string[]>) {
-      state.discovery.recommendedTrackIds = action.payload;
-    },
 
     // ── Explore ──────────────────────────────────────────
     setExploreGenres(state, action: PayloadAction<{ genre: string; count: number }[]>) {
@@ -1258,6 +1262,7 @@ export const {
   indexTrackByAlbum,
   indexTrackByArtistName,
   indexAlbumByArtist,
+  indexReleases,
   indexAlbumByArtistName,
   addSavedTrack,
   removeSavedTrack,
@@ -1301,8 +1306,6 @@ export const {
   setRecentlyPlayedIds,
   addRecentlyPlayed,
   setNewReleaseIds,
-  setUndergroundTrackIds,
-  setRecommendedTrackIds,
   setExploreGenres,
   setExplorePopularTags,
   setActiveGenre,

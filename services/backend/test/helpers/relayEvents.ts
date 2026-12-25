@@ -154,6 +154,22 @@ export async function insertRelayEvent(ev: SignedLike): Promise<void> {
   );
 }
 
+/** Store an account's profile (kind 0) in place of the one before, as the relay does. */
+export async function insertProfile(pubkey: string, fields: Record<string, string>): Promise<void> {
+  const content = JSON.stringify(fields);
+  const createdAt = Math.floor(Date.now() / 1000);
+  const id = createHash("sha256").update(JSON.stringify([0, pubkey, createdAt, content])).digest("hex");
+  await deleteProfiles([pubkey]);
+  await insertRelayEvent({ id, pubkey, created_at: createdAt, kind: 0, tags: [], content, sig: "0".repeat(128) });
+}
+
+/** Remove these accounts' profiles. */
+export async function deleteProfiles(pubkeys: string[]): Promise<void> {
+  await db.execute(
+    sql`DELETE FROM relay.events WHERE kind = 0 AND pubkey IN (${sql.join(pubkeys.map((p) => sql`${p}`), sql`, `)})`,
+  );
+}
+
 /** Remove relay.events rows by author (test cleanup). */
 export async function deleteRelayEventsByPubkey(pubkeys: string[]): Promise<void> {
   if (pubkeys.length === 0) return;

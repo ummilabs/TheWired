@@ -273,6 +273,7 @@ services:
       CLOUDFLARE_ACCOUNT_ID: ${CLOUDFLARE_ACCOUNT_ID:-}
       CLOUDFLARE_ZONE_ID: ${CLOUDFLARE_ZONE_ID:-}
       TUNNEL_HOSTNAME_ZONE: ${TUNNEL_HOSTNAME_ZONE:-relay.thewired.app}
+      MAX_RELAY_TUNNELS: ${MAX_RELAY_TUNNELS:-100}
       # The gateway signs the identity headers it forwards with this secret.
       # What the backend does with the signature: off | warn | enforce.
       GATEWAY_SHARED_SECRET: ${GATEWAY_SHARED_SECRET:-}

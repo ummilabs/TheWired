@@ -1,6 +1,7 @@
 import { createSelector } from "@reduxjs/toolkit";
 import type { RootState } from "../../store";
 import { stableArray } from "../../store/eventSelectors";
+import { mutedBy, selectMuteRules, type MuteRules } from "../../lib/content/muted";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { Space, SpaceChannel, SpaceChannelType } from "../../types/space";
 
@@ -58,8 +59,15 @@ export const selectSpaceFeedEvents = createSelector(
   stableArray,
 );
 
-/** Memoized: notes for active space, sorted desc */
-export const selectSpaceNotes = createSelector(
+/**
+ * What the person muted is in no feed: every list below ends here. It is a
+ * second step on purpose. The first runs again with each event that arrives
+ * and mostly gives back the same array; this one then has nothing to do.
+ * The events stay in the store, so an unmute shows them at once.
+ */
+const withoutMuted = (events: NostrEvent[], rules: MuteRules) => events.filter((e) => !mutedBy(e, rules));
+
+const selectAllSpaceNotes = createSelector(
   [selectActiveSpaceId, selectSpaceFeeds, selectEntities],
   (activeSpaceId, spaceFeeds, entities) => {
     if (!activeSpaceId) return [];
@@ -71,6 +79,9 @@ export const selectSpaceNotes = createSelector(
   },
   stableArray,
 );
+
+/** Memoized: notes for active space, sorted desc */
+export const selectSpaceNotes = createSelector([selectAllSpaceNotes, selectMuteRules], withoutMuted, stableArray);
 
 /** True when a kind:1 note is a thread root (not a reply). A root note has no
  *  "e" tags at all — NIP-10 root/reply markers and deprecated positional
@@ -107,10 +118,7 @@ const selectMediaEventIds = createSelector(
   stableArray,
 );
 
-/** Memoized: media events for active space (unsorted -- caller sorts).
- *  Two-stage selector so it only recomputes when the media ID list changes,
- *  not on every entity map mutation from unrelated subscriptions. */
-export const selectSpaceMediaEvents = createSelector(
+const selectAllSpaceMedia = createSelector(
   [selectMediaEventIds, selectEntities],
   (ids, entities) =>
     ids
@@ -119,8 +127,10 @@ export const selectSpaceMediaEvents = createSelector(
   stableArray,
 );
 
-/** Memoized: articles for active space */
-export const selectSpaceArticles = createSelector(
+/** Memoized: media events for active space (unsorted -- caller sorts). */
+export const selectSpaceMediaEvents = createSelector([selectAllSpaceMedia, selectMuteRules], withoutMuted, stableArray);
+
+const selectAllSpaceArticles = createSelector(
   [selectActiveSpaceId, selectSpaceFeeds, selectLongform, selectEntities],
   (activeSpaceId, spaceFeeds, longform, entities) => {
     if (!activeSpaceId) return [];
@@ -135,3 +145,6 @@ export const selectSpaceArticles = createSelector(
   },
   stableArray,
 );
+
+/** Memoized: articles for active space */
+export const selectSpaceArticles = createSelector([selectAllSpaceArticles, selectMuteRules], withoutMuted, stableArray);

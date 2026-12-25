@@ -195,7 +195,7 @@ jobs:
       # check builds the release configuration (`tauri build` turns on
       # custom-protocol), which compiles the `cfg(not(dev))` code paths, and runs
       # the tests that only exist there (the production asset port).
-      - name: Check, and run the NIP-44, IPC permission, version parity, background mode and AI engine tests
+      - name: Check, and run the NIP-44, IPC permission, version parity, window, link, tunnel and AI engine tests
         working-directory: client/src-tauri
         run: |
           mkdir -p ../dist
@@ -205,11 +205,11 @@ jobs:
           cargo test --locked --lib nip44::
           cargo test --locked --lib ipc_acl_tests::
           cargo test --locked --lib version_parity_tests::
-          cargo test --locked --lib background::
+          cargo test --locked --lib -- background:: window_state:: links:: dropped_files:: tunnel::
           cargo test --locked --lib relaunch::
           cargo test --locked --lib app_update::
           cargo test --locked --lib llm::
-          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
+          cargo test --locked --lib -- keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: keystore::secret_tests:: os_auth::
 
   # ── Tauri shell on Windows ─────────────────────
   # The production asset port (localhost.rs) follows Windows' socket rules on
@@ -219,7 +219,9 @@ jobs:
   # holder's closed connections do not keep it busy. The background-mode
   # tests run here too, for their Windows branches (tray, wording), and the
   # keystore policy tests, which also compile the Windows Hello reveal check,
-  # and the authentication tests, which pin the Windows Hello codes.
+  # and the authentication tests, which pin the Windows Hello codes. The window
+  # place, link, dropped file and tunnel tests run here for the Windows side of
+  # paths and files.
   tauri-windows:
     name: Tauri Shell Tests (Windows)
     runs-on: windows-latest
@@ -234,12 +236,12 @@ jobs:
         with:
           workspaces: client/src-tauri
 
-      - name: Asset port and background mode tests
+      - name: Asset port, window, link, file, tunnel and keystore policy tests
         working-directory: client/src-tauri
         shell: bash
         run: |
           mkdir -p ../dist
-          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: os_auth::
+          cargo test --locked --features tauri/custom-protocol --lib -- localhost:: background:: window_state:: links:: dropped_files:: tunnel:: ipc_acl_tests:: app_update:: keystore::fallback_policy_tests:: keystore::key_file_policy_tests:: keystore::key_source_tests:: keystore::keychain_tier_tests:: keystore::reveal_gate_tests:: keystore::removal_check_tests:: keystore::secret_tests:: os_auth::
 
   # ── Backend Tests (Vitest + PostgreSQL) ─────────
   backend:

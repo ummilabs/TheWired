@@ -280,7 +280,7 @@ function CreateChannelModalBody({ open, onClose, spaceId, defaultCategoryId }: C
               <label htmlFor="temporary" className="text-sm text-soft">
                 Temporary channel
               </label>
-              <span className="text-[10px] text-muted">(deleted when everyone leaves)</span>
+              <span className="text-[10px] text-muted">(removed after 10 minutes with nobody in it)</span>
             </div>
           )}
 

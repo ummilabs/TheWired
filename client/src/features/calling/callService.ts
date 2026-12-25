@@ -37,7 +37,7 @@ import {
 } from "@/store/slices/callSlice";
 import { setMediaError } from "@/store/slices/voiceSlice";
 import { createGiftWrappedDM, createSelfWrap } from "@/lib/nostr/giftWrap";
-import { defaultExpirationFor, missedCallTtl, signalTtlFor } from "@ishtarservices/core";
+import { defaultExpirationFor, missedCallTtl, signalTtlFor, voiceIdentityPubkey } from "@ishtarservices/core";
 import { DM_EXPIRATION_SECONDS, type CallDeclinePayload, type CallMissedPayload } from "@ishtarservices/shared-types";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { getDMRelaysForPublish, getOwnDMRelays } from "@/lib/nostr/dmRelayList";
@@ -396,8 +396,8 @@ async function joinCallRoom(partnerPubkey: string, roomId: string, epoch: number
   await publishLocalMedia();
 
   // Partner may already be in the room (we are the second to join).
-  const room = getLivekitRoom();
-  if (room?.remoteParticipants.has(partnerPubkey)) markActive();
+  const present = [...(getLivekitRoom()?.remoteParticipants.keys() ?? [])];
+  if (present.some((identity) => voiceIdentityPubkey(identity) === partnerPubkey)) markActive();
 }
 
 /** Publish mic (and camera for video calls), honoring the call's flags. */
@@ -433,16 +433,20 @@ function markActive(): void {
   }
 }
 
+/** The call, if this participant of the room is our partner in it. */
+function callWith(identity: string) {
+  const call = store.getState().call.activeCall;
+  return call?.partnerPubkey === voiceIdentityPubkey(identity) ? call : null;
+}
+
 // React to the shared LiveKit room: partner joins → active; partner leaves
 // → hang up (without echoing anything); the transport drops → failed.
 addRoomListener({
   onParticipantConnected(identity) {
-    const call = store.getState().call.activeCall;
-    if (call && identity === call.partnerPubkey) markActive();
+    if (callWith(identity)) markActive();
   },
   onParticipantDisconnected(identity) {
-    const call = store.getState().call.activeCall;
-    if (call && identity === call.partnerPubkey && call.state === "active") {
+    if (callWith(identity)?.state === "active") {
       log(`partner left → ending call`);
       void hangupCall({ notifyPeer: false });
     }
@@ -467,10 +471,10 @@ addRoomListener({
   // client without E2EE. We would hear nothing (their plaintext fails our
   // decryptor) and they would hear noise — end it and say why.
   onParticipantEncryption(identity, encrypted) {
-    const call = store.getState().call.activeCall;
-    if (!call || identity !== call.partnerPubkey || encrypted) return;
+    const call = callWith(identity);
+    if (!call || encrypted) return;
     warn(`partner ${shortId(identity)} publishes plaintext → ending call`);
-    store.dispatch(setCallNotice({ kind: "peer_outdated", pubkey: identity }));
+    store.dispatch(setCallNotice({ kind: "peer_outdated", pubkey: call.partnerPubkey }));
     void hangupCall({ notifyPeer: false, outcome: "failed" });
   },
 });

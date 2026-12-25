@@ -287,48 +287,8 @@ export async function browseAlbums(params: {
   return res.json();
 }
 
-export async function getUnderground(_opts?: { genre?: string; limit?: number }) {
-  // TODO: Phase 4
-  return { data: [] };
-}
-
-export async function getRecommended(_opts?: { limit?: number }) {
-  // TODO: Phase 5
-  return { data: [] };
-}
-
-/**
- * Delete a music item (track or album) from the backend.
- * The backend verifies that the authenticated pubkey matches the content author.
- */
-export async function deleteMusic(
-  type: "track" | "album",
-  pubkey: string,
-  slug: string,
-  auth?: AuthSignerOptions,
-): Promise<void> {
-  const url = `${getApiBaseUrl()}/music/${type}/${pubkey}/${encodeURIComponent(slug)}`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "DELETE", auth));
-
-  const res = await fetch(url, { method: "DELETE", headers });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`Delete failed: ${res.statusText}`);
-  }
-}
-
-/**
- * Rebuild genre/tag counts from scratch (fixes stale Redis counters).
- */
-export async function rebuildMusicCounts(): Promise<{ data: { genres: number; tags: number; tracksAndAlbums: number } }> {
-  const url = `${getApiBaseUrl()}/music/rebuild-counts`;
-  const headers: Record<string, string> = {};
-  Object.assign(headers, await buildAuthHeaders(url, "POST"));
-
-  const res = await fetch(url, { method: "POST", headers });
-  if (!res.ok) throw new Error(`Rebuild failed: ${res.statusText}`);
-  return res.json();
-}
+// Deleting a release is in deleteMusic.ts, which loads with the panels that do
+// it: this file is part of the startup bundle.
 
 export async function searchMusic(
   query: string,

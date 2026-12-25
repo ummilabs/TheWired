@@ -229,7 +229,7 @@ function TopBarInner({
   const showPanelToggle = context !== "none";
 
   return (
-    <div
+    <header
       data-tauri-drag-region
       className={cn(
         "relative z-10 flex items-center border-b border-border glass",
@@ -238,7 +238,12 @@ function TopBarInner({
     >
       {/* Left section: sidebar toggle + nav buttons + location title */}
       <div className="flex items-center gap-1 pl-2">
-        <Button variant="ghost" size="sm" onClick={onToggleSidebar}>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onToggleSidebar}
+          aria-label={sidebarExpanded ? "Hide sidebar" : "Show sidebar"}
+        >
           {sidebarExpanded ? (
             <PanelLeftClose size={16} />
           ) : (
@@ -270,9 +275,9 @@ function TopBarInner({
         {/* Location indicator */}
         <div className="flex items-center gap-2 text-heading">
           <span className="flex-shrink-0 text-soft">{loc.icon}</span>
-          <span className="text-[13px] font-medium truncate max-w-[220px]">
+          <h1 className="text-[13px] font-medium truncate max-w-[220px]">
             {loc.title}
-          </span>
+          </h1>
           {loc.subtitle && (
             <>
               <span className="text-xs text-faint">/</span>
@@ -297,7 +302,12 @@ function TopBarInner({
         <NotificationBell />
         <ThemeQuickPicker />
         {showPanelToggle && (
-          <Button variant="ghost" size="sm" onClick={toggle}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={toggle}
+            aria-label={isOpen ? "Hide details" : "Show details"}
+          >
             {isOpen ? (
               <PanelRightClose size={16} />
             ) : (
@@ -306,6 +316,6 @@ function TopBarInner({
           </Button>
         )}
       </div>
-    </div>
+    </header>
   );
 }

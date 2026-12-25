@@ -26,6 +26,21 @@ export function makeSelectEventsByIds() {
   );
 }
 
+/** A selector for the ids of all that is known to answer a note, directly or
+ *  further down: every reply is filed under the note it answers. */
+export function makeSelectAnswerIds(noteId: string) {
+  return createSelector(
+    [(state: RootState) => state.events.replies],
+    (replies) => {
+      const ids = new Set(replies[noteId]);
+      // A set hands out what is added to it on the way, too.
+      for (const id of ids) for (const answer of replies[id] ?? EMPTY_IDS) ids.add(answer);
+      return [...ids];
+    },
+    stableArray,
+  );
+}
+
 /**
  * The loaded events of an id list. The array changes only when one of those
  * events does, never because some other event arrived. Never select

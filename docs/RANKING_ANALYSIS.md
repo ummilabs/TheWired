@@ -80,7 +80,7 @@ spaces by one of their numbers. Every feed is one line of reverse-chronological 
 (`features/spaces/spaceSelectors.ts:68-79`, `MediaFeed.tsx:778-780`, `LongFormView.tsx:39`).
 Reactions and zaps *are* collected client-side but only ever render a count on a card — they never
 enter an ordering decision. Client-side personalization is entirely *subtractive*: mutes, local
-hides, muted words (`features/friends/feedVisibility.ts:27-36`).
+hides, muted words (`lib/content/muted.ts`).
 
 **`/feeds/personalized` has no caller.** And its candidate generation is inverted — it *filters* the
 global trending 200 rather than generating from the follow graph, so a post from someone you follow
@@ -166,13 +166,8 @@ rather than X's. We already collect the exact input:
   (`services/musicService.ts:532`). **Read by nothing.**
 - `app.music_play_listeners` — a full user×track matrix. **Read by no ranker.**
 
-And we have two dead output surfaces waiting for it:
-
-- `routes/music.ts:314-322` — `/music/underground` and `/music/recommended` both `return { data: [] }`
-  with `TODO: Phase 4` / `Phase 5`; the client wrappers (`client/src/lib/api/music.ts:303-311`) are
-  stubs too.
-- `musicSlice.discovery.undergroundTrackIds` / `recommendedTrackIds` — setters and cleanup, **no
-  readers**.
+Its result has no place yet. The `/music/underground` and `/music/recommended` routes, which only ever
+answered an empty list, are gone with their client stubs; a new route comes with the list it returns.
 
 Item-item co-listen CF is a small, well-understood batch job in the existing worker style. The
 corpus problem does not apply: **we host the music.**
@@ -260,7 +255,7 @@ These outranked every algorithm change above. The first seven are fixed.
 | 7 | Kind:6 reposts and kind:1 replies were counted by nothing | Fixed |
 | 8 | Friends Feed indexes **only while it is the active space**, so nothing accumulates in the background. | Open: `indexEventIntoSpaceFeeds` in `lib/nostr/pipeline/spaceFeeds.ts` |
 | 9 | `FEED_INDEX_CAP = 500` retains the newest 500 *by insertion order* — a score-ordered feed cannot use this retention rule as-is. | Open: `store/slices/eventsSlice.ts` |
-| 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, and `app.spam_reports` is dropped. Still without use: `/feeds/personalized`, the empty table `app.reputation`, and `undergroundTrackIds` / `recommendedTrackIds` in `musicSlice.discovery` |
+| 10 | Dead surfaces | `/feeds/trending` is Discover's Posts view now, `app.spam_reports` is dropped, and the music stubs are gone. Still without use: `/feeds/personalized` and the empty table `app.reputation` |
 
 ---
 
@@ -269,8 +264,7 @@ These outranked every algorithm change above. The first seven are fixed.
 1. **Correctness** — done, #1 through #7 above.
 2. **Decide the dead surfaces** — for what is left of #10: wire it or delete it.
 3. **Music recommendation** — item-item co-listen CF over `music_play_listeners` / `listening_history`,
-   filling `/music/underground` and `/music/recommended`. Author/artist diversity decay on the
-   result.
+   filling a new recommendations route. Author/artist diversity decay on the result.
 4. **Small ranking improvements where we own the corpus** — done: author diversity, decay instead of
    the step bonus in the discovery score, bans left out, named params.
 5. **People tab** — 2nd-degree follow suggestions per `DISCOVER_REMAINING_PHASES.md` §5.5.

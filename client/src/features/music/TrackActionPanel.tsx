@@ -41,6 +41,7 @@ import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { getTrackImage } from "./trackImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { useArtistZap } from "./ArtistZapButton";
+import { useAnnotationCount } from "./useAnnotations";
 
 type TabId = "actions" | "notes" | "audio" | "history";
 
@@ -105,13 +106,9 @@ export function TrackActionPanel({
     track.featuredArtists.includes(pubkey) || track.collaborators.includes(pubkey)
   );
   const canManage = isOwner || isCollaborator;
-  const annotationCount = useAppSelector((s) => {
-    const anns = s.music.annotations[track.addressableId];
-    if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
-  });
+  const annotationCount = useAnnotationCount(track.addressableId);
   const { saveTrack, unsaveTrack, isTrackSaved, favoriteTrack, unfavoriteTrack, isTrackFavorited } = useLibrary();
-  const { deleteTrack, deleting } = useDeleteMusic();
+  const { deleteTrack, deleting, deleteError } = useDeleteMusic();
   const { downloadTrack, removeDownload, isDownloaded, downloading } = useDownload();
 
   const saved = !isLocal && isTrackSaved(track.addressableId);
@@ -216,7 +213,7 @@ export function TrackActionPanel({
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(track.addressableId));
+    copyToClipboard(buildMusicLink(track.addressableId, track.eventId));
   };
 
   const handleSendToDM = async (recipientPubkey: string) => {
@@ -372,9 +369,9 @@ export function TrackActionPanel({
   };
 
   const handleDelete = async () => {
-    onClose();
+    if (!(await deleteTrack(track))) return;
     setConfirmDelete(false);
-    await deleteTrack(track);
+    onClose();
   };
 
   // ── Tab definitions ──
@@ -460,6 +457,7 @@ export function TrackActionPanel({
                   exporting={exporting}
                   publishing={publishing}
                   deleting={deleting}
+                  deleteError={deleteError}
                   confirmDelete={confirmDelete}
                   dmSentFlash={dmSentFlash}
                   spaceSharedFlash={spaceSharedFlash}

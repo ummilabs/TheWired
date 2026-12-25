@@ -173,12 +173,18 @@ one more every interval. The queue samples below work the same way.
 ### Periodic jobs
 
 `job` is the job's lock name: `trendingComputer`, `searchIndexSweep`, `profileRefresher`,
-`profileStatsComputer`, `analyticsDailyAggregation`, `analyticsRollingStats`,
+`profileStatsComputer`, `nip05Checker`, `analyticsDailyAggregation`, `analyticsRollingStats`,
 `discoveryScoreComputer`, `notificationDispatcher`, `expoReceiptPoller`,
-`accountDeletionWorker`.
+`accountDeletionWorker`, `temporaryChannelSweep`.
 
 Each job runs on at most one replica per tick, so with several replicas take
 `max` across instances before comparing a timestamp to `time()`.
+
+One more job is `protectedMediaRecorder`. Every minute it notes the files of new
+private and space releases
+([MUSIC_VISIBILITY.md](./MUSIC_VISIBILITY.md#when-a-protected-release-is-gone)).
+Look into it when its last success is more than a few minutes old: the files of
+a release that is published and deleted meanwhile are not noted.
 
 | Metric | Type | Labels | Meaning |
 |--------|------|--------|---------|

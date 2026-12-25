@@ -1,9 +1,10 @@
 import { useState, useEffect, useMemo } from "react";
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { useAppSelector } from "../../store/hooks";
 import { eventsSelectors, selectEventByAddress } from "../../store/slices/eventsSlice";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
+import { withHints } from "../../components/content/useEmbeddedEvent";
 import { parseLongFormEvent } from "./useLongForm";
 import type { NostrEvent, NostrFilter } from "../../types/nostr";
 import type { LongFormArticle } from "../../types/media";
@@ -31,17 +32,15 @@ export function resolveArticleRef(idParam: string): Resolved | null {
     const dec = nip19.decode(idParam);
     if (dec.type === "naddr") {
       const { kind, pubkey, identifier, relays } = dec.data;
-      const hints = relays && relays.length ? [...PROFILE_RELAYS, ...relays] : PROFILE_RELAYS;
       return {
         filter: { kinds: [kind], authors: [pubkey], "#d": [identifier], limit: 1 },
         address: `${kind}:${pubkey}:${identifier}`,
-        relays: hints,
+        relays: withHints(relays),
       };
     }
     if (dec.type === "nevent") {
       const { id, relays } = dec.data;
-      const hints = relays && relays.length ? [...PROFILE_RELAYS, ...relays] : PROFILE_RELAYS;
-      return { filter: { ids: [id], limit: 1 }, id, relays: hints };
+      return { filter: { ids: [id], limit: 1 }, id, relays: withHints(relays) };
     }
     if (dec.type === "note") {
       const id = dec.data;

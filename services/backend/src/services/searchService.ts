@@ -5,6 +5,8 @@ import { newestPerAddress } from "../lib/musicSearchDoc.js";
 import { eventsIndex, publicEventsById } from "./eventSearchIndex.js";
 import type { PublicEvent } from "./publicEvents.js";
 import { suspensionService } from "./suspensionService.js";
+import { nip05CheckService } from "./nip05CheckService.js";
+import type { Nip05State } from "../db/schema/nip05.js";
 
 /** Most hits one post search looks at, and how many at a time after the first page. */
 const MAX_HITS = 500;
@@ -20,7 +22,9 @@ export interface PersonHit {
   nip05?: string;
   about?: string;
   picture?: string;
+  /** There is an address in the profile. Whether it is theirs: `nip05_state`. */
   has_nip05?: boolean;
+  nip05_state?: Nip05State | null;
   note_count?: number;
 }
 
@@ -107,8 +111,9 @@ export const searchService = {
     });
 
     const people = await suspensionService.withoutSuspended(results.hits as PersonHit[], (h) => h.pubkey);
+    const states = await nip05CheckService.statesFor(people);
     return {
-      people,
+      people: people.map((p) => ({ ...p, nip05_state: states.get(p.pubkey)?.state ?? null })),
       // Hidden suspended accounts must not count toward the total either.
       total: Math.max(0, (results.estimatedTotalHits ?? results.hits.length) - (results.hits.length - people.length)),
     };

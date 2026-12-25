@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useImperativeHandle, lazy, Suspense, type Ref } from "react";
+import { useState, useRef, useCallback, useImperativeHandle, type Ref } from "react";
 import { Send, Paperclip, Smile, Loader2, ImageIcon, BarChart3, X, Music, Globe, EyeOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { AnchoredPopover } from "@/components/ui/AnchoredPopover";
@@ -6,6 +6,7 @@ import { MentionAutocomplete } from "@/components/content/MentionAutocomplete";
 import { EmojiAutocomplete } from "@/components/content/EmojiAutocomplete";
 import { AttachmentPreview } from "@/components/chat/AttachmentPreview";
 import { GifPreview } from "@/components/chat/GifPreview";
+import { LazyEmojiPicker, LazyGifPicker, LazyPollComposer } from "@/components/chat/lazyPickers";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useFileUpload } from "@/hooks/useFileUpload";
 import { useAppSelector } from "@/store/hooks";
@@ -21,16 +22,6 @@ import type { PollDraft } from "@/features/polls/PollComposer";
 import { isAudioFile } from "@/features/music/noteTrack";
 import { useNoteTracks, noteTrackErrorMessage } from "@/features/music/useNoteTracks";
 import { NoteTrackCard } from "@/features/music/NoteTrackCard";
-
-const LazyGifPicker = lazy(() =>
-  import("@/components/chat/GifPicker").then((m) => ({ default: m.GifPicker })),
-);
-const LazyEmojiPicker = lazy(() =>
-  import("@/components/chat/EmojiPicker").then((m) => ({ default: m.EmojiPicker })),
-);
-const LazyPollComposer = lazy(() =>
-  import("@/features/polls/PollComposer").then((m) => ({ default: m.PollComposer })),
-);
 
 /** Match @query at cursor position */
 function detectMentionQuery(value: string, cursorPos: number): string | null {
@@ -358,13 +349,6 @@ export function NoteComposer({
   }, [pubkey, profile, value, attachments, pendingGif, pollDraft, warning, publishing, isUploading, clearAttachments, tracks]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // Let autocomplete handle its own keys
-    if (mentionQuery !== null || emojiQuery !== null) {
-      if (["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) {
-        return;
-      }
-    }
-
     if (e.key === "Escape") {
       e.preventDefault();
       if (showGifPicker || showEmojiPicker || showPollComposer) {
@@ -451,18 +435,10 @@ export function NoteComposer({
         open={showGifPicker}
         onClose={() => setShowGifPicker(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[360px] h-[420px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyGifPicker
-            onSelect={handleGifSelect}
-            onClose={() => setShowGifPicker(false)}
-          />
-        </Suspense>
+        <LazyGifPicker
+          onSelect={handleGifSelect}
+          onClose={() => setShowGifPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Emoji Picker */}
@@ -471,18 +447,10 @@ export function NoteComposer({
         open={showEmojiPicker}
         onClose={() => setShowEmojiPicker(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[352px] h-[435px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyEmojiPicker
-            onEmojiSelect={handleEmojiPickerSelect}
-            onClose={() => setShowEmojiPicker(false)}
-          />
-        </Suspense>
+        <LazyEmojiPicker
+          onEmojiSelect={handleEmojiPickerSelect}
+          onClose={() => setShowEmojiPicker(false)}
+        />
       </AnchoredPopover>
 
       {/* Poll Composer */}
@@ -491,21 +459,13 @@ export function NoteComposer({
         open={showPollComposer}
         onClose={() => setShowPollComposer(false)}
       >
-        <Suspense
-          fallback={
-            <div className="w-[min(460px,calc(100vw-24px))] h-[320px] rounded-xl border border-border bg-panel flex items-center justify-center">
-              <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-            </div>
-          }
-        >
-          <LazyPollComposer
-            onSubmit={(draft) => {
-              setPollDraft(draft);
-              setShowPollComposer(false);
-            }}
-            onClose={() => setShowPollComposer(false)}
-          />
-        </Suspense>
+        <LazyPollComposer
+          onSubmit={(draft) => {
+            setPollDraft(draft);
+            setShowPollComposer(false);
+          }}
+          onClose={() => setShowPollComposer(false)}
+        />
       </AnchoredPopover>
 
       {/* Author header */}
@@ -529,8 +489,7 @@ export function NoteComposer({
             updateAutocompleteState(e.target.value, e.target.selectionStart);
           }}
           onKeyDown={handleKeyDown}
-          onKeyUp={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
-          onClick={(e) => updateAutocompleteState(value, e.currentTarget.selectionStart)}
+          onSelect={(e) => updateAutocompleteState(e.currentTarget.value, e.currentTarget.selectionStart)}
           onPaste={handlePaste}
           placeholder={tracks.hasTracks ? "Say something about it…" : prompt}
           rows={3}

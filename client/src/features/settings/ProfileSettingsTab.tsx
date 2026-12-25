@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useId } from "react";
 import { Button } from "../../components/ui/Button";
 import { Spinner } from "../../components/ui/Spinner";
 import { ImageUpload } from "../../components/ui/ImageUpload";
@@ -33,6 +33,7 @@ export function ProfileSettingsTab() {
   const profileChecked = useAppSelector((s) => s.identity.profileChecked);
 
   const [form, setForm] = useState<Kind0Profile>(() => profileToForm(existingProfile));
+  const fieldId = useId();
 
   // Re-sync the form when the profile loads/updates from relays AFTER mount.
   // useState's initializer only runs on first render, so without this the form
@@ -55,6 +56,9 @@ export function ProfileSettingsTab() {
   const aboutRef = useRef<HTMLTextAreaElement>(null);
   useAutoResize(aboutRef, form.about ?? "", 200);
   const [saving, setSaving] = useState(false);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const uploading = avatarUploading || bannerUploading;
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   // The domains this server serves NIP-05 names on (thewired.app until it answers).
@@ -110,6 +114,7 @@ export function ProfileSettingsTab() {
         <ImageUpload
           value={form.picture ?? ""}
           onChange={(url) => updateField("picture", url)}
+          onUploadingChange={setAvatarUploading}
           context={{ kind: "public" }}
           label="Avatar"
           placeholder="Drop avatar image or click to upload"
@@ -119,6 +124,7 @@ export function ProfileSettingsTab() {
         <ImageUpload
           value={form.banner ?? ""}
           onChange={(url) => updateField("banner", url)}
+          onUploadingChange={setBannerUploading}
           context={{ kind: "public" }}
           label="Banner"
           placeholder="Drop banner image or click to upload"
@@ -127,9 +133,12 @@ export function ProfileSettingsTab() {
 
         {FIELDS.map(({ key, label }) => (
           <div key={key}>
-            <label className="mb-1 block text-xs text-soft">{label}</label>
+            <label htmlFor={`${fieldId}-${key}`} className="mb-1 block text-xs text-soft">
+              {label}
+            </label>
             {key === "about" ? (
               <textarea
+                id={`${fieldId}-${key}`}
                 ref={aboutRef}
                 value={form[key] ?? ""}
                 onChange={(e) => updateField(key, e.target.value)}
@@ -138,6 +147,7 @@ export function ProfileSettingsTab() {
               />
             ) : (
               <input
+                id={`${fieldId}-${key}`}
                 type="text"
                 value={form[key] ?? ""}
                 onChange={(e) => updateField(key, e.target.value)}
@@ -165,8 +175,8 @@ export function ProfileSettingsTab() {
         {!profileChecked && (
           <span className="text-xs text-muted">Loading your current profile…</span>
         )}
-        <Button onClick={handleSave} disabled={saving || !profileChecked}>
-          {saving ? <Spinner size="sm" /> : "Save Profile"}
+        <Button onClick={handleSave} disabled={saving || uploading || !profileChecked}>
+          {saving ? <Spinner size="sm" /> : uploading ? "Uploading…" : "Save Profile"}
         </Button>
       </div>
     </div>

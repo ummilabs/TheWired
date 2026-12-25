@@ -85,13 +85,6 @@ export interface PushDeviceUnregisterRequest {
   token: string;
 }
 
-/** POST /push/suppress — @deprecated no-op since DM wire contract v1: the
- *  relay flags self-published wraps itself (docs/DM_WIRE_CONTRACT.md §7.3).
- *  Clients should stop calling it; the route is removed two releases later. */
-export interface PushSuppressRequest {
-  eventIds: string[];
-}
-
 export type SpaceNotifMode = "all" | "mentions" | "nothing";
 
 /** GET/PUT /notifications/preferences — the server-side push gate. PUT is a
@@ -150,6 +143,9 @@ export interface ScheduleMessageRequest {
 /** Profile cache DTOs */
 export interface BatchProfileRequest {
   pubkeys: string[];
+  /** The `nip05` addresses of these people are on screen: check those that are
+   *  due (`nip05Due`). Only for somebody signed in. */
+  checkNip05?: boolean;
 }
 
 export interface CachedProfile {
@@ -159,5 +155,9 @@ export interface CachedProfile {
   picture?: string;
   about?: string;
   nip05?: string;
+  /** Whether `nip05` is this person's own address. Without it: unknown. */
+  nip05State?: "confirmed" | "mismatch" | "unknown" | null;
+  /** It is time to check `nip05` (again), and nobody has asked for that. */
+  nip05Due?: boolean;
   fetchedAt: number;
 }

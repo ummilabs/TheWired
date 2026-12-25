@@ -5,6 +5,7 @@
  * into the image list. Nothing here produces HTML; the template escapes every
  * segment.
  */
+import { trimTrailing } from "../../lib/trimTrailing.js";
 import { parseShareEntity, type ShareRef } from "./entity.js";
 
 export type Seg =
@@ -30,9 +31,12 @@ const MAX_TEXT_IMAGES = 8;
 
 const IMAGE_EXT_RE = /\.(?:jpe?g|png|gif|webp|avif)(?:[?#][^\s]*)?$/i;
 
+/** The longest address a page links to or loads. */
+const MAX_URL_CHARS = 2000;
+
 /** An https URL safe to put in an attribute, or null. */
 export function safeHttpsUrl(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length > 2000) return null;
+  if (typeof raw !== "string" || raw.length > MAX_URL_CHARS) return null;
   try {
     const u = new URL(raw.trim());
     if (u.protocol !== "https:" || !u.hostname || u.username || u.password) return null;
@@ -44,7 +48,7 @@ export function safeHttpsUrl(raw: unknown): string | null {
 
 /** http(s), for og:image values copied from older music events. */
 export function safeHttpUrl(raw: unknown): string | null {
-  if (typeof raw !== "string" || raw.length > 2000) return null;
+  if (typeof raw !== "string" || raw.length > MAX_URL_CHARS) return null;
   try {
     const u = new URL(raw.trim());
     if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password) return null;
@@ -62,9 +66,8 @@ export function isImageUrl(url: string): boolean {
   }
 }
 
-function trimUrl(url: string): string {
-  return url.replace(/[.,;:!?)\]}]+$/, "");
-}
+/** Punctuation that ends the sentence around a link, not the link. */
+const AFTER_LINK = ".,;:!?)]}";
 
 /** Images named by `imeta` tags (url, dim WxH, alt). */
 export function imetaImages(tags: string[][], field: "url" | "image" = "url"): ImageView[] {
@@ -218,7 +221,8 @@ export function segmentText(content: string, opts: SegmentOptions): Segmented {
         pushSeg({ t: "ref", href: `/${bech32}` }, "↗ post");
       }
     } else if (m[2]) {
-      const url = trimUrl(m[2]);
+      // Too long to be a link, whatever it ends in: it stays text.
+      const url = m[2].length > MAX_URL_CHARS ? m[2] : trimTrailing(m[2], AFTER_LINK);
       const rest = m[2].slice(url.length);
       const safe = safeHttpsUrl(url);
       if (safe && !opts.keepImages && isImageUrl(safe)) {
@@ -277,18 +281,20 @@ export function descriptionOf(plain: string, max = 200): string {
 
 // ── Articles ────────────────────────────────────────────────────────────────
 
+/** A link or image target: `(url)`, `(<url with spaces>)`, either with an
+ *  optional `"title"`. Every part has a length cap, and none runs on over the
+ *  character that opens another (`(`, `<`, and `[` in the labels below), so a
+ *  text full of unclosed ones is read about once, not once for each of them.
+ *  A url may hold parentheses that match: `…/wiki/Foo_(bar)`. */
+const MD_TARGET = String.raw`\((?:<[^<>\n]{0,500}>|(?:[^()\s]|\([^()\s]{0,200}\)){0,500})(?:\s{1,10}"[^"\n]{0,200}")?\)`;
+const IMAGE_MD = new RegExp(String.raw`!\[[^[\]\n]{0,300}\]` + MD_TARGET, "g");
+const LINK_MD = new RegExp(String.raw`\[([^[\]\n]{0,300})\]` + MD_TARGET, "g");
+
 /** Markdown inline syntax to plain text. Every pattern is bounded (no
  *  unbounded `.*?` between delimiters, no `[^x]*` scan per start position),
- *  so the work stays linear in the input: article text is attacker-controlled
- *  and runs on the request path. Callers also cap the input (see
+ *  so the work stays linear in the input: anyone can publish an article, and
+ *  this runs on the request path. Callers also cap the input (see
  *  `articleExcerpt`). */
-/** A link or image target, bounded: `(url)`, `(<url with spaces>)`, either
- *  with an optional `"title"`. Each part has a length cap, so matching stays
- *  linear on any input. */
-const MD_TARGET = String.raw`\((?:<[^>\n]{0,500}>|[^)\s]{0,500})(?:\s{1,10}"[^"\n]{0,200}")?\)`;
-const IMAGE_MD = new RegExp(String.raw`!\[[^\]\n]{0,300}\]` + MD_TARGET, "g");
-const LINK_MD = new RegExp(String.raw`\[([^\]\n]{0,300})\]` + MD_TARGET, "g");
-
 function stripInline(md: string): string {
   return md
     .replace(IMAGE_MD, "")

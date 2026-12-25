@@ -25,6 +25,8 @@ import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import { hasSpaceTag, imetaByUrl, imetaFor, tokenizeEventMediaUrl } from "../../lib/media/eventMedia";
 import { useMediaGrant } from "../../lib/media/mediaGrant";
 import { ContentWarning } from "./ContentWarning";
+import { Muted } from "./Muted";
+import { MutedRelease } from "./MutedRelease";
 import { useAppSetting } from "@/features/settings/useAppSetting";
 
 interface EmbeddedNoteProps {
@@ -61,8 +63,11 @@ export function EmbeddedNote({ idRef, addrRef }: EmbeddedNoteProps) {
   // Music coordinates resolve via the dedicated music backend (not a relay sub),
   // so short-circuit straight to the existing card — at any depth.
   if (addrRef && MUSIC_KINDS.has(addrRef.kind)) {
+    const { kind, pubkey, identifier } = addrRef;
     return (
-      <MusicEmbedCard kind={addrRef.kind} pubkey={addrRef.pubkey} identifier={addrRef.identifier} />
+      <MutedRelease address={`${kind}:${pubkey}:${identifier}`}>
+        <MusicEmbedCard kind={kind} pubkey={pubkey} identifier={identifier} />
+      </MutedRelease>
     );
   }
 
@@ -92,6 +97,14 @@ function EmbeddedNoteResolver({
   if (loading) return <EmbedSkeleton />;
   if (notFound || !event) return <EmbedUnavailable />;
 
+  return (
+    <Muted event={event} className="mt-2">
+      <EmbeddedEvent event={event} depth={depth} />
+    </Muted>
+  );
+}
+
+function EmbeddedEvent({ event, depth }: { event: NostrEvent; depth: number }) {
   if (event.kind === EVENT_KINDS.LONG_FORM) {
     return (
       <div className="mt-2">

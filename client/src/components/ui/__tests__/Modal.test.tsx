@@ -477,6 +477,20 @@ describe("ConfirmDialog", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it("starts without the error of the last try when it is asked again", async () => {
+    const user = userEvent.setup();
+    const onConfirm = () => Promise.reject(new Error("relay rejected it"));
+    const dialog = (open: boolean) => <ConfirmDialog {...base} open={open} onConfirm={onConfirm} onClose={() => {}} />;
+    const { rerender } = render(dialog(true));
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    await screen.findByRole("alert");
+
+    rerender(dialog(false));
+    rerender(dialog(true));
+    expect(screen.getByRole("alertdialog")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("ignores Escape while the action is running", async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

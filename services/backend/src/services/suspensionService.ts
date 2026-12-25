@@ -30,6 +30,9 @@ export type SuspensionMode = "suspended" | "shadowed";
 
 const CACHE_TTL_MS = 30_000;
 const REINDEX_LIMIT = 5000;
+/** Events in memory, and on the way to the search engine, at a time: one can
+ *  have 128 KB, and the search engine takes 100 MB at once. */
+const REINDEX_BATCH = 200;
 
 let cache: { modes: Map<string, SuspensionMode>; set: Set<string>; at: number } | null = null;
 let warned = false;
@@ -108,66 +111,74 @@ export const suspensionService = {
     }
   },
 
-  /** Put `pubkey`'s public content back in search (suspension lifted). */
-  async reindexSearchDocs(pubkey: string): Promise<void> {
-    const ms = getMeilisearchClient();
-    const newest = async <Row>(columns: string, kinds: readonly number[]) =>
-      (await db.execute(
-        sql`SELECT ${sql.raw(columns)} FROM relay.events
-            WHERE pubkey = ${pubkey} AND kind IN (${sql.raw(kinds.join(", "))})
-            ORDER BY created_at DESC
-            LIMIT ${REINDEX_LIMIT}`,
-      )) as unknown as Row[];
-    const posts = await newest<{ id: string }>("id", SEARCHABLE_KINDS);
-    const music = (
-      await newest<{
-        id: string;
-        pubkey: string;
-        created_at: number;
-        kind: number;
-        tags: string[][];
-        content: string;
-      }>("id, pubkey, created_at, kind, tags, content", [31683, 33123])
-    ).filter((r) => isIndexableMusic(r.tags));
-    const docs = (kind: 31683 | 33123) =>
-      music.filter((r) => r.kind === kind).map((r) => buildMusicSearchDoc({ ...r, created_at: Number(r.created_at) }, kind));
-    const [tracks, albums] = [docs(31683), docs(33123)];
+  /** Part of `reindexSearchDocs`: these events, as far as they are public. */
+  async reindexEvents(events: Array<{ id: string; kind: number }>): Promise<void> {
+    const isPost = (e: { kind: number }) => SEARCHABLE_KINDS.includes(e.kind);
+    // Loaded here because it goes by this module for who is suspended.
+    const { indexStoredEvents } = await import("./eventSearchIndex.js");
+    await indexStoredEvents(events.filter(isPost).map((e) => e.id));
 
-    try {
-      // Loaded here because it goes by this module for who is suspended.
-      const { indexStoredEvents } = await import("./eventSearchIndex.js");
-      await indexStoredEvents(posts.map((post) => post.id));
-      if (tracks.length) await ms.index("tracks").addDocuments(tracks);
-      if (albums.length) await ms.index("albums").addDocuments(albums);
-    } catch (err) {
-      console.error("[suspensions] reindex failed:", (err as Error).message);
+    const music = events.filter((e) => !isPost(e));
+    if (music.length === 0) return;
+    const rows = (await db.execute(
+      sql`SELECT id, pubkey, created_at, kind, tags, content
+          FROM relay.events
+          WHERE id IN (${sql.join(music.map((e) => sql`${e.id}`), sql`, `)})`,
+    )) as unknown as Array<{
+      id: string;
+      pubkey: string;
+      created_at: number;
+      kind: number;
+      tags: string[][];
+      content: string;
+    }>;
+    const docs = (kind: 31683 | 33123) =>
+      rows
+        .filter((r) => r.kind === kind && isIndexableMusic(r.tags))
+        .map((r) => buildMusicSearchDoc({ ...r, created_at: Number(r.created_at) }, kind));
+    const [tracks, albums] = [docs(31683), docs(33123)];
+    const ms = getMeilisearchClient();
+    if (tracks.length) await ms.index("tracks").addDocuments(tracks);
+    if (albums.length) await ms.index("albums").addDocuments(albums);
+  },
+
+  /** Put `pubkey`'s public content back in search: a suspension was lifted, or
+   *  a purge took all of its documents. Throws when the search engine fails, so
+   *  that a purge knows it is not through. */
+  async reindexSearchDocs(pubkey: string): Promise<void> {
+    const kinds = sql.join(SEARCHABLE_KINDS.map((k) => sql`${k}`), sql`, `);
+    const found = (await db.execute(
+      sql`SELECT id, kind
+          FROM relay.events
+          WHERE pubkey = ${pubkey} AND (kind IN (${kinds}) OR kind IN (31683, 33123))
+          ORDER BY created_at DESC
+          LIMIT ${REINDEX_LIMIT}`,
+    )) as unknown as Array<{ id: string; kind: number }>;
+    for (let i = 0; i < found.length; i += REINDEX_BATCH) {
+      await this.reindexEvents(found.slice(i, i + REINDEX_BATCH));
     }
 
-    try {
-      const [profile] = (await db.execute(
-        sql`SELECT name, display_name, about, nip05, picture FROM app.cached_profiles WHERE pubkey = ${pubkey}`,
-      )) as unknown as Array<{
-        name: string | null;
-        display_name: string | null;
-        about: string | null;
-        nip05: string | null;
-        picture: string | null;
-      }>;
-      if (profile) {
-        await ms.index("profiles").updateDocuments([
-          {
-            pubkey,
-            name: profile.name,
-            display_name: profile.display_name,
-            about: profile.about,
-            nip05: profile.nip05,
-            picture: profile.picture,
-            has_nip05: !!profile.nip05,
-          },
-        ]);
-      }
-    } catch (err) {
-      console.error("[suspensions] profile reindex failed:", (err as Error).message);
+    const [profile] = (await db.execute(
+      sql`SELECT name, display_name, about, nip05, picture FROM app.cached_profiles WHERE pubkey = ${pubkey}`,
+    )) as unknown as Array<{
+      name: string | null;
+      display_name: string | null;
+      about: string | null;
+      nip05: string | null;
+      picture: string | null;
+    }>;
+    if (profile) {
+      await getMeilisearchClient().index("profiles").updateDocuments([
+        {
+          pubkey,
+          name: profile.name,
+          display_name: profile.display_name,
+          about: profile.about,
+          nip05: profile.nip05,
+          picture: profile.picture,
+          has_nip05: !!profile.nip05,
+        },
+      ]);
     }
   },
 };
