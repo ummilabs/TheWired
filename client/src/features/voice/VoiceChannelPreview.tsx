@@ -1,7 +1,7 @@
 import { useAppSelector } from "@/store/hooks";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
-import { selectIsInChannel, selectVoiceParticipants, selectChannelPresence } from "./voiceSelectors";
+import { otherPeople, selectIsInChannel, selectVoiceParticipants, selectChannelPresence } from "./voiceSelectors";
 import { Volume2 } from "lucide-react";
 
 interface VoiceChannelPreviewProps {
@@ -23,12 +23,11 @@ export function VoiceChannelPreview({ spaceId, channelId }: VoiceChannelPreviewP
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
 
   if (isConnected) {
-    // Connected: show local user + live remote participants
-    const remoteList = Object.values(liveParticipants);
+    // Connected: show local user + the other people in the room
     return (
       <div className="ml-6 mt-0.5 space-y-0.5">
         {myPubkey && <ParticipantRow pubkey={myPubkey} isSpeaking={false} />}
-        {remoteList.map((p) => (
+        {otherPeople(liveParticipants, myPubkey).map((p) => (
           <ParticipantRow key={p.pubkey} pubkey={p.pubkey} isSpeaking={p.isSpeaking} />
         ))}
       </div>

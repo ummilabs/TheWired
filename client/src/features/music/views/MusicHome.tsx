@@ -15,6 +15,7 @@ import {
 import { selectLibraryTracks, selectLibraryAlbums } from "../musicSelectors";
 import { getGenres, browseMusic, browseAlbums as browseAlbumsApi } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
+import { selectMuteRules } from "@/lib/content/muted";
 import { parseTrackEvent } from "../trackParser";
 import { parseAlbumEvent } from "../albumParser";
 import { TrackCard } from "../TrackCard";
@@ -55,7 +56,7 @@ export function MusicHome() {
   const spaceChannels = useAppSelector((s) => s.spaces.channels);
   const { selectSpace } = useSpace();
   const scenes = useScenes();
-  const muteList = useAppSelector((s) => s.identity.muteList);
+  const muted = useAppSelector(selectMuteRules);
 
   const libraryTracksSelector = useMemo(() => selectLibraryTracks(pubkey), [pubkey]);
   const libraryAlbumsSelector = useMemo(() => selectLibraryAlbums(pubkey), [pubkey]);
@@ -142,15 +143,13 @@ export function MusicHome() {
   // the background (groupSubscriptions.backfillSpaceMusic); nothing is fetched
   // here.
   const fromSpaces = useMemo(() => {
-    const mutedSet = new Set<string>();
-    for (const m of muteList) if (m.type === "pubkey") mutedSet.add(m.value);
     return spaceShelf(albums, tracks, {
       joined: new Set(spaces.map((s) => s.id)),
       isMine,
-      muted: mutedSet,
+      muted,
       exclude: new Set(collection.map((i) => i.id)),
     });
-  }, [albums, tracks, spaces, isMine, muteList, collection]);
+  }, [albums, tracks, spaces, isMine, muted, collection]);
 
   const [showAll, setShowAll] = useState(false);
 

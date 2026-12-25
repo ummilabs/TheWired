@@ -7,7 +7,7 @@ import {
 import type { SignerType } from "../../../store/slices/identitySlice";
 import { relayManager } from "../relayManager";
 import { EVENT_KINDS } from "../../../types/nostr";
-import { saveUserState } from "../../db/userStateStore";
+import { getUserState, saveUserState } from "../../db/userStateStore";
 import { getProfile } from "../../db/profileStore";
 import { loadEnabledFeatures } from "../../../features/settings/featuresPersistence";
 import { setEnabledFeatures } from "../../../store/slices/featuresSlice";
@@ -33,7 +33,7 @@ import { loadOnboardingState } from "../../../features/onboarding/onboardingPers
 import { createLogger, shortKey } from "../../debug/logger";
 import { hydrateMediaPrefs, fetchMediaPrefs } from "../../media/mediaPrefs";
 import { ensureMediaGrant } from "../../media/mediaGrant";
-import { loginState } from "./state";
+import { loginState, startListener } from "./state";
 import { createSessionSigner, saveNip46Connection, type Nip46Connection } from "./signerSession";
 import { wireRelayStatusBridge } from "./relayBridge";
 import { ingestOwnProfileEvent, subscribeUserData, hydrateCachedUserLists } from "./userData";
@@ -120,8 +120,8 @@ export async function performLogin(
   // event (NIP-29 chat) on both query and broadcast paths.
   relayManager.replayAuth();
 
-  // Step 5 (5–5e): cached relay, DM relay, follow, pin and mute lists
-  await hydrateCachedUserLists();
+  // Step 5 (5–5f): cached relay, DM relay, follow, pin and mute lists
+  await hydrateCachedUserLists(pubkey);
 
   // Step 6: relay list (kind:10002)
   subscribeRelayList(pubkey);
@@ -170,14 +170,13 @@ export async function performLogin(
   // re-delivered events (which trigger evaluateCollaboratorNotification)
   // find existing notifications and skip them via addNotification dedup.
   await loadNotificationState();
-  loginState.cleanupNotificationPersistence = startNotificationPersistence();
+  startListener("notifications", startNotificationPersistence);
 
   // Step 7e: music subscriptions (own, tagged, shared-project) and library refills
   subscribeMusic(pubkey);
 
   // Step 7e-b: Load persisted deleted message IDs from IndexedDB
   {
-    const { getUserState } = await import("../../db/userStateStore");
     const { restoreDeletedMessageIds } = await import("../../../store/slices/eventsSlice");
     const deletedIds = await getUserState<Record<string, true>>("deletedMessageIds");
     if (deletedIds) {
@@ -189,23 +188,22 @@ export async function performLogin(
   // This populates processedWrapIds so relay echoes are deduped and
   // messages keep their original display timestamps.
   await loadDMState();
-  loginState.cleanupDMPersistence = startDMPersistence();
+  startListener("dm", startDMPersistence);
 
   // Step 7f-a: Fetch relay-synced DM read state (NIP-78).
   // This populates lastReadTimestamps so re-fetched DMs after a cache clear
   // are correctly marked as already-read.
   loadDMReadState();
-  loginState.cleanupDMReadState = startDMReadStateSync();
+  startListener("dmReadState", startDMReadStateSync);
 
   // Step 7f-a2: Music library + folders sync with the account's other
   // devices (encrypted kind-30078 docs). After the DM bootstrap so a remote
   // signer serves DM unwraps first.
-  loginState.cleanupMusicLibrarySync?.();
-  loginState.cleanupMusicLibrarySync = startMusicLibrarySync(pubkey);
+  startListener("musicLibrary", () => startMusicLibrarySync(pubkey));
 
   // Step 7f-b: Load persisted friend requests from IndexedDB
   await loadFriendRequestState();
-  loginState.cleanupFriendRequestPersistence = startFriendRequestPersistence();
+  startListener("friendRequests", startFriendRequestPersistence);
 
   // Step 7f-c: Notification state already loaded in step 7d-b (before relay subs).
 
@@ -222,7 +220,7 @@ export async function performLogin(
   // Persist active space changes to IndexedDB for restore on next login/switch
   {
     let lastSpaceId = store.getState().spaces.activeSpaceId;
-    loginState.cleanupActiveSpacePersistence = store.subscribe(() => {
+    startListener("activeSpace", () => store.subscribe(() => {
       const current = store.getState().spaces.activeSpaceId;
       if (current !== lastSpaceId) {
         lastSpaceId = current;
@@ -230,7 +228,7 @@ export async function performLogin(
           saveUserState("active_space", current).catch(() => {});
         }
       }
-    });
+    }));
   }
 
   // Step 7g: gift-wrapped DMs (kind:1059)
@@ -244,11 +242,23 @@ export async function performLogin(
   try {
     const feed = await import("../../../features/notifications/activity/notificationFeed");
     if (store.getState().identity.pubkey === pubkey) {
-      loginState.cleanupNotificationFeed?.();
-      loginState.cleanupNotificationFeed = feed.startNotificationFeed(pubkey);
+      startListener("notificationFeed", () => feed.startNotificationFeed(pubkey));
     }
   } catch {
     // The chunk failed to load: the bell still gets everything else.
+  }
+
+  // Step 7j: the "listening to" status, which nobody loads who has not turned
+  // it on (LISTENING_KEY).
+  try {
+    if (await getUserState("listening_status")) {
+      const { startListening } = await import("../../../features/status/listening");
+      if (store.getState().identity.pubkey === pubkey) {
+        startListener("listening", () => startListening(pubkey));
+      }
+    }
+  } catch {
+    // The chunk failed to load: nothing is said until the next login.
   }
 
   // Step 8: Persist multi-account session
@@ -260,4 +270,10 @@ export async function performLogin(
   if (!onboardingState?.profileWizardCompleted) {
     store.dispatch(setShowProfileWizard(true));
   }
+
+  // Step 10: some time from now, take back what versions up to 0.8.3 left
+  // public about voice channels. Its own chunk.
+  void import("../../../features/voice/clearOldPresence")
+    .then((m) => m.clearOldPresenceLater(pubkey))
+    .catch(() => {});
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { createTestStore } from "@/__tests__/helpers/createTestStore";
 import {
@@ -30,6 +30,7 @@ vi.mock("@/features/ai/tools/webSearch", () => ({
   getWebSearchKey: () => null,
 }));
 
+import { detectAndAddLocalEngines } from "@/features/ai/engine/llmManager";
 import { AISettingsTab } from "../AISettingsTab";
 
 const GIB = 1024 ** 3;
@@ -137,5 +138,20 @@ describe("AISettingsTab — built-in engine tier", () => {
     expect(screen.getAllByRole("button", { name: /Remove/ })).toHaveLength(1);
     expect(screen.queryByText("http://built-in-engine.invalid/v1")).toBeNull();
     expect(screen.queryByText("local-llama")).toBeNull();
+  });
+});
+
+describe("AISettingsTab — Detect local", () => {
+  it.each([
+    [new Error("Your saved AI providers can't be read."), "Your saved AI providers can't be read."],
+    // What a native command rejects with is no Error.
+    ["errSecInteractionNotAllowed", "Couldn't save the engine."],
+  ])("says why nothing was added (%s)", async (why, said) => {
+    vi.mocked(detectAndAddLocalEngines).mockRejectedValueOnce(why);
+    renderWithProviders(<AISettingsTab />, { store: seededStore() });
+    const button = screen.getByRole("button", { name: "Detect local" });
+    fireEvent.click(button);
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(button).toBeEnabled();
   });
 });

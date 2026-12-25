@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
-import { CATALOG_TAG, isUnlisted, isListedPublicMusic } from "../../src/services/musicVisibility.js";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
+import { CATALOG_TAG, fetchPublicCatalogByPubkey, isUnlisted, isListedPublicMusic } from "../../src/services/musicVisibility.js";
 import { MS_LISTED_FILTER, isIndexableMusic, isMovedStub } from "../../src/lib/musicListing.js";
 import { buildMusicSearchDoc } from "../../src/lib/musicSearchDoc.js";
+import { deleteRelayEventsBySlugPrefix, ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
 
 /**
  * `["catalog","none"]` marks a real, public, playable track its author keeps
@@ -90,5 +91,40 @@ describe("isIndexableMusic", () => {
     // A value-less leading tag must not mask a later real one.
     expect(isIndexableMusic([...base, ["h"], ["h", "some-space"]])).toBe(false);
     expect(isIndexableMusic([...base, ["h"]])).toBe(true);
+  });
+});
+
+describe("fetchPublicCatalogByPubkey", () => {
+  const ARTIST = "c4".repeat(32);
+  let n = 0;
+  /** One version of a release; a later one replaces it. */
+  const put = (kind: number, slug: string, title: string, at: number, extra: string[][] = []) =>
+    insertRelayEvent({
+      id: `ca7a${String((n += 1)).padStart(60, "0")}`,
+      pubkey: ARTIST, kind, created_at: at, content: "", sig: "0".repeat(128),
+      tags: [["d", `ctlg-${slug}`], ["title", title], ...extra],
+    });
+
+  beforeAll(async () => {
+    await ensureRelayEventsTable();
+    await deleteRelayEventsBySlugPrefix("ctlg-");
+  });
+  afterAll(() => deleteRelayEventsBySlugPrefix("ctlg-"));
+
+  it("lists the current version of each release, newest first", async () => {
+    await put(31683, "song", "Song, first version", 100);
+    await put(31683, "song", "Song", 300);
+    await put(33123, "song", "An album of the same name", 200);
+    const titles = (await fetchPublicCatalogByPubkey(ARTIST)).map((r) => r.tags[1][1]);
+    expect(titles).toEqual(["Song", "An album of the same name"]);
+  });
+
+  it("leaves out a release whose current version isn't listed, whatever an older one said", async () => {
+    for (const [slug, tag] of [["private", ["visibility", "private"]], ["space", ["h", "some-space"]], ["off", ["catalog", "none"]], ["moved", ["moved", "31683:k2:x"]]] as Array<[string, string[]]>) {
+      await put(31683, slug, `Was public: ${slug}`, 100);
+      await put(31683, slug, `Now: ${slug}`, 200, [tag]);
+    }
+    const titles = (await fetchPublicCatalogByPubkey(ARTIST)).map((r) => r.tags[1][1]);
+    expect(titles.filter((t) => /^(Was public|Now)/.test(t))).toEqual([]);
   });
 });

@@ -29,7 +29,7 @@ vi.mock("@/lib/nostr/nip44", () => ({
 }));
 vi.mock("@/lib/nostr/publishOutbox", () => ({ publishOutbox: { record: vi.fn() } }));
 
-import { committedSpaceId, readGrantHeader } from "@ishtarservices/core";
+import { committedSpaceId, readGrantHeader } from "@ishtarservices/core/space-keys";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, setActiveSpace, updateSpaceMembers } from "@/store/slices/spacesSlice";

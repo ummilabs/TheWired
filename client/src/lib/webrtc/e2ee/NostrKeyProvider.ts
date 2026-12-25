@@ -4,7 +4,7 @@ import { BaseKeyProvider, type KeyProviderOptions } from "livekit-client";
  * LiveKit key-provider options for per-sender keys (docs/E2EE_CALLS.md):
  *
  * - `sharedKey: false` — every participant encrypts with their OWN key; the
- *   worker looks decryption keys up by participant identity (= pubkey).
+ *   worker looks decryption keys up by participant identity.
  * - `keyringSize: 256` — the full one-byte index space, so frames still in
  *   flight under an older index decrypt after a rotation.
  * - `ratchetWindowSize: 0` / `failureTolerance: -1` — we never ratchet
@@ -35,9 +35,10 @@ export async function importSenderKeyMaterial(buffer: ArrayBuffer): Promise<Cryp
 }
 
 /**
- * Key provider whose identities are Nostr pubkeys (the backend mints the
- * LiveKit identity = pubkey, so the seal signature on a key envelope IS the
- * binding between a key and the participant it decrypts).
+ * Key provider whose identities belong to Nostr pubkeys: the backend mints
+ * `<pubkey>` or `<pubkey>:<device>` (docs/VOICE_CONTRACT.md), so the seal
+ * signature on a key envelope IS the binding between a key and the person it
+ * decrypts.
  */
 export class NostrKeyProvider extends BaseKeyProvider {
   private readonly latest = new Map<string, number>();

@@ -3,6 +3,7 @@ import type { FastifyPluginAsync, FastifyReply } from "fastify";
 import { roleService } from "../services/roleService.js";
 import { relayRegistrationService } from "../services/relayRegistrationService.js";
 import { validate, nonEmptyString } from "../lib/validation.js";
+import { requirePubkey } from "../lib/authz.js";
 
 const idParamsSchema = z.object({ id: nonEmptyString });
 const relayBodySchema = z.object({ relayUrl: nonEmptyString.max(2048) });
@@ -14,16 +15,6 @@ const relayBodySchema = z.object({ relayUrl: nonEmptyString.max(2048) });
  * creator-only (or MANAGE_SPACE for legacy spaces without a creator).
  */
 export const spaceRelaysRoutes: FastifyPluginAsync = async (server) => {
-  /** Resolve the caller's pubkey, else 401. */
-  function requirePubkey(request: unknown, reply: FastifyReply): string | null {
-    const pubkey = (request as { pubkey?: string }).pubkey;
-    if (!pubkey) {
-      reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
-      return null;
-    }
-    return pubkey;
-  }
-
   /** Authorize creator-or-MANAGE_SPACE; returns false (and replies) if denied. */
   async function authorizeManage(spaceId: string, pubkey: string, reply: FastifyReply): Promise<boolean> {
     const creator = await relayRegistrationService.spaceCreator(spaceId);

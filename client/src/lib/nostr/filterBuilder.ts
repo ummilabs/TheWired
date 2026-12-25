@@ -128,6 +128,21 @@ export function chunkAuthorsFilter(
   return filters;
 }
 
+/** Authors one REQ may carry. Our relay takes 2,000 values in a filter, but it
+ *  also closes the socket on a frame over 128 KiB, and an author costs 67 bytes. */
+export const MAX_AUTHORS_PER_REQ = 1_800;
+
+/** Split a filter by its authors into as many REQs as a relay will accept, each
+ *  a list of filters with at most `perFilter` authors. */
+export function authorRequests(filter: NostrFilter, perFilter = MAX_AUTHORS_PER_REQ): NostrFilter[][] {
+  const { authors = [], ...base } = filter;
+  const filters = chunkAuthorsFilter(authors, base, perFilter);
+  const perReq = Math.floor(MAX_AUTHORS_PER_REQ / perFilter);
+  const requests: NostrFilter[][] = [];
+  for (let i = 0; i < filters.length; i += perReq) requests.push(filters.slice(i, i + perReq));
+  return requests;
+}
+
 /** Build a filter for fetching annotations on a track/album */
 export function buildAnnotationFilter(
   targetRef: string,

@@ -2,6 +2,7 @@ import type { AppDispatch } from "@/store";
 import { store } from "@/store";
 import { removeAlbum, removeTrack } from "@/store/slices/musicSlice";
 import { deleteAddressableEvent } from "@/lib/db/eventStore";
+import { mutedBy, writtenRelease, type MuteRules } from "@/lib/content/muted";
 import { forgetSeenEvents } from "@/lib/nostr/forgetSeen";
 import { EVENT_KINDS } from "@/types/nostr";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
@@ -28,17 +29,17 @@ export function spaceShelf(
     joined: ReadonlySet<string>;
     /** Authored by the viewer (their own releases live in the collection). */
     isMine: (pubkey: string) => boolean;
-    /** Muted authors. */
-    muted?: ReadonlySet<string>;
+    /** The reader's mute list. */
+    muted?: MuteRules;
     /** Ids already on the page (the collection wall). */
     exclude?: ReadonlySet<string>;
   },
 ): ExploreItem[] {
-  const eligible = (m: { visibility: string; spaceIds?: string[]; pubkey: string; addressableId: string }) =>
+  const eligible = (m: MusicAlbum | MusicTrack) =>
     m.visibility === "space" &&
     !!m.spaceIds?.some((id) => opts.joined.has(id)) &&
     !opts.isMine(m.pubkey) &&
-    !opts.muted?.has(m.pubkey) &&
+    !(opts.muted && mutedBy(writtenRelease(m.addressableId, m), opts.muted)) &&
     !opts.exclude?.has(m.addressableId);
 
   const mixed = mixExplore(

@@ -10,7 +10,7 @@ import {
   planGrant,
   type GrantCrypto,
 } from "../accessGrant";
-import { collapseListenRequests, groupByRelease, mutedPubkeys } from "../listenRequestInbox";
+import { collapseListenRequests, groupByRelease } from "../listenRequestInbox";
 
 const ME = "a".repeat(64);
 const REQ = "c".repeat(64);
@@ -214,10 +214,7 @@ describe("collapseListenRequests", () => {
   });
 
   it("drops muted requesters, tracklist proposals, resolved rows, foreign owners and self-asks", () => {
-    const muted = mutedPubkeys([
-      { type: "pubkey", value: OTHER },
-      { type: "word", value: REQ },
-    ]);
+    const muted = new Set([OTHER]);
     const groups = collapseListenRequests(
       [
         row("keep", REQ, T1, 1),

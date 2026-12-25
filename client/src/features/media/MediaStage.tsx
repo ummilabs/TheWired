@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { LayoutGrid, Maximize2, Radio } from "lucide-react";
+import { voiceIdentityPubkey } from "@ishtarservices/core";
 import { cn } from "@/lib/utils";
 import { useElementSize } from "@/hooks/useElementSize";
 import { TileGrid } from "./TileGrid";
@@ -51,10 +52,10 @@ export function MediaStage({
 }: MediaStageProps) {
   const { ref, width, height } = useElementSize<HTMLDivElement>();
 
-  // Auto-focus follows remote speakers only — putting yourself on stage
-  // whenever you talk is disorienting.
+  // Auto-focus follows other people only — putting yourself on stage
+  // whenever you talk is disorienting, from whichever device.
   const remoteSpeakers = useMemo(
-    () => activeSpeakers.filter((pk) => pk !== localPubkey),
+    () => activeSpeakers.filter((identity) => voiceIdentityPubkey(identity) !== localPubkey),
     [activeSpeakers, localPubkey],
   );
   const heldSpeaker = useHeldSpeaker(remoteSpeakers);

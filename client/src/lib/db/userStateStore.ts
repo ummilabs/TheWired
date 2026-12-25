@@ -3,6 +3,16 @@ import { getDB } from "./database";
 /** Keys that are shared across accounts (not prefixed) */
 const SHARED_KEYS = new Set(["session"]);
 
+/** Ids of the releases that exist only on this computer (`musicStore.ts`). The
+ *  one row a logout leaves: the releases stay in the event cache too, and
+ *  nothing else says that no relay can send them again. */
+export const LOCAL_ONLY_KEY = "music_local_ids";
+
+/** Is this stored key (with or without its account) such a list? */
+export function isLocalOnlyList(storageKey: string): boolean {
+  return storageKey.slice(storageKey.indexOf(":") + 1) === LOCAL_ONLY_KEY;
+}
+
 /** Active pubkey for per-account key prefixing */
 let activePubkey: string | null = null;
 
@@ -40,6 +50,22 @@ export async function saveUserState(
   });
 }
 
+/** Save a piece of user state, unless what is stored now `stays`. Looking and
+ *  saving are one transaction: another window of the app cannot save between. */
+export async function saveUserStateUnless<T>(
+  key: string,
+  data: T,
+  stays: (stored: T) => boolean,
+): Promise<void> {
+  const storageKey = accountKey(key); // before any await, as in saveUserState
+  const tx = (await getDB()).transaction("user_state", "readwrite");
+  const stored = await tx.store.get(storageKey);
+  if (!stored || !stays(stored.data as T)) {
+    await tx.store.put({ key: storageKey, data, _cachedAt: Date.now() });
+  }
+  await tx.done;
+}
+
 /** Load a piece of user state */
 export async function getUserState<T = unknown>(
   key: string,
@@ -61,6 +87,18 @@ export async function getUserStateWithTime<T = unknown>(
   return { data: stored.data as T, cachedAt: typeof stored._cachedAt === "number" ? stored._cachedAt : 0 };
 }
 
+/** Change a piece of user state from what it is now. One transaction, so of two
+ *  changes made at once neither undoes the other. */
+export async function updateUserState<T>(
+  key: string,
+  change: (current: T | undefined) => T,
+): Promise<void> {
+  const storageKey = accountKey(key);
+  const tx = (await getDB()).transaction("user_state", "readwrite");
+  const data = change((await tx.store.get(storageKey))?.data as T | undefined);
+  await Promise.all([tx.store.put({ key: storageKey, data, _cachedAt: Date.now() }), tx.done]);
+}
+
 /** Delete user state */
 export async function deleteUserState(key: string): Promise<void> {
   const storageKey = accountKey(key);
@@ -68,27 +106,23 @@ export async function deleteUserState(key: string): Promise<void> {
   await db.delete("user_state", storageKey);
 }
 
-/** Clear all user state (on full logout) */
-export async function clearAllUserState(): Promise<void> {
-  const db = await getDB();
-  await db.clear("user_state");
-}
-
-/** Clear state for a specific account (on single-account removal).
- *  Uses IDBKeyRange to only visit matching keys in the B-tree index. */
-export async function clearAccountState(pubkey: string): Promise<void> {
-  const db = await getDB();
-  const tx = db.transaction("user_state", "readwrite");
-  const store = tx.objectStore("user_state");
-  // Range covers all keys from "pubkey:" up to but not including "pubkey;\uffff"
-  // (semicolon is the char after colon in ASCII, so this captures all "pubkey:*" keys)
-  const range = IDBKeyRange.bound(`${pubkey}:`, `${pubkey}:\uffff`, false, true);
-  let cursor = await store.openCursor(range);
-  while (cursor) {
-    cursor.delete();
-    cursor = await cursor.continue();
+async function clearRows(range?: IDBKeyRange): Promise<void> {
+  const tx = (await getDB()).transaction("user_state", "readwrite");
+  for (const key of (await tx.store.getAllKeys(range)) as string[]) {
+    if (!isLocalOnlyList(key)) void tx.store.delete(key);
   }
   await tx.done;
+}
+
+/** Clear all user state (on full logout) */
+export function clearAllUserState(): Promise<void> {
+  return clearRows();
+}
+
+/** Clear state for a specific account (on single-account removal). */
+export function clearAccountState(pubkey: string): Promise<void> {
+  // From "pubkey:" to "pubkey:\uffff": every key of this account.
+  return clearRows(IDBKeyRange.bound(`${pubkey}:`, `${pubkey}:\uffff`, false, true));
 }
 
 /**
@@ -103,7 +137,7 @@ export async function migrateUnprefixedState(pubkey: string): Promise<void> {
   // Keys that should be migrated (user-specific, un-prefixed)
   const migrateKeys = [
     "relay_list", "follow_list", "mute_list", "pinned_notes",
-    "dm_relay_list", "last_gift_wrap_ts", "music_library", "music_local_ids",
+    "dm_relay_list", "last_gift_wrap_ts", "music_library", LOCAL_ONLY_KEY,
     "spaces", "last_channels", "dm_state", "dm_read_state",
     "notification_unread_state", "notification_preferences",
     "known_followers", "friend_requests", "gif_favorites", "gif_recents",
