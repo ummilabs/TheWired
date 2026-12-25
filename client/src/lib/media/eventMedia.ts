@@ -68,7 +68,7 @@ export function imetaByUrl(tags: readonly string[][] | undefined): ImetaMap {
       if (!value) continue;
       if (key === "url") url = value;
       else if (key === "m") info.mime = value.toLowerCase();
-      else if (key === "fallback") info.fallbacks.push(value);
+      else if (key === "fallback" && isHttpUrl(value)) info.fallbacks.push(value);
       else if (key === "dim") info.dim = value;
       else if ((key === "image" || (key === "thumb" && !info.poster)) && isHttpUrl(value)) info.poster = value;
     }

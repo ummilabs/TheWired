@@ -261,6 +261,7 @@ vi.mock("@/lib/nostr/relayManager", async (importOriginal) => {
         };
       }
       if (prop === "getAllConnections") return () => new Map();
+      if (prop === "onReconnect") return () => () => {};
       if (!fns.has(prop)) fns.set(prop, vi.fn());
       return fns.get(prop);
     },

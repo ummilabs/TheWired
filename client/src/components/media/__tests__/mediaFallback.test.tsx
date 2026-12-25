@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { clearMediaGrant, currentGrantExp } from "@/lib/media/mediaGrant";
+import { loadSettings, saveSettings } from "@/features/settings/appSettingsStore";
 import { SmartImage } from "../SmartImage";
 import { MediaGrid } from "../MediaGrid";
 
@@ -50,6 +51,28 @@ function img(): HTMLImageElement {
 }
 
 describe("media load-error chain", () => {
+  it("with click-to-load, stops at the hosts the button named", async () => {
+    saveSettings({ ...loadSettings(), autoLoadMedia: false });
+    try {
+      render(<SmartImage url={`https://dead.example/${SHA}.png`} author={AUTHOR} fallbacks={[MIRROR]} />);
+      fireEvent.click(screen.getByRole("button", { name: "Load image from dead.example and mirror.example" }));
+      const tried = [img().getAttribute("src")];
+      while (document.querySelector("img")) {
+        const before = img().getAttribute("src");
+        fireEvent.error(img());
+        await waitFor(() => expect(document.querySelector("img")?.getAttribute("src")).not.toBe(before));
+        const next = document.querySelector("img")?.getAttribute("src");
+        if (next) tried.push(next);
+      }
+      // The app's own server is always asked; the poster's own list is not.
+      expect(tried).toEqual([`https://dead.example/${SHA}.png`, MIRROR, `${OWN}/${SHA}.png`]);
+      expect(authorServers).not.toHaveBeenCalled();
+    } finally {
+      localStorage.clear();
+      saveSettings({ ...loadSettings(), autoLoadMedia: true });
+    }
+  });
+
   it("members-only image: wait for the grant → re-mint → imeta fallback → author 10063 → unavailable tile", async () => {
     render(<SmartImage url={`${OWN}/${SHA}.png`} gated author={AUTHOR} fallbacks={[MIRROR]} />);
 

@@ -94,6 +94,12 @@ describe("approvePendingWrite — kind → builder → sign", () => {
     expect(tag(u, "p")?.[1]).toBe("alice");
   });
 
+  it("article too long for the relay → not signed, and the card says why", async () => {
+    await approvePendingWrite(w({ kind: "article", title: "Long", content: "a".repeat(102_401) }));
+    expect(h.published).toEqual([]);
+    expect(changesWithStatus("error")?.error).toContain("too long");
+  });
+
   it("article → kind:30023 with title", async () => {
     await approvePendingWrite(w({ kind: "article", title: "My Post", content: "body" }));
     const u = h.published[0].unsigned;

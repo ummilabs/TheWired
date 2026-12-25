@@ -1,6 +1,14 @@
 import { describe, it, expect } from "vitest";
 import { DM_KINDS, DM_RUMOR_KINDS, MEDIA_KEY_MAX_SKEW_MS } from "@ishtarservices/shared-types";
-import { parseDMWire, parseMediaKeyEnvelope, mediaKeyRumorTags, defaultExpirationFor, signalTtlFor } from "../dmWire";
+import {
+  parseDMWire,
+  parseMediaKeyEnvelope,
+  mediaKeyRumorTags,
+  defaultExpirationFor,
+  signalTtlFor,
+  missedCallTtl,
+  isCallSignalFresh,
+} from "../dmWire";
 import { KIND_DM_MEDIA_KEY } from "../../kinds";
 import type { UnwrappedDM } from "../../crypto/giftWrap";
 
@@ -36,6 +44,13 @@ describe("kind 20016 media_key envelope", () => {
     // As a wrap `ttl` (stamped at build time, §5):
     expect(signalTtlFor("media_key")).toBe(45);
     expect(signalTtlFor("call_control")).toBe(45);
+    // A missed call is the opposite of a signal (contract 1.8.0): it is
+    // pushed, so it outlives a phone that is off.
+    expect(missedCallTtl()).toBe(7 * 24 * 3600);
+    expect(defaultExpirationFor("call_missed", 1000)).toBe(1000 + 7 * 24 * 3600);
+    // …and a call rumor older than the invite's lifetime acts on nothing.
+    expect(isCallSignalFresh(1000, 1120)).toBe(true);
+    expect(isCallSignalFresh(1000, 1121)).toBe(false);
     expect(MEDIA_KEY_MAX_SKEW_MS).toBe(120_000);
     expect(mediaKeyRumorTags()).toEqual([]);
   });

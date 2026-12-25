@@ -24,7 +24,7 @@ import {
 } from "../../../store/slices/spacesSlice";
 import { addNotification } from "../../../store/slices/notificationSlice";
 import { fetchMySpaces } from "../../api/spaces";
-import { openBgChatSub, closeBgChatSub } from "../groupSubscriptions";
+import { openBgChatSub, closeBgChatSub, pinSpaceRelays } from "../groupSubscriptions";
 import { loadChannels, loadCategories } from "../../db/channelStore";
 import { hydrateChannelLayout } from "../../../store/thunks/channelLayout";
 import { createLogger } from "../../debug/logger";
@@ -206,6 +206,7 @@ export async function loadAndReconcileSpaces(): Promise<Space[]> {
   }
 
   if (savedSpaces.length > 0) {
+    savedSpaces.forEach(pinSpaceRelays);
     store.dispatch(setSpaces(savedSpaces));
 
     // Hydrate members + roles from IndexedDB so MemberList paints correctly

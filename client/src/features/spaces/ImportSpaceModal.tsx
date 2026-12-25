@@ -89,7 +89,8 @@ function parseGroupInput(raw: string): GroupTarget | null {
 /** One-shot fetch of a group's 39000/39001/39002 from a relay (preview). */
 function fetchGroupPreview(target: GroupTarget, relayPubkey: string | undefined, timeoutMs = 6000): Promise<GroupPreview | null> {
   return new Promise((resolve) => {
-    relayManager.connect(target.relayUrl, "read");
+    // Not chosen yet: a dead relay is given up on, and handleClose hangs up.
+    relayManager.connect(target.relayUrl, "read", { transient: true });
 
     let metadata: NostrEvent | null = null;
     let admins: NostrEvent | null = null;
@@ -126,6 +127,7 @@ function fetchGroupPreview(target: GroupTarget, relayPubkey: string | undefined,
     };
 
     const subId = relayManager.subscribe({
+      priority: "view",
       filters: [
         {
           kinds: [
@@ -150,6 +152,14 @@ function fetchGroupPreview(target: GroupTarget, relayPubkey: string | undefined,
 
     const timer = setTimeout(finish, timeoutMs);
   });
+}
+
+/** Done looking at a relay's group without joining it. Hang up first: an open
+ *  socket would answer the relay's AUTH challenge once the suppression is
+ *  lifted, telling it who looked. */
+function endPreview(relayUrl: string): void {
+  relayManager.release(relayUrl);
+  relayManager.allowAuth(relayUrl);
 }
 
 function pubkeysOf(event: NostrEvent): string[] {
@@ -188,8 +198,7 @@ function ImportSpaceModalInner({ open, onClose, initialInput }: ImportSpaceModal
   };
 
   const handleClose = () => {
-    // Lift any AUTH suppression we applied while previewing this relay.
-    if (target) relayManager.allowAuth(target.relayUrl);
+    if (target) endPreview(target.relayUrl);
     reset();
     onClose();
   };
@@ -214,6 +223,7 @@ function ImportSpaceModalInner({ open, onClose, initialInput }: ImportSpaceModal
       const info = await probeRelayNip11(parsed.relayUrl);
       const result = await fetchGroupPreview(parsed, info?.pubkey);
       if (!result) {
+        endPreview(parsed.relayUrl);
         setError("No group found on that relay. Check the address, or the relay may be unreachable.");
         return;
       }
@@ -243,15 +253,13 @@ function ImportSpaceModalInner({ open, onClose, initialInput }: ImportSpaceModal
     setStep("joining");
     setError(null);
 
-    // The user has opted into this relay — allow AUTH again and answer any
-    // challenge received during preview (needed for private-group reads).
-    relayManager.allowAuth(target.relayUrl);
-
     // Best-effort: ask the relay to add us (open groups auto-admit; closed
     // groups may hold the request pending).
     try {
       relayManager.connect(target.relayUrl, "read+write");
-      relayManager.replayAuth();
+      // The user has opted into this relay — allow AUTH again and answer any
+      // challenge received during preview (needed for private-group reads).
+      relayManager.signIn(target.relayUrl);
       await signAndPublish(buildJoinRequest(myPubkey, target.groupId), [target.relayUrl]);
     } catch {
       // Non-fatal — we still add the group locally; the user can retry sending.

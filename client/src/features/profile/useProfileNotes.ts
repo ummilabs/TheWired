@@ -4,6 +4,7 @@ import { useAppSelector } from "../../store/hooks";
 import { subscriptionManager } from "../../lib/nostr/subscriptionManager";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { fetchRelayList } from "../../lib/nostr/nip65";
+import { pickNamedRelays } from "../../lib/nostr/namedRelays";
 import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import type { RelayListEntry } from "../../types/relay";
 import { parseThreadRef } from "../spaces/noteParser";
@@ -42,32 +43,33 @@ const writeRelayCache = new Map<string, string[]>();
 /**
  * Outbox routing: fetch a pubkey's kind:10002 write relays so their notes load
  * even when they don't publish to PROFILE_RELAYS (federated/sparse authors).
- * Returns [] until loaded; cached across navigations. Pass null to disable
- * (e.g. own profile, which uses the logged-in relay list instead).
+ * A few of them (pickNamedRelays), without those already in PROFILE_RELAYS.
+ * Returns [] until loaded; the list is cached across navigations. Pass null to
+ * disable (e.g. own profile, which uses the logged-in relay list instead).
  * Scope: open-Nostr profile feeds only — NIP-29 space content stays on its host.
  */
 export function useAuthorWriteRelays(pubkey: string | null): string[] {
-  const [urls, setUrls] = useState<string[]>(
+  const [list, setList] = useState<string[]>(
     () => (pubkey ? writeRelayCache.get(pubkey) ?? NO_RELAYS : NO_RELAYS),
   );
 
   useEffect(() => {
     if (!pubkey) {
-      setUrls(NO_RELAYS);
+      setList(NO_RELAYS);
       return;
     }
     const cached = writeRelayCache.get(pubkey);
     if (cached) {
-      setUrls(cached);
+      setList(cached);
       return;
     }
     let active = true;
     const subId = fetchRelayList(pubkey, (entries) => {
-      const writeUrls = entries
-        .filter((r) => r.mode === "write" || r.mode === "read+write")
+      const writes = entries
+        .filter((r) => (r.mode === "write" || r.mode === "read+write") && !PROFILE_RELAYS.includes(r.url))
         .map((r) => r.url);
-      writeRelayCache.set(pubkey, writeUrls);
-      if (active) setUrls(writeUrls);
+      writeRelayCache.set(pubkey, writes);
+      if (active) setList(writes);
     });
     // One-shot lookup — close after a short window even if no list ever arrives.
     const timer = setTimeout(() => relayManager.closeSubscription(subId), 5000);
@@ -78,7 +80,8 @@ export function useAuthorWriteRelays(pubkey: string | null): string[] {
     };
   }, [pubkey]);
 
-  return urls;
+  // Picked once per visit: the ones that were dead on the last one come last.
+  return useMemo(() => pickNamedRelays(list), [list]);
 }
 
 /**
@@ -156,12 +159,14 @@ export function useProfileFeed(pubkey: string) {
     const feedSubId = subscriptionManager.subscribe({
       filters: [{ kinds: [1, 6], authors: [pubkey], limit: 50 }],
       relayUrls: targetRelays,
+      priority: "view",
       onEOSE: () => setEoseReceived(true),
     });
 
     const articlesSubId = subscriptionManager.subscribe({
       filters: [{ kinds: [30023], authors: [pubkey], limit: 20 }],
       relayUrls: targetRelays,
+      priority: "view",
       onEOSE: () => setArticlesEose(true),
     });
 
@@ -283,17 +288,21 @@ export function useProfileFeed(pubkey: string) {
     [classified.mediaList, mediaPage],
   );
 
-  // Articles — targeted selector
-  const articles = useAppSelector((s): LongFormArticle[] => {
+  // Articles — select the events, parse outside: a parsed article is a new
+  // object each time, so a selector returning them would never compare equal.
+  const articleEvents = useAppSelector((s) => {
     if (!longformIds) return [];
     const result: NostrEvent[] = [];
     for (const id of longformIds) {
       const ev = s.events.entities[id];
       if (ev && ev.pubkey === pubkey) result.push(ev);
     }
-    result.sort((a, b) => b.created_at - a.created_at);
-    return result.map(parseLongFormEvent);
+    return result.sort((a, b) => b.created_at - a.created_at);
   }, shallowEqual);
+  const articles = useMemo(
+    (): LongFormArticle[] => articleEvents.map(parseLongFormEvent),
+    [articleEvents],
+  );
 
   const paginatedArticles = useMemo(
     () => articles.slice(0, articlesPage * PAGE_SIZE),
@@ -327,6 +336,7 @@ export function useProfileFeed(pubkey: string) {
         limit: 50,
       }],
       relayUrls: targetRelays,
+      priority: "page",
       onEOSE: () => {
         setFetchingMore(false);
         subscriptionManager.close(subId);

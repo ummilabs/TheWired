@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, useCallback, useMemo, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { UserPopoverCard } from "./UserPopoverCard";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
@@ -48,8 +48,10 @@ export function UserPopoverProvider({ children }: { children: ReactNode }) {
     [navigate],
   );
 
+  const value = useMemo(() => ({ openUserPopover, closeUserPopover }), [openUserPopover, closeUserPopover]);
+
   return (
-    <UserPopoverCtx.Provider value={{ openUserPopover, closeUserPopover }}>
+    <UserPopoverCtx.Provider value={value}>
       {children}
       {state && (
         // The popover renders an arbitrary profile, and this provider wraps the
