@@ -23,6 +23,8 @@ Also enforce in `event_store.rs:207` — change the hardcoded 5000 fallback to 5
 
 ### 2. Extract `p_tag` and `e_tag` into Indexed Columns
 
+> Status: **done** (migration 003). Every other single-letter tag (`#t`, `#a`, `#r`, …) is served from the GIN index on `tags` through a jsonpath condition instead of a column (`tag_path` in `event_store.rs`). A filter with more than 25 values of one tag still scans: the index condition compares a row with one value at a time, and from about there the scan is the cheaper one when many rows match.
+
 **Why:** Tag queries currently use `jsonb_array_elements()` with `EXISTS` subqueries that do full tag array scans on every row. Dedicated columns with B-tree indexes are 10-100x faster. We already did this for `h_tag` and `d_tag`.
 
 **Where:** New migration + `src/db/event_store.rs`
@@ -106,6 +108,8 @@ This also eliminates the `Event.clone()` on every broadcast — use `Arc<Event>`
 ---
 
 ### 5. Add `(pubkey, created_at DESC)` Composite Index
+
+> Status: **done** (migration 013). `idx_events_created` stays: filters with neither `kinds` nor `authors` (`{"limit": …}`, `since` / `until` only) and common tags are read through it. Migration 013 drops `idx_events_visibility`, which no query can use.
 
 **Why:** Author-only queries (no kind filter) currently use `idx_events_pubkey_kind` which lacks time ordering, forcing a filesort. Common query pattern: "give me the latest N events from this author."
 
@@ -291,6 +295,8 @@ Send `NOTICE` with rate limit message and drop excess events.
 ---
 
 ### 15. Add Query Timeouts
+
+> Status: **done** (`RELAY_DB_STATEMENT_TIMEOUT_MS`, and the shorter `RELAY_DB_ANON_STATEMENT_TIMEOUT_MS` for connections that have not authenticated).
 
 **Current:** No query timeout — a bad filter can run indefinitely and hold a DB connection.
 

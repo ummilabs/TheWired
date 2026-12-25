@@ -47,7 +47,8 @@ See [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for full
 ```bash
 git clone https://github.com/ummilabs/TheWired.git
 cd TheWired
-cp .env.example .env   # Edit .env with your credentials
+cp .env.example .env                                     # Docker stack: set LIVEKIT_API_SECRET
+cp services/backend/.env.example services/backend/.env   # the backend, which runs outside Docker
 pnpm install
 ```
 
@@ -458,6 +459,7 @@ TheWiredV1/
 | 30023 | NIP-23 | Long-form articles |
 | 1068 / 1018 | NIP-88 | Polls / poll responses |
 | 1111 | NIP-22 | Comments (rendered when embedded; no comment UI yet) |
+| 62 | NIP-62 | Request to vanish (the relay deletes the account's events and keeps them out) |
 | 1984 | NIP-56 | Reports (ingested by the backend into the moderation queue) |
 | 30311 | NIP-53 | Live streams (indexed; no player UI yet) |
 | 1311 | NIP-53 | Live chat (used in voice/video channels) |

@@ -57,6 +57,9 @@ func BlossomCORSMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, PUT, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-SHA-256, X-Content-Type, X-Content-Length, *")
+		// Why an upload was refused (X-Reason, BUD-01) and when to try again;
+		// a browser hides both from the page unless they are named here.
+		w.Header().Set("Access-Control-Expose-Headers", "Retry-After, X-Reason")
 		w.Header().Set("Access-Control-Max-Age", "86400")
 
 		if r.Method == "OPTIONS" {
