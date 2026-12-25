@@ -91,19 +91,19 @@ export function AudioTab({ track, isOwner, isCollaborator = false, onReplaceAudi
       {/* ── Metadata Grid ── */}
       <div className="grid grid-cols-2 gap-2">
         <div className="rounded-xl bg-surface/50 p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60">Format</p>
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60 light:text-muted">Format</p>
           <p className="mt-0.5 text-sm text-heading">{getMimeLabel(variant?.mimeType)}</p>
         </div>
         <div className="rounded-xl bg-surface/50 p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60">Duration</p>
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60 light:text-muted">Duration</p>
           <p className="mt-0.5 text-sm text-heading">{formatDuration(track.duration)}</p>
         </div>
         <div className="rounded-xl bg-surface/50 p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60">File Size</p>
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60 light:text-muted">File Size</p>
           <p className="mt-0.5 text-sm text-heading">{formatFileSize(variant?.size)}</p>
         </div>
         <div className="rounded-xl bg-surface/50 p-3">
-          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60">Bitrate</p>
+          <p className="text-[10px] font-medium uppercase tracking-wider text-muted/60 light:text-muted">Bitrate</p>
           <p className="mt-0.5 text-sm text-heading">
             {bitrate ? `${Math.round(bitrate / 1000)} kbps` : "Unknown"}
           </p>

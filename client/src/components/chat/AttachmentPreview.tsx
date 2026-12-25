@@ -71,7 +71,7 @@ function AttachmentItem({
             type="button"
             onClick={onRetry}
             title={attachment.error ? `Upload failed: ${attachment.error}` : "Upload failed"}
-            className="absolute inset-0 z-5 flex flex-col items-center justify-center gap-1 rounded-lg bg-black/50 text-[10px] font-medium text-red-300 transition-colors hover:bg-black/60"
+            className="on-scrim absolute inset-0 z-5 flex flex-col items-center justify-center gap-1 rounded-lg bg-black/50 text-[10px] font-medium text-red-300 transition-colors hover:bg-black/60"
           >
             <RotateCcw size={14} />
             Retry
@@ -81,7 +81,7 @@ function AttachmentItem({
             className="absolute inset-0 z-5 flex items-center justify-center rounded-lg bg-black/40"
             title={attachment.error ? `Upload failed: ${attachment.error}` : "Upload failed"}
           >
-            <AlertCircle size={16} className="text-red-400" />
+            <AlertCircle size={16} className="on-scrim text-red-400" />
           </div>
         ))}
 

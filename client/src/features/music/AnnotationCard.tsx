@@ -187,7 +187,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
 
       {/* Private indicator */}
       {annotation.isPrivate && (
-        <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-400/70">
+        <div className="mt-2 flex items-center gap-1 text-[10px] text-amber-400/70 light:text-amber-400">
           <Lock size={10} />
           Only you can see this
         </div>
@@ -195,7 +195,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
 
       {/* Space indicator */}
       {annotation.spaceId && (
-        <div className="mt-1 text-[10px] text-blue-400/70">
+        <div className="mt-1 text-[10px] text-blue-400/70 light:text-blue-400">
           Space-only
         </div>
       )}
@@ -210,7 +210,7 @@ export function AnnotationCard({ annotation, isArtistNote, onDelete, onTogglePin
             onKeyDown={(e) => { if (e.key === "Enter") handleQuoteSubmit(); if (e.key === "Escape") setQuoting(false); }}
             placeholder="Add your thoughts..."
             autoFocus
-            className="flex-1 rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 outline-none focus:border-primary/30"
+            className="flex-1 rounded-lg border border-border/50 bg-transparent px-2.5 py-1 text-xs text-heading placeholder-muted/50 light:placeholder-muted outline-none focus:border-primary/30"
           />
           <button
             onClick={handleQuoteSubmit}

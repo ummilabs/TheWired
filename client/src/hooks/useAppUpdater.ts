@@ -34,15 +34,20 @@ interface UpdateState {
   failedBefore: string | null;
   /** False while that failure is recent: the update is then installed only when asked. */
   installUnasked: boolean;
-  /** The error is of the install itself, not of finding or downloading the update. */
+  /**
+   * The update arrived and could not be installed: the updater's check refused
+   * the downloaded file, or the install itself failed. Not an error of finding
+   * or downloading it.
+   */
   installFailed: boolean;
 }
 
 /**
  * Whether the automatic update at startup puts its screen in front of the app.
- * An install that failed is said, once. A failed check or download is not:
- * the next start tries again. Nor is a version that failed to install here
- * lately: it waits in Settings → App.
+ * An update that arrived and could not be installed is said, once: a
+ * downloaded file the updater's check refused, or an install that failed.
+ * Failing to find or download one is not: the next start tries again. Nor is
+ * a version that failed to install here lately: it waits in Settings → App.
  */
 export function updateScreenIsDue(
   update: Pick<UpdateState, "status" | "installUnasked" | "installFailed">,
@@ -140,7 +145,9 @@ export function useAppUpdater(checkOnMount = true, autoDownload = false) {
       setState((s) => ({ ...s, status: "ready", version: installed, progress: 100 }));
     } catch (err) {
       // The command rejects with where it stopped and why; a call that was
-      // refused before it ran rejects with a string.
+      // refused before it ran rejects with a string. "install" is everything
+      // from the downloaded file on (its check included): the app has put it
+      // on record, and it is said.
       const failure = err as { stage?: string; message?: string } | null;
       setState((s) => ({
         ...s,

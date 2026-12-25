@@ -4,6 +4,7 @@ import rehypeHighlight from "rehype-highlight";
 import { ClickToLoad } from "@/components/media/ClickToLoad";
 import { safeHref, safeImageSrc } from "@/features/ai/markdown/safeUrl";
 import { remarkRealHost } from "@/lib/content/remarkRealHost";
+import "./articleBody.css";
 
 /**
  * Renders long-form article markdown (kind:30023 body) — the SINGLE place this
@@ -43,6 +44,12 @@ const components: Components = {
     ) : (
       <span {...props}>{children}</span>
     ),
+  // A wide table scrolls by itself, not the page.
+  table: ({ children }) => (
+    <div className="my-3 overflow-x-auto">
+      <table>{children}</table>
+    </div>
+  ),
 };
 
 const remarkPlugins = [remarkGfm, remarkRealHost];
@@ -50,7 +57,7 @@ const rehypePlugins = [rehypeHighlight];
 
 export function ArticleMarkdown({ content }: { content: string }) {
   return (
-    <div className="prose prose-invert max-w-none prose-headings:text-heading prose-p:text-body prose-a:text-primary-soft prose-code:text-primary-soft prose-pre:bg-panel">
+    <div className="article-body">
       <Markdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}

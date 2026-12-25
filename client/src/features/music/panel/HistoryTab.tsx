@@ -68,7 +68,7 @@ export function HistoryTab({ addressableId }: HistoryTabProps) {
       <div className="flex flex-col items-center justify-center py-12 text-center">
         <Clock size={24} className="mb-2 text-muted/40" />
         <p className="text-xs text-muted">No revision history yet</p>
-        <p className="mt-0.5 text-[10px] text-muted/60">
+        <p className="mt-0.5 text-[10px] text-muted/60 light:text-muted">
           Changes will be tracked when you edit this track
         </p>
       </div>
