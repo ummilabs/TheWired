@@ -32,7 +32,7 @@ export function createEventPipeline(deps: EventPipelineDeps) {
   // stage is built before the stages that call it.
   const batching = createBatching(ctx);
   const { flushEventPipeline, resetEventPipelineCaches, forgetSeenEvents, __sweepForTest } = batching;
-  const { indexEventIntoSpaceFeeds } = createSpaceFeedIndexer(ctx, batching);
+  const { indexEventIntoSpaceFeeds, indexFeedAnswer } = createSpaceFeedIndexer(ctx, batching);
   const { indexDeletion } = createDeletionIndexer(ctx, batching);
   const { admitModDelete, indexModDelete } = createModDeleteIndexer(ctx, batching);
   const { indexEvent } = createEventIndexer(ctx, batching, { indexEventIntoSpaceFeeds, indexDeletion, indexModDelete });
@@ -46,6 +46,7 @@ export function createEventPipeline(deps: EventPipelineDeps) {
   return {
     processIncomingEvent,
     ingestOpenedSealedEvent,
+    indexFeedAnswer,
     flushEventPipeline,
     resetEventPipelineCaches,
     forgetSeenEvents,

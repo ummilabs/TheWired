@@ -17,6 +17,7 @@ import { relayManager } from "../relayManager";
 import { RelayConnection } from "../relayConnection";
 import { StormDetector } from "../reconnect";
 import { RECONNECT, SEARCH_RELAY } from "../constants";
+import { createGroup } from "../../../features/spaces/e2ee/relayGroupCheck";
 
 /** A relay that keeps some reads back until we sign in, and a person who does
  *  not want to: they are asked once, and not again until they say so. */
@@ -35,7 +36,7 @@ class MockWebSocket {
   constructor(public url: string) {
     sockets.push(this);
   }
-  /** Set: the relay refuses gift wraps, like ours, until an AUTH was accepted. */
+  /** Set: the relay refuses gift wraps and every event until an AUTH was accepted. */
   gated = false;
   /** Set: an AUTH never does. The relay "refuses" the read again, or "rejects"
    *  the AUTH, and sends a new challenge along each time. */
@@ -52,6 +53,8 @@ class MockWebSocket {
     } else if (frame[0] === "REQ") {
       const wantsWraps = (frame[2] as { kinds?: number[] }).kinds?.includes(1059);
       this.answer(wantsWraps && !this.signedIn ? ["CLOSED", frame[1], "auth-required: not yours"] : ["EOSE", frame[1]]);
+    } else if (frame[0] === "EVENT") {
+      this.answer(["OK", (frame[1] as NostrEvent).id, this.signedIn, this.signedIn ? "" : SIGN_IN_FIRST]);
     }
   }
   private nag([type, arg]: unknown[]) {
@@ -74,6 +77,7 @@ let sockets: MockWebSocket[] = [];
 const last = (url: string) => sockets.filter((s) => s.url === url).pop()!;
 const noop = () => {};
 const RELAY = "wss://gated.example";
+const SIGN_IN_FIRST = "auth-required: sign in to manage a group";
 const WRAPS = [{ kinds: [1059] }];
 const NOTES = [{ kinds: [1] }];
 const read = (filters = WRAPS) => relayManager.subscribe({ filters, relayUrls: [RELAY], onEvent: noop });
@@ -476,5 +480,59 @@ describe("reads that wait for the sign-in", () => {
     expect(ws.reqs("dm")).toBe(1);
     conn.closeSubscription("screen");
     expect(ws.reqs("dm")).toBe(2);
+  });
+});
+
+describe("an order the relay takes only after a sign-in", () => {
+  const order: NostrEvent = {
+    id: "order", pubkey: "a".repeat(64), created_at: 1, kind: 9001, tags: [["h", "g"]], content: "", sig: "0".repeat(128),
+  };
+  const give = () => relayManager.publishWithConfirmation(order, [RELAY]);
+  /** The person answers when the test says so. */
+  function slowPerson() {
+    let approve!: () => void;
+    signEvent.mockImplementation((u) => new Promise((resolve) => { approve = () => resolve(sign(u)); }));
+    return () => approve();
+  }
+
+  it("is refused at once if the person has declined, and asks them again when they want it done", async () => {
+    signEvent.mockRejectedValueOnce(new Error("User rejected"));
+    await open("c1");
+    const first = give();
+    await settle();
+    expect(await first).toEqual([{ relayUrl: RELAY, success: false, message: SIGN_IN_FIRST }]);
+    expect(signEvent).toHaveBeenCalledTimes(1);
+
+    relayManager.signIn(RELAY);
+    const second = give();
+    await settle();
+    expect(await second).toEqual([{ relayUrl: RELAY, success: true, message: "" }]);
+    expect(signEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it("is not carried out by a sign-in that comes after it was given up on", async () => {
+    const approve = slowPerson();
+    const ws = await open("c1");
+    const given = give();
+    await pass(10_000);
+    expect(await given).toEqual([]);
+    approve();
+    await pass(60_000);
+    expect(ws.count("AUTH")).toBe(1);
+    expect(ws.count("EVENT")).toBe(1);
+  });
+
+  it("creates a group although the person takes longer than one wait for the answer", async () => {
+    const approve = slowPerson();
+    const ws = await open("c1");
+    const created = createGroup(order, RELAY);
+    await pass(25_000);
+    approve();
+    await pass(2_000);
+    expect(await created).toBe("");
+    expect(ws.count("AUTH")).toBe(1);
+    const sent = ws.count("EVENT");
+    await pass(60_000);
+    expect(ws.count("EVENT")).toBe(sent);
   });
 });

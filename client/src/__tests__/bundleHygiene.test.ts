@@ -194,24 +194,42 @@ describe("heavy libraries stay behind dynamic imports", () => {
     ).toEqual([]);
   });
 
-  it("the article renderer is imported statically only by its lazy wrapper", () => {
+  it("the article renderer is imported statically only by the rich text editor, which reads articles with its parser", () => {
     expect(
       offenders(
         (s) => /(^|\/)ArticleMarkdown$/.test(s),
-        () => false,
+        (rel) => rel === "features/longform/articleDocument.ts",
       ),
     ).toEqual([]);
+  });
+
+  it("the article stylesheet is loaded only with the lazy article renderer and editor", () => {
+    const allowed = new Set(["features/longform/ArticleMarkdown.tsx", "features/longform/RichArticleEditor.tsx"]);
+    expect(offenders((s) => s.endsWith("articleBody.css"), (rel) => allowed.has(rel))).toEqual([]);
+    for (const rel of allowed) {
+      const file = FILES.find((f) => f.rel === rel);
+      expect(staticValueImports(file?.text ?? "").map((i) => i.spec), rel).toContain("./articleBody.css");
+    }
+  });
+
+  it("no file uses the typography plugin's classes: it is not installed, so they style nothing", () => {
+    const re = /\bprose-[a-z]+|class(?:Name)?=["'{`][^"'`]*\bprose\b/;
+    expect(FILES.filter((f) => re.test(f.text)).map((f) => f.rel)).toEqual([]);
   });
 
   it("dnd-kit stays inside the drag-and-drop channel tree", () => {
     expect(offenders((s) => s.startsWith("@dnd-kit/"), (rel) => rel === "features/spaces/ChannelTreeDnd.tsx")).toEqual([]);
   });
 
-  it("the rich text editor (tiptap) stays inside its own module", () => {
+  it("the rich text editor (tiptap) stays inside its own modules", () => {
+    const own = ["RichArticleEditor.tsx", "articleDocument.ts", "articleWriter.ts"].map((name) => `features/longform/${name}`);
     expect(
       offenders(
-        (s) => s.startsWith("@tiptap/") || s === "tiptap-markdown",
-        (rel) => rel === "features/longform/RichArticleEditor.tsx",
+        (s) =>
+          s.startsWith("@tiptap/") ||
+          s === "tiptap-markdown" ||
+          /(^|\/)(RichArticleEditor|articleDocument|articleWriter)$/.test(s),
+        (rel) => own.includes(rel),
       ),
     ).toEqual([]);
   });
@@ -400,6 +418,35 @@ describe("the logout question stays out of the startup bundle", () => {
   });
 });
 
+describe("the assistant starts with the feature, not with the app", () => {
+  // It is off until somebody turns it on. Until then the shell needs three
+  // small things of it: AIRoot, the settings the store reads, and the context
+  // the "Ask AI" menus build. One import of anything else brings the engine,
+  // the tools and the providers back into startup, for everybody.
+  const STARTS = /^features\/ai\/(AIRoot|aiPrefs|context\/(aiContext|sendToAI|useAskAI))$/;
+
+  it("the rest of the app imports none of its engine", () => {
+    // Other screens may name what it reads of them (context/), the check of a
+    // link's address, and the picture that waits for a click. The last two
+    // import nothing else of it.
+    const open = /^features\/ai\/(AIRoot|aiPrefs|context\/\w+|markdown\/(safeUrl|SafeImage))$/;
+    const heavy = (s: string) => {
+      const part = s.replace(/^(@\/|(\.\.\/)+)(features\/)?ai\//, "features/ai/");
+      return part.startsWith("features/ai/") && !open.test(part);
+    };
+    // Settings › AI is inside the Settings route.
+    const allowed = (rel: string) => rel.startsWith("features/ai/") || rel === "features/settings/AISettingsTab.tsx";
+    expect(offenders(heavy, allowed)).toEqual([]);
+  });
+
+  it("the parts that start with the app import no other part", () => {
+    const started = FILES.map((f) => f.rel).filter((rel) => STARTS.test(rel.replace(/\.tsx?$/, "")));
+    expect(started).toHaveLength(5);
+    const other = /(^|\/)(engine|tools|gate|artifacts)\/|(^|\/)(AIProvider|conversationActions)$/;
+    expect(offenders((s) => other.test(s), (rel) => !started.includes(rel))).toEqual([]);
+  });
+});
+
 describe("the list of stored keys stays out of the startup bundle", () => {
   // The login screen is in the startup bundle and loads the list with
   // lazyView. Add Account imports it directly, and is itself loaded on demand:
@@ -469,8 +516,13 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
   const isLazyChunk = (s: string) => /(^|\/)notifications\/(activity|subscriptions)\//.test(s) || /^\.\.?\/(activity|subscriptions)\//.test(s);
 
   it("is never imported statically from outside", () => {
-    // Both borrow the relay read, and are in lazy chunks themselves.
-    const borrows = ["features/voice/clearOldPresence.ts", "lib/lightning/verifiedZap.ts"];
+    // These borrow the relay read, and are in lazy chunks themselves.
+    const borrows = [
+      "features/voice/clearOldPresence.ts",
+      "features/status/listening.ts",
+      "features/status/statusStore.ts",
+      "lib/lightning/verifiedZap.ts",
+    ];
     expect(offenders(isLazyChunk, (rel) => LAZY_DIRS.test(rel) || borrows.includes(rel))).toEqual([]);
   });
 
@@ -494,6 +546,34 @@ describe("taking back old voice presence stays out of the startup bundle", () =>
     expect(offenders(isIt, () => false)).toEqual([]);
     expect(dynamicOffenders(isIt, () => false)).toEqual([
       'lib/nostr/login/performLogin.ts: import("../../../features/voice/clearOldPresence")',
+    ]);
+  });
+});
+
+describe("user statuses stay out of the startup bundle", () => {
+  // The member list, the profile card and the account menu are startup code.
+  // They hold only the place for a status, `UserStatus`, and a lazy dialog.
+  const FEATURE = (rel: string) => rel.startsWith("features/status/");
+  const PLACE = "features/status/UserStatus.tsx";
+  const isStatusCode = (s: string) => /(^|\/)status\/(?!UserStatus$)/.test(s);
+
+  it("the rest of the app imports only the place statically", () => {
+    // Settings is a lazy route.
+    const settings = "features/settings/ProfileSettingsTab.tsx";
+    expect(offenders(isStatusCode, (rel) => FEATURE(rel) || rel === settings)).toEqual([]);
+  });
+
+  it("the place brings in nothing of it", () => {
+    const place = FILES.find((f) => f.rel === PLACE);
+    expect(place).toBeDefined();
+    expect(staticValueImports(place!.text).filter((imp) => imp.spec.startsWith("."))).toEqual([]);
+    expect(dynamicImports(place!.text)).toEqual(["./UserStatusView"]);
+  });
+
+  it("only the sign-in flow loads what tells others about the player", () => {
+    const isListening = (s: string) => /(^|\/)status\/listening$/.test(s);
+    expect(dynamicOffenders(isListening, () => false)).toEqual([
+      'lib/nostr/login/performLogin.ts: import("../../../features/status/listening")',
     ]);
   });
 });

@@ -72,6 +72,33 @@ describe("runTool — errors never throw", () => {
     expect(r.output).toMatch(/not valid JSON/i);
   });
 
+  it.each([
+    ["a tool that doesn't exist", "look_up", "{}"],
+    ["arguments that aren't JSON", "get_profile", "pubkey=alice"],
+    ["arguments that aren't an object", "get_profile", '["alice"]'],
+    ["no arguments where one is required", "publish_note", ""],
+    ["a required argument left out", "reply_to", '{"content":"hi"}'],
+    [
+      "the parameter's description in place of its value",
+      "search_notes",
+      '{"query":{"type":"string","description":"nostr"}}',
+    ],
+  ])("says that the call made no sense: %s", async (_what, name, args) => {
+    const r = await runTool(name, args, CTX);
+    expect(r).toMatchObject({ malformed: true, isError: true });
+    expect(r.output).toMatch(/^Error: /);
+    expect(h.dispatched).toHaveLength(0);
+  });
+
+  it.each([
+    ["a number written as text", "search_notes", '{"query":"nostr","limit":"5"}'],
+    ["an argument the tool doesn't know", "list_my_spaces", '{"verbose":true}'],
+    ["an optional argument set to null", "search_notes", '{"query":"nostr","limit":null}'],
+    ["a tool that ran and found nothing", "get_profile", '{"pubkey":"alice"}'],
+  ])("does not say so for %s", async (_what, name, args) => {
+    expect((await runTool(name, args, CTX)).malformed).toBeUndefined();
+  });
+
   it("write tool refused for a read-only login", async () => {
     h.state = baseState({ identity: { pubkey: "me", signerType: null, muteList: [] } });
     const r = await runTool("publish_note", JSON.stringify({ content: "hi" }), CTX);

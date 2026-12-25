@@ -1,9 +1,7 @@
 import { useRef } from "react";
 import { Copy, Trash2, EyeOff, Flag, Pencil, Shield, BrainCircuit } from "lucide-react";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "../../components/ui/PopoverMenu";
-import { useAppSelector } from "../../store/hooks";
-import { selectFeatureEnabled, FEATURE_AI } from "../../store/slices/featuresSlice";
-import { useAskAI } from "../ai/context/useAskAI";
+import { useAskAI, useCanAskAI } from "../ai/context/useAskAI";
 import { buildSelectionContext } from "../ai/context/aiContext";
 import { useReport } from "../reports/ReportProvider";
 import type { NostrEvent } from "../../types/nostr";
@@ -40,7 +38,7 @@ export function ChatMessageContextMenu({
   const anchorRef = useRef<HTMLDivElement>(null);
   const askAI = useAskAI();
   const report = useReport();
-  const aiEnabled = useAppSelector(selectFeatureEnabled(FEATURE_AI));
+  const canAskAI = useCanAskAI(event);
 
   function handleCopy() {
     navigator.clipboard.writeText(content).catch(() => {});
@@ -66,14 +64,11 @@ export function ChatMessageContextMenu({
           label="Copy text"
           onClick={handleCopy}
         />
-        {aiEnabled && (
+        {canAskAI && (
           <PopoverMenuItem
             icon={<BrainCircuit size={14} />}
             label="Ask AI"
-            onClick={() => {
-              askAI(buildSelectionContext(content, "Space message"));
-              onClose();
-            }}
+            onClick={() => { askAI(buildSelectionContext(event, content)); onClose(); }}
           />
         )}
         {isOwnMessage && canEdit && (

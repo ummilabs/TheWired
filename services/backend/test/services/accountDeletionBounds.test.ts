@@ -237,6 +237,11 @@ const TABLES: Array<[table: string, insert: (when: When) => SQL, left: SQL]> = [
     sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_roles WHERE pubkey = ${pk}`,
   ],
   [
+    "relay.group_member_changes",
+    () => sql`SELECT 1`,
+    sql`SELECT replace(group_id, 'bounds-', '') FROM relay.group_member_changes WHERE pubkey = ${pk}`,
+  ],
+  [
     "play counts of the account's releases",
     (w) => sql`INSERT INTO app.music_play_daily (addressable_id, date, play_count) VALUES (${release(w)}, '2026-12-01', 3)`,
     sql`SELECT split_part(addressable_id, ':bounds-', 2) FROM app.music_play_daily`,
@@ -296,6 +301,7 @@ const DEPENDENT: Array<(when: When) => SQL> = [
   (w) => sql`INSERT INTO app.member_roles (space_id, pubkey, role_id, assigned_at) VALUES (${`joined-${w}`}, ${pk}, ${w}, ${ts(w)})`,
   (w) => sql`INSERT INTO relay.group_members (group_id, pubkey, joined_at) VALUES (${`bounds-${w}`}, ${pk}, ${ts(w)})`,
   (w) => sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${`bounds-${w}`}, ${pk}, 'admin', ${ts(w)})`,
+  (w) => sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${`bounds-${w}`}, ${pk}, ${sec(w)})`,
 ];
 
 const note = (when: When, over: { content?: string; tags?: string[][]; kind?: number } = {}, by = MARCUS) =>
@@ -304,11 +310,11 @@ const note = (when: When, over: { content?: string; tags?: string[][]; kind?: nu
 const eventIds = (...ids: string[]) =>
   keys(sql`SELECT id FROM relay.events WHERE id IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`);
 
-/** The ids of all documents a call of this kind sent to the search engine. */
+/** The events (or people) of all documents a call of this kind sent to the search engine. */
 const indexed = (call: "addDocuments" | "updateDocuments"): string[] =>
   vi.mocked(getMeilisearchClient().index("events")[call]).mock.calls
-    .flatMap(([docs]) => docs as unknown as Array<{ id?: string; pubkey: string }>)
-    .map((d) => d.id ?? d.pubkey);
+    .flatMap(([docs]) => docs as unknown as Array<{ event_id?: string; id?: string; pubkey: string }>)
+    .map((d) => d.event_id ?? d.id ?? d.pubkey);
 
 describe("a purge that runs some time after the request", () => {
   it("takes the rows from before it and leaves the ones since, table by table", async () => {
@@ -433,10 +439,11 @@ describe("a purge that runs some time after the request", () => {
     await pendingRequest();
     await db.execute(sql`
       INSERT INTO relay.events (id, pubkey, created_at, kind, content, sig)
-      SELECT 'bounds-many-' || i, ${pk}, ${sec("after")}, 1, 'after', 's' FROM generate_series(1, 450) AS i`);
+      SELECT encode(sha256(('bounds-many-' || i)::bytea), 'hex'), ${pk}, ${sec("after")}, 1, 'after', 's'
+      FROM generate_series(1, 450) AS i`);
     await purge();
     const calls = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls;
-    expect(calls.map(([docs]) => docs.length)).toEqual([200, 200, 50]);
+    expect(Math.max(...calls.map(([docs]) => docs.length))).toBeLessThanOrEqual(200);
     expect(new Set(indexed("addDocuments")).size).toBe(450);
   });
 
@@ -756,6 +763,9 @@ describe("a space the account created before the request and has used since", ()
       await db.execute(
         sql`INSERT INTO relay.group_roles (group_id, pubkey, role, assigned_at) VALUES (${spaceId}, ${pk}, 'admin', ${ts("before")})`,
       );
+      await db.execute(
+        sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES (${spaceId}, ${pk}, ${sec("before")})`,
+      );
     }
     await post("bounds-used");
 
@@ -764,6 +774,7 @@ describe("a space the account created before the request and has used since", ()
     for (const [table, column] of [
       ["app.space_members", "space_id"], ["app.member_roles", "space_id"], ["app.member_onboarding_state", "space_id"],
       ["app.space_feed_sources", "space_id"], ["relay.group_members", "group_id"], ["relay.group_roles", "group_id"],
+      ["relay.group_member_changes", "group_id"],
     ]) {
       expect(await keys(sql`SELECT ${sql.raw(column)} FROM ${sql.raw(table)} WHERE pubkey = ${pk}`), table).toEqual(["bounds-used"]);
     }

@@ -34,7 +34,7 @@ export function KeyBackupNotice({ status, canConfirm, onConfirm }: KeyBackupNoti
         <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-400" />
         <div className="space-y-1">
           <p className="text-xs font-medium text-amber-200">Back up your secret key</p>
-          <p className="text-xs text-amber-200/80">
+          <p className="text-xs text-amber-200/80 light:text-amber-400">
             Your key exists only on this computer, and no one can recover your account if it is
             lost. Reveal it below, save it somewhere safe, then confirm.
           </p>

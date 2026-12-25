@@ -9,6 +9,7 @@ import {
   upsertProviderConfig,
 } from "@/store/slices/aiSlice";
 import { MANAGED_PROVIDER_ID } from "@/features/ai/engine/tiers";
+import { canUseTools, rememberWithoutTools } from "@/features/ai/engine/toolSupport";
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -102,6 +103,22 @@ function seededStore() {
 afterEach(() => {
   delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
   tauri.invoke.mockClear();
+});
+
+describe("AISettingsTab — tools", () => {
+  it("lets a model that could not use tools try again when they are switched off and on", () => {
+    rememberWithoutTools("ollama", "gemma3");
+    renderWithProviders(<AISettingsTab />, { store: seededStore() });
+    const toggle = () => screen.getByRole("switch", { name: "Let the AI use tools" });
+
+    fireEvent.click(toggle());
+    expect(toggle()).not.toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(false);
+
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    expect(canUseTools("ollama", "gemma3")).toBe(true);
+  });
 });
 
 describe("AISettingsTab — built-in engine tier", () => {

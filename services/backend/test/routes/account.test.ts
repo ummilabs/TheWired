@@ -26,7 +26,6 @@ import { spaceMembers } from "../../src/db/schema/members.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { cachedProfiles } from "../../src/db/schema/profiles.js";
 import { nip05Checks, nip05Identities } from "../../src/db/schema/nip05.js";
-import { reputation } from "../../src/db/schema/moderation.js";
 import { musicPlayDaily, musicPlayListeners } from "../../src/db/schema/musicPlays.js";
 import { relayTunnels } from "../../src/db/schema/relays.js";
 import { blobs, blobOwners } from "../../src/db/schema/blobs.js";
@@ -186,7 +185,6 @@ describe("DELETE /account — the purge", () => {
       { pubkey: pk, nip05: "marcus@example.com", domain: "example.com" },
       { pubkey: other, nip05: "sage@example.com", domain: "example.com" },
     ]);
-    await db.insert(reputation).values({ pubkey: pk, score: 90 });
     await db.insert(relayTunnels).values({ ownerPubkey: pk, tunnelId: "tun", hostname: "x.relay.test" });
 
     // Spaces: one owned (deleted with ownedSpaces=delete), one joined.
@@ -203,6 +201,7 @@ describe("DELETE /account — the purge", () => {
     await db.insert(invites).values({ code: "inv-m", spaceId: "acct-theirs", createdBy: pk });
     await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('acct-group') ON CONFLICT DO NOTHING`);
     await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('acct-group', ${pk}), ('acct-group', ${other})`);
+    await db.execute(sql`INSERT INTO relay.group_member_changes (group_id, pubkey, changed_at) VALUES ('acct-group', ${pk}, 1), ('acct-group', ${other}, 1)`);
 
     // Music + blobs: a blob only they own goes; a shared blob stays for the co-owner.
     const trackId = await insertMusicEvent({ kind: 31683, pubkey: pk, slug: "acct-track" });
@@ -264,7 +263,6 @@ describe("DELETE /account — the purge", () => {
     expect(await db.select().from(nip05Identities)).toHaveLength(0);
     expect((await db.select().from(cachedProfiles)).map((p) => p.pubkey)).toEqual([other]);
     expect((await db.select().from(nip05Checks)).map((c) => c.pubkey)).toEqual([other]);
-    expect(await db.select().from(reputation)).toHaveLength(0);
     expect(await db.select().from(relayTunnels)).toHaveLength(0);
 
     // Spaces + memberships
@@ -273,12 +271,11 @@ describe("DELETE /account — the purge", () => {
     expect(theirs.memberCount).toBe(1);
     expect((await db.select().from(spaceMembers)).map((m) => m.pubkey)).toEqual([other]);
     expect(await db.select().from(invites)).toHaveLength(0);
-    expect(
-      await count(sql`SELECT COUNT(*)::int AS n FROM relay.group_members WHERE group_id = 'acct-group' AND pubkey = ${pk}`),
-    ).toBe(0);
-    expect(
-      await count(sql`SELECT COUNT(*)::int AS n FROM relay.group_members WHERE group_id = 'acct-group' AND pubkey = ${other}`),
-    ).toBe(1);
+    expect(await db.execute(sql`SELECT space_id FROM app.retired_space_ids`)).toEqual([{ space_id: "acct-mine" }]);
+    for (const table of [sql`relay.group_members`, sql`relay.group_member_changes`]) {
+      const kept = await db.execute(sql`SELECT pubkey FROM ${table} WHERE group_id = 'acct-group'`);
+      expect(kept).toEqual([{ pubkey: other }]);
+    }
 
     // Music + blobs
     expect(await count(sql`SELECT COUNT(*)::int AS n FROM relay.events WHERE id = ${trackId}`)).toBe(0);

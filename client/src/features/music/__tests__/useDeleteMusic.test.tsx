@@ -1,17 +1,23 @@
 /**
  * Deleting a release: our server first, which finds the files through the
- * relay's copy, then the relays. A failure on the way sends nothing and says so.
+ * relay's copy, then the relays that have it. A failure on the way sends
+ * nothing and says so.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, renderHook, screen, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
-import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
+import type { NostrEvent, NostrFilter, UnsignedEvent } from "@/types/nostr";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
 
 const h = vi.hoisted(() => ({
   steps: [] as string[],
   sent: [] as { tags: string[][]; relays?: string[] }[],
   drafts: new Set<string>(),
+  /** What each relay still holds, and what it was asked. */
+  held: {} as Record<string, NostrEvent[]>,
+  asked: [] as { url: string; filter: NostrFilter }[],
+  /** Relays that are connected and never answer. */
+  silent: new Set<string>(),
   deleteMusic: vi.fn(),
   signWith: vi.fn(),
 }));
@@ -27,9 +33,20 @@ vi.mock("@/lib/nostr/publish", () => {
     publishSigned,
     signAndPublish: async (unsigned: UnsignedEvent, relays?: string[], opts?: unknown) =>
       publishSigned(await h.signWith(unsigned, opts), relays),
-    publishExisting: vi.fn(),
+    forgetLocally: async (id: string) => void h.drafts.delete(id),
   };
 });
+vi.mock("@/lib/nostr/relayFetch", () => ({
+  fetchPages: async (filter: NostrFilter, [url]: string[], opts: { onPage: (events: NostrEvent[]) => void }) => {
+    h.asked.push({ url, filter });
+    opts.onPage(h.held[url] ?? []);
+    return !h.silent.has(url);
+  },
+}));
+// What the relays hold has readable ids here, and no signatures. The check of
+// those is in releaseDeletion.test.ts.
+vi.mock("@/lib/nostr/validation", () => ({ isValidEventStructure: () => true }));
+vi.mock("@/lib/nostr/verifyEvent", () => ({ verifyEventSync: () => true }));
 vi.mock("@/lib/api/deleteMusic", () => ({ deleteMusic: h.deleteMusic }));
 vi.mock("../ArtistZapButton", () => ({ useArtistZap: () => ({}) }));
 vi.mock("@/features/profile/useProfileShowcase", () => ({
@@ -38,7 +55,6 @@ vi.mock("@/features/profile/useProfileShowcase", () => ({
 vi.mock("@/lib/db/musicStore", async (original) => ({
   ...(await original<typeof import("@/lib/db/musicStore")>()),
   getLocalEventIds: async () => h.drafts,
-  removeLocalEventId: async (id: string) => void h.drafts.delete(id),
   persistMusicLibraryFrom: async () => {},
 }));
 
@@ -50,15 +66,16 @@ import { getDB } from "@/lib/db/database";
 import { getEvent, putEvents } from "@/lib/db/eventStore";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { writeRelays } from "@/__tests__/fixtures/relays";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { AlbumActionPanel } from "../AlbumActionPanel";
 import { TrackActionPanel } from "../TrackActionPanel";
-import { useDeleteMusic } from "../useDeleteMusic";
+import { deleteReleases, useDeleteMusic } from "../useDeleteMusic";
 
 const PUBLIC = "wss://public.example";
 const HOST = "wss://host.example";
 const connect = vi.spyOn(relayManager, "connect").mockReturnValue({} as never);
-vi.spyOn(relayManager, "getWriteRelays").mockReturnValue([PUBLIC, APP_RELAY].map((url) => ({ url })) as never);
+const relays = vi.spyOn(relayManager, "getAllConnections");
 
 const ME = "a".repeat(64);
 const sha = (n: number) => n.toString(16).padStart(64, "0");
@@ -122,7 +139,10 @@ function hook() {
 }
 
 beforeEach(() => {
-  h.steps.length = h.sent.length = 0;
+  h.steps.length = h.sent.length = h.asked.length = 0;
+  h.held = {};
+  h.silent.clear();
+  relays.mockReturnValue(writeRelays({ [PUBLIC]: "connected", [APP_RELAY]: "connected" }));
   h.drafts.clear();
   connect.mockClear();
   h.signWith.mockReset().mockImplementation(async (unsigned: UnsignedEvent) => {
@@ -131,7 +151,6 @@ beforeEach(() => {
   });
   h.deleteMusic.mockReset().mockImplementation(async (type: string, _pubkey: string, slug: string) => {
     h.steps.push(`server ${type} ${slug}`);
-    return false;
   });
   store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
 });
@@ -152,7 +171,7 @@ describe("deleting a published release", () => {
     put(song);
     expect(await hook().run((d) => d.deleteTrack(song))).toBe(true);
     expect(h.steps).toEqual(["sign", "server track song", "relays"]);
-    expect(h.sent[0].relays).toBeUndefined();
+    expect(h.sent[0].relays).toEqual([APP_RELAY, PUBLIC]);
     expect(h.sent[0].tags).toEqual([["e", "event-song"], ["a", song.addressableId], ["k", "31683"]]);
     expect(isHere(song)).toBe(false);
   });
@@ -173,7 +192,7 @@ describe("deleting a published release", () => {
     const [one, two] = [track("one"), track("two")];
     const project = album("project", [one, two]);
     put(one, two, project);
-    h.deleteMusic.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("Delete failed: 500"));
+    h.deleteMusic.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Delete failed: 500"));
     const { result, run } = hook();
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(false);
     expect(h.sent).toEqual([]);
@@ -207,121 +226,206 @@ describe("deleting a published release", () => {
   });
 });
 
-describe("where the deletion of a gated release goes", () => {
+describe("where a deletion goes", () => {
   const secret = track("unreleased-title", { visibility: "private" });
+  const other = track("other", { visibility: "private" });
+  const join = () => store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
+  /** What was asked of which relays: releases by address, events by id. */
+  const requests = () => h.sent.map((s) => [named(s), ids(s), s.relays]);
 
-  it("names it only to the relays that have it, because its address gives the title away", async () => {
-    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
+  it("is only the relays that have the release, because its address gives the title away", async () => {
+    join();
     const members = track("members-only", { visibility: "space", spaceIds: ["space-1"] });
     put(secret, members);
     await hook().run((d) => d.deleteTrack(secret));
     await hook().run((d) => d.deleteTrack(members));
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
-      [["unreleased-title"], [APP_RELAY]],
-      [[], [PUBLIC]],
-      [["members-only"], [APP_RELAY, HOST]],
-      [[], [PUBLIC]],
+    expect(requests()).toEqual([
+      [["unreleased-title"], [secret.eventId], [APP_RELAY]],
+      [["members-only"], [members.eventId], [APP_RELAY, HOST]],
     ]);
     expect(connect.mock.calls.map(([url]) => url)).toEqual([APP_RELAY, APP_RELAY, HOST]);
+    // The other relays are asked for earlier versions, by author.
+    expect(h.asked).toEqual([PUBLIC, HOST, PUBLIC].map((url) => ({
+      url, filter: { kinds: [31683], authors: [ME], limit: 500 },
+    })));
   });
 
-  it("tells the other relays the events they may have, by id", async () => {
-    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
-    const [first, moved] = [version("unreleased-title", "v1"), version("unreleased-title", "v2", [["h", "space-1"]])];
-    const other = version("something-else", "not-this");
-    await putEvents([first, { ...moved, created_at: 2 }, other]);
+  it("is a relay with an earlier public version too, with the one signature", async () => {
+    h.held[PUBLIC] = [version("unreleased-title", "old"), version("something-else", "not-this")];
     put(secret);
     await hook().run((d) => d.deleteTrack(secret));
-    expect(h.sent.map((s) => [ids(s), s.relays])).toEqual([
-      [[secret.eventId], [APP_RELAY]],
-      [[secret.eventId, "v2", "v1"], [PUBLIC, HOST]],
+    expect(requests()).toEqual([[["unreleased-title"], [secret.eventId, "old"], [APP_RELAY, PUBLIC]]]);
+  });
+
+  it("is a relay with an earlier version for a space too, which is told no address", async () => {
+    join();
+    h.held[HOST] = [version("unreleased-title", "for-members", [["h", "space-1"]])];
+    put(secret);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(requests()).toEqual([
+      [["unreleased-title"], [secret.eventId], [APP_RELAY]],
+      [[], ["for-members"], [HOST]],
     ]);
-    expect(h.sent[1].tags.filter((t) => t[0] !== "e")).toEqual([["k", "31683"]]);
+    expect(h.sent[1].tags).toContainEqual(["k", "31683"]);
     expect(connect).toHaveBeenCalledWith(HOST, "read+write");
-    expect([await getEvent("v1"), (await getEvent("not-this"))?.id]).toEqual([undefined, "not-this"]);
   });
 
-  it("names no more events in one deletion than a relay takes", async () => {
-    await putEvents(Array.from({ length: 120 }, (_, i) => version("unreleased-title", `v${i}`, [], { created_at: i })));
-    put(secret);
-    await hook().run((d) => d.deleteTrack(secret));
-    expect(ids(h.sent[1])).toHaveLength(100);
-    expect(ids(h.sent[1]).slice(0, 2)).toEqual([secret.eventId, "v119"]);
-  });
-
-  it("goes everywhere when an earlier version was public", async () => {
-    put(secret);
-    h.deleteMusic.mockResolvedValueOnce(true);
-    await hook().run((d) => d.deleteTrack(secret));
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([[["unreleased-title"], [APP_RELAY, PUBLIC]]]);
-    expect(h.signWith).toHaveBeenCalledTimes(1);
-  });
-
-  it("also goes to the relay of a space that a public release was in before", async () => {
-    store.dispatch(addSpace({ id: "space-1", hostRelay: HOST, name: "S" } as never));
-    const open = track("open");
-    await putEvents([version("open", "v1", [["h", "space-1"]])]);
-    put(open);
-    await hook().run((d) => d.deleteTrack(open));
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([[["open"], [PUBLIC, APP_RELAY, HOST]]]);
-  });
-
-  it("names no other release to the public relays, also on a second try", async () => {
-    const other = track("other", { visibility: "private" });
+  it("names no other release to such a relay, also on a second try", async () => {
     const project = album("private-project", [secret, other], { visibility: "private" });
     put(secret, other, project);
-    // The first answer says that one was public. After the failure the server
-    // no longer knows.
-    h.deleteMusic.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Delete failed: 503"));
+    h.held[PUBLIC] = [version("unreleased-title", "old")];
+    h.deleteMusic.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Delete failed: 503"));
     const { run } = hook();
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(false);
     expect(await run((d) => d.deleteAlbum(project, true))).toBe(true);
-    const events = [secret, other, project].map((r) => r.eventId);
-    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
-      [["unreleased-title", "other", "private-project"], events, [APP_RELAY]],
-      [["unreleased-title"], events, [PUBLIC]],
+    expect(requests()).toEqual([
+      [["unreleased-title", "other", "private-project"], [secret, other, project].map((r) => r.eventId), [APP_RELAY]],
+      [["unreleased-title"], ["old"], [PUBLIC]],
     ]);
   });
 
-  it("sends nothing when the signer refuses that second deletion", async () => {
-    const demo = track("demo", { visibility: "private" });
-    put(demo);
+  it("is nowhere when the signer refuses the second deletion", async () => {
+    join();
+    h.held[HOST] = [version("unreleased-title", "for-members", [["h", "space-1"]])];
+    put(secret);
     h.signWith
       .mockImplementationOnce(async (unsigned: UnsignedEvent) => ({ ...unsigned, id: "d".repeat(64), sig: "0" }))
       .mockRejectedValueOnce(new Error("refused"));
-    expect(await hook().run((d) => d.deleteTrack(demo))).toBe(false);
-    expect(h.sent).toEqual([]);
-    expect(isHere(demo)).toBe(true);
+    expect(await hook().run((d) => d.deleteTrack(secret))).toBe(false);
+    expect([h.steps, h.sent]).toEqual([[], []]);
+    expect(isHere(secret)).toBe(true);
+  });
+
+  it("is the relay of a space that a public release was in before too", async () => {
+    join();
+    h.held[HOST] = [version("open", "for-members", [["h", "space-1"]])];
+    const open = track("open");
+    put(open);
+    await hook().run((d) => d.deleteTrack(open));
+    expect(requests()).toEqual([[["open"], [open.eventId, "for-members"], [APP_RELAY, PUBLIC, HOST]]]);
+  });
+
+  it("is a relay that is down too, which has the release when it is back", async () => {
+    relays.mockReturnValue(writeRelays({ [PUBLIC]: "disconnected", [APP_RELAY]: "connected" }));
+    const open = track("open");
+    put(open);
+    await hook().run((d) => d.deleteTrack(open));
+    expect(requests()).toEqual([[["open"], [open.eventId], [APP_RELAY, PUBLIC]]]);
+  });
+
+  it.each([
+    ["is down", "error", []],
+    ["doesn't answer", "connected", [PUBLIC]],
+  ] as const)("is a relay that %s if it was sent an earlier version", async (_, status, asked) => {
+    relays.mockReturnValue(writeRelays({ [PUBLIC]: status, [APP_RELAY]: "connected" }));
+    h.silent.add(PUBLIC);
+    await putEvents([
+      version("unreleased-title", "was-public"),
+      version("unreleased-title", "now", [["visibility", "private"]], { created_at: 2 }),
+      version("other", "always-private", [["visibility", "private"]]),
+      version("something-else", "not-this"),
+    ]);
+    put(secret, other);
+    await hook().run((d) => d.deleteTrack(secret));
+    await hook().run((d) => d.deleteTrack(other));
+    expect(requests()).toEqual([
+      [["unreleased-title"], [secret.eventId, "was-public"], [APP_RELAY, PUBLIC]],
+      [["other"], [other.eventId], [APP_RELAY]],
+    ]);
+    expect(h.asked.map((q) => q.url)).toEqual([...asked, ...asked]);
+  });
+
+  it("is no relay that I only read from, or that is another person's", async () => {
+    const [READ, THEIRS] = ["wss://read.example", "wss://theirs.example"];
+    const all = writeRelays({ [PUBLIC]: "connected", [READ]: "connected", [THEIRS]: "connected" });
+    Object.assign(all.get(READ)!, { mode: "read" });
+    relays.mockReturnValue(all);
+    const peerOnly = vi.spyOn(relayManager, "isPeerOnly").mockImplementation((url) => url === THEIRS);
+    const open = track("open");
+    put(open, secret);
+    await hook().run((d) => d.deleteTrack(open));
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(h.sent.map((s) => s.relays)).toEqual([[APP_RELAY, PUBLIC], [APP_RELAY]]);
+    expect(h.asked.map((q) => q.url)).toEqual([PUBLIC]);
+    peerOnly.mockRestore();
+  });
+
+  it("gets no more in one deletion than a relay takes", async () => {
+    h.held[PUBLIC] = Array.from({ length: 130 }, (_, i) => version("unreleased-title", `v${i}`));
+    put(secret);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect(h.sent.map((s) => [named(s).length, ids(s).length])).toEqual([[1, 99], [0, 32]]);
+    expect(ids(h.sent[0]).slice(0, 2)).toEqual([secret.eventId, "v0"]);
   });
 
   it("is a separate one for the public tracks of a private project, which goes last", async () => {
-    const hidden = track("hidden", { visibility: "private" });
     const open = track("open");
-    const project = album("mixed", [hidden, open], { visibility: "private" });
-    put(hidden, open, project);
+    const project = album("mixed", [other, open], { visibility: "private" });
+    put(other, open, project);
     await hook().run((d) => d.deleteAlbum(project, true));
-    expect(h.sent.map((s) => [named(s), s.relays])).toEqual([
-      [["open"], undefined],
-      [["hidden", "mixed"], [APP_RELAY]],
-      [[], [PUBLIC]],
+    expect(requests()).toEqual([
+      [["open"], [open.eventId], [APP_RELAY, PUBLIC]],
+      [["other", "mixed"], [other.eventId, project.eventId], [APP_RELAY]],
     ]);
+  });
+
+  it("takes every stored version of the release here with it", async () => {
+    await putEvents([version("unreleased-title", "v1"), version("something-else", "not-this")]);
+    put(secret);
+    await hook().run((d) => d.deleteTrack(secret));
+    expect([await getEvent("v1"), (await getEvent("not-this"))?.id]).toEqual([undefined, "not-this"]);
   });
 });
 
 describe("drafts and the files they use", () => {
   it("removes a draft here and tells nobody", async () => {
-    const draft = track("draft");
-    const project = album("draft-project", [draft]);
+    const draft = track("draft", { visibility: "local" });
+    const project = album("draft-project", [draft], { visibility: "local" });
     put(draft, project);
     h.drafts.add(draft.eventId).add(project.eventId);
     expect(await hook().run((d) => d.deleteAlbum(project, true))).toBe(true);
     expect(h.steps).toEqual([]);
+    // Looking for a published version doesn't name it either.
+    expect(h.asked).toEqual([APP_RELAY, PUBLIC].map((url) => ({
+      url, filter: { kinds: [31683, 33123], authors: [ME], limit: 500 },
+    })));
     expect([draft, project].map(isHere)).toEqual([false, false]);
     expect(h.drafts.size).toBe(0);
   });
 
+  it("takes down what a draft was before, when a relay still has it", async () => {
+    const [draft, other] = [track("draft", { visibility: "local" }), track("other", { visibility: "local" })];
+    put(draft, other);
+    h.drafts.add(draft.eventId).add(other.eventId);
+    h.held[APP_RELAY] = h.held[PUBLIC] = [version("draft", "published")];
+    await deleteReleases([draft, other]);
+    expect(h.steps).toEqual(["sign", "server track draft", "relays"]);
+    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
+      [["draft"], [draft.eventId, "published"], [APP_RELAY, PUBLIC]],
+    ]);
+    expect([draft, other].map(isHere)).toEqual([false, false]);
+    expect(h.drafts.size).toBe(0);
+  });
+
+  it("tells a relay that is down of what it was sent, and of no draft", async () => {
+    relays.mockReturnValue(writeRelays({ [PUBLIC]: "error", [APP_RELAY]: "error" }));
+    const [draft, other] = [track("draft", { visibility: "local" }), track("other", { visibility: "local" })];
+    put(draft, other);
+    h.drafts.add(draft.eventId).add(other.eventId);
+    await putEvents([
+      version("draft", "published"),
+      version("draft", draft.eventId, [["visibility", "local"]], { created_at: 2 }),
+      // From before drafts had that tag
+      version("other", other.eventId),
+    ]);
+    await deleteReleases([draft, other]);
+    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
+      [["draft"], [draft.eventId, "published"], [APP_RELAY, PUBLIC]],
+    ]);
+  });
+
   it("does not name a published project's drafts to anybody", async () => {
-    const [song, draft] = [track("song"), track("draft")];
+    const [song, draft] = [track("song"), track("draft", { visibility: "local" })];
     const project = album("project", [song, draft]);
     put(song, draft, project);
     h.drafts.add(draft.eventId);

@@ -485,6 +485,7 @@ grant can be made for someone before they join.
 | **Reports to the operator** (kind 1984) | the operator cannot read the reported event | §8.4. Until then a report carries only ids, and the client offers "report to the space's admins". |
 | **Link previews, media gating by the backend, transcoding** | rumor URLs are hidden; attachments would upload in the clear | v1: attachments are disabled in encrypted spaces. Phase 2: encrypted blobs with the DM file scheme (AES-256-GCM per file, key in the rumor's `imeta`). |
 | **The AI assistant** | its context goes to whichever model is configured, which can be a cloud provider | Messages of an encrypted space are never part of an AI context: the auto-run read tools skip them, and "Ask AI" builds no context from such a space, channel, message or thread. A consent step like the one for DMs could open this later. |
+| **User statuses in the member list** (NIP-38) | they are asked for on the reader's own relays and the default ones, for everybody on screen in one request | Not shown there: such a request would tell those relays who belongs together. The profile of one member that somebody opens still shows it. |
 | **Polls, reactions, edits, notes/media/music channels** | each needs a sealed form | v1: chat only; the other channel types and actions are disabled in encrypted spaces. Phased in (§13). |
 | **Interop with other NIP-29 clients** | they do not know 4290 | They see an empty group. The 39000 metadata gets an `encrypted` marker in phase 2 so they can say why. |
 

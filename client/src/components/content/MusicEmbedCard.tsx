@@ -8,6 +8,7 @@ import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { setSidebarMode } from "@/store/slices/uiSlice";
 import { useAudioPlayer } from "@/features/music/useAudioPlayer";
 import { useResolvedMusic } from "@/features/music/useResolvedMusic";
+import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "@/features/music/useResolvedArtist";
 import { LazyRequestAccessButton } from "@/features/music/LazyRequestAccessButton";
@@ -252,7 +253,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
           className="group/poster relative mt-2 block h-[220px] w-[220px] cursor-pointer overflow-hidden rounded-xl border border-border bg-card text-left"
         >
           {shownImage ? (
-            <img src={shownImage} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
+            <CoverImage src={shownImage} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover" />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-primary/30 via-card to-surface">
               <Disc3 size={56} className="text-heading/30" />
@@ -269,7 +270,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
           </button>
           <div className="absolute inset-x-0 bottom-0 flex items-end gap-2 p-3">
             <div className="min-w-0 flex-1">
-              <p className={`line-clamp-2 text-sm font-semibold leading-snug ${isCurrent ? "text-primary-soft" : "text-white"}`}>
+              <p className={`line-clamp-2 text-sm font-semibold leading-snug ${isCurrent ? "text-primary-soft light:text-white" : "text-white"}`}>
                 {title}
               </p>
               <p className="mt-0.5 truncate text-[11px] tabular-nums text-white/75">
@@ -299,7 +300,7 @@ export function MusicEmbedCard({ kind, pubkey, identifier, variant }: MusicEmbed
 
   const cover = (size: string, iconSize: number) =>
     shownImage && !coverShownAbove ? (
-      <img src={shownImage} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
+      <CoverImage src={shownImage} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
     ) : coverShownAbove ? null : (
       <div className={`flex ${size} shrink-0 items-center justify-center rounded-lg bg-card`}>
         {type === "playlist" ? (

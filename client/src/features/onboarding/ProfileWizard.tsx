@@ -638,7 +638,7 @@ export function WelcomeStep({
 
           {nsecVisible && nsec ? (
             <>
-              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 px-2.5 py-1.5">
+              <div className="mb-2 flex items-center gap-2 rounded-lg border border-yellow-500/20 bg-black/40 light:bg-card px-2.5 py-1.5">
                 <span className="flex-1 truncate text-[11px] font-mono text-yellow-200">
                   {nsec}
                 </span>

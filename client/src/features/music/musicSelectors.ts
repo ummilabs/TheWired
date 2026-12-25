@@ -3,25 +3,21 @@ import { releasedAt } from "@/features/music/releasedAt";
 import { sortFolders, type FolderMemberLike } from "@ishtarservices/core";
 import { getTrackImage } from "./trackImage";
 import type { RootState } from "@/store";
-import type { ArtistEntry, MusicMember, MusicVisibility } from "@/types/music";
+import type { ArtistEntry, MusicVisibility } from "@/types/music";
+import { isGranted, type ReleasePeople } from "./releaseAccess";
 
 const selectMusicState = (state: RootState) => state.music;
 const selectIdentityPubkey = (state: RootState) => state.identity.pubkey;
 
 /** Check if a music item is visible to the given viewer (for public-facing views) */
 function isVisibleTo(
-  item: { visibility: MusicVisibility; pubkey: string; artistPubkeys: string[]; featuredArtists: string[]; collaborators: string[]; members?: MusicMember[] },
+  item: ReleasePeople & { visibility: MusicVisibility },
   viewerPubkey: string | null,
   heldKeys?: Record<string, string>,
 ): boolean {
   if (item.visibility === "public") return true;
   if (!viewerPubkey) return false;
-  return item.pubkey === viewerPubkey ||
-    (!!heldKeys && item.pubkey in heldKeys) ||
-    item.artistPubkeys.includes(viewerPubkey) ||
-    item.featuredArtists.includes(viewerPubkey) ||
-    item.collaborators.includes(viewerPubkey) ||
-    !!item.members?.some((m) => m.pubkey === viewerPubkey);
+  return (!!heldKeys && item.pubkey in heldKeys) || isGranted(item, viewerPubkey);
 }
 
 /** "Mine": authored by my account or by a shared-project key this device holds. */

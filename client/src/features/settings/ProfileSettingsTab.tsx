@@ -7,6 +7,7 @@ import { buildProfileEvent } from "../../lib/nostr/eventBuilder";
 import { signAndPublish } from "../../lib/nostr/publish";
 import { useAutoResize } from "../../hooks/useAutoResize";
 import { ProfileDisplaySection } from "./ProfileDisplaySection";
+import { ListeningSection } from "@/features/status/ListeningSection";
 import type { Kind0Profile } from "../../types/profile";
 import { sanitizeNip05Input, sanitizeNip05Username } from "../../lib/nip05Utils";
 import { claimNip05ForSave, useNip05Domains } from "../profile/nip05Claim";
@@ -182,6 +183,7 @@ export function ProfileSettingsTab() {
     </div>
 
     <ProfileDisplaySection />
+    <ListeningSection />
     </div>
   );
 }

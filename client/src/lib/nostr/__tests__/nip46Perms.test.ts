@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  NIP46_ADDED_KINDS,
   NIP46_PERMS,
   NIP46_PER_REQUEST_KINDS,
   NIP46_PREAPPROVED_KINDS,
@@ -56,11 +57,17 @@ describe("NIP-46 connect permissions", () => {
     expect(perms.filter((p) => p.startsWith("nip04"))).toEqual([]);
   });
 
+  it("asks for user statuses too, and still counts on a question: an older connection was never asked", () => {
+    expect(perms).toContain("sign_event:30315");
+    expect(nip46NeedsApproval(30315)).toBe(true);
+    expect(nip46ApprovalLabel(30315)).toBe("a change to your status");
+  });
+
   it("keeps the granted and per-request kinds apart", () => {
-    const granted = new Set(NIP46_PREAPPROVED_KINDS);
-    expect(NIP46_PER_REQUEST_KINDS.filter((k) => granted.has(k))).toEqual([]);
+    const granted = [...NIP46_PREAPPROVED_KINDS, ...NIP46_ADDED_KINDS];
+    expect(NIP46_PER_REQUEST_KINDS.filter((k) => granted.includes(k))).toEqual([]);
     // Every perm is either a granted kind or NIP-44.
-    expect(perms).toEqual([...NIP46_PREAPPROVED_KINDS.map((k) => `sign_event:${k}`), "nip44_encrypt", "nip44_decrypt"]);
+    expect(perms).toEqual([...granted.map((k) => `sign_event:${k}`), "nip44_encrypt", "nip44_decrypt"]);
     expect(new Set(perms).size).toBe(perms.length);
   });
 

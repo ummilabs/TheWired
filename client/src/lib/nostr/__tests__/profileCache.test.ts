@@ -323,8 +323,12 @@ describe("profileCache — a profile from a relay counts only with its author's 
   const profile = (name: string, created_at: number): NostrEvent => ({
     ...finalizeEvent({ kind: 0, created_at, tags: [], content: JSON.stringify({ name }) }, key),
   });
-  /** What the relays of this lookup do. */
+  let lookups = 0;
+  /** What the relays of this lookup do. It has an id of its own: lookups that
+   *  earlier tests left open can run out in the middle of this one. */
   const asked = async () => {
+    const subId = `lookup_${++lookups}`;
+    subscribeMock.mockReturnValueOnce(subId);
     const stop = profileCache.subscribe(author, () => {});
     await vi.waitFor(() => expect(subscribeMock).toHaveBeenCalledTimes(1), { timeout: 5_000 });
     const opts = subscribeMock.mock.calls[0][0];
@@ -332,7 +336,8 @@ describe("profileCache — a profile from a relay counts only with its author's 
       stop,
       relays: opts.relayUrls as string[],
       sends: (event: unknown, relay: string) => opts.onEvent(event, relay),
-      isDone: (relay: string) => opts.onEOSE("sub_test", relay),
+      isDone: (relay: string) => opts.onEOSE(subId, relay),
+      timesClosed: () => closeMock.mock.calls.filter(([id]) => id === subId).length,
     };
   };
   beforeEach(() => {
@@ -351,12 +356,12 @@ describe("profileCache — a profile from a relay counts only with its author's 
     lookup.sends({ kind: 0, pubkey: author }, lookup.relays[0]);
     await wait(0);
     expect(profileCache.getCached(author)).toBeNull();
-    expect(closeMock).not.toHaveBeenCalled();
+    expect(lookup.timesClosed()).toBe(0);
 
     lookup.sends(profile("real", 100), lookup.relays[1]);
     await wait(0);
     expect(profileCache.getCached(author)?.name).toBe("real");
-    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(lookup.timesClosed()).toBe(1);
     lookup.stop();
   });
 
@@ -379,11 +384,11 @@ describe("profileCache — a profile from a relay counts only with its author's 
     lookup.sends(profile("real", 100), lookup.relays[0]);
     for (const relay of lookup.relays) lookup.isDone(relay);
     await wait(0);
-    expect(closeMock).not.toHaveBeenCalled();
+    expect(lookup.timesClosed()).toBe(0);
     checked(true);
     await wait(0);
     expect(profileCache.getCached(author)?.name).toBe("real");
-    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(lookup.timesClosed()).toBe(1);
     lookup.stop();
   });
 
@@ -394,7 +399,7 @@ describe("profileCache — a profile from a relay counts only with its author's 
     for (const relay of lookup.relays) lookup.isDone(relay);
     await wait(0);
     expect(profileCache.getCached(author)).toBeNull();
-    expect(closeMock).toHaveBeenCalledTimes(1);
+    expect(lookup.timesClosed()).toBe(1);
     lookup.stop();
   });
 });

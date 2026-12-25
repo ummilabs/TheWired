@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { MusicAlbum, MusicTrack } from "@/types/music";
-import { mixExplore } from "../exploreMix";
+import { mixExplore, mixRanked } from "../exploreMix";
 
 const album = (id: string, createdAt: number) =>
   ({ addressableId: `33123:pk:${id}`, title: id, createdAt }) as unknown as MusicAlbum;
@@ -35,6 +35,19 @@ describe("mixExplore", () => {
 
   it("is empty when there is nothing to show", () => {
     expect(mixExplore([], [])).toEqual([]);
+  });
+});
+
+describe("mixRanked", () => {
+  const names = (items: ReturnType<typeof mixRanked>) => items.map((i) => i.id.split(":")[2]);
+
+  it("lets projects and tracks take turns, each in the order given, whatever their dates", () => {
+    const out = mixRanked([album("lp", 1), album("ep", 9)], [track("a", 5), track("b", 8), track("c", 7), track("d", 2)]);
+    expect(names(out)).toEqual(["lp", "a", "ep", "b", "c", "d"]);
+  });
+
+  it("leaves out a track whose project is on the shelf", () => {
+    expect(names(mixRanked([album("lp", 1)], [track("lp-1", 5, "lp"), track("a", 2, "elsewhere")]))).toEqual(["lp", "a"]);
   });
 });
 

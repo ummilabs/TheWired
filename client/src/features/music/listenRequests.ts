@@ -5,6 +5,7 @@ import { nip44Decrypt, nip44Encrypt } from "@/lib/nostr/nip44";
 import { getEvent } from "@/lib/db/eventStore";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { APP_RELAY } from "@/lib/nostr/constants";
+import { relaysForRelease } from "@/lib/nostr/releaseRelays";
 import { verifyEventSync } from "@/lib/nostr/verifyEvent";
 import { createListenRequestActions } from "./listenRequestActions";
 import { readListenRequests, writeListenRequests } from "./listenRequestStorage";
@@ -18,7 +19,9 @@ import type { ListenTarget } from "./listenRequestWire";
  */
 function fetchLatestAddressable(target: ListenTarget, timeoutMs = 4000): Promise<NostrEvent | null> {
   return new Promise((resolve) => {
-    const urls = [...new Set([APP_RELAY, ...relayManager.getWriteRelays().map((c) => c.url)])];
+    const urls = relaysForRelease(`${target.kind}:${target.ownerPubkey}:${target.d}`) ?? [
+      ...new Set([APP_RELAY, ...relayManager.getWriteRelays().map((c) => c.url)]),
+    ];
     let best: NostrEvent | null = null;
     let eose = 0;
     let done = false;

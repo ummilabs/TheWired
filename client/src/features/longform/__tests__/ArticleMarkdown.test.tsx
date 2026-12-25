@@ -97,3 +97,19 @@ describe("ArticleMarkdown — link/image URL allow-list", () => {
     expect(container.querySelector("img[src]")).toBeNull();
   });
 });
+
+describe("ArticleMarkdown — text styles", () => {
+  it("draws the body inside the element articleBody.css styles", () => {
+    const { container } = render(<ArticleMarkdown content={"## Heading\n\n[ok](https://example.com)"} />);
+    const body = container.querySelector(".article-body");
+    expect(body?.querySelector("h2")?.textContent).toBe("Heading");
+    expect(body?.querySelector("a")?.getAttribute("dir")).toBe("auto");
+  });
+
+  it("lets a wide table scroll by itself and keeps its column alignment", () => {
+    const { container } = render(<ArticleMarkdown content={"| a | b |\n| --- | --: |\n| 1 | 2 |"} />);
+    const table = container.querySelector("table");
+    expect(table?.parentElement?.className).toContain("overflow-x-auto");
+    expect(container.querySelectorAll("td")[1].style.textAlign).toBe("right");
+  });
+});

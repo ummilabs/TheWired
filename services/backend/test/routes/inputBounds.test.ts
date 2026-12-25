@@ -13,7 +13,6 @@ import type { FastifyInstance } from "fastify";
 import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
-import { relayDirectory } from "../../src/db/schema/discovery.js";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA } from "../helpers/testUsers.js";
 import { ensureRelayEventsTable } from "../helpers/relayEvents.js";
@@ -149,16 +148,12 @@ describe("PUT /notifications/preferences bounds", () => {
   });
 });
 
-describe("GET /discovery/spaces and /discovery/relays", () => {
+describe("GET /discovery/spaces", () => {
   async function seed() {
     await db.insert(spaces).values([
       { id: "disc-pct", name: "100% techno", hostRelay: "wss://r.example", listed: true, createdAt: 1, discoveryScore: 1 },
       { id: "disc-plain", name: "plain house", about: "under_score", hostRelay: "wss://r.example", listed: true, createdAt: 1, discoveryScore: 1 },
       { id: "disc-other", name: "other", hostRelay: "wss://r.example", listed: true, createdAt: 1, discoveryScore: 1 },
-    ]);
-    await db.insert(relayDirectory).values([
-      { url: "wss://a.example", name: "50% uptime" },
-      { url: "wss://b.example", name: "steady" },
     ]);
   }
   const ids = (res: { json: () => { data: Array<{ id: string }> } }) => res.json().data.map((s) => s.id);
@@ -166,7 +161,6 @@ describe("GET /discovery/spaces and /discovery/relays", () => {
   it("400s a search over 200 chars and a category over 50", async () => {
     expect((await server.inject({ url: `/discovery/spaces?search=${"s".repeat(201)}` })).statusCode).toBe(400);
     expect((await server.inject({ url: `/discovery/spaces?category=${"c".repeat(51)}` })).statusCode).toBe(400);
-    expect((await server.inject({ url: `/discovery/relays?search=${"s".repeat(201)}` })).statusCode).toBe(400);
   });
 
   it("treats % and _ in search literally", async () => {
@@ -180,10 +174,6 @@ describe("GET /discovery/spaces and /discovery/relays", () => {
     expect(ids(await server.inject({ url: "/discovery/spaces?search=pl_in" }))).toEqual([]);
     // A trailing backslash must not break the pattern.
     expect((await server.inject({ url: "/discovery/spaces?search=%5C" })).statusCode).toBe(200);
-
-    const relays = await server.inject({ url: "/discovery/relays?search=%25" });
-    expect(relays.statusCode).toBe(200);
-    expect(relays.json().data.map((r: { url: string }) => r.url)).toEqual(["wss://a.example"]);
   });
 
   it("a plain search still matches as a substring (regression)", async () => {

@@ -162,7 +162,7 @@ function LoadedVideo({
           onClick={() => setShowSpeedMenu((v) => !v)}
           className={`flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium backdrop-blur-sm transition-colors ${
             playbackRate !== 1
-              ? "bg-indigo-500/20 text-indigo-300"
+              ? "on-scrim bg-indigo-500/20 text-indigo-300"
               : "bg-black/50 text-white/70 opacity-0 group-hover/video:opacity-100"
           }`}
           title="Playback speed"

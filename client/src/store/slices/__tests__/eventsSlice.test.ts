@@ -111,16 +111,42 @@ describe("eventsSlice", () => {
     expect(store.getState().events.spaceFeeds["space:notes"]).toEqual(["evt-1"]);
   });
 
-  it("caps space feed at 500 entries", () => {
+  it("caps space feed at 2000 entries", () => {
     const store = createTestStore();
-    // Add 501 events
-    for (let i = 0; i < 501; i++) {
-      store.dispatch(
-        indexSpaceFeed({ contextId: "space:notes", eventId: `evt-${i}` }),
-      );
-    }
+    store.dispatch(indexSpaceFeeds(Array.from({ length: 2000 }, (_, i) => ({ contextId: "space:notes", eventId: `evt-${i}` }))));
+    store.dispatch(indexSpaceFeed({ contextId: "space:notes", eventId: "evt-2000" }));
     const feed = store.getState().events.spaceFeeds["space:notes"];
-    expect(feed.length).toBeLessThanOrEqual(500);
+    expect(feed).toHaveLength(2000);
+    expect(feed).toContain("evt-2000");
+  });
+
+  it("a feed over the cap loses its oldest posts, not those that arrived first", () => {
+    const store = createTestStore();
+    // The newest first, as "Load more" brings them, and one more from now.
+    const posts = Array.from({ length: 2050 }, (_, i) => makeEvent({ id: `e${i}`, created_at: 1_000_000 - i }));
+    const now = makeEvent({ id: "now", created_at: 1_000_001 });
+    store.dispatch(addEvents([...posts, now]));
+    store.dispatch(indexSpaceFeeds(posts.map((e) => ({ contextId: "f:notes", eventId: e.id }))));
+    store.dispatch(indexNotes([...posts, now].map((e) => ({ pubkey: "pk-1", eventId: e.id }))));
+    expect(store.getState().events.spaceFeeds["f:notes"]).toEqual(posts.slice(0, 2000).map((e) => e.id));
+    expect(store.getState().events.notesByAuthor["pk-1"]).toEqual([...posts.slice(0, 1999), now].map((e) => e.id));
+
+    store.dispatch(indexSpaceFeed({ contextId: "f:notes", eventId: "now" }));
+    expect(store.getState().events.spaceFeeds["f:notes"]).toEqual([...posts.slice(0, 1999), now].map((e) => e.id));
+  });
+
+  it("also when many of them are from the same second", () => {
+    const store = createTestStore();
+    // Four posts a second, so the cap falls into the middle of one.
+    const posts = Array.from({ length: 2002 }, (_, i) => makeEvent({ id: `e${i}`, created_at: 1_000_000 - Math.floor((i + 2) / 4) }));
+    const live = Array.from({ length: 50 }, (_, i) => makeEvent({ id: `live${i}`, created_at: 1_000_001 + i }));
+    store.dispatch(addEvents([...posts, ...live]));
+    store.dispatch(indexSpaceFeeds(posts.map((e) => ({ contextId: "f:notes", eventId: e.id }))));
+    for (const e of live) store.dispatch(indexSpaceFeed({ contextId: "f:notes", eventId: e.id }));
+    const feed = store.getState().events.spaceFeeds["f:notes"];
+    expect(feed).toHaveLength(2000);
+    expect(feed.slice(0, 1940)).toEqual(posts.slice(0, 1940).map((e) => e.id));
+    expect(feed.slice(-50)).toEqual(live.map((e) => e.id));
   });
 
   it("clears space feed", () => {
@@ -315,17 +341,17 @@ describe("eventsSlice — batched index reducers", () => {
     expect(store.getState().events.chatMessages["g2"]).toEqual(["m2"]);
   });
 
-  it("indexSpaceFeeds enforces the 500-cap within a single batch", () => {
+  it("indexSpaceFeeds enforces the 2000-cap within a single batch", () => {
     const store = createTestStore();
-    const items = Array.from({ length: 501 }, (_, i) => ({
+    const items = Array.from({ length: 2001 }, (_, i) => ({
       contextId: "space:notes",
       eventId: `e${i}`,
     }));
     store.dispatch(indexSpaceFeeds(items));
     const feed = store.getState().events.spaceFeeds["space:notes"];
-    expect(feed).toHaveLength(500);
+    expect(feed).toHaveLength(2000);
     // Oldest trimmed, newest kept
-    expect(feed[feed.length - 1]).toBe("e500");
+    expect(feed[feed.length - 1]).toBe("e2000");
     expect(feed).not.toContain("e0");
   });
 });
@@ -368,15 +394,14 @@ describe("eventsSlice — engagement index cap (300)", () => {
 
 // B1 — bound the previously-uncapped recoverable indices, but NEVER chat.
 describe("eventsSlice — recoverable index caps (B1)", () => {
-  it("caps notesByAuthor at 1000 (newest kept, oldest trimmed)", () => {
+  it("caps notesByAuthor at 2000 (newest kept, oldest trimmed)", () => {
     const store = createTestStore();
-    for (let i = 0; i < 1100; i++) {
-      store.dispatch(indexNote({ pubkey: "author", eventId: `n${i}` }));
-    }
+    store.dispatch(indexNotes(Array.from({ length: 2050 }, (_, i) => ({ pubkey: "author", eventId: `n${i}` }))));
+    store.dispatch(indexNote({ pubkey: "author", eventId: "n2050" }));
     const notes = store.getState().events.notesByAuthor["author"];
-    // PRE-fix: notesByAuthor was uncapped → length 1100 (unbounded growth).
-    expect(notes).toHaveLength(1000);
-    expect(notes[notes.length - 1]).toBe("n1099");
+    // PRE-fix: notesByAuthor was uncapped (unbounded growth).
+    expect(notes).toHaveLength(2000);
+    expect(notes[notes.length - 1]).toBe("n2050");
     expect(notes).not.toContain("n0");
   });
 

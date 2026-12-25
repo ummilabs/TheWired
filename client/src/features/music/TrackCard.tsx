@@ -13,9 +13,6 @@ import { getTrackImage } from "./trackImage";
 import { useResolvedArtist, resolveArtistDetailTarget } from "./useResolvedArtist";
 import { Artwork } from "./Artwork";
 import { SpaceTag } from "./SpaceTag";
-import { publishExisting } from "@/lib/nostr/publish";
-import { getEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId } from "@/lib/db/musicStore";
 
 interface TrackCardProps {
   track: MusicTrack;
@@ -47,7 +44,6 @@ export const TrackCard = memo(function TrackCard({
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
-  const [publishing, setPublishing] = useState(false);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
 
   const handleClick = () => {
@@ -59,20 +55,6 @@ export const TrackCard = memo(function TrackCard({
       playQueue(queueTracks, queueIndex);
     } else {
       play(track.addressableId);
-    }
-  };
-
-  const handlePublish = async () => {
-    setMenuOpen(false);
-    setPublishing(true);
-    try {
-      const event = await getEvent(track.eventId);
-      if (event) {
-        await publishExisting(event);
-        await removeLocalEventId(event.id);
-      }
-    } finally {
-      setPublishing(false);
     }
   };
 
@@ -130,7 +112,7 @@ export const TrackCard = memo(function TrackCard({
                   className="flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white/85 backdrop-blur-sm hover:text-white"
                   title={saved ? "Remove from Library" : "Add to Library"}
                 >
-                  {saved ? <Check size={14} className="text-green-400" /> : <Plus size={14} />}
+                  {saved ? <Check size={14} className="on-scrim text-green-400" /> : <Plus size={14} />}
                 </button>
                 <button
                   onClick={(e) => {
@@ -143,7 +125,7 @@ export const TrackCard = memo(function TrackCard({
                 >
                   <Heart
                     size={14}
-                    className={favorited ? "fill-red-500 text-red-500" : ""}
+                    className={favorited ? "on-scrim fill-red-500 text-red-500" : ""}
                   />
                 </button>
               </>
@@ -212,8 +194,6 @@ export const TrackCard = memo(function TrackCard({
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         onEdit={() => setEditOpen(true)}
-        onPublish={handlePublish}
-        publishing={publishing}
         anchorRef={menuBtnRef}
       />
 

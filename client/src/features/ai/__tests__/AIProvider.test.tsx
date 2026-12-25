@@ -85,7 +85,6 @@ describe("AIProvider lifecycle (audit #96 probe)", () => {
       () => new Promise<void>((resolve) => (finishLoad = resolve)),
     );
     const { store } = renderWithProviders(<AIProvider />);
-    vi.mocked(teardownManagedEngine).mockClear(); // the logged-out mount quiesces once
     act(() => {
       store.dispatch(login({ pubkey: "me", signerType: "nip07" }));
       store.dispatch(setFeatureEnabled({ feature: FEATURE_AI, enabled: true }));

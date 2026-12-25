@@ -58,7 +58,7 @@ function spaceWithSongs() {
     created_at: 1_700_000_000 + i,
     content: "",
     sig: "",
-    tags: [["d", `t${i}`], ["title", title], ["h", "s1"], ["visibility", "space"], ["imeta", "url https://media.example/a.mp3", "m audio/mpeg"]],
+    tags: [["d", `t${i}`], ["title", title], ["h", "s1"], ["imeta", "url https://media.example/a.mp3", "m audio/mpeg"]],
   }));
   store.dispatch(addTracks(songs.map(parseTrackEvent)));
   for (const song of songs) {

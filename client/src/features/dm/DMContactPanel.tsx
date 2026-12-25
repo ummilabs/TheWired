@@ -289,9 +289,9 @@ function ActionButton({
       disabled={disabled}
       className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-xs transition-colors disabled:opacity-50 ${
         variant === "danger"
-          ? "text-red-400/70 hover:bg-red-500/10 hover:text-red-400"
+          ? "text-red-400/70 light:text-red-400 hover:bg-red-500/10 hover:text-red-400"
           : variant === "zap"
-            ? "text-yellow-400/80 hover:bg-yellow-400/10 hover:text-yellow-400"
+            ? "text-yellow-400/80 light:text-yellow-400 hover:bg-yellow-400/10 hover:text-yellow-400"
             : active
               ? "bg-surface text-heading"
               : "text-soft hover:bg-surface hover:text-heading"

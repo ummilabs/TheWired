@@ -6,6 +6,7 @@
  */
 import { store } from "@/store";
 import type { ToolDefinition } from "../engine/types";
+import { toolArguments } from "../engine/providerUtil";
 import type { ToolContext, ToolDef, ToolRunResult } from "./types";
 import { READ_TOOLS } from "./readTools";
 import { WRITE_TOOLS } from "./writeTools";
@@ -37,27 +38,97 @@ export function toToolDefinitions(tools: ToolDef[]): ToolDefinition[] {
   }));
 }
 
-/** Execute one tool call. Never throws — errors come back as tool output. */
+/** The longest a tool may keep a conversation waiting. Reads answer from memory;
+ *  what goes over the network can wait for an answer that never comes. */
+export const TOOL_TIMEOUT_MS = 30_000;
+
+/** Result of a call the user stopped. The turn ends with it, but the call needs
+ *  a result all the same: history with an unanswered call is refused by providers. */
+const STOPPED_RESULT: ToolRunResult = {
+  output: "Cancelled — the user stopped this turn while the tool was running.",
+  isError: true,
+};
+
+/**
+ * Run a tool until it answers, the turn is stopped, or its time is up, whichever
+ * comes first. The tool's own signal fires in the last two cases; the answer of
+ * a tool that carries on regardless goes nowhere.
+ */
+async function runWithinLimits(
+  tool: ToolDef,
+  args: Record<string, unknown>,
+  ctx: ToolContext,
+): Promise<ToolRunResult> {
+  if (ctx.signal?.aborted) return STOPPED_RESULT;
+  const call = new AbortController();
+  let giveUp!: (result: ToolRunResult) => void;
+  const givenUp = new Promise<ToolRunResult>((resolve) => {
+    giveUp = (result) => {
+      resolve(result);
+      call.abort();
+    };
+  });
+  const onStop = () => giveUp(STOPPED_RESULT);
+  ctx.signal?.addEventListener("abort", onStop, { once: true });
+  const timer = setTimeout(
+    () =>
+      giveUp({
+        output: `Error: ${tool.name} did not answer within ${TOOL_TIMEOUT_MS / 1000} seconds and was stopped. Answer without it, or tell the user it is not responding.`,
+        isError: true,
+      }),
+    TOOL_TIMEOUT_MS,
+  );
+  try {
+    return await Promise.race([givenUp, tool.run(args, { ...ctx, signal: call.signal })]);
+  } finally {
+    clearTimeout(timer);
+    ctx.signal?.removeEventListener("abort", onStop);
+  }
+}
+
+/** The answer to a call no tool can make sense of. */
+function malformed(problem: string): ToolRunResult {
+  return { output: `Error: ${problem}`, isError: true, malformed: true };
+}
+
+/**
+ * What is wrong with a call's arguments, or null. Only what no tool could use
+ * counts: a number written as text is fine, but small models also leave out what
+ * is required, or repeat the parameter's description where its value belongs.
+ */
+function problemWith(tool: ToolDef, args: Record<string, unknown>): string | null {
+  const { properties = {}, required = [] } = tool.parameters as {
+    properties?: Record<string, { type?: string }>;
+    required?: string[];
+  };
+  const missing = required.find((name) => args[name] == null);
+  if (missing) return `${tool.name} needs "${missing}".`;
+  for (const [name, { type }] of Object.entries(properties)) {
+    if (type !== "object" && type !== "array" && args[name] !== null && typeof args[name] === "object") {
+      return `"${name}" of ${tool.name} must be a ${type}.`;
+    }
+  }
+  return null;
+}
+
+/** Execute one tool call. Never throws, and always answers: errors, a stopped
+ *  turn and a tool that hangs all come back as tool output. */
 export async function runTool(
   name: string,
   argsJson: string,
   ctx: ToolContext,
 ): Promise<ToolRunResult> {
   const tool = ALL_TOOLS.find((t) => t.name === name);
-  if (!tool) return { output: `Error: unknown tool "${name}".`, isError: true };
+  if (!tool) return malformed(`unknown tool "${name}".`);
   if (tool.access === "write" && !hasSigner()) {
     return { output: "Error: writing requires a signer; this account is read-only.", isError: true };
   }
-  let args: Record<string, unknown> = {};
-  if (argsJson && argsJson.trim()) {
-    try {
-      args = JSON.parse(argsJson);
-    } catch {
-      return { output: `Error: arguments for ${name} were not valid JSON.`, isError: true };
-    }
-  }
+  const args = toolArguments(argsJson ?? "");
+  if (!args) return malformed(`arguments for ${name} were not valid JSON.`);
+  const problem = problemWith(tool, args);
+  if (problem) return malformed(problem);
   try {
-    return await tool.run(args, ctx);
+    return await runWithinLimits(tool, args, ctx);
   } catch (e) {
     return {
       output: `Error running ${name}: ${e instanceof Error ? e.message : String(e)}`,

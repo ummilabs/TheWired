@@ -197,7 +197,7 @@ function CardFooter({
                 e.stopPropagation();
                 onExpand();
               }}
-              className="mt-0.5 flex items-center gap-1 text-[10px] text-indigo-400/70 transition-colors hover:text-indigo-300"
+              className="mt-0.5 flex items-center gap-1 text-[10px] text-indigo-400/70 light:text-indigo-400 transition-colors hover:text-indigo-300"
             >
               <Maximize2 size={9} />
               more
@@ -525,7 +525,7 @@ const EmbedThumbnail = memo(function EmbedThumbnail({
         {/* Overlay with platform badge */}
         <div className="absolute inset-0 bg-black/0 transition-colors group-hover:bg-black/20" />
         <div className="absolute left-2 top-2">
-          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm ${style.bg} ${style.accent}`}>
+          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium backdrop-blur-sm light:bg-card ${style.bg} ${style.accent}`}>
             {PLATFORM_LABELS[embed.platform]}
           </span>
         </div>
@@ -698,7 +698,7 @@ function ExpandedVideoView({
         />
       </div>
       {text && (
-        <div className="mt-4 w-full max-w-4xl rounded-lg border border-border bg-surface p-4">
+        <div className="mt-4 w-full max-w-4xl rounded-lg border border-border bg-surface p-4 light:bg-card">
           <AuthorBadge pubkey={item.event.pubkey} />
           <div className="mt-2 text-sm leading-relaxed text-body">
             <RichContent content={text} event={item.event} />
@@ -822,11 +822,6 @@ export function MediaFeed() {
   const [activeItem, setActiveItem] = useState<MediaItem | null>(null);
   const [filter, setFilter] = useState<FilterTab>("all");
   const { meta, refresh, loadMore } = useFeedPagination("media");
-  // The media channel only subscribes to dedicated media kinds (20/21/22/34235),
-  // so note-derived media + embeds only appear once kind:1 notes are fetched and
-  // cross-indexed (eventPipeline). Ensure notes are fetched too — this is a no-op
-  // when they're already loaded (guarded on event count), so it doesn't refetch.
-  useFeedPagination("notes");
   const { scrollPaddingClass } = usePlaybackBarSpacing();
 
   // Media URLs are tokenized at parse time; re-derive when the grant lands.
@@ -963,6 +958,15 @@ export function MediaFeed() {
     [handleExpand],
   );
 
+  const loadMoreButton = (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={loadMore}
+      error={meta.loadMoreError}
+    />
+  );
+
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden">
       <FeedToolbar
@@ -1005,10 +1009,11 @@ export function MediaFeed() {
       {/* Grid */}
       <div ref={attachScroller} className={`flex-1 overflow-y-auto p-4 ${scrollPaddingClass}`}>
         {filteredItems.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
+          <div className="flex h-full flex-col items-center justify-center">
             <p className="text-sm text-muted">
               No media yet from space members
             </p>
+            {meta.hasMore && !meta.isRefreshing && loadMoreButton}
           </div>
         ) : (
           <>
@@ -1027,12 +1032,7 @@ export function MediaFeed() {
               }
             />
             {/* Everything fetched is in the grid; older media comes from the relay. */}
-            <LoadMoreButton
-              isLoading={meta.isLoadingMore}
-              hasMore={meta.hasMore}
-              onLoadMore={loadMore}
-              error={meta.loadMoreError}
-            />
+            {loadMoreButton}
           </>
         )}
       </div>

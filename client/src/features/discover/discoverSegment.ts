@@ -2,17 +2,19 @@
 // localStorage seam, which is wrapped so a blocked storage never throws into
 // render.
 
-export type DiscoverSegment = "spaces" | "music" | "people";
+export type DiscoverSegment = "spaces" | "music" | "posts" | "people";
 
 export const SEGMENTS: { value: DiscoverSegment; label: string }[] = [
   { value: "spaces", label: "Spaces" },
   { value: "music", label: "Music" },
+  { value: "posts", label: "Posts" },
   { value: "people", label: "People" },
 ];
 
 export const PLACEHOLDERS: Record<DiscoverSegment, string> = {
   spaces: "Search spaces",
   music: "Search tracks and albums",
+  posts: "Search notes, articles and media",
   people: "Search people",
 };
 
@@ -21,7 +23,7 @@ export const SEGMENT_STORAGE_KEY = "discover.segment";
 /** Wrong/legacy values (e.g. the retired "relays" tab) fall back to null so
  *  the caller can choose the default. */
 export function parseSegment(raw: string | null | undefined): DiscoverSegment | null {
-  return raw === "spaces" || raw === "music" || raw === "people" ? raw : null;
+  return SEGMENTS.find((s) => s.value === raw)?.value ?? null;
 }
 
 export function readStoredSegment(): DiscoverSegment | null {

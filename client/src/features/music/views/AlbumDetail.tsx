@@ -1,21 +1,18 @@
 import { useMemo, useState, useRef, useEffect } from "react";
 import { Play, Shuffle, Link2, Heart, Plus, Check, Trash2, Users, UserPlus, X, Clock, RefreshCw, Pencil, Search, KeyRound } from "lucide-react";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
-import { signerForRelease, useHoldsProjectKey, useIsMine } from "../sharedKey/ownership";
+import { useHoldsProjectKey, useIsMine } from "../sharedKey/ownership";
 import { isSharedRelease } from "../sharedKey/members";
-import { albumParamsFrom } from "../sharedKey/releaseEdit";
 import { addProjectOwner } from "../sharedKey/projectOwners";
-import type { MusicMember } from "@/types/music";
+import { addProjectMember, removeProjectMember } from "../projectMembers";
+import { grantedPubkeys } from "../releaseAccess";
 import { setActiveDetailId } from "@/store/slices/musicSlice";
 import { BackLink } from "../BackLink";
 import { TrackRow } from "../TrackRow";
 import { useAudioPlayer } from "../useAudioPlayer";
 import { useLibrary } from "../useLibrary";
 import { buildMusicLink } from "../musicLinks";
-import { buildAlbumEvent, buildPrivateAlbumEvent } from "../musicEventBuilder";
-import { spacePublishRelaysForAll } from "../spacePublish";
 import { copyToClipboard } from "@/lib/clipboard";
-import { signAndPublish } from "@/lib/nostr/publish";
 import { Avatar } from "@/components/ui/Avatar";
 import { useProfile } from "@/features/profile/useProfile";
 import { Nip05Handle } from "@/features/profile/Nip05Handle";
@@ -28,6 +25,7 @@ import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
 import { useResolvedArtist, resolveArtistDetailTarget } from "../useResolvedArtist";
 import { ListenRequestsSection } from "../ListenRequestsSection";
 import { Artwork } from "../Artwork";
+import { CoverImage } from "../CoverImage";
 import { resolveMusic } from "@/lib/api/music";
 import { processIncomingEvent } from "@/lib/nostr/eventPipeline";
 
@@ -113,6 +111,8 @@ export function AlbumDetail() {
   const movedTarget = useAppSelector((s) => (movedTo ? s.music.albums[movedTo] : undefined));
   const [keyError, setKeyError] = useState<string | null>(null);
   const [sharingKeyWith, setSharingKeyWith] = useState<string | null>(null);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [savingMember, setSavingMember] = useState(false);
   const { playQueue } = useAudioPlayer();
   const { saveTrack, saveAlbum, unsaveAlbum, isAlbumSaved, favoriteAlbum, unfavoriteAlbum, isAlbumFavorited } = useLibrary();
   const { acknowledgeUpdate } = useSavedVersions();
@@ -214,41 +214,15 @@ export function AlbumDetail() {
 
   const queueIds = albumTracks.map((t) => t.addressableId);
   const isOwner = isMine(album.pubkey);
-  const isCollaborator = !!pubkey && (
-    album.featuredArtists.includes(pubkey) || album.collaborators.includes(pubkey)
-  );
-  // All collaborator-type pubkeys for the members list
-  const collaborators = [...new Set([...album.featuredArtists, ...album.collaborators])];
-
   // Shared-key holders (`owner` tags); a personal project's owner is its author.
   const owners = isSharedRelease(album) ? (album.owners ?? []) : [album.pubkey];
   const ownerTaggedWithoutKey = !!pubkey && !isOwner && (album.owners ?? []).includes(pubkey);
 
-  const republishAlbum = async (newCollaborators: string[], members: MusicMember[] | undefined = album.members) => {
-    if (!pubkey || !isOwner) return;
-    // My project, or a shared one signed as its key.
-    const author = await signerForRelease(album.pubkey);
-    if (!author) return;
-    const shared = !!author.signer || isSharedRelease(album);
-    // Keep the space scope, export flag and every member; rebuilding without
-    // them made a space project public, re-enabled export, or dropped owners.
-    const albumParams = {
-      ...albumParamsFrom(album),
-      featuredArtists: newCollaborators.length > 0 ? newCollaborators : undefined,
-      members,
-    };
-
-    // For private albums, re-encrypt with updated collaborator list. A shared
-    // private project stays in the relay-gated form (no NIP-44 copies).
-    const unsigned = album.visibility === "private" && !shared
-      ? await buildPrivateAlbumEvent(author.pubkey, { ...albumParams, collaborators: newCollaborators })
-      : buildAlbumEvent(author.pubkey, albumParams);
-
-    const targetRelays =
-      album.visibility === "space" ? await spacePublishRelaysForAll(album.spaceIds) : undefined;
-    await signAndPublish(unsigned, targetRelays, { signer: author.signer });
-    // No manual dispatch needed — signAndPublish → processIncomingEvent handles it
-  };
+  // Everyone else on the project, credited or with access to it.
+  const collaborators = [
+    ...new Set([...album.featuredArtists, ...grantedPubkeys({ ...album, artistPubkeys: [] })]),
+  ].filter((pk) => !owners.includes(pk));
+  const isCollaborator = !!pubkey && collaborators.includes(pubkey);
 
   /** Make `pk` a co-owner: declare them with an `owner` tag on the project
    *  and every track its key signed, then send them the project key. */
@@ -265,13 +239,17 @@ export function AlbumDetail() {
     }
   };
 
-  const handleAddCollaborator = async (pk: string) => {
-    if (pk === album.pubkey || collaborators.includes(pk)) return;
-    await republishAlbum([...collaborators, pk]);
-  };
-
-  const handleRemoveCollaborator = async (pk: string) => {
-    await republishAlbum(collaborators.filter((c) => c !== pk));
+  const changeMember = async (change: typeof addProjectMember, pk: string) => {
+    if (savingMember) return;
+    setMemberError(null);
+    setSavingMember(true);
+    try {
+      await change(album, pk);
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : "Couldn't change who is on this project.");
+    } finally {
+      setSavingMember(false);
+    }
   };
 
   return (
@@ -284,7 +262,7 @@ export function AlbumDetail() {
               section comes from the artwork, not from the chrome. */}
           {album.imageUrl && (
             <div aria-hidden className="pointer-events-none absolute inset-0 -z-10">
-              <img
+              <CoverImage
                 src={album.imageUrl}
                 alt=""
                 className="h-full w-full scale-150 object-cover opacity-30 blur-3xl saturate-150"
@@ -614,7 +592,7 @@ export function AlbumDetail() {
                     key={pk}
                     pubkey={pk}
                     isOwner={isOwner}
-                    onRemove={() => handleRemoveCollaborator(pk)}
+                    onRemove={() => changeMember(removeProjectMember, pk)}
                     onShareKey={holdsKey && !owners.includes(pk) ? () => handleShareKey(pk) : undefined}
                     sharingKey={sharingKeyWith === pk}
                   />
@@ -633,9 +611,11 @@ export function AlbumDetail() {
               <AddCollaboratorSearch
                 ownerPubkey={album.pubkey}
                 existingCollaborators={collaborators}
-                onAdd={handleAddCollaborator}
+                onAdd={(pk) => changeMember(addProjectMember, pk)}
               />
             )}
+            {savingMember && <p role="status" className="px-2 py-1 text-[11px] text-muted">Saving…</p>}
+            {memberError && <p role="alert" className="px-2 py-1 text-[11px] text-red-400">{memberError}</p>}
 
             {/* Add a co-owner: shares the project key */}
             {holdsKey && (

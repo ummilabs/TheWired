@@ -172,7 +172,7 @@ one more every interval. The queue samples below work the same way.
 
 ### Periodic jobs
 
-`job` is the job's lock name: `trendingComputer`, `profileRefresher`,
+`job` is the job's lock name: `trendingComputer`, `searchIndexSweep`, `profileRefresher`,
 `profileStatsComputer`, `nip05Checker`, `analyticsDailyAggregation`, `analyticsRollingStats`,
 `discoveryScoreComputer`, `notificationDispatcher`, `expoReceiptPoller`,
 `accountDeletionWorker`, `temporaryChannelSweep`.

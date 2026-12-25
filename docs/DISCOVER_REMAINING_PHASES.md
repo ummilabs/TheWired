@@ -24,9 +24,9 @@
 | Feature | Description | Files |
 |---------|-------------|-------|
 | **Virtual Space Entry** | "Friends Feed" appears at the top of the space list with a Users icon. It's not a real NIP-29 group — it uses sentinel ID `__friends_feed__`. | `friendsFeedConstants.ts` (FRIENDS_FEED_ID, FRIENDS_FEED_CHANNELS), `SpaceList.tsx` (entry rendering) |
-| **Follow List Subscriptions** | When Friends Feed is selected, subscribes to kind:1 (notes), kind:20/21/22 (media), kind:30023 (articles) from all follow list pubkeys on read relays. | `groupSubscriptions.ts` (enterFriendsFeed, switchFriendsFeedChannel, leaveFriendsFeed, refreshFriendsFeed, loadMoreFriendsFeed) |
+| **Follow List Subscriptions** | When Friends Feed is selected, subscribes to kind:1 (notes), kind:20/21/22 (media), kind:30023 (articles) from all follow list pubkeys on read relays. | `groupSubscriptions.ts` (enterFriendsFeed, switchFriendsFeedChannel, leaveFriendsFeed) |
 | **Event Pipeline Indexing** | Events from followed authors are indexed into `__friends_feed__:notes/media/articles` in the events slice. Cross-indexes notes with media URLs into the media feed. | `eventPipeline.ts` (Friends Feed indexing block in indexEventIntoSpaceFeeds) |
-| **Feed Pagination** | Pull-to-refresh and load-more work for Friends Feed using the same infrastructure as space feeds. | `useFeedPagination.ts` (Friends Feed branch) |
+| **Feed Pagination** | Pull-to-refresh and load-more work for Friends Feed using the same infrastructure as space feeds. | `useFeedPagination.ts`, `feedPager.ts` |
 | **Channel Panel** | `FriendsFeedPanel` reuses existing `NotesFeed`, `MediaFeed`, `LongFormView` with keep-alive rendering pattern. Shows empty state when no follows. | `FriendsFeedPanel.tsx`, `App.tsx` (MainContent routing) |
 | **useSpace Integration** | `selectSpace()` handles sentinel ID — leaves previous space, opens Friends Feed subscriptions. `selectChannel()` switches subscriptions. `resolveActiveChannel()` returns hardcoded channels. | `useSpace.ts` (FRIENDS_FEED_ID branches in selectSpace, selectChannel, resolveActiveChannel) |
 
@@ -34,15 +34,15 @@
 
 | Feature | Description | Files |
 |---------|-------------|-------|
-| **Database Migration** | Tables: `listing_requests`, `space_categories` (seeded with 11 categories), `relay_directory`. New columns on `spaces`: `listed`, `listed_at`, `discovery_score`. Indexes for discovery queries. | `0013_discovery.sql` |
+| **Database Migration** | Tables: `listing_requests`, `space_categories` (seeded with 11 categories). New columns on `spaces`: `listed`, `listed_at`, `discovery_score`. Indexes for discovery queries. A `relay_directory` table was made too, never filled, and dropped in `0049`. | `0013_discovery.sql` |
 | **Drizzle Schema** | Full ORM definitions for all new tables. | `db/schema/discovery.ts`, `db/schema/spaces.ts` (added listed/listedAt/discoveryScore) |
-| **Discovery Service** | Business logic: browse listed spaces (category/tag/search/sort), featured spaces, categories with counts, listing request submit/review, relay directory, score computation, auto-delisting. | `services/discoveryService.ts` |
+| **Discovery Service** | Business logic: browse listed spaces (category/tag/search/sort), featured spaces, categories with counts, listing request submit/review, score computation, auto-delisting. | `services/discoveryService.ts` |
 | **Listing Request Flow** | Space admins submit listing requests. **Admin bypass**: `ADMIN_PUBKEYS` can list spaces regardless of member count (for testing). Auto-approve path for 20+ members & 7+ days old. Manual review queue for others. Auto-delist after 30 days inactive. | `services/discoveryService.ts` (submitListingRequest, reviewListingRequest) |
-| **API Routes** | 8 endpoints: `GET /discovery/spaces`, `GET /discovery/spaces/featured`, `GET /discovery/categories`, `POST /discovery/listing-requests`, `GET /discovery/listing-requests`, `PATCH /discovery/listing-requests/:id`, `GET /discovery/relays` | `routes/discovery.ts` |
-| **Score Worker** | Runs every 15 min. Score = `members*2 + active24h*5 + messages24h + recencyBoost`. Auto-delists inactive spaces (0 messages, 0 active, <3 members, listed 30+ days). | `workers/discoveryScoreComputer.ts` |
+| **API Routes** | `GET /discovery/spaces`, `GET /discovery/spaces/featured`, `GET /discovery/categories`, `POST /discovery/listing-requests`, `GET /discovery/listing-requests`, `PATCH /discovery/listing-requests/:id` | `routes/discovery.ts` |
+| **Score Worker** | Runs every 15 min. The score is made of members, active members, messages, people who zapped, sats and how new the space is (`lib/ranking/spaces.ts`; see `RANKING_ANALYSIS.md` §1). Keeps the search index of listed spaces. Auto-delists inactive spaces (0 messages, 0 active, <3 members, listed 30+ days). | `workers/discoveryScoreComputer.ts` |
 | **Config** | `ADMIN_PUBKEYS` (comma-separated hex pubkeys), `MIN_LISTING_MEMBERS` (default 5). | `config.ts` |
-| **Client API** | Typed API client with all discovery endpoints. Types: `DiscoverSpace`, `SpaceCategory`, `DiscoverRelay`, `ListingRequest`. | `lib/api/discover.ts` |
-| **Discover Page** | Three segments (Spaces, Music, People) sharing one search. Spaces: scenes chips + category tile grid + sort chips (Zapped/Active/New/Biggest) + ranked directory whose rows carry a mono why-line (`spaceSignalLabel`); seq-guarded loads/paging. Music: albums, playlists (kind 30119 relay one-shot), genres, and a track list headed "Trending" only when trending delivered (otherwise "Recent" + disclosure). People: server-ranked handles (`/search/people`) + hybrid npub/NIP-50 search + quiet follow. The old Featured/Trending rails and the Relays tab were removed (see `features/discover/`). | `features/discover/*` |
+| **Client API** | Typed API client with all discovery endpoints. Types: `DiscoverSpace`, `SpaceCategory`, `ListingRequest`. | `lib/api/discover.ts` |
+| **Discover Page** | Four segments (Spaces, Music, Posts, People) sharing one search. Spaces: scenes chips + category tile grid + sort chips (Zapped/Active/New/Biggest) + ranked directory whose rows carry a mono why-line (`spaceSignalLabel`); seq-guarded loads/paging. Music: albums, playlists (kind 30119 relay one-shot), genres, and two track lists: "Trending" holds only what people engaged with, "Recent" the newest releases below it (with a disclosure when nothing trends); a search narrows to tracks or albums. Posts: notes, articles, or pictures and videos, trending and recent in the same way, or found by their text (`/feeds/trending`, `/search`). People: server-ranked handles (`/search/people`) + hybrid npub/NIP-50 search + quiet follow. The old Featured/Trending rails and the Relays tab were removed (see `features/discover/`). | `features/discover/*` |
 | **Route + Navigation** | `/discover` route in App.tsx. TopBar shows "Discover" with Compass icon. RightPanel has `discover` context. | `App.tsx`, `TopBar.tsx`, `uiSlice.ts`, `useRightPanelContext.ts`, `RightPanel.tsx` |
 
 ---
@@ -68,19 +68,10 @@
 - `client/src/features/discover/DiscoverPage.tsx` — Add join button to `SpaceCard`
 - `client/src/lib/nostr/publish.ts` — Reuse `signAndPublish` for kind:9021
 
-### 4.2 Add Relay from Discover
+### 4.2 Add Relay from Discover — DROPPED
 
-**What:** Clicking a RelayCard "Add" button should add the relay to the user's connection list.
-
-**How:**
-- Add "Add" / "Connected" button to `RelayCard`
-- Check connection status: compare `relay.url` against `state.relays.connections`
-- On click: call `relayManager.addRelay(url, "read+write")` from `client/src/lib/nostr/relayManager.ts`
-- Optionally publish updated kind:10002 relay list event
-
-**Files:**
-- `client/src/features/discover/DiscoverPage.tsx` — Add button to `RelayCard`
-- `client/src/lib/nostr/relayManager.ts` — Existing `addRelay()` method
+The Relays tab is gone, and with it the directory behind it (table, endpoint and the crawler planned
+in 5.1 and 5.3): nothing ever filled it. Relays are added in Settings.
 
 ### 4.3 Right Panel Discover Preview — DONE
 
@@ -120,75 +111,36 @@ Shipped as `features/discover/SpacePreviewPanel.tsx`: the ranked rows dispatch `
 **Files to modify:**
 - `client/src/features/spaces/SpaceInfoPanel.tsx` — Add "List in Directory" button
 
-### 4.5 Meilisearch Spaces Index
+### 4.5 Meilisearch Spaces Index — DONE
 
-**What:** Full-text search for spaces in the discover page should use Meilisearch instead of SQL ILIKE.
-
-**How:**
-- Add `spaces` index to `initIndexes()` in `services/backend/src/lib/meilisearch.ts`:
-  ```
-  searchableAttributes: ["name", "about"]
-  filterableAttributes: ["category", "listed", "language"]
-  sortableAttributes: ["member_count", "discovery_score", "created_at"]
-  ```
-- Index spaces into Meilisearch when they are listed/updated
-- Update `discoveryService.getListedSpaces()` to use Meilisearch when `search` param is provided
-
-**Files to modify:**
-- `services/backend/src/lib/meilisearch.ts` — Add `spaces` index in `initIndexes()`
-- `services/backend/src/services/discoveryService.ts` — Use Meilisearch for search queries
+`services/spaceSearch.ts`. The index holds the name, tags and description of listed spaces, and the
+score worker keeps it in step. It only proposes ids, next to the plain SQL match: whether a space is
+listed, and everything shown of it, is read from `app.spaces`. So a stale document cannot show a
+space that left the directory, and search still works while the engine is away.
 
 ---
 
-## Phase 5: Relay & Community Discovery
+## Phase 5: Community Discovery
 
-### 5.1 Relay Directory Worker
+### 5.1 Relay Directory Worker — DROPPED
 
-**What:** Background worker that populates the `relay_directory` table with relay info from NIP-66 monitors and NIP-11 probes.
+See 4.2.
 
-**How:**
-- Create `services/backend/src/workers/relayDirectoryWorker.ts`
-- Runs every 6 hours
-- **NIP-66 monitors:** Subscribe to known monitor pubkeys on bootstrap relays for kind:30166 events. Parse `d` tag (relay URL), `rtt-open`/`rtt-read`/`rtt-write` tags, `N` tags (supported NIPs), `T` tags (topics), `R` tag (requirements)
-- **NIP-11 probing:** For each relay URL in the directory, HTTP GET with `Accept: application/nostr+json`. Parse JSON response for `name`, `description`, `supported_nips`, `software`, `version`, `limitation`, `fees`
-- UPSERT results into `app.relay_directory`
-- Seed initial data from hardcoded list of known relays (bootstrap relays + popular relays)
+### 5.2 Extend the ingester for kind:34550
 
-**Known NIP-66 monitor pubkeys** (find current ones from relay monitor lists):
-- Query kind:10166 events on bootstrap relays to discover monitors dynamically
-
-**Files to create:**
-- `services/backend/src/workers/relayDirectoryWorker.ts`
-
-**Files to modify:**
-- `services/backend/src/index.ts` — Start the worker
-
-### 5.2 Extend relayIngester for kind:10002 and kind:34550
-
-**What:** Count how many platform users include each relay in their relay list, and index NIP-72 communities.
+**What:** Index NIP-72 communities.
 
 **How:**
-- Add kind:10002 to the subscription filter in `relayIngester.ts` (around line 63)
-- New handler `indexRelayList(event)`: parse `r` tags, for each relay URL call UPSERT on `relay_directory` and increment `user_count`
 - Add kind:34550 to the subscription filter
 - New handler `indexCommunity(event)`: parse community definition tags (`name`, `description`, `image`, `rules`, `p` moderator tags, relay tags), UPSERT into a `communities` table (create if not exists)
 - Consider adding `communities` and `community_tags` tables if NIP-72 communities are needed (migration 0014)
 
 **Files to modify:**
-- `services/backend/src/workers/relayIngester.ts` — Add kinds, add handler functions
+- `services/backend/src/workers/ingestHandlers.ts` — Add the kind and its handler
 
-### 5.3 Relay Tab Enhancements
+### 5.3 Relay Tab Enhancements — DROPPED
 
-**What:** Make the Relays tab in the discover page more interactive.
-
-**How:**
-- **NIP capability filter:** Row of toggleable NIP badges (NIP-29, NIP-50, NIP-42, NIP-96). Clicking filters relays by that NIP. Uses `nip` query param on `GET /discovery/relays`
-- **Connected section:** Show relays the user is currently connected to (from `state.relays.connections`) at the top
-- **Recommended section:** Relays used by follows but not by the user. Client-side computation from kind:10002 events (lazy subscription when tab opens)
-- **Health indicators:** Green/yellow/red dot based on `rttMs` thresholds (<100ms green, <500ms yellow, else red)
-
-**Files to modify:**
-- `client/src/features/discover/DiscoverPage.tsx` — Enhance `DiscoverRelaysTab`
+See 4.2.
 
 ### 5.4 Communities Tab
 
@@ -327,5 +279,4 @@ Shipped as `features/discover/SpacePreviewPanel.tsx`: the ranked rows dispatch `
 |------|-------|---------|
 | `client/src/features/discover/DiscoverPreviewPanel.tsx` | 4.3 | Right panel detail preview |
 | `client/src/features/discover/ListSpaceModal.tsx` | 4.4 | Modal for listing a space |
-| `services/backend/src/workers/relayDirectoryWorker.ts` | 5.1 | NIP-66 + NIP-11 relay crawler |
 | `client/src/features/search/CommandPalette.tsx` | 6.2 | Cmd+K global search overlay |

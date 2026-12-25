@@ -5,7 +5,6 @@ import { addEvent, addEvents, indexChatMessage, indexReel, indexLongForm, indexL
 import { addReaction, addReactions, type ReactionInput } from "../../../store/slices/reactionsSlice";
 import { addPollVote, addPollVotes, type PollVoteInput } from "../../../store/slices/pollsSlice";
 import { incrementEventCount, incrementCounts } from "../../../store/slices/relaysSlice";
-import { trackFeedTimestamp, trackFeedTimestamps } from "../../../store/slices/feedSlice";
 import type { PipelineContext } from "./types";
 import { resetSeenOn } from "../seenOn";
 import { resetPlacement } from "../dmPlacement";
@@ -50,14 +49,13 @@ export function createBatching(ctx: PipelineContext) {
     musicTracks: { contextId: string; eventId: string }[];
     musicAlbums: { contextId: string; eventId: string }[];
     spaceFeeds: { contextId: string; eventId: string }[];
-    feedTimestamps: { contextId: string; createdAt: number }[];
   }
 
   function emptyBuffer(): PipelineBuffer {
     return {
       events: [], counts: {}, notes: [], reactions: [], pollVotes: [], replies: [],
       reposts: [], repostsByAuthor: [], quotes: [], chatMessages: [], reels: [], longform: [],
-      liveStreams: [], musicTracks: [], musicAlbums: [], spaceFeeds: [], feedTimestamps: [],
+      liveStreams: [], musicTracks: [], musicAlbums: [], spaceFeeds: [],
     };
   }
 
@@ -94,7 +92,6 @@ export function createBatching(ctx: PipelineContext) {
     if (indexMusicTrack.match(action)) { buf.musicTracks.push(action.payload); return; }
     if (indexMusicAlbum.match(action)) { buf.musicAlbums.push(action.payload); return; }
     if (indexSpaceFeed.match(action)) { buf.spaceFeeds.push(action.payload); return; }
-    if (trackFeedTimestamp.match(action)) { buf.feedTimestamps.push(action.payload); return; }
     dispatch(action); // not batchable → immediate
   }
 
@@ -105,7 +102,7 @@ export function createBatching(ctx: PipelineContext) {
       b.replies.length > 0 || b.reposts.length > 0 || b.repostsByAuthor.length > 0 ||
       b.quotes.length > 0 || b.chatMessages.length > 0 || b.reels.length > 0 ||
       b.longform.length > 0 || b.liveStreams.length > 0 || b.musicTracks.length > 0 ||
-      b.musicAlbums.length > 0 || b.spaceFeeds.length > 0 || b.feedTimestamps.length > 0 ||
+      b.musicAlbums.length > 0 || b.spaceFeeds.length > 0 ||
       Object.keys(b.counts).length > 0
     );
   }
@@ -195,7 +192,6 @@ export function createBatching(ctx: PipelineContext) {
     if (b.musicTracks.length) dispatch(indexMusicTracks(b.musicTracks));
     if (b.musicAlbums.length) dispatch(indexMusicAlbums(b.musicAlbums));
     if (b.spaceFeeds.length) dispatch(indexSpaceFeeds(b.spaceFeeds));
-    if (b.feedTimestamps.length) dispatch(trackFeedTimestamps(b.feedTimestamps));
 
     // Bound the entity store after the batch lands (indices are populated, so
     // freshly-added events are already referenced and won't be swept).

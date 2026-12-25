@@ -5,6 +5,7 @@ import { RelayConnection } from "./relayConnection";
 import { StormDetector, type RelayTier } from "./reconnect";
 import { APP_RELAY, BOOTSTRAP_RELAYS, INDEXER_RELAYS, RECONNECT, SEARCH_RELAY } from "./constants";
 import { normalizeRelayUrl } from "./relayUrl";
+import { noteRefusal } from "./publishRefusals";
 import type { SubClass } from "./subClass";
 import { createLogger, shortRelay } from "../debug/logger";
 
@@ -132,6 +133,8 @@ class RelayManagerImpl {
     /** No-URL "broadcast" sub: forward to every read relay that connects later
      *  (not just relays connected at subscribe time) — see #24. */
     broadcast?: boolean;
+    /** A broadcast that only goes to the relays of getOwnReadRelays. */
+    own?: boolean;
     /** Whether this sub is allowed to target indexer-only relays. */
     indexerSafe?: boolean;
     /** Who gets a slot first on a full relay (see SubClass). */
@@ -238,20 +241,23 @@ class RelayManagerImpl {
 
     const conn = new RelayConnection(k, mode, this.stormDetector);
     conn.setCallbacks({
-      onEvent: (subId, event, relayUrl) => {
+      onEvent: (subId, event, relayUrl, live) => {
         // Route to the specific subscription callback
         const cb = this.onEventCallbacks.get(subId);
         if (cb) {
-          cb(event, relayUrl);
+          cb(event, relayUrl, live);
         }
       },
-      onEOSE: (subId, relayUrl) => {
-        this.onEOSECallbacks.get(subId)?.(subId, relayUrl);
+      onEOSE: (subId, relayUrl, answer) => {
+        this.onEOSECallbacks.get(subId)?.(subId, relayUrl, answer);
       },
       onOK: (eventId, success, message, relayUrl) => {
         this.globalOnOK?.(eventId, success, message, relayUrl);
         this.publishOKCallbacks.get(eventId)?.(relayUrl, success, message);
-        if (!success) this.noteWrapRefusal(eventId, relayUrl, message);
+        if (!success) {
+          this.noteWrapRefusal(eventId, relayUrl, message);
+          noteRefusal(eventId, message, relayUrl);
+        }
       },
       onStatusChange: (relayUrl, status, error) => {
         if (this.tearingDown) return;
@@ -728,7 +734,7 @@ class RelayManagerImpl {
 
   subscribe(opts: SubscribeOptions): string {
     const subId = nextSubId();
-    const { filters, relayUrls, onEvent, onEOSE } = opts;
+    const { filters, relayUrls, own, onEvent, onEOSE } = opts;
     const priority = opts.priority;
 
     this.onEventCallbacks.set(subId, onEvent);
@@ -782,8 +788,8 @@ class RelayManagerImpl {
       // LATER (cold start, where most read relays open after the first feed/DM
       // subs are created) still receives this REQ — previously it only ever
       // reached relays already connected at subscribe time (#24).
-      this.pendingSubscriptions.set(subId, { filters, intendedUrls: [], broadcast: true, indexerSafe, priority });
-      const reads = this.getReadRelays().filter((c) => indexerSafe || !INDEXER_SET.has(c.url));
+      this.pendingSubscriptions.set(subId, { filters, intendedUrls: [], broadcast: true, own, indexerSafe, priority });
+      const reads = this.getReadRelays().filter((c) => (indexerSafe || !INDEXER_SET.has(c.url)) && (!own || this.isOwnReadRelay(c)));
       for (const conn of reads) {
         // A relay closed as idle counts as "nothing older here": not while the
         // page is being answered.
@@ -828,24 +834,6 @@ class RelayManagerImpl {
     return this.connections.get(this.key(url))?.isReqOpen(subId) ?? false;
   }
 
-  /** Resolve true as soon as a read relay is connected (at once if one is),
-   *  false if none connects within `timeout`. */
-  waitForReadRelay(timeout = 4_000): Promise<boolean> {
-    if (this.getReadRelays().length > 0) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      const done = (val: boolean) => {
-        clearTimeout(timer);
-        this.statusWaiters.delete(waiter);
-        resolve(val);
-      };
-      const timer = setTimeout(() => done(false), timeout);
-      const waiter: RelayStatusCallback = (_url, status) => {
-        if (status === "connected" && this.getReadRelays().length > 0) done(true);
-      };
-      this.statusWaiters.add(waiter);
-    });
-  }
-
   closeSubscription(subId: string): void {
     this.onEventCallbacks.delete(subId);
     this.onEOSECallbacks.delete(subId);
@@ -875,6 +863,17 @@ class RelayManagerImpl {
         c.getStatus() === "connected" &&
         !this.peerOnly.has(c.url),
     );
+  }
+
+  /** The relays a feed is read from: chosen by the person or the app, connected
+   *  or not. Somebody else's data can bring in a relay for a profile or an
+   *  embed, and that one is not told who the person follows. */
+  getOwnReadRelays(): string[] {
+    return [...this.connections.values()].filter((c) => this.isOwnReadRelay(c)).map((c) => c.url);
+  }
+
+  private isOwnReadRelay({ url, mode }: RelayConnection): boolean {
+    return mode !== "write" && !this.peerOnly.has(url) && !INDEXER_SET.has(url) && this.tierOf(url) !== "transient";
   }
 
   getAllConnections(): Map<string, RelayConnection> {
@@ -1059,7 +1058,9 @@ class RelayManagerImpl {
 
   /**
    * Publish an event and wait for OK responses from relays.
-   * Resolves with relay responses when all relays respond or timeout.
+   * Resolves with relay responses when all relays respond or timeout. A relay
+   * that gave no answer by then does not get the event later either: the
+   * caller tells the person that it failed.
    */
   publishWithConfirmation(
     event: NostrEvent,
@@ -1086,6 +1087,7 @@ class RelayManagerImpl {
         settled = true;
         clearTimeout(timer);
         this.publishOKCallbacks.delete(event.id);
+        for (const conn of relays) if (pending.has(conn.url)) conn.takeBack(event);
         resolve(results);
       };
 
@@ -1228,6 +1230,7 @@ class RelayManagerImpl {
         // peer-only socket (connectPeer), whatever its mode.
         if (!isReadRelay || this.peerOnly.has(relayUrl)) continue;
         if (!pending.indexerSafe && INDEXER_SET.has(relayUrl)) continue;
+        if (pending.own && !this.isOwnReadRelay(conn)) continue;
       } else if (!pending.intendedUrls.includes(relayUrl)) {
         continue;
       }

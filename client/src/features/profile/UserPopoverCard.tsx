@@ -19,6 +19,7 @@ import { Nip05Handle } from "./Nip05Handle";
 import { useMutualSpaces } from "./useMutualSpaces";
 import { useMutualFollow } from "./useMutualFollow";
 import { useClickOutside } from "@/hooks/useClickOutside";
+import { UserStatus } from "../status/UserStatus";
 import { followUser, unfollowUser } from "@/lib/nostr/follow";
 import { sendFriendRequest, acceptFriendRequestAction, cancelFriendRequestAction, removeFriendAction, wouldBreakFriendship } from "@/lib/nostr/friendRequest";
 import { useAppSelector } from "@/store/hooks";
@@ -318,6 +319,8 @@ export function UserPopoverCard({
 
         {/* NIP-05 */}
         <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} className="mt-1.5 px-4 text-xs" />
+
+        <UserStatus pubkey={pubkey} on="card" onResize={updatePosition} />
 
         {/* About */}
         {profile?.about && (

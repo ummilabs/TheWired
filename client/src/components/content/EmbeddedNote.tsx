@@ -333,7 +333,7 @@ function EmbedRefLink({ idRef }: EmbeddedNoteProps) {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /** Build a media list for any embeddable kind (notes, picture, video posts). */
-function embedMediaForEvent(event: NostrEvent): ExtractedMedia[] {
+export function embedMediaForEvent(event: NostrEvent): ExtractedMedia[] {
   const source = {
     author: event.pubkey,
     ...(hasSpaceTag(event.tags) ? { gated: true } : {}),

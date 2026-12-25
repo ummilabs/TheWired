@@ -6,7 +6,7 @@
  *
  * Harness TRUNCATEs app.* between tests; blob files persist on disk.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { randomBytes } from "node:crypto";
 import { rm, unlink } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -463,6 +463,15 @@ describe("content sniffing (stored-XSS)", () => {
 });
 
 describe("upload guard (429)", () => {
+  // Uploads are counted by the clock's minute and by the UTC day. The clock
+  // stands still in the middle of both, so that neither ends during a test.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date().setUTCHours(12, 30, 30, 0) });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("limits uploads per minute per pubkey, with Retry-After", async () => {
     mutable.uploadRatePerMin = 2;
     expect((await put(LUNA, await png("#901001"))).statusCode).toBe(201);

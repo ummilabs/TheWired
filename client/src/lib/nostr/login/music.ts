@@ -14,6 +14,7 @@ import {
   addPlaylists,
   addAnnotation,
   indexReleases,
+  releasesKeptHere,
   musicLibraryHydrated,
   recordMovedRelease,
   type ReleaseIndexEntry,
@@ -288,6 +289,10 @@ export async function hydrateMusicFromCache(pubkey: string): Promise<void> {
       readFailed: musicReadFailed,
     }),
   );
+
+  // A draft says that it is one. Those from before that are known by their id.
+  const drafts = await getLocalEventIds().catch(() => null);
+  if (drafts?.size) store.dispatch(releasesKeptHere([...drafts]));
 }
 
 /** performLogin step 7e: the music subscriptions and library refills. */

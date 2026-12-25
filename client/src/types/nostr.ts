@@ -118,6 +118,8 @@ export const EVENT_KINDS = {
   POLL: 1068,
   /** NIP-88: Poll response (vote; e tag → poll, response tags → option ids) */
   POLL_RESPONSE: 1018,
+  /** NIP-38: User status (addressable; d = "general" or "music") */
+  USER_STATUS: 30315,
   /** Sealed space event: an h-tagged envelope whose content is the encrypted
    *  inner event of an end-to-end encrypted space (docs/E2EE_SPACES.md). */
   SPACE_SEALED_EVENT: 4290,
