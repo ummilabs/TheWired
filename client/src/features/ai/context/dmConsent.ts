@@ -1,75 +1,70 @@
-// "Summarize with AI" / "Ask AI" on a DM ships DECRYPTED end-to-end-encrypted
-// messages to whichever LLM provider is active. That is a confidentiality
-// boundary the feature flag alone does not communicate, so the first use per
-// session (per provider) asks. The built-in engine and loopback providers
-// (Ollama / LM Studio on this machine) skip the prompt: nothing leaves the device.
+// Direct messages are end-to-end encrypted, between two people. A model that
+// runs on another computer is a third party, and the other person has not agreed
+// to it. So before their words go there for the first time, the app asks: once
+// for each provider, for as long as the account is signed in.
 //
-// The dialog is rendered by <DMAIConsentDialog/> (mounted once in the DM view);
-// this module is the promise/state bridge so any menu can request consent.
+// When to ask is decided at the sending (engine/sendCheck.ts). This module holds
+// the open questions and the providers agreed to; <DMAIConsentDialog/> shows the
+// oldest question.
 
-import { useEffect, useState } from "react";
-import { store } from "@/store";
-import type { AIProviderConfig } from "@/types/ai";
-import { isLoopbackUrl, pickDefaultProvider } from "../engine/tiers";
+import { useSyncExternalStore } from "react";
 
-export interface DMAIConsentRequest {
+/** Who would get the messages. */
+export interface DMRecipient {
+  providerId: string;
   providerLabel: string;
+  model: string;
+}
+
+export interface DMAIConsentRequest extends DMRecipient {
   resolve: (ok: boolean) => void;
 }
 
-const grantedProviders = new Set<string>();
-let pending: DMAIConsentRequest | null = null;
-const listeners = new Set<(req: DMAIConsentRequest | null) => void>();
+const agreed = new Set<string>();
+let open: DMAIConsentRequest[] = [];
+const listeners = new Set<() => void>();
 
-function notify(): void {
-  for (const l of listeners) l(pending);
+function setOpen(questions: DMAIConsentRequest[]): void {
+  open = questions;
+  for (const listener of listeners) listener();
 }
 
-/** The provider "Ask AI" will send to: it opens a new chat, which gets the default. */
-function activeProvider(): AIProviderConfig | null {
-  const { providers, providerStatus, prefs } = store.getState().ai;
-  const choice = pickDefaultProvider(Object.values(providers), providerStatus, prefs);
-  return choice && providers[choice.providerId];
-}
-
-/**
- * Resolve true when DM plaintext may be sent to the active provider: local
- * providers always, remote ones after the user confirms once this session.
- */
-export function ensureDMAIConsent(): Promise<boolean> {
-  const provider = activeProvider();
-  if (!provider) return Promise.resolve(true); // the composer will complain about no provider itself
-  if (provider.kind === "local-llama" || isLoopbackUrl(provider.baseUrl)) return Promise.resolve(true);
-  if (grantedProviders.has(provider.id)) return Promise.resolve(true);
-  if (pending) return Promise.resolve(false); // one prompt at a time
-  return new Promise<boolean>((resolve) => {
-    pending = {
-      providerLabel: provider.label,
+/** Ask, unless this provider was agreed to. Aborting `signal` takes the question
+ *  back, as a no. */
+export function askBeforeDMs(to: DMRecipient, signal?: AbortSignal): Promise<boolean> {
+  if (agreed.has(to.providerId)) return Promise.resolve(true);
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise((answer) => {
+    const question: DMAIConsentRequest = {
+      ...to,
       resolve: (ok) => {
-        pending = null;
-        if (ok) grantedProviders.add(provider.id);
-        notify();
-        resolve(ok);
+        if (!open.includes(question)) return;
+        setOpen(open.filter((q) => q !== question));
+        answer(ok);
+        if (!ok) return;
+        agreed.add(to.providerId);
+        // Another chat may be waiting for the same answer.
+        for (const q of open) if (q.providerId === to.providerId) q.resolve(true);
       },
     };
-    notify();
+    signal?.addEventListener("abort", () => question.resolve(false), { once: true });
+    setOpen([...open, question]);
   });
 }
 
-/** Subscribe to the pending prompt (for the dialog component). */
-export function useDMAIConsentRequest(): DMAIConsentRequest | null {
-  const [req, setReq] = useState<DMAIConsentRequest | null>(pending);
-  useEffect(() => {
-    listeners.add(setReq);
-    return () => {
-      listeners.delete(setReq);
-    };
-  }, []);
-  return req;
+/** The account leaves, or the feature is turned off: what was agreed to is
+ *  forgotten, and an open question ends as a no. */
+export function forgetDMAIConsent(): void {
+  agreed.clear();
+  for (const question of open) question.resolve(false);
 }
 
-/** Test hook. */
-export function __resetDMAIConsentForTest(): void {
-  grantedProviders.clear();
-  pending = null;
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+/** The question to show, if there is one. */
+export function useDMAIConsentRequest(): DMAIConsentRequest | null {
+  return useSyncExternalStore(subscribe, () => open[0] ?? null);
 }

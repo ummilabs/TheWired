@@ -27,13 +27,9 @@ import {
 } from "@/store/slices/aiSlice";
 import { putMessage, putConversation, deleteMessage as dbDeleteMessage } from "@/lib/db/aiConversationStore";
 import type { AIMessage } from "@/types/ai";
-import type { EngineChatMessage, LLMProvider, StreamingToolCall, ToolDefinition } from "./types";
-import {
-  getProvider,
-  getProviderConfig,
-  getDefaultProviderAndModel,
-  providerNeedsKey,
-} from "./llmManager";
+import type { StreamingToolCall, ToolDefinition } from "./types";
+import type { DefaultChoice } from "./tiers";
+import { chatMessages, chatTarget, clearToSend } from "./sendCheck";
 import { messagesToEngineMessages } from "./buildEngineMessages";
 import { syncArtifactsForMessage } from "../artifacts/artifactSync";
 import { getActiveTools, toToolDefinitions, runTool } from "../tools/registry";
@@ -65,17 +61,6 @@ export function abortAllTurns(): void {
   inFlight.clear();
 }
 
-/** Drop an assistant bubble carrying a clear, actionable error (no provider
- *  round-trip) — e.g. a provider configured without its required API key.
- *  Display-only: NEVER persisted — a zero-output error bubble re-serializes as
- *  empty assistant content next session and 400s every later turn (audit #11). */
-function failTurnImmediately(conversationId: string, error: string): void {
-  const messageId = nanoid();
-  store.dispatch(startAssistantMessage({ conversationId, messageId, createdAt: Date.now() }));
-  store.dispatch(failAssistantMessage({ conversationId, messageId, error }));
-  store.dispatch(endTurn(conversationId));
-}
-
 /** Run an assistant turn (with tool loop) for a conversation. */
 export async function runTurn(conversationId: string): Promise<void> {
   if (inFlight.has(conversationId)) return;
@@ -85,40 +70,14 @@ export async function runTurn(conversationId: string): Promise<void> {
   if (!conversation) return;
   const account = state.identity.pubkey;
 
-  // Resolve provider + model (sticky per conversation, else the default).
-  let providerId = conversation.providerId;
-  let model = conversation.model;
-  if (!providerId || !model) {
-    const fallback = getDefaultProviderAndModel();
-    if (!fallback) return; // UI surfaces "configure a provider" separately
-    providerId = fallback.providerId;
-    model = fallback.model;
-  }
-  const provider = getProvider(providerId);
-  if (!provider) {
-    // Not the default instead: that could send a chat with a local model to the cloud.
-    failTurnImmediately(
-      conversationId,
-      "The provider this chat uses is no longer set up. Choose another model below the message box.",
-    );
-    return;
-  }
-
+  // Provider + model are sticky: a chat keeps those it was first answered with.
+  const target = chatTarget(conversation);
+  if (!target) return; // UI surfaces "configure a provider" separately
+  const { providerId, model } = target;
   if (conversation.providerId !== providerId || conversation.model !== model) {
     const updated = { ...conversation, providerId, model };
     store.dispatch(upsertConversation(updated));
     if (account) void putConversation(updated, account);
-  }
-
-  // Preflight: a provider that needs a key but has none would just 401. Surface
-  // an actionable error instead of a raw status code (and skip the round-trip).
-  if (providerNeedsKey(providerId)) {
-    const label = getProviderConfig(providerId)?.label ?? "this provider";
-    failTurnImmediately(
-      conversationId,
-      `Add an API key for ${label} in Settings → AI to start chatting.`,
-    );
-    return;
   }
 
   const controller = new AbortController();
@@ -145,9 +104,7 @@ export async function runTurn(conversationId: string): Promise<void> {
       const toolDefs = offerTools ? toToolDefinitions(getActiveTools()) : undefined;
       const turn = await streamAssistantMessage({
         conversationId,
-        provider,
-        providerId,
-        model,
+        target,
         systemPrompt,
         temperature,
         tools: toolDefs && toolDefs.length ? toolDefs : undefined,
@@ -181,7 +138,7 @@ export async function runTurn(conversationId: string): Promise<void> {
         modelUsesTools = false;
         sayWithoutTools = true;
       }
-      // Next iteration re-streams; buildEngineMessages now includes the results.
+      // Next iteration re-streams; the chat's messages now include the results.
     }
   } finally {
     inFlight.delete(conversationId);
@@ -203,9 +160,7 @@ interface TurnResult {
 /** Stream a single assistant message; returns any tool calls it requested. */
 async function streamAssistantMessage(opts: {
   conversationId: string;
-  provider: LLMProvider;
-  providerId: string;
-  model: string;
+  target: DefaultChoice;
   systemPrompt?: string;
   temperature?: number;
   tools?: ToolDefinition[];
@@ -214,11 +169,12 @@ async function streamAssistantMessage(opts: {
   signal: AbortSignal;
   account: string | null;
 }): Promise<TurnResult> {
-  const { conversationId, provider, model, systemPrompt, temperature, tools, signal, account } = opts;
-  const engineMessages = buildEngineMessages(conversationId);
+  const { conversationId, target, systemPrompt, temperature, tools, signal, account } = opts;
+  const messages = chatMessages(conversationId);
 
   const assistantId = nanoid();
   const createdAt = Date.now();
+  let askedAt = createdAt;
   store.dispatch(startAssistantMessage({ conversationId, messageId: assistantId, createdAt }));
   const noteWithoutTools = () => {
     const message = store.getState().ai.messages.entities[assistantId];
@@ -307,7 +263,7 @@ async function streamAssistantMessage(opts: {
           conversationId,
           messageId: assistantId,
           usage,
-          genMs: Date.now() - createdAt,
+          genMs: Date.now() - askedAt,
         }),
       );
       persistFinal(conversationId, assistantId, account);
@@ -317,17 +273,26 @@ async function streamAssistantMessage(opts: {
     return { assistantId, toolCalls: null, error: true };
   };
 
-  const answer = chatOfferingTools(
-    provider,
-    engineMessages,
-    { model, stream: true, signal, systemPrompt, temperature, tools },
-    () => {
-      rememberWithoutTools(opts.providerId, model);
-      noteWithoutTools();
-    },
-  );
-
   try {
+    const cleared = await clearToSend(target, messages, signal);
+    if (signal.aborted) return finalizeAborted();
+    if ("problem" in cleared) {
+      // Shown, never stored: it tells what is wrong now, and is no part of the chat.
+      store.dispatch(
+        failAssistantMessage({ conversationId, messageId: assistantId, error: cleared.problem }),
+      );
+      return { assistantId, toolCalls: null, error: true };
+    }
+    askedAt = Date.now();
+    const answer = chatOfferingTools(
+      cleared.provider,
+      messagesToEngineMessages(messages),
+      { model: target.model, stream: true, signal, systemPrompt, temperature, tools },
+      () => {
+        rememberWithoutTools(target.providerId, target.model);
+        noteWithoutTools();
+      },
+    );
     for await (const chunk of answer) {
       if (chunk.type === "text") {
         if (firstTextAt === undefined && chunk.delta) firstTextAt = Date.now();
@@ -364,8 +329,8 @@ async function streamAssistantMessage(opts: {
         conversationId,
         messageId: assistantId,
         usage,
-        genMs: Date.now() - createdAt,
-        reasoningMs: sawReasoning && firstTextAt ? firstTextAt - createdAt : undefined,
+        genMs: Date.now() - askedAt,
+        reasoningMs: sawReasoning && firstTextAt ? firstTextAt - askedAt : undefined,
         // Only the final (non-tool) answer surfaces a stop reason; a tool turn
         // legitimately stops with tool_use/tool_calls.
         finishReason: !toolCalls || toolCalls.length === 0 ? finishReason : undefined,
@@ -442,15 +407,6 @@ async function executeToolCalls(
     if (message) void putMessage(message, account);
   }
   return sensible;
-}
-
-function buildEngineMessages(conversationId: string): EngineChatMessage[] {
-  const state = store.getState();
-  const ids = state.ai.messagesByConversation[conversationId] ?? [];
-  const messages = ids
-    .map((id) => state.ai.messages.entities[id])
-    .filter((m): m is AIMessage => !!m);
-  return messagesToEngineMessages(messages);
 }
 
 function persistFinal(

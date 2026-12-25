@@ -9,11 +9,14 @@ import { loadConversationsForAccount } from "./conversationActions";
 import { loadWebSearchKey, resetWebSearch } from "./tools/webSearch";
 import { abortAllTurns } from "./engine/streamRunner";
 import { initManagedEngine, teardownManagedEngine } from "./engine/managedEngine";
+import { forgetDMAIConsent } from "./context/dmConsent";
+import { DMAIConsentDialog } from "./context/DMAIConsentDialog";
 
 /**
- * Effect-only root: while the AI feature is on, holds the active account's AI
- * providers (from the keychain) and conversations (from IndexedDB), and puts
- * the keys, the turns and the built-in engine away when that ends.
+ * While the AI feature is on, holds the active account's AI providers (from the
+ * keychain) and conversations (from IndexedDB), and puts the keys, the turns and
+ * the built-in engine away when that ends. Shows one thing: the question about
+ * direct messages, which a turn can ask whatever view is open.
  */
 export function AIProvider() {
   const pubkey = useAppSelector((s) => s.identity.pubkey);
@@ -33,6 +36,7 @@ export function AIProvider() {
       void loadWebSearchKey(pubkey);
       return () => {
         abortAllTurns();
+        forgetDMAIConsent();
         // Decrypted API keys leave memory and in-flight probes stop dispatching
         // (audit #96). Conversations/prefs are non-secret and persist untouched,
         // matching the Features-tab copy.
@@ -44,5 +48,5 @@ export function AIProvider() {
     }
   }, [pubkey, aiEnabled]);
 
-  return null;
+  return <DMAIConsentDialog />;
 }

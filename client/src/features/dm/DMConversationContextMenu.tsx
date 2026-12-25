@@ -2,7 +2,6 @@ import { useRef, useState, useEffect } from "react";
 import { Trash2, BrainCircuit, Pin, Archive, VolumeX } from "lucide-react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { deleteDMConversation, setConversationFlag, isConversationFlagged } from "@/store/slices/dmSlice";
-import { ensureDMAIConsent } from "@/features/ai/context/dmConsent";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
 import { selectFeatureEnabled, FEATURE_AI } from "@/store/slices/featuresSlice";
 import { useAskAI } from "@/features/ai/context/useAskAI";
@@ -107,13 +106,7 @@ export function DMConversationContextMenu({
                 <PopoverMenuItem
                   icon={<BrainCircuit size={14} />}
                   label="Summarize with AI"
-                  onClick={() => {
-                    onClose();
-                    // Decrypted DMs leave the device: confirm per session, per provider.
-                    void ensureDMAIConsent().then((ok) => {
-                      if (ok) askAI(buildDMConversationContext(partnerPubkey));
-                    });
-                  }}
+                  onClick={() => { askAI(buildDMConversationContext(partnerPubkey)); onClose(); }}
                 />
                 <PopoverMenuSeparator />
               </>
