@@ -746,6 +746,60 @@ describe("when something happens while the change is on its way", () => {
     expect(own.received).toHaveLength(length);
   });
 
+  describe("and a relay wants a sign-in before it takes it", () => {
+    let signIn: () => void;
+    const receivedOn = (url: string) => world.relay(url).received.map((event) => event.tags.map(([, name]) => name).join());
+    beforeEach(() => {
+      signIn = () => {};
+      h.signer = {
+        signEvent: (event) =>
+          event.kind === SIGN_IN
+            ? new Promise((resolve) => (signIn = () => resolve(me.sign(event))))
+            : Promise.resolve(me.sign(event)),
+      };
+    });
+
+    it("sends it again once they have signed in", async () => {
+      world.relay(OWN).wantsSignInToWrite = true;
+      const saving = over(add("cy"));
+      await pass(3_000);
+      signIn();
+      expect((await saving).value).toBeDefined();
+      expect(receivedOn(OWN)).toEqual(["ann,cy", "ann,cy"]);
+    });
+
+    it("sends nothing any more when they do that after it has failed", async () => {
+      world.relay(OWN).wantsSignInToWrite = true;
+      expect((await over(add("cy"))).error?.message).toContain("None of your own relays took the change.");
+      signIn();
+      await pass(60_000);
+      expect(receivedOn(OWN)).toEqual(["ann,cy"]);
+    });
+
+    it("nor to another relay long after the change was saved", async () => {
+      world.relay(APP_RELAY).wantsSignInToWrite = true;
+      expect((await over(add("cy"))).value).toBeDefined();
+      await pass(30_000);
+      signIn();
+      await pass(60_000);
+      expect(receivedOn(APP_RELAY)).toEqual(["ann,cy"]);
+    });
+
+    it("nor what was signed before another device has saved something", async () => {
+      world.relay(OWN).wantsSignInToWrite = true;
+      const saving = over(add("cy"));
+      await pass(3_000);
+      world.relay(OWN).hold(list(60, "ann", "bob"));
+      await pass(50);
+      signIn();
+      expect((await saving).value).toBeDefined();
+      await pass(60_000);
+      // With the same date as the one that followed it, either could win.
+      expect(receivedOn(OWN).filter((names) => names === "ann,cy")).toHaveLength(1);
+      expect(namesOn(OWN)).toEqual(["ann", "bob", "cy"]);
+    });
+  });
+
   it("goes to a busy relay later, but only while no newer copy is known", async () => {
     world.relay(APP_RELAY).busyFor = 1;
     await over(add("bob"));

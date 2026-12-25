@@ -214,7 +214,7 @@ class ListRequest {
       // while the signer is busy.
       priority: "view",
       onEvent: (event, url) => {
-        this.taking = Promise.allSettled([this.taking, onCopy(event, norm(url))]);
+        this.taking = Promise.allSettled([this.taking, onCopy(event, norm(url))]).then(() => this.wake());
       },
       onEOSE: (_subId, url) => {
         // None: the app hung up itself, and this is not the relay's answer.
@@ -655,6 +655,8 @@ class ListReading {
         this.sent = Promise.all([outcome, relayManager.publishTracked(signed, rest, { live }).outcome]);
         return true;
       }
+      // A relay that wants a sign-in first would be sent it after that.
+      for (const url of first) connectionOf(url)?.takeBack(signed);
       if (!isCurrent()) return false;
       // Whoever still stands has said no, or nothing.
       if (!first.some(isLost)) break;

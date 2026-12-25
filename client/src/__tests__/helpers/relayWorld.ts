@@ -43,6 +43,8 @@ export class WorldRelay {
   endsRequests: string | null = null;
   /** Wants a sign-in (NIP-42) before it answers a request. */
   wantsSignIn = false;
+  /** Wants one before it takes an event. */
+  wantsSignInToWrite = false;
   /** False: keeps events without confirming them. */
   confirms = true;
   /** Runs when an event has arrived, before it is kept. A connection cut here
@@ -137,6 +139,12 @@ export class WorldRelay {
     this.received.push(event);
     this.onEvent?.(event);
     if (!this.sockets.has(socket)) return;
+    if (this.wantsSignInToWrite && !socket.isSignedIn) {
+      return this.answer(socket, () => {
+        socket.say(["AUTH", "a challenge"]);
+        socket.say(["OK", event.id, false, "auth-required: sign in first"]);
+      });
+    }
     const isBusy = this.busyFor > 0;
     if (isBusy) this.busyFor--;
     const reason = isBusy ? "rate-limited: slow down" : this.refuses;

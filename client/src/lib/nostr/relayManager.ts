@@ -1135,6 +1135,7 @@ class RelayManagerImpl {
    *
    * `live` is for an event that must not arrive late (ownListRelays): it is
    * asked before every send to a relay, the ones after a rate limit included.
+   * What a relay wants a sign-in for is taken back when the time is over.
    */
   publishTracked(
     event: NostrEvent,
@@ -1183,6 +1184,7 @@ class RelayManagerImpl {
       clearTimeout(timer);
       for (const t of retryTimers) clearTimeout(t);
       stopListening();
+      if (live) for (const [url, conn] of byUrl) if (byRelay[url] === "silent") conn.takeBack(event);
       settleAccepted(null);
       resolveOutcome({ acceptedBy, byRelay: { ...byRelay } });
     };
