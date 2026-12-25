@@ -412,9 +412,10 @@ describe("the assistant starts with the feature, not with the app", () => {
   const STARTS = /^features\/ai\/(AIRoot|aiPrefs|context\/(aiContext|sendToAI|useAskAI))$/;
 
   it("the rest of the app imports none of its engine", () => {
-    // Other screens may name what it reads of them (context/), and the check of
-    // a link's address.
-    const open = /^features\/ai\/(AIRoot|aiPrefs|context\/\w+|markdown\/safeUrl)$/;
+    // Other screens may name what it reads of them (context/), the check of a
+    // link's address, and the picture that waits for a click. The last two
+    // import nothing else of it.
+    const open = /^features\/ai\/(AIRoot|aiPrefs|context\/\w+|markdown\/(safeUrl|SafeImage))$/;
     const heavy = (s: string) => {
       const part = s.replace(/^(@\/|(\.\.\/)+)(features\/)?ai\//, "features/ai/");
       return part.startsWith("features/ai/") && !open.test(part);
