@@ -322,6 +322,7 @@ Registered in `client/src-tauri/src/lib.rs`. Grouped by module:
 - **Imports (client)** -- Use `@/*` path alias for `src/*` (configured in tsconfig + vite)
 - **Imports (backend)** -- Use `.js` extension for ESM imports
 - **Styling** -- Tailwind utility classes, no CSS modules. Dark theme colors from `client/src/styles/theme.ts`
+- **Article text** -- `features/longform/articleBody.css` (`.article-body`) styles the reader, the preview and the rich editor; it loads with their lazy chunks. The Tailwind typography plugin is not installed, so `prose` classes do nothing
 - **Components** -- Named exports, function components, hooks prefixed with `use`
 - **Feature modules** -- Each feature in `client/src/features/<name>/` is self-contained with components, hooks, selectors, and parsers
 - **No default exports** except `App.tsx` (required by React Router)
