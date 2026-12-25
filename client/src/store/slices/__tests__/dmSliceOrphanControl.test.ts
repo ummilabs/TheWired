@@ -7,7 +7,7 @@ import { lunaVega, riverChen } from "@/__tests__/fixtures/testUsers";
 // randomised), so an edit or delete can land before the message it points at.
 // Like reactions, such control rumors are parked by anchor and replayed when
 // the anchor arrives — and, unlike reactions, they survive a relaunch.
-const { addDMMessage, editDMMessage, remoteDeleteDMMessage, restoreDMState } = dmSlice.actions;
+const { addDMMessage, editDMMessage, moveDMs, remoteDeleteDMMessage, restoreDMState } = dmSlice.actions;
 
 const ME = lunaVega.pubkey;
 const PEER = riverChen.pubkey;
@@ -31,6 +31,18 @@ describe("dmSlice — edits and deletes that arrive before their anchor", () => 
     // The same edit wrap redelivered later is a no-op.
     store.dispatch(editDMMessage({ partnerPubkey: PEER, rumorId: R1, newContent: "again", editedAt: 3000, senderPubkey: PEER, wrapId: "w-edit" }));
     expect(store.getState().dm.messages[PEER][0].editedContent).toBe("fixed");
+  });
+
+  it("a message that moves takes what waits for it in the other conversation", () => {
+    const store = createTestStore();
+    const ROOM = "7".repeat(64);
+    store.dispatch(addDMMessage({ partnerPubkey: PEER, myPubkey: ME, message: fromPeer() }));
+    store.dispatch(editDMMessage({ partnerPubkey: ROOM, rumorId: R1, newContent: "fixed", editedAt: 2000, senderPubkey: PEER, wrapId: "w-edit" }));
+    store.dispatch(moveDMs({ from: PEER, to: ROOM, messages: store.getState().dm.messages[PEER] }));
+    const { messages, contacts, pendingControl } = store.getState().dm;
+    expect(messages).toEqual({ [ROOM]: [expect.objectContaining({ content: "original", editedContent: "fixed", editedAt: 2000 })] });
+    expect(contacts.map((c) => c.lastMessagePreview)).toEqual(["fixed"]);
+    expect(pendingControl).toEqual({});
   });
 
   it("a delete arriving first tombstones the message when it lands; the preview skips it", () => {

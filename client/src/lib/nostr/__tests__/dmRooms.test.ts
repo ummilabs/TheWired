@@ -906,6 +906,19 @@ describe("what comes with a message goes where the message goes", () => {
     expect(Object.keys(dm().typing)).toEqual([LUNA]);
     expect(texts(ROOM)).toEqual(["hi all"]);
   });
+
+  it("a reaction in the room is there when the message moves into it", async () => {
+    await backlog({ from: MARCUS, to: [ME, ZARA], g: ROOM, text: "hi all", ago: 900 });
+    const kais = await arrive({ from: KAI, to: [ME, MARCUS, ZARA], g: ROOM, text: "kai here", ago: 600 });
+    await settled();
+    const likes = (from: string, ...to: string[]) => arrive({ from, to: [ME, ...to], g: ROOM, kind: 7, text: "👍", tags: [["e", kais]] });
+    await likes(KAI, MARCUS, ZARA);
+    await likes(MARCUS, ZARA, KAI);
+    expect(dm().messages[KAI]).toMatchObject([{ content: "kai here", reactions: { "👍": [KAI] } }]);
+    await backlog({ from: ZARA, to: [ME, MARCUS, KAI], g: ROOM, text: "this is kai", ago: 300 });
+    expect(dm().messages[ROOM][1]).toMatchObject({ content: "kai here", reactions: { "👍": [KAI, MARCUS] } });
+    expect(dm().pendingReactions).toEqual({});
+  });
 });
 
 describe("a date ahead of the clock", () => {

@@ -445,6 +445,23 @@ function applyDMControl(msg: DMMessage, c: PendingDMControl): boolean {
   return true;
 }
 
+/** Reactions, edits and deletes that came before this message was in their
+ *  conversation: apply them now. Anchors are rumor ids; legacy senders anchored
+ *  an edit or a delete on the wrap id. */
+function applyWhatCameFirst(state: DMState, message: DMMessage): void {
+  const { rumorId, wrapId } = message;
+  if (rumorId && state.pendingReactions[rumorId]) {
+    for (const r of state.pendingReactions[rumorId]) applyDMReaction(message, r.emoji, r.reactor, r.remove);
+    delete state.pendingReactions[rumorId];
+  }
+  for (const anchor of rumorId ? [rumorId, wrapId] : [wrapId]) {
+    const parked = state.pendingControl[anchor];
+    if (!parked) continue;
+    for (const c of parked) applyDMControl(message, c);
+    delete state.pendingControl[anchor];
+  }
+}
+
 /** Keep the conversation-list preview in step with the latest visible message,
  *  and empty when there is none. Returns the conversation's row. */
 function refreshContactPreview(state: DMState, partnerPubkey: string): DMContact | undefined {
@@ -559,21 +576,7 @@ export const dmSlice = createSlice({
       // Binary insert instead of push+sort
       insertSorted(state.messages[partnerPubkey], message);
 
-      // Drain reactions that arrived ahead of this message.
-      if (message.rumorId && state.pendingReactions[message.rumorId]) {
-        for (const r of state.pendingReactions[message.rumorId]) {
-          applyDMReaction(message, r.emoji, r.reactor, r.remove);
-        }
-        delete state.pendingReactions[message.rumorId];
-      }
-      // Replay edits / deletes that arrived ahead of this message. Anchors are
-      // rumor ids; legacy senders anchored on the wrap id.
-      for (const anchor of message.rumorId ? [message.rumorId, message.wrapId] : [message.wrapId]) {
-        const parked = state.pendingControl[anchor];
-        if (!parked) continue;
-        for (const c of parked) applyDMControl(message, c);
-        delete state.pendingControl[anchor];
-      }
+      applyWhatCameFirst(state, message);
 
       // Update contact: taken out of the list, and put back where it belongs now
       const at = state.contacts.findIndex((c) => c.pubkey === partnerPubkey);
@@ -618,8 +621,10 @@ export const dmSlice = createSlice({
       const plain = original(state)!.messages;
       const ids = new Set(messages.map((m) => m.wrapId));
       const without = (id: string) => (plain[id] ?? []).filter((m) => !ids.has(m.wrapId));
+      const moved = messages.map((m) => ({ ...m, roomClaim: claim, reactions: structuredClone(m.reactions) }));
+      for (const m of moved) applyWhatCameFirst(state, m);
       state.messages[from] = without(from);
-      state.messages[to] = [...without(to), ...messages.map((m) => ({ ...m, roomClaim: claim }))].sort(byDate);
+      state.messages[to] = [...without(to), ...moved].sort(byDate);
 
       if (people) {
         const { openedAt = source.lastMessageAt, subject, subjectAt = openedAt, writers } = source;
