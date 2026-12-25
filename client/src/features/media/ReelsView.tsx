@@ -7,11 +7,16 @@ import { parseVideoEvent, selectVideoSource } from "./imetaParser";
 import { useMediaGrant } from "@/lib/media/mediaGrant";
 import type { NostrEvent } from "../../types/nostr";
 import { X } from "lucide-react";
+import { ContentWarning } from "@/components/content/ContentWarning";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 
 /** Parses the event inside the item boundary, so a malformed one costs only its own tile. */
 function ReelTile({ event, onOpen }: { event: NostrEvent; onOpen: (event: NostrEvent) => void }) {
-  return <VideoCard video={parseVideoEvent(event)} onClick={() => onOpen(event)} />;
+  // Click-to-load: opening the reel is the click, the picture waits for it.
+  const autoLoad = useAppSetting("autoLoadMedia");
+  const video = parseVideoEvent(event);
+  return <VideoCard video={autoLoad ? video : { ...video, thumbnail: undefined }} onClick={() => onOpen(event)} />;
 }
 
 export function ReelsView() {
@@ -36,7 +41,7 @@ export function ReelsView() {
         <div className="relative w-full max-w-md">
           <button
             onClick={() => setActiveVideo(null)}
-            className="absolute right-2 top-2 z-10 rounded-xl bg-black/50 p-1 text-white hover:bg-black/70 transition-colors"
+            className="absolute right-2 top-2 z-20 rounded-xl bg-black/50 p-1 text-white hover:bg-black/70 transition-colors"
           >
             <X size={20} />
           </button>
@@ -71,7 +76,9 @@ export function ReelsView() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {reelEvents.map((event) => (
             <ItemBoundary key={event.id} id={event.id} label="reel-tile" noun="video">
-              <ReelTile event={event} onOpen={setActiveVideo} />
+              <ContentWarning event={event} shape="tall">
+                <ReelTile event={event} onOpen={setActiveVideo} />
+              </ContentWarning>
             </ItemBoundary>
           ))}
         </div>

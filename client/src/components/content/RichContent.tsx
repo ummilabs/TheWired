@@ -20,6 +20,8 @@ import { MusicEmbedShapeContext, type MusicEmbedShape } from "./musicEmbedContex
 import { EmbedSurfaceContext } from "./embedSurface";
 import { MediaGallery, SmartImage, SmartVideo } from "../media";
 import { InlineAudio } from "../media/InlineAudio";
+import { ClickToLoad } from "../media/ClickToLoad";
+import { useAppSetting } from "@/features/settings/useAppSetting";
 import { ErrorBoundary, ItemBoundary } from "../ui/ErrorBoundary";
 
 interface RichContentProps {
@@ -221,6 +223,15 @@ function openTokened(e: React.MouseEvent, url: string) {
   if (url === stripMediaGrant(url)) return;
   e.preventDefault();
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** The picture's address is the author's choice: with click-to-load it stays text. */
+function CustomEmoji({ shortcode, url }: { shortcode: string; url: string }) {
+  const text = `:${shortcode}:`;
+  if (!useAppSetting("autoLoadMedia")) return <>{text}</>;
+  return (
+    <img src={url} alt={text} title={text} className="inline-block h-5 w-5 align-text-bottom object-contain" loading="lazy" />
+  );
 }
 
 function MediaSegment({
@@ -428,7 +439,11 @@ function RichSegment({
       return <MediaSegment kind="audio" url={segment.url} source={mediaSource(segment)} chat={chat} />;
 
     case "blob":
-      return <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />;
+      return (
+        <ClickToLoad url={segment.url} also={[segment.poster, ...(segment.fallbacks ?? [])]} what="attachment">
+          <ProbedBlob url={segment.url} source={mediaSource(segment)} hints={mediaHints(segment)} chat={chat} />
+        </ClickToLoad>
+      );
 
     case "file":
       return (
@@ -454,15 +469,7 @@ function RichSegment({
       return <EmbedRenderer embed={segment.embed} />;
 
     case "custom-emoji":
-      return (
-        <img
-          src={segment.url}
-          alt={`:${segment.shortcode}:`}
-          title={`:${segment.shortcode}:`}
-          className="inline-block h-5 w-5 align-text-bottom object-contain"
-          loading="lazy"
-        />
-      );
+      return <CustomEmoji shortcode={segment.shortcode} url={segment.url} />;
 
     case "hashtag":
       return <span className="text-primary/80 light:text-primary-soft font-medium">#{segment.value}</span>;
