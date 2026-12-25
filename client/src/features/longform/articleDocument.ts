@@ -148,7 +148,7 @@ const waitingPicture = (shown: Set<string>) => {
         if (!waits(src)) return DOMSerializer.renderSpec(document, node.type.spec.toDOM!(node));
         const dom = document.createElement("button");
         dom.type = "button";
-        dom.className = `${LOAD_IMAGE_BUTTON} text-left wrap-anywhere [&.ProseMirror-selectednode]:border-primary`;
+        dom.className = `${LOAD_IMAGE_BUTTON} break-all text-left`;
         dom.title = src;
         dom.textContent = loadImageLabel(src);
         dom.addEventListener("click", (event) => {
@@ -157,8 +157,13 @@ const waitingPicture = (shown: Set<string>) => {
           editor.createNodeViews(); // Draws the text again, now with this picture.
           editor.view.focus(); // The button had the focus.
         });
-        // Left to the button: a press must not select the picture, nor Enter split the paragraph.
-        return { dom, stopEvent: (event) => /^(mouse|key)/.test(event.type) };
+        return {
+          dom,
+          selectNode: () => dom.classList.add("border-primary"),
+          deselectNode: () => dom.classList.remove("border-primary"),
+          // Left to the button: a press must not select the picture, nor Enter split the paragraph.
+          stopEvent: (event) => /^(mouse|key)/.test(event.type),
+        };
       };
     },
     addProseMirrorPlugins() {

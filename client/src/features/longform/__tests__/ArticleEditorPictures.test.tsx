@@ -119,6 +119,18 @@ describe("pictures in a text from the assistant", () => {
     expect(inPage()).toEqual([]);
   });
 
+  it("show that they are selected, since the next key press may delete them", async () => {
+    const editor = await fromAssistant("Start\n\n![A cat](https://cats.example/cat.png)\n\nEnd");
+    const marked = () => waiting("cats.example")[0]!.classList.contains("border-primary");
+    let at = 0;
+    editor.state.doc.descendants((node, pos) => void (node.type.name === "image" && (at = pos)));
+
+    act(() => void editor.commands.setNodeSelection(at));
+    expect(marked()).toBe(true);
+    act(() => void editor.commands.setTextSelection(1));
+    expect(marked()).toBe(false);
+  });
+
   it("load one by one, and stay loaded in the other view and after undo", async () => {
     const editor = await fromAssistant();
     fireEvent.click(waiting("cats.example")[0]);
