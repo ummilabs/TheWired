@@ -37,9 +37,10 @@ vi.mock("@/lib/nostr/publish", () => {
   };
 });
 vi.mock("@/lib/nostr/relayFetch", () => ({
-  fetchPage: async (filter: NostrFilter, [url]: string[]) => {
+  fetchPages: async (filter: NostrFilter, [url]: string[], opts: { onPage: (events: NostrEvent[]) => void }) => {
     h.asked.push({ url, filter });
-    return { events: h.held[url] ?? [], complete: !h.silent.has(url) };
+    opts.onPage(h.held[url] ?? []);
+    return !h.silent.has(url);
   },
 }));
 // What the relays hold has readable ids here, and no signatures. The check of
@@ -404,6 +405,23 @@ describe("drafts and the files they use", () => {
     ]);
     expect([draft, other].map(isHere)).toEqual([false, false]);
     expect(h.drafts.size).toBe(0);
+  });
+
+  it("tells a relay that is down of what it was sent, and of no draft", async () => {
+    relays.mockReturnValue(writeRelays({ [PUBLIC]: "error", [APP_RELAY]: "error" }));
+    const [draft, other] = [track("draft", { visibility: "local" }), track("other", { visibility: "local" })];
+    put(draft, other);
+    h.drafts.add(draft.eventId).add(other.eventId);
+    await putEvents([
+      version("draft", "published"),
+      version("draft", draft.eventId, [["visibility", "local"]], { created_at: 2 }),
+      // From before drafts had that tag
+      version("other", other.eventId),
+    ]);
+    await deleteReleases([draft, other]);
+    expect(h.sent.map((s) => [named(s), ids(s), s.relays])).toEqual([
+      [["draft"], [draft.eventId, "published"], [APP_RELAY, PUBLIC]],
+    ]);
   });
 
   it("does not name a published project's drafts to anybody", async () => {

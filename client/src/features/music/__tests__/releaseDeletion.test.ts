@@ -8,12 +8,17 @@ import type { MusicTrack } from "@/types/music";
 
 const h = vi.hoisted(() => ({ held: [] as unknown[] }));
 vi.mock("@/lib/nostr/relayFetch", () => ({
-  fetchPage: async () => ({ events: h.held, complete: true }),
+  fetchPages: async (_filter: unknown, _urls: string[], opts: { onPage: (events: unknown[]) => void }) => {
+    opts.onPage(h.held);
+    return true;
+  },
 }));
 
 import { writeRelays } from "@/__tests__/fixtures/relays";
 import { APP_RELAY } from "@/lib/nostr/constants";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { store } from "@/store";
+import { login } from "@/store/slices/identitySlice";
 import { signDeletion } from "../releaseDeletion";
 
 const PUBLIC = "wss://public.example";
@@ -21,6 +26,7 @@ vi.spyOn(relayManager, "getAllConnections").mockReturnValue(writeRelays({ [PUBLI
 
 const key = generateSecretKey();
 const ME = getPublicKey(key);
+store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
 const signer = {
   getPublicKey: async () => ME,
   signEvent: async (unsigned: Parameters<typeof finalizeEvent>[0]) => finalizeEvent(unsigned, key),

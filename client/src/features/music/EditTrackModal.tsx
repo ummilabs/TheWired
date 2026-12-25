@@ -5,7 +5,6 @@ import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { uploadCoverArt } from "@/lib/api/music";
 import { CatalogToggle } from "./CatalogToggle";
-import { signAndPublish } from "@/lib/nostr/publish";
 import { spacePublishRelaysForAll } from "./spacePublish";
 import { isSharedRelease } from "./sharedKey/members";
 import { useIsMine } from "./sharedKey/ownership";
@@ -24,7 +23,7 @@ import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { ExportToggle } from "./ExportToggle";
 import { keepOnlyHere } from "./drafts";
-import { deleteWiderCopies } from "./releaseDeletion";
+import { publishFor } from "./releaseDeletion";
 import { PROJECT_NOT_NAMED, mayName, projectRefFor } from "./releaseListing";
 import { takeOffProject } from "./projectTracks";
 import { useProfile } from "@/features/profile/useProfile";
@@ -81,7 +80,7 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
 
   const spaceIds = editedSpaces(track, visibility, spaceId);
   const audience = { visibility, spaceIds };
-  const namedProject = projectRefFor(audience, albumRef, allAlbums);
+  const namedProject = projectRefFor(audience, albumRef, allAlbums, track);
   // Projects of mine that list the track, and are for more people than it is
   // for with this change. Their list says that the track exists.
   const widerProjects = Object.values(allAlbums).filter(
@@ -130,19 +129,20 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
           visibility === "private" ? membersWithCollaborators(current.members, collaborators) : current.members,
       });
 
+      const own = author.pubkey === track.pubkey;
       // Before the track changes: a project that can't be saved then stops the
       // edit, and saving again picks up where this left off.
-      if (takeOff && author.pubkey === track.pubkey) {
-        for (const project of widerProjects) await takeOffProject(project, track.addressableId);
-      }
+      const leaveProjects = async () => {
+        if (takeOff && own) for (const project of widerProjects) await takeOffProject(project, track.addressableId);
+      };
 
       if (visibility === "local") {
+        await leaveProjects();
         await keepOnlyHere([unsigned], author);
       } else {
         const targetRelays =
           visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
-        await signAndPublish(unsigned, targetRelays, auth);
-        if (author.pubkey === track.pubkey) void deleteWiderCopies([track], audience, auth).catch(() => {});
+        await publishFor(audience, [unsigned], own ? [track] : [], targetRelays, auth, leaveProjects);
       }
       onClose();
     } catch (err) {

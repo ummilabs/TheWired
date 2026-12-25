@@ -1,6 +1,7 @@
 import { store } from "@/store";
 import { addNotification } from "@/store/slices/notificationSlice";
 import type { NostrEvent } from "@/types/nostr";
+import type { Release } from "./releaseFiles";
 import { addressOf } from "./sharedKey/members";
 import { isMinePubkey } from "./sharedKey/ownership";
 
@@ -43,6 +44,23 @@ export function tellUnpublished(event: NostrEvent, state: UnpublishedState, reas
       contextId: address,
       timestamp: Date.now(),
       ephemeral: state === "waiting",
+    }),
+  );
+}
+
+/** Tell the author that relays can go on serving an earlier version of a
+ *  release, because its deletion wasn't signed. `release` is what an edit has
+ *  just replaced. */
+export function tellStillOnline({ addressableId, eventId, pubkey, title }: Release): void {
+  if (!isMinePubkey(store.getState(), pubkey)) return;
+  store.dispatch(
+    addNotification({
+      id: `still-online-${eventId}`,
+      type: "music_update",
+      title: `An earlier version of “${title}” may still be online`,
+      body: "Its deletion wasn't signed. Save the current version again to take it down.",
+      contextId: addressableId,
+      timestamp: Date.now(),
     }),
   );
 }

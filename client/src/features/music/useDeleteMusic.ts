@@ -102,16 +102,16 @@ export async function takeDown(
 export async function deleteReleases(releases: Release[]): Promise<void> {
   const draftIds = await getLocalEventIds();
   const drafts = releases.filter((r) => draftIds.has(r.eventId));
+  const stored = await storedVersions();
   // Nobody is told about a draft, unless a relay still has a version of it that
   // was published before.
-  const known = await publishedAmong(drafts);
+  const known = await publishedAmong(drafts, stored.filter((event) => !draftIds.has(event.id)));
   try {
     const published = releases.filter((r) => !drafts.includes(r) || known.includes(r));
     if (published.length > 0) {
       // My account's releases, or a shared project's (signed by its key).
       const author = await signerForRelease(published[0].pubkey);
       if (!author) throw new Error("no key for this release");
-      const stored = await storedVersions();
       await takeDown(published, author, stored, await filesStillUsed(releases, stored));
     }
     for (const draft of drafts) {

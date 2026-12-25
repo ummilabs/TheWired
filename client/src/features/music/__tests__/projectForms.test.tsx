@@ -17,7 +17,8 @@ const h = vi.hoisted(() => ({
   published: [] as unknown[],
   /** kind:d of every event that was to go out, refused ones too. */
   addresses: [] as string[],
-  widened: [] as unknown[][],
+  /** The versions that a public relay has. */
+  onRelay: [] as unknown[],
   /** What was to stay on this device from now on, per save. */
   keptHere: [] as unknown[][],
   takeDownFails: false,
@@ -28,16 +29,23 @@ vi.mock("@/store", async () => {
   const { createTestStore } = await import("@/__tests__/helpers/createTestStore");
   return { store: createTestStore() };
 });
-vi.mock("@/lib/nostr/publish", () => ({
-  signAndPublish: async (unsigned: { kind: number; tags: string[][] }) => {
+vi.mock("@/lib/nostr/publish", () => {
+  const signWith = async (unsigned: UnsignedEvent) => {
     h.addresses.push(`${unsigned.kind}:${unsigned.tags.find((t) => t[0] === "d")?.[1]}`);
     if (unsigned.kind === h.refusedKind) throw new Error("Signing was refused");
-    h.published.push(unsigned);
     return unsigned;
-  },
-  signAndSaveLocally: vi.fn(),
-}));
-vi.mock("../releaseDeletion", () => ({ deleteWiderCopies: async (...args: unknown[]) => void h.widened.push(args) }));
+  };
+  const publishSigned = async (event: UnsignedEvent) => {
+    h.published.push(event);
+    return event;
+  };
+  return {
+    signWith,
+    publishSigned,
+    signAndPublish: async (unsigned: UnsignedEvent) => publishSigned(await signWith(unsigned)),
+    signAndSaveLocally: vi.fn(),
+  };
+});
 vi.mock("../drafts", () => ({
   keepOnlyHere: async (versions: unknown[]) => {
     if (h.takeDownFails) throw new Error("Couldn't take down what is published.");
@@ -50,12 +58,23 @@ vi.mock("@/lib/api/music", () => ({
   uploadAudio: async () => ({ url: "https://x/a.mp3", sha256: "f".repeat(64), size: 3, mimeType: "audio/mpeg" }),
   uploadCoverArt: vi.fn(),
 }));
-vi.mock("@/lib/nostr/relayFetch", () => ({ fetchPage: async () => ({ events: [], complete: true }) }));
+vi.mock("@/lib/nostr/relayFetch", () => ({
+  fetchPage: async () => ({ events: [], complete: true }),
+  fetchPages: async (_filter: unknown, _urls: string[], opts: { onPage: (events: unknown[]) => void }) => {
+    opts.onPage(h.onRelay);
+    return true;
+  },
+}));
+// What the relay has is not signed here.
+vi.mock("@/lib/nostr/validation", () => ({ isValidEventStructure: () => true }));
+vi.mock("@/lib/nostr/verifyEvent", () => ({ verifyEventSync: () => true }));
 vi.mock("../sharedKey/projectKeys", () => ({
   createProjectKey: vi.fn(),
   getProjectSigner: async (pubkey: string) => (h.keyMissing ? null : { pubkey }),
 }));
 
+import { writeRelays } from "@/__tests__/fixtures/relays";
+import { relayManager } from "@/lib/nostr/relayManager";
 import { store } from "@/store";
 import { CreateAlbumModal } from "../CreateAlbumModal";
 import { EditTrackModal } from "../EditTrackModal";
@@ -70,6 +89,14 @@ const published = () => h.published as UnsignedEvent[];
 const values = (event: UnsignedEvent | undefined, name: string) => event?.tags.filter((t) => t[0] === name).map((t) => t[1]);
 const ofKind = (kind: number) => published().filter((e) => e.kind === kind);
 
+vi.spyOn(relayManager, "connect").mockReturnValue({} as never);
+vi.spyOn(relayManager, "getAllConnections").mockReturnValue(writeRelays({ "wss://public.example": "connected" }));
+/** The public version of a release, as the relay has it. */
+function publicCopy({ addressableId, pubkey }: MusicTrack | MusicAlbum) {
+  const [kind, , d] = addressableId.split(":");
+  return { id: `old-${d}`, kind: Number(kind), pubkey, created_at: 1, tags: [["d", d]], content: "", sig: "" };
+}
+
 function show(ui: React.ReactElement, items: { tracks: MusicTrack[]; albums: MusicAlbum[] }) {
   act(() => {
     store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
@@ -82,7 +109,7 @@ function show(ui: React.ReactElement, items: { tracks: MusicTrack[]; albums: Mus
 beforeEach(() => {
   h.published = [];
   h.addresses = [];
-  h.widened = [];
+  h.onRelay = [];
   h.keptHere = [];
   h.takeDownFails = false;
   h.refusedKind = null;
@@ -111,6 +138,16 @@ describe("a project made public", () => {
     expect(values(published()[0], "a")).toEqual([open.addressableId]);
   });
 
+  it("leaves out a track that isn't loaded, which only its members have read of", async () => {
+    const project = { ...album, trackRefs: [`31683:${FRIEND}:unloaded`, open.addressableId] };
+    show(<CreateAlbumModal open onClose={() => {}} album={project} />, { tracks: [open], albums: [project] });
+    fireEvent.click(screen.getByRole("radio", { name: /^Public/ }));
+    expect(screen.getByText(/1 track is for fewer people than this project, or this device can't tell/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(published()).toHaveLength(1));
+    expect(values(published()[0], "a")).toEqual([open.addressableId]);
+  });
+
   it("takes its tracks along when asked to", async () => {
     edit();
     fireEvent.click(screen.getByRole("radio", { name: /^Public/ }));
@@ -129,16 +166,15 @@ describe("a project made private", () => {
   it("opens the tracks it takes along to its members, and clears the public copies", async () => {
     const song = makeTrack(ME, "song", { variants });
     const album = makeAlbum(ME, "lp", { trackRefs: [song.addressableId], members: [{ pubkey: FRIEND, role: "collaborator" }] });
+    h.onRelay = [song, album].map(publicCopy);
     show(<CreateAlbumModal open onClose={() => {}} album={album} />, { tracks: [song], albums: [album] });
     fireEvent.click(screen.getByRole("radio", { name: /^Private/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /Change 1 of its tracks/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
 
-    await waitFor(() => expect(h.widened).toHaveLength(1));
+    await waitFor(() => expect(published()).toHaveLength(3));
     expect(ofKind(31683)[0].tags).toEqual(expect.arrayContaining([["visibility", "private"], ["p", FRIEND, "", "collaborator"]]));
-    const [releases, audience] = h.widened[0] as [MusicTrack[], unknown];
-    expect(releases.map((r) => r.addressableId)).toEqual([album.addressableId, song.addressableId]);
-    expect(audience).toEqual({ visibility: "private", spaceIds: [] });
+    expect(values(ofKind(5)[0], "e")).toEqual(["old-song", "old-lp"]);
   });
 
   it("is no longer named by a track that stays public", async () => {
@@ -157,6 +193,34 @@ describe("a project made private", () => {
     expect(ofKind(31683).map((e) => values(e, "d"))).toEqual([["song"]]);
     expect(values(ofKind(31683)[0], "a")).toEqual([]);
     expect(values(ofKind(33123)[0], "a")).toEqual([song.addressableId]);
+  });
+});
+
+describe("the public copy of a release made private", () => {
+  const song = makeTrack(ME, "song", { variants });
+  const album = makeAlbum(ME, "lp");
+
+  it.each([
+    ["track", (onClose: () => void) => <EditTrackModal track={song} onClose={onClose} />],
+    ["project", (onClose: () => void) => <CreateAlbumModal open onClose={onClose} album={album} />],
+  ])("is deleted together with the edit of a %s, which changes nothing when the signer says no to that", async (_, form) => {
+    h.onRelay = [song, album].map(publicCopy);
+    h.refusedKind = 5;
+    const onClose = vi.fn();
+    show(form(onClose), { tracks: [song], albums: [album] });
+    fireEvent.click(screen.getByRole("radio", { name: /^Private/ }));
+    const save = () => fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    save();
+    expect(await screen.findByText("Signing was refused")).toBeInTheDocument();
+    expect(published()).toEqual([]);
+    expect(onClose).not.toHaveBeenCalled();
+
+    h.refusedKind = null;
+    save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const [version, deletion] = published();
+    expect(values(version, "visibility")).toEqual(["private"]);
+    expect([deletion.kind, values(deletion, "e")]).toEqual([5, [`old-${values(version, "d")}`]]);
   });
 });
 
@@ -220,6 +284,22 @@ describe("a published release saved as Local", () => {
     editTrack({ ...song, visibility: "local" });
     expect(screen.getByRole("radio", { name: /^Local/ })).toBeChecked();
     expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});
+
+describe("a track whose project isn't loaded", () => {
+  const project = `33123:${FRIEND}:unloaded`;
+  const song = makeTrack(ME, "song", { variants, visibility: "private", albumRef: project });
+
+  it.each([
+    ["goes on naming it to the same people", () => {}, [project]],
+    ["doesn't name it to more people", () => fireEvent.click(screen.getByRole("radio", { name: /^Public/ })), []],
+  ])("%s", async (_, change, named) => {
+    show(<EditTrackModal track={song} onClose={() => {}} />, { tracks: [song], albums: [] });
+    change();
+    fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+    await waitFor(() => expect(published()).toHaveLength(1));
+    expect(values(published()[0], "a")).toEqual(named);
   });
 });
 

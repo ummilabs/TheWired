@@ -97,6 +97,9 @@ per address, the newest indexable version:
   privatize, a `moved` stub) deletes every older version's doc and undoes the
   genre/tag counts of the ones that were counted (`music:counted_events`).
 - An older version that arrives after a newer one changes nothing.
+- A kind 5 by the author that names the address removes the release's doc. One
+  that names an event id removes the doc of that version (`dropMusicVersions`):
+  its address is still in use, on a relay whose events don't come here.
 - Work for one address is serialized in-process, and each write is waited on
   (`waitForTask`) before the next version of that address looks for it:
   `processEvent` is fire-and-forget and every reconnect replays the music
@@ -277,7 +280,8 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 - **Asking names it too.** A REQ or a lookup with a release's address goes to
   `relaysForRelease(address)` (`lib/nostr/releaseRelays.ts`). For a release
   this device doesn't hold that is the app relay alone, since it may be a
-  protected one.
+  protected one. So may a track that is only known from Listen Together, unless
+  the host says that it is public.
 - **A deletion goes to our server first, then to the relays that have the
   release** (`takeDown` in `features/music/useDeleteMusic.ts`). The server finds
   the files of a release through the relay's copy of it, which the kind 5
@@ -285,18 +289,30 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 - **Old copies.** A relay can still hold a version from when the release was
   public, or in another space. `releaseDeletion.ts` asks the author's write
   relays and the relays of their spaces for such versions, by author, so the
-  question names no release. It does so before a deletion is signed, and after
-  an edit of a release that isn't public (`deleteWiderCopies`). Only versions
+  question names no release. They get five seconds for all of it. Only versions
   with the author's valid signature count, since the deletion names them. A
   relay that can't answer is taken to have what it was sent, as far as this
-  computer knows, and gets the kind 5 if it comes back while the app runs. A
-  shared project that stops being public also empties its key's kind 0, which
-  says its title, its cover and who started it.
+  computer knows, and gets the kind 5 if it comes back while the app runs. The
+  key of a shared project is only asked for where it is known: on the app relay,
+  and elsewhere once a version was public (this computer has one, or the app
+  relay has a profile of the key). A shared project that stops being public also
+  empties that profile (kind 0), which says its title, its cover and who started
+  it.
+- **An edit takes the old copies with it** (`publishFor`). When a relay that had
+  the release for other people doesn't get the new version, the edit first looks
+  for old versions and signs their deletion, then signs the new version, and only
+  then sends anything. A signer that refuses changes nothing. What counts is
+  where the new version really goes: one for a space on another relay goes to
+  that relay alone, so a public version on the app relay is deleted there. A
+  version for the same people may stay on the app relay, which checks who asks.
+  Every other edit doesn't wait. It looks for what an earlier one missed, and the
+  bell says so when the deletion isn't signed.
 - **A kind 5 names a release only where it is known already.** Its address is
   made from its title. The relays that have the release are told the address. A
   relay that only has an old version is told the event id, and the address too if
-  that version was public. That can take a second signature. Everything is signed
-  before anything is deleted, so a signer that refuses changes nothing.
+  that version was public. That can take a second signature. Releases on the same
+  relays are deleted together, up to 50 at a time. Each such batch is signed
+  before any of it is deleted, so a signer that refuses changes nothing about it.
 - **A local release stays on its computer.** `signAndPublish` saves an event
   tagged `["visibility","local"]` here instead of sending it, so whatever changes
   a draft (the form, Move, new audio, a project's list) leaves it a draft. Each
@@ -338,8 +354,11 @@ Mobile wants "share a private WIP so the recipient can actually play it":
   lists what each of those spaces may see; something private lists anything.
   That holds for a project's tracks, a track's project, a published folder and
   the profile showcase. What may not be named is left out, and the form says so.
-  A project's form also offers to give its author's tracks the visibility chosen
-  for the project.
+  Of a release that isn't loaded only the people whom the list was for so far may
+  know. So it stays on a list that goes to no more people than before, and a
+  published folder names it only if its published copy, or an open project in the
+  folder, does so already. A project's form also offers to give its author's
+  tracks the visibility chosen for the project.
 - **An edit that narrows a release looks after the author's own events that name
   it** (`projectTracks.ts`). A project that is for more people stops listing the
   track, unless its author unticks that in the form. Tracks that stay for more
@@ -384,7 +403,8 @@ Mobile wants "share a private WIP so the recipient can actually play it":
 ## Known accepted gaps
 
 - Unpublished uploads are public-by-URL until an event references them (see §4
-  above).
+  above). So are the files of a release for a space on another relay: the events
+  that reference them are not on ours.
 - An encrypted release that doesn't name its files: the blob URL inside the
   encrypted content is capability-by-obscurity; the backend cannot gate what it
   cannot see. The next edit adds the hashes.

@@ -6,7 +6,7 @@ import { login } from "@/store/slices/identitySlice";
 import { addAlbum, addTrack } from "@/store/slices/musicSlice";
 import { removeNotification } from "@/store/slices/notificationSlice";
 import type { NostrEvent } from "@/types/nostr";
-import { tellUnpublished } from "../unpublishedRelease";
+import { tellStillOnline, tellUnpublished } from "../unpublishedRelease";
 
 const ME = "a".repeat(64);
 const OTHER = "b".repeat(64);
@@ -79,6 +79,7 @@ describe("a release no relay has taken", () => {
     const theirs = makeTrack(OTHER, "night", { eventId: "e3" });
     store.dispatch(addTrack(theirs));
     tellUnpublished(eventOf(theirs), "refused", "blocked: no");
+    tellStillOnline(theirs);
     expect(said()).toEqual([]);
   });
 });

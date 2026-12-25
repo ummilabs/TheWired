@@ -18,9 +18,7 @@ vi.mock("@/lib/nostr/loginFlow", () => ({
 }));
 vi.mock("@/lib/nostr/publishOutbox", () => ({ publishOutbox: { record: vi.fn() } }));
 vi.mock("@/lib/api/deleteMusic", () => ({ deleteMusic: h.deleteMusic }));
-vi.mock("@/lib/nostr/relayFetch", () => ({
-  fetchPage: async () => ({ events: [], complete: true }),
-}));
+vi.mock("@/lib/nostr/relayFetch", () => ({ fetchPages: async () => true }));
 
 import { writeRelays } from "@/__tests__/fixtures/relays";
 import { store, resetAll } from "@/store";

@@ -32,7 +32,7 @@ import {
 import { createProjectKey } from "./sharedKey/projectKeys";
 import { newReleaseSlug, type DraftSlugs } from "./newReleaseSlug";
 import { keepOnlyHere } from "./drafts";
-import { deleteWiderCopies } from "./releaseDeletion";
+import { publishFor } from "./releaseDeletion";
 import { mayName, projectRefFor, sameAudience, unnameable, type Audience } from "./releaseListing";
 import { stopNamingProject } from "./projectTracks";
 import { CoverImage } from "./CoverImage";
@@ -319,7 +319,7 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
     .flatMap((ref) => allTracks[ref] ?? [])
     .filter((t) => t.pubkey === trackAuthor && !sameAudience(t, audience));
   const toAlign = alignTracks ? otherAudience : [];
-  const leftOut = unnameable(audience, selectedTrackRefs, allTracks)
+  const leftOut = unnameable(audience, selectedTrackRefs, allTracks, album)
     .filter((ref) => !toAlign.some((t) => t.addressableId === ref));
   // Tracks of mine that name the project and stay for more people than it.
   const naming = album
@@ -392,26 +392,21 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
       const targetRelays =
         visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
 
-      // First the tracks that change with the project, so that a run that stops
-      // here can be repeated. Those that stay on this device from now on are
-      // taken down together with it.
+      // The tracks that change with the project, and go out together with it.
       const albums = { ...store.getState().music.albums, [albumAddrId]: audience };
-      const drafts: UnsignedEvent[] = [];
+      const versions: UnsignedEvent[] = [];
       for (const track of toAlign) {
         const current = trackParamsFrom(track);
         if (!current) throw new Error(`Couldn't read the audio of “${track.title}”, so its visibility can't change.`);
-        const next = await buildTrackVersion(author, track, {
+        versions.push(await buildTrackVersion(author, track, {
           ...current,
           visibility,
           spaceIds,
           channelId: visibility === "space" && channelId ? channelId : undefined,
-          albumRef: projectRefFor(audience, current.albumRef, albums),
+          albumRef: projectRefFor(audience, current.albumRef, albums, track),
           members: visibility === "public" ? current.members : joinedMembers(current.members, members),
-        });
-        if (visibility === "local") drafts.push(next);
-        else await signAndPublish(next, targetRelays, auth);
+        }));
       }
-      for (const track of naming) await stopNamingProject(track);
 
       // Upload new tracks with bounded concurrency. Order is preserved via
       // a pre-allocated indexed buffer so album `a` tags match the user's
@@ -524,15 +519,20 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
         members,
       };
 
-      const unsigned = encrypt
-        ? await buildPrivateAlbumEvent(author.pubkey, albumParams)
-        : buildAlbumEvent(author.pubkey, albumParams);
-
+      versions.push(
+        encrypt
+          ? await buildPrivateAlbumEvent(author.pubkey, albumParams)
+          : buildAlbumEvent(author.pubkey, albumParams),
+      );
+      const stopNaming = async () => {
+        for (const track of naming) await stopNamingProject(track);
+      };
       if (visibility === "local") {
-        await keepOnlyHere([...drafts, unsigned], author);
+        await stopNaming();
+        await keepOnlyHere(versions, author);
       } else {
-        await signAndPublish(unsigned, targetRelays, auth);
-        void deleteWiderCopies([...(album ? [album] : []), ...toAlign], audience, auth).catch(() => {});
+        const before = [...(album ? [album] : []), ...toAlign];
+        await publishFor(audience, versions, before, targetRelays, auth, stopNaming);
       }
 
       // A public shared project's key gets a kind 0 (when it becomes public,
@@ -1067,8 +1067,8 @@ function CreateAlbumModalInner({ open, onClose, album }: CreateAlbumModalProps) 
           )}
           {leftOut.length > 0 && (
             <p role="status" className="text-[11px] leading-snug text-amber-400">
-              {leftOut.length} {leftOut.length === 1 ? "track is" : "tracks are"} for fewer people than this project, so it
-              won't list {leftOut.length === 1 ? "it" : "them"}.
+              {leftOut.length} {leftOut.length === 1 ? "track is" : "tracks are"} for fewer people than this project, or
+              this device can't tell, so it won't list {leftOut.length === 1 ? "it" : "them"}.
             </p>
           )}
           {naming.length > 0 && (
