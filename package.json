@@ -20,6 +20,7 @@
     "lint": "pnpm --filter @thewired/client lint",
     "size:client": "pnpm --filter @thewired/client size",
     "notices": "tsx tools/project-notices.ts",
+    "check:env": "tsx tools/check-env.ts",
     "seed:demo": "tsx --env-file=services/backend/.env scripts/seed-demo.ts",
     "seed:reset": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --reset",
     "seed:clean": "tsx --env-file=services/backend/.env scripts/seed-demo.ts --clean",
@@ -45,6 +46,7 @@
     "overrides": {
       "@esbuild-kit/core-utils>esbuild": "^0.25.12",
       "css-what@<8.1.0": "^8.1.0",
+      "prosemirror-model": "^1.25.12",
       "semver@7": "^7.8.6",
       "tmp@<0.2.6": "^0.2.7"
     }

@@ -352,9 +352,10 @@ describe("quiet marker (contract 1.7.0)", () => {
     "friend_request_accept",
     "friend_request_remove",
     "call_decline",
-    "call_missed",
   ];
-  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "friend_request"];
+  // `call_missed` left the quiet set in 1.8.0: it is the push that turns
+  // "is calling you" into "missed call".
+  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "call_missed", "friend_request"];
 
   it("a receipt's recipient wrap carries [\"quiet\"] after p and expiration, and unwraps unchanged", async () => {
     const alice = makeTestIdentity();

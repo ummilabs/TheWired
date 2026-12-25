@@ -17,6 +17,7 @@ import {
 import { signAndPublish } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { sendDM } from "@/features/dm/dmService";
+import { assertArticleFits } from "@/features/longform/articleLimit";
 import type { PendingWrite } from "@/types/ai";
 import type { UnsignedEvent } from "@/types/nostr";
 
@@ -93,7 +94,9 @@ export async function approvePendingWrite(
         break;
       }
       case "article": {
-        await signAndPublish(buildArticle(pubkey, { content, title: title || "Untitled" }));
+        const article = buildArticle(pubkey, { content, title: title || "Untitled" });
+        assertArticleFits(article);
+        await signAndPublish(article);
         result = `Article published to ${writeRelayCount()} relays`;
         break;
       }

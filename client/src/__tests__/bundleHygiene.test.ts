@@ -178,11 +178,11 @@ describe("heavy libraries stay behind dynamic imports", () => {
     ).toEqual([]);
   });
 
-  it("the article renderer is imported statically only by its lazy wrapper", () => {
+  it("the article renderer is imported statically only by the rich text editor, which reads articles with its parser", () => {
     expect(
       offenders(
         (s) => /(^|\/)ArticleMarkdown$/.test(s),
-        () => false,
+        (rel) => rel === "features/longform/articleDocument.ts",
       ),
     ).toEqual([]);
   });
@@ -191,11 +191,15 @@ describe("heavy libraries stay behind dynamic imports", () => {
     expect(offenders((s) => s.startsWith("@dnd-kit/"), (rel) => rel === "features/spaces/ChannelTreeDnd.tsx")).toEqual([]);
   });
 
-  it("the rich text editor (tiptap) stays inside its own module", () => {
+  it("the rich text editor (tiptap) stays inside its own modules", () => {
+    const own = ["RichArticleEditor.tsx", "articleDocument.ts", "articleWriter.ts"].map((name) => `features/longform/${name}`);
     expect(
       offenders(
-        (s) => s.startsWith("@tiptap/") || s === "tiptap-markdown",
-        (rel) => rel === "features/longform/RichArticleEditor.tsx",
+        (s) =>
+          s.startsWith("@tiptap/") ||
+          s === "tiptap-markdown" ||
+          /(^|\/)(RichArticleEditor|articleDocument|articleWriter)$/.test(s),
+        (rel) => own.includes(rel),
       ),
     ).toEqual([]);
   });
@@ -347,6 +351,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 

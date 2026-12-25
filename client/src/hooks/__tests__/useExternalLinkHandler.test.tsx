@@ -88,6 +88,22 @@ describe("useExternalLinkHandler", () => {
     await vi.waitFor(() => expect(openUrl).toHaveBeenCalledWith(u.toString()));
   });
 
+  it("leaves a click on a button in a link to the button, and does not follow the link", async () => {
+    const a = document.createElement("a");
+    a.href = "https://example.com/page";
+    const button = a.appendChild(document.createElement("button"));
+    const pressed = vi.fn();
+    button.addEventListener("click", pressed);
+    document.body.appendChild(a);
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    button.dispatchEvent(ev);
+    a.remove();
+    await flush();
+    expect(pressed).toHaveBeenCalledTimes(1);
+    expect(openUrl).not.toHaveBeenCalled();
+    expect(ev.defaultPrevented).toBe(true);
+  });
+
   it("ignores anchors without an href and drops unparsable hrefs", async () => {
     const a = document.createElement("a");
     a.textContent = "no href";

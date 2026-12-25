@@ -21,8 +21,28 @@ export async function loadHls(): Promise<typeof Hls> {
 export interface AttachVideoSourceOptions {
   /** Whether `src` is an HLS manifest. Each player keeps its own detection. */
   isHls: boolean;
-  /** Called when hls.js reports an error it cannot recover from. */
+  /** Called once when an HLS source has failed for good (see Recovery below). */
   onFatalError?: () => void;
+  /**
+   * Fetch only the manifest of an HLS source until the reader presses play.
+   * For players in a feed: otherwise every stream scrolled past starts
+   * downloading segments. The poster has to stand in for the first frame.
+   */
+  deferLoad?: boolean;
+}
+
+/** Fatal errors in a row, with no progress in between, before giving up. */
+const MAX_RECOVERIES = 2;
+const RECOVERY_DELAY_MS = 1000;
+/** Seconds played past a decoder reset after which the next one counts as new. */
+const DECODER_OK_AFTER_S = 10;
+
+/** Elements whose errors hls.js playback handles here, not the component. */
+const hlsDriven = new WeakSet<HTMLVideoElement>();
+
+/** True while an `error` event of `video` is dealt with by `attachVideoSource`. */
+export function isHlsDriven(video: HTMLVideoElement): boolean {
+  return hlsDriven.has(video);
 }
 
 /**
@@ -38,11 +58,17 @@ export interface AttachVideoSourceOptions {
  * differ is the promise that `play()` returned: Chromium resolves it when
  * playback starts, WebKit rejects it with AbortError at the moment the source
  * is assigned and plays anyway. Callers must not leave that promise unhandled.
+ *
+ * Recovery: hls.js retries single requests itself and calls an error fatal
+ * once it has given up. A stream that was already loading is then resumed (a
+ * dropped connection) or has its decoder reset (a bad segment), a few times;
+ * a manifest that cannot be read, or lists nothing this browser can decode, is
+ * not, so a dead link fails at once.
  */
 export function attachVideoSource(
   video: HTMLVideoElement,
   src: string,
-  { isHls, onFatalError }: AttachVideoSourceOptions,
+  { isHls, onFatalError, deferLoad }: AttachVideoSourceOptions,
 ): () => void {
   if (!isHls) {
     video.src = src;
@@ -51,6 +77,37 @@ export function attachVideoSource(
 
   let cancelled = false;
   let hls: Hls | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let networkTries = 0;
+  let mediaTries = 0;
+  let lastResetAt = 0;
+  let manifestRead = false;
+
+  const stop = () => {
+    cancelled = true;
+    clearTimeout(timer);
+    hlsDriven.delete(video);
+    video.removeEventListener("error", recoverMedia);
+    video.removeEventListener("play", startLoad);
+    hls?.destroy();
+    hls = null;
+  };
+  const giveUp = () => {
+    stop();
+    onFatalError?.();
+  };
+  function startLoad() {
+    video.removeEventListener("play", startLoad);
+    hls?.startLoad();
+  }
+  function recoverMedia() {
+    // Loading again proves nothing here (the bad segment loads fine), playing does.
+    if (video.currentTime > lastResetAt + DECODER_OK_AFTER_S) mediaTries = 0;
+    lastResetAt = video.currentTime;
+    // With no manifest there is nothing to reset, and hls.js would stay silent.
+    if (manifestRead && mediaTries++ < MAX_RECOVERIES) hls?.recoverMediaError();
+    else giveUp();
+  }
 
   loadHls().then(
     (HlsCtor) => {
@@ -59,14 +116,36 @@ export function attachVideoSource(
         video.src = src;
         return;
       }
-      hls = new HlsCtor({ enableWorker: true, lowLatencyMode: false });
-      if (onFatalError) {
-        hls.on(HlsCtor.Events.ERROR, (_event, data) => {
-          if (data.fatal) onFatalError();
-        });
+      const player = new HlsCtor({ enableWorker: true, lowLatencyMode: false, autoStartLoad: !deferLoad });
+      hls = player;
+      player.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+        manifestRead = true;
+      });
+      player.on(HlsCtor.Events.FRAG_BUFFERED, () => {
+        networkTries = 0;
+      });
+      player.on(HlsCtor.Events.ERROR, (_event, data) => {
+        if (!data.fatal || cancelled) return;
+        const type: string = data.type;
+        if (type === "mediaError") {
+          recoverMedia();
+        } else if (type === "networkError" && manifestRead && networkTries < MAX_RECOVERIES) {
+          networkTries += 1;
+          clearTimeout(timer);
+          timer = setTimeout(() => hls?.startLoad(), RECOVERY_DELAY_MS * networkTries);
+        } else {
+          giveUp();
+        }
+      });
+      hlsDriven.add(video);
+      video.addEventListener("error", recoverMedia);
+      player.loadSource(src);
+      player.attachMedia(video);
+      if (deferLoad) {
+        // Play may have been pressed while the library was on its way.
+        if (video.paused) video.addEventListener("play", startLoad);
+        else startLoad();
       }
-      hls.loadSource(src);
-      hls.attachMedia(video);
     },
     () => {
       // The library could not be fetched. Let the element try: it plays where
@@ -75,9 +154,5 @@ export function attachVideoSource(
     },
   );
 
-  return () => {
-    cancelled = true;
-    hls?.destroy();
-    hls = null;
-  };
+  return stop;
 }
