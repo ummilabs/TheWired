@@ -14,7 +14,14 @@ import type { PipelineContext } from "./types";
 export function createFriendWrapHandlers(ctx: PipelineContext) {
   const { dispatch, getState } = ctx;
 
-  type FriendWrap = { sender: string; content: string; tags: string[][]; wrapId: string; createdAt?: number };
+  type FriendWrap = {
+    sender: string;
+    content: string;
+    tags: string[][];
+    wrapId: string;
+    rumorId: string;
+    createdAt?: number;
+  };
 
   /** The other party of a friend wrap: the sender, or for our own self-wrap
    *  echo the non-self `p` tag. */
@@ -93,7 +100,7 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
         dispatch(markOutgoingAccepted(partnerPubkey));
         dispatch(addKnownFollower(partnerPubkey));
         // Send accept back (state is already resolved above)
-        acceptFriendRequestAction(partnerPubkey).catch(() => {});
+        acceptFriendRequestAction(partnerPubkey, false).catch(() => {});
         return;
       }
     }
@@ -109,9 +116,12 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
       }),
     );
 
-    // Fire notification for incoming only
-    if (direction === "incoming") {
-      evaluateFriendRequestNotification(partnerPubkey, dm.content);
+    // Fire notification for incoming only, and only for the request that now
+    // stands: an older one the row did not take is history. Asking again while
+    // the last one waits for an answer is no news either.
+    const waits = frState.requests.some((r) => r.pubkey === partnerPubkey && r.direction === "incoming" && r.status === "pending");
+    if (direction === "incoming" && !waits && getState().friendRequests.requests.some((r) => r.id === dm.wrapId)) {
+      evaluateFriendRequestNotification(partnerPubkey, dm.content, createdAt, dm.rumorId);
     }
   }
 
@@ -141,14 +151,11 @@ export function createFriendWrapHandlers(ctx: PipelineContext) {
     // Friendship implies mutual following. The accepting device already follows
     // in acceptFriendRequestAction; the requesting side (and any other device of
     // ours) follows when the accept arrives.
-    const currentFollows = getState().identity.followList;
-    if (!currentFollows.includes(partnerPubkey)) {
-      followUser(partnerPubkey).catch((err) => {
-        console.error("[FriendReq] Auto-follow on accept receipt failed:", err);
-      });
+    if (!getState().identity.followList.includes(partnerPubkey)) {
+      void followUser(partnerPubkey, { keepTrying: true });
     }
 
-    if (!isOwnMessage) evaluateFriendAcceptNotification(partnerPubkey);
+    if (!isOwnMessage) evaluateFriendAcceptNotification(partnerPubkey, createdAt, dm.rumorId);
   }
 
   /** Handle an unwrapped friend removal notification (the peer's, or our own

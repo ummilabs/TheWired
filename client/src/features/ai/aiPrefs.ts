@@ -9,8 +9,8 @@ export interface AIPrefs {
   showReasoning: boolean;
   /** Show per-message token usage + tokens/sec footer. */
   showTokenStats: boolean;
-  /** Let the AI use tools (read app context; propose gated writes). Disable for
-   *  local models that don't support function calling. */
+  /** Let the AI use tools (read app context; propose gated writes). Models that
+   *  can't are found out by engine/toolSupport.ts. */
   enableTools: boolean;
   /** Custom system prompt / persona applied to every chat (per-conversation
    *  systemPrompt, when set, takes precedence). Empty = provider default. */
@@ -36,20 +36,31 @@ export const DEFAULT_AI_PREFS: AIPrefs = {
   enableTools: true,
 };
 
+/** What was changed and could not be stored. It counts until it can be. */
+let unsaved: Partial<AIPrefs> = {};
+
 export function loadAIPrefs(): AIPrefs {
+  let stored: Partial<AIPrefs> | null = null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_AI_PREFS;
-    return { ...DEFAULT_AI_PREFS, ...(JSON.parse(raw) as Partial<AIPrefs>) };
+    stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null") as Partial<AIPrefs> | null;
   } catch {
-    return DEFAULT_AI_PREFS;
+    /* storage unavailable, or the entry is damaged */
   }
+  return { ...DEFAULT_AI_PREFS, ...stored, ...unsaved };
 }
 
-export function saveAIPrefs(prefs: AIPrefs): void {
+/**
+ * Stores the settings in `change` and answers with all of them, for Redux. The
+ * others stay as they are stored: another window may have changed them since
+ * this one read them.
+ */
+export function saveAIPrefs(change: Partial<AIPrefs>): AIPrefs {
+  const prefs = { ...loadAIPrefs(), ...change };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+    unsaved = {};
   } catch {
-    /* storage unavailable */
+    unsaved = { ...unsaved, ...change };
   }
+  return prefs;
 }

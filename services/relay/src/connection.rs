@@ -1,20 +1,22 @@
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use futures::{SinkExt, StreamExt};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::broadcast;
-use tokio::sync::Mutex;
+use tokio::sync::{broadcast, watch, Mutex};
 
 use crate::nostr::access;
 use crate::nostr::channel_gate;
-use crate::nostr::event::Event;
+use crate::nostr::event::{Event, KIND_SPACE_CONFIG_CHANGED};
 use crate::nostr::report_gate;
 use crate::nostr::wrap_gate::{self, ReadCtx, WrapAuthGate};
-use crate::protocol::handler;
+use crate::protocol::conn_slots::{client_key, ConnSlot};
+use crate::protocol::handler::{self, Resync};
+use crate::protocol::live::event_frame;
 use crate::protocol::nip42;
+use crate::protocol::outbox::{Outbox, PeerGone};
 use crate::server::AppState;
 
 /// How long the per-connection space view (memberships + channel limits,
@@ -29,7 +31,9 @@ const MEMBERSHIP_TTL: Duration = Duration::from_secs(30);
 
 /// After a failed space-view refresh, how long to wait before the next try
 /// (so a database outage costs one query per socket per interval, not one per
-/// live event).
+/// live event). For a nudge about a space the view does not list, also how old
+/// it is before it is read again, and how long ago the space may have gone from
+/// it ([`hears_of_space`]).
 const SPACE_VIEW_RETRY: Duration = Duration::from_secs(5);
 
 /// One socket's view of its reader's spaces, for live delivery: the groups
@@ -45,6 +49,10 @@ struct SpaceViewCache {
     limits: channel_gate::ChannelLimits,
     /// When the view was read; `None` while unknown or ended early.
     refreshed_at: Option<Instant>,
+    /// `memberships` has been read, however long ago. Ending the view leaves it.
+    read_before: bool,
+    /// Groups that a later read no longer listed, with the time of that read.
+    left: HashMap<String, Instant>,
     /// No new attempt before this, after a failure.
     retry_at: Option<Instant>,
 }
@@ -53,6 +61,17 @@ impl SpaceViewCache {
     /// The view, or `None` while it has never been read (or was ended).
     fn known(&self) -> Option<(&HashSet<String>, &channel_gate::ChannelLimits)> {
         self.refreshed_at.map(|_| (&self.memberships, &self.limits))
+    }
+
+    /// The groups the reader belonged to at the last read, even one that was
+    /// ended since; `at_auth` stands in until there has been one.
+    fn last_memberships<'a>(&'a self, at_auth: &'a HashSet<String>) -> &'a HashSet<String> {
+        if self.read_before { &self.memberships } else { at_auth }
+    }
+
+    /// Did the reader belong to this group until a read a moment ago?
+    fn just_left(&self, group_id: &str) -> bool {
+        self.left.get(group_id).is_some_and(|read_at| read_at.elapsed() < SPACE_VIEW_RETRY)
     }
 
     /// Ends the view: the next space event reads it again.
@@ -68,19 +87,39 @@ impl SpaceViewCache {
 /// the old view (still self-consistent) and waits [`SPACE_VIEW_RETRY`]; until
 /// the first read succeeds the caller holds back space events, so a database
 /// hiccup never opens a hidden channel.
-async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<String>, cache: &mut SpaceViewCache) {
+async fn maybe_refresh_space_view(
+    state: &Arc<AppState>,
+    authed_pubkey: &Option<String>,
+    at_auth: &HashSet<String>,
+    cache: &mut SpaceViewCache,
+) {
     let Some(pk) = authed_pubkey else { return };
     if cache.refreshed_at.is_some_and(|t| t.elapsed() < MEMBERSHIP_TTL) {
         return;
     }
+    refresh_space_view(state, pk, at_auth, cache).await;
+}
+
+/// Re-read the space view, unless a read failed a moment ago.
+async fn refresh_space_view(
+    state: &Arc<AppState>,
+    pk: &str,
+    at_auth: &HashSet<String>,
+    cache: &mut SpaceViewCache,
+) {
     if cache.retry_at.is_some_and(|t| Instant::now() < t) {
         return;
     }
     match state.pool.live_space_view(pk).await {
         Ok((memberships, limits)) => {
+            let now = Instant::now();
+            let gone: Vec<String> = cache.last_memberships(at_auth).difference(&memberships).cloned().collect();
+            cache.left.retain(|_, read_at| now.duration_since(*read_at) < SPACE_VIEW_RETRY);
+            cache.left.extend(gone.into_iter().map(|group_id| (group_id, now)));
             cache.memberships = memberships;
             cache.limits = limits;
-            cache.refreshed_at = Some(Instant::now());
+            cache.refreshed_at = Some(now);
+            cache.read_before = true;
             cache.retry_at = None;
         }
         Err(e) => {
@@ -94,14 +133,41 @@ async fn maybe_refresh_space_view(state: &Arc<AppState>, authed_pubkey: &Option<
     }
 }
 
-/// The backend's "space settings changed" nudge (ephemeral kind 20900,
-/// `["d", spaceId]`), signed by the ingest key. Roles, channels and members
-/// all decide what a reader may see, so it ends the reader's caches early.
-const SPACE_CONFIG_CHANGED_KIND: i32 = 20900;
+/// Does this reader get a nudge about a space that one of their subscriptions
+/// asks for? The members of the space do, and the ingest role. The last read
+/// decides, however old it is, and so does the one before for a moment: a space
+/// that was just deleted has no members in the database any more, and they are
+/// the ones to tell. (Someone who was removed may hear of it a little longer; a
+/// nudge carries no data.) A space it does not list may have been joined since,
+/// so the view is read again, unless it is less than [`SPACE_VIEW_RETRY`] old
+/// and nothing has ended it.
+async fn hears_of_space(
+    state: &Arc<AppState>,
+    nudge: &Event,
+    ctx: &ReadCtx<'_>,
+    at_auth: &HashSet<String>,
+    view: &mut SpaceViewCache,
+) -> bool {
+    let Some(pk) = ctx.authed else { return false };
+    let spaces = nudge.get_tag_values("d");
+    let in_one = |view: &SpaceViewCache| {
+        spaces.iter().any(|d| view.last_memberships(at_auth).contains(d) || view.just_left(d))
+    };
+    if ctx.serve_all_spaces || in_one(view) {
+        return true;
+    }
+    if view.refreshed_at.is_some_and(|t| t.elapsed() < SPACE_VIEW_RETRY) {
+        return false;
+    }
+    refresh_space_view(state, pk, at_auth, view).await;
+    in_one(view)
+}
 
-/// Does this event tell a reader in `memberships` to drop their caches?
+/// Does this event tell a reader in `memberships` to drop their caches? Roles,
+/// channels and members all decide what a reader may see, so the backend's
+/// nudge about one of their spaces ends the view early.
 fn ends_space_caches(state: &AppState, event: &Event, memberships: &HashSet<String>) -> bool {
-    event.kind == SPACE_CONFIG_CHANGED_KIND
+    event.kind == KIND_SPACE_CONFIG_CHANGED
         && state.config.is_ingest(&event.pubkey)
         && event.get_tag_values("d").iter().any(|d| memberships.contains(d))
 }
@@ -388,12 +454,89 @@ impl SentBytes {
 
 type WsSink = futures::stream::SplitSink<WebSocket, Message>;
 
-/// Send one text frame and count its payload toward the connection's total.
-async fn send_text(sender: &mut WsSink, sent: &mut SentBytes, frame: String) -> Result<(), axum::Error> {
-    let len = frame.len();
-    sender.send(Message::Text(frame.into())).await?;
-    sent.add(len);
-    Ok(())
+/// The sending half of one socket. Every frame the relay writes goes through
+/// it, so every write is bounded by `RELAY_WS_SEND_TIMEOUT_SECS`: a client that
+/// stops reading fills its socket buffer and then holds this task, a database
+/// answer and its place in the live channel for as long as it likes. After a
+/// write fails or times out nothing more is written.
+struct WsOut {
+    sink: WsSink,
+    /// `None` waits for the client as long as it takes.
+    timeout: Option<Duration>,
+    stopping: watch::Receiver<bool>,
+    sent: SentBytes,
+    /// EVENT frames sent: stored events answering a REQ, live ones, resyncs.
+    events_sent: u64,
+    broken: bool,
+    timed_out: bool,
+}
+
+impl WsOut {
+    fn new(sink: WsSink, timeout_secs: u64, stopping: watch::Receiver<bool>) -> Self {
+        Self {
+            sink,
+            timeout: (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs)),
+            stopping,
+            sent: SentBytes::default(),
+            events_sent: 0,
+            broken: false,
+            timed_out: false,
+        }
+    }
+
+    async fn send_message(&mut self, message: Message) -> Result<(), PeerGone> {
+        if self.broken {
+            return Err(PeerGone);
+        }
+        let write = self.sink.send(message);
+        let written = match self.timeout {
+            None => write.await.is_ok(),
+            Some(limit) => match tokio::time::timeout(limit, write).await {
+                Ok(result) => result.is_ok(),
+                Err(_) => {
+                    self.timed_out = true;
+                    false
+                }
+            },
+        };
+        if !written {
+            self.broken = true;
+            return Err(PeerGone);
+        }
+        Ok(())
+    }
+
+    /// Say goodbye. Best effort: the socket is about to be dropped.
+    async fn close(&mut self, frame: Option<(u16, &'static str)>) {
+        let frame = frame.map(|(code, reason)| CloseFrame { code, reason: reason.into() });
+        let _ = self.send_message(Message::Close(frame)).await;
+    }
+
+    /// Close a socket that cannot keep up: a NOTICE the client logs, then a
+    /// 1013 (Try Again Later) close so its reconnect logic re-REQs.
+    async fn close_too_slow(&mut self) {
+        let notice = serde_json::json!(["NOTICE", "resync: too slow, reconnect"]).to_string();
+        let _ = self.send(notice).await;
+        self.close(Some((1013, "slow consumer: reconnect and re-REQ"))).await;
+    }
+}
+
+impl Outbox for WsOut {
+    async fn send(&mut self, frame: String) -> Result<(), PeerGone> {
+        let is_event = is_event_frame(&frame);
+        // A long answer ends where it is when the relay stops; the client
+        // gets no EOSE for it and asks again after it reconnects.
+        if is_event && *self.stopping.borrow() {
+            return Err(PeerGone);
+        }
+        let len = frame.len();
+        self.send_message(Message::Text(frame.into())).await?;
+        self.sent.add(len);
+        if is_event {
+            self.events_sent += 1;
+        }
+        Ok(())
+    }
 }
 
 /// Is this outgoing frame an `["EVENT", <sub>, …]`?
@@ -406,18 +549,10 @@ fn is_event_frame(frame: &str) -> bool {
 /// instead of pushing a resync it will lag through again.
 const RESYNC_MAX_FRAMES: usize = 2048;
 
-/// Close a socket that cannot keep up: a NOTICE the client logs, then a
-/// 1013 (Try Again Later) close so its reconnect logic re-REQs.
-async fn close_too_slow(sender: &mut WsSink) {
-    let notice = serde_json::json!(["NOTICE", "resync: too slow, reconnect"]).to_string();
-    let _ = sender.send(Message::Text(notice.into())).await;
-    let _ = sender
-        .send(Message::Close(Some(axum::extract::ws::CloseFrame {
-            code: 1013,
-            reason: "slow consumer: reconnect and re-REQ".into(),
-        })))
-        .await;
-}
+/// After the relay's own close frame, how long to read on for the client's.
+/// Dropping a socket with unread input resets it, and the client may then
+/// never see why it was closed.
+const CLOSE_HANDSHAKE_WAIT: Duration = Duration::from_secs(1);
 
 /// Visibility check for broadcast events (no per-broadcast DB query), with
 /// the DM wire contract's gift-wrap gate and NIP-40 expiration applied:
@@ -499,44 +634,30 @@ pub fn live_matching_subs(
 pub async fn handle_connection(
     socket: WebSocket,
     state: Arc<AppState>,
-    mut broadcast_rx: broadcast::Receiver<Event>,
+    mut slot: ConnSlot,
     addr: SocketAddr,
     client_ip: std::net::IpAddr,
     client: ClientHeaders,
 ) {
-    // Per-IP connection cap (docs/DM_WIRE_CONTRACT.md §7.6). Counted on the
-    // proxy-resolved client IP; released on disconnect below.
-    let ip_cap = state.config.max_conns_per_ip;
-    if ip_cap > 0 {
-        let over = {
-            let mut m = state.ip_conns.lock().unwrap_or_else(|e| e.into_inner());
-            let n = m.entry(client_ip).or_insert(0);
-            if *n >= ip_cap {
-                true
-            } else {
-                *n += 1;
-                false
-            }
-        };
-        if over {
-            tracing::warn!(remote = %addr, client = %client_ip, "Connection cap reached for IP");
-            let (mut sender, _) = socket.split();
-            let _ = sender
-                .send(Message::Text(
-                    r#"["NOTICE","rate-limited: too many connections from your address"]"#.into(),
-                ))
-                .await;
-            let _ = sender.close().await;
-            return;
-        }
+    let (sink, mut receiver) = socket.split();
+    let mut stopping = state.runtime.stopping.subscribe();
+    let mut out = WsOut::new(sink, state.config.ws_send_timeout_secs, stopping.clone());
+
+    // Per-address connection cap (docs/DM_WIRE_CONTRACT.md §7.6). Counted on
+    // the proxy-resolved client IP; the slot gives the place back when dropped.
+    if !slot.claim_address(client_ip) {
+        state.metrics.ip_connections_refused.fetch_add(1, Ordering::Relaxed);
+        tracing::warn!(remote = %addr, client = %client_ip, "Connection cap reached for IP");
+        let notice = r#"["NOTICE","rate-limited: too many connections from your address"]"#;
+        let _ = out.send(notice.to_string()).await;
+        out.close(None).await;
+        return;
     }
 
-    let conn_count = state.active_connections.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut broadcast_rx = state.broadcast_tx.subscribe();
+    let conn_count = state.active_connections.load(Ordering::Relaxed);
     let connected_at = std::time::Instant::now();
     let mut events_received: u64 = 0;
-    // EVENT frames sent: stored events answering a REQ, live ones, resyncs.
-    let mut events_sent: u64 = 0;
-    let mut sent = SentBytes::default();
     // Gate decisions made for this connection; reported once, on disconnect.
     let mut gates = handler::GateTally::default();
 
@@ -550,7 +671,6 @@ pub async fn handle_connection(
         "Client connected"
     );
 
-    let (mut sender, mut receiver) = socket.split();
     let subscriptions = Arc::new(Mutex::new(
         crate::protocol::subscription::SubscriptionManager::new(),
     ));
@@ -565,7 +685,7 @@ pub async fn handle_connection(
     let rate_window = Duration::from_secs(state.config.rate_window_secs.max(1));
     let cold_start = {
         let mut m = state.ip_last_connect.lock().unwrap_or_else(|e| e.into_inner());
-        grant_cold_start(&mut m, client_ip, Instant::now(), rate_window)
+        grant_cold_start(&mut m, client_key(client_ip), Instant::now(), rate_window)
     };
     let mut limiter = RateLimiter::new(
         rate_window,
@@ -604,12 +724,12 @@ pub async fn handle_connection(
 
     // Send NIP-42 AUTH challenge on connect
     let auth_msg = format!(r#"["AUTH","{}"]"#, auth_challenge);
-    let _ = send_text(&mut sender, &mut sent, auth_msg).await;
+    let _ = out.send(auth_msg).await;
 
-    loop {
+    'connection: loop {
         // A connection that has been sent a lot says so while it is still
         // open: one line at the first mark and one per tenfold step after.
-        if let Some(mark) = sent.take_passed_mark() {
+        if let Some(mark) = out.sent.take_passed_mark() {
             tracing::warn!(
                 remote = %addr,
                 client = %client_ip,
@@ -618,13 +738,17 @@ pub async fn handle_connection(
                 cf_worker = client.cf_worker.as_deref(),
                 authed = authed_pubkey.is_some(),
                 duration_secs = connected_at.elapsed().as_secs(),
-                events_sent,
-                bytes_sent = sent.total(),
+                events_sent = out.events_sent,
+                bytes_sent = out.sent.total(),
                 mark_bytes = mark,
                 "Connection passed a sent-bytes mark"
             );
         }
         tokio::select! {
+            // The relay is stopping: tell the client, so it reconnects right
+            // away instead of finding a dead socket.
+            _ = async { let _ = stopping.wait_for(|stop| *stop).await; } => break,
+
             // Handle incoming WebSocket messages from the client
             ws_msg = receiver.next() => {
                 if let Some(Ok(_)) = &ws_msg {
@@ -638,7 +762,9 @@ pub async fn handle_connection(
                                 r#"["NOTICE","message too large: {} bytes (max {})"]"#,
                                 text.len(), MAX_MESSAGE_SIZE
                             );
-                            let _ = send_text(&mut sender, &mut sent, notice).await;
+                            if out.send(notice).await.is_err() {
+                                break;
+                            }
                             continue;
                         }
                         // Rate limit on counted frames. A refused frame is NOT
@@ -663,7 +789,7 @@ pub async fn handle_connection(
                                         "Rate limit reached; refusing counted frames for the rest of the window"
                                     );
                                     let notice = serde_json::json!(["NOTICE", RATE_LIMITED]).to_string();
-                                    if send_text(&mut sender, &mut sent, notice).await.is_err() {
+                                    if out.send(notice).await.is_err() {
                                         break;
                                     }
                                 }
@@ -671,7 +797,7 @@ pub async fn handle_connection(
                                     if let Some(sub_id) = &refusal.closed_sub {
                                         subscriptions.lock().await.remove(sub_id);
                                     }
-                                    if send_text(&mut sender, &mut sent, refusal.reply).await.is_err() {
+                                    if out.send(refusal.reply).await.is_err() {
                                         break;
                                     }
                                 }
@@ -680,7 +806,7 @@ pub async fn handle_connection(
                         }
                         events_received += 1;
                         let authed_before = authed_pubkey.clone();
-                        let responses = handler::handle_message_tallied(
+                        let answered = handler::handle_message_into(
                             &text,
                             &state,
                             &subscriptions,
@@ -689,23 +815,17 @@ pub async fn handle_connection(
                             &auth_challenge,
                             &state.broadcast_tx,
                             &mut gates,
+                            &mut out,
                         )
                         .await;
+                        if answered.is_err() {
+                            break;
+                        }
                         // Another identity: its space view is read afresh. (A
                         // re-AUTH as the same pubkey keeps the view, which is
                         // still one consistent snapshot.)
                         if authed_pubkey != authed_before {
                             space_view = SpaceViewCache::default();
-                        }
-
-                        for response in responses {
-                            let is_event = is_event_frame(&response);
-                            if send_text(&mut sender, &mut sent, response).await.is_err() {
-                                break;
-                            }
-                            if is_event {
-                                events_sent += 1;
-                            }
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -714,7 +834,7 @@ pub async fn handle_connection(
                     // connection rather than spin on repeated errors.
                     Some(Err(e)) => {
                         tracing::debug!(remote = %addr, client = %client_ip, error = %e, "WebSocket error; closing");
-                        let _ = sender.send(Message::Close(None)).await;
+                        out.close(None).await;
                         break;
                     }
                     _ => {}
@@ -731,13 +851,24 @@ pub async fn handle_connection(
                         pings_unanswered,
                         "Dropping idle connection"
                     );
-                    let _ = sender.send(Message::Close(None)).await;
+                    out.close(None).await;
                     break;
                 }
-                if sender.send(Message::Ping(axum::body::Bytes::new())).await.is_err() {
+                if out.send_message(Message::Ping(axum::body::Bytes::new())).await.is_err() {
                     break;
                 }
                 pings_unanswered = pings_unanswered.saturating_add(1);
+                // A reconciliation gets no longer than the connection itself.
+                // (`closed:` is NIP-77's word for one the relay ended.)
+                if idle_timeout > Duration::ZERO {
+                    let ended = subscriptions.lock().await.neg_close_idle(idle_timeout);
+                    for sub_id in ended {
+                        let frame = serde_json::json!(["NEG-ERR", sub_id, "closed: idle for too long"]);
+                        if out.send(frame.to_string()).await.is_err() {
+                            break 'connection;
+                        }
+                    }
+                }
                 // A quiet relay sends no broadcasts to stamp the watermark on.
                 if broadcast_rx.is_empty() {
                     last_kept_up_at = wrap_gate::unix_now();
@@ -765,7 +896,7 @@ pub async fn handle_connection(
                             // they may not view there (nostr::channel_gate),
                             // re-read lazily so a kicked member stops receiving
                             // within MEMBERSHIP_TTL. Held back while unknown.
-                            maybe_refresh_space_view(&state, &authed_pubkey, &mut space_view).await;
+                            maybe_refresh_space_view(&state, &authed_pubkey, &space_memberships, &mut space_view).await;
                             let Some((memberships, limits)) = space_view.known() else {
                                 continue;
                             };
@@ -785,6 +916,13 @@ pub async fn handle_connection(
                         let subs = subscriptions.lock().await;
                         let matching = live_matching_subs(&state, &subs, &event, &ctx);
                         drop(subs);
+                        // It has no `h` tag, so the checks above let it pass.
+                        if event.kind == KIND_SPACE_CONFIG_CHANGED
+                            && !matching.is_empty()
+                            && !hears_of_space(&state, &event, &ctx, &space_memberships, &mut space_view).await
+                        {
+                            continue;
+                        }
 
                         // Gate in `warn` mode: a wrap about to be sent to a
                         // connection `enforce` would not serve it to. Counted
@@ -804,12 +942,9 @@ pub async fn handle_connection(
                         }
 
                         for sub_id in matching {
-                            let event_json = serde_json::to_string(&event).unwrap_or_default();
-                            let msg = format!(r#"["EVENT","{sub_id}",{event_json}]"#);
-                            if send_text(&mut sender, &mut sent, msg).await.is_err() {
-                                break;
+                            if out.send(event_frame(&sub_id, event.json())).await.is_err() {
+                                break 'connection;
                             }
-                            events_sent += 1;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(n)) => {
@@ -833,34 +968,35 @@ pub async fn handle_connection(
                             "Broadcast receiver lagged"
                         );
                         if too_slow {
-                            close_too_slow(&mut sender).await;
+                            out.close_too_slow().await;
                             break;
                         }
                         last_resync_at = Some(now);
                         let notice = serde_json::json!(["NOTICE", format!("resync: {n} events skipped")]).to_string();
-                        if send_text(&mut sender, &mut sent, notice).await.is_err() {
+                        if out.send(notice).await.is_err() {
                             break;
                         }
                         // The watermark stays put: the receiver now sits at the
                         // oldest retained event with up to a full channel still
                         // unread, so it is not caught up until that drains.
                         let resync_from = last_kept_up_at;
-                        let frames = handler::resync_subscriptions(&state, &subscriptions, &authed_pubkey, resync_from).await;
-                        if frames.len() > RESYNC_MAX_FRAMES {
-                            tracing::warn!(remote = %addr, client = %client_ip, frames = frames.len(), "Resync too large; closing");
-                            close_too_slow(&mut sender).await;
-                            break;
-                        }
-                        let mut failed = false;
-                        for frame in frames {
-                            if send_text(&mut sender, &mut sent, frame).await.is_err() {
-                                failed = true;
+                        match handler::resync_into(
+                            &state,
+                            &subscriptions,
+                            &authed_pubkey,
+                            resync_from,
+                            RESYNC_MAX_FRAMES,
+                            &mut out,
+                        )
+                        .await
+                        {
+                            Ok(Resync::Done(_)) => {}
+                            Ok(Resync::TooLarge) => {
+                                tracing::warn!(remote = %addr, client = %client_ip, "Resync too large; closing");
+                                out.close_too_slow().await;
                                 break;
                             }
-                            events_sent += 1;
-                        }
-                        if failed {
-                            break;
+                            Err(PeerGone) => break,
                         }
                     }
                     Err(broadcast::error::RecvError::Closed) => {
@@ -871,15 +1007,14 @@ pub async fn handle_connection(
         }
     }
 
-    state.active_connections.fetch_sub(1, Ordering::Relaxed);
-    if ip_cap > 0 {
-        let mut m = state.ip_conns.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(n) = m.get_mut(&client_ip) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                m.remove(&client_ip);
-            }
-        }
+    if *stopping.borrow() {
+        // 1012: Service Restart.
+        out.close(Some((1012, "relay restarting"))).await;
+        let goodbye = async { while let Some(Ok(_)) = receiver.next().await {} };
+        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_WAIT, goodbye).await;
+    }
+    if out.timed_out {
+        state.metrics.send_timeouts.fetch_add(1, Ordering::Relaxed);
     }
     // The gate fields appear only when the gate decided something for this
     // connection, so an ordinary disconnect stays one short line.
@@ -889,13 +1024,16 @@ pub async fn handle_connection(
         authed = authed_pubkey.is_some(),
         duration_secs = connected_at.elapsed().as_secs(),
         events_received,
-        events_sent,
-        bytes_sent = sent.total(),
+        events_sent = out.events_sent,
+        bytes_sent = out.sent.total(),
+        stopped_reading = out.timed_out.then_some(true),
         wrap_reqs_would_deny = gates.wrap_reqs_would_deny.nonzero(),
         live_wraps_would_deny = (gates.live_wraps_would_deny > 0).then_some(gates.live_wraps_would_deny),
         wrap_intake_would_refuse = gates.wrap_intake_would_refuse.nonzero(),
         wrap_intake_refused = gates.wrap_intake_refused.nonzero(),
         blocked_kind_refused = gates.blocked_kind_refused.nonzero(),
+        pubkey_rate_limited = gates.pubkey_rate_limited.nonzero(),
+        subscription_refused = gates.subscription_refused.nonzero(),
         "Client disconnected"
     );
 }

@@ -2,6 +2,7 @@ import { useEffect, useCallback, useMemo, useState } from "react";
 import { SlidersHorizontal, X } from "lucide-react";
 import { useAppSelector, useAppDispatch } from "@/store/hooks";
 import { usePlaybackBarSpacing } from "@/hooks/usePlaybackBarSpacing";
+import { useRetainedState } from "@/hooks/useRetainedState";
 import {
   addTracks,
   addAlbums,
@@ -24,8 +25,11 @@ import { TrackCard } from "../TrackCard";
 import { AlbumCard } from "../AlbumCard";
 import { mixExplore } from "../exploreMix";
 import { FacetChip, FacetList, FacetRow } from "../Facets";
+import { SectionHeader } from "@/features/discover/components/SectionHeader";
+import { sortDisclosure } from "@/features/discover/ranking";
 import { useScenes } from "@/features/discover/useScenes";
 import { matchesScene, sceneBySlug, sceneChips } from "@/features/discover/taxonomy";
+import type { MusicTrack } from "@/types/music";
 
 type ExploreShow = "all" | "projects" | "tracks";
 
@@ -42,6 +46,7 @@ const SORT_OPTIONS: { value: "trending" | "recent" | "plays"; label: string }[] 
 ];
 
 const GRID = "grid grid-cols-[repeat(auto-fill,minmax(164px,1fr))] gap-x-5 gap-y-8";
+const NONE: string[] = [];
 
 /**
  * Explore is a wall of covers: projects and loose tracks together, newest
@@ -58,6 +63,9 @@ export function ExploreMusic() {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const scenes = useScenes();
   const activeScene = explore.activeScene ? (sceneBySlug(scenes, explore.activeScene) ?? null) : null;
+  // The server ends a short trending list with the newest tracks. Kept as long
+  // as the results in the store, so they are never shown as trending.
+  const [onlyNew, setOnlyNew] = useRetainedState("explore:only-new", NONE);
 
   // Load genres and popular tags on mount
   useEffect(() => {
@@ -80,8 +88,10 @@ export function ExploreMusic() {
         });
         const rawEvents = res.data.tracks;
         const parsed = rawEvents.map((evt: any) => parseTrackEvent(evt));
+        const ids = parsed.map((t) => t.addressableId);
         dispatch(addTracks(parsed));
-        dispatch(setExploreResults(parsed.map((t) => t.addressableId)));
+        dispatch(setExploreResults(ids));
+        setOnlyNew(sort === "trending" ? ids.slice(res.data.engaged ?? ids.length) : NONE);
         // Process through pipeline for proper dedup, deletion checks, and IndexedDB persistence
         for (const evt of rawEvents) {
           processIncomingEvent(evt, "browse").catch(() => {});
@@ -116,7 +126,7 @@ export function ExploreMusic() {
         dispatch(setExploreResults([]));
       }
     },
-    [dispatch],
+    [dispatch, setOnlyNew],
   );
 
   const loadAlbums = useCallback(
@@ -175,6 +185,8 @@ export function ExploreMusic() {
     () => explore.browseAlbumResults.map((id) => albums[id]).filter(Boolean).filter(inScene),
     [explore.browseAlbumResults, albums, inScene],
   );
+  const newTracks = browseTracks.filter((t) => onlyNew.includes(t.addressableId));
+  const rankedTracks = browseTracks.filter((t) => !onlyNew.includes(t.addressableId));
   // Only scenes with something behind them in what Explore knows about.
   const sceneOptions = useMemo(
     () =>
@@ -198,6 +210,19 @@ export function ExploreMusic() {
   const count =
     show === "all" ? mixed.length : show === "projects" ? browseAlbumList.length : browseTracks.length;
   const noun = show === "projects" ? "projects" : show === "tracks" ? "tracks" : "releases";
+
+  const trackWall = (list: MusicTrack[]) => (
+    <div className={GRID}>
+      {list.map((track) => (
+        <TrackCard
+          key={track.addressableId}
+          track={track}
+          queueTracks={browseTracks.map((t) => t.addressableId)}
+          queueIndex={browseTracks.indexOf(track)}
+        />
+      ))}
+    </div>
+  );
 
   return (
     <div className={`flex-1 overflow-y-auto px-8 py-7 ${scrollPaddingClass}`}>
@@ -383,15 +408,18 @@ export function ExploreMusic() {
           ))}
         </div>
       ) : (
-        <div className={GRID}>
-          {browseTracks.map((track, i) => (
-            <TrackCard
-              key={track.addressableId}
-              track={track}
-              queueTracks={browseTracks.map((t) => t.addressableId)}
-              queueIndex={i}
-            />
-          ))}
+        <div className="space-y-9">
+          {rankedTracks.length > 0 && trackWall(rankedTracks)}
+          {newTracks.length > 0 && (
+            <section>
+              <SectionHeader
+                title="Recent"
+                // Trending was asked for: say so when there is none.
+                disclosure={onlyNew.length === browseTrackIds.length ? sortDisclosure("trending", "recent") : null}
+              />
+              {trackWall(newTracks)}
+            </section>
+          )}
         </div>
       )}
     </div>

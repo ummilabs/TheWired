@@ -29,6 +29,21 @@ export function mixExplore(albums: MusicAlbum[], tracks: MusicTrack[]): ExploreI
 }
 
 /**
+ * A shelf of what trends. The server ranks projects and tracks apart, so the
+ * two lists take turns, each in its own order. A release shows once here too.
+ */
+export function mixRanked(albums: MusicAlbum[], tracks: MusicTrack[]): ExploreItem[] {
+  const shownProjects = new Set(albums.map((a) => a.addressableId));
+  const loose = tracks.filter((t) => !t.albumRef || !shownProjects.has(t.albumRef));
+  const items: ExploreItem[] = [];
+  for (let i = 0; i < Math.max(albums.length, loose.length); i++) {
+    if (albums[i]) items.push({ kind: "project", id: albums[i].addressableId, album: albums[i] });
+    if (loose[i]) items.push({ kind: "track", id: loose[i].addressableId, track: loose[i] });
+  }
+  return items;
+}
+
+/**
  * Music home's collection wall: the viewer's projects and loose tracks, each
  * release once.
  *

@@ -60,6 +60,11 @@ export const config = {
   allowedOrigins: (process.env.ALLOWED_ORIGINS ?? "").split(",").filter(Boolean),
   port: parseInt(process.env.PORT ?? "3002", 10),
   databaseUrl: process.env.DATABASE_URL ?? "postgres://thewired:thewired@localhost:5432/thewired",
+  /** Most connections the main Postgres pool opens. */
+  dbPoolMax: Math.max(1, nonNegativeInt(process.env.DB_POOL_MAX, 20)),
+  /** Longest one statement may run on the main pool, in ms (0 = no limit).
+   *  Migrations use a connection of their own without this limit. */
+  dbStatementTimeoutMs: nonNegativeInt(process.env.DB_STATEMENT_TIMEOUT_MS, 300_000),
   redisUrl: process.env.REDIS_URL ?? "redis://localhost:6380",
   meilisearchUrl: process.env.MEILISEARCH_URL ?? "http://localhost:7700",
   meilisearchKey: process.env.MEILISEARCH_KEY ?? "thewired_dev_key",
@@ -149,6 +154,10 @@ export const config = {
   /** DNS zone under which each user's relay gets a stable subdomain
    *  (`<id>.relay.thewired.app`). Must live inside CLOUDFLARE_ZONE_ID. */
   tunnelHostnameZone: process.env.TUNNEL_HOSTNAME_ZONE ?? "relay.thewired.app",
+  /** How many people may have such a tunnel; whoever has one keeps it. Each
+   *  takes one of the zone's DNS records and one of the account's tunnels, and
+   *  Cloudflare limits both. 0 = no new ones. */
+  maxRelayTunnels: nonNegativeInt(process.env.MAX_RELAY_TUNNELS, 100),
   /** HMAC secret for minting/verifying media capability tokens (private-track
    *  playback via `?tk=`). Required in production — minting throws if empty and
    *  NODE_ENV=production; a deterministic dev fallback is used otherwise. */

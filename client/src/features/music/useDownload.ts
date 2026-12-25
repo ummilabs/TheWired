@@ -2,7 +2,7 @@ import { useState, useCallback, useEffect } from "react";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
 import { addDownloadedTrack, removeDownloadedTrack } from "@/store/slices/musicSlice";
 import { cacheAudio, removeCachedAudio, getAllCachedIds } from "@/lib/db/audioCache";
-import { selectAudioSource } from "./trackParser";
+import { fetchAudioFile } from "./audioAddress";
 import type { MusicTrack } from "@/types/music";
 
 /**
@@ -28,22 +28,12 @@ export function useDownload() {
 
   const downloadTrack = useCallback(
     async (track: MusicTrack) => {
-      const url = selectAudioSource(track.variants);
-      if (!url || downloading) return;
+      if (downloading) return;
 
       setDownloading(track.addressableId);
       setError(null);
       try {
-        const res = await fetch(url);
-        if (!res.ok) {
-          setError(`Download failed (${res.status})`);
-          return;
-        }
-        const blob = await res.blob();
-        if (blob.size === 0) {
-          setError("Downloaded file is empty");
-          return;
-        }
+        const blob = await fetchAudioFile(track);
         const mimeType = track.variants[0]?.mimeType ?? "audio/mpeg";
         await cacheAudio(track.addressableId, blob, mimeType);
         dispatch(addDownloadedTrack(track.addressableId));

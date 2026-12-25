@@ -13,6 +13,8 @@ interface SpacePickerModalProps {
   title?: string;
   /** Only show channels of these types. Shows all non-admin channels if omitted. */
   channelTypes?: SpaceChannelType[];
+  /** Why a space can't be chosen, shown on its row; null when it can. */
+  blockedReason?: (space: Space) => string | null;
 }
 
 function getChannelIcon(type: SpaceChannelType) {
@@ -27,15 +29,18 @@ function getChannelIcon(type: SpaceChannelType) {
 
 function SpaceRow({
   space,
+  blocked,
   onSelect,
 }: {
   space: Space;
+  blocked?: string | null;
   onSelect: (space: Space) => void;
 }) {
   return (
     <button
       onClick={() => onSelect(space)}
-      className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-surface"
+      disabled={!!blocked}
+      className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
     >
       {space.picture ? (
         <img
@@ -51,10 +56,10 @@ function SpaceRow({
       <div className="min-w-0 flex-1 text-left">
         <p className="truncate text-sm text-heading">{space.name}</p>
         <p className="truncate text-xs text-muted">
-          {space.memberPubkeys.length} member{space.memberPubkeys.length !== 1 ? "s" : ""}
+          {blocked ?? `${space.memberPubkeys.length} member${space.memberPubkeys.length !== 1 ? "s" : ""}`}
         </p>
       </div>
-      <Share size={14} className="shrink-0 text-muted" />
+      {!blocked && <Share size={14} className="shrink-0 text-muted" />}
     </button>
   );
 }
@@ -89,12 +94,14 @@ function SpacePickerModalInner({
   onSelect,
   title = "Share to Space",
   channelTypes,
+  blockedReason,
 }: SpacePickerModalProps) {
   const spaces = useAppSelector((s) => s.spaces.list);
   const allChannels = useAppSelector((s) => s.spaces.channels);
   const pubkey = useAppSelector((s) => s.identity.pubkey);
   const [searchQuery, setSearchQuery] = useState("");
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [selectedSpace, setSelectedSpace] = useState<Space | null>(null);
 
   // Only show read-write spaces the user can post to
@@ -123,14 +130,15 @@ function SpacePickerModalInner({
   const handleChannelSelect = async (channel: SpaceChannel) => {
     if (sending || !selectedSpace) return;
     setSending(true);
+    setError(null);
     try {
       await onSelect(selectedSpace, channel);
+      setSelectedSpace(null);
       onClose();
-    } catch {
-      // Let caller handle errors
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't share it.");
     } finally {
       setSending(false);
-      setSelectedSpace(null);
     }
   };
 
@@ -143,6 +151,7 @@ function SpacePickerModalInner({
   const handleBack = () => {
     setSelectedSpace(null);
     setSearchQuery("");
+    setError(null);
   };
 
   return (
@@ -179,6 +188,7 @@ function SpacePickerModalInner({
             Sharing...
           </div>
         )}
+        {error && <p role="alert" className="mb-2 text-xs text-red-400">{error}</p>}
 
         {selectedSpace ? (
           /* Step 2: Channel selection */
@@ -232,6 +242,7 @@ function SpacePickerModalInner({
                   <SpaceRow
                     key={space.id}
                     space={space}
+                    blocked={blockedReason?.(space)}
                     onSelect={handleSpaceClick}
                   />
                 ))

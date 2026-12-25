@@ -1,27 +1,27 @@
 import type { Kind0Profile } from "../../types/profile";
 import { getDB } from "./database";
 
-const PROFILE_TTL = 24 * 60 * 60 * 1000; // 24 hours
+/** An older row is never served (`getProfile`), so the upkeep removes it. */
+export const PROFILE_TTL = 24 * 60 * 60 * 1000; // 24 hours
 
 export async function putProfile(
   pubkey: string,
   profile: Kind0Profile,
 ): Promise<void> {
   const db = await getDB();
-
-  // Freshness guard: skip write if incoming is older than existing
-  if (profile.created_at) {
-    const existing = await db.get("profiles", pubkey);
-    if (existing?.created_at && profile.created_at < existing.created_at) {
-      return;
-    }
-  }
-
-  await db.put("profiles", {
-    pubkey,
-    ...profile,
-    _cachedAt: Date.now(),
-  });
+  // Freshness guard: skip the write if the stored version is newer. Read and
+  // write are one transaction, because two relays often answer with two
+  // versions at once: with two transactions the older one passed the check
+  // too, and could be written last.
+  const tx = db.transaction("profiles", "readwrite");
+  const existing = await tx.store.get(pubkey);
+  const isOlder = profile.created_at && existing?.created_at && profile.created_at < existing.created_at;
+  await Promise.all([
+    // `pubkey` after the profile: a profile keeps fields we don't know, and one
+    // named `pubkey` would file it under somebody else's key.
+    isOlder ? undefined : tx.store.put({ ...profile, pubkey, _cachedAt: Date.now() }),
+    tx.done,
+  ]);
 }
 
 export async function getProfile(
@@ -40,23 +40,4 @@ export async function getProfile(
   // model (lud06, custom keys) round-trip through IDB and survive a republish.
   const { _cachedAt, pubkey: _pk, ...profile } = stored;
   return profile;
-}
-
-export async function deleteExpiredProfiles(): Promise<number> {
-  const db = await getDB();
-  const tx = db.transaction("profiles", "readwrite");
-  const now = Date.now();
-  let deleted = 0;
-
-  let cursor = await tx.store.index("by_cached_at").openCursor();
-  while (cursor) {
-    if (now - cursor.value._cachedAt > PROFILE_TTL) {
-      await cursor.delete();
-      deleted++;
-    }
-    cursor = await cursor.continue();
-  }
-
-  await tx.done;
-  return deleted;
 }

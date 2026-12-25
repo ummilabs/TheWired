@@ -3,7 +3,7 @@ import type { AIModelInfo, AIProviderConfig } from "@/types/ai";
 import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
 import { getPreset } from "../providerCatalog";
-import { describeError, contentToText } from "../providerUtil";
+import { describeError, contentToText, requestJSON, toolArguments } from "../providerUtil";
 import type {
   ChatChunk,
   ChatOptions,
@@ -17,6 +17,18 @@ const ANTHROPIC_VERSION = "2023-06-01";
 // 4096 truncated long answers/articles (publish_article allows a 20k-char body).
 // 8192 is broadly supported and covers our artifact/article sizes.
 const DEFAULT_MAX_TOKENS = 8192;
+
+/**
+ * The models that take a temperature, from 0 to 1, while thinking is off (it is
+ * never turned on here). Every other current model answers a request that
+ * carries one with an error, so a model that isn't on this list is sent none.
+ * https://platform.claude.com/docs/en/build-with-claude/thinking/reference/configuration#sampling-parameters
+ */
+const TAKES_TEMPERATURE = /^claude-(opus-4-[56]|sonnet-4-6|haiku-4-5)(-\d{8})?$/;
+
+function temperatureFor(model: string, wanted: number | undefined): { temperature?: number } {
+  return wanted != null && TAKES_TEMPERATURE.test(model) ? { temperature: Math.min(wanted, 1) } : {};
+}
 
 /**
  * Anthropic Messages API adapter. Different envelope from OpenAI: a top-level
@@ -49,14 +61,14 @@ export function makeAnthropicProvider(
       res = await engineFetch(`${base}/messages`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({
+        body: requestJSON({
           model: opts.model,
           max_tokens: DEFAULT_MAX_TOKENS,
           stream: true,
           ...(system ? { system } : {}),
           messages: msgs,
           ...(opts.tools?.length ? { tools: toAnthropicTools(opts.tools) } : {}),
-          ...(opts.temperature != null ? { temperature: opts.temperature } : {}),
+          ...temperatureFor(opts.model, opts.temperature),
         }),
         signal: opts.signal,
       });
@@ -213,13 +225,12 @@ function splitSystem(
       const text = contentToText(m.content);
       if (text) blocks.push({ type: "text", text });
       for (const tc of m.toolCalls) {
-        let input: unknown = {};
-        try {
-          input = tc.arguments ? JSON.parse(tc.arguments) : {};
-        } catch {
-          input = {};
-        }
-        blocks.push({ type: "tool_use", id: tc.id, name: tc.name, input });
+        blocks.push({
+          type: "tool_use",
+          id: tc.id,
+          name: tc.name,
+          input: toolArguments(tc.arguments) ?? {},
+        });
       }
       msgs.push({ role: "assistant", content: blocks });
       continue;

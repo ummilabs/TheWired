@@ -18,7 +18,7 @@ export function LongFormView() {
   const navigate = useNavigate();
   const activeSpaceId = useAppSelector((s) => s.spaces.activeSpaceId);
   const isFriendsFeed = activeSpaceId === FRIENDS_FEED_ID;
-  // The Feed gets mute/hidden/word filtering; spaces keep the plain selector.
+  // The Feed also leaves out accounts hidden on this device.
   const articleEvents = useAppSelector(
     isFriendsFeed ? selectFriendsFeedArticles : selectSpaceArticles,
   );
@@ -32,12 +32,15 @@ export function LongFormView() {
   );
   const { meta, refresh, loadMore } = useFeedPagination("articles");
 
-  const articles = useMemo(
-    () =>
-      articleEvents
-        .map(parseLongFormEvent)
-        .sort((a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0)),
-    [articleEvents],
+  const articles = useMemo(() => articleEvents.map(parseLongFormEvent), [articleEvents]);
+
+  const loadMoreButton = (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={loadMore}
+      error={meta.loadMoreError}
+    />
   );
 
   if (activeArticle) {
@@ -85,8 +88,9 @@ export function LongFormView() {
       />
       <div className="flex-1 overflow-y-auto p-4">
         {articles.length === 0 ? (
-          <div className="flex h-full items-center justify-center">
+          <div className="flex h-full flex-col items-center justify-center">
             <p className="text-sm text-muted">No articles yet</p>
+            {meta.hasMore && !meta.isRefreshing && loadMoreButton}
           </div>
         ) : (
           <div className="space-y-3">
@@ -97,12 +101,7 @@ export function LongFormView() {
                 onClick={() => setActiveArticle(article)}
               />
             ))}
-            <LoadMoreButton
-              isLoading={meta.isLoadingMore}
-              hasMore={meta.hasMore}
-              onLoadMore={loadMore}
-              error={meta.loadMoreError}
-            />
+            {loadMoreButton}
           </div>
         )}
       </div>

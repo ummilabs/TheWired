@@ -7,6 +7,8 @@ import { signingQueue } from "@/lib/nostr/signingQueue";
 import { isOwnApiUrl } from "./apiBase";
 import { WIRED_CLIENT_HEADER, wiredClientHeaderValue } from "./clientIdentity";
 
+export { getSigner };
+
 /** A request body the NIP-98 `payload` tag can bind: the exact bytes that go
  *  on the wire. FormData is deliberately absent — the browser serializes it
  *  (boundary included) only inside fetch, so its hash cannot be known here;
@@ -26,7 +28,7 @@ export interface AuthSignerOptions {
 
 /** Run a signer call: an explicit (local) signer directly, the account signer
  *  through the signing queue. */
-export async function withAuthSigner<T>(
+async function withAuthSigner<T>(
   opts: AuthSignerOptions | undefined,
   fn: (signer: EventSigner) => Promise<T>,
 ): Promise<T> {

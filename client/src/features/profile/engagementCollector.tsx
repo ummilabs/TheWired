@@ -156,6 +156,7 @@ export class EngagementWindow {
     subId = subscriptionManager.subscribe({
       filters: ENGAGEMENT_KINDS.map((kind) => ({ kinds: [kind], "#e": fresh })),
       relayUrls: this.relayUrls,
+      priority: "lookup",
       onEOSE: finish,
     });
     if (finished) subscriptionManager.close(subId);
