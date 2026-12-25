@@ -1,4 +1,4 @@
-import { eq, desc, asc, and, sql, inArray } from "drizzle-orm";
+import { eq, desc, asc, and, sql, inArray, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { listingRequests, spaceCategories, scenes } from "../db/schema/discovery.js";
@@ -81,6 +81,8 @@ export const discoveryService = {
     /** One tag, or a comma-separated OR-list — a scene spans several tags. */
     tag?: string;
     sort?: "trending" | "newest" | "popular";
+    /** What `trending` looks at before the score. */
+    by?: "zaps" | "activity";
     search?: string;
     limit?: number;
     offset?: number;
@@ -122,17 +124,24 @@ export const discoveryService = {
       );
     }
 
-    let orderBy;
+    // The app puts the pages it has in the same order again (`rankSpaces`), so a
+    // later page must not hold what belongs above an earlier one.
+    let order: SQL[];
     switch (opts.sort) {
       case "trending":
-        orderBy = desc(spaces.discoveryScore);
+        order = [desc(spaces.discoveryScore)];
+        if (opts.by === "zaps") order.unshift(desc(spaces.zapCount24h), desc(spaces.zapSats24h));
+        if (opts.by === "activity") {
+          order.unshift(desc(sql`${spaces.activeMembers24h} * 5 + ${spaces.messagesLast24h}`));
+        }
         break;
       case "newest":
-        orderBy = desc(spaces.createdAt);
+        // New here, that is: a space can be old when it gets listed.
+        order = [desc(sql`COALESCE(EXTRACT(EPOCH FROM ${spaces.listedAt}) * 1000, ${spaces.createdAt})`)];
         break;
       case "popular":
       default:
-        orderBy = desc(spaces.memberCount);
+        order = [];
         break;
     }
 
@@ -141,7 +150,7 @@ export const discoveryService = {
       .from(spaces)
       .where(and(...conditions))
       // Pages of equal spaces must not overlap.
-      .orderBy(orderBy, asc(spaces.id))
+      .orderBy(...order, desc(spaces.memberCount), asc(spaces.id))
       .limit(limit)
       .offset(offset);
 

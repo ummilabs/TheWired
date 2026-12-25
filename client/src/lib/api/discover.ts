@@ -211,6 +211,9 @@ export interface DiscoverSpacesQuery {
    *  scene span several tags server-side. Max 500 chars server-side. */
   tag?: string[];
   sort?: DiscoverSort;
+  /** With `trending`: what counts before the score. An older server does not
+   *  know it and goes by the score alone. */
+  by?: "zaps" | "activity";
   search?: string;
   limit?: number;
   offset?: number;
@@ -223,6 +226,7 @@ export async function discoverSpaces(
   if (opts.category) params.set("category", opts.category);
   if (opts.tag?.length) params.set("tag", opts.tag.join(","));
   if (opts.sort) params.set("sort", opts.sort);
+  if (opts.by) params.set("by", opts.by);
   if (opts.search) params.set("search", opts.search);
   if (opts.limit) params.set("limit", String(opts.limit));
   if (opts.offset) params.set("offset", String(opts.offset));

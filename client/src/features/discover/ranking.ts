@@ -12,7 +12,7 @@
 // Pure and time-injectable (`nowMs`) so ordering and labels are testable
 // without freezing the clock.
 
-import type { DiscoverSpace } from "@/lib/api/discover";
+import type { DiscoverSpace, DiscoverSpacesQuery } from "@/lib/api/discover";
 import { releasedAt } from "@/features/music/releasedAt";
 
 const DAY_MS = 86_400_000;
@@ -24,13 +24,13 @@ const DAY_S = 86_400;
  *  sats: one deep pocket is one person. */
 export type SpaceRankMode = "zapped" | "active" | "new" | "big";
 
-/** The `sort` the backend understands for each mode. The backend does the real
- *  ordering; rankSpaces only stabilises it client-side. */
-export const SPACE_SORT_FOR_MODE: Record<SpaceRankMode, "trending" | "newest" | "popular"> = {
-  zapped: "trending",
-  active: "trending",
-  new: "newest",
-  big: "popular",
+/** What the backend is asked for in each mode. The backend does the real
+ *  ordering, page by page; rankSpaces only stabilises it client-side. */
+export const SPACE_SORT_FOR_MODE: Record<SpaceRankMode, Pick<DiscoverSpacesQuery, "sort" | "by">> = {
+  zapped: { sort: "trending", by: "zaps" },
+  active: { sort: "trending", by: "activity" },
+  new: { sort: "newest" },
+  big: { sort: "popular" },
 };
 
 function activityScore(space: DiscoverSpace): number {

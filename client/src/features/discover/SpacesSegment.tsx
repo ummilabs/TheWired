@@ -97,7 +97,7 @@ export function SpacesSegment({
     setDirectoryError(null);
     setExhausted(false);
     return discoverSpaces({
-      sort: SPACE_SORT_FOR_MODE[sort],
+      ...SPACE_SORT_FOR_MODE[sort],
       category: category === "all" ? undefined : category,
       tag: sceneTags ?? undefined,
       search: debouncedSearch || undefined,
@@ -132,7 +132,7 @@ export function SpacesSegment({
     const seq = directorySeqRef.current;
     setPaging(true);
     discoverSpaces({
-      sort: SPACE_SORT_FOR_MODE[sort],
+      ...SPACE_SORT_FOR_MODE[sort],
       category: category === "all" ? undefined : category,
       tag: sceneTags ?? undefined,
       search: debouncedSearch || undefined,

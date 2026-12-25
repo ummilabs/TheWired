@@ -10,6 +10,8 @@ const spacesQuerySchema = z.object({
   /** One tag or a comma-separated OR-list (`tag=club,techno,rave`) — a scene spans several. */
   tag: z.string().max(500).optional(),
   sort: z.enum(["trending", "newest", "popular"]).optional(),
+  /** With `trending`: go by who zapped, or who took part, before the score. */
+  by: z.enum(["zaps", "activity"]).optional(),
   search: z.string().max(200).optional(),
   limit: limitParam(20, 100),
   offset: offsetParam,
@@ -48,6 +50,7 @@ export const discoveryRoutes: FastifyPluginAsync = async (server) => {
       category?: string;
       tag?: string;
       sort?: "trending" | "newest" | "popular";
+      by?: "zaps" | "activity";
       search?: string;
       limit?: string;
       offset?: string;
@@ -60,6 +63,7 @@ export const discoveryRoutes: FastifyPluginAsync = async (server) => {
       category: query.category,
       tag: query.tag,
       sort: query.sort,
+      by: query.by,
       search: query.search,
       limit: query.limit,
       offset: query.offset,

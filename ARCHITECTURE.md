@@ -1167,7 +1167,7 @@ A directory of public spaces, music, posts and people surfaced via `/discover`.
 
 **Endpoints:**
 ```
-GET    /discovery/spaces                  # Browse listed spaces (?category &tag &search &sort)
+GET    /discovery/spaces                  # Browse listed spaces (?category &tag &search &sort &by=zaps|activity)
 GET    /discovery/spaces/featured         # Editorial featured list
 GET    /discovery/categories              # Category list with space counts
 POST   /discovery/listing-requests        # Admin submits listing
