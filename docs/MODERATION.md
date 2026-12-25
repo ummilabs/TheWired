@@ -83,6 +83,7 @@ question, so a ban holds even while a membership row is still there.
 | A message that @mentions them | not served, no push | unchanged |
 | Relay join request (9021), being added (9000) | refused while banned | – |
 | Join, invite, own space list, member list, space API | refused or left out (banned); open again after a kick | reads open; anything that needs a permission is refused |
+| Whose public posts the space's feeds show (its members, its "feed sources") | left out, in a feed that is already open too. A banned person can't be made a source (409 `TARGET_BANNED`); a kick leaves a source one, since a source need not be a member | unchanged |
 | Voice token | refused | granted, listening only: no microphone, camera, screen or room data ("listen together") |
 | A voice room they are already in | taken out at once | loses the microphone, camera and screen at once |
 | Deleting others' messages (9005) | refused | refused |

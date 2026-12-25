@@ -10,7 +10,9 @@ import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, ZARA } from "../helpers/testUsers.js";
 import { db } from "../../src/db/connection.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
+import { bans } from "../../src/db/schema/moderation.js";
 import { spaceRoles } from "../../src/db/schema/permissions.js";
+import { spaces } from "../../src/db/schema/spaces.js";
 import { config } from "../../src/config.js";
 import {
   flushSpaceSignal,
@@ -425,5 +427,93 @@ describe("feed sources", () => {
     });
     expect(del.statusCode).toBe(200);
     expect(await whats()).toEqual([]);
+  });
+
+  describe("and a ban", () => {
+    const as = (who: { pubkey: string }) => ({ "x-auth-pubkey": who.pubkey });
+    const add = (...pubkeys: string[]) =>
+      server.inject({ method: "POST", url: url(), headers: as(LUNA), payload: { pubkeys } });
+    const ban = (pubkey: string, body: object = {}) =>
+      server.inject({
+        method: "POST",
+        url: `/spaces/${SPACE_ID}/moderation/bans`,
+        headers: as(LUNA),
+        payload: { pubkey, ...body },
+      });
+    const unban = (pubkey: string) =>
+      server.inject({ method: "DELETE", url: `/spaces/${SPACE_ID}/moderation/bans/${pubkey}`, headers: as(LUNA) });
+
+    /** Everywhere an app learns whose posts to show: the list, "my spaces", and the answer to a join. */
+    async function shown() {
+      const mine = await server.inject({ method: "GET", url: "/spaces/my-spaces", headers: as(LUNA) });
+      const join = await server.inject({ method: "POST", url: `/spaces/${SPACE_ID}/members/me`, headers: as(MARCUS) });
+      expect([mine.statusCode, join.statusCode]).toEqual([200, 200]);
+      return [await list(), mine.json().data[0].feedPubkeys, join.json().data.feedPubkeys].map((l) => [...l].sort());
+    }
+    const everywhere = (...pubkeys: string[]) => [pubkeys, pubkeys, pubkeys];
+
+    beforeEach(async () => {
+      await seedSpace();
+      await db.update(spaces).set({ mode: "read", listed: true }).where(eq(spaces.id, SPACE_ID));
+      expect((await add(SOURCE, OTHER)).statusCode).toBe(200);
+      await whats();
+      published = [];
+    });
+
+    it("leaves the person out of the feed until it is lifted", async () => {
+      expect(await shown()).toEqual(everywhere(SOURCE, OTHER));
+      expect((await ban(SOURCE)).statusCode).toBe(200);
+      expect(await shown()).toEqual(everywhere(OTHER));
+      expect((await unban(SOURCE)).statusCode).toBe(200);
+      expect(await shown()).toEqual(everywhere(SOURCE, OTHER));
+    });
+
+    it("for a time leaves them out for that time", async () => {
+      expect((await ban(SOURCE, { durationSeconds: 600 })).statusCode).toBe(200);
+      expect(await shown()).toEqual(everywhere(OTHER));
+      await db.update(bans).set({ expiresAt: Math.floor(Date.now() / 1000) - 1 }).where(eq(bans.pubkey, SOURCE));
+      expect(await shown()).toEqual(everywhere(SOURCE, OTHER));
+    });
+
+    it("in another space changes nothing here", async () => {
+      await seedSpace("admin-guard-other");
+      const other = await server.inject({
+        method: "POST",
+        url: "/spaces/admin-guard-other/moderation/bans",
+        headers: as(LUNA),
+        payload: { pubkey: SOURCE },
+      });
+      expect(other.statusCode).toBe(200);
+      expect(await list()).toEqual([SOURCE, OTHER]);
+    });
+
+    it("tells open apps that the feed changed, and only when it did", async () => {
+      await ban(SOURCE);
+      expect(await whats()).toEqual(["members", "moderation", "feed"]);
+      published = [];
+      await unban(SOURCE);
+      expect(await whats()).toEqual(["moderation", "feed"]);
+      published = [];
+      await ban(ZARA.pubkey);
+      expect(await whats()).toEqual(["members", "moderation"]);
+      published = [];
+      await unban(ZARA.pubkey);
+      expect(await whats()).toEqual(["moderation"]);
+    });
+
+    it("keeps them from being added, and says why", async () => {
+      await ban(ZARA.pubkey);
+      await whats();
+      published = [];
+      const res = await add(ZARA.pubkey);
+      expect([res.statusCode, res.json().code]).toEqual([409, "TARGET_BANNED"]);
+      expect(await list()).toEqual([SOURCE, OTHER]);
+      expect(await whats()).toEqual([]);
+      // Nor along with someone who may be: all of them or none.
+      expect((await add("c".repeat(64), ZARA.pubkey)).statusCode).toBe(409);
+      expect(await list()).toEqual([SOURCE, OTHER]);
+      await unban(ZARA.pubkey);
+      expect((await add(ZARA.pubkey)).statusCode).toBe(200);
+    });
   });
 });

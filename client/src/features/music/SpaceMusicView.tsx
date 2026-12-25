@@ -31,7 +31,7 @@ import {
 } from "./shelf";
 import type { TrackSortKey, AlbumSortKey, SortDir } from "@/types/music";
 import { EVENT_KINDS } from "@/types/nostr";
-import { parseChannelIdPart } from "@/features/spaces/spaceSelectors";
+import { parseChannelIdPart, selectActiveFeedAuthors } from "@/features/spaces/spaceSelectors";
 import { useFeedPagination } from "@/features/spaces/useFeedPagination";
 import { usePermissions } from "@/features/spaces/usePermissions";
 import { postingBlock } from "@/features/spaces/postingLimits";
@@ -77,6 +77,7 @@ export function SpaceMusicView() {
   const postEventIds = useAppSelector(
     (s) => (activeChannelId ? s.events.chatMessages[activeChannelId] : undefined) ?? EMPTY_IDS,
   );
+  const feedAuthors = useAppSelector(selectActiveFeedAuthors);
   const deletedMessageIds = useAppSelector((s) => s.events.deletedMessageIds);
   const feedEvents = useEventsByIds(feedEventIds);
   const postEvents = useEventsByIds(postEventIds);
@@ -105,6 +106,7 @@ export function SpaceMusicView() {
     const feedTracks = [];
     const feedAlbums = [];
     for (const event of feedEvents) {
+      if (feedAuthors && !feedAuthors.has(event.pubkey)) continue;
       const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
       if (event.kind === EVENT_KINDS.MUSIC_TRACK) {
         const t = tracks[`31683:${event.pubkey}:${dTag}`];
@@ -131,7 +133,7 @@ export function SpaceMusicView() {
         spaceId: activeSpace?.id,
       }),
     );
-  }, [feedEvents, postEvents, deletedMessageIds, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
+  }, [feedEvents, feedAuthors, postEvents, deletedMessageIds, tracks, albums, mutedSet, activeSpace?.id, activeChannelIdPart]);
 
   // Posted refs the catalog hasn't seen: ask the host relay once per ref.
   const requestedRefs = useRef(new Set<string>());
