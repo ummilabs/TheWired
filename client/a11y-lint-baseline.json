@@ -49,9 +49,6 @@
     "src/features/chat/ChatReply.tsx": {
       "wired-a11y/icon-button-has-name": 1
     },
-    "src/features/chat/ChatView.tsx": {
-      "wired-a11y/icon-button-has-name": 1
-    },
     "src/features/dm/DMConversation.tsx": {
       "wired-a11y/icon-button-has-name": 3
     },

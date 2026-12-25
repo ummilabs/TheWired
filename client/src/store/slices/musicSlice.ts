@@ -25,6 +25,7 @@ import {
   type MusicLibraryRecord,
 } from "@ishtarservices/core";
 import type { MusicLibraryShardWire } from "@ishtarservices/shared-types";
+import { recordOf } from "../recordOf";
 import type { MusicTrack, MusicAlbum, MusicPlaylist, MusicView, RepeatMode, MusicAnnotation, MusicRevision, TrackInsights, MusicProposal, SavedAlbumVersion, TrackSortKey, AlbumSortKey, SortDir, PlaybackError } from "../../types/music";
 
 /** The requester's record of one listen request they sent. */
@@ -190,16 +191,16 @@ const initialState: MusicState = {
   tracks: {},
   albums: {},
   playlists: {},
-  annotations: {},
+  annotations: recordOf(),
   revisions: {},
   insights: {},
   proposals: {},
   savedVersions: {},
-  tracksByArtist: {},
-  tracksByArtistName: {},
+  tracksByArtist: recordOf(),
+  tracksByArtistName: recordOf(),
   tracksByAlbum: {},
-  albumsByArtist: {},
-  albumsByArtistName: {},
+  albumsByArtist: recordOf(),
+  albumsByArtistName: recordOf(),
 
   library: {
     savedTrackIds: [],
@@ -343,6 +344,13 @@ function isSupersededByStub(state: MusicState, item: { addressableId: string; cr
 
 function pushUnique(arr: string[], id: string) {
   if (!arr.includes(id)) arr.push(id);
+}
+
+/** Releases to file under one artist or album. */
+export interface ReleaseIndexEntry {
+  index: "tracksByArtist" | "tracksByArtistName" | "tracksByAlbum" | "albumsByArtist" | "albumsByArtistName";
+  key: string;
+  ids: string[];
 }
 
 export const musicSlice = createSlice({
@@ -628,6 +636,12 @@ export const musicSlice = createSlice({
       const { normalizedName, addressableId } = action.payload;
       if (!state.albumsByArtistName[normalizedName]) state.albumsByArtistName[normalizedName] = [];
       pushUnique(state.albumsByArtistName[normalizedName], addressableId);
+    },
+    /** Many entries of these indices at once: each action copies a whole index. */
+    indexReleases(state, action: PayloadAction<ReleaseIndexEntry[]>) {
+      for (const { index, key, ids } of action.payload) {
+        state[index][key] = [...new Set([...(state[index][key] ?? []), ...ids])];
+      }
     },
 
     // ── Library ─────────────────────────────────────────────
@@ -1248,6 +1262,7 @@ export const {
   indexTrackByAlbum,
   indexTrackByArtistName,
   indexAlbumByArtist,
+  indexReleases,
   indexAlbumByArtistName,
   addSavedTrack,
   removeSavedTrack,

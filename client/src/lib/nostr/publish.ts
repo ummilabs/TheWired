@@ -144,8 +144,9 @@ export async function publishSigned(
     });
   }
 
-  // Persist to IndexedDB so events survive page refresh
-  await putEvent(signed);
+  // Persist to IndexedDB so events survive page refresh. It is out by now, so
+  // a full disk must not make it look unsent: it would be sent a second time.
+  await putEvent(signed).catch(() => {});
 
   // Process locally so the event appears in Redux immediately
   // (dedup will prevent double-processing when it bounces back from relays)
@@ -161,11 +162,12 @@ export async function signAndSaveLocally(
 ): Promise<NostrEvent> {
   const signed = await signWith(unsigned, opts);
 
+  // Track as a local-only event. Before the event itself, so there is never a
+  // moment when the cache upkeep could take it for one that relays have too.
+  await addLocalEventId(signed.id);
+
   // Persist to IndexedDB
   await putEvent(signed);
-
-  // Track as a local-only event
-  await addLocalEventId(signed.id);
 
   // Process through the pipeline so it shows up in Redux immediately
   processIncomingEvent(signed, "local");

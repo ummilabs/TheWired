@@ -22,9 +22,8 @@ const fixture = vi.hoisted(() => {
   }
   const state = {
     messages: [] as View[],
-    pending: [] as { tempId: string; content: string; status: "pending" | "confirmed" | "failed" }[],
+    pending: [] as { tempId: string; content: string; conversation: string }[],
     explodeId: null as string | null,
-    retry: vi.fn(),
     make(n: number, createdAt = 1_700_000_000 + n): View {
       const event: NostrEvent = {
         id: `msg-${n}`,
@@ -46,6 +45,7 @@ const fixture = vi.hoisted(() => {
 
 vi.mock("../useChat", () => ({
   useChat: () => ({
+    conversation: `chat:${CHANNEL}`,
     messages: fixture.messages,
     pendingMessages: fixture.pending,
     replyTo: null,
@@ -53,7 +53,6 @@ vi.mock("../useChat", () => ({
     sendMessage: () => {},
     sendPoll: () => {},
     relayTargets: [],
-    retryMessage: fixture.retry,
     editingMessage: null,
     setEditingMessage: () => {},
     deleteMessageForMe: () => {},
@@ -151,7 +150,6 @@ beforeEach(() => {
   fixture.messages = [];
   fixture.pending = [];
   fixture.explodeId = null;
-  fixture.retry.mockReset();
 });
 
 afterEach(() => {
@@ -307,7 +305,7 @@ describe("ChatView (virtualized)", () => {
       const { container, refresh } = renderChat();
       await virtualListSettled();
       scrollUp(container);
-      fixture.pending = [{ tempId: "temp_1", content: "sending this", status: "pending" }];
+      fixture.pending = [{ tempId: "temp_1", content: "sending this", conversation: `chat:${CHANNEL}` }];
       refresh();
       expect(screen.getByTitle("Scroll to bottom")).not.toHaveTextContent("New messages");
     });
@@ -324,16 +322,14 @@ describe("ChatView (virtualized)", () => {
     });
   });
 
-  it("renders a message still sending after the confirmed ones, with retry when it failed", async () => {
+  it("renders a message still sending after the confirmed ones", async () => {
     fixture.fill(3);
-    fixture.pending = [{ tempId: "temp_1", content: "did not send", status: "failed" }];
+    fixture.pending = [{ tempId: "temp_1", content: "on its way", conversation: `chat:${CHANNEL}` }];
     const { container } = renderChat();
     await virtualListSettled();
-    const pending = screen.getByText("did not send");
+    const pending = screen.getByText("on its way");
     const lastConfirmed = container.querySelector('[data-event-id="msg-2"]')!;
     expect(lastConfirmed.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    fireEvent.click(pending.closest(".opacity-60")!.querySelector("button")!);
-    expect(fixture.retry).toHaveBeenCalledWith("temp_1");
   });
 
   it("a throwing message shows its inline fallback and leaves its neighbours mounted", async () => {

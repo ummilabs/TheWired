@@ -222,10 +222,8 @@ function AutoUpdateGate({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   useZoomShortcuts();
-  // Desktop: the native close handler only knows the "keep running in the
-  // background" setting, and whether a call is live, once it has been told.
   useEffect(() => {
-    if (isTauri) void import("../features/settings/backgroundStartup").then((m) => m.startBackgroundMode());
+    void import("./afterStart").then((m) => m.afterStart());
   }, []);
   return (
     <ThemeProvider>
