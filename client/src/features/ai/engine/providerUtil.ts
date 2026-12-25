@@ -25,6 +25,19 @@ export function toolArguments(json: string): Record<string, unknown> | null {
   }
 }
 
+const HALF_AN_EMOJI = /[\u{D800}-\u{DFFF}]/gu;
+
+/**
+ * The JSON of a request. The assistant cuts texts to length, now and then
+ * through the middle of an emoji, and a strict reader refuses the whole request
+ * over the half that is left.
+ */
+export function requestJSON(value: unknown): string {
+  return JSON.stringify(value, (_key, v: unknown) =>
+    typeof v === "string" ? v.replace(HALF_AN_EMOJI, "\u{FFFD}") : v,
+  );
+}
+
 /** Flatten an EngineChatMessage's content (a string, or content parts) to text. */
 export function contentToText(
   content: string | { type: string; text?: string }[],

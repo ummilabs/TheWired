@@ -6,8 +6,9 @@
 //! script in the page the whole of loopback: any port, path, method and header,
 //! and every answer. Here the page names a port and one of three fixed
 //! questions, and this module decides the rest: the address (loopback, never
-//! looked up), that an answer cannot send the request elsewhere, how long and
-//! how large an answer may be, and that only an engine's answer is passed back.
+//! looked up), what a chat request may hold, that an answer cannot send the
+//! request elsewhere, how long and how large an answer may be, and that only an
+//! engine's answer is passed back.
 //!
 //! What a script in the page could still do with this is written down in
 //! docs/AI_ENGINE.md, "Local engines over IPC". Keep the two in step.
@@ -73,13 +74,56 @@ fn question(method: &str, path: &str) -> Option<Question> {
     Some(Question { method, path, limits })
 }
 
-/// A chat request is one line of JSON. That also keeps the page from slipping
-/// commands to a program that is no web server and reads its input line by line
-/// (a cache, a mail server): the one line that is the page's own starts with `{`.
-fn is_one_line_of_json(body: &str) -> bool {
-    body.starts_with('{')
-        && !body.contains(['\r', '\n'])
-        && serde_json::from_str::<serde::de::IgnoredAny>(body).is_ok()
+/// A chat request, field by field as the app writes it (`openaiCompat.ts`). Both
+/// sides are tested against the same example, `__tests__/chatRequest.json`.
+#[allow(dead_code)] // nobody reads the values: a body fits, or it does not
+mod chat {
+    use serde::de::IgnoredAny;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Request {
+        model: String,
+        messages: Vec<Message>,
+        stream: Option<bool>,
+        stream_options: Option<IgnoredAny>,
+        tools: Option<Vec<Tool>>,
+        temperature: Option<f64>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Message {
+        role: String,
+        /// Text, not a list of parts.
+        content: Option<String>,
+        name: Option<String>,
+        tool_call_id: Option<String>,
+        tool_calls: Option<Vec<Tool>>,
+    }
+
+    /// What the model may call, or a call of it, which has an id.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Tool {
+        id: Option<String>,
+        r#type: ToolType,
+        function: IgnoredAny,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum ToolType {
+        Function,
+    }
+}
+
+/// Only a chat request is sent to an engine, on one line. That also keeps the
+/// page from slipping commands to a program that is no web server and reads its
+/// input line by line (a cache, a mail server).
+fn is_chat_request(body: &str) -> bool {
+    body.starts_with('{') && !body.contains(['\r', '\n']) && serde_json::from_str::<chat::Request>(body).is_ok()
 }
 
 /// Engines answer in JSON or as an event stream. Anything else is some other
@@ -190,7 +234,7 @@ async fn request(
             if body.len() > MAX_REQUEST_BODY_BYTES {
                 return Err(not_allowed("That request is too large."));
             }
-            if !is_one_line_of_json(body) {
+            if !is_chat_request(body) {
                 return Err(not_allowed("That is not a chat request."));
             }
         }
@@ -231,7 +275,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
-    const CHAT_BODY: &str = r#"{"model":"m","stream":true}"#;
+    const CHAT_BODY: &str = r#"{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
 
     /// Read one request, head and body, as text.
     fn read_request(stream: &mut TcpStream) -> String {
@@ -351,22 +395,69 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_is_one_line_of_json() {
-        for body in [CHAT_BODY, "{}", r#"{"a":"line one\nline two"}"#] {
-            assert!(is_one_line_of_json(body), "{body}");
+    fn the_apps_own_chat_request_is_passed_on() {
+        // Everything the app ever puts into one. The client's tests hold it to
+        // the same file (`providers.test.ts`).
+        let full: serde_json::Value =
+            serde_json::from_str(include_str!("../../../src/features/ai/__tests__/chatRequest.json")).unwrap();
+        for body in [
+            CHAT_BODY,
+            &full.to_string(),
+            r#"{"model":"m","messages":[{"role":"user","content":"line one\nline two"}]}"#,
+            r#"{"model":"m","messages":[{"role":"assistant","content":null}]}"#,
+        ] {
+            assert!(is_chat_request(body), "{body}");
         }
+    }
+
+    #[test]
+    fn a_chat_request_is_one_line_of_json() {
         for body in [
             "",
             "set key 0 0 5",
-            "[1]",
             r#""text""#,
-            r#"{"a":1"#,
-            r#"{"a":1} trailing"#,
-            "{\"a\":1,\n\"b\":2}",
-            "{\"a\":1}\r\nFLUSHALL\r\n",
-            "{\"a\":\"\nFLUSHALL\"}",
+            r#"["m",[["user","hi"]]]"#,
+            r#" {"model":"m","messages":[]}"#,
+            r#"{"model":"m","messages":[]"#,
+            r#"{"model":"m","messages":[]} trailing"#,
+            "{\"model\":\"m\",\n\"messages\":[]}",
+            "{\"model\":\"m\",\"messages\":[]}\r\nFLUSHALL\r\n",
+            // Half an emoji. The client sends none (`requestJSON`).
+            r#"{"model":"m","messages":[{"role":"user","content":"\ud83d"}]}"#,
         ] {
-            assert!(!is_one_line_of_json(body), "{body:?}");
+            assert!(!is_chat_request(body), "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_chat_request_holds_nothing_the_app_does_not_send() {
+        let request = |extra: &str| format!(r#"{{"model":"m","messages":[]{extra}}}"#);
+        let message = |fields: &str| format!(r#"{{"model":"m","messages":[{{"role":"user",{fields}}}]}}"#);
+        let tool = |fields: &str| request(&format!(r#","tools":[{{{fields}}}]"#));
+        for (fits, does_not) in [
+            // Another field, the same one twice, one in other letters.
+            (request(""), request(r#","options":{}"#)),
+            (request(""), request(r#","messages":[]"#)),
+            (request(""), request(r#","Messages":[]"#)),
+            (message(r#""content":"x""#), message(r#""content":"x","images":["x"]"#)),
+            (message(r#""content":"x""#), message(r#""content":"x","content":"x""#)),
+            (message(r#""content":"x""#), message(r#""content":"x","Content":"x""#)),
+            // Content that is not text.
+            (message(r#""content":"x""#), message(r#""content":[{"type":"text","text":"x"}]"#)),
+            (message(r#""content":"x""#), message(r#""content":{"text":"x"}"#)),
+            // A tool that is no function, offered or called.
+            (tool(r#""type":"function","function":{}"#), tool(r#""type":"other","function":{}"#)),
+            (tool(r#""type":"function","function":{}"#), tool(r#""type":"function","function":{},"url":"x""#)),
+            (
+                message(r#""tool_calls":[{"id":"1","type":"function","function":{}}]"#),
+                message(r#""tool_calls":[{"id":"1","type":"other","function":{}}]"#),
+            ),
+            // Not a chat at all.
+            (request(""), r#"{"model":"m"}"#.into()),
+            (request(""), "{}".into()),
+        ] {
+            assert!(is_chat_request(&fits), "{fits}");
+            assert!(!is_chat_request(&does_not), "{does_not}");
         }
     }
 
@@ -429,12 +520,12 @@ mod tests {
     async fn a_refused_request_never_leaves_the_app() {
         let (port, seen) = answering(response("200 OK", "application/json", "{}"));
         let state = LlmState::default();
-        let too_large = format!(r#"{{"a":"{}"}}"#, "x".repeat(MAX_REQUEST_BODY_BYTES));
+        let too_large = CHAT_BODY.replace("hi", &"x".repeat(MAX_REQUEST_BODY_BYTES));
         for (method, path, body) in [
             ("POST", "/api/pull", Some(CHAT_BODY)),
-            ("GET", "/v1/models", Some("{}")),
+            ("GET", "/v1/models", Some(CHAT_BODY)),
             ("POST", "/v1/chat/completions", None),
-            ("POST", "/v1/chat/completions", Some("{\"a\":1}\r\nFLUSHALL\r\n")),
+            ("POST", "/v1/chat/completions", Some(r#"{"model":"m","messages":[],"options":{}}"#)),
             ("POST", "/v1/chat/completions", Some(&too_large)),
         ] {
             let (result, events) = run(&state.0, port, method, path, body).await;

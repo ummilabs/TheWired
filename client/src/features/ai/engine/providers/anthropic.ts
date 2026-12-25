@@ -3,7 +3,7 @@ import type { AIModelInfo, AIProviderConfig } from "@/types/ai";
 import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
 import { getPreset } from "../providerCatalog";
-import { describeError, contentToText, toolArguments } from "../providerUtil";
+import { describeError, contentToText, requestJSON, toolArguments } from "../providerUtil";
 import type {
   ChatChunk,
   ChatOptions,
@@ -61,7 +61,7 @@ export function makeAnthropicProvider(
       res = await engineFetch(`${base}/messages`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({
+        body: requestJSON({
           model: opts.model,
           max_tokens: DEFAULT_MAX_TOKENS,
           stream: true,

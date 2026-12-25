@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { ChatChunk, EngineChatMessage } from "../engine/types";
+import chatRequest from "./chatRequest.json";
 
 // Capture requests + drive the SSE response body per test.
 const fx = vi.hoisted(() => ({
@@ -112,6 +113,31 @@ describe("openaiCompat.chat — SSE → ChatChunk", () => {
     const toolMsg = msgs.find((m) => m.role === "tool")!;
     expect(toolMsg).toMatchObject({ tool_call_id: "t1", content: "alice is …" });
     expect((body.tools as unknown[]).length).toBe(1);
+  });
+
+  // `llm/local.rs` passes on this request and refuses one with anything else in
+  // it. What is added here has to be added there too.
+  it("sends the fields the native side knows, and no other", async () => {
+    fx.sse = ["[DONE]"];
+    const { name, description, parameters } = chatRequest.tools[0].function;
+    const call = chatRequest.messages[2].tool_calls![0];
+    await collect(
+      makeOpenAICompatProvider(OAI_CONFIG, () => null).chat(
+        [
+          { role: "user", content: [{ type: "text", text: "Who is Ada?" }] },
+          { role: "assistant", content: "", toolCalls: [{ id: call.id, ...call.function }] },
+          { role: "tool", content: "Ada Lovelace", toolCallId: call.id, name },
+        ],
+        {
+          model: "m",
+          stream: true,
+          systemPrompt: "Be brief.",
+          tools: [{ name, description, parameters }],
+          temperature: 0.7,
+        },
+      ),
+    );
+    expect(lastBody()).toEqual(chatRequest);
   });
 
   it("surfaces a non-ok HTTP response as a single error chunk (no throw)", async () => {
@@ -245,6 +271,26 @@ describe("a call whose arguments the model got wrong", () => {
       expect(blocks[0].input).toEqual({});
     },
   );
+});
+
+describe("half an emoji, which a cut left behind", () => {
+  const half = "ab\u{1F600}".slice(0, 3);
+  const messages: EngineChatMessage[] = [
+    { role: "user", content: `${half} \u{1F600}` },
+    { role: "assistant", content: "", toolCalls: [{ id: "t1", name: "x", arguments: JSON.stringify({ half }) }] },
+  ];
+
+  it.each([
+    ["the OpenAI form", () => makeOpenAICompatProvider(OAI_CONFIG, () => null)],
+    ["the Anthropic form", () => makeAnthropicProvider(ANT_CONFIG, () => "key")],
+  ])("is not sent in %s: a strict reader refuses the whole request", async (_form, provider) => {
+    await collect(provider().chat(messages, { model: "m", systemPrompt: half }));
+    const body = fx.calls[fx.calls.length - 1].init.body!;
+    // A half is the one thing JSON writes as an escape in this range.
+    expect(body).not.toMatch(/\\ud[89a-f]/i);
+    expect(body.match(/ab\u{FFFD}/gu)).toHaveLength(3);
+    expect(body).toContain("\u{1F600}");
+  });
 });
 
 describe("temperature", () => {

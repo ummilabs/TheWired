@@ -4,7 +4,7 @@ import { engineFetch } from "../httpFetch";
 import { parseSSE } from "../sse";
 import { createThinkSplitter, type ThinkPiece } from "../thinkSplitter";
 import { extraHeadersForBaseUrl } from "../providerCatalog";
-import { describeError, contentToText, toolArguments } from "../providerUtil";
+import { describeError, contentToText, requestJSON, toolArguments } from "../providerUtil";
 import type {
   ChatChunk,
   ChatOptions,
@@ -54,7 +54,10 @@ export function makeOpenAICompatProvider(
       res = await fetchImpl(`${base}/chat/completions`, {
         method: "POST",
         headers: headers(),
-        body: JSON.stringify({
+        // The native side passes on these fields and no other to an engine on this
+        // computer (`llm/local.rs`). Both sides are tested against one example,
+        // `__tests__/chatRequest.json`.
+        body: requestJSON({
           model: opts.model,
           stream: true,
           stream_options: { include_usage: true },
@@ -194,7 +197,7 @@ function toOpenAIMessages(
         type: "function",
         // Engines read these again, and refuse the whole conversation over one
         // call they can't parse. Its result tells the model what was wrong.
-        function: { name: tc.name, arguments: JSON.stringify(toolArguments(tc.arguments) ?? {}) },
+        function: { name: tc.name, arguments: requestJSON(toolArguments(tc.arguments) ?? {}) },
       }));
     }
     out.push(msg);
