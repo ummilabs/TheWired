@@ -100,7 +100,6 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
     setLoading(true);
     setError(null);
     try {
-      dispatch(setLoginMethod("generate"));
       // Explicitly generate a new key (don't reuse existing active key)
       await addGeneratedAccount();
       onClose();
@@ -118,6 +117,7 @@ function AddAccountModalInner({ open, onClose }: AddAccountModalProps) {
           <ModalTitle className="text-lg font-bold text-heading">Add Account</ModalTitle>
           <button
             onClick={onClose}
+            aria-label="Close"
             className="text-muted hover:text-heading transition-colors"
           >
             <X size={16} />

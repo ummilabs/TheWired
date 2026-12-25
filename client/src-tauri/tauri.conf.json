@@ -19,6 +19,7 @@
         "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
+        "visible": false,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true,
         "backgroundThrottling": "disabled"
@@ -30,6 +31,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["thewired", "nostr"]
+      }
+    },
     "updater": {
       "endpoints": [
         "https://github.com/ummilabs/TheWired/releases/latest/download/latest.json"

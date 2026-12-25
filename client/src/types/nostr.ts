@@ -66,6 +66,8 @@ export const EVENT_KINDS = {
   VIDEO_VERTICAL_ADDR: 34236,
   FILE_METADATA: 1063,
   COMMENT: 1111,
+  /** NIP-56 report: only ever to the app relay (features/reports/sendReport.ts). */
+  REPORT: 1984,
   LIVE_STREAM: 30311,
   LIVE_CHAT: 1311,
   ZAP_REQUEST: 9734,
@@ -104,11 +106,6 @@ export const EVENT_KINDS = {
   DM_RELAYS: 10050,
   MUSIC_TRACK_NOTES: 31686,
   MUSIC_PROPOSAL: 31685,
-  /** NIP-53: Interactive Room definition (voice/video rooms) */
-  INTERACTIVE_ROOM: 30312,
-  /** NIP-53: Room Presence (who's in a room, hand raise, mute state) */
-  ROOM_PRESENCE: 10312,
-  /** NIP-RTC: WebRTC signaling (offer/answer/ICE) — ephemeral */
   /** NIP-53: Conference Event (scheduled meeting) */
   CONFERENCE: 30313,
   /** NIP-A0: Voice Message (async voice notes, up to 60s) */
@@ -121,6 +118,8 @@ export const EVENT_KINDS = {
   POLL: 1068,
   /** NIP-88: Poll response (vote; e tag → poll, response tags → option ids) */
   POLL_RESPONSE: 1018,
+  /** NIP-38: User status (addressable; d = "general" or "music") */
+  USER_STATUS: 30315,
   /** Sealed space event: an h-tagged envelope whose content is the encrypted
    *  inner event of an end-to-end encrypted space (docs/E2EE_SPACES.md). */
   SPACE_SEALED_EVENT: 4290,

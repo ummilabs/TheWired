@@ -7,10 +7,12 @@ import {
   grantViewerOnEvent,
   looksLikeNip44,
   ownedChildTrackRefs,
+  planAddMember,
   planGrant,
+  planRemoveMember,
   type GrantCrypto,
 } from "../accessGrant";
-import { collapseListenRequests, groupByRelease, mutedPubkeys } from "../listenRequestInbox";
+import { collapseListenRequests, groupByRelease } from "../listenRequestInbox";
 
 const ME = "a".repeat(64);
 const REQ = "c".repeat(64);
@@ -154,11 +156,12 @@ describe("planGrant", () => {
     expect(plan.map((u) => u.tags.find((t) => t[0] === "d")?.[1])).toEqual(["lp"]);
   });
 
-  it("grants a private space event to a space member (p-tag still needed)", async () => {
+  it("treats a private release that also names a space as private, for members of the space too", async () => {
     const target = ev({ tags: [["d", "x"], ["h", "space1"], ["visibility", "private"]] });
-    expect(await planGrant({ target, requester: REQ, me: ME, crypto: fakeCrypto, now: NOW })).toEqual([]);
-    const plan = await planGrant({ target, requester: REQ, me: ME, crypto: fakeCrypto, isSpaceMember: (ids) => ids.includes("space1"), now: NOW });
-    expect(plan[0].tags[plan[0].tags.length - 1]).toEqual(["p", REQ, "", "collaborator"]);
+    for (const spaceMember of [false, true]) {
+      const plan = await planGrant({ target, requester: REQ, me: ME, crypto: fakeCrypto, isSpaceMember: () => spaceMember, now: NOW });
+      expect(plan[0].tags[plan[0].tags.length - 1]).toEqual(["p", REQ, "", "collaborator"]);
+    }
   });
 
   it("is empty when nothing needs changing, and refuses a foreign target", async () => {
@@ -168,11 +171,86 @@ describe("planGrant", () => {
   });
 });
 
+describe("the members of a project", () => {
+  const tagsOf = (plan: { tags: string[][] }[], d: string) => plan.find((e) => e.tags.some((t) => t[0] === "d" && t[1] === d))?.tags;
+  /** What an edit has to carry over: a second space, the sharing flag, a note
+   *  about the version, and a tag this app has never heard of. */
+  const RARE = [
+    ["h", "space1"],
+    ["h", "space2"],
+    ["sharing", "disabled"],
+    ["revision_summary", "New mix"],
+    ["from-the-future", "x", "y"],
+  ];
+  const child = (d: string, ...tags: string[][]) => ev({ tags: [["d", d], ...tags] });
+
+  it("adds a credit to a public project and leaves its tracks alone", async () => {
+    const project = ev({ kind: 33123, tags: [["d", "lp"], ["a", `31683:${ME}:one`]] });
+    const plan = await planAddMember({ project, pubkey: REQ, childTracks: [child("one")], crypto: fakeCrypto, now: NOW });
+    expect(plan).toHaveLength(1);
+    expect(plan[0].tags).toEqual([...project.tags, ["p", REQ, "", "featured"]]);
+    const credited = ev({ kind: 33123, tags: plan[0].tags });
+    expect(await planAddMember({ project: credited, pubkey: REQ, crypto: fakeCrypto })).toEqual([]);
+  });
+
+  it("lets a new member open a space project and the tracks they couldn't, changing nothing else", async () => {
+    const project = ev({ kind: 33123, tags: [["d", "lp"], ...RARE, ["a", `31683:${ME}:one`], ["a", `31683:${ME}:two`]] });
+    const plan = await planAddMember({
+      project,
+      pubkey: REQ,
+      childTracks: [child("one", ["h", "space1"]), child("two")],
+      crypto: fakeCrypto,
+      now: NOW,
+    });
+    expect(plan).toHaveLength(2);
+    expect(tagsOf(plan, "lp")).toEqual([...project.tags, ["p", REQ, "", "collaborator"]]);
+    expect(tagsOf(plan, "one")).toEqual([["d", "one"], ["h", "space1"], ["p", REQ, "", "collaborator"]]);
+  });
+
+  it("gives a new member of an encrypted project their own copy", async () => {
+    const project = ev({ kind: 33123, content: FAKE_CIPHERTEXT });
+    const [out] = await planAddMember({ project, pubkey: REQ, crypto: fakeCrypto, now: NOW });
+    expect(out.tags.some((t) => t[0] === "encrypted_content" && t[2] === REQ)).toBe(true);
+  });
+
+  it("takes a member off the project and its tracks, with their copies, changing nothing else", () => {
+    const keep = [["d", "lp"], ...RARE, ["a", `31683:${ME}:one`], ["p", OTHER, "", "contributor"], ["encrypted_content", "theirs", OTHER]];
+    const project = ev({
+      kind: 33123,
+      tags: [...keep, ["p", REQ, "", "featured"], ["p", REQ, "", "collaborator"], ["encrypted_content", "copy", REQ]],
+    });
+    const plan = planRemoveMember({
+      project,
+      pubkey: REQ,
+      childTracks: [child("one", ["visibility", "private"], ["p", REQ, "", "featured"], ["p", REQ])],
+      now: NOW,
+    });
+    expect(tagsOf(plan, "lp")).toEqual(keep);
+    // A credit on a single track is the track's own business.
+    expect(tagsOf(plan, "one")).toEqual([["d", "one"], ["visibility", "private"], ["p", REQ, "", "featured"]]);
+    expect(plan.every((e) => e.created_at === NOW)).toBe(true);
+  });
+
+  it("never takes an artist or an owner off, and publishes nothing when there is nothing to change", () => {
+    const project = ev({ kind: 33123, tags: [["d", "lp"], ["p", REQ, "", "artist"], ["p", REQ, "", "owner"]] });
+    expect(planRemoveMember({ project, pubkey: REQ })).toEqual([]);
+  });
+
+  it("leaves an artist their copy when they stop being a member", () => {
+    const artist = [["d", "lp"], ["visibility", "private"], ["p", REQ, "", "artist"], ["encrypted_content", "copy", REQ]];
+    const project = ev({ kind: 33123, tags: [...artist, ["p", REQ, "", "editor"]], content: FAKE_CIPHERTEXT });
+    expect(planRemoveMember({ project, pubkey: REQ, now: NOW }).map((e) => e.tags)).toEqual([artist]);
+  });
+});
+
 describe("accessStateFor", () => {
   it("classifies public, space, granted and needs-grant", () => {
     expect(accessStateFor(ev({ tags: [["d", "x"]] }), REQ)).toBe("public");
     expect(accessStateFor(ev({ tags: [["d", "x"], ["h", "space1"]] }), REQ)).toBe("space");
     expect(accessStateFor(ev({ tags: [["d", "x"], ["h", "space1"]] }), REQ, { spaceMember: true })).toBe("has-access");
+    expect(accessStateFor(ev({ tags: [["d", "x"], ["h", "space1"], ["p", REQ, "", "collaborator"]] }), REQ)).toBe("has-access");
+    // Any value protects, one this app doesn't know included.
+    expect(accessStateFor(ev({ tags: [["d", "x"], ["visibility", "friends"]] }), REQ)).toBe("needs-grant");
     expect(accessStateFor(ev({ tags: [["d", "x"], ["h", "s"], ["visibility", "private"]] }), REQ, { spaceMember: true })).toBe("needs-grant");
     expect(accessStateFor(ev(), ME)).toBe("has-access");
     expect(accessStateFor(ev(), REQ)).toBe("needs-grant");
@@ -214,10 +292,7 @@ describe("collapseListenRequests", () => {
   });
 
   it("drops muted requesters, tracklist proposals, resolved rows, foreign owners and self-asks", () => {
-    const muted = mutedPubkeys([
-      { type: "pubkey", value: OTHER },
-      { type: "word", value: REQ },
-    ]);
+    const muted = new Set([OTHER]);
     const groups = collapseListenRequests(
       [
         row("keep", REQ, T1, 1),

@@ -12,10 +12,12 @@ import type { MuteEntry } from "../../../store/slices/identitySlice";
 import type { RelayListEntry } from "../../../types/relay";
 import { relayManager } from "../relayManager";
 import { loadAndApplyDisabledRelays } from "../relayList";
-import { EVENT_KINDS } from "../../../types/nostr";
-import { saveUserState, getUserState } from "../../db/userStateStore";
-import { notePinListSeen } from "../../../features/profile/pinListWrite";
-import { pinnedIdsFromTags } from "../../../features/profile/pinList";
+import { adoptFollowList } from "../follow";
+import { EVENT_KINDS, type NostrEvent } from "../../../types/nostr";
+import { getActivePubkey, getUserState } from "../../db/userStateStore";
+import { keptOwnList, takeOwnList } from "../ownListStore";
+import { adoptMuteList } from "../../../features/mutes/adoptMuteList";
+import { adoptPinList } from "../../../features/profile/adoptPinList";
 import { profileCache } from "../profileCache";
 import { parseProfile } from "../../../features/profile/profileParser";
 import { createLogger } from "../../debug/logger";
@@ -26,18 +28,10 @@ import { loginState } from "./state";
 
 const idLog = createLogger("identity");
 
-/** Mute tag name → MuteEntry type */
-const MUTE_TAG_MAP: Record<string, "pubkey" | "tag" | "word" | "event"> = {
-  p: "pubkey",
-  t: "tag",
-  word: "word",
-  e: "event",
-};
-
 /** Ingest the logged-in user's own kind:0 from any subscription: parse it (which
  *  preserves fields we don't model, e.g. lud06), reconcile through the freshness
  *  guard, and keep the shared profile cache in sync. */
-export function ingestOwnProfileEvent(event: import("../../../types/nostr").NostrEvent, pubkey: string): void {
+export function ingestOwnProfileEvent(event: NostrEvent, pubkey: string): void {
   if (event.pubkey !== pubkey || event.kind !== EVENT_KINDS.METADATA) return;
   const profile = parseProfile(event);
   if (!profile) {
@@ -50,6 +44,17 @@ export function ingestOwnProfileEvent(event: import("../../../types/nostr").Nost
   );
   store.dispatch(setProfile({ profile, createdAt: event.created_at }));
   profileCache.handleProfileEvent(event);
+}
+
+/** Show the newest copy of the person's follow, mute or pin list. Finding it
+ *  takes a look at the disk. The account may have been left by then, and the list
+ *  is neither for the next one's screen nor for what is kept for that one. */
+async function showOwnList(pubkey: string, newest: Promise<NostrEvent | null>): Promise<void> {
+  const list = await newest;
+  if (!list || store.getState().identity.pubkey !== pubkey || getActivePubkey() !== pubkey) return;
+  if (list.kind === EVENT_KINDS.FOLLOW_LIST) adoptFollowList(list);
+  else if (list.kind === EVENT_KINDS.MUTE_LIST) adoptMuteList(list);
+  else adoptPinList(list);
 }
 
 /** Subscribe for user metadata (profile, follows, mutes) on given relays */
@@ -74,34 +79,11 @@ export function subscribeUserData(
           ingestOwnProfileEvent(event, pubkey);
           break;
         }
-        case EVENT_KINDS.FOLLOW_LIST: {
-          const follows = event.tags
-            .filter((t) => t[0] === "p" && t[1])
-            .map((t) => t[1]);
-          store.dispatch(setFollowList({ follows, createdAt: event.created_at }));
-          saveUserState("follow_list", follows);
+        case EVENT_KINDS.FOLLOW_LIST:
+        case EVENT_KINDS.MUTE_LIST:
+        case EVENT_KINDS.PINNED_NOTES:
+          void showOwnList(pubkey, takeOwnList(event, pubkey));
           break;
-        }
-        case EVENT_KINDS.MUTE_LIST: {
-          const mutes = event.tags
-            .filter((t) => t[0] in MUTE_TAG_MAP && t[1])
-            .map((t) => ({
-              type: MUTE_TAG_MAP[t[0]],
-              value: t[1],
-            }));
-          store.dispatch(setMuteList({ mutes, createdAt: event.created_at }));
-          saveUserState("mute_list", mutes);
-          break;
-        }
-        case EVENT_KINDS.PINNED_NOTES: {
-          // Verified and remembered as a base for pin writes (pinListWrite):
-          // a write whose own read misses this copy still builds on it.
-          if (!notePinListSeen(event, pubkey)) break;
-          const noteIds = pinnedIdsFromTags(event.tags);
-          store.dispatch(setPinnedNotes({ noteIds, createdAt: event.created_at }));
-          saveUserState("pinned_notes", noteIds);
-          break;
-        }
       }
     },
     onEOSE: () => {
@@ -110,18 +92,19 @@ export function subscribeUserData(
       store.dispatch(markProfileChecked());
       // If no kind:3 was found on relays (new user or contact list not on these
       // relays), mark the follow list as loaded so follow actions aren't blocked.
-      // createdAt: 1 is a sentinel meaning "checked relays, confirmed empty" —
-      // any real kind:3 event will have a much larger timestamp and override this.
-      const { followListCreatedAt } = store.getState().identity;
+      // createdAt: 1 is a sentinel meaning "a relay has answered": what is kept
+      // from an earlier session stays on screen, and any real kind:3 event will
+      // have a much larger timestamp and override it.
+      const { followListCreatedAt, savedFollows } = store.getState().identity;
       if (followListCreatedAt === 0) {
-        store.dispatch(setFollowList({ follows: [], createdAt: 1 }));
+        store.dispatch(setFollowList({ follows: savedFollows, createdAt: 1 }));
       }
     },
   });
 }
 
 /** performLogin step 5: the account's cached lists, from IndexedDB, for instant UI. */
-export async function hydrateCachedUserLists(): Promise<void> {
+export async function hydrateCachedUserLists(pubkey: string): Promise<void> {
   // Step 5: Load cached user data from IndexedDB for instant UI
   // Disabled relays first, so the cached-list connect below never dials them.
   await loadAndApplyDisabledRelays();
@@ -129,9 +112,7 @@ export async function hydrateCachedUserLists(): Promise<void> {
   if (cachedRelayList) {
     // createdAt: 0 so relay data always wins
     store.dispatch(setRelayList({ entries: cachedRelayList, createdAt: 0 }));
-    // No bootstrap pruning yet — the kind:10002 query (step 6) still needs
-    // bootstrap; pruning happens once that query resolves.
-    relayManager.reconcileUserRelays(cachedRelayList, { pruneBootstrap: false });
+    relayManager.reconcileUserRelays(cachedRelayList);
   }
 
   // Step 5b: Load cached DM relay list from IndexedDB
@@ -144,10 +125,8 @@ export async function hydrateCachedUserLists(): Promise<void> {
     }
   }
 
-  // Step 5c: Load cached follow list from IndexedDB
-  // CRITICAL: without this, followList starts as [] after login/reset, and any
-  // follow action (manual or auto-follow from friend accept) would publish a
-  // kind:3 containing only the new follow — nuking the real contact list.
+  // Step 5c: Load cached follow list from IndexedDB, for what is on screen: a
+  // follow action builds on the newest copy it can read (followListWrite).
   const cachedFollowList = await getUserState<string[]>("follow_list");
   if (cachedFollowList?.length) {
     store.dispatch(setFollowList({ follows: cachedFollowList, createdAt: 0 }));
@@ -159,13 +138,16 @@ export async function hydrateCachedUserLists(): Promise<void> {
     store.dispatch(setPinnedNotes({ noteIds: cachedPinnedNotes, createdAt: 0 }));
   }
 
-  // Step 5e: Load cached mute list from IndexedDB
-  // Same wipe-guard rationale as the follow list (5c): without this, muteList
-  // starts as [] after login/reset, and an early mute or muted-word edit would
-  // publish a kind:10000 missing every previously muted entry.
-  // createdAt: 0 so the relay copy always wins.
+  // Step 5e: Load cached mute list from IndexedDB, so mutes hold before the
+  // first relay answers. createdAt: 0 so the relay copy always wins.
   const cachedMuteList = await getUserState<MuteEntry[]>("mute_list");
   if (cachedMuteList?.length) {
     store.dispatch(setMuteList({ mutes: cachedMuteList, createdAt: 0 }));
+  }
+
+  // Step 5f: the newest signed copies of these, before the first relay answers.
+  // That relay may be behind, and its older list must not take their place.
+  for (const kind of [EVENT_KINDS.FOLLOW_LIST, EVENT_KINDS.PINNED_NOTES, EVENT_KINDS.MUTE_LIST]) {
+    await showOwnList(pubkey, keptOwnList(pubkey, kind));
   }
 }

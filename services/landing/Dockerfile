@@ -15,4 +15,7 @@ COPY --from=builder /app/services/landing/dist /srv
 # soot.win — static, served by host match (see the Caddyfile)
 COPY services/landing/soot/public /srv-soot
 COPY services/landing/Caddyfile /etc/caddy/Caddyfile
+# Nothing here needs root; Caddy keeps its own state in these two folders.
+RUN chown -R nobody:nobody /config /data
+USER nobody
 EXPOSE 8080

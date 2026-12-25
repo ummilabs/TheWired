@@ -75,12 +75,18 @@ export function compareWithBaseline(
 }
 
 /**
+ * index.html's start picture stays in the page until it has faded out. As long
+ * as its element is there, axe reports neither a missing main landmark nor a
+ * missing level-one heading (tried both ways), so an early scan passes on a
+ * screen that fails a moment later. That made the login check flaky.
+ *
  * Routes, panels and heavy dialogs are separate chunks that arrive behind a
  * Suspense fallback (marked `data-lazy-fallback`). A scan taken while one is
  * still showing would check a placeholder and pass without looking at the
  * screen, so every scan first waits for all of them to be gone.
  */
 export async function expectLoaded(page: Page) {
+  await expect(page.locator("#splash"), "the start picture is still there").toHaveCount(0);
   await expect(page.locator("[data-lazy-fallback]"), "a lazy view is still loading").toHaveCount(0, {
     timeout: 20_000,
   });

@@ -5,12 +5,15 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { Avatar } from "@/components/ui/Avatar";
 import { useUserSearch } from "@/features/search/useUserSearch";
+import { Nip05Handle } from "@/features/profile/Nip05Handle";
 import { useProfile } from "@/features/profile/useProfile";
-import { useDMContacts } from "./useDMContacts";
+import { useDMContacts, useLastMessagePreview } from "./useDMContacts";
 import { useFriends } from "./useFriends";
 import { useAppSelector } from "@/store/hooks";
 import { getDisplayName } from "./dmUtils";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import type { Kind0Profile } from "@/types/profile";
+import type { DMContact } from "@/store/slices/dmSlice";
 
 interface NewDMModalProps {
   open: boolean;
@@ -38,7 +41,7 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
 
   // Collect unique space member pubkeys the user might know
   const spacePeople = useMemo(() => {
-    const contactSet = new Set(contacts.map((c) => c.pubkey));
+    const contactSet = new Set(contacts.filter((c) => !c.isRoom).map((c) => c.pubkey));
     const friendSet = new Set(friends);
     const seen = new Set<string>();
     const people: string[] = [];
@@ -84,6 +87,7 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
       setPicked((prev) => (prev.includes(pubkey) ? prev.filter((p) => p !== pubkey) : prev.length >= 9 ? prev : [...prev, pubkey]));
       return;
     }
+    notePerson(pubkey);
     onSelect(pubkey);
     onClose();
   };
@@ -224,10 +228,9 @@ function NewDMModalInner({ open, onClose, onSelect }: NewDMModalProps) {
                     .filter((c) => c.pubkey !== myPubkey && !c.isRoom)
                     .slice(0, 10)
                     .map((c) => (
-                      <PersonItem
+                      <RecentItem
                         key={c.pubkey}
-                        pubkey={c.pubkey}
-                        subtitle={c.lastMessagePreview}
+                        contact={c}
                         selected={roomMode && picked.includes(c.pubkey)}
                         onClick={() => handleSelect(c.pubkey)}
                       />
@@ -319,16 +322,17 @@ const SearchResultItem = memo(function SearchResultItem({
         <span className="text-sm font-medium text-heading truncate block">
           {name}
         </span>
-        {profile.nip05 && (
-          <span className="text-[11px] text-muted truncate block">
-            {profile.nip05}
-          </span>
-        )}
+        <Nip05Handle pubkey={pubkey} nip05={profile.nip05} orKey className="text-[11px]" />
       </div>
       {selected ? <Check size={14} className="shrink-0 text-primary" /> : <MessageCircle size={14} className="shrink-0 text-muted" />}
     </button>
   );
 });
+
+/* ── Recent conversation ── */
+function RecentItem({ contact, ...rest }: { contact: DMContact; selected?: boolean; onClick: () => void }) {
+  return <PersonItem {...rest} pubkey={contact.pubkey} subtitle={useLastMessagePreview(contact)} />;
+}
 
 /* ── Person item (fetches profile by pubkey) ── */
 const PersonItem = memo(function PersonItem({
@@ -360,11 +364,7 @@ const PersonItem = memo(function PersonItem({
             {subtitle}
           </span>
         ) : (
-          profile?.nip05 && (
-            <span className="text-[11px] text-muted truncate block">
-              {profile.nip05}
-            </span>
-          )
+          <Nip05Handle pubkey={pubkey} nip05={profile?.nip05} orKey className="text-[11px]" />
         )}
       </div>
       {selected ? <Check size={14} className="shrink-0 text-primary" /> : <MessageCircle size={14} className="shrink-0 text-muted" />}

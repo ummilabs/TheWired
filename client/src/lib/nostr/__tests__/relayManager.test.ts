@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { relayManager } from "../relayManager";
 import { APP_RELAY, BOOTSTRAP_RELAYS } from "../constants";
+import { onRefusal } from "../publishRefusals";
 
 // Reuse the same MockWebSocket shape as relayConnection.test.ts so we can drive
 // connect → open and inspect what reached the wire.
@@ -48,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   relayManager.disconnectAll();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe("relayManager — broadcast sub forwarding (#24)", () => {
@@ -154,24 +156,40 @@ describe("relayManager — reconcileUserRelays", () => {
     expect(relayManager.getAllConnections().has("wss://d.example")).toBe(true);
   });
 
-  it("pruneBootstrap disconnects bootstrap relays absent from a non-empty list", () => {
+  it("keeps the bootstrap relays that a list leaves out, on the same socket and only for reading", () => {
+    vi.useFakeTimers();
+    const [app, listed, ...left] = BOOTSTRAP_RELAYS as [string, string, ...string[]];
+    const rows: Record<string, string | undefined> = {};
+    relayManager.setGlobalCallbacks({
+      onRelayRemoved: (url) => delete rows[url],
+      // As the status bridge does: the mode of a row is the one it is made with.
+      onStatusChange: (url) => (rows[url] ??= relayManager.getAllConnections().get(url)?.mode),
+    });
     relayManager.connectToBootstrap();
-    const bootstrapCount = relayManager.getAllConnections().size;
-    expect(bootstrapCount).toBe(BOOTSTRAP_RELAYS.length);
+    vi.advanceTimersByTime(1_000); // the dials are spaced
+    const sockets = [...mockWsInstances];
+    for (const socket of sockets) socket.simulateOpen();
 
-    const keep = BOOTSTRAP_RELAYS[0];
-    relayManager.reconcileUserRelays(
-      [{ url: keep, mode: "read+write" }],
-      { pruneBootstrap: true },
-    );
-    expect(relayManager.getAllConnections().size).toBe(1);
-    expect(relayManager.getAllConnections().has(keep)).toBe(true);
+    relayManager.reconcileUserRelays([{ url: listed, mode: "read+write" }]);
+    vi.advanceTimersByTime(1_000);
+    expect(mockWsInstances).toEqual(sockets);
+    expect(relayManager.getWriteRelays().map((relay) => relay.url)).toEqual([app, listed]);
+    expect(relayManager.getReadRelays()).toHaveLength(BOOTSTRAP_RELAYS.length);
+    expect(rows).toEqual({ [app]: "read+write", [listed]: "read+write", ...Object.fromEntries(left.map((url) => [url, "read"])) });
+
+    // Nor is one hung up that has just been taken off.
+    relayManager.reconcileUserRelays([{ url: "wss://one.example", mode: "read+write" }]);
+    expect(relayManager.getAllConnections().get(listed)?.mode).toBe("read");
+    // On the list again, it gets everything again.
+    relayManager.reconcileUserRelays([{ url: listed, mode: "read+write" }]);
+    expect(relayManager.getAllConnections().get(listed)?.mode).toBe("read+write");
   });
 
-  it("an empty list never prunes bootstrap", () => {
+  it("an empty list leaves the bootstrap relays as they are", () => {
     relayManager.connectToBootstrap();
-    relayManager.reconcileUserRelays([], { pruneBootstrap: true });
-    expect(relayManager.getAllConnections().size).toBe(BOOTSTRAP_RELAYS.length);
+    relayManager.reconcileUserRelays([]);
+    const modes = BOOTSTRAP_RELAYS.map((url) => relayManager.getAllConnections().get(url)?.mode);
+    expect(modes).toEqual(BOOTSTRAP_RELAYS.map(() => "read+write"));
   });
 
   it("disconnectAll clears the user list and disabled set", () => {
@@ -201,18 +219,15 @@ describe("relayManager — reconcileUserRelays", () => {
 // was lost"), and it churned several times a second. These tests fail on the
 // pre-fix reconcileUserRelays and pass after.
 describe("relayManager — APP_RELAY stickiness + mid-handshake guard (8fcaf79 regression)", () => {
-  it("keeps APP_RELAY connected when pruneBootstrap runs and the list omits it", () => {
+  it("keeps APP_RELAY connected, and writable, when the list omits it", () => {
     relayManager.connectToBootstrap(); // includes APP_RELAY
     expect(relayManager.getAllConnections().has(APP_RELAY)).toBe(true);
 
     // User's published NIP-65 list does not contain APP_RELAY.
-    relayManager.reconcileUserRelays(
-      [{ url: "wss://user.relay", mode: "read+write" }],
-      { pruneBootstrap: true },
-    );
+    relayManager.reconcileUserRelays([{ url: "wss://user.relay", mode: "read+write" }]);
 
     // PRE-fix: APP_RELAY was pruned here. It must stay connected.
-    expect(relayManager.getAllConnections().has(APP_RELAY)).toBe(true);
+    expect(relayManager.getAllConnections().get(APP_RELAY)?.mode).toBe("read+write");
   });
 
   it("never disconnects APP_RELAY when it drops out of the user list", () => {
@@ -277,6 +292,36 @@ describe("relayManager — APP_RELAY stickiness + mid-handshake guard (8fcaf79 r
     const second = mockWsInstances[mockWsInstances.length - 1];
     expect(second).not.toBe(first);
     expect(relayManager.getAllConnections().get("wss://n.relay")?.mode).toBe("read+write");
+  });
+});
+
+describe("relayManager — publishWithConfirmation", () => {
+  const event = {
+    id: "f".repeat(64), pubkey: "a".repeat(64), created_at: 1, kind: 9001,
+    tags: [["h", "g"]], content: "", sig: "0".repeat(128),
+  };
+  const events = (ws: MockWebSocket) => ws.sent.map((s) => JSON.parse(s)).filter((m) => m[0] === "EVENT");
+
+  it("answers with what came in time, and nothing goes out after that", async () => {
+    vi.useFakeTimers();
+    try {
+      relayManager.connect("wss://up.relay");
+      const up = mockWsInstances[mockWsInstances.length - 1];
+      up.simulateOpen();
+      relayManager.connect("wss://down.relay");
+      const down = mockWsInstances[mockWsInstances.length - 1];
+
+      const result = relayManager.publishWithConfirmation(event, ["wss://up.relay", "wss://down.relay"], 1_000);
+      up.onmessage?.({ data: JSON.stringify(["OK", event.id, true, ""]) });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await result).toEqual([{ relayUrl: "wss://up.relay", success: true, message: "" }]);
+
+      down.simulateOpen();
+      expect(events(up)).toHaveLength(1);
+      expect(events(down)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -469,5 +514,18 @@ describe("relayManager — publishTracked (own-message send state)", () => {
       expect(t.sent).toBe(1);
       await expect(t.accepted).resolves.toBeNull();
     });
+  });
+});
+
+describe("relayManager — a refused event", () => {
+  it("passes on the relay's reason, and nothing when it accepts", () => {
+    const heard = vi.fn();
+    onRefusal(heard);
+    relayManager.connect("wss://a.relay");
+    const ws = mockWsInstances[mockWsInstances.length - 1];
+    ws.simulateOpen();
+    ws.onmessage?.({ data: JSON.stringify(["OK", "taken", true, ""]) });
+    ws.onmessage?.({ data: JSON.stringify(["OK", "refused", false, "blocked: no"]) });
+    expect(heard.mock.calls).toEqual([["refused", "blocked: no", "wss://a.relay"]]);
   });
 });

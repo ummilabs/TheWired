@@ -1,18 +1,19 @@
 import { createSlice, type PayloadAction } from "@reduxjs/toolkit";
 
+/** What a feed's list and its "Load more" show. How far each relay has answered
+ *  is kept by lib/nostr/feedPager.ts, which alone sets `loadedTo` and `hasMore`. */
 export interface FeedMeta {
   isRefreshing: boolean;
   isLoadingMore: boolean;
-  /** False once a page returns fewer events than pageSize */
+  /** False once every relay that was asked has nothing older. */
   hasMore: boolean;
-  /** Timestamp of the newest event in this feed (for since param on refresh) */
-  newestAt: number;
-  /** Timestamp of the oldest event in this feed (for until param on loadMore) */
-  oldestAt: number;
+  /** While there is more, the list ends here: older posts may be known already,
+   *  but with others missing in between. 0 or absent: show everything. */
+  loadedTo?: number;
   /** Why the last "load more" produced nothing, when it failed rather than
    *  reached the end: `unreachable` = the request could not be sent to any
    *  relay, `timeout` = it was sent and no relay answered in time. Cleared when
-   *  the next attempt starts. */
+   *  the next attempt starts, or when the list goes on after all. */
   loadMoreError?: LoadMoreError | null;
 }
 
@@ -33,8 +34,6 @@ function ensureMeta(state: FeedState, contextId: string): FeedMeta {
       isRefreshing: false,
       isLoadingMore: false,
       hasMore: true,
-      newestAt: 0,
-      oldestAt: 0,
     };
   }
   return state.meta[contextId];
@@ -44,29 +43,6 @@ export const feedSlice = createSlice({
   name: "feed",
   initialState,
   reducers: {
-    /** Record an event timestamp for a feed context (updates newest/oldest) */
-    trackFeedTimestamp(
-      state,
-      action: PayloadAction<{ contextId: string; createdAt: number }>,
-    ) {
-      const meta = ensureMeta(state, action.payload.contextId);
-      const ts = action.payload.createdAt;
-      if (ts > meta.newestAt) meta.newestAt = ts;
-      if (meta.oldestAt === 0 || ts < meta.oldestAt) meta.oldestAt = ts;
-    },
-
-    /** Batched variant of trackFeedTimestamp (eventPipeline flush) */
-    trackFeedTimestamps(
-      state,
-      action: PayloadAction<{ contextId: string; createdAt: number }[]>,
-    ) {
-      for (const { contextId, createdAt } of action.payload) {
-        const meta = ensureMeta(state, contextId);
-        if (createdAt > meta.newestAt) meta.newestAt = createdAt;
-        if (meta.oldestAt === 0 || createdAt < meta.oldestAt) meta.oldestAt = createdAt;
-      }
-    },
-
     setRefreshing(
       state,
       action: PayloadAction<{ contextId: string; value: boolean }>,
@@ -93,21 +69,16 @@ export const feedSlice = createSlice({
         action.payload.value;
     },
 
-    setHasMore(
+    /** Where the list ends now, and whether anything older is left to load. */
+    setLoaded(
       state,
-      action: PayloadAction<{ contextId: string; value: boolean }>,
+      action: PayloadAction<{ contextId: string; loadedTo: number; hasMore: boolean }>,
     ) {
-      ensureMeta(state, action.payload.contextId).hasMore =
-        action.payload.value;
-    },
-
-    /** Update oldestAt after a load-more page finishes */
-    setOldestAt(
-      state,
-      action: PayloadAction<{ contextId: string; value: number }>,
-    ) {
-      ensureMeta(state, action.payload.contextId).oldestAt =
-        action.payload.value;
+      const { contextId, loadedTo, hasMore } = action.payload;
+      const meta = ensureMeta(state, contextId);
+      if (meta.loadMoreError && (meta.loadedTo !== loadedTo || !hasMore)) meta.loadMoreError = null;
+      meta.loadedTo = loadedTo;
+      meta.hasMore = hasMore;
     },
 
     clearFeedMeta(state, action: PayloadAction<string>) {
@@ -117,12 +88,9 @@ export const feedSlice = createSlice({
 });
 
 export const {
-  trackFeedTimestamp,
-  trackFeedTimestamps,
   setRefreshing,
   setLoadingMore,
   setLoadMoreError,
-  setHasMore,
-  setOldestAt,
+  setLoaded,
   clearFeedMeta,
 } = feedSlice.actions;

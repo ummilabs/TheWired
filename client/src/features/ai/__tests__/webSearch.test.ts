@@ -101,6 +101,12 @@ describe("webSearchTool.run", () => {
     expect(r.output).toContain("a protocol");
   });
 
+  it("has no key when the keychain can't be read", async () => {
+    h.getSecretImpl = () => Promise.reject("the keychain could not be read (-25308)");
+    await loadWebSearchKey("pk");
+    expect(getWebSearchKey()).toBeNull();
+  });
+
   it("surfaces a non-ok response as an error (no throw)", async () => {
     h.secrets["ws_pk"] = "k";
     await loadWebSearchKey("pk");

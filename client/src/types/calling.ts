@@ -91,8 +91,12 @@ export interface VoiceLayoutState {
   fitOverrides: Record<string, TileFit>;
 }
 
-/** Voice channel participant */
+/** A participant in the room: one device of a person, who may be in a voice
+ *  channel with several (docs/VOICE_CONTRACT.md, "Identities"). */
 export interface VoiceParticipant {
+  /** LiveKit identity, `<pubkey>` or `<pubkey>:<device>`. */
+  identity: string;
+  /** The person. */
   pubkey: string;
   displayName: string;
   isSpeaking: boolean;
@@ -135,15 +139,6 @@ export interface VoiceLocalState {
   /** The OS share picker is open (getDisplayMedia pending) — not live yet. */
   screenSharePending?: boolean;
   videoEnabled: boolean;
-}
-
-/** Room presence event (kind:10312) */
-export interface RoomPresence {
-  pubkey: string;
-  roomRef: string;
-  handRaised: boolean;
-  muted: boolean;
-  createdAt: number;
 }
 
 /** Live chat message in voice room (kind:1311) */

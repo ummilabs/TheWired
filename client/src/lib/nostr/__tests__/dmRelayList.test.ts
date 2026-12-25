@@ -1,10 +1,24 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
+import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
 import type { NostrEvent } from "../../../types/nostr";
 
 // --- Mocks (hoisted before dmRelayList imports them) ---
 
 /** kind:10050 lists the mocked bootstrap relays hold, by author. */
 const lists = new Map<string, string[]>();
+/** Copies a relay sends besides, as they are. */
+const madeUp: NostrEvent[] = [];
+const PEER_KEY = generateSecretKey();
+const signedList = (relays: string[]): NostrEvent => ({
+  ...finalizeEvent({ kind: 10050, created_at: 1, tags: relays.map((r) => ["relay", r]), content: "" }, PEER_KEY),
+});
+/** Relays that refused a wrap earlier in the session. */
+const refusing = new Set<string>();
+/** Relays that cannot be reached. */
+const dead = new Set<string>();
+/** Relays that are connected already, and ones that were dead earlier in the session. */
+const connected = new Set<string>();
+const dropped = new Set<string>();
 
 vi.mock("../relayManager", () => ({
   relayManager: {
@@ -14,12 +28,8 @@ vi.mock("../relayManager", () => ({
       const author = opts.filters[0].authors[0];
       queueMicrotask(() => {
         const relays = lists.get(author);
-        if (relays) {
-          opts.onEvent({
-            id: "1".repeat(64), pubkey: author, created_at: 1, kind: 10050,
-            tags: relays.map((r) => ["relay", r]), content: "", sig: "0".repeat(128),
-          });
-        }
+        if (relays) opts.onEvent(signedList(relays));
+        for (const event of madeUp) opts.onEvent(event);
         opts.onEOSE();
       });
       return "sub_test";
@@ -27,7 +37,10 @@ vi.mock("../relayManager", () => ({
     closeSubscription: vi.fn(),
     connect: vi.fn(),
     connectPeer: vi.fn(),
-    waitForConnection: vi.fn(async () => true),
+    isConnected: vi.fn((url: string) => connected.has(url)),
+    isSessionDropped: vi.fn((url: string) => dropped.has(url)),
+    refusesWraps: vi.fn((url: string) => refusing.has(url)),
+    waitForConnection: vi.fn(async (url: string) => !dead.has(url)),
     getWriteRelays: vi.fn(() => [{ url: "wss://write.example" }]),
   },
 }));
@@ -48,7 +61,7 @@ const connectMock = relayManager.connect as unknown as Mock;
 const connectPeerMock = relayManager.connectPeer as unknown as Mock;
 
 const APP = normalizeRelayUrl(APP_RELAY) ?? APP_RELAY;
-const PEER = "b".repeat(64);
+const PEER = getPublicKey(PEER_KEY);
 const TEN_MINUTES = 10 * 60 * 1000;
 
 /** What dmService / projectKeySender hand to relayManager.publish. */
@@ -59,12 +72,69 @@ async function recipientTargets(to: string): Promise<string[]> {
 describe("getDMRelaysForPublish — recipient wraps always reach the platform relay", () => {
   beforeEach(() => {
     lists.clear();
+    madeUp.length = 0;
+    refusing.clear();
+    dead.clear();
+    connected.clear();
+    dropped.clear();
     clearDMRelayCache();
     vi.clearAllMocks();
   });
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("follows only a list the recipient signed", async () => {
+    lists.set(PEER, ["wss://inbox.example"]);
+    const elsewhere = signedList(["wss://elsewhere.example"]);
+    madeUp.push({ ...elsewhere, created_at: 2 }, { ...elsewhere, created_at: 3, sig: "0".repeat(128) });
+    expect(await recipientTargets(PEER)).toEqual(["wss://inbox.example", APP]);
+    expect(connectPeerMock).not.toHaveBeenCalledWith("wss://elsewhere.example");
+  });
+
+  it("leaves out an inbox relay that refuses wraps, and does not dial it", async () => {
+    lists.set(PEER, ["wss://inbox.example", "wss://wants-auth.example"]);
+    refusing.add("wss://wants-auth.example");
+    expect(await recipientTargets(PEER)).toEqual(["wss://inbox.example", APP]);
+    expect(connectPeerMock).not.toHaveBeenCalledWith("wss://wants-auth.example");
+  });
+
+  it("asks a refusing relay again when the rest of the recipient's list cannot be reached", async () => {
+    lists.set(PEER, ["wss://busy.example", "wss://dead.example"]);
+    refusing.add("wss://busy.example");
+    dead.add("wss://dead.example");
+    // The platform relay being up does not count: their list does not name it.
+    expect(await recipientTargets(PEER)).toEqual(["wss://dead.example", "wss://busy.example", APP]);
+    expect(connectPeerMock).toHaveBeenCalledWith("wss://busy.example");
+    expect(relayManager.waitForConnection).toHaveBeenCalledWith("wss://busy.example", 3000);
+  });
+
+  it("dials six relays at most, whatever the recipient's list names", async () => {
+    const inbox = Array.from({ length: 40 }, (_, i) => `wss://r${i}.example`);
+    lists.set(PEER, [...inbox, "wss://r0.example/"]);
+    connected.add("wss://r30.example");
+    dropped.add("wss://r0.example");
+    refusing.add("wss://r1.example");
+    expect(await recipientTargets(PEER)).toEqual([...[30, 2, 3, 4, 5, 6].map((i) => inbox[i]), APP]);
+    expect(connectPeerMock).toHaveBeenCalledTimes(6);
+
+    // Those turn out dead: the next message goes to others.
+    for (const i of [2, 3, 4, 5, 6]) dropped.add(inbox[i]);
+    expect(await recipientTargets(PEER)).toEqual([...[30, 7, 8, 9, 10, 11].map((i) => inbox[i]), APP]);
+    expect(subscribeMock).toHaveBeenCalledTimes(1); // from the same list
+  });
+
+  it("never leaves out the platform relay", async () => {
+    lists.set(PEER, ["wss://inbox.example", APP]);
+    refusing.add(APP);
+    expect(await recipientTargets(PEER)).toContain(APP);
+  });
+
+  it("keeps the recipient's relays when every one of them refuses, so the send can fail visibly", async () => {
+    lists.set(PEER, ["wss://wants-auth.example"]);
+    refusing.add("wss://wants-auth.example");
+    expect(await recipientTargets(PEER)).toEqual(["wss://wants-auth.example", APP]);
   });
 
   it("adds APP_RELAY when the recipient's kind:10050 omits it", async () => {

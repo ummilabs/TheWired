@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
-import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { addNotification } from "@/store/slices/notificationSlice";
+import { useAppSelector } from "@/store/hooks";
 import { searchPeople, type PersonHit } from "@/lib/api/people";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { followUser, unfollowUser } from "@/lib/nostr/follow";
@@ -145,7 +144,6 @@ export function PeopleSegment({ query }: { query: string }) {
  * confirms when it would also break a friendship (as the profile page does).
  */
 export function QuietFollowButton({ pubkey }: { pubkey: string }) {
-  const dispatch = useAppDispatch();
   const myPubkey = useAppSelector((s) => s.identity.pubkey);
   const isFollowing = useAppSelector((s) => s.identity.followList.includes(pubkey));
   const followListLoaded = useAppSelector((s) => s.identity.followListCreatedAt > 0);
@@ -156,20 +154,10 @@ export function QuietFollowButton({ pubkey }: { pubkey: string }) {
 
   if (!myPubkey || myPubkey === pubkey) return null;
 
-  const run = async (fn: () => Promise<void>) => {
+  const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     try {
       await fn();
-    } catch {
-      dispatch(
-        addNotification({
-          id: `follow-error-${Date.now()}`,
-          type: "follow",
-          title: "Follow failed",
-          body: "Your contact list is still loading. Please wait a moment and try again.",
-          timestamp: Date.now(),
-        }),
-      );
     } finally {
       setBusy(false);
     }

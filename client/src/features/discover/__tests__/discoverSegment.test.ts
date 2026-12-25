@@ -12,9 +12,10 @@ describe("discoverSegment", () => {
     localStorage.clear();
   });
 
-  it("accepts only the three live segments", () => {
+  it("accepts only the live segments", () => {
     expect(parseSegment("spaces")).toBe("spaces");
     expect(parseSegment("music")).toBe("music");
+    expect(parseSegment("posts")).toBe("posts");
     expect(parseSegment("people")).toBe("people");
     expect(parseSegment("relays")).toBeNull(); // retired tab
     expect(parseSegment("garbage")).toBeNull();

@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils";
+import { LISTEN_REQUEST_COOLDOWN_SEC } from "@ishtarservices/shared-types";
 import type { UnsignedEvent } from "@/types/nostr";
 import type { ProposalChange } from "@/types/music";
 import { buildProposalEvent } from "./musicEventBuilder";
@@ -17,10 +18,6 @@ import { buildProposalEvent } from "./musicEventBuilder";
  */
 
 export const LISTEN_REQUEST_TITLE = "listen request";
-
-/** The backend refuses a fresh ask for 7 days after a decline; the requester
- *  UI only offers "Ask again" once that long has passed. */
-export const LISTEN_REQUEST_COOLDOWN_SEC = 7 * 24 * 60 * 60;
 
 export const LISTEN_REQUEST_CHANGE: ProposalChange = { type: "grant_access", role: "viewer" };
 
@@ -67,8 +64,11 @@ export function buildListenRequestEvent(pubkey: string, targetRef: string): Unsi
   });
 }
 
-/** Can the requester ask again? Only once the cooldown since their stored
- *  request has passed. */
-export function canAskAgain(requestedAt: number, nowSec: number = Math.floor(Date.now() / 1000)): boolean {
-  return nowSec - requestedAt >= LISTEN_REQUEST_COOLDOWN_SEC;
+/** Can the requester ask again? The backend ignores a request for 7 days after
+ *  the artist declined; without an answer they wait as long from their own. */
+export function canAskAgain(
+  { requestedAt, declinedAt }: { requestedAt: number; declinedAt?: number },
+  nowSec: number = Math.floor(Date.now() / 1000),
+): boolean {
+  return nowSec - (declinedAt ?? requestedAt) >= LISTEN_REQUEST_COOLDOWN_SEC;
 }

@@ -13,6 +13,8 @@ const OPENER_SCHEMES = new Set(["http:", "https:", "mailto:"]);
  *  - `inapp`: same-origin → leave it to the router / browser default.
  *  - `open`:  a different origin with an opener-safe scheme → system browser.
  *  - `block`: anything else (javascript:, nostr:, file:, unparsable) → cancel.
+ *    What a `nostr:` link points at is opened by `features/links/openedLinks.ts`,
+ *    which listens for the same click.
  * Pure, so it is unit-testable without a DOM event.
  */
 export function classifyLink(
@@ -52,22 +54,26 @@ function hasModifier(e: MouseEvent): boolean {
  * window — http(s)/mailto go to the system browser, everything else is dropped.
  * (The Rust `on_navigation` guard is the backstop for non-anchor navigations.)
  * An `APP_LINK_ATTR` anchor clicked without a modifier is left to its own
- * handler (and never followed). In web context this is a no-op.
+ * handler (and never followed), and so is a button in any link. In web context
+ * this is a no-op.
  */
 export function useExternalLinkHandler() {
   useEffect(() => {
     if (!isTauri) return;
 
     const handler = async (e: MouseEvent) => {
-      const anchor = (e.target as HTMLElement).closest("a");
+      const target = e.target as HTMLElement;
+      const anchor = target.closest("a");
       if (!anchor) return;
 
       const href = anchor.getAttribute("href");
       if (!href) return;
 
-      if (anchor.hasAttribute(APP_LINK_ATTR) && !hasModifier(e)) {
-        // Capture runs before React's handlers: stopping the event here would
-        // keep AppLink from navigating. Only the webview's own follow is cancelled.
+      // A picture that waits for a click can be the label of a link: that click is for its button.
+      const onButton = anchor.contains(target.closest("button"));
+      if (onButton || (anchor.hasAttribute(APP_LINK_ATTR) && !hasModifier(e))) {
+        // Capture runs before React's handlers: stopping the event here would keep the
+        // button or AppLink from acting. Only the webview's own follow is cancelled.
         e.preventDefault();
         return;
       }

@@ -139,6 +139,17 @@ describe("per-participant volume / local mute", () => {
     expect(b.el.volume).toBe(1);
   });
 
+  it("a person's volume and mute hold on each of their devices", () => {
+    setParticipantAudio(PK, { volume: 0.4 });
+    const desktop = fakeTrack("audio");
+    const phone = fakeTrack("audio");
+    attachRemoteAudio(asTrack(desktop), PK);
+    attachRemoteAudio(asTrack(phone), `${PK}:phone`);
+    expect(phone.el.volume).toBeCloseTo(0.4);
+    setParticipantAudio(PK, { muted: true });
+    expect([desktop.el.muted, phone.el.muted]).toEqual([true, true]);
+  });
+
   it("deafen wins over a participant unmute; undeafen restores the local mute", () => {
     const t = fakeTrack("audio");
     attachRemoteAudio(asTrack(t), PK);

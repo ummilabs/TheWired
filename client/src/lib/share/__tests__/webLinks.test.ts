@@ -13,6 +13,7 @@ import {
   shareRelayHints,
 } from "../webLinks";
 import { PUBLIC_RELAY_HINT, PUBLIC_WEB_ORIGIN, publicRelayHint, resolvePublicRelayHint } from "@/lib/publicLinks";
+import publicEventsSource from "../../../../../services/backend/src/services/publicEvents.ts?raw";
 
 /**
  * A copied post link is opened on other devices (soot, a browser, another
@@ -151,6 +152,12 @@ describe("eventWebLink", () => {
     expect(decoded.data).toEqual({ kind: 30023, pubkey: PK, identifier: "my-post", relays: [PUBLIC_RELAY_HINT] });
   });
 
+  it("names an addressable event by its id when its d-tag is longer than an naddr holds", () => {
+    const article = note({ kind: 30023, tags: [["d", "x".repeat(256)]] });
+    const decoded = nip19.decode(eventWebLink(article, []).slice(PUBLIC_WEB_ORIGIN.length + 1));
+    expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, author: PK, kind: 30023 });
+  });
+
   it("keeps the nostr: form for the note id", () => {
     const ref = eventNostrRef(note(), ["wss://nos.lol"]);
     expect(ref.startsWith("nostr:nevent1")).toBe(true);
@@ -174,20 +181,30 @@ describe("addressWebLink", () => {
 });
 
 /**
- * A web link only helps for what the share page draws (the backend's
- * RENDERABLE_KINDS in services/backend/src/services/publicEvents.ts); for any
- * other kind it would always open "nothing to see here", so "Copy link" gives
- * the `nostr:` ref instead.
+ * A web link only helps for what the share page shows (the public gate in
+ * services/backend/src/services/publicEvents.ts); for anything else it would
+ * always open "nothing to see here", so "Copy link" gives the `nostr:` ref
+ * instead.
  */
-describe("which kinds get a web link", () => {
-  it("is exactly the share page's renderable kinds", () => {
-    expect([...WEB_PAGE_KINDS].sort((a, b) => a - b)).toEqual([
-      0, 1, 6, 16, 20, 21, 22, 30023, 30119, 31683, 33123, 34235, 34236,
-    ]);
+describe("which events get a web link", () => {
+  it("their kinds are exactly the ones the share pages render", () => {
+    const list = /RENDERABLE_KINDS = \[([\d,\s]+)\]/.exec(publicEventsSource)?.[1] ?? "";
+    const rendered = list.match(/\d+/g)?.map(Number) ?? [];
+    expect(rendered).toContain(30023);
+    expect(new Set(rendered)).toEqual(WEB_PAGE_KINDS);
   });
 
   it("leaves out polls, comments and music annotations", () => {
-    for (const kind of [1068, 1111, 31686, 9, 7, 1059]) expect(hasWebPage(kind)).toBe(false);
+    for (const kind of [1068, 1111, 31686, 9, 7, 1059]) expect(hasWebPage({ kind })).toBe(false);
+  });
+
+  it("leaves out what was posted in a space, unlisted or made private", () => {
+    expect(hasWebPage(note({ tags: [["t", "tape"]] }))).toBe(true);
+    for (const tag of [["h", "space-1"], ["visibility", "unlisted"], ["visibility", "private"]]) {
+      const event = note({ tags: [["t", "tape"], tag] });
+      expect(hasWebPage(event), tag.join(" ")).toBe(false);
+      expect(eventShareLink(event, []).startsWith("nostr:nevent1"), tag.join(" ")).toBe(true);
+    }
   });
 
   it("eventShareLink: a web link for a note, the nostr: ref for a poll", () => {

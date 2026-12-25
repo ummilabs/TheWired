@@ -63,6 +63,18 @@ describe("gift wrap round trip", () => {
     expect(dm.rumorId).toBe(recipient.rumorId);
   });
 
+  it("a rumor is sealed only by the account that wrote it", async () => {
+    const [alice, bob, other] = [makeTestIdentity(), makeTestIdentity(), makeTestIdentity()];
+    const rumor = await buildRumor(alice.pubkey, bob.pubkey, "hi");
+    const asOther = { myPubkey: other.pubkey, signer: other.signer };
+    await expect(createGiftWrappedDM(asOther, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+    await expect(createSelfWrap(asOther, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+
+    // A signer can change accounts on its own, between two answers.
+    const switched = { myPubkey: alice.pubkey, signer: { ...alice.signer, signEvent: other.signer.signEvent } };
+    await expect(createGiftWrappedDM(switched, "hi", bob.pubkey, undefined, rumor)).rejects.toThrow("another account");
+  });
+
   it("extra tags ride along on the rumor", async () => {
     const alice = makeTestIdentity();
     const bob = makeTestIdentity();
@@ -85,6 +97,17 @@ describe("gift wrap round trip", () => {
 
     const dm = await unwrapGiftWrap(bob.signer, wrap);
     expect(Math.abs(dm.createdAt - now)).toBeLessThanOrEqual(5);
+  });
+
+  it("draws those timestamps from the secure generator", async () => {
+    const guessable = vi.spyOn(Math, "random");
+    try {
+      const { wrap } = await createGiftWrappedDM(ctxOf(makeTestIdentity()), "when?", makeTestIdentity().pubkey);
+      expect(wrap.kind).toBe(KIND_GIFT_WRAP);
+      expect(guessable).not.toHaveBeenCalled();
+    } finally {
+      guessable.mockRestore();
+    }
   });
 
   it("a third party cannot unwrap (fails closed)", async () => {
@@ -352,9 +375,10 @@ describe("quiet marker (contract 1.7.0)", () => {
     "friend_request_accept",
     "friend_request_remove",
     "call_decline",
-    "call_missed",
   ];
-  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "friend_request"];
+  // `call_missed` left the quiet set in 1.8.0: it is the push that turns
+  // "is calling you" into "missed call".
+  const LOUD_TYPES: Array<Exclude<DMControlType, "dm_reaction">> = ["call_invite", "call_missed", "friend_request"];
 
   it("a receipt's recipient wrap carries [\"quiet\"] after p and expiration, and unwraps unchanged", async () => {
     const alice = makeTestIdentity();

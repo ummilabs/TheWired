@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type RefObject } from "react";
+import { useCallback, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import {
   Bold,
   Italic,
@@ -30,7 +30,7 @@ import { useClickOutside } from "@/hooks/useClickOutside";
 interface ArticleToolbarProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
-  setValue: (value: string) => void;
+  setValue: Dispatch<SetStateAction<string>>;
   /** Where inserted images are stored — follows the article's audience. */
   uploadContext: UploadContext;
   /** Called with each uploaded image URL. */
@@ -114,10 +114,13 @@ export function ArticleToolbar({ textareaRef, value, setValue, uploadContext, on
       const ctx = uploadContext;
       const res = await uploadWithContext(file, ctx);
       onUploaded?.(res.url, ctx);
-      // Read the freshest value so an async upload can't clobber meanwhile-typed text.
-      const cur = textareaRef.current?.value ?? value;
       const alt = file.name.replace(/\.[^.]+$/, "");
-      apply(insertImage(cur, cur.length, cur.length, { url: res.url, alt }));
+      const append = (cur: string) => insertImage(cur, cur.length, cur.length, { url: res.url, alt });
+      // Read the freshest value so an async upload can't clobber meanwhile-typed text.
+      // Without the textarea the rich editor is open, and only the state has it.
+      const ta = textareaRef.current;
+      if (ta) apply(append(ta.value));
+      else setValue((cur) => append(cur).newValue);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Image upload failed");
     } finally {

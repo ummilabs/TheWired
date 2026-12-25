@@ -1,16 +1,24 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
+import { SEARCH_TYPE_KINDS, type SearchType } from "../lib/eventSearchDoc.js";
 import { searchService } from "../services/searchService.js";
 import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
 
+/** The start of what somebody typed: the engine reads only the first ten words.
+ *  The cut can fall inside an emoji, and the engine refuses half of one. */
+const cut = (q: string) => q.slice(0, 200).toWellFormed();
+const searchText = nonEmptyString.transform(cut);
+
 const searchQuery = z.object({
-  q: nonEmptyString,
-  kind: z.coerce.number().int().optional(),
+  q: searchText,
+  /** Notes, articles or media. People, music and spaces have their own search. */
+  type: z.enum(Object.keys(SEARCH_TYPE_KINDS) as [SearchType, ...SearchType[]]).optional(),
+  kind: z.coerce.number().int().min(0).max(65_535).optional(),
   limit: limitParam(20, 100),
 });
 
 const musicSearchQuery = z.object({
-  q: nonEmptyString,
+  q: searchText,
   type: z.enum(["track", "album"]).optional(),
   limit: limitParam(20, 100),
   genre: z.string().optional(),
@@ -19,7 +27,7 @@ const musicSearchQuery = z.object({
 // `q` is optional here, unlike the other search routes: the q-less form is the
 // default "people worth following" browse list, not a degenerate search.
 const peopleSearchQuery = z.object({
-  q: z.string().max(200).optional(),
+  q: z.string().transform(cut).optional(),
   hasNip05: z
     .enum(["true", "false"])
     .optional()
@@ -34,10 +42,8 @@ export const searchRoutes: FastifyPluginAsync = async (server) => {
     const query = validate(searchQuery, request.query, reply);
     if (!query) return;
 
-    const results = await searchService.search(query.q, {
-      kind: query.kind,
-      limit: query.limit,
-    });
+    const kinds = query.type ? SEARCH_TYPE_KINDS[query.type] : query.kind === undefined ? undefined : [query.kind];
+    const results = await searchService.search(query.q, { kinds, limit: query.limit });
     return { data: results };
   });
 

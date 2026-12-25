@@ -3,7 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { X, MessageCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAppDispatch, useAppSelector } from "@/store/hooks";
-import { removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification } from "@/store/slices/notificationSlice";
+import { dndActive, removeNotification, markNotificationRead, markNotificationToastShown, type InAppNotification } from "@/store/slices/notificationSlice";
 import { useInAppNotifications } from "./useNotifications";
 import { navigateToNotification } from "./navigateToNotification";
 import { followUser } from "@/lib/nostr/follow";
@@ -14,11 +14,6 @@ import { describeNotification, leadActor, nameOrKey } from "./notificationText";
 
 const AUTO_DISMISS_MS = 5_000;
 const MAX_VISIBLE = 5;
-
-/** Do Not Disturb is on right now (it may have an end time). */
-function dndActive(prefs: { dnd: boolean; dndUntil?: number }): boolean {
-  return prefs.dnd && (!prefs.dndUntil || prefs.dndUntil > Date.now());
-}
 
 export function NotificationToastStack() {
   const notifications = useInAppNotifications();
@@ -112,13 +107,10 @@ function Toast({
         r.status === "pending",
     );
 
-  // Notifications stay in Redux for the bell dropdown; the toast hides
-  // itself locally. Feedback about the person's own action (ephemeral) and
-  // a friend request's acceptance leave the list with their toast.
-  const isPersistent =
-    !notification.ephemeral &&
-    // "Friend request accepted" is news for the moment, as before.
-    !(notification.type === "friend_request" && !notification.actionType);
+  // A toast that runs out or is closed was not read: only the toast goes, and
+  // the bell keeps the entry unread. Feedback about the person's own action
+  // (ephemeral) is not in the bell, so it goes with its toast.
+  const isPersistent = !notification.ephemeral;
 
   // Actionable notifications (friend req, follow back) get an extended toast
   // so the user has time to act. DMs and others use the short timer.
@@ -169,9 +161,7 @@ function Toast({
   const handleFollowBack = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (notification.actionTarget) {
-      followUser(notification.actionTarget).catch((err) => {
-        console.error("[NotificationToast] Follow-back failed:", err);
-      });
+      void followUser(notification.actionTarget);
       // Acted on — safe to remove everywhere
       dispatch(removeNotification(notification.id));
     }

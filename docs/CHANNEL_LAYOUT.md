@@ -69,9 +69,10 @@ The document replaces the whole layout:
 
 - **Create:** `POST /spaces/:id/channels` with `{ type, label, categoryId?, adminOnly?, slowModeSeconds?, temporary?, feedMode? }`.
   - Appends to the end of its category.
-  - `temporary` only applies to voice and video channels: the room sweep deletes empty ones.
+  - `temporary` only applies to voice and video channels: the backend removes one that has been empty for a while ([VOICE_CONTRACT.md](./VOICE_CONTRACT.md) §9). No edit changes it later.
   - `categoryId` may be an id. For older clients it may also be a category *name*, matched ignoring case and created if it doesn't exist.
   - New clients send ids only. To put a channel in a new folder, create the folder first through the layout document.
+  - A space holds at most 500 channels, as many as a list in the layout document takes: 400 `CHANNEL_LIMIT`.
 - **Update:** `PATCH /spaces/:id/channels/:channelId`.
   - `categoryId` (id or legacy name, `null` for none) moves the channel to the end of that category.
   - A bare `position` is an index within the channel's current category.

@@ -6,14 +6,15 @@
 
 mod common;
 
+use common::ws::{Client, TestRelay};
 use common::{make_app_state, make_app_state_with, setup_test_pool, sign_event, TestIdentity};
 use std::collections::HashSet;
 use std::sync::Arc;
 use thewired_relay::nostr::event::Event;
 use thewired_relay::protocol::handler::handle_message;
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::broadcast;
 
 macro_rules! pool_or_skip {
     () => {
@@ -48,7 +49,7 @@ fn auth_event(who: &TestIdentity, relay_url: &str, challenge: &str) -> Event {
 }
 
 /// Send an AUTH frame on a fresh connection; returns (accepted, authed pubkey after).
-async fn try_auth(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, ev: &Event) -> (bool, Option<String>) {
+async fn try_auth(state: &Arc<AppState>, tx: &LiveSender, ev: &Event) -> (bool, Option<String>) {
     let subs = Arc::new(tokio::sync::Mutex::new(SubscriptionManager::new()));
     let mut authed: Option<String> = None;
     let mut memberships: HashSet<String> = HashSet::new();
@@ -101,4 +102,36 @@ async fn auth_accepts_every_extra_configured_url_and_nothing_else() {
     }
     let (ok, _) = try_auth(&state, &tx, &auth_event(&alice, "wss://relay-3.thewired.app", "chal-1")).await;
     assert!(!ok, "an address outside the set is still foreign");
+}
+
+/// A group management event sent before the connection has signed in is asked
+/// for again, and the same event then works. Sent a third time, because the
+/// answer was lost, it gets the same success from a socket that never signed in.
+#[tokio::test]
+async fn a_management_event_is_taken_after_signing_in_and_answered_again_later() {
+    let pool = pool_or_skip!();
+    let relay = TestRelay::start(pool.clone(), |_| {}).await;
+    let (alice, bob) = (TestIdentity::from_seed(64), TestIdentity::from_seed(65));
+    let create = sign_event(&alice, 9007, vec![vec!["h".into(), "sign-in-first".into()]], "Group", now());
+    let groups = || async { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM relay.groups").fetch_one(&pool).await.unwrap() };
+
+    let mut owner = Client::connect(&relay.url()).await;
+    let (ok, message) = owner.publish(&create).await;
+    assert!(!ok && message.starts_with("auth-required:"), "{message}");
+    assert_eq!(groups().await, 0);
+
+    owner.auth(&alice).await;
+    assert_eq!(owner.publish(&create).await, (true, String::new()));
+    assert_eq!(groups().await, 1);
+
+    let mut anonymous = Client::connect(&relay.url()).await;
+    let (ok, message) = anonymous.publish(&create).await;
+    assert!(ok && message.starts_with("duplicate:"), "{message}");
+
+    // Signed in as somebody else: the relay does not take her word for bob's.
+    let mut other = Client::connect(&relay.url()).await;
+    other.auth(&bob).await;
+    let kick = sign_event(&alice, 9001, vec![vec!["h".into(), "sign-in-first".into()], vec!["p".into(), bob.pubkey.clone()]], "", now());
+    let (ok, message) = other.publish(&kick).await;
+    assert!(!ok && message.starts_with("restricted:"), "{message}");
 }

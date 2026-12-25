@@ -9,6 +9,10 @@ vi.mock("@/lib/api/discover", () => ({
   getDiscoverCategories: vi.fn(),
   discoverScenes: vi.fn(),
 }));
+// Nothing scrolls here: a click stands for reaching the end of the list.
+vi.mock("@/components/ui/RevealSentinel", () => ({
+  RevealSentinel: ({ onReach }: { onReach: () => void }) => <button onClick={onReach}>End of the list</button>,
+}));
 
 import { discoverSpaces, getDiscoverCategories, discoverScenes } from "@/lib/api/discover";
 import { resetCategoriesCache } from "../useCategories";
@@ -139,13 +143,30 @@ describe("SpacesSegment", () => {
     expect(screen.getByText("Results")).toBeInTheDocument();
   });
 
-  it("defaults to the Zapped sort and asks the backend for trending", async () => {
+  it("defaults to the Zapped sort", async () => {
     mockCategories.mockResolvedValue({ data: [] });
     mockSpaces.mockResolvedValue({ data: [] });
     renderWithProviders(<SpacesSegment query="" />);
     await waitFor(() => expect(mockSpaces).toHaveBeenCalled());
-    expect(mockSpaces).toHaveBeenCalledWith(expect.objectContaining({ sort: "trending", limit: 25 }));
     expect(screen.getByRole("button", { name: "Zapped" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it.each([
+    ["Zapped", { sort: "trending", by: "zaps" }],
+    ["Active", { sort: "trending", by: "activity" }],
+    ["New", { sort: "newest" }],
+    ["Biggest", { sort: "popular" }],
+  ])("asks the server for every page of %s in that order", async (name, order) => {
+    mockCategories.mockResolvedValue({ data: [] });
+    // 25 is a full page: there may be more.
+    mockSpaces.mockImplementation(async ({ offset = 0 } = {}) => ({
+      data: Array.from({ length: 25 }, (_, i) => space({ id: `s${offset + i}` })),
+    }));
+    renderWithProviders(<SpacesSegment query="" />);
+    fireEvent.click(screen.getByRole("button", { name }));
+    await waitFor(() => expect(mockSpaces).toHaveBeenLastCalledWith({ ...order, limit: 25 }));
+    fireEvent.click(await screen.findByRole("button", { name: "End of the list" }));
+    await waitFor(() => expect(mockSpaces).toHaveBeenLastCalledWith({ ...order, limit: 25, offset: 25 }));
   });
 
   it("lets only the newest in-flight request paint", async () => {
@@ -183,7 +204,7 @@ describe("SpacesSegment", () => {
     });
     renderWithProviders(<SpacesSegment query="" />);
     await waitFor(() => expect(screen.getByText("Funded")).toBeInTheDocument());
-    expect(screen.getByText("3 zaps · 12.4k sats today")).toBeInTheDocument();
+    expect(screen.getByText("3 people zapped 12.4k sats today")).toBeInTheDocument();
     // "Quiet" has member count and a category, which the row already prints;
     // it earns no why-line rather than an invented one.
     expect(screen.getAllByTestId("signal-line")).toHaveLength(1);
