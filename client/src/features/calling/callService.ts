@@ -37,8 +37,8 @@ import {
 } from "@/store/slices/callSlice";
 import { setMediaError } from "@/store/slices/voiceSlice";
 import { createGiftWrappedDM, createSelfWrap } from "@/lib/nostr/giftWrap";
-import { defaultExpirationFor, signalTtlFor } from "@ishtarservices/core";
-import { DM_EXPIRATION_SECONDS, type CallDeclinePayload } from "@ishtarservices/shared-types";
+import { defaultExpirationFor, missedCallTtl, signalTtlFor, voiceIdentityPubkey } from "@ishtarservices/core";
+import { DM_EXPIRATION_SECONDS, type CallDeclinePayload, type CallMissedPayload } from "@ishtarservices/shared-types";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { getDMRelaysForPublish, getOwnDMRelays } from "@/lib/nostr/dmRelayList";
 import { fetchDMVoiceToken } from "@/lib/api/voice";
@@ -185,7 +185,7 @@ export async function initiateCall(
     const state = store.getState().call;
     if (state.activeCall?.roomId === ringRoomId && state.activeCall.state === "ringing") {
       log(`ringing timeout → missed`);
-      void sendCallStatus(partnerPubkey, "call_missed");
+      void sendCallMissed(partnerPubkey, callType);
       void disconnectFromRoom();
       store.dispatch(endCall("missed"));
     }
@@ -335,7 +335,7 @@ export async function hangupCall(
   clearTimers();
 
   if (notifyPeer && activeCall.direction === "outgoing" && activeCall.state === "ringing") {
-    await sendCallStatus(activeCall.partnerPubkey, "call_missed");
+    await sendCallMissed(activeCall.partnerPubkey, activeCall.callType);
     // Signing can take a while (a remote signer waits for approval). If the
     // call ended some other way meanwhile, that ending did the teardown, and
     // the room and call in the store now may belong to the next call.
@@ -396,8 +396,8 @@ async function joinCallRoom(partnerPubkey: string, roomId: string, epoch: number
   await publishLocalMedia();
 
   // Partner may already be in the room (we are the second to join).
-  const room = getLivekitRoom();
-  if (room?.remoteParticipants.has(partnerPubkey)) markActive();
+  const present = [...(getLivekitRoom()?.remoteParticipants.keys() ?? [])];
+  if (present.some((identity) => voiceIdentityPubkey(identity) === partnerPubkey)) markActive();
 }
 
 /** Publish mic (and camera for video calls), honoring the call's flags. */
@@ -433,16 +433,20 @@ function markActive(): void {
   }
 }
 
+/** The call, if this participant of the room is our partner in it. */
+function callWith(identity: string) {
+  const call = store.getState().call.activeCall;
+  return call?.partnerPubkey === voiceIdentityPubkey(identity) ? call : null;
+}
+
 // React to the shared LiveKit room: partner joins → active; partner leaves
 // → hang up (without echoing anything); the transport drops → failed.
 addRoomListener({
   onParticipantConnected(identity) {
-    const call = store.getState().call.activeCall;
-    if (call && identity === call.partnerPubkey) markActive();
+    if (callWith(identity)) markActive();
   },
   onParticipantDisconnected(identity) {
-    const call = store.getState().call.activeCall;
-    if (call && identity === call.partnerPubkey && call.state === "active") {
+    if (callWith(identity)?.state === "active") {
       log(`partner left → ending call`);
       void hangupCall({ notifyPeer: false });
     }
@@ -467,10 +471,10 @@ addRoomListener({
   // client without E2EE. We would hear nothing (their plaintext fails our
   // decryptor) and they would hear noise — end it and say why.
   onParticipantEncryption(identity, encrypted) {
-    const call = store.getState().call.activeCall;
-    if (!call || identity !== call.partnerPubkey || encrypted) return;
+    const call = callWith(identity);
+    if (!call || encrypted) return;
     warn(`partner ${shortId(identity)} publishes plaintext → ending call`);
-    store.dispatch(setCallNotice({ kind: "peer_outdated", pubkey: identity }));
+    store.dispatch(setCallNotice({ kind: "peer_outdated", pubkey: call.partnerPubkey }));
     void hangupCall({ notifyPeer: false, outcome: "failed" });
   },
 });
@@ -489,6 +493,14 @@ export async function declineLegacyInvite(callerPubkey: string): Promise<void> {
   await sendCallStatus(callerPubkey, "call_decline", JSON.stringify(payload));
 }
 
+/** Tell the callee the ring is over and nobody answered. Unlike a decline
+ *  this one is meant to reach their phone (contract 1.8.0): it is what
+ *  turns "is calling you" into "missed call". */
+function sendCallMissed(partnerPubkey: string, callType?: "audio" | "video"): Promise<void> {
+  const payload: CallMissedPayload = callType ? { callType } : {};
+  return sendCallStatus(partnerPubkey, "call_missed", callType ? JSON.stringify(payload) : "");
+}
+
 /** Send a call status notification via gift wrap. */
 async function sendCallStatus(
   partnerPubkey: string,
@@ -496,12 +508,15 @@ async function sendCallStatus(
   content = "",
 ): Promise<void> {
   try {
-    // Call control, not the invite: a short lifetime keeps it under the
-    // backend's signal line, so a decline never reaches the caller's phone
-    // as a "new message" push (contract 1.5.0). Stamped when the seal and
-    // wrap are built, so a slow signer does not eat it.
+    // A decline is call control: a short lifetime keeps it under the
+    // backend's signal line, so it never reaches the caller's phone as a
+    // "new message" push (contract 1.5.0). A missed call is the opposite
+    // (1.8.0): it lives long enough to find a phone that was off, and core
+    // leaves it unmarked so the backend pushes it. Either lifetime is
+    // stamped when the seal and wrap are built, so a slow signer does not
+    // eat it.
     const { wrap } = await createGiftWrappedDM(content, partnerPubkey, [["type", type]], undefined, {
-      ttl: signalTtlFor("call_control"),
+      ttl: type === "call_missed" ? missedCallTtl() : signalTtlFor("call_control"),
     });
     const relays = await getDMRelaysForPublish(partnerPubkey);
     relayManager.publish(wrap, relays);

@@ -81,6 +81,14 @@ export const RECONNECT = {
   DIAL_BURST: 4,
   /** Gap between queued dials once a burst is being spaced out, in ms. */
   DIAL_SPACING: 40,
+  /** A fan-out relay (outbox, search, preview) that nothing has asked for by
+   *  name for this long is closed... */
+  IDLE_CLOSE_AFTER: 120_000,
+  /** ...and one dialed only for a peer's inbox after this long: enough for the
+   *  relay's answer and the re-sends after a `rate-limited:`. */
+  PEER_IDLE_CLOSE_AFTER: 30_000,
+  /** How often idle connections are looked for (only while there are any). */
+  IDLE_SWEEP_EVERY: 15_000,
 } as const;
 
 /** Subscription limits */

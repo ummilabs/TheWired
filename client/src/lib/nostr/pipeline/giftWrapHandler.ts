@@ -111,7 +111,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
 
       // One parser for the spec form (kind 15 / kind 7 / `e` replies / typing /
       // receipts) and the legacy typed-rumor form (docs/DM_WIRE_CONTRACT.md §2).
-      const w = parseDMWire(dm, myPubkey);
+      // The keys of a single device too: ChannelKeyManager files them by device.
+      const w = parseDMWire(dm, myPubkey, { deviceKeys: true });
       const nowSec = Math.round(Date.now() / 1000);
       switch (w.type) {
         case "unknown":
@@ -139,7 +140,8 @@ export function createGiftWrapHandler(ctx: PipelineContext, handlers: WrapHandle
         case "media_key":
           // Frame-E2EE sender key for a LiveKit room we are in (docs/E2EE_CALLS.md).
           // Never rendered; the active E2EE session picks it up (or nobody does).
-          if (dm.sender !== myPubkey) deliverMediaKey(dm.sender, w.envelope, dm.wrapId);
+          // From ourselves too: our other device in the room has a key of its own.
+          deliverMediaKey(dm.sender, w.envelope, dm.wrapId);
           return;
         case "edit":
           dispatch(

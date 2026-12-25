@@ -1,6 +1,9 @@
 import type { NostrEvent } from "../../types/nostr";
 import { relayManager } from "./relayManager";
 import { store } from "../../store";
+import { selectEventByAddress } from "../../store/slices/eventsSlice";
+import { addressOf } from "../../features/music/sharedKey/members";
+import { isReplaceable } from "./replaceable";
 import { putOutbox, deleteOutbox, getAllOutbox } from "../db/outboxStore";
 import { createLogger } from "../debug/logger";
 import { normalizeRelayUrl } from "./relayUrl";
@@ -10,18 +13,6 @@ const log = createLogger("outbox");
 /** Replay rows newer than this; older ones are dropped (audit decision #12 —
  *  auto-replay <24h on next launch, then drop). */
 const OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
-
-/** Replaceable + parameterized-replaceable kinds. Replaying a stale one would
- *  clobber a newer profile/contacts/relay-list, so we skip if the store already
- *  holds a newer version for the same (kind, pubkey, d-tag). */
-function isReplaceable(kind: number): boolean {
-  return (
-    kind === 0 ||
-    kind === 3 ||
-    (kind >= 10000 && kind < 20000) ||
-    (kind >= 30000 && kind < 40000)
-  );
-}
 
 /**
  * Durable publish backstop (audit #34/#2). signAndPublish records every signed
@@ -100,17 +91,11 @@ class PublishOutbox {
     this.replaying = false;
   }
 
-  /** True if the entity store holds a newer event for this replaceable address. */
+  /** True if the entity store holds a newer event for this replaceable address.
+   *  Replaying a stale one would clobber a newer profile/contacts/relay-list. */
   private hasNewerReplaceable(event: NostrEvent): boolean {
-    const dTag = event.tags.find((t) => t[0] === "d")?.[1] ?? "";
-    const events = store.getState().events;
-    for (const id of events.ids) {
-      const e = events.entities[id];
-      if (!e || e.kind !== event.kind || e.pubkey !== event.pubkey) continue;
-      const ed = e.tags.find((t) => t[0] === "d")?.[1] ?? "";
-      if (ed === dTag && e.created_at > event.created_at) return true;
-    }
-    return false;
+    const newest = selectEventByAddress(store.getState().events, addressOf(event));
+    return !!newest && newest.created_at > event.created_at;
   }
 }
 

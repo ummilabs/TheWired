@@ -484,6 +484,8 @@ vi.mock("@/features/notifications/activity/notificationFeed", async (orig) => ({
   ...(await orig<typeof import("@/features/notifications/activity/notificationFeed")>()),
   startNotificationFeed: h.starter("startNotificationFeed"),
 }));
+const oldPresence = vi.hoisted(() => ({ clearOldPresenceLater: vi.fn() }));
+vi.mock("@/features/voice/clearOldPresence", () => oldPresence);
 vi.mock("@/features/music/librarySync", async (orig) => ({
   ...(await orig<typeof import("@/features/music/librarySync")>()),
   startMusicLibrarySync: h.starter("startMusicLibrarySync"),
@@ -789,6 +791,13 @@ describe("performLogin — the bootstrap order", () => {
     expect(store.getState().identity.signerType).toBe("nip07");
     expect(getSignerTimeoutMs()).toBe(12_000);
     expect(getSigner()).not.toBeNull();
+  });
+
+  // Not in the logs here: its chunk arrives whenever it does.
+  it("ends by having the voice presence of old versions taken back, for the account that signed in", async () => {
+    oldPresence.clearOldPresenceLater.mockClear();
+    await performLogin("nip07");
+    await vi.waitFor(() => expect(oldPresence.clearOldPresenceLater.mock.calls).toEqual([[ME]]));
   });
 
   it("auto-detects the signer when no type is forced, and fails when there is none", async () => {

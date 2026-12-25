@@ -1,3 +1,4 @@
+import { httpUrl } from "@ishtarservices/core";
 import type { NostrEvent } from "@/types/nostr";
 import { readPublishedAt } from "@/lib/nostr/publishedAt";
 import type { MusicAlbum, MusicVisibility, ProjectType } from "@/types/music";
@@ -25,8 +26,8 @@ export function parseAlbumEvent(event: NostrEvent): MusicAlbum {
   const artist =
     event.tags.find((t) => t[0] === "artist")?.[1] ?? event.pubkey;
   const imageUrl =
-    event.tags.find((t) => t[0] === "image")?.[1] ??
-    event.tags.find((t) => t[0] === "thumb")?.[1];
+    httpUrl(event.tags.find((t) => t[0] === "image")?.[1]) ??
+    httpUrl(event.tags.find((t) => t[0] === "thumb")?.[1]);
   const blurhash = event.tags.find((t) => t[0] === "blurhash")?.[1];
   const genre = event.tags.find((t) => t[0] === "genre")?.[1];
   const projectType = (event.tags.find((t) => t[0] === "project_type")?.[1] ?? "album") as ProjectType;
@@ -157,7 +158,7 @@ export async function parsePrivateAlbumEvent(
       collaborators: collaboratorsDecrypted,
       ...memberFields(event),
       projectType: ((meta.projectType as string) ?? "album") as ProjectType,
-      imageUrl: meta.imageUrl as string | undefined,
+      imageUrl: httpUrl(meta.imageUrl),
       genre: meta.genre as string | undefined,
       hashtags: (meta.hashtags as string[]) ?? [],
       trackRefs,

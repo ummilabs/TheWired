@@ -15,6 +15,12 @@
 //               reconnect can reset the worker's current index).
 //
 // Received envelopes are bound to THIS room and ordered per sender by `ts`.
+//
+// Members are LiveKit identities: `<pubkey>`, or `<pubkey>:<device>` for a person
+// here with more than one device (docs/VOICE_CONTRACT.md). Every device encrypts
+// with a key of its own, but an envelope is sealed to a person, whose devices all
+// read it. So one envelope goes to each PERSON, our own other devices included,
+// and we rotate when a person's last device leaves.
 // The class is transport- and SDK-agnostic (plain deps) so it is unit-tested
 // with fake timers; `session.ts` wires it to LiveKit and the gift-wrap layer.
 import {
@@ -22,6 +28,7 @@ import {
   type DMMediaKey,
   type DMMediaKeyEnvelope,
 } from "@ishtarservices/shared-types";
+import { voiceIdentity, voiceIdentityPubkey } from "@ishtarservices/core";
 import { hexToBytes, bytesToHex } from "@noble/hashes/utils";
 import type { SenderKeySink } from "./callKeys";
 
@@ -58,6 +65,8 @@ const HEX64 = /^[0-9a-f]{64}$/;
 export interface ChannelKeyDeps {
   roomName: string;
   myPubkey: string;
+  /** The device part of our own identity, if we joined with one. */
+  myDevice?: string;
   sink: SenderKeySink;
   send: (to: string, envelope: DMMediaKeyEnvelope) => Promise<void>;
   /** Injection points for tests. */
@@ -72,7 +81,8 @@ interface KeySlot {
   key: Uint8Array;
 }
 
-export type RemoteKeyOutcome = "installed" | "wrong_room" | "stale" | "skew" | "bad_sender" | "disposed";
+/** "own": what we sent to our own other device, read back. */
+export type RemoteKeyOutcome = "installed" | "own" | "wrong_room" | "stale" | "skew" | "bad_sender" | "disposed";
 
 function defaultRandom32(): Uint8Array {
   const out = new Uint8Array(32);
@@ -88,16 +98,19 @@ export class ChannelKeyManager {
   private periodicTimer: ReturnType<typeof setInterval> | null = null;
   private readonly resendTimers = new Set<ReturnType<typeof setTimeout>>();
   private rotateQueued = false;
+  /** Identities in the room, ours excepted. */
   private readonly members = new Set<string>();
   private readonly lastTs = new Map<string, number>();
   private disposed = false;
 
+  private readonly myIdentity: string;
   private readonly random32: () => Uint8Array;
   private readonly now: () => number;
   private readonly warn: (msg: string, data?: unknown) => void;
   private readonly info: (msg: string, data?: unknown) => void;
 
   constructor(private readonly deps: ChannelKeyDeps) {
+    this.myIdentity = voiceIdentity(deps.myPubkey, deps.myDevice);
     this.random32 = deps.random32 ?? defaultRandom32;
     this.now = deps.now ?? (() => Date.now());
     this.warn = deps.warn ?? (() => {});
@@ -120,7 +133,7 @@ export class ChannelKeyManager {
   async start(initialMembers: Iterable<string>): Promise<void> {
     if (this.disposed) return;
     this.current = { idx: 0, key: this.random32() };
-    await this.deps.sink.setSenderKey(this.deps.myPubkey, this.current.key, 0);
+    await this.deps.sink.setSenderKey(this.myIdentity, this.current.key, 0);
     for (const m of initialMembers) if (this.isPeer(m)) this.members.add(m);
     await this.sendTo([...this.members], this.currentKeys());
     this.scheduleResend([...this.members]);
@@ -138,21 +151,29 @@ export class ChannelKeyManager {
     if (this.disposed) return;
     if (!this.members.delete(identity)) return;
     this.lastTs.delete(identity);
+    // Someone still here with another device goes on reading our envelopes: a new
+    // key would shut nobody out.
+    const person = voiceIdentityPubkey(identity);
+    if (person === this.deps.myPubkey) return;
+    for (const m of this.members) if (voiceIdentityPubkey(m) === person) return;
     this.scheduleRotate();
   }
 
-  /** A kind-20016 envelope from `sender` (seal-verified upstream). */
+  /** A kind-20016 envelope from `sender` (seal-verified upstream). The seal says
+   *  whose keys these are, the envelope only which of that person's devices. */
   onRemoteKey(sender: string, env: DMMediaKeyEnvelope): RemoteKeyOutcome {
     if (this.disposed) return "disposed";
-    if (!this.isPeer(sender)) return "bad_sender";
+    const identity = voiceIdentity(sender, env.device);
+    if (identity === this.myIdentity) return "own";
+    if (!this.isPeer(identity)) return "bad_sender";
     if (env.room !== this.deps.roomName) return "wrong_room";
     if (Math.abs(this.now() - env.ts) > MEDIA_KEY_MAX_SKEW_MS) return "skew";
-    const last = this.lastTs.get(sender);
+    const last = this.lastTs.get(identity);
     if (last !== undefined && env.ts < last) return "stale";
-    this.lastTs.set(sender, env.ts);
+    this.lastTs.set(identity, env.ts);
     for (const k of env.keys) {
       void this.deps.sink
-        .setSenderKey(sender, hexToBytes(k.key), k.idx)
+        .setSenderKey(identity, hexToBytes(k.key), k.idx)
         .catch((err) => this.warn(`could not install key idx=${k.idx} from ${sender.slice(0, 8)}`, err));
     }
     this.info(`installed ${env.keys.length} key(s) from ${sender.slice(0, 8)} idx=${env.keys.map((k) => k.idx).join(",")}`);
@@ -162,7 +183,7 @@ export class ChannelKeyManager {
   /** After a LiveKit reconnect: re-assert our key and re-share it. */
   async onReconnected(): Promise<void> {
     if (this.disposed || !this.current) return;
-    await this.deps.sink.setSenderKey(this.deps.myPubkey, this.current.key, this.current.idx);
+    await this.deps.sink.setSenderKey(this.myIdentity, this.current.key, this.current.idx);
     await this.sendTo([...this.members], this.currentKeys());
   }
 
@@ -185,7 +206,7 @@ export class ChannelKeyManager {
   // ── internals ────────────────────────────────────────────────────
 
   private isPeer(identity: string): boolean {
-    return HEX64.test(identity) && identity !== this.deps.myPubkey;
+    return HEX64.test(voiceIdentityPubkey(identity)) && identity !== this.myIdentity;
   }
 
   private currentKeys(): DMMediaKey[] {
@@ -196,13 +217,17 @@ export class ChannelKeyManager {
   }
 
   private envelope(keys: DMMediaKey[]): DMMediaKeyEnvelope {
-    return { v: 1, room: this.deps.roomName, keys, ts: this.now() };
+    const { roomName: room, myDevice: device } = this.deps;
+    const body = { room, keys, ts: this.now() };
+    return device ? { v: 2, device, ...body } : { v: 1, ...body };
   }
 
-  private async sendTo(recipients: string[], keys: DMMediaKey[]): Promise<void> {
+  /** Hand `keys` to the people behind these identities, once each. */
+  private async sendTo(identities: string[], keys: DMMediaKey[]): Promise<void> {
+    const recipients = [...new Set(identities.map(voiceIdentityPubkey))];
     if (recipients.length === 0 || keys.length === 0) return;
     if (recipients.length > FANOUT_WARN_THRESHOLD) {
-      this.warn(`media-key fan-out to ${recipients.length} participants (one signed wrap each)`);
+      this.warn(`media-key fan-out to ${recipients.length} people (one signed wrap each)`);
     }
     const env = this.envelope(keys);
     const results = await Promise.allSettled(recipients.map((to) => this.deps.send(to, env)));
@@ -264,7 +289,7 @@ export class ChannelKeyManager {
     if (this.disposed || !this.next) return;
     const next = this.next;
     try {
-      await this.deps.sink.setSenderKey(this.deps.myPubkey, next.key, next.idx);
+      await this.deps.sink.setSenderKey(this.myIdentity, next.key, next.idx);
     } catch (err) {
       // Keep encoding (and advertising) the key that is actually installed;
       // drop the pending one so the next rotation starts clean.
