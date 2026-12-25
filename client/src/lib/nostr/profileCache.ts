@@ -41,6 +41,8 @@ const NEG_CACHE_MS = 20_000;
 const BATCH_TIMEOUT_MS = 2_500;
 /** Backend (L3) batch endpoint cap — POST /profiles/batch enforces ≤50. */
 const BACKEND_CHUNK = 50;
+/** Profiles asked for in one REQ: what our relay returns for one filter. */
+const MAX_PROFILES_PER_REQ = 500;
 /** Bound on the backend HTTP wait. A reachable backend responds in <100 ms; if it
  *  doesn't, the worst thing we can do is hang the UI on it — fall straight through
  *  to relays. Was 3000 ms which dominated latency when the backend was flaky. */
@@ -432,7 +434,11 @@ class ProfileCacheImpl {
   }
 
   /** L4: query relays for profiles the cache/backend couldn't resolve. */
-  private relayFetch(pubkeys: string[]): void {
+  private relayFetch(wanted: string[]): void {
+    // A relay returns at most 500 events per filter, and refuses a filter with
+    // too many authors: ask in batches, one after the other.
+    const pubkeys = wanted.slice(0, MAX_PROFILES_PER_REQ);
+    const rest = wanted.slice(MAX_PROFILES_PER_REQ);
     const batchId = ++batchCounter;
     const batchStart = performance.now();
 
@@ -455,9 +461,7 @@ class ProfileCacheImpl {
     for (const pk of pubkeys) {
       markBatch(pk, batchId, targets.length, connectedTargets.length);
     }
-    log.info(
-      `batch #${batchId}: requesting ${pubkeys.length} kind:0 from ${connectedTargets.length}/${targets.length} connected relays (closes on all-EOSE or ${BATCH_TIMEOUT_MS / 1000}s)`,
-    );
+    log.info(`batch #${batchId}: requesting ${pubkeys.length} from ${connectedTargets.length}/${targets.length} connected relays`);
 
     let closed = false;
     const close = (reason: string) => {
@@ -477,19 +481,24 @@ class ProfileCacheImpl {
         }
       }
       const elapsed = (performance.now() - batchStart).toFixed(0);
-      if (unresolved.length > 0) {
-        log.warn(
-          `batch #${batchId} ${reason}: ${pubkeys.length - unresolved.length}/${pubkeys.length} resolved in ${elapsed}ms — ${unresolved.length} unresolved (no relay had their kind:0; retry suppressed ${NEG_CACHE_MS / 1000}s)`,
-          { unresolved: unresolved.slice(0, 8).map(shortKey) },
-        );
-      } else {
-        log.debug(`batch #${batchId} ${reason}: resolved all ${pubkeys.length} in ${elapsed}ms`);
-      }
+      // Unresolved: no relay had their kind:0; not asked again for NEG_CACHE_MS.
+      log[unresolved.length > 0 ? "warn" : "debug"](
+        `batch #${batchId} ${reason}: ${pubkeys.length - unresolved.length}/${pubkeys.length} resolved in ${elapsed}ms`,
+        { unresolved: unresolved.slice(0, 8).map(shortKey) },
+      );
+      // Still wanted: not resolved by other events meanwhile, and not dropped
+      // by a logout (which clears inFlight).
+      const next = rest.filter((pk) => {
+        if (this.cache.has(pk)) this.inFlight.delete(pk);
+        return this.inFlight.has(pk);
+      });
+      if (next.length > 0) this.relayFetch(next);
     };
 
     const subId = relayManager.subscribe({
       filters: [{ kinds: [0], authors: pubkeys }],
       relayUrls: targets,
+      priority: "lookup",
       onEvent: (event, relayUrl) => {
         this.handleProfileEvent(event, relayUrl);
         // Early close once every requested pubkey resolved — frees the sub slot fast.

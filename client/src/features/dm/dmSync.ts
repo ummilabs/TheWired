@@ -49,6 +49,7 @@ export async function reconcileGiftWrapInbox(myPubkey: string, relayUrls: string
       const subId = subscriptionManager.subscribe({
         filters: [{ ids }],
         relayUrls: [url],
+        priority: "alert",
         onEOSE: () => subscriptionManager.close(subId),
       });
       requested += ids.length;

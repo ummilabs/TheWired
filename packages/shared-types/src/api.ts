@@ -84,6 +84,7 @@ export interface PushSubscribeRequest {
 
 /** POST /push/devices — a mobile device token (Expo push service for v1). */
 export interface PushDeviceRegisterRequest {
+  /** Only "expo" is accepted; the server refuses the other two (400). */
   provider: "expo" | "apns" | "fcm";
   token: string;
   platform: "ios" | "android";
@@ -94,13 +95,6 @@ export interface PushDeviceRegisterRequest {
 /** DELETE /push/devices */
 export interface PushDeviceUnregisterRequest {
   token: string;
-}
-
-/** POST /push/suppress — @deprecated no-op since DM wire contract v1: the
- *  relay flags self-published wraps itself (docs/DM_WIRE_CONTRACT.md §7.3).
- *  Clients should stop calling it; the route is removed two releases later. */
-export interface PushSuppressRequest {
-  eventIds: string[];
 }
 
 export type SpaceNotifMode = "all" | "mentions" | "nothing";
@@ -116,6 +110,9 @@ export interface NotificationPreferencesDto {
   mutedSpaces: string[];
   replies: boolean;
   reactions: boolean;
+  /** Reposts of my notes. Its own switch, not part of `reactions`: false until
+   *  a client sends it (an older server does not answer with it). */
+  reposts?: boolean;
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;

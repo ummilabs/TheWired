@@ -1,21 +1,24 @@
+import { npubEncode } from "nostr-tools/nip19";
 import type { InAppNotification } from "@/store/slices/notificationSlice";
 
 /**
  * The words of a notification, built when it is shown so a name that loads
  * later replaces the short key it was raised with. The bell, the toast and
  * the system notification all use it. Kinds raised before this existed (DMs,
- * chat mentions, friend requests…) keep the title and body they were stored
- * with.
+ * chat mentions…) keep the title and body they were stored with.
  */
 export interface NotificationText {
   title: string;
   body: string;
 }
 
-/** A display name, or the start of the key while the profile is unknown. */
+/** A display name, or a short npub while the profile is unknown. */
 export function nameOrKey(name: string | undefined, pubkey: string | undefined): string {
   if (name) return name;
-  return pubkey ? `${pubkey.slice(0, 8)}…` : "Someone";
+  if (!pubkey) return "Someone";
+  if (!/^[0-9a-f]{64}$/.test(pubkey)) return `${pubkey.slice(0, 8)}…`;
+  const npub = npubEncode(pubkey);
+  return `${npub.slice(0, 10)}…${npub.slice(-4)}`;
 }
 
 /** "Ada", "Ada and 1 other", "Ada and 3 others". */
@@ -59,6 +62,11 @@ export function describeNotification(n: InAppNotification, name: string): Notifi
       // A received zap carries its sats; the zap-sent confirmation does not.
       if (n.detail) return { title: `${name} zapped you ${n.detail} sats`, body: n.body };
       return { title: n.title, body: n.body };
+    case "friend_request":
+      // Without the button to accept it is the answer to a request of mine.
+      return n.actionType === "accept_friend"
+        ? { title: `${name} sent you a friend request`, body: n.body }
+        : { title: `${name} accepted your friend request`, body: "" };
     case "mention":
       if (n.noteId) return { title: `${name} mentioned you`, body: n.body };
       return { title: n.title, body: n.body };

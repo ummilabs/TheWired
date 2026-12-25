@@ -37,8 +37,8 @@ import {
 } from "@/store/slices/callSlice";
 import { setMediaError } from "@/store/slices/voiceSlice";
 import { createGiftWrappedDM, createSelfWrap } from "@/lib/nostr/giftWrap";
-import { defaultExpirationFor, signalTtlFor } from "@ishtarservices/core";
-import { DM_EXPIRATION_SECONDS, type CallDeclinePayload } from "@ishtarservices/shared-types";
+import { defaultExpirationFor, missedCallTtl, signalTtlFor } from "@ishtarservices/core";
+import { DM_EXPIRATION_SECONDS, type CallDeclinePayload, type CallMissedPayload } from "@ishtarservices/shared-types";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { getDMRelaysForPublish, getOwnDMRelays } from "@/lib/nostr/dmRelayList";
 import { fetchDMVoiceToken } from "@/lib/api/voice";
@@ -185,7 +185,7 @@ export async function initiateCall(
     const state = store.getState().call;
     if (state.activeCall?.roomId === ringRoomId && state.activeCall.state === "ringing") {
       log(`ringing timeout → missed`);
-      void sendCallStatus(partnerPubkey, "call_missed");
+      void sendCallMissed(partnerPubkey, callType);
       void disconnectFromRoom();
       store.dispatch(endCall("missed"));
     }
@@ -335,7 +335,7 @@ export async function hangupCall(
   clearTimers();
 
   if (notifyPeer && activeCall.direction === "outgoing" && activeCall.state === "ringing") {
-    await sendCallStatus(activeCall.partnerPubkey, "call_missed");
+    await sendCallMissed(activeCall.partnerPubkey, activeCall.callType);
     // Signing can take a while (a remote signer waits for approval). If the
     // call ended some other way meanwhile, that ending did the teardown, and
     // the room and call in the store now may belong to the next call.
@@ -489,6 +489,14 @@ export async function declineLegacyInvite(callerPubkey: string): Promise<void> {
   await sendCallStatus(callerPubkey, "call_decline", JSON.stringify(payload));
 }
 
+/** Tell the callee the ring is over and nobody answered. Unlike a decline
+ *  this one is meant to reach their phone (contract 1.8.0): it is what
+ *  turns "is calling you" into "missed call". */
+function sendCallMissed(partnerPubkey: string, callType?: "audio" | "video"): Promise<void> {
+  const payload: CallMissedPayload = callType ? { callType } : {};
+  return sendCallStatus(partnerPubkey, "call_missed", callType ? JSON.stringify(payload) : "");
+}
+
 /** Send a call status notification via gift wrap. */
 async function sendCallStatus(
   partnerPubkey: string,
@@ -496,12 +504,15 @@ async function sendCallStatus(
   content = "",
 ): Promise<void> {
   try {
-    // Call control, not the invite: a short lifetime keeps it under the
-    // backend's signal line, so a decline never reaches the caller's phone
-    // as a "new message" push (contract 1.5.0). Stamped when the seal and
-    // wrap are built, so a slow signer does not eat it.
+    // A decline is call control: a short lifetime keeps it under the
+    // backend's signal line, so it never reaches the caller's phone as a
+    // "new message" push (contract 1.5.0). A missed call is the opposite
+    // (1.8.0): it lives long enough to find a phone that was off, and core
+    // leaves it unmarked so the backend pushes it. Either lifetime is
+    // stamped when the seal and wrap are built, so a slow signer does not
+    // eat it.
     const { wrap } = await createGiftWrappedDM(content, partnerPubkey, [["type", type]], undefined, {
-      ttl: signalTtlFor("call_control"),
+      ttl: type === "call_missed" ? missedCallTtl() : signalTtlFor("call_control"),
     });
     const relays = await getDMRelaysForPublish(partnerPubkey);
     relayManager.publish(wrap, relays);

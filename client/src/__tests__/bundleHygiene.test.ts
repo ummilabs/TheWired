@@ -340,6 +340,24 @@ describe("the list of stored keys stays out of the startup bundle", () => {
   });
 });
 
+describe("the DM service stays out of the startup bundle", () => {
+  // Sending, editing and the crypto behind it. Note cards and the call notice
+  // are in the startup bundle and load it with import() when something is sent.
+  it("dmService is imported statically only by code that is itself loaded on demand", () => {
+    const lazy = new Set([
+      "features/ai/gate/approveWrite.ts",
+      "features/ai/publish/AIPublishMenu.tsx",
+      "features/dm/DMContactPanel.tsx",
+      "features/dm/DMConversation.tsx",
+      "features/dm/NewDMModal.tsx",
+      "features/music/AlbumActionPanel.tsx",
+      "features/music/TrackActionPanel.tsx",
+      "features/spaces/InviteGenerateModal.tsx",
+    ]);
+    expect(offenders((s) => /(^|\/)dmService$/.test(s), (rel) => lazy.has(rel))).toEqual([]);
+  });
+});
+
 describe("the activity and subscription chunks stay out of the startup bundle", () => {
   // Everything under features/notifications/activity/ and subscriptions/ is
   // loaded with import(): by the evaluator on the first event that tags the
@@ -361,6 +379,33 @@ describe("the activity and subscription chunks stay out of the startup bundle", 
           rel === "lib/nostr/login/performLogin.ts",
       ),
     ).toEqual([]);
+  });
+});
+
+describe("the encrypted-space codec stays out of the startup bundle", () => {
+  // Only the encrypted-space chunk uses it. While the core package's index
+  // re-exported it, the bundler put all of it (7.7 kB) in the entry chunk.
+  const E2EE = (rel: string) => rel.startsWith("features/spaces/e2ee/");
+  const isCodec = (s: string) => s === "@ishtarservices/core/space-keys";
+
+  it("the scanner sees who uses it", () => {
+    expect(offenders(isCodec, () => false).length).toBeGreaterThan(0);
+  });
+
+  it("it is imported only by the chunk, through its subpath", () => {
+    expect(offenders(isCodec, E2EE)).toEqual([]);
+    expect(dynamicOffenders(isCodec, () => false)).toEqual([]);
+  });
+
+  it("the core package's index does not re-export it", () => {
+    const index = import.meta.glob<string>("../../../packages/core/src/index.ts", {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    const texts = Object.values(index);
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).not.toMatch(/crypto\/spaceKeys/);
   });
 });
 

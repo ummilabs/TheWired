@@ -1,11 +1,10 @@
 /**
- * Mobile push device registration + client-declared suppression.
+ * Mobile push device registration.
  *
  * - POST /push/devices upserts on TOKEN and rebinds the pubkey (a shared
  *   phone that switched accounts without a clean logout must not keep
  *   pushing the previous user).
  * - DELETE /push/devices only removes a token the caller owns.
- * - POST /push/suppress is a deprecated, auth-required no-op.
  *
  * Harness TRUNCATEs app.* between tests → build state inline.
  * Needs Postgres `thewired_test` (pnpm dev:infra). Redis is ioredis-mock.
@@ -54,6 +53,15 @@ describe("POST /push/devices", () => {
     expect(bad.statusCode).toBe(400);
     const badPlatform = await register(LUNA.pubkey, { platform: "web" });
     expect(badPlatform.statusCode).toBe(400);
+  });
+
+  it("refuses raw APNs and FCM tokens: nothing here can send to one", async () => {
+    for (const provider of ["apns", "fcm"]) {
+      const res = await register(LUNA.pubkey, { provider, token: "a".repeat(64) });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.stringify(res.json())).toContain("provider");
+    }
+    expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(0);
   });
 
   it("registers once, heartbeats on re-register, and rebinds to a new pubkey", async () => {
@@ -126,26 +134,6 @@ describe("DELETE /push/devices", () => {
     });
     expect(own.json().data.removed).toBe(true);
     expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(0);
-  });
-});
-
-describe("POST /push/suppress (deprecated no-op)", () => {
-  const EVENT = "e".repeat(64);
-
-  it("still requires auth, answers 200 + deprecated, and records nothing", async () => {
-    const anon = await server.inject({ method: "POST", url: "/push/suppress", payload: { eventIds: [EVENT] } });
-    expect(anon.statusCode).toBe(401);
-
-    const ok = await server.inject({
-      method: "POST",
-      url: "/push/suppress",
-      headers: { "x-auth-pubkey": LUNA.pubkey },
-      payload: { eventIds: [EVENT] },
-    });
-    expect(ok.statusCode).toBe(200);
-    expect(ok.json().data).toEqual({ success: true, deprecated: true });
-    // No Redis state: the relay flags self-wraps itself now.
-    expect(await getRedis().keys("notif:suppress:*")).toEqual([]);
   });
 });
 
@@ -291,5 +279,13 @@ describe("POST /push/test", () => {
     const again = await server.inject({ method: "POST", url: "/push/test", headers: { "x-auth-pubkey": LUNA.pubkey }, payload: {} });
     expect(again.statusCode).toBe(429);
     await getRedis().del(`notif:test:${LUNA.pubkey}`);
+  });
+});
+
+describe("web push subscriptions without an identity", () => {
+  it.each(["POST", "DELETE"] as const)("%s /push/subscribe answers 401, not a 200 with an error in it", async (method) => {
+    const res = await server.inject({ method, url: "/push/subscribe", payload: { endpoint: "https://push.example/x" } });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "Unauthorized", code: "UNAUTHORIZED" });
   });
 });
