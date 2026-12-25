@@ -12,10 +12,12 @@ import {
   EXPO_SEND_CHUNK,
   EXPO_RECEIPT_CHUNK,
   isExpoPushToken,
+  isSendTimeout,
   type ExpoPushMessage,
   type ExpoTicket,
 } from "../../src/services/expoPushSender.js";
 import { config } from "../../src/config.js";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 
 const msg = (i: number): ExpoPushMessage => ({ to: `ExponentPushToken[t${i}]`, body: `m${i}` });
 
@@ -52,6 +54,8 @@ describe("send", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     const calls = fetchImpl.mock.calls.map((c) => JSON.parse(String((c[1] as RequestInit).body)));
     expect(calls[0]).toHaveLength(EXPO_SEND_CHUNK);
+    // A request that hangs is given up: it would hold everyone behind it.
+    expect((fetchImpl.mock.calls[0][1] as RequestInit).signal).toBeInstanceOf(AbortSignal);
     expect(calls[1]).toHaveLength(50);
     expect(fetchImpl.mock.calls.every((c) => String(c[0]) === EXPO_PUSH_URL)).toBe(true);
     expect(tickets).toHaveLength(150);
@@ -134,5 +138,28 @@ describe("isExpoPushToken", () => {
     expect(isExpoPushToken("ExpoPushToken[abc]")).toBe(true);
     expect(isExpoPushToken("apns-hex-token")).toBe(false);
     expect(isExpoPushToken("ExponentPushToken[]")).toBe(false);
+  });
+});
+
+describe("isSendTimeout", () => {
+  it("knows the error fetch and web-push really throw when nobody answers, and no other", async () => {
+    const open = new Set<Socket>();
+    const silent = createServer((socket) => void open.add(socket.on("error", () => {})));
+    await new Promise<void>((r) => silent.listen(0, "127.0.0.1", r));
+    const at = `127.0.0.1:${(silent.address() as AddressInfo).port}`;
+    const caught = (p: Promise<unknown>) => p.then(() => undefined, (err: unknown) => err);
+    try {
+      expect(isSendTimeout(await caught(fetch(`http://${at}`, { signal: AbortSignal.timeout(100) })))).toBe(true);
+      const webPush = await vi.importActual<typeof import("web-push")>("web-push");
+      const sub = { endpoint: `https://${at}/x`, keys: { p256dh: "", auth: "" } };
+      expect(isSendTimeout(await caught(webPush.sendNotification(sub, null, { timeout: 100 })))).toBe(true);
+    } finally {
+      for (const socket of open) socket.destroy();
+      await new Promise((r) => silent.close(r));
+    }
+    // Refused outright: nothing was delivered.
+    expect(isSendTimeout(await caught(fetch(`http://${at}`)))).toBe(false);
+    expect(isSendTimeout(new Error("expo push 503"))).toBe(false);
+    expect(isSendTimeout(undefined)).toBe(false);
   });
 });

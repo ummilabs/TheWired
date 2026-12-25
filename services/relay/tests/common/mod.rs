@@ -22,9 +22,13 @@
 //! cd services/relay && cargo test --test membership_gate
 //! ```
 //!
-//! Tests are skipped (with a printed warning) if `TEST_DATABASE_URL` /
-//! the default URL isn't reachable, so `cargo test` on a clean machine
-//! doesn't hard-fail.
+//! Without `TEST_DATABASE_URL`, tests are skipped (with a printed warning)
+//! when the default URL isn't reachable, so `cargo test` on a clean machine
+//! doesn't hard-fail. A database named through `TEST_DATABASE_URL` is
+//! required: when it can't be reached or prepared, the tests fail. A skipped
+//! test counts as passed, so CI would otherwise be green without running any.
+
+pub mod ws;
 
 use secp256k1::{Keypair, SecretKey};
 use sha2::{Digest, Sha256};
@@ -33,7 +37,10 @@ use std::sync::Arc;
 use tokio::sync::OnceCell;
 use thewired_relay::{
     config::Config,
+    db::Db,
     nostr::event::Event,
+    nostr::nip29::intake::is_management_kind,
+    protocol::live::LiveSender,
     relay_identity::RelayIdentity,
     server::AppState,
 };
@@ -53,12 +60,23 @@ pub fn test_db_url() -> String {
     std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| DEFAULT_TEST_DB.to_string())
 }
 
-/// Connect to the test DB. Returns Err with a message if Postgres isn't reachable —
-/// callers should `?` and convert to a `skip` (we use a `Result<…, &str>` wrapper).
+/// The reason a database test is skipped, for the caller to print. A database
+/// named through `TEST_DATABASE_URL` is required, so with that set there is no
+/// skipping: this panics instead. Every test that can end early for want of a
+/// database goes through here.
+pub fn skip_reason(reason: String) -> String {
+    if std::env::var_os("TEST_DATABASE_URL").is_some() {
+        panic!("TEST_DATABASE_URL is set, so database tests may not be skipped: {reason}");
+    }
+    reason
+}
+
+/// Connect to the test DB. An `Err` (see [`skip_reason`]) says why it can't be
+/// reached, and the caller skips its test.
 pub async fn try_connect_pool() -> Result<PgPool, String> {
     PgPool::connect(&test_db_url())
         .await
-        .map_err(|e| format!("failed to connect to {}: {e}", test_db_url()))
+        .map_err(|e| skip_reason(format!("failed to connect to {}: {e}", test_db_url())))
 }
 
 /// A store nothing can reach: the pool never connects and every acquire
@@ -71,6 +89,21 @@ pub async fn unreachable_pool() -> PgPool {
         .expect("lazy pool");
     pool.close().await;
     pool
+}
+
+/// The pool of [`setup_test_pool`], or leave the test when Postgres is not
+/// reachable.
+#[macro_export]
+macro_rules! pg_or_skip {
+    () => {
+        match $crate::common::setup_test_pool().await {
+            Ok(pool) => pool,
+            Err(e) => {
+                eprintln!("skip: {e}");
+                return;
+            }
+        }
+    };
 }
 
 /// Apply migrations once per test process, then TRUNCATE per-test state.
@@ -87,7 +120,14 @@ pub async fn unreachable_pool() -> PgPool {
 /// is exclusively for relay tests (default `thewired_relay_test`); we don't
 /// share it with backend tests so a stale schema from an older relay version
 /// can't poison runs.
+///
+/// An `Err` (see [`skip_reason`]) makes the caller skip its test: the database
+/// is unreachable or a migration does not apply.
 pub async fn setup_test_pool() -> Result<PgPool, String> {
+    prepare_test_pool().await.map_err(skip_reason)
+}
+
+async fn prepare_test_pool() -> Result<PgPool, String> {
     let pool = try_connect_pool().await?;
 
     let init_pool = pool.clone();
@@ -117,7 +157,12 @@ pub async fn setup_test_pool() -> Result<PgPool, String> {
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL DEFAULT '',
                 creator_pubkey TEXT,
+                space_mode TEXT NOT NULL DEFAULT 'platform',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            );
+            CREATE TABLE app.retired_space_ids (
+                space_id TEXT PRIMARY KEY,
+                retired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             );
             CREATE TABLE app.space_members (
                 space_id TEXT NOT NULL REFERENCES app.spaces(id) ON DELETE CASCADE,
@@ -225,14 +270,18 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
             relay.groups,
             relay.group_members,
             relay.group_roles,
+            relay.group_member_changes,
+            relay.retired_groups,
             relay.invite_codes,
             relay.suspended_pubkeys,
             relay.tombstones,
             relay.deleted_events,
             relay.deleted_addresses,
+            relay.vanished,
             relay.community_authors,
             app.nip05_identities,
             app.push_devices,
+            app.retired_space_ids,
             app.space_members,
             app.member_roles,
             app.role_permissions,
@@ -252,10 +301,11 @@ async fn truncate_all(pool: &PgPool) -> sqlx::Result<()> {
 /// Insert a row into `app.spaces` so `app.space_members` FK is satisfied,
 /// AND a parallel row in `relay.groups` so NIP-29 management handlers
 /// (`handle_join_request`, `handle_leave`, etc.) recognize the group.
-/// The two tables are intentionally separate in production — `app.spaces`
-/// is the backend's source of truth, `relay.groups` is the NIP-29 mirror.
+/// It is a NIP-29-native space that the backend knows too: the one kind whose
+/// members the relay keeps although the backend has a row for it. For a space
+/// that is the backend's alone see [`insert_platform_space`].
 pub async fn insert_space(pool: &PgPool, space_id: &str) -> sqlx::Result<()> {
-    sqlx::query("INSERT INTO app.spaces (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO app.spaces (id, name, space_mode) VALUES ($1, $1, 'nip29') ON CONFLICT DO NOTHING")
         .bind(space_id)
         .execute(pool)
         .await?;
@@ -503,7 +553,7 @@ pub fn sign_music_track(identity: &TestIdentity, space_ids: &[&str], slug: &str)
 
 /// Build an AppState wired to the given pool. `relay_url` matches what
 /// the production server would compute for `ws://localhost:7777`.
-pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>) {
+pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, LiveSender) {
     make_app_state_with(pool, |_| {})
 }
 
@@ -512,8 +562,13 @@ pub fn make_app_state(pool: PgPool) -> (Arc<AppState>, broadcast::Sender<Event>)
 pub fn make_app_state_with(
     pool: PgPool,
     tweak: impl FnOnce(&mut Config),
-) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+) -> (Arc<AppState>, LiveSender) {
+    make_app_state_on(Db::Pg(pool), tweak)
+}
+
+/// The same state on either database.
+pub fn make_app_state_on(db: Db, tweak: impl FnOnce(&mut Config)) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let mut config = Config {
         port: 7777,
         database_url: test_db_url(),
@@ -529,7 +584,7 @@ pub fn make_app_state_with(
     let mut auth_relay_urls = vec!["ws://localhost:7777".to_string()];
     auth_relay_urls.extend(config.auth_relay_urls.iter().cloned());
     let state = AppState {
-        pool: thewired_relay::db::Db::Pg(pool),
+        pool: db,
         config,
         broadcast_tx: tx.clone(),
         relay_identity,
@@ -543,6 +598,7 @@ pub fn make_app_state_with(
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
@@ -550,17 +606,31 @@ pub fn make_app_state_with(
 /// Send an EVENT message string through `handle_message` and return the
 /// first OK / NOTICE response as a JSON value. Panics if there is no response
 /// or the first response can't be parsed (means we'd need to fix the test).
+///
+/// The connection is anonymous, except for a group management event, which
+/// goes over one signed in as its author ([`send_event_as`] for any other).
 pub async fn send_event(
     state: &Arc<AppState>,
-    broadcast_tx: &broadcast::Sender<Event>,
+    broadcast_tx: &LiveSender,
     event: &Event,
+) -> serde_json::Value {
+    let author = is_management_kind(event.kind).then_some(event.pubkey.as_str());
+    send_event_as(state, broadcast_tx, event, author).await
+}
+
+/// [`send_event`] over a connection signed in as `authed`, or as nobody.
+pub async fn send_event_as(
+    state: &Arc<AppState>,
+    broadcast_tx: &LiveSender,
+    event: &Event,
+    authed: Option<&str>,
 ) -> serde_json::Value {
     let event_json = serde_json::to_string(event).expect("serialize event");
     let msg = format!(r#"["EVENT",{event_json}]"#);
     let subs = Arc::new(tokio::sync::Mutex::new(
         thewired_relay::protocol::subscription::SubscriptionManager::new(),
     ));
-    let mut authed: Option<String> = None;
+    let mut authed: Option<String> = authed.map(str::to_string);
     let mut memberships: std::collections::HashSet<String> = Default::default();
     let challenge = "test-challenge";
 

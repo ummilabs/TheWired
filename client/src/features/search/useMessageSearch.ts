@@ -1,7 +1,12 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { nip19 } from "nostr-tools";
+import { shallowEqual } from "react-redux";
+import type { RootState } from "@/store";
 import { useAppSelector } from "@/store/hooks";
+import { useEventsByIds } from "@/store/eventSelectors";
 import { profileCache } from "@/lib/nostr/profileCache";
+import { loadSettings } from "@/features/settings/appSettingsStore";
+import { coveredText, withEditTags } from "@/lib/content/contentWarning";
 import type { NostrEvent } from "@/types/nostr";
 import type { DMMessage } from "@/store/slices/dmSlice";
 import type { SpaceChannel } from "@/types/space";
@@ -223,32 +228,36 @@ function dmContentHasType(content: string, type: string): boolean {
 
 // ── Search Functions ──
 
+const NO_IDS: string[] = [];
+const NO_CHANNELS: string[][] = [];
+const NO_EDITS: Record<string, string> = {};
+const NO_DMS: Record<string, DMMessage[]> = {};
+
+/** Chat channels use the chatMessages index; others use spaceFeeds. */
+function channelIds(events: RootState["events"], spaceId: string, channel: SpaceChannel): string[] {
+  return (
+    (channel.type === "chat"
+      ? events.chatMessages[`${spaceId}:${channel.id}`]
+      : events.spaceFeeds[`${spaceId}:${channel.type}`]) ?? NO_IDS
+  );
+}
+
 function searchSpaceMessages(
   filters: ParsedFilters,
-  spaceId: string,
   channels: SpaceChannel[],
-  chatMessages: Record<string, string[]>,
-  spaceFeeds: Record<string, string[]>,
-  entities: Record<string, NostrEvent>,
+  /** Per channel, in the order of `channels`. */
+  channelEventIds: readonly (readonly string[])[],
+  events: ReadonlyMap<string, NostrEvent>,
+  editedMessages: Record<string, string>,
 ): MessageSearchResult[] {
   const results: MessageSearchResult[] = [];
   const textLower = filters.text.toLowerCase();
 
-  const targetChannels = filters.channel
-    ? channels.filter((c) => c.id === filters.channel)
-    : channels;
+  for (const [i, channel] of channels.entries()) {
+    if (filters.channel && channel.id !== filters.channel) continue;
 
-  for (const channel of targetChannels) {
-    const contextId = `${spaceId}:${channel.id}`;
-
-    // Chat channels use chatMessages index; others use spaceFeeds
-    const eventIds =
-      channel.type === "chat"
-        ? (chatMessages[contextId] ?? [])
-        : (spaceFeeds[`${spaceId}:${channel.type}`] ?? []);
-
-    for (const eventId of eventIds) {
-      const event = entities[eventId];
+    for (const eventId of channelEventIds[i] ?? []) {
+      const event = events.get(eventId);
       if (!event) continue;
 
       if (textLower && !event.content.toLowerCase().includes(textLower))
@@ -267,7 +276,11 @@ function searchSpaceMessages(
 
       results.push({
         id: event.id,
-        content: event.content,
+        content:
+          coveredText(
+            withEditTags(event, events.get(editedMessages[event.id])?.tags),
+            loadSettings().alwaysShowSensitive,
+          ) ?? event.content,
         authorPubkey: event.pubkey,
         timestamp: event.created_at,
         channelId: channel.id,
@@ -336,10 +349,24 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     [pubkey],
   );
 
-  const chatMessages = useAppSelector((s) => s.events.chatMessages);
-  const entities = useAppSelector((s) => s.events.entities);
-  const spaceFeeds = useAppSelector((s) => s.events.spaceFeeds);
-  const dmMsgs = useAppSelector((s) => s.dm.messages);
+  // What the search reads, and nothing else: this effect restarts its timer
+  // when one of them changes, so with the whole event map here a busy relay
+  // would keep an open search from ever finishing.
+  const searching = query.trim() !== "";
+  const searchedSpace = searching && mode === "space" ? spaceId : undefined;
+  const channelEventIds = useAppSelector(
+    (s) => (searchedSpace ? (channels ?? []).map((c) => channelIds(s.events, searchedSpace, c)) : NO_CHANNELS),
+    shallowEqual,
+  );
+  const editedMessages = useAppSelector((s) => (searchedSpace ? s.events.editedMessages : NO_EDITS));
+  // A message's edit is in no channel's list, and may be what carries the
+  // content warning.
+  const searchedIds = useMemo(
+    () => channelEventIds.flat().flatMap((id) => (editedMessages[id] ? [id, editedMessages[id]] : id)),
+    [channelEventIds, editedMessages],
+  );
+  const spaceEvents = useEventsByIds(searchedIds);
+  const dmMsgs = useAppSelector((s) => (searching && mode === "dm" ? s.dm.messages : NO_DMS));
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -379,11 +406,10 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
       if (mode === "space" && spaceId) {
         found = searchSpaceMessages(
           parsed,
-          spaceId,
           channels ?? [],
-          chatMessages,
-          spaceFeeds,
-          entities,
+          channelEventIds,
+          new Map(spaceEvents.map((e) => [e.id, e])),
+          editedMessages,
         );
       } else if (mode === "dm") {
         found = searchDMMessages(parsed, dmMsgs, partnerPubkey ?? null);
@@ -397,7 +423,7 @@ export function useMessageSearch(opts: UseMessageSearchOpts) {
     }, 200);
 
     return () => clearTimeout(timer);
-  }, [query, mode, spaceId, channels, partnerPubkey, chatMessages, entities, spaceFeeds, dmMsgs]);
+  }, [query, mode, spaceId, channels, partnerPubkey, channelEventIds, spaceEvents, editedMessages, dmMsgs]);
 
   // ── History ──
 

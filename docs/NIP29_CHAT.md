@@ -55,6 +55,8 @@ This explained why 9-Alpha (27 spaces) was "most affected" while users with 1-3 
 
 100 subs × ~1KB/Filter ≈ 100KB per connection. For 1k concurrent users on the production host: ~100MB extra memory vs. the old cap. Negligible.
 
+A filter that names a whole follow list is much larger, up to about 200KB, so the count alone does not bound the memory. `Allowance` (`protocol/subscription.rs`) therefore limits the filters of a connection together as well: 100 subscriptions and 2 MiB of filters when it is signed in, half of both before that. A client at its limit before signing in is told `auth-required:`.
+
 The hot CPU path is `subs.matching_subs(&event)` on every broadcast. With cap 100 vs. 20, that's 5× more `Filter::matches` calls per connection per broadcast. Each call is ~1µs for chat-shaped filters. Even at 100 broadcasts/sec across 1k connections, total CPU is well under 10 cores. **If event rates ever spike to thousands/sec, the win is hashing `authors`/`#h` arrays into HashSets at sub-registration, not lowering the cap.**
 
 ### Tests
@@ -68,7 +70,7 @@ The hot CPU path is `subs.matching_subs(&event)` on every broadcast. With cap 10
   - `subscription cap` describe block: cap behavior, off-by-one regression, deferred-drain on close
   - `resubscribe respects cap` describe block: reconnect doesn't blow the cap, deferred queue rebuilt fresh, no subs lost
 - **Stress tests** (`services/relay/tests/stress_subs.rs`, `#[ignore]` by default):
-  - `cap_accepts_100_then_rejects_101` — full WS protocol verification of the cap
+  - `cap_before_sign_in_accepts_50_then_rejects_51` — full WS protocol verification of the cap; the test does not sign in, so it gets half
   - `many_concurrent_connections_each_50_subs` — 20 parallel connections × 50 subs each, sanity check under concurrent load
 
   Run against a live relay:
@@ -107,7 +109,7 @@ Per-connection cache populated from `app.space_members` on AUTH success, consult
 
 | File | Change |
 |---|---|
-| `services/relay/src/db/space_membership.rs` (new) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
+| `services/relay/src/db/space_membership.rs` (since replaced by `db/membership_source.rs`) | `query_for_pubkey(pool, pubkey) -> HashSet<String>` reads from `app.space_members` |
 | `services/relay/src/db/mod.rs` | Registers the new module |
 | `services/relay/src/connection.rs` | Adds `space_memberships: HashSet<String>` per-connection. `is_event_visible_to` takes the set as parameter. For h-tagged events, returns true when `space_memberships.contains(h_tag)`, after the existing author / p-tag checks. Threads the cache through to `handler::handle_message`. |
 | `services/relay/src/protocol/handler.rs` | `handle_message` and `handle_auth` take `&mut HashSet<String>`. On AUTH success, calls `space_membership::query_for_pubkey` and replaces the cache. DB failures are logged at warn level and the cache stays empty (h-tagged broadcasts hide, which is the safe default; REQ history still works because the SQL filter is independent of this cache). |

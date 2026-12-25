@@ -1,16 +1,25 @@
 import {
   createSlice,
   createEntityAdapter,
+  original,
   type PayloadAction,
 } from "@reduxjs/toolkit";
 import type { NostrEvent } from "../../types/nostr";
+import { addressOf } from "../../features/music/sharedKey/members";
+import { isNewerEvent, isReplaceable } from "../../lib/nostr/replaceable";
 
+// Unsorted on purpose: with a `sortComparer` every flush pays for keeping `ids`
+// in order. `ids` is arrival order; a reader that needs a time order sorts the
+// events it picked (the sweep in `pipeline/sweep.ts` does).
 const eventsAdapter = createEntityAdapter<NostrEvent, string>({
   selectId: (event) => event.id,
-  sortComparer: (a, b) => a.created_at - b.created_at,
 });
 
 interface EventsExtraState {
+  /** `kind:pubkey:d` -> id of the newest loaded version, for replaceable and
+   *  addressable kinds. Kept by the add and remove reducers; read it through
+   *  `selectEventByAddress` instead of scanning the entities. */
+  addrIndex: Record<string, string>;
   chatMessages: Record<string, string[]>; // groupId -> eventId[]
   reels: Record<string, string[]>;
   longform: Record<string, string[]>;
@@ -40,6 +49,7 @@ interface EventsExtraState {
 }
 
 const initialState = eventsAdapter.getInitialState<EventsExtraState>({
+  addrIndex: {},
   chatMessages: {},
   reels: {},
   longform: {},
@@ -102,25 +112,69 @@ function pushToIndex(
   }
 }
 
+type EventsState = typeof initialState;
+
+/** Point the event's address at it, unless a newer version is already there. */
+function indexAddress(state: EventsState, event: NostrEvent) {
+  if (!isReplaceable(event.kind)) return;
+  const address = addressOf(event);
+  const current = state.entities[state.addrIndex[address]];
+  if (!current || isNewerEvent(event, current)) state.addrIndex[address] = event.id;
+}
+
+/** Add an event, or update it in place: the unsorted adapter's upsert puts a new
+ *  object there even when nothing differs, which re-renders the event's views. */
+function storeEvent(state: EventsState, event: NostrEvent) {
+  const known = state.entities[event.id];
+  if (known) Object.assign(known, event);
+  else eventsAdapter.addOne(state, event);
+  indexAddress(state, event);
+}
+
+/** Remove entities. An address whose newest version goes falls back to the
+ *  newest one left, which takes one scan however many addresses are affected. */
+function removeEntities(state: EventsState, ids: string[]) {
+  const orphaned = new Set<string>();
+  for (const id of ids) {
+    const event = state.entities[id];
+    if (!event || !isReplaceable(event.kind)) continue;
+    const address = addressOf(event);
+    if (state.addrIndex[address] === id) {
+      delete state.addrIndex[address];
+      orphaned.add(address);
+    }
+  }
+  eventsAdapter.removeMany(state, ids);
+  if (orphaned.size === 0) return;
+  const removed = new Set(ids);
+  // The state before this action: reading 20,000 entities through the draft is slow.
+  const before = original(state)?.entities ?? state.entities;
+  for (const id in before) {
+    const event = before[id];
+    if (removed.has(id) || !isReplaceable(event.kind)) continue;
+    if (orphaned.has(addressOf(event))) indexAddress(state, event);
+  }
+}
+
 export const eventsSlice = createSlice({
   name: "events",
   initialState,
   reducers: {
     addEvent(state, action: PayloadAction<NostrEvent>) {
-      eventsAdapter.upsertOne(state, action.payload);
+      storeEvent(state, action.payload);
     },
     addEvents(state, action: PayloadAction<NostrEvent[]>) {
-      eventsAdapter.upsertMany(state, action.payload);
+      for (const event of action.payload) storeEvent(state, event);
     },
     removeEvent(state, action: PayloadAction<string>) {
-      eventsAdapter.removeOne(state, action.payload);
+      removeEntities(state, [action.payload]);
     },
     /** Bulk-evict entities by id (entity-store mark-and-sweep, B2). Only ever
      *  called with UNREFERENCED ids (no secondary index points at them), so this
-     *  creates no dangling index refs. Secondary indices and deletion-tracking
-     *  maps are intentionally untouched. */
+     *  creates no dangling index refs. Secondary indices (other than
+     *  `addrIndex`) and deletion-tracking maps are intentionally untouched. */
     removeManyEvents(state, action: PayloadAction<string[]>) {
-      eventsAdapter.removeMany(state, action.payload);
+      removeEntities(state, action.payload);
     },
     indexChatMessage(
       state,
@@ -393,6 +447,13 @@ export const eventsSlice = createSlice({
 });
 
 export const eventsSelectors = eventsAdapter.getSelectors();
+
+/** The newest loaded event at a `kind:pubkey:d` address (`d` is empty when
+ *  the event has no `d` tag). The author is part of the address, so an event someone
+ *  else published under the same `d` is never returned. */
+export function selectEventByAddress(events: EventsState, address: string): NostrEvent | undefined {
+  return events.entities[events.addrIndex[address]];
+}
 
 export const {
   addEvent,

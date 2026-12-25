@@ -193,11 +193,34 @@ describe("syncSpaceConfig", () => {
     expect(fetchMutes).toHaveBeenCalledWith("space-1");
   });
 
-  it("'deleted' tears the space down locally and fetches nothing", async () => {
+  it("'deleted' removes the space once the server says there is none, and refetches nothing", async () => {
+    getSpace.mockRejectedValue(new ApiRequestError(404, "NOT_FOUND", "Space not found"));
     const store = storeWith(makeSpace());
-    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "meta"]) as never);
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "roles"]) as never);
     expect(cleanupSpaceState).toHaveBeenCalledWith("space-1", expect.any(Function));
-    expect(getSpace).not.toHaveBeenCalled();
+    expect(store.getState().notifications.notifications[0]).toMatchObject({ title: "Space removed" });
+    expect(fetchRoles).not.toHaveBeenCalled();
+  });
+
+  it("'deleted' about a space the server still has removes nothing; what else the nudge named is refetched", async () => {
+    getSpace.mockResolvedValue({ data: makeSpace() } as never);
+    fetchRoles.mockResolvedValue([]);
+    const store = storeWith(makeSpace());
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted", "roles"]) as never);
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
+    expect(store.getState().notifications.notifications).toEqual([]);
+    expect(fetchRoles).toHaveBeenCalledWith("space-1");
+  });
+
+  it.each([
+    ["the server cannot be reached", new TypeError("Failed to fetch")],
+    ["the server has an error", new ApiRequestError(500, "INTERNAL", "oops")],
+    ["the server does not let us look", new ApiRequestError(403, "FORBIDDEN", "no")],
+  ])("'deleted' removes nothing when %s", async (_why, error) => {
+    getSpace.mockRejectedValue(error);
+    const store = storeWith(makeSpace());
+    await store.dispatch(syncSpaceConfig("space-1", ["deleted"]) as never);
+    expect(cleanupSpaceState).not.toHaveBeenCalled();
   });
 
   it("ignores spaces that aren't in the store and NIP-29-native ones", async () => {

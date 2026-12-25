@@ -58,14 +58,15 @@ export function ProjectProposals() {
   const handleResolve = async (proposalId: string, status: "accepted" | "rejected") => {
     try {
       const url = `${getApiBaseUrl()}/music/proposals/${proposalId}/resolve`;
+      const body = JSON.stringify({ status });
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
-        ...(await buildAuthHeaders(url, "POST")),
+        ...(await buildAuthHeaders(url, "POST", { body })),
       };
       const res = await fetch(url, {
         method: "POST",
         headers,
-        body: JSON.stringify({ status }),
+        body,
       });
       if (res.ok) {
         await fetchProposals();

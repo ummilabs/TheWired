@@ -4,7 +4,7 @@ import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
 import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { eq, and, inArray, asc, sql } from "drizzle-orm";
+import { eq, and, inArray, asc, sql, type SQL } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
@@ -37,21 +37,34 @@ const pictureUrl = z
 const NEW_SPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const RESERVED_SPACE_IDS = new Set(["dm"]);
 
-/** Whether the relay holds a NIP-29 group under this id; `null` when the
+/**
+ * What a new space's id must not be found in. An id stands for one space or
+ * group and its history, here and on the relay, which counts the members of
+ * both alike.
+ */
+const idUses = (id: string): SQL[] => [
+  sql`SELECT 1 FROM app.retired_space_ids WHERE space_id = ${id}`,
+  sql`SELECT 1 FROM relay.groups WHERE group_id = ${id}`,
+  sql`SELECT 1 FROM relay.retired_groups WHERE group_id = ${id}`,
+  sql`SELECT 1 FROM relay.events WHERE h_tags @> ARRAY[${id}]::text[] LIMIT 1`,
+];
+
+/** Whether an id is or was in use besides by an existing space; `null` when the
  *  check itself failed (the caller refuses rather than guess). */
-async function relayGroupExists(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
-  try {
-    const rows = (await db.execute(
-      sql`SELECT 1 FROM relay.groups WHERE group_id = ${id} LIMIT 1`,
-    )) as unknown as unknown[];
-    return rows.length > 0;
-  } catch (err) {
-    // No relay schema (a backend test DB without it) is not a clash.
-    const e = err as { code?: string; cause?: { code?: string } };
-    if ((e.code ?? e.cause?.code) === "42P01") return false;
-    log.error({ err }, "relay group lookup failed");
-    return null;
+async function spaceIdUsed(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
+  for (const use of idUses(id)) {
+    try {
+      const rows = (await db.execute(use)) as unknown as unknown[];
+      if (rows.length > 0) return true;
+    } catch (err) {
+      // A table the relay has not created (yet) holds no id.
+      const e = err as { code?: string; cause?: { code?: string } };
+      if ((e.code ?? e.cause?.code) === "42P01") continue;
+      log.error({ err }, "space id lookup failed");
+      return null;
+    }
   }
+  return false;
 }
 
 const createSpaceBodySchema = z.object({
@@ -235,19 +248,16 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     if (!NEW_SPACE_ID_RE.test(body.id) || RESERVED_SPACE_IDS.has(body.id.toLowerCase())) {
       return reply.status(400).send({ error: "id: use letters, digits, '-' and '_'", code: "INVALID_SPACE_ID" });
     }
-    // An id the relay already hosts as a NIP-29 group belongs to that group:
-    // the relay counts members of either world for the same id, so a platform
-    // space over it would hand its creator the group's history.
-    const groupExists = await relayGroupExists(body.id, request.log);
-    if (groupExists === null) {
+    const used = await spaceIdUsed(body.id, request.log);
+    if (used === null) {
       return reply.status(503).send({
         error: "Could not check the space id, try again",
         code: "RELAY_CHECK_UNAVAILABLE",
       });
     }
-    if (groupExists) {
+    if (used) {
       return reply.status(403).send({
-        error: "A space with this id already exists and is owned by someone else",
+        error: "This id belongs to another group or to a space that was deleted",
         code: "SPACE_EXISTS",
       });
     }
@@ -347,7 +357,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     return { data: { ...space, tags: tags.map((t) => t.tag) } };
   });
 
-  /** DELETE /:id — Delete a space (admin only). CASCADE FKs handle related records. */
+  /** DELETE /:id — Delete a space (admin only). CASCADE FKs handle related
+   *  records; a trigger retires the id (migration 0061). */
   server.delete<{ Params: { id: string } }>("/:id", async (request, reply) => {
     const params = validate(idParamsSchema, request.params, reply);
     if (!params) return;

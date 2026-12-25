@@ -1,8 +1,9 @@
 import type { NostrEvent } from "../../types/nostr";
 import type { ImetaVariant, VideoEvent } from "../../types/media";
+import { httpUrl } from "@ishtarservices/core";
 import { tokenizeEventMediaUrl } from "@/lib/media/eventMedia";
 
-/** Parse imeta tags from a video event. URLs are as written (music tracks
+/** Parse imeta tags from a video event. Only http(s) URLs are kept, as written (music tracks
  *  read these too and carry their own access tokens); `parseVideoEvent` is
  *  the render chokepoint that tokenizes. */
 export function parseImetaTags(event: NostrEvent): ImetaVariant[] {
@@ -24,7 +25,7 @@ export function parseImetaTags(event: NostrEvent): ImetaVariant[] {
 
       switch (key) {
         case "url":
-          variant.url = value;
+          variant.url = httpUrl(value);
           break;
         case "m":
           variant.mimeType = value;
@@ -45,7 +46,7 @@ export function parseImetaTags(event: NostrEvent): ImetaVariant[] {
           variant.duration = parseFloat(value);
           break;
         case "fallback":
-          variant.fallback = value;
+          variant.fallback = httpUrl(value);
           break;
         case "blurhash":
           variant.blurhash = value;
@@ -73,8 +74,8 @@ export function parseVideoEvent(event: NostrEvent): VideoEvent {
   const title = event.tags.find((t) => t[0] === "title")?.[1];
   const summary = event.tags.find((t) => t[0] === "summary")?.[1];
   const rawThumb =
-    event.tags.find((t) => t[0] === "thumb")?.[1] ??
-    event.tags.find((t) => t[0] === "image")?.[1];
+    httpUrl(event.tags.find((t) => t[0] === "thumb")?.[1]) ??
+    httpUrl(event.tags.find((t) => t[0] === "image")?.[1]);
   const thumbnail = rawThumb ? tokenizeEventMediaUrl(rawThumb, event) : undefined;
   const durationStr = event.tags.find((t) => t[0] === "duration")?.[1];
   const duration = durationStr ? parseFloat(durationStr) : variants[0]?.duration;

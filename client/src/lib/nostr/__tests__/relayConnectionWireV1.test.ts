@@ -64,7 +64,7 @@ function connect(withAuth = true) {
   }));
   conn.setCallbacks(withAuth ? { onAuth } : {});
   conn.connect();
-  const ws = MockWebSocket.instances[0];
+  const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
   ws.open();
   return { conn, ws, onAuth };
 }
@@ -89,6 +89,48 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     expect(reqs[1][1]).toBe("dm");
   });
 
+  it("asks a slow signer once per challenge, and again only if no signature came", async () => {
+    const { conn, ws, onAuth } = connect();
+    const signed = await onAuth("chal-s");
+    onAuth.mockClear();
+    const answers: ((e: typeof signed | null) => void)[] = [];
+    onAuth.mockImplementation(() => new Promise((resolve) => answers.push(resolve as (typeof answers)[number])));
+    conn.subscribe("a", [{ kinds: [1059] }]);
+    conn.subscribe("b", [{ kinds: [9] }]);
+    ws.receive(["AUTH", "chal-s"]);
+    ws.receive(["CLOSED", "a", "auth-required: x"]);
+    ws.receive(["CLOSED", "b", "auth-required: x"]);
+    conn.tryAuth(); // the replay after login
+    expect(onAuth).toHaveBeenCalledTimes(1);
+
+    answers[0](null); // asked before the signer was there
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth).toHaveBeenCalledTimes(2);
+    answers[1](null); // nobody asked again
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onAuth).toHaveBeenCalledTimes(2);
+
+    conn.tryAuth();
+    conn.tryAuth();
+    expect(onAuth).toHaveBeenCalledTimes(3);
+    answers[2](signed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.frames().filter((f) => f[0] === "AUTH")).toHaveLength(1);
+    expect(onAuth).toHaveBeenCalledTimes(3);
+  });
+
+  it("answers a new challenge while the signature for the old one is still open", async () => {
+    const { ws, onAuth } = connect();
+    const next = await onAuth("chal-new");
+    onAuth.mockClear();
+    onAuth.mockImplementationOnce(() => new Promise(() => {}));
+    ws.receive(["AUTH", "chal-old"]);
+    onAuth.mockResolvedValueOnce(next);
+    ws.receive(["AUTH", "chal-new"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.frames().filter((f) => f[0] === "AUTH")).toEqual([["AUTH", next]]);
+  });
+
   it("gives up holding after the wedge timeout so a broken AUTH can't starve the sub", async () => {
     const { conn, ws } = connect();
     conn.subscribe("dm", [{ kinds: [1059] }]);
@@ -97,6 +139,190 @@ describe("CLOSED auth-required → AUTH → re-REQ (docs/DM_WIRE_CONTRACT.md §7
     ws.receive(["CLOSED", "dm", "auth-required: nope"]);
     await vi.advanceTimersByTimeAsync(3500);
     expect(ws.frames().filter((f) => f[0] === "REQ")).toHaveLength(2);
+  });
+});
+
+describe("OK auth-required → AUTH → the event once more", () => {
+  const REFUSED = "auth-required: sign in to manage a group";
+  const event = (name: string) => ({
+    id: name,
+    pubkey: "a".repeat(64),
+    created_at: 1,
+    kind: 9007,
+    tags: [["h", "g"]],
+    content: "",
+    sig: "0".repeat(128),
+  });
+  function publisher(withAuth = true) {
+    const made = connect(withAuth);
+    const onOK = vi.fn();
+    made.conn.setCallbacks({ onOK });
+    const events = () => made.ws.frames().filter((f) => f[0] === "EVENT").map((f) => (f[1] as { id: string }).id);
+    return { ...made, onOK, events };
+  }
+
+  it("sends what was refused again, in order, and reports the second answer only", async () => {
+    const { conn, ws, onOK, events } = publisher();
+    conn.publish(event("create"));
+    conn.publish(event("edit"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    ws.receive(["OK", "edit", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events()).toEqual(["create", "edit"]);
+    expect(onOK).not.toHaveBeenCalled();
+
+    ws.receive(["OK", "auth-c", true, ""]);
+    expect(events()).toEqual(["create", "edit", "create", "edit"]);
+    ws.receive(["OK", "create", true, ""]);
+    ws.receive(["OK", "edit", false, REFUSED]);
+    expect(events()).toHaveLength(4); // once more, not for ever
+    expect(onOK.mock.calls.filter((c) => c[0] !== "auth-c").map((c) => c.slice(0, 3))).toEqual([
+      ["create", true, ""],
+      ["edit", false, REFUSED],
+    ]);
+  });
+
+  it("hands the refusal on when there is no sign-in to wait for", async () => {
+    // Signed in already: this account may not do it.
+    const signedIn = publisher();
+    signedIn.ws.receive(["AUTH", "c"]);
+    await vi.advanceTimersByTimeAsync(0);
+    signedIn.ws.receive(["OK", "auth-c", true, ""]);
+    signedIn.conn.publish(event("late"));
+    signedIn.ws.receive(["OK", "late", false, REFUSED]);
+    expect(signedIn.onOK).toHaveBeenLastCalledWith("late", false, REFUSED, "wss://relay.test");
+
+    // No signer yet, or a relay this account does not sign in to.
+    const anonymous = publisher();
+    anonymous.onAuth.mockResolvedValue(null as never);
+    anonymous.conn.publish(event("anonymous"));
+    anonymous.ws.receive(["AUTH", "c"]);
+    anonymous.ws.receive(["OK", "anonymous", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(anonymous.onOK).toHaveBeenCalledWith("anonymous", false, REFUSED, "wss://relay.test");
+
+    // The relay does not accept the sign-in.
+    const rejected = publisher();
+    rejected.conn.publish(event("rejected"));
+    rejected.ws.receive(["AUTH", "c"]);
+    rejected.ws.receive(["OK", "rejected", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    rejected.ws.receive(["OK", "auth-c", false, "auth-required: verification failed"]);
+    expect(rejected.onOK).toHaveBeenCalledWith("rejected", false, REFUSED, "wss://relay.test");
+    expect(rejected.events()).toEqual(["rejected"]);
+
+    // The connection ends first.
+    const dropped = publisher();
+    dropped.conn.publish(event("dropped"));
+    dropped.ws.receive(["AUTH", "c"]);
+    dropped.ws.receive(["OK", "dropped", false, REFUSED]);
+    dropped.ws.onclose?.();
+    expect(dropped.onOK).toHaveBeenCalledWith("dropped", false, REFUSED, "wss://relay.test");
+  });
+
+  it("hands the refusal on when the relay does not answer the sign-in", async () => {
+    const { conn, ws, onOK, events } = publisher();
+    conn.publish(event("first"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "first", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(2_900);
+    expect(onOK).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onOK.mock.calls).toEqual([["first", false, REFUSED, "wss://relay.test"]]);
+
+    // Nothing is left to wait for: the next one is not held at all.
+    conn.publish(event("second"));
+    ws.receive(["OK", "second", false, REFUSED]);
+    expect(onOK).toHaveBeenLastCalledWith("second", false, REFUSED, "wss://relay.test");
+    expect(events()).toEqual(["first", "second"]);
+  });
+
+  it("gives the relay its full time from the sign-in on, however long the signer took", async () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    const signed = await onAuth("c");
+    let answer!: (e: typeof signed) => void;
+    onAuth.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
+    conn.subscribe("dm", [{ kinds: [1059] }]);
+    conn.publish(event("create"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["CLOSED", "dm", "auth-required: x"]);
+    ws.receive(["OK", "create", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(2_900);
+    answer(signed);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(onOK).not.toHaveBeenCalled();
+    ws.receive(["OK", "auth-c", true, ""]);
+    expect(events()).toEqual(["create", "create"]);
+  });
+
+  it("keeps it for the second question when the first got no signature", async () => {
+    const { conn, ws, onAuth, onOK, events } = publisher();
+    const signed = await onAuth("c");
+    const answers: ((e: typeof signed | null) => void)[] = [];
+    onAuth.mockImplementation(() => new Promise((resolve) => answers.push(resolve as (typeof answers)[number])));
+    ws.receive(["AUTH", "c"]);
+    conn.publish(event("create"));
+    ws.receive(["OK", "create", false, REFUSED]); // asks again
+    answers[0](null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onOK).not.toHaveBeenCalled();
+    answers[1](signed);
+    await vi.advanceTimersByTimeAsync(0);
+    ws.receive(["OK", "auth-c", true, ""]);
+    expect(events()).toEqual(["create", "create"]);
+
+    // And lets go of it when that one gets none either.
+    const second = publisher();
+    second.onAuth.mockResolvedValue(null as never);
+    second.ws.receive(["AUTH", "c"]);
+    second.conn.publish(event("create"));
+    second.ws.receive(["OK", "create", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(second.onAuth).toHaveBeenCalledTimes(2);
+    expect(second.onOK).toHaveBeenCalledWith("create", false, REFUSED, "wss://relay.test");
+  });
+
+  it("does not send again what its sender took back", async () => {
+    // Held for the sign-in.
+    const held = publisher();
+    const kick = event("kick");
+    held.conn.publish(kick);
+    held.ws.receive(["AUTH", "c"]);
+    held.ws.receive(["OK", "kick", false, REFUSED]);
+    held.conn.takeBack(kick);
+    await vi.advanceTimersByTimeAsync(0);
+    held.ws.receive(["OK", "auth-c", true, ""]);
+    expect(held.events()).toEqual(["kick"]);
+
+    // On its way: the refusal comes after that.
+    const late = publisher();
+    late.conn.publish(kick);
+    late.ws.receive(["AUTH", "c"]);
+    late.conn.takeBack(kick);
+    late.ws.receive(["OK", "kick", false, REFUSED]);
+    await vi.advanceTimersByTimeAsync(0);
+    late.ws.receive(["OK", "auth-c", true, ""]);
+    expect(late.events()).toEqual(["kick"]);
+
+    // Waiting for a connection.
+    const offline = new RelayConnection("wss://relay.test", "read", new StormDetector());
+    offline.publish(kick);
+    offline.publish(event("message"));
+    offline.takeBack(kick);
+    offline.connect();
+    const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
+    ws.open();
+    expect(ws.frames().map((f) => (f[1] as { id: string }).id)).toEqual(["message"]);
+  });
+
+  it("does not take having been removed from a group for a missing sign-in", () => {
+    const { conn, ws, onOK, events } = publisher();
+    conn.publish(event("chat"));
+    ws.receive(["AUTH", "c"]);
+    ws.receive(["OK", "chat", false, "auth-required: not a member of this group"]);
+    expect(onOK).toHaveBeenCalledOnce();
+    expect(events()).toEqual(["chat"]);
   });
 });
 

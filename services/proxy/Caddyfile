@@ -65,6 +65,7 @@
 		path_regexp share ^/(?:music/(?:track|album|playlist)/[0-9a-f]{64}/[^/]+|profile/[0-9a-f]{64}|space/[A-Za-z0-9_-]+(?:/.*)?|(?:note|article|dm|invite)/.+)$
 	}
 	handle @share {
+		encode zstd gzip
 		reverse_proxy backend:3002
 	}
 	# Bare nostr entities at the root (soot.win/nevent1…): rewritten to the
@@ -74,6 +75,7 @@
 		method GET HEAD
 	}
 	handle @entity {
+		encode zstd gzip
 		rewrite * /e/{re.entity.1}
 		reverse_proxy backend:3002
 	}
@@ -116,6 +118,10 @@ api.thewired.app {
 		request_body {
 			max_size 2MB
 		}
+		# Only the JSON API: blobs and HLS come through here too, and a
+		# compressed answer cannot serve byte ranges.
+		@api path /api/*
+		encode @api zstd gzip
 		reverse_proxy gateway:9080
 	}
 }

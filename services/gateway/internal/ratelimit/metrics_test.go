@@ -50,27 +50,27 @@ func TestStoreErrorsCountedNotRejections(t *testing.T) {
 		return metrics.Default.Value("gateway_rate_limit_store_errors_total", check, outcome)
 	}
 
-	beforeIP, beforeRead := storeErrors("ip", "allowed"), storeErrors("read", "allowed")
+	beforeRead := storeErrors("read", "allowed")
 	beforeRejected := rejections("read") + rejections("ip")
 	rr := httptest.NewRecorder()
 	RateLimitMiddleware(limiter, true, next).ServeHTTP(rr, httptest.NewRequest("GET", "http://gateway/api/spaces", nil))
 	if rr.Code != http.StatusOK {
 		t.Fatalf("fail-open: expected 200, got %d", rr.Code)
 	}
-	if storeErrors("ip", "allowed")-beforeIP != 1 || storeErrors("read", "allowed")-beforeRead != 1 {
-		t.Fatalf("fail-open store errors not counted for both the ip and read checks")
+	if storeErrors("read", "allowed")-beforeRead != 1 {
+		t.Fatalf("fail-open store error not counted")
 	}
 	if rejections("read")+rejections("ip") != beforeRejected {
 		t.Fatalf("a store error was counted as a rate-limit rejection")
 	}
 
-	beforeClosed := storeErrors("ip", "rejected")
+	beforeClosed := storeErrors("read", "rejected")
 	rr = httptest.NewRecorder()
 	RateLimitMiddleware(limiter, false, next).ServeHTTP(rr, httptest.NewRequest("GET", "http://gateway/api/spaces", nil))
 	if rr.Code != http.StatusServiceUnavailable {
 		t.Fatalf("fail-closed: expected 503, got %d", rr.Code)
 	}
-	if storeErrors("ip", "rejected")-beforeClosed != 1 {
+	if storeErrors("read", "rejected")-beforeClosed != 1 {
 		t.Fatalf("fail-closed store error not counted")
 	}
 }

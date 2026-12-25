@@ -1,12 +1,15 @@
 use serde_json::Value;
+use sqlx::postgres::{PgArguments, PgConnection};
+use sqlx::query::QueryAs;
 use sqlx::{PgPool, Postgres};
 
-use crate::db::{community, moderation};
+use crate::db::{community, moderation, pool};
 use crate::nostr::access;
 use crate::nostr::event::Event;
 use crate::nostr::filter::Filter;
 use crate::nostr::firehose::{self, FirehosePolicy};
 use crate::nostr::report_gate::KIND_REPORT;
+use crate::nostr::vanish::{VanishOutcome, KIND_VANISH};
 use crate::nostr::wrap_gate::{event_expiration, ReadCtx, KIND_GIFT_WRAP};
 
 /// Upper bound on ids a single NIP-77 reconciliation may cover.
@@ -15,6 +18,17 @@ pub const MAX_NEG_IDS: i64 = 20_000;
 /// Hard cap on rows returned per query, matching strfry's 500 (RELAY_OPTIMIZATIONS
 /// §1). A client cannot tie up a DB connection with `limit: 5000`.
 const MAX_QUERY_LIMIT: i64 = 500;
+
+/// Most values of one tag filter that go through the index on `tags`. The
+/// index condition compares a row with one value at a time, so a wide filter
+/// that matches much of the table costs more than the scan it saves (at
+/// 300,000 events: 32 instead of 129 ms with 25 values, 74 instead of 45 ms
+/// with 50, 5 s instead of 35 ms with 2,000).
+const MAX_INDEXED_TAG_VALUES: usize = 25;
+
+/// Longest a NIP-62 deletion may run: an account's whole history goes in one
+/// transaction, which can outlast the per-REQ statement timeout.
+const VANISH_STATEMENT_TIMEOUT: &str = "5min";
 
 /// Replaceable event kinds: only one event per pubkey+kind (NIP-01)
 fn is_replaceable(kind: i32) -> bool {
@@ -40,27 +54,7 @@ pub async fn store_event_flagged(
     event: &Event,
     self_published: bool,
 ) -> anyhow::Result<bool> {
-    // NIP-01: an addressable event with no `d` tag has the empty-string
-    // address. Storing NULL there put every such event outside the unique
-    // index, so unlimited "versions" of one address accumulated (audit 2026-10).
-    let d_tag = match event.get_tag_value("d") {
-        Some(d) => Some(d),
-        None if is_addressable(event.kind) => Some(String::new()),
-        None => None,
-    };
-    let expires_at = event_expiration(event);
-    // Every h tag goes into the indexed `h_tags` array (multi-space events);
-    // the scalar `h_tag` column is kept as h_tags[1] so `h_tag IS NULL` still
-    // means "public" for the backend queries that read it.
-    let h_tags = event.get_tag_values("h");
-    let h_tag = h_tags.first().cloned();
-    let visibility = event.get_tag_value("visibility");
-    let tags_json: Value = serde_json::to_value(&event.tags)?;
-
-    // Extract p/e tag values into dedicated array columns for fast filtering
-    // (RELAY_OPTIMIZATIONS §2). Mirrors the query-side `p_tags && $N` path.
-    let p_tags = event.get_tag_values("p");
-    let e_tags = event.get_tag_values("e");
+    let d_tag = stored_d_tag(event);
 
     // Replace + insert run in one transaction so a crash between them cannot
     // lose the only copy of a replaceable event (audit 2026-10).
@@ -106,41 +100,12 @@ pub async fn store_event_flagged(
         }
     }
 
-    // The two NOT EXISTS legs refuse an event a prior NIP-09 / NIP-29 deletion
-    // covers (security audit 2026-10). The handler checks `is_deleted` first
-    // and answers `deleted:`; this guard makes the store itself safe.
-    let result = sqlx::query(
-        r#"
-        INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, d_tag, h_tag, visibility, p_tags, e_tags, h_tags, expires_at, self_published)
-        SELECT $1::text, $2::text, $3::bigint, $4::int, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text[], $12::text[], $13::text[], $14::bigint, $15::boolean
-        WHERE NOT EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2)
-          AND NOT EXISTS (SELECT 1 FROM relay.deleted_addresses
-                          WHERE kind = $4 AND pubkey = $2 AND d_tag = COALESCE($8, '') AND deleted_upto >= $3)
-        ON CONFLICT (id) DO NOTHING
-        "#,
-    )
-    .bind(&event.id)
-    .bind(&event.pubkey)
-    .bind(event.created_at)
-    .bind(event.kind)
-    .bind(&tags_json)
-    .bind(&event.content)
-    .bind(&event.sig)
-    .bind(&d_tag)
-    .bind(&h_tag)
-    .bind(&visibility)
-    .bind(&p_tags)
-    .bind(&e_tags)
-    .bind(&h_tags)
-    .bind(expires_at)
-    .bind(self_published)
-    .execute(&mut *tx)
-    .await;
+    let result = insert_event(&mut tx, event, d_tag.as_deref(), self_published).await;
 
     match result {
-        Ok(r) => {
+        Ok(inserted) => {
             tx.commit().await?;
-            Ok(r.rows_affected() > 0)
+            Ok(inserted)
         }
         Err(e) => {
             // Nothing to keep: the delete above (if any) must not survive a
@@ -169,6 +134,84 @@ pub async fn store_event_flagged(
             Err(e.into())
         }
     }
+}
+
+/// The `d_tag` column of an event. NIP-01: an addressable event with no `d`
+/// tag has the empty-string address. Storing NULL there put every such event
+/// outside the unique index, so unlimited "versions" of one address
+/// accumulated (audit 2026-10).
+fn stored_d_tag(event: &Event) -> Option<String> {
+    match event.get_tag_value("d") {
+        Some(d) => Some(d),
+        None if is_addressable(event.kind) => Some(String::new()),
+        None => None,
+    }
+}
+
+/// Insert one row, unless its id is stored or a recorded deletion covers it.
+/// True when the row went in.
+async fn insert_event(
+    conn: &mut PgConnection,
+    event: &Event,
+    d_tag: Option<&str>,
+    self_published: bool,
+) -> sqlx::Result<bool> {
+    let expires_at = event_expiration(event);
+    // Every h tag goes into the indexed `h_tags` array (multi-space events);
+    // the scalar `h_tag` column is kept as h_tags[1] so `h_tag IS NULL` still
+    // means "public" for the backend queries that read it.
+    let h_tags = event.get_tag_values("h");
+    let h_tag = h_tags.first().cloned();
+    let visibility = event.get_tag_value("visibility");
+    // Extract p/e tag values into dedicated array columns for fast filtering
+    // (RELAY_OPTIMIZATIONS §2). Mirrors the query-side `p_tags && $N` path.
+    let p_tags = event.get_tag_values("p");
+    let e_tags = event.get_tag_values("e");
+
+    // The NOT EXISTS legs refuse an event a prior NIP-09 / NIP-29 deletion or
+    // a NIP-62 request covers (security audit 2026-10). The handler checks
+    // `is_deleted` first and answers `deleted:`; this guard makes the store
+    // itself safe. A request to vanish is dated at its own bound, and no
+    // deletion of its address has an effect.
+    let result = sqlx::query(
+        r#"
+        INSERT INTO relay.events (id, pubkey, created_at, kind, tags, content, sig, d_tag, h_tag, visibility, p_tags, e_tags, h_tags, expires_at, self_published)
+        SELECT $1::text, $2::text, $3::bigint, $4::int, $5::jsonb, $6::text, $7::text, $8::text, $9::text, $10::text, $11::text[], $12::text[], $13::text[], $14::bigint, $15::boolean
+        WHERE NOT EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2)
+          AND ($4 = $16 OR (
+              NOT EXISTS (SELECT 1 FROM relay.deleted_addresses
+                          WHERE kind = $4 AND pubkey = $2 AND d_tag = COALESCE($8, '') AND deleted_upto >= $3)
+              AND NOT EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = $2 AND vanished_upto >= $3)))
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .bind(&event.id)
+    .bind(&event.pubkey)
+    .bind(event.created_at)
+    .bind(event.kind)
+    .bind(sqlx::types::Json(&event.tags))
+    .bind(&event.content)
+    .bind(&event.sig)
+    .bind(d_tag)
+    .bind(&h_tag)
+    .bind(&visibility)
+    .bind(&p_tags)
+    .bind(&e_tags)
+    .bind(&h_tags)
+    .bind(expires_at)
+    .bind(self_published)
+    .bind(KIND_VANISH)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Store an event as part of a larger change, which is not made when the event
+/// cannot be stored.
+pub(super) async fn store_within(tx: &mut PgConnection, event: &Event) -> anyhow::Result<()> {
+    let stored = insert_event(tx, event, stored_d_tag(event).as_deref(), false).await?;
+    anyhow::ensure!(stored, "event {} was not stored", event.id);
+    Ok(())
 }
 
 /// Dynamic bind values for the hand-built WHERE clause. sqlx doesn't support
@@ -262,23 +305,24 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
         binds.push(BindValue::StringVec(filter.e_tags.clone()));
     }
 
-    // Generic single-letter `#x` tag filters (#69). Not column-indexed like
-    // p_tags/e_tags, so match against the jsonb `tags` array. Only evaluated when
-    // a generic tag filter is actually present.
+    // Generic single-letter `#x` tag filters (#69), through the GIN index on
+    // `tags` (migration 001). One condition that is both exact and indexable
+    // lets the planner estimate it: it takes the index for a rare value and
+    // walks the newest events for a common one.
     for (name, values) in &filter.generic_tags {
-        let name_param = {
-            param_counter += 1;
+        param_counter += 1;
+        if values.len() <= MAX_INDEXED_TAG_VALUES {
+            conditions.push(format!("tags @? ${param_counter}::jsonpath"));
+            binds.push(BindValue::Str(tag_path(name, values)));
+        } else {
+            let values_param = param_counter + 1;
+            conditions.push(format!(
+                "EXISTS (SELECT 1 FROM jsonb_array_elements(tags) t WHERE t->>0 = ${param_counter} AND t->>1 = ANY(${values_param}))"
+            ));
+            param_counter = values_param;
             binds.push(BindValue::Str(name.clone()));
-            param_counter
-        };
-        let values_param = {
-            param_counter += 1;
             binds.push(BindValue::StringVec(values.clone()));
-            param_counter
-        };
-        conditions.push(format!(
-            "EXISTS (SELECT 1 FROM jsonb_array_elements(tags) t WHERE t->>0 = ${name_param} AND t->>1 = ANY(${values_param}))"
-        ));
+        }
     }
 
     // NIP-40: never serve an expired event, even if it is still stored.
@@ -357,6 +401,35 @@ fn build_conditions(filter: &Filter, ctx: &ReadCtx<'_>) -> (Vec<String>, Vec<Bin
     (conditions, binds)
 }
 
+/// The jsonpath that finds a tag called `name` whose first value is one of
+/// `values`. Its string literals take JSON's escapes, so a value cannot end
+/// its literal. `strict`: in the default mode `[1]` of a string is an array of
+/// that string.
+fn tag_path(name: &str, values: &[String]) -> String {
+    let literal = |s: &str| serde_json::Value::from(s).to_string();
+    let any: Vec<String> = values.iter().map(|v| format!("@[1] == {}", literal(v))).collect();
+    format!("strict $[*] ? (@[0] == {} && ({}))", literal(name), any.join(" || "))
+}
+
+/// Run a read for `ctx`'s connection: under the shorter anonymous statement
+/// timeout when it has not authenticated.
+async fn fetch_rows<T>(
+    pool: &PgPool,
+    ctx: &ReadCtx<'_>,
+    query: QueryAs<'_, Postgres, T, PgArguments>,
+) -> sqlx::Result<Vec<T>>
+where
+    T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+{
+    if ctx.authed.is_some() {
+        return query.fetch_all(pool).await;
+    }
+    // Dropped, not committed: it wrote nothing, and the pool ends it while the
+    // rows are already on their way.
+    let mut tx = pool::begin_anonymous_read(pool).await?;
+    query.fetch_all(&mut *tx).await
+}
+
 fn where_clause(conditions: &[String]) -> String {
     if conditions.is_empty() {
         String::new()
@@ -403,7 +476,7 @@ pub async fn query_events_ctx(pool: &PgPool, filter: &Filter, ctx: &ReadCtx<'_>)
     );
 
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
-    let events: Vec<EventRow> = query.fetch_all(pool).await?;
+    let events: Vec<EventRow> = fetch_rows(pool, ctx, query).await?;
 
     let elapsed = start.elapsed();
     if elapsed.as_millis() > 50 {
@@ -417,15 +490,7 @@ pub async fn query_events_ctx(pool: &PgPool, filter: &Filter, ctx: &ReadCtx<'_>)
 
     Ok(events
         .into_iter()
-        .map(|r| Event {
-            id: r.id,
-            pubkey: r.pubkey,
-            created_at: r.created_at,
-            kind: r.kind,
-            tags: serde_json::from_value(r.tags).unwrap_or_default(),
-            content: r.content,
-            sig: r.sig,
-        })
+        .map(row_to_event)
         .collect())
 }
 
@@ -456,18 +521,10 @@ pub async fn search_events_ctx(
          ORDER BY ts_rank(search_tsv, plainto_tsquery('english', ${q_param})) DESC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, EventRow>(&sql), binds);
-    let rows: Vec<EventRow> = query.fetch_all(pool).await?;
+    let rows: Vec<EventRow> = fetch_rows(pool, ctx, query).await?;
     Ok(rows
         .into_iter()
-        .map(|r| Event {
-            id: r.id,
-            pubkey: r.pubkey,
-            created_at: r.created_at,
-            kind: r.kind,
-            tags: serde_json::from_value(r.tags).unwrap_or_default(),
-            content: r.content,
-            sig: r.sig,
-        })
+        .map(row_to_event)
         .collect())
 }
 
@@ -491,7 +548,7 @@ pub async fn query_event_ids(
         "SELECT created_at, id FROM relay.events {where_clause} ORDER BY created_at ASC, id ASC LIMIT {limit}"
     );
     let query = bind_all!(sqlx::query_as::<Postgres, (i64, String)>(&sql), binds);
-    Ok(query.fetch_all(pool).await?)
+    Ok(fetch_rows(pool, ctx, query).await?)
 }
 
 /// NIP-40 sweeper: delete every event whose `expiration` has passed.
@@ -538,15 +595,7 @@ pub async fn get_event_by_id(pool: &PgPool, event_id: &str) -> anyhow::Result<Op
     .fetch_optional(pool)
     .await?;
 
-    Ok(row.map(|r| Event {
-        id: r.id,
-        pubkey: r.pubkey,
-        created_at: r.created_at,
-        kind: r.kind,
-        tags: serde_json::from_value(r.tags).unwrap_or_default(),
-        content: r.content,
-        sig: r.sig,
-    }))
+    Ok(row.map(row_to_event))
 }
 
 /// Remember that `event_id` (authored by `pubkey`) was deleted by `deleted_by`,
@@ -598,14 +647,107 @@ pub async fn record_deleted_address(
     Ok(())
 }
 
-/// Does a recorded deletion cover this event — its id (for its author), or
-/// its address at or before the deletion?
+/// Honour a NIP-62 request to vanish, all or nothing: remember the bound,
+/// delete everything the account signed up to it and the gift wraps addressed
+/// to it, and keep the request. `None` when the bound was already there: the
+/// request was honoured before, and what arrived since is not its business.
+///
+/// A gift wrap is signed by a one-time key, so the account's bound cannot keep
+/// it out; each deleted wrap is recorded by id instead. Wraps are dated up to
+/// two days back, which is why the bound is not applied to later ones.
+pub async fn vanish(pool: &PgPool, request: &Event) -> anyhow::Result<Option<VanishOutcome>> {
+    let mut tx = pool
+        .begin_with(format!("BEGIN; SET LOCAL statement_timeout = '{VANISH_STATEMENT_TIMEOUT}'"))
+        .await?;
+    let advanced = sqlx::query(
+        "INSERT INTO relay.vanished (pubkey, vanished_upto, event_id) VALUES ($1, $2, $3) \
+         ON CONFLICT (pubkey) DO UPDATE \
+         SET vanished_upto = EXCLUDED.vanished_upto, event_id = EXCLUDED.event_id, recorded_at = NOW() \
+         WHERE relay.vanished.vanished_upto < EXCLUDED.vanished_upto",
+    )
+    .bind(&request.pubkey)
+    .bind(request.created_at)
+    .bind(&request.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if !advanced {
+        return Ok(None);
+    }
+    let wraps = sqlx::query(
+        "WITH gone AS (DELETE FROM relay.events \
+                       WHERE kind = $3 AND p_tags @> ARRAY[$1] AND created_at <= $2 RETURNING id, pubkey) \
+         INSERT INTO relay.deleted_events (event_id, pubkey, deleted_by) SELECT id, pubkey, $1 FROM gone \
+         ON CONFLICT (event_id, pubkey) DO UPDATE SET deleted_by = EXCLUDED.deleted_by",
+    )
+    .bind(&request.pubkey)
+    .bind(request.created_at)
+    .bind(KIND_GIFT_WRAP)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let authored = sqlx::query("DELETE FROM relay.events WHERE pubkey = $1 AND created_at <= $2")
+        .bind(&request.pubkey)
+        .bind(request.created_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    // Address deletions the account's bound now covers say nothing more.
+    sqlx::query("DELETE FROM relay.deleted_addresses WHERE pubkey = $1 AND deleted_upto <= $2")
+        .bind(&request.pubkey)
+        .bind(request.created_at)
+        .execute(&mut *tx)
+        .await?;
+    // A kind 5 against a request to vanish has no effect, sent before it too.
+    sqlx::query("DELETE FROM relay.deleted_events WHERE event_id = $1")
+        .bind(&request.id)
+        .execute(&mut *tx)
+        .await?;
+    anyhow::ensure!(insert_event(&mut tx, request, None, false).await?, "the request itself was not stored");
+    tx.commit().await?;
+    Ok(Some(VanishOutcome { authored, wraps }))
+}
+
+/// Stored requests to vanish newer than what `relay.vanished` records.
+pub async fn pending_vanish_requests(pool: &PgPool) -> anyhow::Result<Vec<Event>> {
+    let rows: Vec<EventRow> = sqlx::query_as(
+        "SELECT id, pubkey, created_at, kind, tags, content, sig FROM relay.events e WHERE kind = $1 \
+         AND NOT EXISTS (SELECT 1 FROM relay.vanished v WHERE v.pubkey = e.pubkey AND v.vanished_upto >= e.created_at) \
+         ORDER BY created_at",
+    )
+    .bind(KIND_VANISH)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().map(row_to_event).collect())
+}
+
+/// Delete stored events a request to vanish covers. [`vanish`] leaves none; an
+/// insert that was in flight while it ran could.
+pub async fn delete_vanished(pool: &PgPool) -> anyhow::Result<u64> {
+    let r = sqlx::query(
+        "DELETE FROM relay.events e USING relay.vanished v \
+         WHERE e.pubkey = v.pubkey AND e.created_at <= v.vanished_upto AND e.kind <> $1",
+    )
+    .bind(KIND_VANISH)
+    .execute(pool)
+    .await?;
+    Ok(r.rows_affected())
+}
+
+/// Does a recorded deletion cover this event — its id (for its author), its
+/// address at or before the deletion, or its author's request to vanish?
+/// Never for such a request itself: no deletion has an effect on it.
 pub async fn is_deleted(pool: &PgPool, event: &Event) -> anyhow::Result<bool> {
+    if event.kind == KIND_VANISH {
+        return Ok(false);
+    }
     let d_tag = event.get_tag_value("d").unwrap_or_default();
     let (hit,): (bool,) = sqlx::query_as(
         "SELECT EXISTS (SELECT 1 FROM relay.deleted_events WHERE event_id = $1 AND pubkey = $2) \
              OR EXISTS (SELECT 1 FROM relay.deleted_addresses \
-                        WHERE kind = $3 AND pubkey = $2 AND d_tag = $4 AND deleted_upto >= $5)",
+                        WHERE kind = $3 AND pubkey = $2 AND d_tag = $4 AND deleted_upto >= $5) \
+             OR EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = $2 AND vanished_upto >= $5)",
     )
     .bind(&event.id)
     .bind(&event.pubkey)
@@ -617,43 +759,68 @@ pub async fn is_deleted(pool: &PgPool, event: &Event) -> anyhow::Result<bool> {
     Ok(hit)
 }
 
-/// Delete an event by ID
+/// Delete an event by ID. A NIP-62 request to vanish stays: a kind 5 against
+/// one has no effect. (One in a space, stored before those were refused, is a
+/// post like any other: its moderators can remove it.)
 pub async fn delete_event(pool: &PgPool, event_id: &str) -> anyhow::Result<bool> {
-    let result = sqlx::query("DELETE FROM relay.events WHERE id = $1")
-        .bind(event_id)
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+    Ok(delete_events(&mut *pool.acquire().await?, &[event_id]).await? > 0)
 }
 
-/// Unconditionally delete the addressable event for `(kind, pubkey, d_tag)`.
-/// Used when the relay re-publishes its OWN group metadata (39000-2): the
-/// generic `created_at <` replace would silently drop a same-second update.
-pub async fn replace_addressable(
-    pool: &PgPool,
-    kind: i32,
-    pubkey: &str,
-    d_tag: &str,
-) -> anyhow::Result<()> {
-    sqlx::query("DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3")
-        .bind(kind)
-        .bind(pubkey)
-        .bind(d_tag)
-        .execute(pool)
+async fn delete_events(conn: &mut PgConnection, ids: &[&str]) -> sqlx::Result<u64> {
+    let result = sqlx::query("DELETE FROM relay.events WHERE id = ANY($1) AND (kind <> $2 OR h_tag IS NOT NULL)")
+        .bind(ids)
+        .bind(KIND_VANISH)
+        .execute(conn)
         .await?;
+    Ok(result.rows_affected())
+}
+
+/// Carry out a deletion (kind 5 or 9005) and store it: remove the events with
+/// these ids, and the author's own at these addresses up to the deletion's
+/// date. All of it or nothing, so that one that failed can be sent again. How
+/// many events went.
+pub async fn delete_and_store(
+    pool: &PgPool,
+    deletion: &Event,
+    ids: &[&str],
+    addresses: &[(i32, &str)],
+) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let mut removed = delete_events(&mut tx, ids).await?;
+    for (kind, d_tag) in addresses {
+        removed += delete_addressable_upto(&mut tx, *kind, &deletion.pubkey, d_tag, deletion.created_at).await?;
+    }
+    store_within(&mut tx, deletion).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
+/// Store an addressable event in place of any other at its address, whatever
+/// their dates. For what the relay signs itself (group state, 39000-39002): the
+/// `created_at <` of [`store_event`] would drop a second one of the same second.
+pub async fn replace_addressable(pool: &PgPool, event: &Event) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3")
+        .bind(event.kind)
+        .bind(&event.pubkey)
+        .bind(stored_d_tag(event))
+        .execute(&mut *tx)
+        .await?;
+    store_within(&mut tx, event).await?;
+    tx.commit().await?;
     Ok(())
 }
 
 /// NIP-09 `a`-tag deletion: delete the addressable event for `(kind, pubkey,
 /// d_tag)` only if it was created at or before `created_at` (newer versions
 /// supersede the deletion). Returns the number of rows removed.
-pub async fn delete_addressable_upto(
-    pool: &PgPool,
+async fn delete_addressable_upto(
+    conn: &mut PgConnection,
     kind: i32,
     pubkey: &str,
     d_tag: &str,
     created_at: i64,
-) -> anyhow::Result<u64> {
+) -> sqlx::Result<u64> {
     let result = sqlx::query(
         "DELETE FROM relay.events WHERE kind = $1 AND pubkey = $2 AND d_tag = $3 AND created_at <= $4",
     )
@@ -661,7 +828,7 @@ pub async fn delete_addressable_upto(
     .bind(pubkey)
     .bind(d_tag)
     .bind(created_at)
-    .execute(pool)
+    .execute(conn)
     .await?;
     Ok(result.rows_affected())
 }
@@ -675,4 +842,16 @@ struct EventRow {
     tags: Value,
     content: String,
     sig: String,
+}
+
+fn row_to_event(r: EventRow) -> Event {
+    Event {
+        id: r.id,
+        pubkey: r.pubkey,
+        created_at: r.created_at,
+        kind: r.kind,
+        tags: serde_json::from_value(r.tags).unwrap_or_default(),
+        content: r.content,
+        sig: r.sig,
+    }
 }
