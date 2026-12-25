@@ -20,13 +20,15 @@ import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceChannels } from "../../src/db/schema/channels.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
 import { spaceRoles, rolePermissions, channelOverrides } from "../../src/db/schema/permissions.js";
+import { notificationPreferences } from "../../src/db/schema/notifications.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { processEvent, type IngestContext, type NostrEvent } from "../../src/workers/ingestHandlers.js";
 import { profileCacheService } from "../../src/services/profileCacheService.js";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import { ensureRelayEventsTable } from "../helpers/relayEvents.js";
-import { LUNA, MARCUS } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, SAGE, JAYDEE } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { config } from "../../src/config.js";
 
 const own: IngestContext = { relayUrl: "ws://own", isOwnRelay: true, allowedSpaceIds: null };
@@ -55,12 +57,18 @@ function signed(
 }
 
 /** Seed a relay.events row the parent/preview lookup can hit. */
-async function seedRelayRow(row: { pubkey: string; content: string; hTag?: string }): Promise<string> {
+async function seedRelayRow(row: {
+  pubkey: string;
+  content: string;
+  hTag?: string;
+  kind?: number;
+  tags?: string[][];
+}): Promise<string> {
   await ensureRelayEventsTable();
   const id = createHash("sha256").update(`emit-notif:${randomUUID()}`).digest("hex");
   await db.execute(
     sql`INSERT INTO relay.events (id, pubkey, kind, tags, content, created_at, sig, h_tag, h_tags)
-        VALUES (${id}, ${row.pubkey}, 1, '[]'::jsonb, ${row.content},
+        VALUES (${id}, ${row.pubkey}, ${row.kind ?? 1}, ${JSON.stringify(row.tags ?? [])}::jsonb, ${row.content},
                 ${Math.floor(Date.now() / 1000)}, ${"0".repeat(128)},
                 ${row.hTag ?? null},
                 ${row.hTag ? sql`ARRAY[${row.hTag}]::text[]` : sql`'{}'::text[]`})`,
@@ -86,6 +94,59 @@ afterAll(async () => {
 });
 
 describe("kind 1 through processEvent (own relay)", () => {
+  beforeEach(() => givePhone(LUNA.pubkey));
+
+  it("a name of any length is cut before it reaches a title", async () => {
+    await profileCacheService.upsert({
+      pubkey: MARCUS.pubkey,
+      createdAt: Math.floor(Date.now() / 1000),
+      content: JSON.stringify({ name: "m".repeat(5000) }),
+    });
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "hi" }), own);
+    const [row] = await rowsFor(LUNA.pubkey);
+    expect(row.title.length).toBeLessThan(90);
+    expect(row.title).toMatch(/^m+… mentioned you$/);
+  });
+
+  it("an event the relay replays after a reconnect is pushed once, not again", async () => {
+    // The ingester resubscribes from its cursor on every reconnect and
+    // restart; the newest events come back. Seen live: one mention, two
+    // pushes — the second 40 minutes later, when the backend restarted.
+    const note = signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "tagging you" });
+    await processEvent(note, own);
+    await processEvent(note, own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+    // A like of Luna's note, replayed: the same.
+    const noteId = await seedRelayRow({ pubkey: LUNA.pubkey, content: "mine" });
+    const like = signed(MARCUS.secretKey, { kind: 7, tags: [["e", noteId], ["p", LUNA.pubkey]], content: "+" });
+    await processEvent(like, own);
+    await processEvent(like, own);
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => r.type === "reaction")).toHaveLength(1);
+    // A different note from the same person still pushes.
+    await processEvent(signed(MARCUS.secretKey, { kind: 1, tags: [["p", LUNA.pubkey]], content: "and again" }), own);
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => r.type === "mention")).toHaveLength(2);
+  });
+
+  it("tagging someone with no phone and no browser queues nothing", async () => {
+    // Most people a note tags never installed anything, and each row for
+    // them was read back and retired by the dispatcher.
+    const note = signed(MARCUS.secretKey, {
+      kind: 1,
+      tags: [["p", SAGE.pubkey], ["p", LUNA.pubkey]],
+      content: "hello both",
+    });
+    await processEvent(note, own);
+    expect(await rowsFor(SAGE.pubkey)).toHaveLength(0);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+    // The day they register, the next tag reaches them at once.
+    await givePhone(SAGE.pubkey);
+    await processEvent(
+      signed(MARCUS.secretKey, { kind: 1, tags: [["p", SAGE.pubkey]], content: "welcome" }),
+      own,
+    );
+    expect(await rowsFor(SAGE.pubkey)).toHaveLength(1);
+  });
+
   it("degrades to a mention when the parent is not in relay.events, without throwing", async () => {
     const reply = signed(MARCUS.secretKey, {
       kind: 1,
@@ -115,6 +176,8 @@ describe("kind 1 through processEvent (own relay)", () => {
 });
 
 describe("kind 7 preview gate (own relay)", () => {
+  beforeEach(() => givePhone(LUNA.pubkey));
+
   it("previews a PUBLIC target for its author, but never an h-tagged one", async () => {
     const publicId = await seedRelayRow({ pubkey: LUNA.pubkey, content: "public words" });
     const spaceScopedId = await seedRelayRow({ pubkey: LUNA.pubkey, content: "private space words", hTag: SPACE });
@@ -138,7 +201,213 @@ describe("kind 7 preview gate (own relay)", () => {
   });
 });
 
+describe("what a like or a repost may quote", () => {
+  it("never the ciphertext of a dm or a private event, even to its author", async () => {
+    await givePhone(LUNA.pubkey);
+    const sealed = await seedRelayRow({ pubkey: LUNA.pubkey, kind: 4, content: "c2VjcmV0?iv=abc" });
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
+    const hidden = await seedRelayRow({
+      pubkey: LUNA.pubkey, content: "not for everyone", tags: [["visibility", "private"]],
+    });
+    for (const kind of [7, 6]) {
+      for (const id of [sealed, hidden]) {
+        await processEvent(signed(MARCUS.secretKey, { kind, tags: [["e", id], ["p", LUNA.pubkey]], content: kind === 7 ? "+" : "" }), own);
+      }
+    }
+    const rows = await rowsFor(LUNA.pubkey);
+    expect(rows).toHaveLength(4);
+    expect(rows.every((r) => r.body === "")).toBe(true);
+  });
+
+  it("a repost of a note in a channel its author can no longer see tells them nothing", async () => {
+    await db.insert(spaces).values({
+      id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", creatorPubkey: MARCUS.pubkey, createdAt: Date.now(),
+    });
+    await db.insert(spaceMembers).values([MARCUS, LUNA].map((u) => ({ spaceId: SPACE, pubkey: u.pubkey })));
+    await givePhone(LUNA.pubkey);
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reposts: true });
+    // The channel is gone: its history is closed to members.
+    const note = await seedRelayRow({
+      pubkey: LUNA.pubkey, content: "backstage", hTag: SPACE, tags: [["h", SPACE], ["channel", "rp-gone"]],
+    });
+    await processEvent(signed(MARCUS.secretKey, { kind: 6, tags: [["e", note], ["p", LUNA.pubkey]] }), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+  });
+});
+
+describe("a repost of my note", () => {
+  it("is pushed only to someone whose app turned reposts on", async () => {
+    await givePhone(LUNA.pubkey);
+    const note = await seedRelayRow({ pubkey: LUNA.pubkey, content: "the long way home" });
+    const repost = (who: { secretKey: Uint8Array }) => signed(who.secretKey, { kind: 6, tags: [["e", note], ["p", LUNA.pubkey]] });
+    await processEvent(repost(MARCUS), own);
+    // An app that sent its settings, without a word about reposts.
+    await db.insert(notificationPreferences).values({ pubkey: LUNA.pubkey, reactions: true });
+    const [prefs] = await db.select().from(notificationPreferences).where(eq(notificationPreferences.pubkey, LUNA.pubkey));
+    expect(prefs.reposts).toBeNull();
+    await processEvent(repost(SAGE), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(0);
+
+    await db.update(notificationPreferences).set({ reposts: true }).where(eq(notificationPreferences.pubkey, LUNA.pubkey));
+    await processEvent(repost(JAYDEE), own);
+    expect(await rowsFor(LUNA.pubkey)).toHaveLength(1);
+  });
+});
+
+describe("kind 9 @everyone through processEvent", () => {
+  // Marcus created the space (the creator is its admin and may ping
+  // everyone); Luna, Sage and JayDee are members. JayDee has no phone.
+  beforeEach(async () => {
+    await db.insert(spaces).values({
+      id: SPACE,
+      name: "neon dungeon",
+      hostRelay: "wss://relay.test",
+      creatorPubkey: MARCUS.pubkey,
+      createdAt: Date.now(),
+    });
+    await db
+      .insert(spaceMembers)
+      .values([MARCUS, LUNA, SAGE, JAYDEE].map((u) => ({ spaceId: SPACE, pubkey: u.pubkey })));
+    // A tagged channel has to be one of the space's own to be shown to anyone.
+    await db.insert(spaceChannels).values({ id: "general", spaceId: SPACE, type: "chat", label: "#general", position: 0, isDefault: true });
+    await givePhone(MARCUS.pubkey, LUNA.pubkey, SAGE.pubkey);
+  });
+
+  const ping = (author: { secretKey: Uint8Array }, content = "@everyone doors at ten") =>
+    signed(author.secretKey, { kind: 9, tags: [["h", SPACE], ["channel", "general"]], content });
+  const allRows = () => db.select().from(notificationQueue);
+
+  it("pushes every member who has a phone, never the author, when the author may ping everyone", async () => {
+    await processEvent(ping(MARCUS), own);
+    const rows = await allRows();
+    expect(rows.map((r) => r.pubkey).sort()).toEqual([LUNA.pubkey, SAGE.pubkey].sort());
+    expect(rows[0]).toMatchObject({
+      type: "chat",
+      body: "mentioned everyone",
+      url: `soot://space/${SPACE}/channel/general`,
+    });
+    expect(rows[0].title).toMatch(/ in neon dungeon$/);
+    expect(JSON.parse(rows[0].data!)).toMatchObject({ spaceId: SPACE, everyone: true });
+  });
+
+  it("editing a message pings nobody again, by @everyone or by name", async () => {
+    const original = ping(MARCUS);
+    await processEvent(original, own);
+    expect(await allRows()).toHaveLength(2);
+    // As the desktop publishes an edit: a new kind 9 with the whole text.
+    const edit = (extra: string[][] = []) =>
+      signed(MARCUS.secretKey, {
+        kind: 9,
+        tags: [["h", SPACE], ["e", original.id, "", "edit"], ["channel", "general"], ...extra],
+        content: "@everyone doors at eleven",
+      });
+    await processEvent(edit(), own);
+    await processEvent(edit([["p", LUNA.pubkey]]), own);
+    expect(await allRows()).toHaveLength(2);
+    // A reply that says @everyone is a message of its own.
+    await processEvent(
+      signed(MARCUS.secretKey, {
+        kind: 9,
+        tags: [["h", SPACE], ["e", original.id, "", "reply"], ["channel", "general"]],
+        content: "@everyone and bring a coat",
+      }),
+      own,
+    );
+    expect(await allRows()).toHaveLength(4);
+  });
+
+  it("an ordinary member typing @everyone pings nobody", async () => {
+    // MENTION_EVERYONE is a role permission; the default member role lacks it.
+    await processEvent(ping(LUNA), own);
+    expect(await allRows()).toHaveLength(0);
+    // Someone who was removed from the space: the same.
+    await db.delete(spaceMembers).where(eq(spaceMembers.pubkey, SAGE.pubkey));
+    await processEvent(ping(SAGE, "@everyone it is me again"), own);
+    expect(await allRows()).toHaveLength(0);
+  });
+
+  it("respects each member's switches: @everyone off, off for this space, the space on nothing or muted", async () => {
+    const prefs = (pubkey: string, over: Record<string, unknown>) =>
+      db.insert(notificationPreferences).values({ pubkey, ...over });
+    await prefs(LUNA.pubkey, { everyoneMutedSpaces: [SPACE] });
+    await prefs(SAGE.pubkey, { everyone: false });
+    await processEvent(ping(MARCUS), own);
+    expect(await allRows()).toHaveLength(0);
+
+    await db.delete(notificationPreferences);
+    await prefs(LUNA.pubkey, { spaceModes: { [SPACE]: "nothing" } });
+    await prefs(SAGE.pubkey, { mutedSpaces: [SPACE] });
+    await processEvent(ping(MARCUS, "@everyone second call"), own);
+    expect(await allRows()).toHaveLength(0);
+
+    // "mentions only" counts an @everyone, as the in-app badge does.
+    await db.delete(notificationPreferences);
+    await prefs(LUNA.pubkey, { spaceModes: { [SPACE]: "mentions" } });
+    await processEvent(ping(MARCUS, "@everyone last call"), own);
+    expect((await allRows()).map((r) => r.pubkey).sort()).toEqual([LUNA.pubkey, SAGE.pubkey].sort());
+  });
+
+  it("a channel hidden from some members pings only those who may see it", async () => {
+    await db.insert(spaceRoles).values([
+      { id: "ev-admin", spaceId: SPACE, name: "Admin", position: 0, isDefault: false, isAdmin: true },
+      { id: "ev-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false },
+      { id: "ev-staff", spaceId: SPACE, name: "Staff", position: 2, isDefault: false, isAdmin: false },
+    ]);
+    await db.insert(memberRoles).values({ spaceId: SPACE, pubkey: SAGE.pubkey, roleId: "ev-staff" });
+    await db.insert(spaceChannels).values({ id: "ev-backstage", spaceId: SPACE, type: "chat", label: "#backstage", position: 1 });
+    await db.insert(channelOverrides).values([
+      { roleId: "ev-member", channelId: "ev-backstage", permission: "VIEW_CHANNEL", effect: "deny" },
+      { roleId: "ev-staff", channelId: "ev-backstage", permission: "VIEW_CHANNEL", effect: "allow" },
+    ]);
+    const to = (channel: string) =>
+      signed(MARCUS.secretKey, { kind: 9, tags: [["h", SPACE], ["channel", channel]], content: "@everyone soundcheck" });
+    await processEvent(to("ev-backstage"), own);
+    expect((await allRows()).map((r) => r.pubkey)).toEqual([SAGE.pubkey]);
+    // A channel the space does not have (deleted): nobody.
+    await db.delete(notificationQueue);
+    await processEvent(to("ev-gone"), own);
+    expect(await allRows()).toHaveLength(0);
+  });
+
+  it("a denial of @everyone on the default chat channel also holds for a message that leaves the channel out", async () => {
+    await db.insert(spaceRoles).values([
+      { id: "ev-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false },
+      { id: "ev-host", spaceId: SPACE, name: "Host", position: 2, isDefault: false, isAdmin: false },
+    ]);
+    await db.insert(memberRoles).values({ spaceId: SPACE, pubkey: LUNA.pubkey, roleId: "ev-host" });
+    await db.insert(rolePermissions).values({ roleId: "ev-host", permission: "MENTION_EVERYONE" });
+    const say = (tags: string[][], content: string) =>
+      signed(LUNA.secretKey, { kind: 9, tags: [["h", SPACE], ...tags], content });
+    await processEvent(say([], "@everyone the role allows it"), own);
+    expect((await allRows()).length).toBeGreaterThan(0);
+
+    await db.delete(notificationQueue);
+    await db.insert(channelOverrides).values({
+      roleId: "ev-host", channelId: "general", permission: "MENTION_EVERYONE", effect: "deny",
+    });
+    await processEvent(say([["channel", "general"]], "@everyone named"), own);
+    await processEvent(say([], "@everyone unnamed"), own);
+    await processEvent(say([["channel", ""]], "@everyone empty"), own);
+    expect(await allRows()).toHaveLength(0);
+  });
+
+  it("someone tagged by name in the same message gets the personal push, not both", async () => {
+    const both = signed(MARCUS.secretKey, {
+      kind: 9,
+      tags: [["h", SPACE], ["p", LUNA.pubkey]],
+      content: "@everyone and luna especially",
+    });
+    await processEvent(both, own);
+    const luna = await rowsFor(LUNA.pubkey);
+    expect(luna).toHaveLength(1);
+    expect(luna[0].body).toBe("mentioned you");
+    expect((await rowsFor(SAGE.pubkey))[0].body).toBe("mentioned everyone");
+  });
+});
+
 describe("kind 9 space mention through processEvent", () => {
+  beforeEach(() => givePhone(LUNA.pubkey));
+
   it("names the sender and space on the own relay; an external relay queues nothing", async () => {
     await db.insert(spaces).values({
       id: SPACE,
@@ -179,6 +448,7 @@ describe("kind 9 space mention through processEvent", () => {
 
 describe("space pushes and private channels", () => {
   it("a mention from a channel hidden from the recipient never queues", async () => {
+    await givePhone(LUNA.pubkey);
     await db.insert(spaces).values({ id: SPACE, name: "neon dungeon", hostRelay: "wss://relay.test", createdAt: Date.now() });
     await db.insert(spaceRoles).values({ id: "emit-member", spaceId: SPACE, name: "Member", position: 1, isDefault: true, isAdmin: false });
     await db.insert(rolePermissions).values([

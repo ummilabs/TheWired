@@ -116,6 +116,10 @@ export interface NotificationPreferencesDto {
   mutedSpaces: string[];
   replies: boolean;
   reactions: boolean;
+  /** Reposts of my notes. Its own switch, not part of `reactions`. null: no
+   *  client ever sent it, so nothing is pushed, but nobody chose that either
+   *  (an older server leaves the field out). */
+  reposts?: boolean | null;
   zaps: boolean;
   releases: boolean;
   friendRequests: boolean;
@@ -125,7 +129,10 @@ export interface NotificationPreferencesDto {
   dndUntil: number | null;
 }
 
-export type NotificationPreferencesUpdate = Partial<NotificationPreferencesDto>;
+/** What PUT takes. `reposts` is true or false: null is only ever an answer. */
+export type NotificationPreferencesUpdate = Partial<Omit<NotificationPreferencesDto, "reposts">> & {
+  reposts?: boolean;
+};
 
 /** Analytics DTOs */
 export interface SpaceAnalytics {

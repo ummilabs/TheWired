@@ -77,11 +77,22 @@ export const notificationPreferences = appSchema.table("notification_preferences
   mutedSpaces: jsonb("muted_spaces").$type<string[]>().default([]),
   replies: boolean("replies").notNull().default(true),
   reactions: boolean("reactions").notNull().default(true),
+  /** Reposts of my notes. NULL = no client ever sent it: nothing is pushed,
+   *  as with false, but a client is told that this is not anybody's choice. */
+  reposts: boolean("reposts"),
   zaps: boolean("zaps").notNull().default(true),
   releases: boolean("releases").notNull().default(true),
   friendRequests: boolean("friend_requests").notNull().default(true),
   /** A saved track / project got a newer version (music_update pushes). */
   musicUpdates: boolean("music_updates").notNull().default(true),
+  /** `@everyone` pings in spaces (off = none, anywhere). */
+  everyone: boolean("everyone").notNull().default(true),
+  /** Spaces whose `@everyone` pings this account turned off. */
+  everyoneMutedSpaces: jsonb("everyone_muted_spaces").$type<string[]>().notNull().default([]),
+  /** spaceId → when its mute ends (unix seconds), or null for "until
+   *  unmuted". The server reads the clock itself, so a timed mute lifts on
+   *  time whether or not the app that set it is running. */
+  spaceMuteUntil: jsonb("space_mute_until").$type<Record<string, number | null>>().notNull().default({}),
   spaceModes: jsonb("space_modes").$type<Record<string, SpaceNotifMode>>().notNull().default({}),
   watchedPubkeys: jsonb("watched_pubkeys").$type<string[]>().notNull().default([]),
   /** unix ms; null = off. */

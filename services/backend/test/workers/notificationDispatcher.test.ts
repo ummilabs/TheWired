@@ -21,13 +21,18 @@ import * as webPush from "web-push";
 import { pushService } from "../../src/services/pushService.js";
 import { getRedis } from "../../src/lib/redis.js";
 import {
+  BATCH_LIMIT,
   CAP_DM_HEADLESS,
   collapseGroup,
   DISPATCH_KICK_MS,
   dispatchOnce,
+  DM_BURST_PUSHES,
   DM_DISPATCH_KICK_MS,
+  DM_SEND_GATE_BUSY_SEC,
+  GROUP_SEND_GATE_SEC,
   DM_DELIVERY_MARGIN_SEC,
   DM_PUSH_MAX_EVENT_IDS,
+  PUSH_MAX_EVENT_IDS,
   DM_SEND_GATE_SEC,
   housekeeping,
   HOUSEKEEPING_KEY,
@@ -133,10 +138,21 @@ async function device(pubkey = LUNA.pubkey, token = TOKEN, lastSeenAt?: Date) {
 describe("collapseGroup (pure)", () => {
   const row = (type: string, title: string) =>
     ({ type, title, body: "b", url: "u" }) as unknown as typeof notificationQueue.$inferSelect;
-  it("single rows pass through; multiples fold to a count; dms never grow a count", () => {
+  it("single rows pass through; a fold shows the newest row whole and counts the rest; dms never grow a count", () => {
     expect(collapseGroup([row("reply", "a")])).toMatchObject({ title: "a", body: "b" });
-    expect(collapseGroup([row("reply", "a"), row("reply", "b")])).toMatchObject({ title: "b", body: "2 new replies" });
-    expect(collapseGroup([row("reply", "a"), row("zap", "b")]).body).toBe("2 new notifications");
+    // Was "2 new replies" / "2 new notifications" under the newest row's
+    // title: a name, then a number about nothing.
+    expect(collapseGroup([row("reply", "a"), row("reply", "b")])).toMatchObject({ title: "b", body: "b\n+1 more" });
+    expect(collapseGroup([row("reply", "a"), row("zap", "b"), row("reaction", "c")])).toMatchObject({
+      title: "c",
+      body: "b\n+2 more",
+    });
+    // A newest row with no body of its own (a like on a photo) is just the count line.
+    const bare = { type: "reaction", title: "c liked your photo", body: "", url: "u" } as unknown as typeof notificationQueue.$inferSelect;
+    expect(collapseGroup([row("reply", "a"), bare])).toMatchObject({ title: "c liked your photo", body: "+1 more" });
+    for (const folded of [collapseGroup([row("reply", "a"), row("zap", "b")]), collapseGroup([row("reply", "a"), bare])]) {
+      expect(folded.body).not.toMatch(/new (notifications|replies|reactions|mentions)/);
+    }
     expect(collapseGroup([row("dm", "soot"), row("dm", "soot")]).body).toBe("b");
   });
 });
@@ -156,7 +172,7 @@ describe("dispatchOnce", () => {
     expect(sent[0][0]).toMatchObject({
       to: TOKEN,
       title: "21 sats from bob",
-      body: "2 new notifications",
+      body: "nice\n+1 more",
       badge: 2,
       channelId: "activity",
       priority: "high",
@@ -275,6 +291,89 @@ describe("dispatchOnce", () => {
     expect(sent[0][0].data!.badgeRows).toBe(1);
   });
 
+  it("likes that trickle in fold into one push per window instead of one push each", async () => {
+    await device();
+    const gate = `notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`;
+    await seed({ type: "reaction", title: "ana liked your note" });
+    const first = fakeSender();
+    await dispatchOnce({ sender: first.sender });
+    expect(first.sent).toHaveLength(1);
+    const ttl = await getRedis().ttl(gate);
+    expect(ttl).toBeGreaterThan(0);
+    expect(ttl).toBeLessThanOrEqual(GROUP_SEND_GATE_SEC);
+
+    // Two more land seconds later. Each asks for a pass (the per-row kick);
+    // without the window that would be a push per like, where the 30-s tick
+    // used to send one for all of them.
+    await seed({ type: "reaction", title: "ben liked your note" });
+    await seed({ type: "reaction", title: "cy liked your note" });
+    const second = fakeSender();
+    const held = await dispatchOnce({ sender: second.sender });
+    expect(second.sent).toHaveLength(0);
+    expect(held.deferred).toBe(2);
+    // Held, never dropped.
+    expect((await rowsFor(LUNA.pubkey)).filter((r) => !r.sent)).toHaveLength(2);
+
+    // A different group is not held by it: a space mention goes out now.
+    await seed({ type: "chat", title: "ana in the cellar", body: "mentioned you", collapseKey: `space:cellar:${LUNA.pubkey}` });
+    const other = fakeSender();
+    await dispatchOnce({ sender: other.sender });
+    expect(other.sent).toHaveLength(1);
+    expect(other.sent[0][0].title).toBe("ana in the cellar");
+
+    // The window lapses: the two that waited go out as one.
+    await getRedis().del(gate);
+    const third = fakeSender();
+    await dispatchOnce({ sender: third.sender });
+    expect(third.sent).toHaveLength(1);
+    expect(third.sent[0][0].body).toBe("nice\n+1 more");
+    expect((await rowsFor(LUNA.pubkey)).every((r) => r.sent)).toBe(true);
+  });
+
+  it("the window never holds a retry, and only starts when a push went out", async () => {
+    await device();
+    const gate = `notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`;
+    // The whole Expo request fails: nothing went out, so no window.
+    await seed({ type: "reply", title: "reply from ana" });
+    const failing: ExpoSender = { send: vi.fn(async () => { throw new Error("expo down"); }), receipts: vi.fn(async () => ({})) };
+    await dispatchOnce({ sender: failing });
+    expect(await getRedis().exists(gate)).toBe(0);
+    expect((await rowsFor(LUNA.pubkey))[0]).toMatchObject({ sent: false, attempts: 1 });
+    // The retry goes out even with a window open from some other push.
+    await getRedis().set(gate, "1", "EX", GROUP_SEND_GATE_SEC);
+    const ok = fakeSender();
+    await dispatchOnce({ sender: ok.sender });
+    expect(ok.sent).toHaveLength(1);
+  });
+
+  it("a recipient who is being sprayed with dm pushes gets the wider gate back", async () => {
+    await device();
+    const gate = `notif:dmsent:${LUNA.pubkey}`;
+    // A sender that still stamps room-key wraps past the signal line fans one
+    // out on every join and leave of a call. The first few go at the short
+    // gate; after that the recipient is back on the pre-1.6 spacing.
+    for (let i = 0; i < DM_BURST_PUSHES; i++) {
+      await seed({ ...dmRow(wrap(100 + i)) });
+      const { sender, sent } = fakeSender();
+      await dispatchOnce({ sender });
+      expect(sent).toHaveLength(1);
+      expect(await getRedis().ttl(gate)).toBeLessThanOrEqual(DM_SEND_GATE_SEC);
+      await getRedis().del(gate); // the short gate lapsed
+    }
+    await seed({ ...dmRow(wrap(200)) });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent).toHaveLength(1);
+    const busy = await getRedis().ttl(gate);
+    expect(busy).toBeGreaterThan(DM_SEND_GATE_SEC);
+    expect(busy).toBeLessThanOrEqual(DM_SEND_GATE_BUSY_SEC);
+    // Quiet for the window: the short gate is back.
+    await getRedis().del(gate, `notif:dmburst:${LUNA.pubkey}`);
+    await seed({ ...dmRow(wrap(201)) });
+    await dispatchOnce({ sender: fakeSender().sender });
+    expect(await getRedis().ttl(gate)).toBeLessThanOrEqual(DM_SEND_GATE_SEC);
+  });
+
   it("a device that never reported in counts from its last heartbeat, baseline zero", async () => {
     await device(LUNA.pubkey, TOKEN, new Date(Date.now() - 60_000));
     await seed({ type: "reply", createdAt: new Date(Date.now() - 3600_000), sent: true, sentAt: new Date(Date.now() - 3600_000) });
@@ -333,6 +432,92 @@ describe("dispatchOnce", () => {
       badgeRows: 1,
     });
     expect(sent[0][0].categoryId).toBeUndefined();
+  });
+
+  it("an activity push names the events it folds, newest first — ids only, never who or where", async () => {
+    await device();
+    const note = "e".repeat(64);
+    await seed({
+      type: "reaction",
+      title: "ana liked your note",
+      url: `soot://note/${note}`,
+      data: JSON.stringify({ eventId: wrap(1), actor: "a".repeat(64), targetEventId: note }),
+    });
+    await seed({
+      type: "reply",
+      title: "reply from ben",
+      url: `soot://note/${note}`,
+      data: JSON.stringify({ eventId: wrap(2), actor: "b".repeat(64) }),
+      createdAt: new Date(Date.now() + 1),
+    });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const data = sent[0][0].data!;
+    expect(data).toMatchObject({
+      type: "reply",
+      url: `soot://note/${note}`,
+      eventId: wrap(2),
+      eventIds: [wrap(2), wrap(1)],
+    });
+    expect(Object.keys(data).sort()).toEqual(["badgeRows", "eventId", "eventIds", "type", "url"]);
+  });
+
+  it("a space push names a folded chat reaction's event but never the space", async () => {
+    await device();
+    const collapseKey = `space:cellar:${LUNA.pubkey}`;
+    await seed({
+      type: "reaction",
+      title: "ana reacted 🔥 to your message in the cellar",
+      body: "",
+      url: "soot://space/cellar",
+      collapseKey,
+      data: JSON.stringify({ eventId: wrap(3), actor: "a".repeat(64), targetEventId: wrap(9), spaceId: "cellar" }),
+    });
+    await seed({
+      type: "chat",
+      title: "ben in the cellar",
+      body: "mentioned you",
+      url: "soot://space/cellar/channel/general",
+      collapseKey,
+      data: JSON.stringify({ eventId: wrap(4), actor: "b".repeat(64), spaceId: "cellar", channelId: "general" }),
+      createdAt: new Date(Date.now() + 1),
+    });
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const data = sent[0][0].data!;
+    expect(data.eventIds).toEqual([wrap(4), wrap(3)]);
+    expect(data.spaceId).toBeUndefined();
+    expect(data.channelId).toBeUndefined();
+    expect(data.actor).toBeUndefined();
+  });
+
+  it("a release push names no event (its url carries the address); a malformed id is never sent; ten ids at most", async () => {
+    await device();
+    await seed({
+      type: "release",
+      title: "ana",
+      body: "new track: night drive",
+      url: "soot://music/track/31683:x:y",
+      collapseKey: `release:${LUNA.pubkey}`,
+      data: JSON.stringify({ address: "31683:x:y", actor: "a".repeat(64), kind: 31683 }),
+    });
+    for (let i = 0; i < PUSH_MAX_EVENT_IDS + 2; i++) {
+      await seed({
+        type: "reaction",
+        data: JSON.stringify({ eventId: i === 0 ? "not-an-id" : wrap(100 + i) }),
+        createdAt: new Date(Date.now() + i),
+      });
+    }
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    const all = sent.flat();
+    const release = all.find((m) => m.title === "ana")!;
+    expect(release.data!.eventId).toBeUndefined();
+    expect(release.data!.eventIds).toBeUndefined();
+    const likes = all.find((m) => m.title !== "ana")!;
+    expect(likes.data!.eventIds).toHaveLength(PUSH_MAX_EVENT_IDS);
+    expect(likes.data!.eventIds).not.toContain("not-an-id");
+    expect(likes.data!.eventId).toBe(wrap(100 + PUSH_MAX_EVENT_IDS + 1));
   });
 
   it("deletes a device on DeviceNotRegistered and still marks the row sent", async () => {
@@ -621,7 +806,7 @@ describe("running dispatcher: dm kick", () => {
     await until(() => sent.length === 1, DISPATCH_KICK_MS + 3000);
     expect(Date.now() - t0).toBeGreaterThanOrEqual(DISPATCH_KICK_MS - 50);
     expect(Date.now() - t0).toBeLessThan(DISPATCH_KICK_MS + 2500);
-    expect(sent[0][0]).toMatchObject({ body: "2 new notifications" });
+    expect(sent[0][0]).toMatchObject({ title: "bob liked your note", body: "+1 more" });
   });
 
   it("a dm deferred by the gate is re-requested when the gate lapses", async () => {
@@ -677,6 +862,48 @@ describe("running dispatcher: dm kick", () => {
       set.mockRestore();
       warn.mockRestore();
     }
+  });
+});
+
+describe("running dispatcher: backlog", () => {
+  it("a full batch of rows held by a send window does not stand in front of a dm", async () => {
+    await device(LUNA.pubkey, TOKEN);
+    await device(MARCUS.pubkey, "ExponentPushToken[marcus]");
+    await getRedis().set(`notif:groupsent:${LUNA.pubkey}:activity:${LUNA.pubkey}`, "1", "EX", GROUP_SEND_GATE_SEC);
+    await db.insert(notificationQueue).values(
+      Array.from({ length: BATCH_LIMIT + 5 }, () => ({
+        id: randomUUID(),
+        pubkey: LUNA.pubkey,
+        type: "reaction",
+        title: "t",
+        body: "b",
+        collapseKey: `activity:${LUNA.pubkey}`,
+        createdAt: new Date(Date.now() - 10_000),
+      })),
+    );
+    await seed(dmRow(wrap(1), 0, MARCUS.pubkey));
+    const { sender, sent } = fakeSender();
+    await dispatchOnce({ sender });
+    expect(sent.flat().map((m) => m.to)).toEqual(["ExponentPushToken[marcus]"]);
+  });
+
+  it("a queue longer than one batch drains without waiting for the tick", async () => {
+    await db.insert(notificationQueue).values(
+      Array.from({ length: BATCH_LIMIT + 5 }, (_, i) => ({
+        id: randomUUID(),
+        // Nobody registered: each row is retired, which is progress enough.
+        pubkey: wrap(i),
+        type: "chat",
+        title: "t",
+        body: "b",
+        collapseKey: `space:s:${i}`,
+      })),
+    );
+    running = startNotificationDispatcher({ sender: fakeSender().sender, initialDelayMs: 1, intervalMs: 60_000 });
+    await until(
+      async () => (await db.select().from(notificationQueue).where(eq(notificationQueue.sent, false))).length === 0,
+      20_000,
+    );
   });
 });
 
