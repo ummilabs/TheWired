@@ -137,6 +137,20 @@ describe("which requests count", () => {
     expect(await names()).toEqual([]);
   });
 
+  it("takes what is there now for one that is dated ahead, and nothing from after that", async () => {
+    await nameOf(pk);
+    const at = await relayTook(pk, { at: now() + HOUR, taken: 11 * 60 });
+    await relayDeletionRequests.take();
+    const taken = await deletion();
+    expect(taken).toMatchObject({ status: "pending", vanishCreatedAt: at });
+    // The database has a clock of its own.
+    expect(taken!.requestedAt.getTime()).toBeLessThan(Date.now() + 10_000);
+    // A purge that comes later, or again, finds a name registered since.
+    await db.update(nip05Identities).set({ createdAt: new Date(Date.now() + 60_000) });
+    await accountDeletionService.resumePending();
+    expect(await names()).toEqual([pk]);
+  });
+
   it("counts one of a suspended account", async () => {
     await nameOf(pk);
     await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${pk}, 'admin')`);
@@ -272,6 +286,40 @@ describe("a newer request while the purge of an older one has not come through",
     await db.delete(notificationPreferences);
     await runAccountDeletions();
     expect(await deletion()).toMatchObject({ status: "complete", vanishCreatedAt: at });
+  });
+});
+
+describe("a call to DELETE /account at the moment the relay's requests are read", () => {
+  it.each([
+    ["take", "pending"],
+    ["take", "complete"],
+    ["clearTheRest", "pending"],
+    ["clearTheRest", "complete"],
+  ] as const)("keeps what it wrote: %s, %s", async (part, status) => {
+    if (part === "take") await nameOf(pk);
+    const at = await relayTook();
+    let letGo!: () => void;
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    const own = {
+      // A pending one is left alone whatever its date; one that is through,
+      // when it covers the relay's request.
+      pubkey: pk, vanishEventId: "own", vanishCreatedAt: status === "pending" ? at - 1 : at, vanishEvent: { id: "own" },
+      ownedSpaces: "orphan" as const, status,
+    };
+    const calling = db.transaction(async (tx) => {
+      await tx.insert(accountDeletions).values(own);
+      await held;
+    });
+    const reading = relayDeletionRequests[part]();
+    await vi.waitFor(async () => {
+      const waiting = await db.execute(sql`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query ILIKE '%app.account_deletions%'`);
+      expect(waiting).toHaveLength(1);
+    }, 10_000);
+    letGo();
+    await calling;
+    expect(await reading).toBe(0);
+    expect(await deletion()).toMatchObject({ ...own, fromRelay: false });
   });
 });
 
@@ -482,8 +530,12 @@ describe("accounts that have nothing here", () => {
     for (const ev of [note, noteOf(MARCUS.secretKey), request(now() - HOUR, LUNA.secretKey)]) await insertRelayEvent(ev);
     await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${pk}, 'admin')`);
     suspensionService.invalidate();
-    for (const { pubkey } of [MARCUS, SAGE, LUNA]) await relayTook(pubkey);
+    for (const pubkey of all) await relayTook(pubkey);
+    const back = vi.spyOn(suspensionService, "reindexSearchDocs");
     await runAccountDeletions();
+    // Nobody else has anything to put back.
+    expect(back.mock.calls).toEqual([[SAGE.pubkey]]);
+    back.mockRestore();
     const added = vi.mocked(getMeilisearchClient().index("events").addDocuments).mock.calls.flatMap(([docs]) => docs);
     expect(added).toMatchObject([{ id: note.id }]);
   });
