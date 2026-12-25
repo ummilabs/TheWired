@@ -4,19 +4,28 @@ import { Modal, ModalTitle } from "@/components/ui/Modal";
 import { withModalBoundary } from "@/components/ui/withModalBoundary";
 import { useAppSelector } from "@/store/hooks";
 import { uploadCoverArt } from "@/lib/api/music";
-import { buildTrackEvent, buildPrivateTrackEvent } from "./musicEventBuilder";
 import { CatalogToggle } from "./CatalogToggle";
-import { signAndPublish, signAndSaveLocally } from "@/lib/nostr/publish";
-import { spacePublishRelays } from "./spacePublish";
+import { spacePublishRelaysForAll } from "./spacePublish";
 import { isSharedRelease } from "./sharedKey/members";
 import { useIsMine } from "./sharedKey/ownership";
-import { editAuthorFor, membersWithCollaborators } from "./sharedKey/releaseEdit";
-import { selectAudioSource } from "./trackParser";
+import {
+  buildTrackVersion,
+  collaboratorsOf,
+  editAuthorFor,
+  editedArtists,
+  editedSpaces,
+  membersWithCollaborators,
+  trackParamsFrom,
+} from "./sharedKey/releaseEdit";
 import { FeaturedArtistsInput } from "./FeaturedArtistsInput";
 import { HashtagInput } from "./HashtagInput";
 import { GenrePicker } from "./GenrePicker";
 import { VisibilityPicker, SHARED_VISIBILITIES } from "./VisibilityPicker";
 import { ExportToggle } from "./ExportToggle";
+import { keepOnlyHere } from "./drafts";
+import { publishFor } from "./releaseDeletion";
+import { PROJECT_NOT_NAMED, mayName, projectRefFor } from "./releaseListing";
+import { takeOffProject } from "./projectTracks";
 import { useProfile } from "@/features/profile/useProfile";
 import type { MusicTrack } from "@/types/music";
 import type { MusicVisibility } from "@/types/music";
@@ -58,7 +67,8 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const [visibility, setVisibility] = useState<MusicVisibility>(track.visibility);
   const [spaceId, setSpaceId] = useState(track.spaceId ?? "");
   const [channelId, setChannelId] = useState(track.channelId ?? "");
-  const [collaborators, setCollaborators] = useState<string[]>(track.collaborators);
+  const [collaborators, setCollaborators] = useState<string[]>(() => collaboratorsOf(track));
+  const [takeOff, setTakeOff] = useState(true);
   const [allowExport, setAllowExport] = useState(!track.sharingDisabled);
   const [inCatalog, setInCatalog] = useState(track.inCatalog);
   const { profile: myProfile } = useProfile(pubkey);
@@ -68,6 +78,15 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
   const [error, setError] = useState<string | null>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
+  const spaceIds = editedSpaces(track, visibility, spaceId);
+  const audience = { visibility, spaceIds };
+  const namedProject = projectRefFor(audience, albumRef, allAlbums, track);
+  // Projects of mine that list the track, and are for more people than it is
+  // for with this change. Their list says that the track exists.
+  const widerProjects = Object.values(allAlbums).filter(
+    (a) => a.trackRefs.includes(track.addressableId) && isMine(a.pubkey) && mayName(a, track) && !mayName(a, audience),
+  );
+
   const handleSubmit = async () => {
     if (!pubkey || !title.trim()) return;
     setError(null);
@@ -76,78 +95,54 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
     try {
       const author = await editAuthorFor(track, pubkey);
       const auth = { signer: author.signer };
-      // Preserve existing audio URL + imeta fields (hash/size/mime): the `x`
-      // hash is what keeps blob/HLS gating working after a republish.
-      const audioUrl = selectAudioSource(track.variants);
-      if (!audioUrl) {
+      const current = trackParamsFrom(track);
+      if (!current) {
         setError("Could not resolve audio URL from track");
         setSubmitting(false);
         return;
       }
-      const srcVariant = track.variants.find((v) => v.url === audioUrl) ?? track.variants[0];
 
       // Upload new cover if provided, otherwise keep existing
-      let imageUrl = track.imageUrl;
-      if (coverFile) {
-        const result = await uploadCoverArt(coverFile, auth);
-        imageUrl = result.url;
-      }
+      const imageUrl = coverFile ? (await uploadCoverArt(coverFile, auth)).url : track.imageUrl;
 
-      // Extract existing d-tag to publish as replacement
-      const existingDTag = track.addressableId.split(":").slice(2).join(":");
+      const artists = editedArtists(track.artistPubkeys, pubkey, iAmArtist, artistPubkeys);
 
-      const resolvedArtistPubkeys = iAmArtist ? [pubkey] : artistPubkeys;
-
-      const resolvedArtist = artist || myProfile?.display_name || myProfile?.name || pubkey;
-      const eventParams = {
+      // Everything the form doesn't show (the address, the audio and its hash,
+      // the license, members with other roles) is republished as it was.
+      const unsigned = await buildTrackVersion(author, track, {
+        ...current,
         title,
-        artist: resolvedArtist,
-        slug: existingDTag,
-        duration: track.duration,
+        artist: artist || myProfile?.display_name || myProfile?.name || pubkey,
         genre: genre || undefined,
         hashtags: hashtags.length > 0 ? hashtags : undefined,
-        audioUrl,
-        audioHash: srcVariant?.hash,
-        audioSize: srcVariant?.size,
-        audioMime: srcVariant?.mimeType,
         imageUrl,
-        albumRef: albumRef || undefined,
-        artistPubkeys: resolvedArtistPubkeys.length > 0 ? resolvedArtistPubkeys : undefined,
+        albumRef: namedProject,
+        artistPubkeys: artists.length > 0 ? artists : undefined,
         featuredArtists: featuredArtists.length > 0 ? featuredArtists : undefined,
         visibility,
-        spaceId: visibility === "space" ? spaceId : undefined,
-        // The picker is single-select; if the user kept the original space,
-        // republish every space the track was shared into rather than
-        // collapsing a multi-space track down to one.
-        spaceIds:
-          visibility === "space" && spaceId === track.spaceId ? track.spaceIds : undefined,
+        spaceIds,
         channelId: visibility === "space" && channelId ? channelId : undefined,
         revisionSummary: revisionSummary.trim() || undefined,
         sharingDisabled: !allowExport,
-        // Preserve (or flip) `["catalog","none"]`; rebuilding from parsed
-        // fields without it would silently re-list a note-only clip.
         inCatalog,
-        // Keep every member (shared-key owners included) on the republish.
-        members: track.members,
+        members:
+          visibility === "private" ? membersWithCollaborators(current.members, collaborators) : current.members,
+      });
+
+      const own = author.pubkey === track.pubkey;
+      // Before the track changes: a project that can't be saved then stops the
+      // edit, and saving again picks up where this left off.
+      const leaveProjects = async () => {
+        if (takeOff && own) for (const project of widerProjects) await takeOffProject(project, track.addressableId);
       };
 
-      // A shared private track uses the relay-gated form (clear tags +
-      // `visibility`, collaborators as member tags), never NIP-44 copies.
-      const unsigned = shared
-        ? buildTrackEvent(author.pubkey, {
-            ...eventParams,
-            members: visibility === "private" ? membersWithCollaborators(track.members, collaborators) : track.members,
-          })
-        : visibility === "private"
-          ? await buildPrivateTrackEvent(author.pubkey, { ...eventParams, collaborators })
-          : buildTrackEvent(author.pubkey, eventParams);
-
       if (visibility === "local") {
-        await signAndSaveLocally(unsigned, auth);
+        await leaveProjects();
+        await keepOnlyHere([unsigned], author);
       } else {
         const targetRelays =
-          visibility === "space" ? await spacePublishRelays(spaceId) : undefined;
-        await signAndPublish(unsigned, targetRelays, auth);
+          visibility === "space" ? await spacePublishRelaysForAll(spaceIds) : undefined;
+        await publishFor(audience, [unsigned], own ? [track] : [], targetRelays, auth, leaveProjects);
       }
       onClose();
     } catch (err) {
@@ -229,6 +224,9 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
                 </option>
               ))}
             </select>
+            {albumRef && !namedProject && (
+              <p role="status" className="mt-1 text-[10px] leading-snug text-muted">{PROJECT_NOT_NAMED}</p>
+            )}
           </div>
 
           {/* Featured Artists */}
@@ -243,7 +241,21 @@ function EditTrackModalInner({ track, onClose }: EditTrackModalProps) {
             channelId={channelId}
             onChannelIdChange={setChannelId}
             options={shared ? SHARED_VISIBILITIES : undefined}
+            published={isMine(track.pubkey) && track.visibility !== "local"}
           />
+          {widerProjects.length > 0 && (
+            <label className="flex items-center gap-2 text-xs text-soft">
+              <input
+                type="checkbox"
+                checked={takeOff}
+                onChange={(e) => setTakeOff(e.target.checked)}
+                className="h-4 w-4 rounded border-2 border-border bg-field checked:bg-primary checked:border-primary accent-purple-400"
+              />
+              {widerProjects.length === 1
+                ? `Take it off “${widerProjects[0].title}”, which is for more people`
+                : `Take it off ${widerProjects.length} projects that are for more people`}
+            </label>
+          )}
 
           {/* Collaborators (for private visibility) */}
           {visibility === "private" && (

@@ -2,11 +2,11 @@ import { registerDebugCommand } from "../debug/logger";
 import { getMusicAccess, type MusicAccess } from "@/lib/api/music";
 
 /**
- * Bounded, expiry-aware cache of media capability-token grants, keyed by a track's
- * addressable id (`31683:pubkey:dTag`). A private track needs a `?tk=` grant fetched
- * via a signed `/music/access` call; caching it means seeks, re-plays, and next-track
- * transitions don't re-sign. Positive grants live until just before the token expiry;
- * denials are negative-cached briefly so a 404 doesn't re-sign on every render.
+ * Bounded, expiry-aware cache of media capability-token grants, one for each version
+ * of a track. A private track needs a `?tk=` grant fetched via a signed `/music/access`
+ * call; caching it means seeks, re-plays, and next-track transitions don't re-sign.
+ * Positive grants live until just before the token expiry; denials are negative-cached
+ * briefly so a 404 doesn't re-sign on every render.
  */
 
 const DEFAULT_MAX = 200;
@@ -46,7 +46,7 @@ class TokenCache {
     if (access && access.gated) {
       expiresAt = Math.max(now, access.exp * 1000 - REFRESH_MARGIN_MS);
     } else if (access) {
-      expiresAt = now + PUBLIC_TTL_MS; // gated:false — stable for the session
+      expiresAt = now + PUBLIC_TTL_MS; // gated:false — unlikely to change
     } else {
       expiresAt = now + NEGATIVE_TTL_MS; // denial — retry soon (e.g. after sign-in)
     }
@@ -82,12 +82,15 @@ export const musicTokenCache = new TokenCache();
 /**
  * Cache-first resolution of a track's media access grant. Returns the grant
  * (`{gated:false}` / `{gated:true,…}`) or `null` when access can't be obtained.
+ * `version` is the track's event id: an edit can change the file, and whether
+ * the server wants a token for it.
  */
-export async function resolveMusicAccess(addressableId: string): Promise<MusicAccess | null> {
-  const cached = musicTokenCache.get(addressableId);
+export async function resolveMusicAccess(addressableId: string, version: string): Promise<MusicAccess | null> {
+  const key = `${addressableId} ${version}`;
+  const cached = musicTokenCache.get(key);
   if (cached) return cached.access;
   const access = await getMusicAccess(addressableId);
-  musicTokenCache.set(addressableId, access);
+  musicTokenCache.set(key, access);
   return access;
 }
 

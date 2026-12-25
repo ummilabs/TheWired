@@ -96,12 +96,14 @@ vi.mock("@/lib/webrtc/e2ee/mediaKeyInbox", async (orig) => ({
 }));
 
 import { createEventPipeline, type EventPipelineDeps } from "../eventPipeline";
+import { APP_RELAY } from "../constants";
 import { GiftWrapRejectedError } from "@ishtarservices/core";
 import { store, resetAll } from "@/store";
 import type { AppDispatch } from "@/store";
 import { login, setFollowList, setMuteList } from "@/store/slices/identitySlice";
 import { setSpaces, setChannels, setActiveSpace } from "@/store/slices/spacesSlice";
 import { eventsSelectors } from "@/store/slices/eventsSlice";
+import { setActiveConversation } from "@/store/slices/dmSlice";
 import type { NostrEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
@@ -486,7 +488,6 @@ describe("burst batching and flush", () => {
         "events/indexMusicTracks",
         "events/indexMusicAlbums",
         "events/indexSpaceFeeds",
-        "feed/trackFeedTimestamps",
       ]
     `);
   });
@@ -592,6 +593,12 @@ describe("indexEvent routing, kind by kind", () => {
     `);
   });
 
+  it("kind 6 repost of a reply, with the reply's own e tags in front: counts for the reply", async () => {
+    const repost = ev(6, { tags: [["e", hex64(0x100)], ["e", hex64(0x200)]] });
+    const lines = await route(repost);
+    expect(lines).toContain('dispatch events/indexReposts [{"targetEventId":"#200","eventId":"#1"}]');
+  });
+
   it("kind 9 chat: channel tag, default chat channel, space fallback, and edits", async () => {
     const original = ev(9, { tags: [["h", SPACE], ["channel", "ch1"]] });
     const noChannels = await route(
@@ -606,11 +613,9 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#1"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:ch1","eventId":"#1"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:ch1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#2"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1","eventId":"#2"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#3"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/addEvents ["event:#4"]",
@@ -632,7 +637,6 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#6"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:main","eventId":"#6"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:main","createdAt":1767225540}]",
       ]
     `);
   });
@@ -651,7 +655,6 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#2"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:ch1","eventId":"#2"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:ch1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#1"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexNotes [{"pubkey":"#b0b","eventId":"#1"}]",
@@ -827,18 +830,14 @@ describe("indexEvent routing, kind by kind", () => {
       [
         "dispatch events/addEvents ["event:#6"]",
         "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/trackDeletedAddr {"addr":"31683:#b0b:t","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(31683, "#b0b", "t")",
         "dispatch music/removeTrack "31683:#b0b:t"",
-        "dispatch events/trackDeletedAddr {"addr":"33123:#b0b:a","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(33123, "#b0b", "a")",
         "dispatch music/removeAlbum "33123:#b0b:a"",
-        "dispatch events/trackDeletedAddr {"addr":"30119:#b0b:p","deletedAt":1767225500}",
         "persist.deleteAddressableEvent(30119, "#b0b", "p")",
         "dispatch music/removePlaylist "30119:#b0b:p"",
-        "dispatch events/trackDeletedAddr {"addr":"31686:#b0b:n","deletedAt":1767225500}",
         "dispatch music/removeAnnotation {"targetRef":"31683:#b0b:t","addressableId":"31686:#b0b:n"}",
-        "dispatch events/trackDeletedAddr {"addr":"31683:#b0b:new","deletedAt":1767225500}",
+        "dispatch events/trackDeletedAddrs {"31683:#b0b:t":1767225500,"33123:#b0b:a":1767225500,"30119:#b0b:p":1767225500,"31686:#b0b:n":1767225500,"31683:#b0b:new":1767225500}",
         "persist.putEvent("event:#6")",
       ]
     `);
@@ -861,7 +860,7 @@ describe("indexEvent routing, kind by kind", () => {
       ev(5, {
         tags: [
           ["e", chat.id], ["e", chatPoll.id], ["e", notePoll.id], ["e", note.id], ["e", repost.id],
-          ["e", addressable.id], ["e", theirs.id], ["e", hex64(0xdead)],
+          ["e", addressable.id], ["e", theirs.id], ["e", hex64(0xdead)], ["e", "not an event"], ["e", hex64(0xbeef)],
         ],
       }),
       "local",
@@ -909,7 +908,9 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch polls/removeVoteByEventId {"eventId":"#7","byPubkey":"#b0b"}",
         "dispatch reactions/removeReactionByEventId {"eventId":"#dead","byPubkey":"#b0b"}",
         "dispatch polls/removeVoteByEventId {"eventId":"#dead","byPubkey":"#b0b"}",
-        "dispatch events/trackPendingDeletion {"eventId":"#dead","deleter":"#b0b"}",
+        "dispatch reactions/removeReactionByEventId {"eventId":"#beef","byPubkey":"#b0b"}",
+        "dispatch polls/removeVoteByEventId {"eventId":"#beef","byPubkey":"#b0b"}",
+        "dispatch events/trackPendingDeletions {"eventIds":["#dead","#beef"],"deleter":"#b0b"}",
         "persist.putEvent("event:#8")",
       ]
     `);
@@ -1007,23 +1008,30 @@ describe("indexEvent routing, kind by kind", () => {
 
   it("kind 20900 config nudge: schedules a config sync for a known space only", async () => {
     store.dispatch(setSpaces([space()]));
-    expect(
-      await route(
-        ev(20900, { tags: [["d", SPACE], ["what", "channels"], ["what", "roles"]] }),
-        ev(20900, { tags: [["d", "unknown-space"], ["what", "channels"]] }),
-        ev(20900, { tags: [["d", SPACE], ["what", "not-a-change"]] }),
-      ),
-    ).toMatchInlineSnapshot(`
-      [
-        "scheduleSpaceConfigSync("space1", ["channels","roles"])",
-        "dispatch events/addEvents ["event:#1"]",
-        "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/addEvents ["event:#2"]",
-        "dispatch relays/incrementCounts {"local":1}",
-        "dispatch events/addEvents ["event:#3"]",
-        "dispatch relays/incrementCounts {"local":1}",
-      ]
-    `);
+    const { pipeline } = harness();
+    take();
+    for (const nudge of [
+      ev(20900, { tags: [["d", SPACE], ["what", "channels"], ["what", "roles"]] }),
+      ev(20900, { tags: [["d", "unknown-space"], ["what", "channels"]] }),
+      ev(20900, { tags: [["d", SPACE], ["what", "not-a-change"]] }),
+    ]) {
+      await pipeline.processIncomingEvent(nudge, APP_RELAY);
+    }
+    expect(take().filter((l) => l.startsWith("scheduleSpaceConfigSync"))).toEqual([
+      'scheduleSpaceConfigSync("space1", ["channels","roles"])',
+    ]);
+  });
+
+  it("kind 20900 config nudge: only from the app relay, and a copy from elsewhere does not hide it", async () => {
+    store.dispatch(setSpaces([space()]));
+    const { pipeline } = harness();
+    take();
+    const nudge = ev(20900, { tags: [["d", SPACE], ["what", "deleted"]] });
+    for (const elsewhere of [WS, "local"]) await pipeline.processIncomingEvent(nudge, elsewhere);
+    pipeline.flushEventPipeline();
+    expect(take()).toEqual([]);
+    await pipeline.processIncomingEvent(nudge, `${APP_RELAY}/`);
+    expect(take()).toContain('scheduleSpaceConfigSync("space1", ["deleted"])');
   });
 
   it("kind 9005 moderator delete: an unknown space defers (unmarked, retried); an authorized one removes in-group targets", async () => {
@@ -1043,17 +1051,10 @@ describe("indexEvent routing, kind by kind", () => {
     take();
     await pipeline.processIncomingEvent(modDelete, WS);
     pipeline.flushEventPipeline();
-    // KNOWN DEFECT ("deferred"): a kind 9005 that is deferred (or not
-    // authorized) is unmarked for a retry, but only after `events/addEvents`
-    // has already put it in the entity store and the relay count has gone up.
-    // The handler's comment says it is dropped. A fix leaves "deferred" with
-    // the verify line only.
     expect({ deferred, redelivered: take() }).toMatchInlineSnapshot(`
       {
         "deferred": [
           "verify("event:#3")",
-          "dispatch events/addEvents ["event:#3"]",
-          "dispatch relays/incrementCounts {"wss://relay.example":1}",
         ],
         "redelivered": [
           "verify("event:#3")",
@@ -1308,7 +1309,37 @@ describe("gift wraps", () => {
         "unwrapGiftWrap("event:#9001", {"now":1767225540})",
         "dispatch dm/addDMMessage {"partnerPubkey":"#beef","myPubkey":"#a11","message":{"id":"#9001","senderPubkey":"#beef","content":"hello","createdAt":1767225540,"wrapId":"#9001","rumorId":"#18001","kind":14,"wrapCreatedAt":1767222000}}",
         "queueDeliveredReceipt("#beef", "#18001")",
-        "dispatch notifications/addNotification {"id":"dm-#beef-1767225600000","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000}",
+        "dispatch notifications/addNotification {"id":"dm-#18001","type":"dm","title":"New direct message","body":"hello","actorPubkey":"#beef","contextId":"#beef","timestamp":1767225600000,"createdAt":1767225540}",
+      ]
+    `);
+  });
+
+  it("a DM to the open conversation raises a notification only while the window is not in front", async () => {
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const hs = harness();
+    store.dispatch(setActiveConversation(PARTNER));
+    const raised = async (over: Parameters<typeof open>[1]) =>
+      (await open(hs, over)).filter((l) => l.startsWith("dispatch notifications/addNotification")).length;
+    expect(await raised({ kind: 14, content: "seen" })).toBe(0);
+    expect(await raised({ kind: 14, content: "someone else", sender: OTHER })).toBe(1);
+    focus.mockReturnValue(false);
+    expect(await raised({ kind: 14, content: "not seen" })).toBe(1);
+    focus.mockRestore();
+  });
+
+  it("a room message is announced for its room, not for the sender's own chat", async () => {
+    await open(harness(), { kind: 14, content: "hi all", tags: [["p", ME], ["p", OTHER], ["g", "room-1"]] });
+    expect(store.getState().notifications.notifications).toMatchObject([{ contextId: "room-1", actorPubkey: PARTNER }]);
+  });
+
+  it("an edit is passed on with the time it was written, not the time it arrived", async () => {
+    const log = await open(harness(), {
+      kind: 14, content: "fixed", tags: [["p", ME], ["type", "dm_edit"], ["e", hex64(0xf00d)]], ageSec: 7200,
+    });
+    expect(log).toMatchInlineSnapshot(`
+      [
+        "unwrapGiftWrap("event:#9001", {"now":1767225540})",
+        "dispatch dm/editDMMessage {"partnerPubkey":"#beef","rumorId":"#f00d","newContent":"fixed","editedAt":1767218400,"senderPubkey":"#beef","wrapId":"#9001"}",
       ]
     `);
   });
@@ -1348,7 +1379,7 @@ describe("gift wraps", () => {
           "dispatch friendRequests/applyAcceptWrap {"pubkey":"#beef","direction":"outgoing","wrapId":"#9002","createdAt":1767225540}",
           "dispatch identity/addKnownFollower "#beef"",
           "followUser("#beef")",
-          "dispatch notifications/addNotification {"id":"friend-accept-#beef-1767225600000","type":"friend_request","title":"Friend request accepted","body":"00000000... accepted your friend request","actorPubkey":"#beef","timestamp":1767225600000}",
+          "dispatch notifications/addNotification {"id":"friend-accept-#18002","type":"friend_request","title":"Friend request accepted","body":"","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-accept:#beef","read":true,"silent":true,"toastShown":true}",
         ],
         "remove": [
           "unwrapGiftWrap("event:#9003", {"now":1767225540})",
@@ -1358,7 +1389,7 @@ describe("gift wraps", () => {
         "request": [
           "unwrapGiftWrap("event:#9001", {"now":1767225540})",
           "dispatch friendRequests/addFriendRequest {"id":"#9001","pubkey":"#beef","message":"be my friend","createdAt":1767225540,"status":"pending","direction":"incoming"}",
-          "dispatch notifications/addNotification {"id":"friend-req-#beef","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"actionType":"accept_friend","actionTarget":"#beef"}",
+          "dispatch notifications/addNotification {"id":"friend-req-#18001","type":"friend_request","title":"Friend request","body":"be my friend","actorPubkey":"#beef","timestamp":1767225600000,"createdAt":1767225540,"groupKey":"friend-req:#beef","actionType":"accept_friend","actionTarget":"#beef"}",
         ],
       }
     `);

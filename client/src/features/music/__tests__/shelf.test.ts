@@ -17,10 +17,11 @@ import {
   pendingRefs,
   shelfTrackIds,
   sortShelfNewest,
-  isReleaseAllowedInSpace,
 } from "../shelf";
+import { isReleaseAllowedInSpace } from "../releaseListing";
 import { buildMusicChannelPost, buildMusicChannelPostEvent, releaseShareBlockReason } from "../musicChannelPost";
 import { matchMusicEmbed, externalMediaKey } from "@/lib/content/musicEmbeds";
+import { muteRules } from "@/lib/content/muted";
 
 const SPACE = "4875c1deed7e";
 const CHANNEL = "6S4FjZBSN7sP";
@@ -37,6 +38,7 @@ function album(slug: string, trackRefs: string[] = [], opts: Partial<Parameters<
 function post(pubkey: string, content: string, tags: string[][], createdAt: number, id = `p-${createdAt}`): NostrEvent {
   return { id, pubkey, kind: 9, created_at: createdAt, content, tags: [["h", SPACE], ["channel", CHANNEL], ...tags], sig: "0".repeat(128) };
 }
+const accountsMuted = (...pubkeys: string[]) => muteRules(null, pubkeys.map((value) => ({ type: "pubkey", value })));
 
 describe("parseMusicChannelPost", () => {
   const t = track("spiral");
@@ -141,10 +143,46 @@ describe("buildShelf", () => {
   it("skips posts from muted authors and removed posts", () => {
     const body = buildMusicChannelPost({ kind: "track", track: t1 }, { posterPubkey: marcusCole.pubkey });
     const p = post(marcusCole.pubkey, body.content, body.tags, 10);
-    const muted = buildShelf({ tracks: [], albums: [], posts: [p], resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {}, muted: new Set([marcusCole.pubkey]) });
+    const muted = buildShelf({ tracks: [], albums: [], posts: [p], resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {}, muted: accountsMuted(marcusCole.pubkey) });
     expect(muted).toHaveLength(0);
     const removed = buildShelf({ tracks: [], albums: [], posts: [p], resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {}, removedPosts: { [p.id]: true } });
     expect(removed).toHaveLength(0);
+  });
+
+  it("lists no release of a muted account, whoever posted it", () => {
+    const body = buildMusicChannelPost({ kind: "track", track: t1 }, { posterPubkey: marcusCole.pubkey });
+    const posts = [post(marcusCole.pubkey, body.content, body.tags, 10)];
+    const input = { tracks: [t1], albums: [ep], posts, resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {} };
+    expect(buildShelf(input)).toHaveLength(2);
+    const muted = accountsMuted(lunaVega.pubkey);
+    expect(buildShelf({ ...input, muted })).toEqual([]);
+    // Nor the empty row of one that is still being looked up.
+    expect(buildShelf({ ...input, muted, tracks: [], albums: [], resolvedTracks: {} })).toEqual([]);
+  });
+
+  it("goes by the whole mute list: words, hashtags and threads as well", () => {
+    const body = buildMusicChannelPost({ kind: "track", track: t1 }, { note: "a real spoiler", posterPubkey: marcusCole.pubkey });
+    const said = post(marcusCole.pubkey, body.content, body.tags, 10);
+    const loud = track("loud", { title: "Spoiler Alert", hashtags: ["finale"] });
+    const input = { tracks: [t1, loud], albums: [], posts: [said], resolvedTracks: { [t1.addressableId]: t1 }, resolvedAlbums: {} };
+    const listed = (type: "word" | "tag" | "event", value: string) =>
+      buildShelf({ ...input, muted: muteRules(null, [{ type, value }]) }).map((row) => [row.key, row.postedBy.length]);
+
+    // The note goes, and what it was about stays for as long as somebody else lists it.
+    expect(listed("word", "real spoiler")).toEqual([[t1.addressableId, 0], [loud.addressableId, 0]]);
+    expect(listed("event", said.id)).toEqual([[t1.addressableId, 0], [loud.addressableId, 0]]);
+    expect(listed("word", "alert")).toEqual([[t1.addressableId, 1]]);
+    expect(listed("tag", "finale")).toEqual([[t1.addressableId, 1]]);
+    expect(listed("event", loud.eventId)).toEqual([[t1.addressableId, 1]]);
+  });
+
+  it("does not list a release with a muted title that somebody posts", () => {
+    const loud = track("loud", { title: "Spoiler Alert" });
+    const body = buildMusicChannelPost({ kind: "track", track: loud }, { posterPubkey: marcusCole.pubkey });
+    const posts = [post(marcusCole.pubkey, body.content, body.tags, 10)];
+    const input = { tracks: [], albums: [], posts, resolvedTracks: { [loud.addressableId]: loud }, resolvedAlbums: {} };
+    expect(buildShelf(input)).toHaveLength(1);
+    expect(buildShelf({ ...input, muted: muteRules(null, [{ type: "word", value: "spoiler" }]) })).toEqual([]);
   });
 
   it("collapseMemberTracks folds a track into its listed project but keeps posted tracks and loose singles", () => {
@@ -164,8 +202,8 @@ describe("buildShelf", () => {
 
 describe("releaseShareBlockReason", () => {
   it("blocks private / local / other-space releases and allows public + this-space ones", () => {
-    expect(releaseShareBlockReason(track("p", { visibility: "private" }), SPACE)).toBe("private");
-    expect(releaseShareBlockReason(track("o", { visibility: "space", spaceId: "other" }), SPACE)).toBe("another space only");
+    expect(releaseShareBlockReason(track("p", { visibility: "private" }), SPACE)).toBe("This release is private");
+    expect(releaseShareBlockReason(track("o", { visibility: "space", spaceId: "other" }), SPACE)).toBe("Released to other spaces only");
     expect(releaseShareBlockReason(track("s", { visibility: "space", spaceId: SPACE }), SPACE)).toBeNull();
     expect(releaseShareBlockReason(track("pub"), SPACE)).toBeNull();
   });

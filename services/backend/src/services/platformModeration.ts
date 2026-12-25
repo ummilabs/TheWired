@@ -4,12 +4,13 @@ import { moderationAuditLog } from "../db/schema/moderation.js";
 import { blobOwners } from "../db/schema/blobs.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
-import { getMeilisearchClient } from "../lib/meilisearch.js";
+import { dropEventDoc } from "./eventSearchIndex.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
 import { purgeAndDenylistBlobs } from "./blobStore.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
+import { failureReason } from "../lib/failureReason.js";
 
 /**
  * Operator moderation actions (App Store 1.2), shared by the admin routes and
@@ -193,7 +194,7 @@ export async function removeEvent(target: { eventId?: string | null; coordinate?
   await tombstone(row, ctx);
   await db.execute(sql`DELETE FROM relay.events WHERE id = ${row.id}`);
   try {
-    await getMeilisearchClient().index("events").deleteDocument(row.id);
+    await dropEventDoc(row);
   } catch {
     // not indexed
   }
@@ -288,7 +289,10 @@ export async function liftSuspension(pubkey: string, actor: string, note?: strin
   )) as unknown as unknown[];
   if (rows.length === 0) return false;
   suspensionService.invalidate();
-  await suspensionService.reindexSearchDocs(pubkey);
+  // The lift holds without it.
+  await suspensionService.reindexSearchDocs(pubkey).catch((err) => {
+    console.error("[suspensions] reindex failed:", failureReason(err));
+  });
   await logPlatformAudit(actor, "suspension_lift", pubkey, { note: note ?? undefined });
   return true;
 }

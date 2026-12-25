@@ -39,6 +39,7 @@ export function MemberContextMenu({
   const [showMuteDurations, setShowMuteDurations] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"kick" | "ban" | null>(null);
   const [banReason, setBanReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   // Role hierarchy: hide moderation options if target outranks or equals actor
   const currentPubkey = useAppSelector((s) => s.identity.pubkey);
@@ -89,34 +90,41 @@ export function MemberContextMenu({
     onClose();
   }
 
-  async function handleKick() {
-    await kickMember(pubkey);
+  function close() {
+    setError(null);
     onClose();
-    setConfirmAction(null);
   }
 
-  async function handleBan() {
-    await banMember(pubkey, banReason || undefined);
+  /** The server has the last word. When it refuses, the menu stays and says why. */
+  async function attempt(action: Promise<void>) {
+    setError(null);
+    try {
+      await action;
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : "That didn't work.");
+      return;
+    }
     onClose();
     setConfirmAction(null);
     setBanReason("");
+    setShowMuteDurations(false);
   }
 
-  async function handleMute(seconds: number) {
-    await muteMember(pubkey, seconds);
-    setShowMuteDurations(false);
-    onClose();
-  }
+  const handleKick = () => attempt(kickMember(pubkey));
+  const handleBan = () => attempt(banMember(pubkey, banReason || undefined));
+  const handleMute = (seconds: number) => attempt(muteMember(pubkey, seconds));
+  const refusal = error && <p role="alert" className="text-xs text-red-400">{error}</p>;
 
   if (confirmAction === "kick") {
     return (
-      <PopoverMenu open={open} onClose={onClose} position="below" anchorRef={anchorRef}>
+      <PopoverMenu open={open} onClose={close} position="below" anchorRef={anchorRef}>
         <div className="p-3 space-y-2">
           <p className="text-sm text-heading">Kick this member?</p>
           <p className="text-xs text-muted">They can rejoin with an invite.</p>
+          {refusal}
           <div className="flex gap-2">
             <button
-              onClick={() => setConfirmAction(null)}
+              onClick={() => { setConfirmAction(null); setError(null); }}
               className="flex-1 rounded-lg mx-1 px-3.5 py-2.5 text-xs text-soft hover:bg-surface-hover"
             >
               Cancel
@@ -135,7 +143,7 @@ export function MemberContextMenu({
 
   if (confirmAction === "ban") {
     return (
-      <PopoverMenu open={open} onClose={onClose} position="below" anchorRef={anchorRef}>
+      <PopoverMenu open={open} onClose={close} position="below" anchorRef={anchorRef}>
         <div className="p-3 space-y-2">
           <p className="text-sm text-heading">Ban this member?</p>
           <input
@@ -145,9 +153,10 @@ export function MemberContextMenu({
             placeholder="Reason (optional)"
             className="w-full rounded-md rounded-xl bg-field border border-border px-2 py-1 text-xs text-heading placeholder-muted focus:border-primary focus:outline-none"
           />
+          {refusal}
           <div className="flex gap-2">
             <button
-              onClick={() => { setConfirmAction(null); setBanReason(""); }}
+              onClick={() => { setConfirmAction(null); setBanReason(""); setError(null); }}
               className="flex-1 rounded-lg mx-1 px-3.5 py-2.5 text-xs text-soft hover:bg-surface-hover"
             >
               Cancel
@@ -166,7 +175,7 @@ export function MemberContextMenu({
 
   if (showMuteDurations) {
     return (
-      <PopoverMenu open={open} onClose={() => { setShowMuteDurations(false); onClose(); }} position="below" anchorRef={anchorRef}>
+      <PopoverMenu open={open} onClose={() => { setShowMuteDurations(false); close(); }} position="below" anchorRef={anchorRef}>
         <div className="py-1">
           <div className="px-3 py-1.5 label-caps">
             Mute Duration
@@ -179,6 +188,7 @@ export function MemberContextMenu({
               onClick={() => handleMute(d.seconds)}
             />
           ))}
+          {refusal && <div className="px-3 py-1.5">{refusal}</div>}
         </div>
       </PopoverMenu>
     );

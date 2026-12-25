@@ -4,7 +4,10 @@
  * read. It used to say nothing.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook as render, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { Provider } from "react-redux";
+import { createTestStore } from "@/__tests__/helpers/createTestStore";
 
 const reader = vi.hoisted(() => ({
   offline: false,
@@ -19,6 +22,8 @@ vi.mock("../noteTrack", () => ({ MAX_NOTE_TRACKS: 3, publishNoteTrack: vi.fn() }
 
 import { NOTE_TRACK_TAGS_UNREAD, useNoteTracks } from "../useNoteTracks";
 
+const wrapper = ({ children }: { children: ReactNode }) => createElement(Provider, { store: createTestStore(), children });
+const renderHook = <T>(hook: () => T) => render(hook, { wrapper });
 const mp3 = (name: string) => new File([new Uint8Array([1, 2, 3])], name, { type: "audio/mpeg" });
 
 beforeEach(() => {

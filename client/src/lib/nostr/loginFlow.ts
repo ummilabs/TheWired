@@ -22,6 +22,8 @@ import "./login/evaluationOrder";
 
 export { getSigner, getSignerTimeoutMs } from "./login/signerSession";
 export { performLogin } from "./login/performLogin";
+export { takeDMRelayList, takeRelayList } from "./login/relayBootstrap";
+export { takeOwnProfile } from "./login/userData";
 export { tryRestoreSession } from "./login/restore";
 export {
   switchAccount,
@@ -34,3 +36,4 @@ export {
 export type { AddAccountResult } from "./login/accounts";
 export type { MultiAccountSession } from "./login/sessionStore";
 export { performCleanup, performLogout } from "./login/cleanup";
+export { startListener } from "./login/state";

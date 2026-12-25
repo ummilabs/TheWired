@@ -5,7 +5,7 @@ import type { Space } from "@/types/space";
 vi.mock("@/features/notifications/osNotify", () => ({ showOsNotification: vi.fn() }));
 
 import { store, resetAll } from "@/store";
-import { login } from "@/store/slices/identitySlice";
+import { login, setMuteList, type MuteEntry } from "@/store/slices/identitySlice";
 import { setSpaces, setChannels, setActiveSpace, setActiveChannel } from "@/store/slices/spacesSlice";
 import {
   setSpaceNotifSettings,
@@ -14,7 +14,13 @@ import {
   settleSpaceUnread,
   DEFAULT_SPACE_NOTIF_MODE,
 } from "@/store/slices/notificationSlice";
-import { evaluateNotification } from "../notificationEvaluator";
+import {
+  evaluateCollaboratorNotification,
+  evaluateDMNotification,
+  evaluateFriendAcceptNotification,
+  evaluateFriendRequestNotification,
+  evaluateNotification,
+} from "../notificationEvaluator";
 import { setMyChannelOverrides } from "@/store/slices/spaceConfigSlice";
 
 const ME = "a".repeat(64);
@@ -303,5 +309,44 @@ describe("space chat notification modes", () => {
     evaluateNotification(chat({ space: sealed, content: "secret" }));
     expect(channelEntries()).toHaveLength(1);
     expect(channelEntries()[0].body).toBe("");
+  });
+});
+
+describe("the person's mute list", () => {
+  const mute = (...mutes: MuteEntry[]) => store.dispatch(setMuteList({ mutes, createdAt: 1 }));
+  const bell = () => n().notifications;
+
+  it("a chat message with a muted word is neither unread nor listed", () => {
+    mute({ type: "word", value: "giveaway" });
+    evaluateNotification(chat({ mention: true, content: "A GIVEAWAY for you" }));
+    expect(n().channelUnread[CHANNEL] ?? 0).toBe(0);
+    expect(bell()).toHaveLength(0);
+    evaluateNotification(chat({ mention: true, content: "lunch?" }));
+    expect(n().channelUnread[CHANNEL]).toBe(1);
+    expect(bell()).toHaveLength(1);
+  });
+
+  /** What reaches the bell as a sender and their words. */
+  const raise = {
+    message: () => evaluateDMNotification(OTHER, "a giveaway"),
+    request: () => evaluateFriendRequestNotification(OTHER, "a giveaway", 1, "r1"),
+    accept: () => evaluateFriendAcceptNotification(OTHER, 1, "r2"),
+    credit: () => evaluateCollaboratorNotification({ ...chat(), kind: 31683 }, "Giveaway", `31683:${OTHER}:song`),
+  };
+
+  it("messages, friend requests, their answers and credits by a muted account are not listed", () => {
+    mute({ type: "pubkey", value: OTHER });
+    for (const [name, evaluate] of Object.entries(raise)) {
+      evaluate();
+      expect(bell(), name).toHaveLength(0);
+    }
+  });
+
+  it("nor is one whose own words are muted", () => {
+    mute({ type: "word", value: "giveaway" });
+    for (const evaluate of [raise.message, raise.request, raise.credit]) evaluate();
+    expect(bell()).toHaveLength(0);
+    raise.accept();
+    expect(bell()).toHaveLength(1);
   });
 });

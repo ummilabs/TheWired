@@ -14,6 +14,7 @@ import type { FastifyInstance } from "fastify";
 import { and, eq, sql } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, SAGE, ZARA, DECKARD, JAYDEE } from "../helpers/testUsers.js";
+import { deleteRelayEventsByPubkey, insertRelayEvent } from "../helpers/relayEvents.js";
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
@@ -569,6 +570,56 @@ describe("ingest of kinds 9021/9022 for backend-owned spaces", () => {
     await processEvent(signed(9022, LUNA), own);
     expect(await isMember(LUNA.pubkey)).toBe(true);
     expect(await creatorOf()).toBe(LUNA.pubkey);
+  });
+
+  it("a leave request that is read again does not end a later membership", async () => {
+    await seedSpace();
+    await addMember(MARCUS.pubkey, "default");
+    const leave = signed(9022, MARCUS);
+    await insertRelayEvent(leave);
+    await processEvent(leave, own);
+    expect(await isMember(MARCUS.pubkey)).toBe(false);
+
+    // They come back through an invite; then the ingester starts over.
+    await addMember(MARCUS.pubkey, "default");
+    await processEvent(leave, own);
+    expect(await isMember(MARCUS.pubkey)).toBe(true);
+
+    // The next request is a new one.
+    const again = finalizeEvent({ ...leave, content: "leaving again" }, MARCUS.secretKey);
+    await insertRelayEvent(again);
+    await processEvent(again, own);
+    expect(await isMember(MARCUS.pubkey)).toBe(false);
+    await deleteRelayEventsByPubkey([MARCUS.pubkey]);
+  });
+
+  it("mirrors a relay-native group as the relay has it, not as a request asks", async () => {
+    await seedSpace({ id: "native-space" });
+    await db.update(spaces).set({ spaceMode: "nip29" }).where(eq(spaces.id, "native-space"));
+    const members = async () =>
+      (await db.select().from(spaceMembers).where(eq(spaceMembers.spaceId, "native-space"))).map((m) => m.pubkey);
+    const before = await members();
+    const join = signed(9021, MARCUS, "native-space");
+    const leave = signed(9022, MARCUS, "native-space");
+    await db.execute(sql`INSERT INTO relay.groups (group_id) VALUES ('native-space') ON CONFLICT DO NOTHING`);
+    try {
+      // Waiting for an admin of a closed group.
+      await processEvent(join, own);
+      expect(await members()).toEqual(before);
+
+      await db.execute(sql`INSERT INTO relay.group_members (group_id, pubkey) VALUES ('native-space', ${MARCUS.pubkey})`);
+      await processEvent(join, own);
+      expect((await members()).sort()).toEqual([...before, MARCUS.pubkey].sort());
+      // An old request to leave, read again while they are in the group.
+      await processEvent(leave, own);
+      expect(await members()).toContain(MARCUS.pubkey);
+
+      await db.execute(sql`DELETE FROM relay.group_members WHERE group_id = 'native-space'`);
+      await processEvent(leave, own);
+      expect(await members()).toEqual(before);
+    } finally {
+      await db.execute(sql`DELETE FROM relay.groups WHERE group_id = 'native-space'`);
+    }
   });
 
   it("ignores join and leave requests for spaces the backend doesn't know", async () => {

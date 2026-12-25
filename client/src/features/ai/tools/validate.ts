@@ -4,7 +4,7 @@
  * live app state — never trusted as-is (master plan §10.2). Relays are NEVER
  * taken from the model; write tools resolve targets app-side.
  */
-import { nip19 } from "nostr-tools";
+import * as nip19 from "nostr-tools/nip19";
 import { profileCache } from "@/lib/nostr/profileCache";
 import { store } from "@/store";
 

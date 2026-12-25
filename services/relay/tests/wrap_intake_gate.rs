@@ -22,9 +22,10 @@ use thewired_relay::nostr::wrap_gate::{
     WRAP_INTAKE_BLOCKED_PREFIX,
 };
 use thewired_relay::protocol::handler::{handle_message_tallied, GateTally, GATE_LOG_LINES_PER_CONNECTION};
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::server::AppState;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 
 /// The test relay's own URL (`make_app_state_with`), and other spellings of
 /// it a client might write into a kind 10050.
@@ -64,7 +65,7 @@ impl Conn {
         }
     }
 
-    async fn send(&mut self, state: &Arc<AppState>, tx: &broadcast::Sender<Event>, msg: &str) -> Vec<serde_json::Value> {
+    async fn send(&mut self, state: &Arc<AppState>, tx: &LiveSender, msg: &str) -> Vec<serde_json::Value> {
         handle_message_tallied(msg, state, &self.subs, &mut self.authed, &mut self.memberships, "c", tx, &mut self.gates)
             .await
             .into_iter()
@@ -85,13 +86,13 @@ fn event_ids(frames: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, conn: &mut Conn, ev: &Event) -> serde_json::Value {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, conn: &mut Conn, ev: &Event) -> serde_json::Value {
     let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
     conn.send(state, tx, &msg).await.into_iter().next().expect("OK frame")
 }
 
 /// Publish `who`'s kind-10050 (`relay` tags) or kind-10002 (`r` tags).
-async fn publish_list(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, who: &TestIdentity, kind: i32, relays: &[&str], created_at: i64) -> (Event, serde_json::Value) {
+async fn publish_list(state: &Arc<AppState>, tx: &LiveSender, who: &TestIdentity, kind: i32, relays: &[&str], created_at: i64) -> (Event, serde_json::Value) {
     let tag = if kind == KIND_DM_RELAY_LIST { "relay" } else { "r" };
     let tags = relays.iter().map(|r| vec![tag.to_string(), r.to_string()]).collect();
     let list = sign_event(who, kind, tags, "", created_at);
@@ -470,12 +471,30 @@ async fn recipient_pubkey_in_a_non_p_tag_does_not_admit() {
             vec!["e".into(), bob.pubkey.clone()],
             vec!["P".into(), bob.pubkey.clone()],
             vec!["recipient".into(), bob.pubkey.clone()],
-            vec!["p".into()],
-            vec!["p".into(), String::new()],
         ],
     );
     assert_blocked(&publish(&state, &tx, &mut anon, &wrap).await, IntakeRefuse::NoListHere);
     assert!(!stored(&state, &wrap.id).await);
+}
+
+/// A `p` tag that names nobody is refused before the gate looks at the
+/// recipients, even next to a recipient the gate would admit.
+#[tokio::test]
+async fn malformed_p_tag_is_refused_beside_an_admitted_recipient() {
+    let pool = match setup_test_pool().await { Ok(p) => p, Err(e) => { eprintln!("skip: {e}"); return; } };
+    let (state, tx) = make_app_state_with(pool, enforce);
+    let bob = TestIdentity::from_seed(2);
+    publish_list(&state, &tx, &bob, KIND_DM_RELAY_LIST, &[RELAY], now()).await;
+    let mut anon = Conn::new(None);
+    for (seed, tag) in [(231, vec!["p".to_string()]), (232, vec!["p".into(), String::new()])] {
+        let wrap = wrap_for(&bob.pubkey, seed, now(), vec![tag]);
+        let ok = publish(&state, &tx, &mut anon, &wrap).await;
+        assert_eq!(ok[2], false, "{ok}");
+        assert!(ok[3].as_str().unwrap().starts_with("invalid: p tag"), "{ok}");
+        assert!(!stored(&state, &wrap.id).await);
+    }
+    let wrap = wrap_for(&bob.pubkey, 233, now(), vec![]);
+    assert_eq!(publish(&state, &tx, &mut anon, &wrap).await[2], true);
 }
 
 #[tokio::test]

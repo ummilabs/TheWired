@@ -19,12 +19,16 @@
  *    NIP-44 base64 blob), a backstop for an encrypted blob posted as a note.
  *
  * Callers apply the same gate to everything a page pulls in (quotes, reply
- * parents, a repost's embedded original, mention cards, an album's tracks).
+ * parents, a repost's embedded original, mention cards, an album's tracks, and
+ * the profiles behind the names and pictures).
  * A denial never says why: missing, private, encrypted, deleted, expired and
- * suspended all come back as `null`.
+ * suspended all come back as `null`. So does a failed read, which is also
+ * counted (lib/stopgap.ts) so that no page is cached for it.
  */
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "../db/connection.js";
+import { noteStopgap } from "../lib/stopgap.js";
+import { parseProfileContent, type ParsedProfileContent } from "./profileCacheService.js";
 import { suspensionService } from "./suspensionService.js";
 
 /** Kinds an anonymous reader may see. Order matches the plan's list. */
@@ -108,12 +112,32 @@ export function passesCodeGate(event: PublicEvent, now = nowSeconds()): boolean 
 }
 
 /**
+ * SQL: does the event `k` take the event `e` back? An author's kind 5 does, by
+ * naming its id, or its address in a deletion no older than this version.
+ */
+const TAKES_BACK = sql.raw(`
+      k.kind = 5 AND k.pubkey = e.pubkey
+      AND (
+        k.e_tags @> ARRAY[e.id]::text[]
+        OR k.tags @> jsonb_build_array(jsonb_build_array('e', e.id))
+        OR (e.d_tag IS NOT NULL AND k.created_at >= e.created_at
+            AND k.tags @> jsonb_build_array(jsonb_build_array('a', e.kind::text || ':' || e.pubkey || ':' || e.d_tag)))
+      )`);
+
+/**
  * The gate as a SQL predicate over a `relay.events` row aliased `e`. Every
  * clause narrows; none widens. The tag-level checks look at the JSON as well
  * as the relay's columns, so an empty-valued `h` / `visibility` tag (which the
  * relay leaves out of its columns) still denies.
+ *
+ * `takenBack` is a query with a row when `e` was taken back. By default it goes
+ * through the author's kind 5 events, for each `e` again; `publicRowsSql` has
+ * done that for all of its rows by then.
  */
-export function publicGateSql(now: number): SQL {
+export function publicGateSql(
+  now: number,
+  takenBack: SQL = sql`SELECT 1 FROM relay.events k WHERE ${TAKES_BACK}`,
+): SQL {
   const kinds = sql.join(RENDERABLE_KINDS.map((k) => sql`${k}`), sql`, `);
   return sql`(
     e.kind IN (${kinds})
@@ -140,16 +164,7 @@ export function publicGateSql(now: number): SQL {
       WHERE e.d_tag IS NOT NULL AND da.kind = e.kind AND da.pubkey = e.pubkey
         AND da.d_tag = e.d_tag AND da.deleted_upto >= e.created_at
     )
-    AND NOT EXISTS (
-      SELECT 1 FROM relay.events k
-      WHERE k.kind = 5 AND k.pubkey = e.pubkey
-        AND (
-          k.e_tags @> ARRAY[e.id]::text[]
-          OR k.tags @> jsonb_build_array(jsonb_build_array('e', e.id))
-          OR (e.d_tag IS NOT NULL AND k.created_at >= e.created_at
-              AND k.tags @> jsonb_build_array(jsonb_build_array('a', e.kind::text || ':' || e.pubkey || ':' || e.d_tag)))
-        )
-    )
+    AND NOT EXISTS (${takenBack})
     AND NOT EXISTS (
       SELECT 1 FROM relay.tombstones tb
       WHERE tb.event_id = e.id AND tb.restored_at IS NULL
@@ -159,6 +174,49 @@ export function publicGateSql(now: number): SQL {
       WHERE s.pubkey = e.pubkey AND s.lifted_at IS NULL
     )
   )`;
+}
+
+/**
+ * The gate for a list: the public ones among the rows `candidates` selects,
+ * which are whole rows of `relay.events`. It answers as if each had been asked
+ * about alone, but goes through an author's kind 5 events once, however many of
+ * the rows are theirs, and holds one against a row only when it has the row's id
+ * or address in it somewhere: without that, the rule above cannot hold either.
+ *
+ * The rows are looked up by name in a JSON object and not by a join: which join
+ * Postgres takes depends on its statistics, and some of them compare every name
+ * with every row, or keep a copy of the whole kind 5 event for each name in it.
+ * (`OFFSET 0`: each author's kind 5 events by index, for the same reason.)
+ */
+export function publicRowsSql(candidates: SQL, now: number): SQL {
+  const rowsByName = sql`(SELECT rows_by_name FROM named)`;
+  return sql`
+    WITH found AS MATERIALIZED (${candidates}),
+    named AS MATERIALIZED (
+      SELECT jsonb_object_agg(name, rows) AS rows_by_name
+      FROM (
+        SELECT part.name, jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'pubkey', e.pubkey, 'kind', e.kind, 'd_tag', e.d_tag, 'created_at', e.created_at)) AS rows
+        FROM found e
+        CROSS JOIN LATERAL (VALUES (e.id), (e.kind::text || ':' || e.pubkey || ':' || e.d_tag)) AS part(name)
+        WHERE part.name IS NOT NULL
+        GROUP BY part.name
+      ) by_name
+    ),
+    taken_back AS MATERIALIZED (
+      SELECT DISTINCT e.id
+      FROM (SELECT DISTINCT pubkey FROM found) author
+      CROSS JOIN LATERAL (SELECT * FROM relay.events WHERE kind = 5 AND pubkey = author.pubkey OFFSET 0) k
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        jsonb_path_query_array(k.tags, '$[*][*]') || COALESCE(to_jsonb(k.e_tags), '[]')
+      ) AS part(name)
+      CROSS JOIN LATERAL jsonb_to_recordset(${rowsByName} -> part.name)
+        AS e(id text, pubkey text, kind int, d_tag text, created_at bigint)
+      WHERE ${rowsByName} ? part.name AND ${TAKES_BACK}
+    )
+    SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+    FROM found e
+    WHERE ${publicGateSql(now, sql`SELECT 1 FROM taken_back t WHERE t.id = e.id`)}`;
 }
 
 let warned = false;
@@ -174,6 +232,7 @@ async function gatedRows(query: SQL): Promise<PublicEvent[]> {
       console.warn("[publicEvents] gated read failed, denying:", (err as Error).message);
       warned = true;
     }
+    noteStopgap();
     return [];
   }
 }
@@ -251,16 +310,12 @@ export async function getPublicAddresses(refs: AddressRef[], limit = 100): Promi
     wanted.map((r) => sql`(${r.kind}::int, ${r.pubkey}::text, ${r.d}::text)`),
     sql`, `,
   );
-  const rows = await gatedRows(
-    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
-        FROM (
-          SELECT DISTINCT ON (kind, pubkey, d_tag) *
-          FROM relay.events
-          WHERE (kind, pubkey, d_tag) IN (${tuples})
-          ORDER BY kind, pubkey, d_tag, created_at DESC, id ASC
-        ) e
-        WHERE ${publicGateSql(now)}`,
-  );
+  const newest = sql`
+    SELECT DISTINCT ON (kind, pubkey, d_tag) *
+    FROM relay.events
+    WHERE (kind, pubkey, d_tag) IN (${tuples})
+    ORDER BY kind, pubkey, d_tag, created_at DESC, id ASC`;
+  const rows = await gatedRows(publicRowsSql(newest, now));
   const suspended = await suspensionService.suspendedSet();
   const byAddr = new Map<string, PublicEvent>();
   for (const row of rows) {
@@ -311,6 +366,7 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
 }
@@ -318,33 +374,45 @@ export async function hasLocalTrace(id: string, author?: string): Promise<boolea
 /**
  * For a copy found elsewhere (a repost's embedded original, a relay fetch):
  * whether anything here says it must not be shown. By id, as `hasLocalTrace`
- * with its author. By address, when it is addressable: a recorded address
- * deletion or a stored kind 5 from the author naming the address, made at or
- * after this version; or an operator removal of any version (the removal
- * keeps the event, so its `d` is known). Errors count as a trace (deny).
+ * with its author. By author: suspended or shadowed now; or a request to vanish
+ * the relay honoured, or an account deleted through this server, at or after
+ * this version (neither leaves a record of each event it deleted). By address,
+ * when it is addressable: a recorded address deletion or a stored kind 5 from
+ * the author naming the address, made at or after this version; or an operator
+ * removal of any version (the removal keeps the event, so its `d` is known).
+ * Errors count as a trace (deny).
  */
 export async function hasLocalTraceOf(ev: PublicEvent): Promise<boolean> {
   if (await hasLocalTrace(ev.id, ev.pubkey)) return true;
-  if (ev.kind < 30000 || ev.kind >= 40000 || !HEX64.test(ev.pubkey)) return false;
-  const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
-  const coord = `${ev.kind}:${ev.pubkey}:${d}`;
   const createdAt = Number(ev.created_at);
+  let byAddress = sql``;
+  if (ev.kind >= 30000 && ev.kind < 40000) {
+    const d = ev.tags.find((t) => t[0] === "d")?.[1] ?? "";
+    const coord = `${ev.kind}:${ev.pubkey}:${d}`;
+    byAddress = sql`
+      OR EXISTS (SELECT 1 FROM relay.deleted_addresses
+                  WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
+                    AND deleted_upto >= ${createdAt})
+      OR EXISTS (SELECT 1 FROM relay.events k
+                  WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
+                    AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
+      OR EXISTS (SELECT 1 FROM relay.tombstones tb
+                  WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
+                    AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))`;
+  }
   try {
     const [row] = (await db.execute(
       sql`SELECT (
-            EXISTS (SELECT 1 FROM relay.deleted_addresses
-                     WHERE kind = ${ev.kind} AND pubkey = ${ev.pubkey} AND d_tag = ${d}
-                       AND deleted_upto >= ${createdAt})
-            OR EXISTS (SELECT 1 FROM relay.events k
-                        WHERE k.kind = 5 AND k.pubkey = ${ev.pubkey} AND k.created_at >= ${createdAt}
-                          AND k.tags @> jsonb_build_array(jsonb_build_array('a', ${coord}::text)))
-            OR EXISTS (SELECT 1 FROM relay.tombstones tb
-                        WHERE tb.kind = ${ev.kind} AND tb.pubkey = ${ev.pubkey} AND tb.restored_at IS NULL
-                          AND tb.event -> 'tags' @> jsonb_build_array(jsonb_build_array('d', ${d}::text)))
+            EXISTS (SELECT 1 FROM relay.suspended_pubkeys WHERE pubkey = ${ev.pubkey} AND lifted_at IS NULL)
+            OR EXISTS (SELECT 1 FROM relay.vanished WHERE pubkey = ${ev.pubkey} AND vanished_upto >= ${createdAt})
+            OR EXISTS (SELECT 1 FROM app.account_deletions
+                        WHERE pubkey = ${ev.pubkey} AND vanish_created_at >= ${createdAt})
+            ${byAddress}
           ) AS present`,
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
 }
@@ -361,8 +429,60 @@ export async function hasLocalAddressTrace(kind: number, pubkey: string, d: stri
     )) as unknown as Array<{ present: boolean }>;
     return row?.present !== false;
   } catch {
+    noteStopgap();
     return true;
   }
+}
+
+/**
+ * Is this account suspended or shadowed? Asked of the database: the list
+ * `suspensionService` keeps is taken as empty when it can't be read, which
+ * suits search but not a page about the account itself. Here an error counts
+ * as yes (deny).
+ */
+export async function isAccountHidden(pubkey: string): Promise<boolean> {
+  try {
+    const rows = (await db.execute(
+      sql`SELECT 1 FROM relay.suspended_pubkeys WHERE pubkey = ${pubkey} AND lifted_at IS NULL`,
+    )) as unknown as unknown[];
+    return rows.length > 0;
+  } catch {
+    noteStopgap();
+    return true;
+  }
+}
+
+/** What an account's profile says, as far as an anonymous reader may see it. */
+export interface PublicProfile extends ParsedProfileContent {
+  pubkey: string;
+}
+
+/**
+ * The public profiles among `pubkeys` (the first `limit`): each account's
+ * current kind 0, through the same gate as any other event. Never from
+ * `app.cached_profiles`, which isn't told when a profile is deleted, blanked
+ * or taken back with a request to vanish.
+ */
+export async function getPublicProfiles(pubkeys: string[], limit = 100): Promise<PublicProfile[]> {
+  const wanted = pubkeys.filter((pk) => HEX64.test(pk)).slice(0, limit);
+  if (wanted.length === 0) return [];
+  const now = nowSeconds();
+  const rows = await gatedRows(
+    sql`SELECT e.id, e.pubkey, e.created_at, e.kind, e.tags, e.content, e.sig
+        FROM (
+          SELECT DISTINCT ON (pubkey) *
+          FROM relay.events
+          WHERE kind = 0 AND pubkey IN (${sql.join(wanted.map((pk) => sql`${pk}`), sql`, `)})
+          ORDER BY pubkey, created_at DESC, id ASC
+        ) e
+        WHERE ${publicGateSql(now)}`,
+  );
+  const out: PublicProfile[] = [];
+  for (const row of rows) {
+    const profile = passesCodeGate(row, now) ? parseProfileContent(row.content) : null;
+    if (profile) out.push({ pubkey: row.pubkey, ...profile });
+  }
+  return out;
 }
 
 /** How many public kind-1 replies point at `id` (capped). */
@@ -385,6 +505,7 @@ export async function countPublicReplies(id: string, cap = 999): Promise<number>
     )) as unknown as Array<{ n: number }>;
     return Math.min(Number(row?.n ?? 0), cap + 1);
   } catch {
+    noteStopgap();
     return 0;
   }
 }
