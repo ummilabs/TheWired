@@ -219,7 +219,9 @@ then served), `enforce`. Scope rows are recorded in every mode.
 - **Admin removal** of an event (`platformModeration.removeEvent`) deletes the
   own-server blobs it references that the event's author owns, and denylists
   their shas (another user's media can't be taken down by quoting its URL in a
-  reported event). Music routes refuse denylisted shas too (451).
+  reported event). Music routes refuse denylisted shas too (451). The removal and
+  `storeBlob` take turns as above, so an upload of the same bytes at that moment
+  goes with them or is refused.
 - **Admins** pass the read gate, so reported space media can be reviewed.
 - **Not yet**: deleting a chat message (kind 5 / NIP-29 9005) doesn't delete
   its blob. The blob stays members-only. GC is a follow-up.

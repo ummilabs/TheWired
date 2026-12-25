@@ -268,7 +268,7 @@ export async function blossomRoutes(server: FastifyInstance) {
     }
 
     // A moderator-removed sha named up front is refused before its bytes are
-    // read; the computed hash is checked again below.
+    // read; storeBlob checks the computed one.
     const namedHash = declaredHash ?? (auth.xTags.length === 1 ? auth.xTags[0] : undefined);
     if (namedHash && HEX64_RE.test(namedHash) && (await isDenylisted(namedHash))) {
       return denylisted(reply);
@@ -305,20 +305,17 @@ export async function blossomRoutes(server: FastifyInstance) {
       return reply.status(403).header("X-Reason", "Auth x-tag does not match blob hash").send();
     }
 
-    if (await isDenylisted(sha256)) {
-      await unlink(tempPath).catch(() => {});
-      return denylisted(reply);
-    }
-
     // The stored type comes from the bytes; the client's Content-Type is only
     // a hint for what the sniffer can't identify (lib/blobMime.ts).
     const type = await sniffBlobType(tempPath, request.headers["content-type"]);
-    const { blob, created } = await storeBlob(
+    const stored = await storeBlob(
       upload,
       type,
       pubkey,
       spaceId ? { state: "scoped", spaceId } : { state: "public" },
     );
+    if (!stored) return denylisted(reply);
+    const { blob, created } = stored;
     await recordUploadBytes(pubkey, size);
 
     return reply.status(created ? 201 : 200).send({

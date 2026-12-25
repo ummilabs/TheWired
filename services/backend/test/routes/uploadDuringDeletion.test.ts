@@ -1,8 +1,9 @@
 /**
  * The same bytes are stored once, whoever uploads them. When the last person
  * who has a file deletes it at the moment somebody else uploads it, the upload
- * must not answer with the address of a file that is gone. Each test stops one
- * side in the middle and lets the other go as far as it can.
+ * must not answer with the address of a file that is gone. And when a moderator
+ * removes it at that moment, the upload must not bring it back. Each test stops
+ * one side in the middle and lets the other go as far as it can.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { existsSync } from "node:fs";
@@ -44,14 +45,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA, MARCUS, type TestUser } from "../helpers/testUsers.js";
+import { DECKARD, LUNA, MARCUS, type TestUser } from "../helpers/testUsers.js";
 import { wavBytes } from "../helpers/audio.js";
 import { blossomAuth, ownerRows, png, sha256Hex, upload } from "../helpers/media.js";
-import { deleteRelayEventsByPubkey, ensureRelayEventsTable, insertRelayEvent } from "../helpers/relayEvents.js";
+import {
+  deleteRelayEventsByPubkey,
+  ensureRelayEventsTable,
+  insertRelayEvent,
+  resetRelayModeration,
+} from "../helpers/relayEvents.js";
 import { config } from "../../src/config.js";
 import { db } from "../../src/db/connection.js";
 import { nanoid } from "../../src/lib/id.js";
-import { lockBlob, recordBlobOwner, type Tx } from "../../src/services/blobStore.js";
+import { blobs } from "../../src/db/schema/blobs.js";
+import { lockBlob, purgeAndDenylistBlobs, recordBlobOwner, type Tx } from "../../src/services/blobStore.js";
+import { removeEvent } from "../../src/services/platformModeration.js";
 
 const BLOB_DIR = join(process.cwd(), config.blobDir);
 const uploaded = new Set<string>();
@@ -120,6 +128,7 @@ afterEach(async () => {
 
 afterAll(async () => {
   await deleteRelayEventsByPubkey([LUNA.pubkey]);
+  await resetRelayModeration();
   await closeTestServer();
 });
 
@@ -160,6 +169,55 @@ describe.each(ways)("%s that somebody uploads while its last owner deletes it", 
     expect((await deletion).statusCode).toBe(204);
     expect((await again).statusCode).toBeLessThan(300);
     await expectOnlyOwnedBy(MARCUS, sha256);
+  });
+
+  it.each(["upload", "removal"])("stays gone when a moderator removes it, the %s being first in line", async (first) => {
+    const { bytes, sha256 } = await stored(`removed-${first}`);
+    const note = finalizeEvent(
+      { kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [["imeta", `x ${sha256}`]], content: "" },
+      LUNA.secretKey,
+    );
+    await insertRelayEvent(note);
+    let again: ReturnType<Send> | undefined;
+    let removal: ReturnType<typeof removeEvent> | undefined;
+    const sides = [
+      async () => await asFarAsItCan((again = send(MARCUS, bytes))),
+      async () => await asFarAsItCan((removal = removeEvent({ eventId: note.id }, { actor: DECKARD.pubkey }))),
+    ];
+    if (first === "removal") sides.reverse();
+    // Both come while the file is taken, and get it in the order they came.
+    await db.transaction(async (tx) => {
+      await lockBlob(sha256, tx);
+      for (const start of sides) await start();
+    });
+    expect(await removal).toMatchObject({ ok: true });
+    // An upload that was first is done by then, or still notices.
+    expect(first === "removal" ? [451] : [200, 451]).toContain((await again)?.statusCode);
+    expect(existsSync(join(BLOB_DIR, sha256))).toBe(false);
+    expect(await ownerRows(sha256)).toEqual([]);
+    expect((await send(MARCUS, bytes)).statusCode).toBe(451);
+  });
+});
+
+describe("a file that a moderator removes", () => {
+  it("goes when an upload of it, allowed just before, is still being stored", async () => {
+    const bytes = Buffer.from("race removed while being stored");
+    const sha256 = sha256Hex(bytes);
+    uploaded.add(sha256);
+    expect((await upload(server, LUNA, bytes)).statusCode).toBeLessThan(300);
+    let removal: Promise<void> | undefined;
+    await db.transaction(async (tx) => {
+      await lockBlob(sha256, tx);
+      removal = purgeAndDenylistBlobs([sha256], null);
+      await asFarAsItCan(removal);
+      // What an upload writes once it has found the file allowed.
+      await tx.insert(blobs).values({ sha256, size: bytes.length, type: null, uploaded: 1 }).onConflictDoNothing();
+      await recordBlobOwner(sha256, MARCUS.pubkey, { state: "public" }, tx);
+    });
+    await removal;
+    expect(existsSync(join(BLOB_DIR, sha256))).toBe(false);
+    expect(await ownerRows(sha256)).toEqual([]);
+    expect((await server.inject({ url: `/${sha256}` })).statusCode).toBe(404);
   });
 });
 

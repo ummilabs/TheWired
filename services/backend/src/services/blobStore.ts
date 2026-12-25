@@ -13,7 +13,7 @@ import { musicUploads } from "../db/schema/music.js";
 import { config } from "../config.js";
 import { removeCoverVariants } from "../lib/coverVariants.js";
 import type { SpooledUpload } from "../lib/spoolUpload.js";
-import { clearBlobAccessCache, invalidateBlobStatus } from "./blobAccess.js";
+import { invalidateBlobStatus } from "./blobAccess.js";
 import { invalidateBlobScope } from "./blobReadAccess.js";
 import { forgetGoneReleases } from "./protectedMedia.js";
 
@@ -39,17 +39,20 @@ export async function lockBlob(sha256: string, tx: Tx): Promise<void> {
 
 /**
  * Put an uploaded file in its place, with its row and its owner. `created` is
- * false when the same bytes were here before. The temp file is gone in any case.
+ * false when the same bytes were here before. Null, and nothing is stored, for
+ * a file a moderator has removed: asked while the file is locked, because an
+ * answer from before can be out of date by then. The temp file is gone in any case.
  */
 export async function storeBlob(
   { tempPath, sha256, size }: SpooledUpload,
   type: string | null,
   pubkey: string,
   upload: OwnerUpload,
-): Promise<{ blob: typeof blobs.$inferSelect; created: boolean }> {
+): Promise<{ blob: typeof blobs.$inferSelect; created: boolean } | null> {
   try {
     const stored = await db.transaction(async (tx) => {
       await lockBlob(sha256, tx);
+      if (await isDenylisted(sha256, tx)) return null;
       const uploaded = Math.floor(Date.now() / 1000);
       const [created] = await tx.insert(blobs).values({ sha256, size, type, uploaded }).onConflictDoNothing().returning();
       const [blob] = created ? [created] : await tx.select().from(blobs).where(eq(blobs.sha256, sha256));
@@ -164,8 +167,8 @@ export async function removeUnclaimed(sha256: string): Promise<void> {
 }
 
 /** Has a moderator removed this sha? */
-export async function isDenylisted(sha256: string): Promise<boolean> {
-  const [row] = await db
+export async function isDenylisted(sha256: string, conn: Pick<typeof db, "select"> = db): Promise<boolean> {
+  const [row] = await conn
     .select({ sha256: blobDenylist.sha256 })
     .from(blobDenylist)
     .where(eq(blobDenylist.sha256, sha256))
@@ -173,21 +176,20 @@ export async function isDenylisted(sha256: string): Promise<boolean> {
   return !!row;
 }
 
-/** Delete `shas` everywhere (file, HLS ladder, cover variants, blob/owner/scope
- *  rows) and denylist them, so the same bytes can't be uploaded again. */
+/** Delete `shas` everywhere (file, HLS ladder, cover variants, blob, owner,
+ *  scope and upload rows) and denylist them, so the same bytes can't be uploaded
+ *  again. An upload of them that is under way is over first, and goes too, or
+ *  finds them denylisted. */
 export async function purgeAndDenylistBlobs(shas: string[], reason: string | null): Promise<void> {
   if (shas.length === 0) return;
-  const now = Math.floor(Date.now() / 1000);
-  await db
-    .insert(blobDenylist)
-    .values(shas.map((sha256) => ({ sha256, reason, createdAt: now })))
-    .onConflictDoNothing();
-  for (const sha256 of shas) {
-    await unlink(join(BLOB_DIR, sha256)).catch(() => {});
-    await rm(join(BLOB_DIR, "hls", sha256), { recursive: true, force: true }).catch(() => {});
-    await removeCoverVariants(BLOB_DIR, sha256);
-    invalidateBlobScope(sha256);
-  }
-  await db.delete(blobs).where(inArray(blobs.sha256, shas));
-  clearBlobAccessCache();
+  const createdAt = Math.floor(Date.now() / 1000);
+  await db.transaction(async (tx) => {
+    for (const sha256 of [...shas].sort()) await lockBlob(sha256, tx); // sorted: see dropClaim
+    await tx
+      .insert(blobDenylist)
+      .values(shas.map((sha256) => ({ sha256, reason, createdAt })))
+      .onConflictDoNothing();
+    await tx.delete(blobs).where(inArray(blobs.sha256, shas));
+  });
+  for (const sha256 of shas) await removeUnclaimed(sha256);
 }
