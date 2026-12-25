@@ -19,23 +19,19 @@ import { addToQueue, insertNextInQueue } from "@/store/slices/musicSlice";
 import { buildRepost } from "@/lib/nostr/eventBuilder";
 import { isGatedTags } from "@/lib/nostr/gatedTargets";
 import { buildNaddrReference } from "@/lib/nostr/naddrEncode";
-import { buildMusicChannelPostEvent, releaseShareBlockReason } from "./musicChannelPost";
-import { buildChatMessage } from "@/lib/nostr/eventBuilder";
-import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
-import { relayManager } from "@/lib/nostr/relayManager";
-import { indexSpaceFeed } from "@/store/slices/eventsSlice";
-import { trackFeedTimestamp } from "@/store/slices/feedSlice";
-import { store } from "@/store";
+import { releaseShareBlockReason } from "./musicChannelPost";
+import { shareChannelTypes, shareReleaseToSpace } from "./shareRelease";
+import { signAndPublish } from "@/lib/nostr/publish";
 import { sendDM } from "@/features/dm/dmService";
-import type { UnsignedEvent } from "@/types/nostr";
 import type { Space, SpaceChannel } from "@/types/space";
 
 import { NotesTab } from "./panel/NotesTab";
+import { CoverImage } from "./CoverImage";
 import { useResolvedArtist } from "./useResolvedArtist";
 import { useArtistZap } from "./ArtistZapButton";
+import { useAnnotationCount } from "./useAnnotations";
 import { HistoryTab } from "./panel/HistoryTab";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { RecipientPickerModal, SpacePickerModal } from "@/components/sharing/lazyModals";
 import { MusicPostModal } from "./MusicPostModal";
 import { AddToFolderModal } from "./AddToFolderModal";
 
@@ -115,22 +111,19 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   );
   const canManage = isOwner || isCollaborator;
   const isLocal = album.visibility === "local";
-  // Only public projects may be mirrored into another space, reposted, or
-  // posted with a note (docs/MUSIC_VISIBILITY.md); the address-only shares stay.
+  // Only public projects may be reposted or posted with a note
+  // (docs/MUSIC_VISIBILITY.md). Which spaces one can be shared to is up to
+  // releaseShareBlockReason; the address-only shares stay.
   const isPublic = album.visibility === "public";
   const originalEvent = useAppSelector((s) => s.events.entities[album.eventId]);
 
-  const annotationCount = useAppSelector((s) => {
-    const anns = s.music.annotations[album.addressableId];
-    if (!anns) return 0;
-    return anns.filter((a) => !a.isPrivate || a.authorPubkey === pubkey).length;
-  });
+  const annotationCount = useAnnotationCount(album.addressableId);
 
   const tracks = useAppSelector((s) => s.music.tracks);
   const tracksByAlbum = useAppSelector((s) => s.music.tracksByAlbum[album.addressableId]);
   const { playQueue } = useAudioPlayer();
   const { saveAlbum, unsaveAlbum, isAlbumSaved, favoriteAlbum, unfavoriteAlbum, isAlbumFavorited } = useLibrary();
-  const { deleteAlbum, deleting } = useDeleteMusic();
+  const { deleteAlbum, deleting, deleteError } = useDeleteMusic();
   const { addItem: addShowcaseItem, removeItem: removeShowcaseItem, isInShowcase } = useProfileShowcase(pubkey ?? null);
 
   const resolvedArtist = useResolvedArtist(album.artist, album.artistPubkeys);
@@ -199,7 +192,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleCopyLink = () => {
-    copyToClipboard(buildMusicLink(album.addressableId));
+    copyToClipboard(buildMusicLink(album.addressableId, album.eventId));
     triggerLink();
   };
 
@@ -210,46 +203,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleShareToSpace = async (space: Space, channel: SpaceChannel) => {
-    if (!pubkey) return;
-    const evt = store.getState().events.entities[album.eventId];
-    if (!evt || isGatedTags(evt.tags)) return;
-
-    relayManager.connect(space.hostRelay, "read+write");
-    try { await relayManager.waitForConnection(space.hostRelay, 5000); } catch { /* ok */ }
-
-    if (channel.type === "music") {
-      if (releaseShareBlockReason(album, space.id)) return;
-      // Release + kind-9 shelf post tagged with the music channel (soot wire shape).
-      await publishExisting(evt, [space.hostRelay]);
-      await signAndPublish(
-        buildMusicChannelPostEvent(pubkey, space.id, channel.id, { kind: "album", album }),
-        [space.hostRelay],
-      );
-      const contextId = `${space.id}:${channel.id}`;
-      dispatch(indexSpaceFeed({ contextId, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId, createdAt: evt.created_at }));
-      dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: evt.created_at }));
-    } else {
-      const naddr = buildNaddrReference(album.addressableId);
-      if (channel.type === "chat") {
-        const unsigned = buildChatMessage(pubkey, space.id, naddr, undefined, channel.id);
-        await signAndPublish(unsigned, [space.hostRelay]);
-      } else {
-        const unsigned: UnsignedEvent = { pubkey, created_at: Math.floor(Date.now() / 1000), kind: 1, tags: [], content: naddr };
-        await signAndPublish(unsigned, [space.hostRelay]);
-      }
-      await publishExisting(evt, [space.hostRelay]);
-      // Also index into "all" mode music channels (curated channels require explicit sharing)
-      const allChannels = store.getState().spaces.channels[space.id] ?? [];
-      const allModeMusic = allChannels.filter((c) => c.type === "music" && c.feedMode !== "curated");
-      for (const musicCh of allModeMusic) {
-        dispatch(indexSpaceFeed({ contextId: `${space.id}:${musicCh.id}`, eventId: album.eventId }));
-        dispatch(trackFeedTimestamp({ contextId: `${space.id}:${musicCh.id}`, createdAt: evt.created_at }));
-      }
-      dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: evt.created_at }));
-    }
+    await shareReleaseToSpace({ kind: "album", album }, space, channel);
     triggerSpaceShared();
   };
 
@@ -269,9 +223,9 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
   };
 
   const handleDelete = async (withTracks: boolean) => {
-    onClose();
+    if (!(await deleteAlbum(album, withTracks))) return;
     setConfirmDelete(false);
-    await deleteAlbum(album, withTracks);
+    onClose();
   };
 
   const confirmIcon = <CheckCircle2 size={14} />;
@@ -310,7 +264,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
             <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
               <div className="h-10 w-10 flex-none overflow-hidden rounded-lg bg-surface">
                 {album.imageUrl ? (
-                  <img src={album.imageUrl} alt={album.title} className="h-full w-full object-cover" />
+                  <CoverImage src={album.imageUrl} alt={album.title} className="h-full w-full object-cover" />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center">
                     <Disc3 size={16} className="text-muted" />
@@ -441,7 +395,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
                         label="Send to DM" confirmedLabel="Sent!" confirmed={dmSentFlash}
                         onClick={() => setDmPickerOpen(true)}
                       />
-                      {isPublic && (
+                      {album.visibility !== "private" && (
                         <ActionButton
                           icon={<Globe size={14} />} confirmedIcon={confirmIcon}
                           label="Share to Space" confirmedLabel="Shared!" confirmed={spaceSharedFlash}
@@ -466,7 +420,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
                   )}
 
                   {/* ── Profile ── */}
-                  {pubkey && !isLocal && (
+                  {pubkey && (isPublic || albumInShowcase) && (
                     <>
                       <SectionDivider />
                       <SectionLabel>Profile</SectionLabel>
@@ -523,6 +477,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
                           onClick={() => setConfirmDelete(true)}
                         />
                       )}
+                      {deleteError && <p role="alert" className="col-span-2 px-3 pb-1 text-xs text-red-400">{deleteError}</p>}
                     </>
                   )}
                 </div>
@@ -567,7 +522,8 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
           onClose={() => setSpacePickerOpen(false)}
           onBack={() => setSpacePickerOpen(false)}
           onSelect={handleShareToSpace}
-          channelTypes={["chat", "notes", "music"]}
+          channelTypes={shareChannelTypes(album.visibility)}
+          blockedReason={(space) => releaseShareBlockReason(album, space.id)}
         />
       )}
       {folderOpen && (

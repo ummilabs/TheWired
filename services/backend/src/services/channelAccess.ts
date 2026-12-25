@@ -12,10 +12,11 @@
  *  3. The person's other roles' overrides on the channel: an allow on any of
  *     them beats a deny on any other.
  * Later steps win. Admins (and the space's creator, where the caller asks for
- * it) skip all of it.
+ * it) skip all of it. A member who holds no role has the default role's rights
+ * in step 1 too.
  *
- * The relay decides the same way (services/relay/src/nostr/channel_gate.rs);
- * keep the two in step.
+ * The relay decides the same way (services/relay/src/nostr/channel_gate.rs for
+ * reading, post_rules.rs for posting); keep the two in step.
  */
 import { db } from "../db/connection.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
@@ -23,9 +24,17 @@ import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from
 import { spaces } from "../db/schema/spaces.js";
 import { spaceChannels } from "../db/schema/channels.js";
 import { and, asc, eq, inArray } from "drizzle-orm";
+import { notBanned } from "./spaceStanding.js";
 
 export const VIEW_CHANNEL = "VIEW_CHANNEL";
 const MANAGE_CHANNELS = "MANAGE_CHANNELS";
+
+/** What a member may do in a space that has no default role, when they hold
+ *  none themselves: whatever the relay decides about, because it finds no right
+ *  missing there. Everything the backend decides about stays closed. */
+const RIGHTS_WITHOUT_ROLES = [
+  VIEW_CHANNEL, "READ_MESSAGE_HISTORY", "SEND_MESSAGES", "ADD_REACTIONS", "ATTACH_FILES", "EMBED_LINKS",
+] as const;
 
 /** What one layer of overrides says about one (channel, permission). */
 export interface LayerVote {
@@ -58,7 +67,8 @@ export interface SpaceAccess {
   member: boolean;
   /** The person, a member, holds at least one of this space's roles. */
   holdsRoles: boolean;
-  /** Space-level grants of the person's roles; @everyone's when they hold none. */
+  /** Space-level grants of the person's roles; @everyone's when they hold none
+   *  (and {@link RIGHTS_WITHOUT_ROLES} for a member where there is no such role). */
   grants: Set<string>;
   /** Space-level grants of the default role(s). */
   everyoneGrants: Set<string>;
@@ -179,7 +189,13 @@ export async function loadSpaceAccess(
       ? db
           .select({ spaceId: spaceMembers.spaceId })
           .from(spaceMembers)
-          .where(and(eq(spaceMembers.pubkey, pubkey), inArray(spaceMembers.spaceId, spaceIds)))
+          .where(
+            and(
+              eq(spaceMembers.pubkey, pubkey),
+              inArray(spaceMembers.spaceId, spaceIds),
+              notBanned(spaceMembers.spaceId, spaceMembers.pubkey),
+            ),
+          )
       : Promise.resolve([] as Array<{ spaceId: string }>),
     pubkey
       ? db
@@ -210,6 +226,12 @@ export async function loadSpaceAccess(
     .select({ spaceId: spaceRoles.spaceId, id: spaceRoles.id })
     .from(spaceRoles)
     .where(and(inArray(spaceRoles.spaceId, open), eq(spaceRoles.isDefault, true)));
+
+  const withDefault = new Set(defaults.map((d) => d.spaceId));
+  for (const id of open) {
+    const access = out.get(id)!;
+    if (access.member && !access.holdsRoles && !withDefault.has(id)) access.grants = new Set(RIGHTS_WITHOUT_ROLES);
+  }
 
   const defaultIds = new Set(defaults.map((d) => d.id));
   const spaceOfRole = new Map<string, string>();
@@ -269,7 +291,7 @@ export async function loadSpaceAccess(
   // Someone who holds no role here is judged as @everyone.
   for (const id of open) {
     const access = out.get(id)!;
-    if (!holdsAny.has(id)) access.grants = new Set(access.everyoneGrants);
+    if (!holdsAny.has(id) && withDefault.has(id)) access.grants = new Set(access.everyoneGrants);
   }
   for (const o of overrideRows) {
     const access = out.get(spaceOfRole.get(o.roleId)!)!;
@@ -334,13 +356,45 @@ export async function defaultChatChannelId(spaceId: string): Promise<string | un
 
 /** Kinds that clients file under the default chat channel when they carry no
  *  channel tag: chat and polls (the relay's `UNTAGGED_CHAT_KINDS`). */
-const UNTAGGED_CHAT_KINDS = new Set([9, 1068]);
+export const UNTAGGED_CHAT_KINDS = new Set([9, 1068]);
 
 /** The channel an event belongs to: its first `channel` tag's value. An empty
  *  one counts as none, as clients file it. */
 export function channelTagOf(tags: string[][]): string | undefined {
   const value = tags.find((t) => t[0] === "channel")?.[1];
   return value ? value : undefined;
+}
+
+/**
+ * Is this event of `spaceId` one that {@link mayViewEvent} answers yes to for
+ * every member? True when it belongs to no channel, or to a current channel
+ * that no override hides from anyone. False only means "ask per person".
+ */
+export async function openToAllMembers(
+  spaceId: string,
+  event: { kind: number; tags: string[][] },
+): Promise<boolean> {
+  const tagged = channelTagOf(event.tags);
+  const channelId = tagged ?? (UNTAGGED_CHAT_KINDS.has(event.kind) ? await defaultChatChannelId(spaceId) : undefined);
+  if (!channelId) return true;
+  const [channel] = await db
+    .select({ id: spaceChannels.id })
+    .from(spaceChannels)
+    .where(and(eq(spaceChannels.id, channelId), eq(spaceChannels.spaceId, spaceId)))
+    .limit(1);
+  if (!channel) return false;
+  const [hidden] = await db
+    .select({ roleId: channelOverrides.roleId })
+    .from(channelOverrides)
+    .where(
+      and(
+        eq(channelOverrides.channelId, channelId),
+        eq(channelOverrides.permission, VIEW_CHANNEL),
+        eq(channelOverrides.effect, "deny"),
+      ),
+    )
+    .limit(1);
+  return !hidden;
 }
 
 /**

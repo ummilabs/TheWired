@@ -3,8 +3,11 @@ import { db } from "../db/connection.js";
 import { spaceRoles, rolePermissions, channelOverrides } from "../db/schema/permissions.js";
 import { memberRoles, spaceMembers } from "../db/schema/members.js";
 import { spaces } from "../db/schema/spaces.js";
-import { eq, and, asc, inArray } from "drizzle-orm";
+import { eq, and, asc, gte, inArray, sql } from "drizzle-orm";
 import { loadOneSpaceAccess, resolvedChannelLists } from "./channelAccess.js";
+import type { Executor } from "./membershipService.js";
+import { notBanned } from "./spaceStanding.js";
+import { MAX_ORDERED_ITEMS } from "../lib/validation.js";
 
 /** The full permission set an admin role grants (admins bypass per-permission checks). */
 const ADMIN_PERMISSIONS = [
@@ -37,6 +40,21 @@ const DEFAULT_MEMBER_PERMISSIONS = [
   "ADD_REACTIONS", "CONNECT", "SPEAK", "VIDEO", "SCREEN_SHARE",
   "VIEW_CHANNEL", "READ_MESSAGE_HISTORY",
 ];
+
+/** The space has as many roles as one order takes. Answered as it is by the
+ *  app's error handler. */
+export class RoleLimitError extends Error {
+  readonly statusCode = 400;
+  readonly code = "ROLE_LIMIT";
+  constructor() {
+    super(`A space can have at most ${MAX_ORDERED_ITEMS} roles`);
+  }
+}
+
+/** One change to a space's role order at a time, until the transaction ends. */
+async function lockRoleOrder(tx: Executor, spaceId: string): Promise<void> {
+  await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for("no key update");
+}
 
 /**
  * In-memory lock to serialize concurrent seedDefaultRoles calls for the same space.
@@ -87,34 +105,44 @@ export const roleService = {
     return roles.map((role) => ({ ...role, permissions: permsByRole.get(role.id) ?? [] }));
   },
 
-  /** Create a new role */
+  /**
+   * Create a role, ranked below every other one but above the default role,
+   * which always stays last: everyone holds that one, so a role under it would
+   * outrank nobody (permissionService.checkHierarchy) and its holders could
+   * moderate no ordinary member.
+   */
   async createRole(spaceId: string, params: CreateRoleParams) {
-    const existing = await db
-      .select()
-      .from(spaceRoles)
-      .where(eq(spaceRoles.spaceId, spaceId));
-    const nextPosition = existing.length;
-
     const id = nanoid(12);
-    const [role] = await db
-      .insert(spaceRoles)
-      .values({
-        id,
-        spaceId,
-        name: params.name,
-        position: nextPosition,
-        color: params.color,
-        isDefault: false,
-        isAdmin: params.isAdmin ?? false,
-      })
-      .returning();
-
-    // Insert permissions
-    if (params.permissions.length > 0) {
-      await db.insert(rolePermissions).values(
-        params.permissions.map((p) => ({ roleId: id, permission: p })),
-      );
-    }
+    const role = await db.transaction(async (tx) => {
+      await lockRoleOrder(tx, spaceId);
+      const existing = await tx
+        .select({ position: spaceRoles.position, isDefault: spaceRoles.isDefault })
+        .from(spaceRoles)
+        .where(eq(spaceRoles.spaceId, spaceId));
+      if (existing.length >= MAX_ORDERED_ITEMS) throw new RoleLimitError();
+      const position =
+        existing.find((r) => r.isDefault)?.position ?? Math.max(-1, ...existing.map((r) => r.position)) + 1;
+      await tx
+        .update(spaceRoles)
+        .set({ position: sql`${spaceRoles.position} + 1` })
+        .where(and(eq(spaceRoles.spaceId, spaceId), gte(spaceRoles.position, position)));
+      const [created] = await tx
+        .insert(spaceRoles)
+        .values({
+          id,
+          spaceId,
+          name: params.name,
+          position,
+          color: params.color,
+          isDefault: false,
+          isAdmin: params.isAdmin ?? false,
+        })
+        .returning();
+      if (params.permissions.length > 0) {
+        await tx.insert(rolePermissions).values(params.permissions.map((p) => ({ roleId: id, permission: p })));
+      }
+      return created;
+    });
 
     return { ...role, permissions: params.permissions };
   },
@@ -171,27 +199,44 @@ export const roleService = {
     await db.delete(spaceRoles).where(and(eq(spaceRoles.id, roleId), eq(spaceRoles.spaceId, spaceId)));
   },
 
-  /** Reorder roles */
+  /** Reorder roles, highest first. One left out keeps its place among those
+   *  left out, after the listed ones; the default role is last whatever the
+   *  list says (see createRole). */
   async reorderRoles(spaceId: string, orderedIds: string[]) {
-    for (let i = 0; i < orderedIds.length; i++) {
-      await db
-        .update(spaceRoles)
-        .set({ position: i })
-        .where(and(eq(spaceRoles.id, orderedIds[i]), eq(spaceRoles.spaceId, spaceId)));
-    }
+    await db.transaction(async (tx) => {
+      await lockRoleOrder(tx, spaceId);
+      const roles = await tx
+        .select({ id: spaceRoles.id, position: spaceRoles.position, isDefault: spaceRoles.isDefault })
+        .from(spaceRoles)
+        .where(eq(spaceRoles.spaceId, spaceId));
+      const place = (id: string) => {
+        const i = orderedIds.indexOf(id);
+        return i === -1 ? orderedIds.length : i;
+      };
+      roles.sort(
+        (a, b) =>
+          Number(a.isDefault) - Number(b.isDefault) || place(a.id) - place(b.id) || a.position - b.position,
+      );
+      for (const [i, role] of roles.entries()) {
+        if (role.position === i) continue;
+        await tx.update(spaceRoles).set({ position: i }).where(eq(spaceRoles.id, role.id));
+      }
+    });
   },
 
-  /** Assign a role to a member */
-  async assignRole(spaceId: string, pubkey: string, roleId: string) {
-    await db
+  /** Assign a role to a member; false when they already held it. */
+  async assignRole(spaceId: string, pubkey: string, roleId: string): Promise<boolean> {
+    const added = await db
       .insert(memberRoles)
       .values({ spaceId, pubkey, roleId })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ roleId: memberRoles.roleId });
+    return added.length > 0;
   },
 
-  /** Remove a role from a member */
-  async removeRoleFromMember(spaceId: string, pubkey: string, roleId: string) {
-    await db
+  /** Remove a role from a member; false when they didn't hold it. */
+  async removeRoleFromMember(spaceId: string, pubkey: string, roleId: string): Promise<boolean> {
+    const removed = await db
       .delete(memberRoles)
       .where(
         and(
@@ -199,7 +244,9 @@ export const roleService = {
           eq(memberRoles.pubkey, pubkey),
           eq(memberRoles.roleId, roleId),
         ),
-      );
+      )
+      .returning({ roleId: memberRoles.roleId });
+    return removed.length > 0;
   },
 
   /** Seed default roles for a new space (idempotent + serialized per space).
@@ -332,9 +379,12 @@ export const roleService = {
 
   /** Get effective permissions for a user in a space */
   async getEffectivePermissions(spaceId: string, pubkey: string): Promise<string[]> {
+    // This space's roles only: a member_roles row naming another space's role
+    // is no role here (as in channelAccess.ts and on the relay).
     const roles = await db
-      .select({ roleId: memberRoles.roleId })
+      .select({ id: spaceRoles.id, isAdmin: spaceRoles.isAdmin })
       .from(memberRoles)
+      .innerJoin(spaceRoles, and(eq(spaceRoles.id, memberRoles.roleId), eq(spaceRoles.spaceId, memberRoles.spaceId)))
       .where(and(eq(memberRoles.spaceId, spaceId), eq(memberRoles.pubkey, pubkey)));
 
     if (roles.length === 0) {
@@ -357,23 +407,19 @@ export const roleService = {
       } catch {
         // Auto-recovery failed — fall through
       }
-      return [];
+      // A member who holds no role has the default one's rights.
+      const access = await loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false });
+      return access.member ? [...access.grants] : [];
     }
 
-    // Batched (#105): load the member's roles + their permissions in 2 queries
-    // instead of 2 per role.
-    const roleIds = roles.map((r) => r.roleId);
-    const roleRows = await db
-      .select()
-      .from(spaceRoles)
-      .where(and(eq(spaceRoles.spaceId, spaceId), inArray(spaceRoles.id, roleIds)));
-    if (roleRows.some((r) => r.isAdmin)) {
+    if (roles.some((r) => r.isAdmin)) {
       return [...ADMIN_PERMISSIONS];
     }
+    // Batched (#105): 2 queries, however many roles the member holds.
     const permRows = await db
       .select({ permission: rolePermissions.permission })
       .from(rolePermissions)
-      .where(inArray(rolePermissions.roleId, roleIds));
+      .where(inArray(rolePermissions.roleId, roles.map((r) => r.id)));
     return [...new Set(permRows.map((p) => p.permission))];
   },
 
@@ -381,22 +427,28 @@ export const roleService = {
    *  answers. The per-channel lists are already resolved in the order of
    *  channelAccess.ts (each permission is in `allow` or `deny`, never both), so
    *  clients that apply "deny, then allow, then the space list" agree with the
-   *  server without knowing the order. */
+   *  server without knowing the order. `isAdmin`: the creator or someone with an
+   *  admin role, whom the relay's limits on posting don't apply to
+   *  (docs/MODERATION.md § Limits on channels and roles). */
   async getEffectiveChannelPermissions(
     spaceId: string,
     pubkey: string,
   ): Promise<{
+    isAdmin: boolean;
     spacePermissions: string[];
     channelOverrides: Record<string, { allow: string[]; deny: string[] }>;
   }> {
-    const spacePerms = await this.getEffectivePermissions(spaceId, pubkey);
+    // First: it may give a creator who lost their roles the Admin one back.
+    const spacePermissions = await this.getEffectivePermissions(spaceId, pubkey);
 
-    const access = await loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false });
-    // No role here (not a member): nothing per channel. Admins: no limits.
-    if (!access.holdsRoles || access.admin) {
-      return { spacePermissions: spacePerms, channelOverrides: {} };
-    }
-    return { spacePermissions: spacePerms, channelOverrides: resolvedChannelLists(access) };
+    const [access, [space]] = await Promise.all([
+      loadOneSpaceAccess(spaceId, pubkey, { creatorIsAdmin: false }),
+      db.select({ creatorPubkey: spaces.creatorPubkey }).from(spaces).where(eq(spaces.id, spaceId)).limit(1),
+    ]);
+    const isAdmin = access.admin || space?.creatorPubkey === pubkey;
+    // Not a member: nothing per channel. Admins: no limits.
+    const channelOverrides = access.member && !access.admin ? resolvedChannelLists(access) : {};
+    return { isAdmin, spacePermissions, channelOverrides };
   },
 
   /** Get member roles */
@@ -419,7 +471,7 @@ export const roleService = {
     const members = await db
       .select()
       .from(spaceMembers)
-      .where(eq(spaceMembers.spaceId, spaceId));
+      .where(and(eq(spaceMembers.spaceId, spaceId), notBanned(spaceId, spaceMembers.pubkey)));
 
     const allAssignments = await db
       .select()

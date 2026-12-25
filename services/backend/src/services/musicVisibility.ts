@@ -11,6 +11,7 @@ import { pTagGrantsAccess } from "./blobAccess.js";
 import { isListedPublicMusic } from "../lib/musicListing.js";
 import { suspensionService } from "./suspensionService.js";
 import { channelTagOf, mayViewEvent } from "./channelAccess.js";
+import { notBanned } from "./spaceStanding.js";
 
 // Catalog-listing predicate lives in lib/ (pure) so the search-doc builder can
 // share it; re-exported here because this module is the visibility policy's
@@ -151,15 +152,17 @@ async function memberSpaces(
  * `app.space_members` (Platform / A-lite spaces) or the relay-native
  * `relay.group_members` (NIP-29-native groups hosted on this relay). Without
  * the union a native-group member could read a track over the relay but get a
- * 404 from every backend surface for it.
+ * 404 from every backend surface for it. Someone banned is in neither.
  */
 export async function spacesMemberOf(spaceIds: string[], pubkey: string): Promise<Set<string>> {
   if (spaceIds.length === 0) return new Set();
   const ids = sql.join(spaceIds.map((id) => sql`${id}`), sql`, `);
   const rows = (await db.execute(
-    sql`SELECT space_id FROM app.space_members WHERE pubkey = ${pubkey} AND space_id IN (${ids})
-        UNION
-        SELECT group_id FROM relay.group_members WHERE pubkey = ${pubkey} AND group_id IN (${ids})`,
+    sql`SELECT m.space_id FROM (
+          SELECT space_id FROM app.space_members WHERE pubkey = ${pubkey} AND space_id IN (${ids})
+          UNION
+          SELECT group_id FROM relay.group_members WHERE pubkey = ${pubkey} AND group_id IN (${ids})
+        ) m WHERE ${notBanned(sql`m.space_id`, pubkey)}`,
   )) as unknown as Array<{ space_id: string }>;
   return new Set(rows.map((r) => r.space_id));
 }
@@ -179,14 +182,15 @@ export async function checkEventVisibility(
   return allowed;
 }
 
-/** Fetch the latest event for an addressable id (`kind:pubkey:d`), or null. */
+/** Fetch the latest event for an addressable id (`kind:pubkey:d`), or null.
+ *  `d` may be empty: a title with no ASCII letters is published that way. */
 export async function fetchLatestByAddressableId(
   addressableId: string,
 ): Promise<RelayEvent | null> {
   const [kindStr, pubkey, ...dParts] = addressableId.split(":");
   const dTag = dParts.join(":");
   const kind = parseInt(kindStr, 10);
-  if (!Number.isInteger(kind) || !pubkey || !dTag) return null;
+  if (!Number.isInteger(kind) || !pubkey || dParts.length === 0) return null;
 
   const rows = (await db.execute(
     sql`SELECT id, pubkey, created_at, kind, tags, content, sig
@@ -245,8 +249,10 @@ export async function resolveVisibleChildTracks(
 
 /**
  * An artist's PUBLIC, LISTED catalog — latest event per (kind, d-tag) for
- * tracks (31683) and albums (33123), newest first. Private/unlisted and
- * space-scoped rows are excluded at the SQL layer (the indexed columns), as are
+ * tracks (31683) and albums (33123), newest first. The latest one is picked
+ * before anything is left out, so an older public version never stands in for
+ * a newer private one. Private/unlisted and space-scoped rows are then
+ * excluded at the SQL layer (the indexed columns), as are
  * `["catalog","none"]` tracks (JSONB containment; a note-only clip is not part
  * of the author's discography), and every row is re-checked on the tags with
  * isListedPublicMusic so the share page can never leak a title it shouldn't.
@@ -261,15 +267,15 @@ export async function fetchPublicCatalogByPubkey(
     sql`SELECT id, pubkey, created_at, kind, tags, content, sig
         FROM (
           SELECT DISTINCT ON (kind, d_tag)
-            id, pubkey, created_at, kind, tags, content, sig
+            id, pubkey, created_at, kind, tags, content, sig, visibility, h_tag
           FROM relay.events
           WHERE pubkey = ${pubkey}
             AND kind IN (31683, 33123)
-            AND visibility IS NULL
-            AND h_tag IS NULL
-            AND NOT (tags @> '[["catalog","none"]]'::jsonb)
-          ORDER BY kind, d_tag, created_at DESC
+          ORDER BY kind, d_tag, created_at DESC, id ASC
         ) latest
+        WHERE visibility IS NULL
+          AND h_tag IS NULL
+          AND NOT (tags @> '[["catalog","none"]]'::jsonb)
         ORDER BY created_at DESC
         LIMIT ${limit}`,
   )) as unknown as RelayEvent[];

@@ -7,14 +7,13 @@ const env = { v: 1 as const, room: "r", keys: [{ idx: 0, key: "00".repeat(32) }]
 beforeEach(() => resetMediaKeyInbox());
 
 describe("media key inbox", () => {
-  it("delivers to the registered receiver once per wrap id", () => {
+  it("delivers to the registered receiver once per wrap id, with the time it arrived", () => {
     const rx = vi.fn();
     registerMediaKeyReceiver(rx);
-    expect(deliverMediaKey(A, env, "w1")).toBe(true);
-    expect(deliverMediaKey(A, env, "w1")).toBe(false); // relay replay
-    expect(deliverMediaKey(A, env, "w2")).toBe(true);
-    expect(rx).toHaveBeenCalledTimes(2);
-    expect(rx).toHaveBeenCalledWith(A, env);
+    expect(deliverMediaKey(A, env, "w1", 1000)).toBe(true);
+    expect(deliverMediaKey(A, env, "w1", 2000)).toBe(false); // relay replay
+    expect(deliverMediaKey(A, env, "w2", 3000)).toBe(true);
+    expect(rx.mock.calls).toEqual([[A, env, 1000], [A, env, 3000]]);
   });
 
   it("does not consume an envelope nobody was listening for — a later session still gets the replay", () => {

@@ -6,7 +6,7 @@
  * clipboard-equivalent here. Hidden entirely for read-only logins (no signer).
  */
 import { useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   MoreHorizontal,
   FileText,
@@ -17,12 +17,12 @@ import {
   Loader2,
 } from "lucide-react";
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from "@/components/ui/PopoverMenu";
-import { RecipientPickerModal } from "@/components/sharing/RecipientPickerModal";
-import { SpacePickerModal } from "@/components/sharing/SpacePickerModal";
+import { RecipientPickerModal, SpacePickerModal } from "@/components/sharing/lazyModals";
 import { store } from "@/store";
 import { useAppSelector } from "@/store/hooks";
 import { buildRootNote, buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { sendDM } from "@/features/dm/dmService";
 import type { Space, SpaceChannel } from "@/types/space";
@@ -33,6 +33,7 @@ type Status = { kind: "idle" } | { kind: "busy" } | { kind: "done" } | { kind: "
 export function AIPublishMenu({ text, title }: { text: string; title?: string }) {
   const anchorRef = useRef<HTMLButtonElement>(null);
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [dmPicker, setDmPicker] = useState(false);
@@ -76,7 +77,8 @@ export function AIPublishMenu({ text, title }: { text: string; title?: string })
         channel.type === "chat"
           ? buildChatMessage(pk, space.id, text, undefined, channel.id)
           : { pubkey: pk, created_at: Math.floor(Date.now() / 1000), kind: 1, tags: [], content: text };
-      await signAndPublish(unsigned, [space.hostRelay]);
+      const signed = await signAndPublish(unsigned, [space.hostRelay]);
+      await confirmSpacePost(signed.id);
     });
 
   const sendToDM = (recipient: string) => run(async () => { await sendDM(recipient, text); });
@@ -108,7 +110,8 @@ export function AIPublishMenu({ text, title }: { text: string; title?: string })
             setOpen(false);
             // Hand the AI output to the full article editor (cover, formatting,
             // preview, visibility, autosave) prefilled — far richer than a modal.
-            navigate("/write", { state: { articleSeed: { title, content: text } } });
+            // In place of an article that is open there: Back leads out of the editor.
+            navigate("/write", { replace: pathname === "/write", state: { articleSeed: { title, content: text } } });
           }}
         />
         <PopoverMenuItem

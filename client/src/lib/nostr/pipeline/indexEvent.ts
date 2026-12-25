@@ -1,17 +1,16 @@
+import { repostTargetId } from "@ishtarservices/core";
 import type { NostrEvent } from "../../../types/nostr";
 import { EVENT_KINDS } from "../../../types/nostr";
 import { indexChatMessage, indexReel, indexLongForm, indexLiveStream, indexNote, indexMusicTrack, indexMusicAlbum, indexReply, indexRepost, indexRepostByAuthor, indexQuote, indexEditedMessage } from "../../../store/slices/eventsSlice";
 import { addReaction } from "../../../store/slices/reactionsSlice";
-import { addZap } from "../../../store/slices/zapsSlice";
 import { addPollVote } from "../../../store/slices/pollsSlice";
-import { validateReceiptShape } from "../../lightning/zapReceipt";
 import { notifyMusicUpdate } from "../../../features/music/savedVersionSync";
 import { addTrack, indexTrackByArtist, indexTrackByAlbum, indexTrackByArtistName, indexAlbumByArtist, indexAlbumByArtistName, addAlbum, addPlaylist, addAnnotation, removeTrack, removeAlbum, recordMovedRelease, libraryReleaseMoved } from "../../../store/slices/musicSlice";
 import { parseTrackEvent, parsePrivateTrackEvent } from "../../../features/music/trackParser";
 import { parseAlbumEvent, parsePrivateAlbumEvent } from "../../../features/music/albumParser";
 import { parsePlaylistEvent } from "../../../features/music/playlistParser";
 import { parseAnnotationEvent } from "../../../features/music/annotationParser";
-import { trackFeedTimestamp } from "../../../store/slices/feedSlice";
+import { visibilityOf } from "../../../features/music/visibilityOf";
 import { parseThreadRef, parseQuoteRef } from "../../../features/spaces/noteParser";
 import { parseVoteEvent } from "../../../features/polls/pollParser";
 import { forgetHeldProjectKey } from "../../../features/music/sharedKey/projectKeys";
@@ -21,6 +20,7 @@ import { addEmojiSet, setUserEmojis, setSpaceEmojiSets } from "../../../store/sl
 import { parseEmojiSetEvent, parseUserEmojiListEvent } from "../../../features/emoji/emojiSetParser";
 import { scheduleMemberSync } from "../../../store/thunks/spaceMembers";
 import { parseSpaceConfigChanged, scheduleSpaceConfigSync } from "../../../store/thunks/spaceConfigSync";
+import { resubscribeMemberFeed } from "../../../features/spaces/resubscribeActiveChannel";
 import {
   applyNativeGroupEvent,
   applyNativeLayoutEvent,
@@ -36,7 +36,7 @@ export interface IndexHandlers {
   /** kind:5 (`deletionIndex.ts`). */
   indexDeletion(event: NostrEvent): void;
   /** kind:9005 (`modDeleteIndex.ts`). */
-  indexModDelete(event: NostrEvent, relayUrl: string): void;
+  indexModDelete(event: NostrEvent): void;
 }
 
 /**
@@ -51,8 +51,23 @@ export interface IndexHandlers {
  */
 export function createEventIndexer(ctx: PipelineContext, batching: Batching, handlers: IndexHandlers) {
   const { dispatch, getState } = ctx;
-  const { emit, flushEventPipeline } = batching;
+  const { emit, flushEventPipeline, forgetSeenEvents } = batching;
   const { indexEventIntoSpaceFeeds, indexDeletion, indexModDelete } = handlers;
+
+  let zapTotals: Promise<typeof import("../../lightning/zapTotals")> | null = null;
+
+  /** Hand a zap receipt to the check that decides whether it counts. That code, with
+   *  the provider lookup it needs, loads with the first receipt. */
+  function judgeZapReceipt(receipt: NostrEvent, relayUrl: string): void {
+    zapTotals ??= import("../../lightning/zapTotals");
+    zapTotals
+      .then((m) => m.countZap(receipt, relayUrl))
+      .catch(() => {
+        // The chunk failed to load: retried with the next receipt.
+        zapTotals = null;
+        forgetSeenEvents([receipt.id]);
+      });
+  }
 
   /** Index an h-tagged event into the per-channel chat timeline (kind:9 messages
    *  and kind:1068 polls share this so polls interleave chronologically). */
@@ -63,7 +78,6 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
       // New-style: explicit channel tag → index per-channel
       const indexKey = `${hTag}:${channelTag}`;
       emit(indexChatMessage({ groupId: indexKey, eventId: event.id }));
-      emit(trackFeedTimestamp({ contextId: indexKey, createdAt: event.created_at }));
     } else {
       // Legacy: no channel tag → route to default chat channel if known
       const state = getState();
@@ -74,11 +88,9 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
       if (defaultChat) {
         const indexKey = `${hTag}:${defaultChat.id}`;
         emit(indexChatMessage({ groupId: indexKey, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: indexKey, createdAt: event.created_at }));
       } else {
         // Channels not loaded yet — fall back to space-level indexing
         emit(indexChatMessage({ groupId: hTag, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: hTag, createdAt: event.created_at }));
       }
     }
   }
@@ -119,38 +131,16 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       }
       case EVENT_KINDS.REPOST: {
-        const eTag = event.tags.find((t) => t[0] === "e");
-        if (eTag?.[1]) {
-          emit(indexRepost({ targetEventId: eTag[1], eventId: event.id }));
-        }
+        const targetEventId = repostTargetId(event);
+        if (targetEventId) emit(indexRepost({ targetEventId, eventId: event.id }));
         emit(indexRepostByAuthor({ pubkey: event.pubkey, eventId: event.id }));
         break;
       }
-      case EVENT_KINDS.ZAP_RECEIPT: {
-        // NIP-57 kind:9735 receipt. Fold the amount into the zap aggregate, keyed
-        // by the zapped event's id (the receipt's `e` tag). Client-agnostic: any
-        // client's zap shows up. We don't keep the full receipt event.
-        // Anyone can publish a 9735 with an `e` tag, so a receipt only counts
-        // when its embedded kind:9734 request is consistent with it and with the
-        // target (validateReceiptShape); when the zapped note is already in the
-        // store its author must be the receipt's `p`.
-        const targetId = event.tags.find((t) => t[0] === "e")?.[1];
-        if (targetId) {
-          const recipientPubkey = getState().events.entities[targetId]?.pubkey;
-          const ok = validateReceiptShape(event, { targetEventId: targetId, recipientPubkey });
-          if (ok) {
-            emit(addZap({
-              targetEventId: targetId,
-              receiptId: event.id,
-              msat: ok.msat,
-              zapper: ok.zapper,
-              comment: ok.comment,
-              createdAt: event.created_at,
-            }));
-          }
-        }
+      case EVENT_KINDS.ZAP_RECEIPT:
+        // NIP-57. Anyone can publish a receipt for any note and amount, so none is
+        // counted here. We don't keep the event.
+        judgeZapReceipt(event, relayUrl);
         break;
-      }
       case EVENT_KINDS.CHAT_MESSAGE: {
         // Check if this is an edit event (has ["e", ..., "edit"] tag)
         const editTag = event.tags.find((t) => t[0] === "e" && t[3] === "edit");
@@ -243,11 +233,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
           notifyMusicUpdate(track.addressableId);
         };
 
-        const isPrivate = event.tags.some(
-          (t) => t[0] === "visibility" && (t[1] === "private" || t[1] === "unlisted"),
-        );
-
-        if (isPrivate && event.content) {
+        if (visibilityOf(event.tags) === "private" && event.content) {
           // Private track with encrypted content — attempt async decryption
           const myPubkey = getState().identity.pubkey;
           if (myPubkey) {
@@ -311,11 +297,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
           notifyMusicUpdate(album.addressableId);
         };
 
-        const isPrivateAlbum = event.tags.some(
-          (t) => t[0] === "visibility" && (t[1] === "private" || t[1] === "unlisted"),
-        );
-
-        if (isPrivateAlbum && event.content) {
+        if (visibilityOf(event.tags) === "private" && event.content) {
           const myPubkey = getState().identity.pubkey;
           if (myPubkey) {
             try {
@@ -406,11 +388,12 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         // NIP-29 kind:39002 (replaceable group members list). Native spaces
         // synthesize members directly from the relay event; platform / A-lite
         // spaces stay backend-authoritative and trigger a debounced refetch.
-        if (!applyNativeGroupEvent(event)) {
-          const dTag = event.tags.find((t) => t[0] === "d")?.[1];
-          if (dTag && getState().spaces.list.some((s) => s.id === dTag)) {
-            scheduleMemberSync(dTag, dispatch);
-          }
+        const dTag = event.tags.find((t) => t[0] === "d")?.[1];
+        const known = getState().spaces.list.find((s) => s.id === dTag);
+        if (applyNativeGroupEvent(event)) {
+          if (known) resubscribeMemberFeed(getState(), known.id, known.memberPubkeys);
+        } else if (known) {
+          scheduleMemberSync(known.id, dispatch);
         }
         break;
       }
@@ -425,7 +408,7 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
         break;
       }
       case EVENT_KINDS.MOD_DELETE_EVENT: {
-        indexModDelete(event, relayUrl);
+        indexModDelete(event);
         break;
       }
     }

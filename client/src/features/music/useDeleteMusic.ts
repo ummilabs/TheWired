@@ -1,166 +1,167 @@
 import { useState, useCallback } from "react";
-import { useAppSelector, useAppDispatch } from "@/store/hooks";
-import { removeTrack, removeAlbum } from "@/store/slices/musicSlice";
-import { buildDeletionEvent } from "@/lib/nostr/eventBuilder";
-import { signAndPublish } from "@/lib/nostr/publish";
-import { deleteEvent, deleteAddressableEvent } from "@/lib/db/eventStore";
-import { removeLocalEventId, getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
-import { deleteMusic } from "@/lib/api/music";
-import { removeCachedAudio } from "@/lib/db/audioCache";
 import { store } from "@/store";
+import { removeTrack, removeAlbum } from "@/store/slices/musicSlice";
+import { forgetLocally, saveSigned, signWith } from "@/lib/nostr/publish";
+import { deleteAddressableEvent } from "@/lib/db/eventStore";
+import { getLocalEventIds, persistMusicLibraryFrom } from "@/lib/db/musicStore";
+import { deleteMusic } from "@/lib/api/deleteMusic";
+import { removeCachedAudio } from "@/lib/db/audioCache";
 import type { MusicTrack, MusicAlbum } from "@/types/music";
-import { signerForRelease } from "./sharedKey/ownership";
+import type { NostrEvent, UnsignedEvent } from "@/types/nostr";
+import { MAX_TARGETS, homesOf, publishedAmong, sendDeletions, signDeletion } from "./releaseDeletion";
+import { fileLists, filesStillUsed, isAlbum, storedVersions, type Release } from "./releaseFiles";
+import { addressOf } from "./sharedKey/members";
+import { signerForRelease, type ReleaseSigner } from "./sharedKey/ownership";
 
-/** Persist library state after deletions modify savedTrackIds/savedAlbumIds */
-function persistLibraryAfterDelete() {
-  persistMusicLibraryFrom(store.getState()).catch((err) =>
-    console.error("[music] Failed to persist library after delete:", err),
-  );
+/** Each release is two targets: its event and its address. */
+const RELEASES_PER_DELETION = MAX_TARGETS / 2;
+
+/** Releases that are on the same relays. */
+interface Batch {
+  relays: string[];
+  releases: Release[];
 }
 
-/** Extract the d-tag (slug) from an addressable ID like "31683:pubkey:slug" */
-function getSlug(addressableId: string): string {
-  return addressableId.split(":").slice(2).join(":");
+/** What each kind 5 names. The last release stays last. It is the project whose
+ *  panel shows an error, and from which the rest can be deleted. */
+function deletionBatches(releases: Release[]): Batch[] {
+  const batches: Batch[] = [];
+  for (const release of releases) {
+    const relays = homesOf(release);
+    const open = batches.find(
+      (b) => String(b.relays) === String(relays) && b.releases.length < RELEASES_PER_DELETION,
+    );
+    if (open) open.releases.push(release);
+    else batches.push({ relays, releases: [release] });
+  }
+  const last = releases[releases.length - 1];
+  return batches.sort((a, b) => Number(a.releases.includes(last)) - Number(b.releases.includes(last)));
 }
 
+/** Drop every stored version of a release here (an edited one has several). */
+async function forgetHere(release: Release): Promise<void> {
+  const [kind, pubkey, ...d] = release.addressableId.split(":");
+  await deleteAddressableEvent(Number(kind), pubkey, d.join(":")).catch(() => {});
+  if (isAlbum(release)) {
+    store.dispatch(removeAlbum(release.addressableId));
+  } else {
+    removeCachedAudio(release.addressableId).catch(() => {});
+    store.dispatch(removeTrack(release.addressableId));
+  }
+}
+
+/**
+ * Take published releases down, in an order that leaves nothing behind:
+ *
+ *  1. Sign the kind 5s. A signer that refuses has then changed nothing.
+ *  2. Delete on our server. It finds a release's files through our relay's copy
+ *     of the release, and the kind 5 removes that copy.
+ *  3. Tell the relays.
+ *  4. Forget the release here.
+ *
+ * A failure at step 2 throws before anything is sent. What is left is still
+ * here to try again, and a release the server has already deleted passes.
+ *
+ * A release with a new version in `drafts` is not forgotten: it stays on this
+ * computer as that draft.
+ */
+export async function takeDown(
+  releases: Release[],
+  author: ReleaseSigner,
+  stored: NostrEvent[],
+  used: Set<string> | null,
+  drafts: readonly UnsignedEvent[] = [],
+): Promise<void> {
+  const auth = { signer: author.signer };
+  for (const batch of deletionBatches(releases)) {
+    const deletions = await signDeletion(batch.releases, batch.relays, stored, auth);
+    // A kind 5 covers every version up to its own date.
+    const after = Math.max(...deletions.map(({ event }) => event.created_at)) + 1;
+    const addresses = new Set(batch.releases.map((r) => r.addressableId));
+    const staying: NostrEvent[] = [];
+    for (const draft of drafts.filter((d) => addresses.has(addressOf(d)))) {
+      staying.push(await signWith({ ...draft, created_at: Math.max(draft.created_at, after) }, auth));
+      addresses.delete(addressOf(draft));
+    }
+    for (const release of batch.releases) {
+      const slug = release.addressableId.split(":").slice(2).join(":");
+      const lists = await fileLists(release, stored, used);
+      await deleteMusic(isAlbum(release) ? "album" : "track", author.pubkey, slug, auth, lists);
+    }
+    // Before the kind 5: that removes a release here which has no newer version.
+    for (const draft of staying) await saveSigned(draft);
+    await sendDeletions(deletions);
+    for (const release of batch.releases) {
+      if (addresses.has(release.addressableId)) await forgetHere(release);
+    }
+  }
+}
+
+/** Delete releases, all by one author: from our server and the relays if they
+ *  were published, and here. */
+export async function deleteReleases(releases: Release[]): Promise<void> {
+  const draftIds = await getLocalEventIds();
+  const drafts = releases.filter((r) => draftIds.has(r.eventId));
+  const stored = await storedVersions();
+  // Nobody is told about a draft, unless a relay still has a version of it that
+  // was published before.
+  const known = await publishedAmong(drafts, stored.filter((event) => !draftIds.has(event.id)));
+  try {
+    const published = releases.filter((r) => !drafts.includes(r) || known.includes(r));
+    if (published.length > 0) {
+      // My account's releases, or a shared project's (signed by its key).
+      const author = await signerForRelease(published[0].pubkey);
+      if (!author) throw new Error("no key for this release");
+      await takeDown(published, author, stored, await filesStillUsed(releases, stored));
+    }
+    for (const draft of drafts) {
+      await forgetLocally(draft.eventId);
+      await forgetHere(draft);
+    }
+  } finally {
+    persistMusicLibraryFrom(store.getState()).catch((err) =>
+      console.error("[music] Failed to persist library after delete:", err),
+    );
+  }
+}
+
+/** A project's own tracks, as far as they are known here. */
+function tracksOf(album: MusicAlbum): MusicTrack[] {
+  const { tracks, tracksByAlbum } = store.getState().music;
+  const refs = new Set([...(tracksByAlbum[album.addressableId] ?? []), ...album.trackRefs]);
+  return [...refs].map((ref) => tracks[ref]).filter((track) => track?.pubkey === album.pubkey);
+}
+
+/** `deleteTrack` and `deleteAlbum` resolve to true when all of it is gone;
+ *  otherwise `deleteError` says so, and what is left can be deleted again. */
 export function useDeleteMusic() {
-  const pubkey = useAppSelector((s) => s.identity.pubkey);
-  const tracks = useAppSelector((s) => s.music.tracks);
-  const tracksByAlbum = useAppSelector((s) => s.music.tracksByAlbum);
-  const dispatch = useAppDispatch();
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
-  const deleteTrack = useCallback(
-    async (track: MusicTrack) => {
-      if (!pubkey) return;
-      // My account's release, or a shared project's (signed by its key).
-      const release = await signerForRelease(track.pubkey);
-      if (!release) return;
-      const auth = { signer: release.signer };
-      setDeleting(true);
-      try {
-        const localIds = await getLocalEventIds();
-        const isLocal = localIds.has(track.eventId);
+  const run = useCallback(async (releases: Release[]): Promise<boolean> => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteReleases(releases);
+      return true;
+    } catch (err) {
+      console.error("[music] Delete failed:", err);
+      setDeleteError(
+        releases.length > 1
+          ? "Couldn't delete all of it. Try again in a moment to delete the rest."
+          : "Couldn't delete it. Try again in a moment.",
+      );
+      return false;
+    } finally {
+      setDeleting(false);
+    }
+  }, []);
 
-        if (isLocal) {
-          await deleteEvent(track.eventId);
-          await removeLocalEventId(track.eventId);
-        } else {
-          const unsigned = buildDeletionEvent(release.pubkey, {
-            eventIds: [track.eventId],
-            addressableIds: [track.addressableId],
-          });
-          await signAndPublish(unsigned, undefined, auth);
-
-          try {
-            await deleteMusic("track", release.pubkey, getSlug(track.addressableId), auth);
-          } catch {
-            // Non-fatal: Nostr deletion event is the source of truth
-          }
-        }
-
-        // Remove ALL versions of this addressable event from IndexedDB + Redux.
-        // Addressable events can have multiple IndexedDB entries (different event IDs
-        // from past updates). Delete by kind:pubkey:d-tag to catch them all.
-        const [, addrPubkey, ...addrDParts] = track.addressableId.split(":");
-        await deleteAddressableEvent(31683, addrPubkey, addrDParts.join(":")).catch(() => {});
-        removeCachedAudio(track.addressableId).catch(() => {});
-        dispatch(removeTrack(track.addressableId));
-        persistLibraryAfterDelete();
-      } finally {
-        setDeleting(false);
-      }
-    },
-    [pubkey, dispatch],
-  );
-
+  const deleteTrack = useCallback((track: MusicTrack) => run([track]), [run]);
   const deleteAlbum = useCallback(
-    async (album: MusicAlbum, cascadeTracks = false) => {
-      if (!pubkey) return;
-      const release = await signerForRelease(album.pubkey);
-      if (!release) return;
-      const auth = { signer: release.signer };
-      setDeleting(true);
-      try {
-        const localIds = await getLocalEventIds();
-        const isLocal = localIds.has(album.eventId);
-
-        // Collect all addressable IDs and event IDs to delete
-        const addressableIds = [album.addressableId];
-        const eventIds = [album.eventId];
-
-        // Cascade: also delete tracks belonging to this album
-        if (cascadeTracks) {
-          const albumTrackIds = tracksByAlbum[album.addressableId] ?? [];
-          for (const trackAddrId of albumTrackIds) {
-            const track = tracks[trackAddrId];
-            if (track && track.pubkey === release.pubkey) {
-              addressableIds.push(track.addressableId);
-              eventIds.push(track.eventId);
-            }
-          }
-          // Also check trackRefs from the album itself
-          for (const ref of album.trackRefs) {
-            if (!addressableIds.includes(ref)) {
-              const track = tracks[ref];
-              if (track && track.pubkey === release.pubkey) {
-                addressableIds.push(track.addressableId);
-                eventIds.push(track.eventId);
-              }
-            }
-          }
-        }
-
-        if (isLocal) {
-          for (const eid of eventIds) {
-            await deleteEvent(eid);
-            await removeLocalEventId(eid);
-          }
-        } else {
-          // Publish a single deletion event covering album + all its tracks
-          const unsigned = buildDeletionEvent(release.pubkey, {
-            eventIds,
-            addressableIds,
-          });
-          await signAndPublish(unsigned, undefined, auth);
-
-          // Backend cleanup
-          try {
-            await deleteMusic("album", release.pubkey, getSlug(album.addressableId), auth);
-          } catch { /* non-fatal */ }
-
-          if (cascadeTracks) {
-            for (const addrId of addressableIds) {
-              if (addrId === album.addressableId) continue;
-              try {
-                await deleteMusic("track", release.pubkey, getSlug(addrId), auth);
-              } catch { /* non-fatal */ }
-            }
-          }
-        }
-
-        // Remove ALL versions of each addressable event from IndexedDB + Redux.
-        // This catches old event versions that deleteEvent(eventId) would miss.
-        for (const addrId of addressableIds) {
-          const [kindStr, addrPubkey, ...dParts] = addrId.split(":");
-          await deleteAddressableEvent(parseInt(kindStr, 10), addrPubkey, dParts.join(":")).catch(() => {});
-        }
-        if (cascadeTracks) {
-          for (const addrId of addressableIds) {
-            if (addrId.startsWith("31683:")) {
-              dispatch(removeTrack(addrId));
-              removeCachedAudio(addrId).catch(() => {});
-            }
-          }
-        }
-        dispatch(removeAlbum(album.addressableId));
-        persistLibraryAfterDelete();
-      } finally {
-        setDeleting(false);
-      }
-    },
-    [pubkey, dispatch, tracks, tracksByAlbum],
+    (album: MusicAlbum, withTracks = false) => run(withTracks ? [...tracksOf(album), album] : [album]),
+    [run],
   );
 
-  return { deleteTrack, deleteAlbum, deleting };
+  return { deleteTrack, deleteAlbum, deleting, deleteError };
 }

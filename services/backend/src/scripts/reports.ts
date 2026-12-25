@@ -10,8 +10,9 @@
  *   pnpm reports shadow <pubkey> [note…]      (no report needed: writes accepted, served only to the author)
  *   pnpm reports:lift <pubkey> [note…]        (reverses suspend / shadow)
  *   pnpm reports:restore <eventId> [note…]    (reverses remove_event / remove_music)
- *   pnpm reports triage [--apply]             (close the open reports that are foreign: outside reporter,
- *                                              outside target, nothing of theirs on this relay)
+ *   pnpm reports triage [--apply]             (close the open reports that today's rules would not keep: foreign
+ *                                              ones — outside reporter, outside target, no post of theirs here —
+ *                                              and ones about an account suspended since)
  * Production (inside the backend container):
  *   node dist/scripts/reports.js <command> …
  *
@@ -19,8 +20,9 @@
  * else "cli".
  */
 import { config } from "../config.js";
-import { REPORT_ACTIONS, reportService, serializeReport, type ReportAction } from "../services/reportService.js";
+import { REPORT_ACTIONS, reportService, serializeReports, type ReportAction } from "../services/reportService.js";
 import { liftSuspension, restoreEvent, suspendPubkey } from "../services/platformModeration.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 
 const USAGE = `usage:
   reports list [open|actioned|dismissed]
@@ -30,7 +32,7 @@ const USAGE = `usage:
   reports shadow <pubkey> [note…]
   reports lift <pubkey> [note…]
   reports restore <eventId> [note…]
-  reports triage [--apply]       (open relay-sourced reports: list the foreign ones; --apply closes them)`;
+  reports triage [--apply]       (open relay-sourced reports: list the foreign and already-answered ones; --apply closes them)`;
 
 const HEX_PUBKEY = /^[0-9a-f]{64}$/;
 
@@ -47,9 +49,9 @@ async function list(status: string): Promise<void> {
   do {
     const page = await reportService.list({ status, cursor, limit: 100 });
     if (!page) break;
-    for (const r of page.reports.map(serializeReport)) {
+    for (const r of await serializeReports(page.reports)) {
       total++;
-      const target = r.targetEventId ?? r.targetCoordinate ?? r.targetPubkey;
+      const target = r.targetEventId ?? r.targetCoordinate ?? r.space?.name ?? r.targetPubkey;
       console.log(
         `${r.id}  ${r.createdAt.slice(0, 16)}  ${r.category.padEnd(13)} ${r.targetType.padEnd(6)} ${short(target)}` +
           `  by ${r.reporterPubkey ? short(r.reporterPubkey, 8) : r.source === "http" ? "guest" : "-"}` +
@@ -77,16 +79,21 @@ async function main(): Promise<void> {
       if (!id || !REPORT_ACTIONS.includes(action as ReportAction)) throw new Error(USAGE);
       const result = await reportService.resolve(id, action as ReportAction, actor, note.join(" ") || null);
       if (!result.ok) throw new Error(`${result.code}: ${result.error}`);
-      console.log(JSON.stringify({ report: serializeReport(result.report), closedSiblings: result.siblings, ...result.detail }, null, 2));
+      const [report] = await serializeReports([result.report]);
+      console.log(JSON.stringify({ report, closedSiblings: result.siblings, ...result.detail }, null, 2));
       return;
     }
     case "suspend":
     case "shadow": {
       const [pubkey, ...note] = args;
       if (!pubkey || !HEX_PUBKEY.test(pubkey)) throw new Error(`${command}: expected a 64-char hex pubkey\n${USAGE}`);
-      if (config.adminPubkeys.includes(pubkey)) throw new Error(`${command}: refusing an ADMIN_PUBKEYS account`);
-      await suspendPubkey(pubkey, { actor, note: note.join(" ") || null }, command === "shadow" ? "shadowed" : "suspended");
-      console.log(command === "shadow" ? "shadowed" : "suspended");
+      const mode = command === "shadow" ? "shadowed" : "suspended";
+      const result = await suspendPubkey(pubkey, { actor, note: note.join(" ") || null }, mode);
+      if (!result.ok) throw new Error(`${command}: refusing an ADMIN_PUBKEYS account`);
+      // Taking them out of a call runs in the background; this process is
+      // about to end.
+      await voiceModeration.settled();
+      console.log(mode + (result.closedReports > 0 ? `, ${result.closedReports} open report(s) closed` : ""));
       return;
     }
     case "lift": {
@@ -106,8 +113,10 @@ async function main(): Promise<void> {
       if (args.some((a) => a !== "--apply")) throw new Error(USAGE);
       const result = await reportService.triageOpenForeign({ apply, actor });
       for (const id of result.foreign) console.log(`${id}  foreign${apply ? "  → dismissed" : ""}`);
+      for (const id of result.answered) console.log(`${id}  already suspended${apply ? "  → closed" : ""}`);
       console.log(
-        `${result.checked} open relay-sourced report(s) checked, ${result.foreign.length} foreign` +
+        `${result.checked} open relay-sourced report(s) checked, ${result.foreign.length} foreign, ` +
+          `${result.answered.length} about a suspended account` +
           (apply ? `, ${result.closed} closed` : " (dry run; pass --apply to close them)"),
       );
       return;

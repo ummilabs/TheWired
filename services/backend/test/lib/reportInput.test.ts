@@ -92,6 +92,18 @@ describe("parseReportEvent — soot's layout", () => {
     expect(voice).toMatchObject({ targetType: "voice", targetContext: { roomId: "dm:room-1", spaceId: "space-9" } });
   });
 
+  it("carries the space a post or a person was reported from, apart from what is stored", () => {
+    const from = [["space", "  space-9 "]];
+    const person = parseReportEvent(report([["p", TARGET, "spam"], ...from, ...labels("spam", "user")]));
+    const post = parseReportEvent(report([["e", EVENT_ID, "spam"], ["p", TARGET], ...from, ...labels("spam", "event")]));
+    for (const r of [person, post]) expect(r).toMatchObject({ seenInSpace: "space-9", targetContext: null });
+    // A private message says nothing about a space, and most reports name none.
+    const dm = parseReportEvent(report([["p", TARGET], ["wrap", WRAP_ID], ...from, ...labels("spam", "dm")]));
+    expect(dm).not.toHaveProperty("seenInSpace");
+    expect(parseReportEvent(report([["p", TARGET, "spam"], ...labels("spam", "user")]))).not.toHaveProperty("seenInSpace");
+    expect(normalizeTarget({ target: "user", category: "spam", pubkey: TARGET, spaceId: "x".repeat(300) })).not.toHaveProperty("seenInSpace");
+  });
+
   it("accepts a plain NIP-56 report from another client, category from the type", () => {
     expect(parseReportEvent(report([["e", EVENT_ID, "nudity"], ["p", TARGET]]))).toMatchObject({
       targetType: "event",

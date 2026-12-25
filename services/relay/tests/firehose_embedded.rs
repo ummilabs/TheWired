@@ -19,6 +19,7 @@ use thewired_relay::nostr::event::Event;
 use thewired_relay::nostr::filter::Filter;
 use thewired_relay::nostr::firehose::FirehosePolicy;
 use thewired_relay::protocol::handler::{handle_message, read_ctx};
+use thewired_relay::protocol::live::LiveSender;
 use thewired_relay::protocol::subscription::SubscriptionManager;
 use thewired_relay::relay_identity::RelayIdentity;
 use thewired_relay::server::AppState;
@@ -31,8 +32,8 @@ fn now() -> i64 {
         .as_secs() as i64
 }
 
-async fn embedded_state(owner: &TestIdentity) -> (Arc<AppState>, broadcast::Sender<Event>) {
-    let (tx, _) = broadcast::channel::<Event>(64);
+async fn embedded_state(owner: &TestIdentity) -> (Arc<AppState>, LiveSender) {
+    let (tx, _) = broadcast::channel(64);
     let config = Config {
         firehose_policy: FirehosePolicy::Community,
         rust_env: "test".into(),
@@ -52,12 +53,14 @@ async fn embedded_state(owner: &TestIdentity) -> (Arc<AppState>, broadcast::Send
         ip_last_connect: std::sync::Mutex::new(Default::default()),
         metrics: Default::default(),
         shadowed: std::sync::RwLock::new(Default::default()),
+        dropped_wraps: Default::default(),
         community: std::sync::RwLock::new(None),
+        runtime: Default::default(),
     };
     (Arc::new(state), tx)
 }
 
-async fn send(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, authed: Option<&str>, msg: &str) -> Vec<serde_json::Value> {
+async fn send(state: &Arc<AppState>, tx: &LiveSender, authed: Option<&str>, msg: &str) -> Vec<serde_json::Value> {
     let subs = Arc::new(Mutex::new(SubscriptionManager::new()));
     let mut authed = authed.map(str::to_string);
     let mut memberships: HashSet<String> = HashSet::new();
@@ -68,7 +71,7 @@ async fn send(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, authed: Opti
         .collect()
 }
 
-async fn publish(state: &Arc<AppState>, tx: &broadcast::Sender<Event>, authed: Option<&str>, ev: &Event) -> serde_json::Value {
+async fn publish(state: &Arc<AppState>, tx: &LiveSender, authed: Option<&str>, ev: &Event) -> serde_json::Value {
     let msg = format!(r#"["EVENT",{}]"#, serde_json::to_string(ev).unwrap());
     send(state, tx, authed, &msg).await.into_iter().next().expect("OK frame")
 }

@@ -26,6 +26,7 @@
 //! 5 NIP-09 self-deletion, 1984 NIP-56 report).
 
 use crate::nostr::event::Event;
+use crate::nostr::post_rules::{Limit, SlowMode};
 
 /// Outcome of the publish gate.
 #[derive(Debug, PartialEq, Eq)]
@@ -33,6 +34,26 @@ pub enum PublishVerdict {
     Allow,
     /// Reject with a static reason that becomes the prefix of the OK message.
     Reject(&'static str),
+    /// A member who is muted here, until this unix second.
+    Muted { until: i64 },
+}
+
+/// The reason sent to someone who is not in the space. Clients match
+/// `auth-required: … not a member` to drop a space they were removed from, so
+/// both of these keep that wording.
+pub const NOT_A_MEMBER: &str = "auth-required: not a member of this group";
+pub const BANNED: &str = "auth-required: not a member of this group (banned)";
+
+impl PublishVerdict {
+    /// The OK message of a refusal; None when the event may be published.
+    pub fn refusal(&self) -> Option<String> {
+        match self {
+            PublishVerdict::Allow => None,
+            PublishVerdict::Reject(reason) => Some((*reason).to_string()),
+            // Clients read the trailing number to say when it ends.
+            PublishVerdict::Muted { until } => Some(format!("restricted: you are muted in this space until {until}")),
+        }
+    }
 }
 
 /// Whether an event of this kind needs to pass the h-tag membership check
@@ -60,9 +81,28 @@ pub fn requires_h_membership_check(kind: i32) -> bool {
     )
 }
 
-/// Upper bound on DISTINCT `h` tags a single event may carry. Each one costs a
-/// membership lookup on publish, so this caps the per-EVENT DB work.
+/// Upper bound on DISTINCT `h` tags a single event may carry, whatever its
+/// kind. Each one costs a lookup on publish, so this caps the per-EVENT DB
+/// work. The relay refuses more on receipt ([`h_tag_violation`]);
+/// [`evaluate_publish_gate`] repeats it for the kinds it decides on.
 pub const MAX_H_TAGS: usize = 16;
+
+/// The `invalid:` reason for an event with more than [`MAX_H_TAGS`] distinct
+/// `h` tags, or `None`. Reads the event alone and stops at the first one over.
+pub fn h_tag_violation(event: &Event) -> Option<String> {
+    let mut seen: Vec<&str> = Vec::new();
+    for tag in &event.tags {
+        let [name, id, ..] = tag.as_slice() else { continue };
+        if name != "h" || seen.contains(&id.as_str()) {
+            continue;
+        }
+        if seen.len() == MAX_H_TAGS {
+            return Some("invalid: too many h tags".to_string());
+        }
+        seen.push(id);
+    }
+    None
+}
 
 /// The author's standing in one h-tagged space, as resolved by the relay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,8 +111,33 @@ pub enum SpaceMembership {
     Unknown,
     /// The space exists here and the author is NOT a member.
     NonMember,
-    /// The space exists here and the author is a member.
+    /// The space exists here and the author is banned from it.
+    Banned,
+    /// A member whose moderators muted them (in the whole space, or in the
+    /// channel this event is posted to) until this unix second.
+    Muted { until: i64 },
+    /// A member, but the space's settings don't let them post this here.
+    Limited(Limit),
+    /// The space exists here and the author is a member who may post this,
+    /// slow mode aside ([`Standing::slow_mode`]).
     Member,
+}
+
+/// What the relay finds out about the author in one h-tagged space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    pub membership: SpaceMembership,
+    /// The slowed channel this event takes its author's turn in, for a
+    /// [`SpaceMembership::Member`]. Whether it is their turn is asked last
+    /// (`Db::claim_slow_mode`), so that a refusal for any other reason leaves
+    /// the turn alone.
+    pub slow_mode: Option<SlowMode>,
+}
+
+impl From<SpaceMembership> for Standing {
+    fn from(membership: SpaceMembership) -> Self {
+        Standing { membership, slow_mode: None }
+    }
 }
 
 /// Pure gate: given an event and the author's membership status in each of
@@ -83,9 +148,11 @@ pub enum SpaceMembership {
 ///   1. no h tag → Allow (not space-scoped);
 ///   2. exempt kind (`requires_h_membership_check` false) → Allow;
 ///   3. more than [`MAX_H_TAGS`] distinct h tags → Reject;
-///   4. any resolved space where the author is a NonMember → Reject;
-///   5. no resolved Member at all (every id Unknown) → Reject;
-///   6. otherwise Allow.
+///   4. any resolved space the author is Banned from, or a NonMember of → Reject;
+///   5. any space where the author is Muted → Muted (the longest one);
+///   6. any space whose settings don't let the author post this → Reject;
+///   7. no resolved Member at all (every id Unknown) → Reject;
+///   8. otherwise Allow.
 ///
 /// For a single-h event this is exactly the old boolean gate: `[Member]` →
 /// Allow, `[NonMember]` → Reject. The statuses are computed by the caller
@@ -108,12 +175,32 @@ pub fn evaluate_publish_gate(event: &Event, statuses: &[SpaceMembership]) -> Pub
         return PublishVerdict::Reject("invalid: too many h tags");
     }
 
+    if statuses.contains(&SpaceMembership::Banned) {
+        return PublishVerdict::Reject(BANNED);
+    }
+
     if statuses.contains(&SpaceMembership::NonMember) {
-        return PublishVerdict::Reject("auth-required: not a member of this group");
+        return PublishVerdict::Reject(NOT_A_MEMBER);
+    }
+
+    let muted_until = statuses.iter().filter_map(|s| match s {
+        SpaceMembership::Muted { until } => Some(*until),
+        _ => None,
+    });
+    if let Some(until) = muted_until.max() {
+        return PublishVerdict::Muted { until };
+    }
+
+    let limited = statuses.iter().find_map(|s| match s {
+        SpaceMembership::Limited(limit) => Some(*limit),
+        _ => None,
+    });
+    if let Some(limit) = limited {
+        return PublishVerdict::Reject(limit.reason());
     }
 
     if !statuses.contains(&SpaceMembership::Member) {
-        return PublishVerdict::Reject("auth-required: not a member of this group");
+        return PublishVerdict::Reject(NOT_A_MEMBER);
     }
 
     PublishVerdict::Allow
@@ -158,10 +245,73 @@ mod tests {
         )
     }
 
-    use SpaceMembership::{Member, NonMember, Unknown};
+    use SpaceMembership::{Banned, Member, Muted, NonMember, Unknown};
 
     const NOT_A_MEMBER: PublishVerdict =
         PublishVerdict::Reject("auth-required: not a member of this group");
+
+    // ── bans and mutes ──────────────────────────────────────────────────
+
+    #[test]
+    fn a_banned_author_is_told_so_and_clients_still_recognize_it() {
+        let verdict = evaluate_publish_gate(&h_tagged(9), &[Banned]);
+        let reason = verdict.refusal().expect("refused");
+        assert!(reason.starts_with("auth-required:") && reason.contains("not a member"), "{reason}");
+        assert!(reason.contains("banned"), "{reason}");
+    }
+
+    #[test]
+    fn a_muted_member_cannot_post_any_gated_kind() {
+        for kind in [1, 7, 9, 20, 22, 1068, 1111, 30023, 31683, 20001] {
+            assert_eq!(evaluate_publish_gate(&h_tagged(kind), &[Muted { until: 50 }]), PublishVerdict::Muted { until: 50 }, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn a_muted_member_may_still_delete_leave_and_report() {
+        for kind in [5, 9022, 1984] {
+            assert_eq!(evaluate_publish_gate(&h_tagged(kind), &[Muted { until: 50 }]), PublishVerdict::Allow, "kind {kind}");
+        }
+    }
+
+    #[test]
+    fn the_mute_message_carries_when_it_ends() {
+        let reason = PublishVerdict::Muted { until: 1_766_543_210 }.refusal().unwrap();
+        assert_eq!(reason, "restricted: you are muted in this space until 1766543210");
+    }
+
+    #[test]
+    fn across_spaces_a_ban_beats_a_mute_and_the_longest_mute_is_reported() {
+        let track = multi_h(31683, &["s1", "s2", "s3"]);
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Member, Muted { until: 9 }]), PublishVerdict::Muted { until: 9 });
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, Banned, Member]), PublishVerdict::Reject(BANNED));
+        assert_eq!(evaluate_publish_gate(&track, &[Muted { until: 5 }, NonMember, Member]), NOT_A_MEMBER);
+    }
+
+    // ── the space's settings ────────────────────────────────────────────
+
+    #[test]
+    fn a_limited_member_is_refused_with_the_reason() {
+        for limit in [Limit::Unseen, Limit::AdminsOnly, Limit::NoSending, Limit::NoFiles, Limit::NoReactions] {
+            let verdict = evaluate_publish_gate(&h_tagged(9), &[SpaceMembership::Limited(limit)]);
+            let reason = verdict.refusal().expect("refused");
+            assert!(reason.starts_with("restricted: "), "{reason}");
+            // Neither of the lines clients act on: they are still a member, and
+            // nobody muted them.
+            assert!(!reason.contains("not a member") && !reason.contains("muted"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_limit_in_one_space_stops_a_post_to_several_and_comes_after_bans_and_mutes() {
+        let track = multi_h(31683, &["s1", "s2"]);
+        let limited = SpaceMembership::Limited(Limit::NoSending);
+        assert_eq!(evaluate_publish_gate(&track, &[Member, limited]), PublishVerdict::Reject(Limit::NoSending.reason()));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Unknown]), PublishVerdict::Reject(Limit::NoSending.reason()));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Banned]), PublishVerdict::Reject(BANNED));
+        assert_eq!(evaluate_publish_gate(&track, &[limited, NonMember]), NOT_A_MEMBER);
+        assert_eq!(evaluate_publish_gate(&track, &[limited, Muted { until: 5 }]), PublishVerdict::Muted { until: 5 });
+    }
 
     // ── requires_h_membership_check ─────────────────────────────────────
 
@@ -344,6 +494,20 @@ mod tests {
             evaluate_publish_gate(&track_ok, &[Member; MAX_H_TAGS]),
             PublishVerdict::Allow
         );
+    }
+
+    /// The cap on receipt has no exempt kinds.
+    #[test]
+    fn too_many_h_tags_are_refused_for_every_kind() {
+        let ids: Vec<String> = (0..=MAX_H_TAGS).map(|i| format!("s{i}")).collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        for kind in [5, 9, 1984, 9000, 9022, 20900, 31683] {
+            assert_eq!(h_tag_violation(&multi_h(kind, &refs)).as_deref(), Some("invalid: too many h tags"), "kind {kind}");
+            assert_eq!(h_tag_violation(&multi_h(kind, &refs[..MAX_H_TAGS])), None, "kind {kind} at the cap");
+        }
+        // One space named many times is one space, and a tag without a value names none.
+        assert_eq!(h_tag_violation(&multi_h(9, &["s1"; MAX_H_TAGS * 2])), None);
+        assert_eq!(h_tag_violation(&event_with(9, vec![vec!["h".into()]; MAX_H_TAGS * 2])), None);
     }
 
     /// Duplicate h tags count once toward the cap and collapse in

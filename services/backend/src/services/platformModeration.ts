@@ -4,12 +4,15 @@ import { moderationAuditLog } from "../db/schema/moderation.js";
 import { blobOwners } from "../db/schema/blobs.js";
 import { config } from "../config.js";
 import { nanoid } from "../lib/id.js";
-import { getMeilisearchClient } from "../lib/meilisearch.js";
+import { dropEventDoc } from "./eventSearchIndex.js";
 import { parseCoordinate } from "../lib/reports/reportInput.js";
 import { musicService } from "./musicService.js";
 import { suspensionService, type SuspensionMode } from "./suspensionService.js";
+import { voiceModeration } from "./voiceModeration.js";
+import { isPlatformAdmin } from "../lib/authz.js";
 import { purgeAndDenylistBlobs } from "./blobStore.js";
 import { trimTrailing } from "../lib/trimTrailing.js";
+import { failureReason } from "../lib/failureReason.js";
 
 /**
  * Operator moderation actions (App Store 1.2), shared by the admin routes and
@@ -24,7 +27,11 @@ import { trimTrailing } from "../lib/trimTrailing.js";
  *                  plays, counts) + tombstones. The event is restorable, the
  *                  deleted audio is not.
  *   suspend_pubkey relay.suspended_pubkeys (the relay refuses writes) + hidden
- *                  from API responses. Reversible: `liftSuspension`.
+ *                  from API responses, refused API writes
+ *                  (middleware/suspendedWriteGuard.ts) and taken out of voice.
+ *                  Reversible: `liftSuspension`.
+ *   shadow_pubkey  the soft tier: the account keeps posting and is not told,
+ *                  but only it sees its posts. Reversible the same way.
  *
  * The relay owns relay.tombstones / relay.suspended_pubkeys (relay migration
  * 006) and enforces them on its write path; deploy the relay first.
@@ -100,11 +107,17 @@ export async function getTombstone(
   return { event: rows[0].event, restored: rows[0].restored_at !== null };
 }
 
+/**
+ * Have the relay refuse this event from now on. Delete it afterwards: this
+ * waits for a copy the relay is storing right now, so the delete finds it. The
+ * lock is the relay's (`event_lock_key` in services/relay/src/db/event_store.rs).
+ */
 async function tombstone(row: RelayEventRow, ctx: ActionContext): Promise<void> {
   await db.execute(
     sql`INSERT INTO relay.tombstones (event_id, pubkey, kind, event, reason, report_id, removed_by)
-        VALUES (${row.id}, ${row.pubkey}, ${row.kind}, ${JSON.stringify(row)}::jsonb,
-                ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor})
+        SELECT ${row.id}, ${row.pubkey}, ${row.kind}::int, ${JSON.stringify(row)}::jsonb,
+               ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor}
+        FROM (SELECT pg_advisory_xact_lock(('x' || left(${row.id}, 16))::bit(64)::bigint)) AS alone
         ON CONFLICT (event_id) DO UPDATE
           SET restored_at = NULL, restored_by = NULL, removed_at = NOW(),
               removed_by = EXCLUDED.removed_by, reason = EXCLUDED.reason,
@@ -193,7 +206,7 @@ export async function removeEvent(target: { eventId?: string | null; coordinate?
   await tombstone(row, ctx);
   await db.execute(sql`DELETE FROM relay.events WHERE id = ${row.id}`);
   try {
-    await getMeilisearchClient().index("events").deleteDocument(row.id);
+    await dropEventDoc(row);
   } catch {
     // not indexed
   }
@@ -252,18 +265,25 @@ export async function removeMusic(
   return { ok: true, removed: rows.map((r) => r.id), pubkey: c.pubkey, music: true };
 }
 
+export type SuspendResult = { ok: true; closedReports: number } | { ok: false; code: "TARGET_IS_ADMIN" };
+
 /**
  * Suspend an account: the relay refuses its writes, the API hides it. With
  * `mode = "shadowed"` the relay keeps accepting its writes but serves them
  * only to the author (relay migration 008), and the API hides it the same
  * way — the account is not told. Re-running with the other mode switches
  * tiers in place.
+ *
+ * Every open report about the account is answered by this, so they close with
+ * it. An admin account is refused: one admin must not be able to lock out
+ * another (take it off ADMIN_PUBKEYS first).
  */
 export async function suspendPubkey(
   pubkey: string,
   ctx: ActionContext,
   mode: SuspensionMode = "suspended",
-): Promise<void> {
+): Promise<SuspendResult> {
+  if (isPlatformAdmin(pubkey)) return { ok: false, code: "TARGET_IS_ADMIN" };
   await db.execute(
     sql`INSERT INTO relay.suspended_pubkeys (pubkey, reason, report_id, suspended_by, mode)
         VALUES (${pubkey}, ${ctx.note ?? null}, ${ctx.reportId ?? null}, ${ctx.actor}, ${mode})
@@ -273,11 +293,33 @@ export async function suspendPubkey(
               report_id = EXCLUDED.report_id, mode = EXCLUDED.mode`,
   );
   suspensionService.invalidate();
+  // Not for a shadow: being thrown out of a call would tell them.
+  if (mode === "suspended") voiceModeration.removeEverywhere(pubkey);
   await suspensionService.purgeSearchDocs(pubkey);
+  const closedReports = await closeOpenReportsAbout(pubkey, mode, ctx);
   await logPlatformAudit(ctx.actor, mode === "shadowed" ? "report_shadow_pubkey" : "report_suspend_pubkey", pubkey, {
     reportId: ctx.reportId,
     note: ctx.note ?? undefined,
+    closedReports: closedReports > 0 ? closedReports : undefined,
   });
+  return { ok: true, closedReports };
+}
+
+/** Close every other open report about an account or anything it posted. */
+async function closeOpenReportsAbout(pubkey: string, mode: SuspensionMode, ctx: ActionContext): Promise<number> {
+  const closed = (await db.execute(
+    sql`UPDATE app.reports
+        SET status = 'actioned', resolution = ${mode === "shadowed" ? "shadow_pubkey" : "suspend_pubkey"},
+            resolved_by = ${ctx.actor}, resolved_at = NOW(),
+            resolution_note = ${ctx.reportId ? `via report ${ctx.reportId}` : "the account was actioned"}
+        WHERE status = 'open' AND id <> ${ctx.reportId ?? ""}
+          AND (target_pubkey = ${pubkey}
+               OR (target_pubkey IS NULL
+                   AND (split_part(COALESCE(target_coordinate, ''), ':', 2) = ${pubkey}
+                        OR target_event_id IN (SELECT id FROM relay.events WHERE pubkey = ${pubkey}))))
+        RETURNING id`,
+  )) as unknown as unknown[];
+  return closed.length;
 }
 
 /** Lift a suspension or a shadow. False when the pubkey had neither. */
@@ -288,7 +330,10 @@ export async function liftSuspension(pubkey: string, actor: string, note?: strin
   )) as unknown as unknown[];
   if (rows.length === 0) return false;
   suspensionService.invalidate();
-  await suspensionService.reindexSearchDocs(pubkey);
+  // The lift holds without it.
+  await suspensionService.reindexSearchDocs(pubkey).catch((err) => {
+    console.error("[suspensions] reindex failed:", failureReason(err));
+  });
   await logPlatformAudit(actor, "suspension_lift", pubkey, { note: note ?? undefined });
   return true;
 }
@@ -337,7 +382,9 @@ export type RestoreResult =
  * relay (the ingester re-indexes it like any new event). The tombstone has to
  * be cleared first — the relay refuses a tombstoned id — and is put back if
  * the relay does not take the event, so a failed restore leaves the removal in
- * force rather than an event that is neither removed nor back. Deleted audio
+ * force rather than an event that is neither removed nor back. The relay lets
+ * the copy in whatever has become of its author since (muted, banned from the
+ * space, suspended), as long as it comes right after this. Deleted audio
  * blobs are not recoverable — a restored track needs its owner to re-upload —
  * and neither are the denylisted blobs a removed event took with it.
  */
@@ -355,6 +402,6 @@ export async function restoreEvent(eventId: string, actor: string, note?: string
     );
     return { ok: false, code: "RELAY_REFUSED", message: published.message };
   }
-  await logPlatformAudit(actor, "event_restore", tomb.event.pubkey, { eventId, note: note ?? undefined });
+  await logPlatformAudit(actor, "event_restore", tomb.event.pubkey, { eventId, kind: tomb.event.kind, note: note ?? undefined });
   return { ok: true };
 }

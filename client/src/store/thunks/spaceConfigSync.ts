@@ -6,18 +6,21 @@
  * space (services/backend/src/services/spaceSignalService.ts). It carries no
  * data: this module turns it into the matching REST refetch, so a rename,
  * a deleted channel, a role edit or a kick made on another device or on
- * mobile lands here without a reload. REST stays the authority — a forged
- * nudge can only cost one extra fetch, and bursts coalesce per space.
+ * mobile lands here without a reload. REST stays the authority: anyone may
+ * have sent a nudge, so none is believed, not even "deleted", and one costs a
+ * fetch at most. Bursts coalesce per space.
  */
 import type { AppDispatch, RootState } from "../index";
 import type { NostrEvent } from "../../types/nostr";
 import { updateSpace, updateSpaceFeedSources } from "../slices/spacesSlice";
 import { setRoles, setBans, setMutes, setMyPermissions, setMyChannelOverrides } from "../slices/spaceConfigSlice";
 import { addNotification } from "../slices/notificationSlice";
+import { ApiRequestError } from "../../lib/api/client";
 import { getSpace, fetchFeedSources } from "../../lib/api/spaces";
 import { fetchRoles, fetchMyChannelPermissions } from "../../lib/api/roles";
 import { fetchBans, fetchMutes } from "../../lib/api/moderation";
 import { updateSpaceInStore } from "../../lib/db/spaceStore";
+import { normalizeRelayUrl } from "../../lib/nostr/relayUrl";
 import { isBackendBacked } from "../../features/spaces/spaceType";
 import { cleanupSpaceState } from "../../features/spaces/spaceCleanup";
 import { resubscribeActiveChannel } from "../../features/spaces/resubscribeActiveChannel";
@@ -39,15 +42,29 @@ export function parseSpaceConfigChanged(event: NostrEvent): { spaceId: string; c
   return changes.length > 0 ? { spaceId, changes } : null;
 }
 
+/** Does the server say this space does not exist? Not when it can't be asked,
+ *  and not for a 404 that isn't its own. */
+const isGone = (spaceId: string): Promise<boolean> =>
+  getSpace(spaceId).then(
+    () => false,
+    (err) => err instanceof ApiRequestError && err.status === 404 && err.code === "NOT_FOUND",
+  );
+
 /** Refetch what a nudge named. Each area is independent: one failing fetch
  *  (no permission for bans, backend hiccup) never blocks the others. */
 export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]) {
   return async (dispatch: AppDispatch, getState: () => RootState): Promise<void> => {
     const space = getState().spaces.list.find((s) => s.id === spaceId);
     if (!space || !isBackendBacked(space)) return;
+    const me = getState().identity.pubkey;
     const wants = new Set(changes);
 
-    if (wants.has("deleted")) {
+    // A nudge isn't proof: only the server's own word takes a space away. Without
+    // it the rest of the nudge is looked at like any other.
+    if (wants.has("deleted") && (await isGone(spaceId))) {
+      const { identity, spaces } = getState();
+      // Deleted from here, or another account is in by now.
+      if (identity.pubkey !== me || !spaces.list.some((s) => s.id === spaceId)) return;
       cleanupSpaceState(spaceId, dispatch);
       dispatch(
         addNotification({
@@ -55,7 +72,7 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
           type: "chat",
           title: "Space removed",
           body: `${space.name} was deleted by its owner.`,
-          timestamp: Math.floor(Date.now() / 1000),
+          timestamp: Date.now(),
         }),
       );
       return;
@@ -96,7 +113,13 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     }
 
     if (wants.has("members")) {
-      jobs.push(dispatch(syncSpaceMembers(spaceId)));
+      jobs.push(
+        dispatch(syncSpaceMembers(spaceId)).catch(async () => {
+          // A private space hides its list from whoever is outside it.
+          const { leaveRemovedSpace } = await import("../../features/spaces/leaveRemovedSpace");
+          await leaveRemovedSpace(spaceId);
+        }),
+      );
     }
 
     // Curated feed sources moved: the open feed channel's author filter with them.
@@ -117,7 +140,7 @@ export function syncSpaceConfig(spaceId: string, changes: readonly SpaceChange[]
     if (wants.has("roles") || wants.has("members")) {
       jobs.push(
         fetchMyChannelPermissions(spaceId).then((result) => {
-          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions }));
+          dispatch(setMyPermissions({ spaceId, permissions: result.spacePermissions, isAdmin: result.isAdmin }));
           dispatch(setMyChannelOverrides({ spaceId, overrides: result.channelOverrides }));
         }),
       );
@@ -153,6 +176,22 @@ export function scheduleSpaceConfigSync(spaceId: string, changes: readonly Space
     if (entry) void dispatch(syncSpaceConfig(spaceId, [...entry.changes]));
   }, CONFIG_SYNC_DEBOUNCE_MS);
   pending.set(spaceId, { changes: new Set(changes), timer });
+}
+
+/**
+ * A nudge is sent once and never stored: whoever was offline has missed it. So
+ * when a space's relay is back, the space that is open is read again as if all
+ * of it had changed. The others are read when they are opened.
+ */
+export function catchUpAfterReconnect(
+  relayUrl: string,
+  { dispatch, getState }: { dispatch: AppDispatch; getState: () => RootState },
+): void {
+  const { activeSpaceId, list } = getState().spaces;
+  const space = list.find((s) => s.id === activeSpaceId);
+  if (!space || normalizeRelayUrl(space.hostRelay) !== normalizeRelayUrl(relayUrl)) return;
+  const changes = SPACE_CHANGE_KINDS.filter((k) => k !== "deleted" && (k !== "feed" || space.mode === "read"));
+  scheduleSpaceConfigSync(space.id, changes, dispatch);
 }
 
 /** Test-only. */

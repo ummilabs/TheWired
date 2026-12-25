@@ -15,8 +15,11 @@ import {
   buildArticle,
 } from "@/lib/nostr/eventBuilder";
 import { signAndPublish } from "@/lib/nostr/publish";
+import { confirmSpacePost } from "@/lib/nostr/spaceVerdicts";
 import { relayManager } from "@/lib/nostr/relayManager";
+import { notePerson } from "@/lib/nostr/dmPlacement";
 import { sendDM } from "@/features/dm/dmService";
+import { assertArticleFits } from "@/features/longform/articleLimit";
 import type { PendingWrite } from "@/types/ai";
 import type { UnsignedEvent } from "@/types/nostr";
 
@@ -93,12 +96,16 @@ export async function approvePendingWrite(
         break;
       }
       case "article": {
-        await signAndPublish(buildArticle(pubkey, { content, title: title || "Untitled" }));
+        const article = buildArticle(pubkey, { content, title: title || "Untitled" });
+        assertArticleFits(article);
+        await signAndPublish(article);
         result = `Article published to ${writeRelayCount()} relays`;
         break;
       }
       case "dm": {
         if (!write.recipientPubkey) throw new Error("Missing recipient.");
+        // Approved for this one person, whatever goes by the same id by now.
+        notePerson(write.recipientPubkey);
         await sendDM(write.recipientPubkey, content);
         result = `DM sent to ${write.recipientLabel ?? "recipient"}`;
         break;
@@ -125,7 +132,8 @@ export async function approvePendingWrite(
                 tags: [],
                 content,
               };
-        await signAndPublish(unsigned, [space.hostRelay]);
+        const signed = await signAndPublish(unsigned, [space.hostRelay]);
+        await confirmSpacePost(signed.id);
         result = `Posted to ${space.name}`;
         break;
       }

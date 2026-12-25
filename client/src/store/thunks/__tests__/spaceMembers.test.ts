@@ -9,8 +9,13 @@ import type { Space, SpaceMember, SpaceRole } from "@/types/space";
 vi.mock("@/lib/api/roles", () => ({
   fetchAllMemberRoles: vi.fn(),
 }));
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
+vi.mock("@/features/spaces/leaveRemovedSpace", () => ({ leaveRemovedSpace: vi.fn() }));
 
 import * as rolesApi from "@/lib/api/roles";
+import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
+import { leaveRemovedSpace } from "@/features/spaces/leaveRemovedSpace";
+import { login } from "@/store/slices/identitySlice";
 import { syncSpaceMembers, _resetInFlight } from "../spaceMembers";
 
 const mockFetch = rolesApi.fetchAllMemberRoles as ReturnType<typeof vi.fn>;
@@ -53,6 +58,8 @@ beforeEach(async () => {
   await db.clear("user_state");
   setActivePubkey(null);
   mockFetch.mockReset();
+  vi.mocked(switchSpaceChannel).mockClear();
+  vi.mocked(leaveRemovedSpace).mockClear();
   _resetInFlight();
 });
 
@@ -83,6 +90,74 @@ describe("syncSpaceMembers thunk", () => {
 
     expect(store.getState().spaceConfig.members["space-1"]).toEqual([member]);
     expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["pk-admin"]);
+  });
+
+  // Whoever hears of it first (a nudge, the check at login, opening the space) is
+  // the only one to see the list move, so the renewal can't be left to one of them.
+  it("an open member feed asks again when the list moved, and only then", async () => {
+    const notes = { id: "c-notes", spaceId: "space-1", type: "notes", label: "wall", position: 0 };
+    const store = createTestStore({
+      spaces: {
+        list: [makeSpace({ memberPubkeys: ["pk-a", "pk-flooder"] })],
+        activeSpaceId: "space-1",
+        activeChannelId: "space-1:c-notes",
+        subscriptions: {},
+        channels: { "space-1": [notes] as never },
+        channelsLoading: {},
+        categories: {},
+        layoutRevision: {},
+        layoutSupported: {},
+        pendingInvites: [],
+      },
+    });
+    mockFetch.mockResolvedValue([makeMember({ pubkey: "pk-a" })]);
+
+    await store.dispatch(syncSpaceMembers("space-1"));
+    expect(switchSpaceChannel).toHaveBeenCalledTimes(1);
+    const [asked, type, channelId] = vi.mocked(switchSpaceChannel).mock.calls[0];
+    expect(asked.memberPubkeys).toEqual(["pk-a"]);
+    expect([type, channelId]).toEqual(["notes", "c-notes"]);
+
+    await store.dispatch(syncSpaceMembers("space-1"));
+    expect(switchSpaceChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it("a list that stops naming me has the space checked, once", async () => {
+    const storeAs = (me: string, memberPubkeys: string[]) => {
+      const store = createTestStore({
+        spaces: {
+          list: [makeSpace({ memberPubkeys })],
+          activeSpaceId: null,
+          activeChannelId: null,
+          subscriptions: {},
+          channels: {},
+          channelsLoading: {},
+          categories: {},
+          layoutRevision: {},
+          layoutSupported: {},
+          pendingInvites: [],
+        },
+      });
+      store.dispatch(login({ pubkey: me, signerType: "nip07" }));
+      return store;
+    };
+    const checks = async () => {
+      // The check is loaded on demand.
+      await new Promise((r) => setTimeout(r, 0));
+      return vi.mocked(leaveRemovedSpace).mock.calls;
+    };
+    mockFetch.mockResolvedValue([makeMember({ pubkey: "pk-a" }), makeMember({ pubkey: "pk-b" })]);
+
+    // Still on it, and never on it: somebody else moved.
+    await storeAs("pk-a", ["pk-a", "pk-c"]).dispatch(syncSpaceMembers("space-1"));
+    await storeAs("pk-me", ["pk-a", "pk-c"]).dispatch(syncSpaceMembers("space-1"));
+    expect(await checks()).toEqual([]);
+
+    const store = storeAs("pk-me", ["pk-a", "pk-b", "pk-me"]);
+    await store.dispatch(syncSpaceMembers("space-1"));
+    expect(await checks()).toEqual([["space-1"]]);
+    await store.dispatch(syncSpaceMembers("space-1"));
+    expect(await checks()).toHaveLength(1);
   });
 
   it("persists to IndexedDB on successful fetch", async () => {
@@ -148,6 +223,7 @@ describe("syncSpaceMembers thunk", () => {
         members: { "space-1": [existingMember] },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -183,6 +259,7 @@ describe("syncSpaceMembers thunk", () => {
         members: { "space-1": [existingMember] },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},

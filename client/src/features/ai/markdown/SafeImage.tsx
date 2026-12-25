@@ -10,7 +10,6 @@
  */
 import { useState } from "react";
 import { Image as ImageIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
 import { safeImageSrc } from "./safeUrl";
 
 function isLocal(src: string): boolean {
@@ -19,11 +18,16 @@ function isLocal(src: string): boolean {
 
 function hostOf(src: string): string {
   try {
-    return new URL(src).host || "remote source";
+    return new URL(src, window.location.href).host || "remote source";
   } catch {
     return "remote source";
   }
 }
+
+/** The button in place of a picture. The rich text editor for articles draws its own with these two. */
+export const LOAD_IMAGE_BUTTON =
+  "my-2 flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-soft transition-colors hover:border-primary/30 hover:text-heading";
+export const loadImageLabel = (src: string) => `Load image from ${hostOf(src)}`;
 
 export function SafeImage({
   src,
@@ -55,17 +59,17 @@ export function SafeImage({
   return (
     <button
       type="button"
-      onClick={() => {
+      onClick={(e) => {
+        // Nor follow a link the image sits in.
+        e.preventDefault();
         setShow(true);
         onLoaded?.();
       }}
       title={safe}
-      className={cn(
-        "my-2 flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs text-soft transition-colors hover:border-primary/30 hover:text-heading",
-      )}
+      className={LOAD_IMAGE_BUTTON}
     >
       <ImageIcon size={14} className="shrink-0 text-muted" />
-      <span className="truncate">Load image from {hostOf(safe)}</span>
+      <span className="truncate">{loadImageLabel(safe)}</span>
     </button>
   );
 }

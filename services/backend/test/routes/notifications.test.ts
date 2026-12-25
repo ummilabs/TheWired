@@ -50,6 +50,7 @@ describe("/notifications/preferences", () => {
       zaps: true,
       releases: true,
       friendRequests: true,
+      spaceReports: true,
       spaceModes: {},
       watchedPubkeys: [],
       dndUntil: null,
@@ -69,6 +70,26 @@ describe("/notifications/preferences", () => {
     expect((await get(LUNA.pubkey)).json().data.dndUntil).toBeNull();
   });
 
+  it("reposts is null, not false, until a client sends it", async () => {
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+    // A client that does not know the field makes the row, then changes it.
+    expect((await put(LUNA.pubkey, { reactions: true })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+    expect((await put(LUNA.pubkey, { zaps: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toHaveProperty("reposts", null);
+  });
+
+  it("reposts comes back as sent, and is left alone by a client that does not send it", async () => {
+    // false on the row's first write is a choice, not "never sent".
+    expect((await put(LUNA.pubkey, { reposts: false })).statusCode).toBe(200);
+    expect((await put(LUNA.pubkey, { reactions: true })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data.reposts).toBe(false);
+    expect((await put(LUNA.pubkey, { reposts: true })).statusCode).toBe(200);
+    expect((await put(LUNA.pubkey, { reactions: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ reposts: true, reactions: false });
+    expect((await put(LUNA.pubkey, { reposts: "yes" })).statusCode).toBe(400);
+  });
+
   it("carries the musicUpdates switch (default on) and round-trips it", async () => {
     expect((await get(LUNA.pubkey)).json().data.musicUpdates).toBe(true);
     expect((await put(LUNA.pubkey, { musicUpdates: false })).statusCode).toBe(200);
@@ -77,6 +98,59 @@ describe("/notifications/preferences", () => {
     await put(LUNA.pubkey, { zaps: false });
     expect((await get(LUNA.pubkey)).json().data).toMatchObject({ musicUpdates: false, zaps: false });
     expect((await put(LUNA.pubkey, { musicUpdates: "yes" })).statusCode).toBe(400);
+  });
+
+  it("carries the spaceReports switch (default on) and round-trips it", async () => {
+    // A row from before the column existed counts as on, like no row at all.
+    expect((await put(LUNA.pubkey, { zaps: false })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data.spaceReports).toBe(true);
+    expect((await put(LUNA.pubkey, { spaceReports: false })).statusCode).toBe(200);
+    await put(LUNA.pubkey, { zaps: true });
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ spaceReports: false, zaps: true });
+    expect((await put(LUNA.pubkey, { spaceReports: "no" })).statusCode).toBe(400);
+  });
+
+  it("carries the @everyone switches and the mute end times, and round-trips them", async () => {
+    const fresh = (await get(LUNA.pubkey)).json().data;
+    expect(fresh).toMatchObject({ everyone: true, everyoneMutedSpaces: [], spaceMuteUntil: {} });
+
+    const until = Math.floor(Date.now() / 1000) + 3600;
+    const res = await put(LUNA.pubkey, {
+      everyone: false,
+      everyoneMutedSpaces: ["s1"],
+      spaceMuteUntil: { s1: until, s2: null },
+    });
+    expect(res.statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({
+      everyone: false,
+      everyoneMutedSpaces: ["s1"],
+      spaceMuteUntil: { s1: until, s2: null },
+    });
+    // A partial PUT that names neither leaves them alone…
+    await put(LUNA.pubkey, { zaps: false });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({ s1: until, s2: null });
+    // …and an unmute is an empty map.
+    await put(LUNA.pubkey, { spaceMuteUntil: {} });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({});
+
+    expect((await put(LUNA.pubkey, { spaceMuteUntil: { s1: "soon" } })).statusCode).toBe(400);
+    expect((await put(LUNA.pubkey, { spaceMuteUntil: { s1: -5 } })).statusCode).toBe(400);
+    expect((await put(LUNA.pubkey, { everyone: "no" })).statusCode).toBe(400);
+  });
+
+  it("a plain mute list written on its own clears mutes that ran out, so they cannot outrank it", async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const live = { later: nowSec + 3600, always: null };
+    await put(LUNA.pubkey, { spaceMuteUntil: { s1: nowSec - 60, ...live } });
+    expect((await put(LUNA.pubkey, { mutedSpaces: ["s1"] })).statusCode).toBe(200);
+    expect((await get(LUNA.pubkey)).json().data).toMatchObject({ mutedSpaces: ["s1"] });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual(live);
+    // Both written together are both kept as written.
+    await put(LUNA.pubkey, { mutedSpaces: ["s2"], spaceMuteUntil: { s2: nowSec - 5 } });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({ s2: nowSec - 5 });
+    // Nothing left in the map: an empty one, not null.
+    await put(LUNA.pubkey, { mutedSpaces: [] });
+    expect((await get(LUNA.pubkey)).json().data.spaceMuteUntil).toEqual({});
   });
 
   it("validates modes, pubkeys and sizes", async () => {

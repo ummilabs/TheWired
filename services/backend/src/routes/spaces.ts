@@ -2,17 +2,21 @@ import { z } from "zod";
 import type { FastifyPluginAsync, FastifyBaseLogger } from "fastify";
 import { db } from "../db/connection.js";
 import { spaces, spaceTags } from "../db/schema/spaces.js";
-import { spaceMembers, spaceFeedSources } from "../db/schema/members.js";
+import { spaceMembers } from "../db/schema/members.js";
 import { spaceChannels } from "../db/schema/channels.js";
-import { eq, and, inArray, asc, sql } from "drizzle-orm";
+import { eq, and, inArray, asc, sql, type SQL } from "drizzle-orm";
 import { roleService } from "../services/roleService.js";
 import { channelService } from "../services/channelService.js";
 import { channelLayoutService } from "../services/channelLayoutService.js";
 import { loadSpaceAccess, visibleLayout } from "../services/channelAccess.js";
-import { validate, nonEmptyString, limitParam, offsetParam } from "../lib/validation.js";
+import { validate, nonEmptyString, limitParam, offsetParam, sharedImageUrl } from "../lib/validation.js";
 import { requirePubkey, requireSpaceCreator, requireSpacePermission } from "../lib/authz.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 import { spaceReadAccess } from "../lib/spaceReadGate.js";
+import { reviewerReach } from "../services/spaceReportService.js";
+import { notBanned } from "../services/spaceStanding.js";
+import { feedSourcesOf } from "../services/feedSources.js";
 import { checkHostRelayUrl } from "../lib/relayUrlGuard.js";
 import { config } from "../config.js";
 
@@ -25,40 +29,46 @@ const idParamsSchema = z.object({
   id: nonEmptyString,
 });
 
-/** A space picture is rendered by every member's client: https only. */
-const pictureUrl = z
-  .string()
-  .max(2048)
-  .url()
-  .refine((u) => u.startsWith("https://"), { message: "picture must be an https URL" });
-
 /** New space ids: what clients generate (hex, `e2e1-<hex>`), nothing that can
  *  collide with a LiveKit room prefix. */
 const NEW_SPACE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const RESERVED_SPACE_IDS = new Set(["dm"]);
 
-/** Whether the relay holds a NIP-29 group under this id; `null` when the
+/**
+ * What a new space's id must not be found in. An id stands for one space or
+ * group and its history, here and on the relay, which counts the members of
+ * both alike.
+ */
+const idUses = (id: string): SQL[] => [
+  sql`SELECT 1 FROM app.retired_space_ids WHERE space_id = ${id}`,
+  sql`SELECT 1 FROM relay.groups WHERE group_id = ${id}`,
+  sql`SELECT 1 FROM relay.retired_groups WHERE group_id = ${id}`,
+  sql`SELECT 1 FROM relay.events WHERE h_tags @> ARRAY[${id}]::text[] LIMIT 1`,
+];
+
+/** Whether an id is or was in use besides by an existing space; `null` when the
  *  check itself failed (the caller refuses rather than guess). */
-async function relayGroupExists(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
-  try {
-    const rows = (await db.execute(
-      sql`SELECT 1 FROM relay.groups WHERE group_id = ${id} LIMIT 1`,
-    )) as unknown as unknown[];
-    return rows.length > 0;
-  } catch (err) {
-    // No relay schema (a backend test DB without it) is not a clash.
-    const e = err as { code?: string; cause?: { code?: string } };
-    if ((e.code ?? e.cause?.code) === "42P01") return false;
-    log.error({ err }, "relay group lookup failed");
-    return null;
+async function spaceIdUsed(id: string, log: FastifyBaseLogger): Promise<boolean | null> {
+  for (const use of idUses(id)) {
+    try {
+      const rows = (await db.execute(use)) as unknown as unknown[];
+      if (rows.length > 0) return true;
+    } catch (err) {
+      // A table the relay has not created (yet) holds no id.
+      const e = err as { code?: string; cause?: { code?: string } };
+      if ((e.code ?? e.cause?.code) === "42P01") continue;
+      log.error({ err }, "space id lookup failed");
+      return null;
+    }
   }
+  return false;
 }
 
 const createSpaceBodySchema = z.object({
   id: nonEmptyString.max(128),
   name: nonEmptyString.max(100),
   hostRelay: nonEmptyString.max(2048).url(),
-  picture: pictureUrl.optional(),
+  picture: sharedImageUrl.optional(),
   about: z.string().max(2000).optional(),
   category: z.string().max(50).optional(),
   language: z.string().max(32).optional(),
@@ -74,7 +84,7 @@ const updateSpaceBodySchema = z
   .object({
     name: nonEmptyString.max(100).optional(),
     about: z.string().max(2000).nullable().optional(),
-    picture: pictureUrl.nullable().optional(),
+    picture: sharedImageUrl.nullable().optional(),
   })
   .refine((b) => b.name !== undefined || b.about !== undefined || b.picture !== undefined, {
     message: "Nothing to update",
@@ -100,13 +110,13 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
    *  including channels and feed sources. Used as a recovery path when the
    *  client's IndexedDB cache is empty (logout/reimport, cache wipe, etc.). */
   server.get("/my-spaces", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     // Find all spaces this pubkey belongs to
     const memberships = await db.select({ spaceId: spaceMembers.spaceId })
       .from(spaceMembers)
-      .where(eq(spaceMembers.pubkey, pubkey));
+      .where(and(eq(spaceMembers.pubkey, pubkey), notBanned(spaceMembers.spaceId, pubkey)));
 
     if (memberships.length === 0) return { data: [] };
 
@@ -117,16 +127,11 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     const channelRows = await db.select().from(spaceChannels)
       .where(inArray(spaceChannels.spaceId, spaceIds))
       .orderBy(asc(spaceChannels.position));
-    const feedRows = await db.select().from(spaceFeedSources)
-      .where(inArray(spaceFeedSources.spaceId, spaceIds));
+    const feedsBySpace = await feedSourcesOf(spaceIds);
 
     const channelsBySpace: Record<string, typeof channelRows> = {};
     for (const ch of channelRows) {
       (channelsBySpace[ch.spaceId] ??= []).push(ch);
-    }
-    const feedsBySpace: Record<string, string[]> = {};
-    for (const f of feedRows) {
-      (feedsBySpace[f.spaceId] ??= []).push(f.pubkey);
     }
     const [{ categoriesBySpace, revisionBySpace }, accessBySpace] = await Promise.all([
       channelLayoutService.layoutsForSpaces(spaceIds),
@@ -155,7 +160,9 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
       channels: visibleBySpace.get(s.id)?.channels ?? [],
       categories: visibleBySpace.get(s.id)?.categories ?? [],
       layoutRevision: revisionBySpace[s.id] ?? 0,
-      feedPubkeys: feedsBySpace[s.id] ?? [],
+      feedPubkeys: feedsBySpace.get(s.id) ?? [],
+      // They get to see what members report there (docs/MODERATION.md).
+      reviewsReports: reviewerReach(accessBySpace.get(s.id)!, (channelsBySpace[s.id] ?? []).map((c) => c.id)) !== null,
     }));
 
     return { data: result };
@@ -182,8 +189,11 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
         },
       };
     }
-    const tags = await db.select().from(spaceTags).where(eq(spaceTags.spaceId, params.id));
-    return { data: { ...space, tags: tags.map((t) => t.tag) } };
+    const [tags, roles] = await Promise.all([
+      db.select().from(spaceTags).where(eq(spaceTags.spaceId, params.id)),
+      roleService.listRoles(params.id),
+    ]);
+    return { data: { ...space, tags: tags.map((t) => t.tag), roles } };
   });
 
   /**
@@ -235,19 +245,16 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     if (!NEW_SPACE_ID_RE.test(body.id) || RESERVED_SPACE_IDS.has(body.id.toLowerCase())) {
       return reply.status(400).send({ error: "id: use letters, digits, '-' and '_'", code: "INVALID_SPACE_ID" });
     }
-    // An id the relay already hosts as a NIP-29 group belongs to that group:
-    // the relay counts members of either world for the same id, so a platform
-    // space over it would hand its creator the group's history.
-    const groupExists = await relayGroupExists(body.id, request.log);
-    if (groupExists === null) {
+    const used = await spaceIdUsed(body.id, request.log);
+    if (used === null) {
       return reply.status(503).send({
         error: "Could not check the space id, try again",
         code: "RELAY_CHECK_UNAVAILABLE",
       });
     }
-    if (groupExists) {
+    if (used) {
       return reply.status(403).send({
-        error: "A space with this id already exists and is owned by someone else",
+        error: "This id belongs to another group or to a space that was deleted",
         code: "SPACE_EXISTS",
       });
     }
@@ -347,7 +354,8 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     return { data: { ...space, tags: tags.map((t) => t.tag) } };
   });
 
-  /** DELETE /:id — Delete a space (admin only). CASCADE FKs handle related records. */
+  /** DELETE /:id — Delete a space (admin only). CASCADE FKs handle related
+   *  records; a trigger retires the id (migration 0061). */
   server.delete<{ Params: { id: string } }>("/:id", async (request, reply) => {
     const params = validate(idParamsSchema, request.params, reply);
     if (!params) return;
@@ -363,6 +371,7 @@ export const spacesRoutes: FastifyPluginAsync = async (server) => {
     // Delete space — CASCADE foreign keys clean up channels, members, roles, invites, tags
     await db.delete(spaces).where(eq(spaces.id, id));
     notifySpaceChanged(id, "deleted");
+    voiceModeration.spacesDeleted([id]);
 
     return { data: { deleted: true } };
   });

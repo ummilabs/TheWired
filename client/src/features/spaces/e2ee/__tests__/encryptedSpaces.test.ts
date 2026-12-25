@@ -56,7 +56,7 @@ import {
   readGrantHeader,
   sealSpaceEvent,
   SpaceE2eeError,
-} from "@ishtarservices/core";
+} from "@ishtarservices/core/space-keys";
 import { store, resetAll } from "@/store";
 import { login } from "@/store/slices/identitySlice";
 import { addSpace, updateSpaceMembers } from "@/store/slices/spacesSlice";

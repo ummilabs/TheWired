@@ -75,6 +75,31 @@ describe("lazyView", () => {
     expect(state.calls).toBe(1);
   });
 
+  it("a view whose module is already here is there with the first render, without its fallback", async () => {
+    const View = lazyView(() => Promise.resolve({ default: Page }), <PanelLoading />);
+    await View.preload();
+
+    const { container } = render(<View name="ready" />);
+    expect(screen.getByTestId("page")).toHaveTextContent("page ready");
+    expect(container.querySelector("[data-lazy-fallback]")).toBeNull();
+  });
+
+  it("a view that had to wait keeps its state when it renders again", async () => {
+    function Counter({ name }: { name: string }) {
+      const [n, setN] = useState(0);
+      return <button onClick={() => setN(n + 1)}>{`${name} ${n}`}</button>;
+    }
+    const { load, state } = deferredImporter({ default: Counter });
+    const View = lazyView(load, null);
+    const { rerender } = render(<View name="a" />);
+    await act(async () => state.release());
+    fireEvent.click(await screen.findByRole("button", { name: "a 0" }));
+
+    // By now the module is loaded: the view must not change over to it.
+    rerender(<View name="b" />);
+    expect(screen.getByRole("button", { name: "b 1" })).toBeInTheDocument();
+  });
+
   it("a failed chunk shows the Reload fallback and recovers on Try again", async () => {
     setLazyImportsFailingForTests(true); // what wiredDebug.failLazy(true) does
     const load = vi.fn(() => Promise.resolve({ default: Page }));

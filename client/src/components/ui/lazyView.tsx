@@ -22,6 +22,11 @@ export type LazyComponent<T extends AnyComponent> = ComponentType<ComponentProps
  * A lazily loaded view that fills a slot. `fallback` should occupy the same
  * slot (see `PanelLoading`), so nothing shifts when the view arrives. The
  * nearest error boundary above the call site handles a failed load.
+ *
+ * A view whose module is already here (preloaded, or opened before) is drawn
+ * with the first render. Through Suspense it would come 300 ms late: a click
+ * gets the fallback first, and React holds back whatever follows a fallback
+ * for that long.
  */
 export function lazyView<T extends AnyComponent>(
   load: () => Promise<{ default: T }>,
@@ -31,6 +36,9 @@ export function lazyView<T extends AnyComponent>(
   const Inner = lazyWithRetry(loader);
 
   function LazyView(props: ComponentProps<T>) {
+    // Settled when it is mounted: changing over later would mount it anew.
+    const [Loaded] = useState(() => loader.peek()?.default);
+    if (Loaded) return <Loaded {...props} />;
     return (
       <Suspense fallback={fallback}>
         <Inner {...props} />

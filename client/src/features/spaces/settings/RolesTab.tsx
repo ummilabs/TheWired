@@ -21,8 +21,8 @@ const PERMISSION_DESCRIPTIONS: Record<string, string> = {
   BAN_MEMBERS: "Permanently ban members from the space",
   MUTE_MEMBERS: "Temporarily mute members",
   PIN_MESSAGES: "Pin messages in channels",
-  MANAGE_MEMBERS: "Kick members and manage the member list",
-  MANAGE_ROLES: "Create, edit, and assign roles",
+  MANAGE_MEMBERS: "Kick members and change their roles",
+  MANAGE_ROLES: "Create, edit, and delete roles",
   MANAGE_CHANNELS: "Create, edit, and delete channels",
   MANAGE_SPACE: "Edit space name, description, and settings",
   MANAGE_INVITES: "View and revoke invite links",
@@ -59,6 +59,18 @@ const ROLE_COLORS = [
   "#06b6d4", "#3b82f6", "#8b5cf6", "#ec4899",
 ];
 
+/** The longest role name the server takes (backend routes/roles.ts). */
+const MAX_NAME = 100;
+const COPY = " (copy)";
+
+function Refusal({ reason }: { reason: string }) {
+  return (
+    <p className="rounded-lg bg-red-500/10 px-3 py-2 text-xs text-red-400" role="alert">
+      {reason}
+    </p>
+  );
+}
+
 interface RolesTabProps {
   spaceId: string;
 }
@@ -67,12 +79,27 @@ export function RolesTab({ spaceId }: RolesTabProps) {
   const { roles, createRole, updateRole, deleteRole } = useRoles(spaceId);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [newRoleName, setNewRoleName] = useState("");
+  /** Why the server refused the last change, and the role it was about (null:
+   *  a new one). */
+  const [refusal, setRefusal] = useState<{ roleId: string | null; reason: string } | null>(null);
 
   const sorted = [...roles].sort((a, b) => a.position - b.position);
 
+  /** Make a change; false when the server refused it. */
+  async function attempt(roleId: string | null, change: Promise<void>): Promise<boolean> {
+    setRefusal(null);
+    try {
+      await change;
+      return true;
+    } catch (err) {
+      setRefusal({ roleId, reason: err instanceof Error && err.message ? err.message : "Couldn't save that. Try again." });
+      return false;
+    }
+  }
+
   async function handleCreateRole() {
     if (!newRoleName.trim()) return;
-    await createRole({
+    const created = createRole({
       name: newRoleName.trim(),
       permissions: [
         "VIEW_CHANNEL", "SEND_MESSAGES", "EMBED_LINKS", "ATTACH_FILES",
@@ -80,22 +107,23 @@ export function RolesTab({ spaceId }: RolesTabProps) {
         "READ_MESSAGE_HISTORY", "CREATE_INVITES",
       ],
     });
-    setNewRoleName("");
+    if (await attempt(null, created)) setNewRoleName("");
   }
 
-  async function handleCopyRole(sourceRole: { name: string; color?: string; permissions: string[] }) {
-    await createRole({
-      name: `${sourceRole.name} (copy)`,
+  function handleCopyRole(sourceRole: { id: string; name: string; color?: string; permissions: string[] }) {
+    const copied = createRole({
+      name: sourceRole.name.slice(0, MAX_NAME - COPY.length) + COPY,
       color: sourceRole.color,
       permissions: [...sourceRole.permissions],
     });
+    attempt(sourceRole.id, copied);
   }
 
   function togglePermission(roleId: string, permission: string, currentPerms: string[]) {
     const next = currentPerms.includes(permission)
       ? currentPerms.filter((p) => p !== permission)
       : [...currentPerms, permission];
-    updateRole(roleId, { permissions: next });
+    attempt(roleId, updateRole(roleId, { permissions: next }));
   }
 
   return (
@@ -136,7 +164,8 @@ export function RolesTab({ spaceId }: RolesTabProps) {
                     </label>
                     <input
                       value={role.name}
-                      onChange={(e) => updateRole(role.id, { name: e.target.value })}
+                      onChange={(e) => attempt(role.id, updateRole(role.id, { name: e.target.value }))}
+                      maxLength={MAX_NAME}
                       disabled={isProtected}
                       className="w-full rounded-xl bg-field border border-border px-2 py-1 text-sm text-heading focus:border-primary focus:outline-none disabled:opacity-50"
                     />
@@ -151,7 +180,7 @@ export function RolesTab({ spaceId }: RolesTabProps) {
                       {ROLE_COLORS.map((color) => (
                         <button
                           key={color}
-                          onClick={() => updateRole(role.id, { color })}
+                          onClick={() => attempt(role.id, updateRole(role.id, { color }))}
                           className={cn(
                             "h-6 w-6 rounded-full transition-transform hover:scale-110",
                             role.color === color && "ring-2 ring-border-light ring-offset-1 ring-offset-surface",
@@ -199,6 +228,8 @@ export function RolesTab({ spaceId }: RolesTabProps) {
                     </div>
                   )}
 
+                  {refusal?.roleId === role.id && <Refusal reason={refusal.reason} />}
+
                   {/* Actions */}
                   <div className="flex gap-2">
                     {!isProtected && (
@@ -206,7 +237,7 @@ export function RolesTab({ spaceId }: RolesTabProps) {
                         variant="ghost"
                         size="sm"
                         className="text-red-400 hover:bg-red-500/10"
-                        onClick={() => deleteRole(role.id)}
+                        onClick={() => attempt(role.id, deleteRole(role.id))}
                       >
                         <Trash2 size={14} className="mr-1" />
                         Delete
@@ -230,12 +261,14 @@ export function RolesTab({ spaceId }: RolesTabProps) {
       </div>
 
       {/* Create new role */}
+      {refusal && refusal.roleId === null && <Refusal reason={refusal.reason} />}
       <div className="flex gap-2">
         <input
           type="text"
           value={newRoleName}
           onChange={(e) => setNewRoleName(e.target.value)}
           placeholder="New role name..."
+          maxLength={MAX_NAME}
           onKeyDown={(e) => e.key === "Enter" && handleCreateRole()}
           className="flex-1 rounded-xl bg-field border border-border px-3 py-1.5 text-sm text-heading placeholder-muted focus:border-primary focus:outline-none transition-colors"
         />

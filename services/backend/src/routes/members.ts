@@ -12,8 +12,9 @@ import { eq, and, asc } from "drizzle-orm";
 import { onboardingService } from "../services/onboardingService.js";
 import { profileCacheService, toMemberProfile, PROFILE_JOIN_CAP } from "../services/profileCacheService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
-import { moderationService } from "../services/moderationService.js";
-import { leaveSpace, refreshMemberCount } from "../services/membershipService.js";
+import { bannedAmong, notBanned } from "../services/spaceStanding.js";
+import { feedSourcesIn } from "../services/feedSources.js";
+import { addMember, leaveSpace, refreshMemberCount } from "../services/membershipService.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { requirePubkey, requireSpace, requireSpacePermission } from "../lib/authz.js";
 
@@ -25,6 +26,9 @@ const memberListQuery = z.object({
 const feedSourcesBody = z.object({
   pubkeys: z.array(hexId).min(1).max(100),
 });
+/** Feed sources of one space. Every member's client asks relays for all of
+ *  them in one filter. */
+const MAX_FEED_SOURCES = 500;
 const feedSourceDeleteParams = z.object({ id: nonEmptyString, pubkey: hexId });
 
 export const membersRoutes: FastifyPluginAsync = async (server) => {
@@ -41,7 +45,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
       let membersQuery = db
         .select()
         .from(spaceMembers)
-        .where(eq(spaceMembers.spaceId, id))
+        .where(and(eq(spaceMembers.spaceId, id), notBanned(id, spaceMembers.pubkey)))
         .orderBy(asc(spaceMembers.joinedAt))
         .$dynamic();
       if (query.limit !== undefined) membersQuery = membersQuery.limit(query.limit);
@@ -65,8 +69,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** POST /:id/members/me — Join a listed space (adds the authenticated user as a member) */
   server.post<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;
@@ -76,19 +80,12 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     const [space] = await db.select().from(spaces).where(eq(spaces.id, id)).limit(1);
     if (!space) return reply.status(404).send({ error: "Space not found", code: "NOT_FOUND" });
     if (!space.listed) return reply.status(403).send({ error: "Space is not publicly listed", code: "FORBIDDEN" });
-    if (await moderationService.isBanned(id, pubkey)) {
-      return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
-    }
 
     // Insert-if-absent: a repeat or concurrent join by the same user is a
     // no-op that still returns the space, never a primary-key 500.
-    const memberCount = await db.transaction(async (tx) => {
-      const inserted = await tx
-        .insert(spaceMembers)
-        .values({ spaceId: id, pubkey })
-        .onConflictDoNothing()
-        .returning({ pubkey: spaceMembers.pubkey });
-      if (inserted.length === 0) return null;
+    const { result, memberCount } = await db.transaction(async (tx) => {
+      const result = await addMember(tx, id, pubkey);
+      if (result !== "joined") return { result, memberCount: null };
 
       const [defaultRole] = await tx
         .select({ id: spaceRoles.id })
@@ -98,9 +95,12 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
       if (defaultRole) {
         await tx.insert(memberRoles).values({ spaceId: id, pubkey, roleId: defaultRole.id }).onConflictDoNothing();
       }
-      return refreshMemberCount(tx, id);
+      return { result, memberCount: await refreshMemberCount(tx, id) };
     });
-    if (memberCount !== null) notifySpaceChanged(id, "members");
+    if (result === "banned") {
+      return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
+    }
+    if (result === "joined") notifySpaceChanged(id, "members");
 
     // Return space info + channels + feed sources for client to hydrate
     const [allChannels, { categoriesBySpace, revisionBySpace }, access] = await Promise.all([
@@ -112,11 +112,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     const { channels, categories } = visibleLayout(access, allChannels, categoriesBySpace[id] ?? []);
 
     // Feed sources for read-only spaces
-    let feedPubkeys: string[] = [];
-    if (space.mode === "read") {
-      const sources = await db.select().from(spaceFeedSources).where(eq(spaceFeedSources.spaceId, id));
-      feedPubkeys = sources.map((s) => s.pubkey);
-    }
+    const feedPubkeys = space.mode === "read" ? await feedSourcesIn(id) : [];
 
     // Check if space has onboarding enabled
     const obConfig = await onboardingService.getConfig(id);
@@ -146,8 +142,8 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
   /** DELETE /:id/members/me — Leave a space (removes the authenticated user's membership) */
   server.delete<{ Params: { id: string } }>("/:id/members/me", async (request, reply) => {
-    const pubkey = (request as any).pubkey as string | undefined;
-    if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+    const pubkey = requirePubkey(request, reply);
+    if (!pubkey) return;
 
     const params = validate(idParams, request.params, reply);
     if (!params) return;
@@ -173,11 +169,7 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
     if (!params) return;
     const { id } = params;
     if (!(await gateSpaceRead(request, reply, id, "feed-sources"))) return;
-    const rows = await db
-      .select()
-      .from(spaceFeedSources)
-      .where(eq(spaceFeedSources.spaceId, id));
-    return { data: rows.map((r) => r.pubkey) };
+    return { data: await feedSourcesIn(id) };
   });
 
   /**
@@ -198,22 +190,37 @@ export const membersRoutes: FastifyPluginAsync = async (server) => {
 
     if (!(await requireSpace(id, reply))) return;
     if (!(await requireSpacePermission(id, pubkey, "MANAGE_SPACE", reply))) return;
-
-    // Insert feed sources (ignore duplicates)
-    for (const pk of new Set(body.pubkeys)) {
-      await db
-        .insert(spaceFeedSources)
-        .values({ spaceId: id, pubkey: pk })
-        .onConflictDoNothing();
+    // The feed would leave them out: say so now, not by an answer without them.
+    if ((await bannedAmong(id, body.pubkeys)).length > 0) {
+      return reply.status(409).send({
+        error: "Someone who is banned from this space can't be a feed source. Lift the ban first.",
+        code: "TARGET_BANNED",
+      });
     }
 
-    // Return updated list
-    const rows = await db
-      .select()
-      .from(spaceFeedSources)
-      .where(eq(spaceFeedSources.spaceId, id));
+    const list = await db.transaction(async (tx) => {
+      // One writer per space at a time, so that two requests cannot both find
+      // room for the last places.
+      await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, id)).for("update");
+      const current = await tx
+        .select({ pubkey: spaceFeedSources.pubkey })
+        .from(spaceFeedSources)
+        .where(eq(spaceFeedSources.spaceId, id));
+      const known = new Set(current.map((r) => r.pubkey));
+      const added = [...new Set(body.pubkeys)].filter((pk) => !known.has(pk));
+      if (added.length === 0) return [...known];
+      if (known.size + added.length > MAX_FEED_SOURCES) return null;
+      await tx.insert(spaceFeedSources).values(added.map((pk) => ({ spaceId: id, pubkey: pk })));
+      return [...known, ...added];
+    });
+    if (!list) {
+      return reply.status(400).send({
+        error: `A space can have at most ${MAX_FEED_SOURCES} feed sources`,
+        code: "FEED_SOURCE_LIMIT",
+      });
+    }
     notifySpaceChanged(id, "feed");
-    return { data: rows.map((r) => r.pubkey) };
+    return { data: await feedSourcesIn(id) };
   });
 
   /** DELETE /:id/feed-sources/:pubkey — Remove a feed source (MANAGE_SPACE, as above) */

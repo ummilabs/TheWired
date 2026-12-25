@@ -2,7 +2,9 @@ import { useMemo, useState, useCallback } from "react";
 import { BarChart3, Check, Clock, Loader2 } from "lucide-react";
 import { useAppSelector } from "../../store/hooks";
 import { tallyPoll } from "../../store/slices/pollsSlice";
+import { useWrittenRelease } from "../../components/content/MutedRelease";
 import { Avatar } from "../../components/ui/Avatar";
+import { useMutedBy } from "../../hooks/useMutedBy";
 import { useProfile } from "../profile/useProfile";
 import { parsePollEvent, type PollOption } from "./pollParser";
 import { useVote, usePollRelays } from "./useVote";
@@ -56,6 +58,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
   const [revealResults, setRevealResults] = useState(false);
   const [includeNonMembers, setIncludeNonMembers] = useState(false);
   const [showAllOptions, setShowAllOptions] = useState(false);
+  const [voteError, setVoteError] = useState<string | null>(null);
 
   const memberSet = useMemo(
     () => (memberPubkeys?.length ? new Set(memberPubkeys) : undefined),
@@ -73,6 +76,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
 
   const submitVote = useCallback(
     async (optionIds: string[]) => {
+      setVoteError(null);
       try {
         await castVote(optionIds);
         setEditingVote(false);
@@ -80,6 +84,7 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
         setRevealResults(false);
       } catch (err) {
         console.error("[polls] vote failed", err);
+        setVoteError(err instanceof Error ? err.message : "Couldn't save your vote.");
       }
     },
     [castVote],
@@ -188,6 +193,12 @@ export function PollCard({ event, variant, compact = false }: PollCardProps) {
         </div>
       )}
 
+      {voteError && (
+        <p role="alert" className="mt-2 text-xs text-red-400">
+          {voteError}
+        </p>
+      )}
+
       {/* Footer */}
       <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
         <span>
@@ -285,6 +296,9 @@ function PollOptionRow({
   onClick,
 }: PollOptionRowProps) {
   const pct = totalVoters > 0 ? Math.round((count / totalVoters) * 100) : 0;
+  // For a track the reader muted, the option keeps the poll's own words.
+  const { trackRef: ref } = option;
+  const muted = useMutedBy(useWrittenRelease(ref ? `${ref.kind}:${ref.pubkey}:${ref.identifier}` : ""));
 
   // div-with-role instead of <button>: track chips nest their own play button
   return (
@@ -341,7 +355,7 @@ function PollOptionRow({
         )}
 
         {/* Label / track chip */}
-        {option.trackRef ? (
+        {option.trackRef && !muted ? (
           <PollTrackChip trackRef={option.trackRef} fallbackLabel={option.label} />
         ) : (
           <span

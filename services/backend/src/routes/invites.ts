@@ -12,9 +12,9 @@ import { permissionService } from "../services/permissionService.js";
 import { onboardingService } from "../services/onboardingService.js";
 import { notifySpaceChanged } from "../services/spaceSignalService.js";
 import { moderationService } from "../services/moderationService.js";
-import { refreshMemberCount } from "../services/membershipService.js";
+import { addMember, refreshMemberCount } from "../services/membershipService.js";
 import { config } from "../config.js";
-import { getActorRank, canManageRole, isSpaceCreator } from "../lib/authz.js";
+import { getActorRank, canManageRole } from "../lib/authz.js";
 
 const createInviteBody = z.object({
   spaceId: nonEmptyString,
@@ -30,12 +30,41 @@ const spaceIdParams = z.object({ spaceId: nonEmptyString });
 const idParams = z.object({ id: nonEmptyString });
 
 class RedeemRefused extends Error {
-  constructor(readonly reason: "unavailable" | "already_member") {
+  constructor(readonly reason: "unavailable" | "already_member" | "banned") {
     super(reason);
   }
 }
 
 type InviteRow = typeof invites.$inferSelect;
+
+/**
+ * May `pubkey` give this role out through an invite right now? Anyone with
+ * CREATE_INVITES may hand out the default role (redeem falls back to it
+ * anyway); every other role follows the hierarchy rule, so a member can't mint
+ * an Admin invite and only the creator mints admins. Asked when an invite is
+ * made and again each time it is used: someone who has been removed, demoted or
+ * muted since gives out nothing.
+ */
+async function mayInviteAs(spaceId: string, pubkey: string, role: typeof spaceRoles.$inferSelect): Promise<boolean> {
+  if (role.isDefault) return true;
+  if (!(await permissionService.check(spaceId, pubkey, "CREATE_INVITES")).allowed) return false;
+  return canManageRole(await getActorRank(spaceId, pubkey), role);
+}
+
+/**
+ * Leaves out what `pubkey` must not read: someone else's invite that gives a
+ * role they could not give themselves. The code is all it takes to use an
+ * invite, so reading one is as good as handing that role to a second account.
+ */
+async function readableInvites(spaceId: string, pubkey: string, rows: InviteRow[]): Promise<InviteRow[]> {
+  if (!rows.some((i) => i.autoAssignRole && i.createdBy !== pubkey)) return rows;
+  const [rank, roles] = await Promise.all([
+    getActorRank(spaceId, pubkey),
+    db.select().from(spaceRoles).where(eq(spaceRoles.spaceId, spaceId)),
+  ]);
+  const beyond = new Set(roles.filter((r) => !r.isDefault && !canManageRole(rank, r)).map((r) => r.id));
+  return rows.filter((i) => i.createdBy === pubkey || !i.autoAssignRole || !beyond.has(i.autoAssignRole));
+}
 
 /**
  * Why an invite can't be redeemed right now, or null if it can. With
@@ -80,14 +109,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
         .where(and(eq(spaceRoles.id, autoAssignRole), eq(spaceRoles.spaceId, spaceId)))
         .limit(1);
       if (!role) return reply.status(404).send({ error: "Role not found", code: "NOT_FOUND" });
-      // Anyone with CREATE_INVITES may hand out the default role (redeem falls
-      // back to it anyway); every other role follows the hierarchy rule, so a
-      // member can't mint an Admin invite and only the creator mints admins.
-      if (!role.isDefault) {
-        const rank = await getActorRank(spaceId, pubkey);
-        if (!canManageRole(rank, role)) {
-          return reply.status(403).send({ error: "Cannot create an invite for a role equal to or above your own", code: "FORBIDDEN" });
-        }
+      if (!(await mayInviteAs(spaceId, pubkey, role))) {
+        return reply.status(403).send({ error: "Cannot create an invite for a role equal to or above your own", code: "FORBIDDEN" });
       }
     }
 
@@ -194,10 +217,11 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       return reply.status(409).send({ error: "Already a member of this space", code: "ALREADY_MEMBER" });
     }
 
-    // Honour autoAssignRole only when it still belongs to this space, and an
-    // admin role only when the creator minted the invite (rows predating the
-    // create-time check may name one). Otherwise the space's default role, so
-    // new members get basic permissions (SEND_MESSAGES, etc.).
+    // Honour autoAssignRole only when it still belongs to this space and the
+    // person who made the invite could give it today. Otherwise a moderator who
+    // was removed gets the role back through a link they kept. Everyone else
+    // gets the space's default role, so new members have basic permissions
+    // (SEND_MESSAGES, etc.).
     let roleToAssign: string | null = null;
     if (invite.autoAssignRole) {
       const [role] = await db
@@ -205,9 +229,7 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
         .from(spaceRoles)
         .where(and(eq(spaceRoles.id, invite.autoAssignRole), eq(spaceRoles.spaceId, invite.spaceId)))
         .limit(1);
-      if (role && (!role.isAdmin || (await isSpaceCreator(invite.spaceId, invite.createdBy)))) {
-        roleToAssign = role.id;
-      }
+      if (role && (await mayInviteAs(invite.spaceId, invite.createdBy, role))) roleToAssign = role.id;
     }
     if (!roleToAssign) {
       const [defaultRole] = await db
@@ -242,12 +264,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
           .returning({ code: invites.code });
         if (claimed.length === 0) throw new RedeemRefused("unavailable");
 
-        const inserted = await tx
-          .insert(spaceMembers)
-          .values({ spaceId: invite.spaceId, pubkey })
-          .onConflictDoNothing()
-          .returning({ pubkey: spaceMembers.pubkey });
-        if (inserted.length === 0) throw new RedeemRefused("already_member");
+        const result = await addMember(tx, invite.spaceId, pubkey);
+        if (result !== "joined") throw new RedeemRefused(result);
 
         if (roleToAssign) {
           await tx
@@ -261,6 +279,9 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
       if (!(err instanceof RedeemRefused)) throw err;
       if (err.reason === "already_member") {
         return reply.status(409).send({ error: "Already a member of this space", code: "ALREADY_MEMBER" });
+      }
+      if (err.reason === "banned") {
+        return reply.status(403).send({ error: "You are banned from this space", code: "BANNED" });
       }
       const [latest] = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
       const refusal = inviteUnavailable(latest, { exhaustedIfAvailable: true })!;
@@ -294,7 +315,8 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     };
   });
 
-  // List active invites for a space (admin only)
+  // List a space's active invites: whoever may create them sees their own,
+  // MANAGE_INVITES shows everyone's.
   server.get<{ Params: { spaceId: string } }>("/space/:spaceId", async (request, reply) => {
     const pubkey = (request as any).pubkey;
     if (!pubkey) return reply.status(401).send({ error: "Unauthorized", code: "UNAUTHORIZED" });
@@ -312,9 +334,13 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     const activeInvites = await db
       .select()
       .from(invites)
-      .where(and(eq(invites.spaceId, spaceId), eq(invites.revoked, false)));
+      .where(and(
+        eq(invites.spaceId, spaceId),
+        eq(invites.revoked, false),
+        manage.allowed ? undefined : eq(invites.createdBy, pubkey),
+      ));
 
-    return { data: activeInvites };
+    return { data: await readableInvites(spaceId, pubkey, activeInvites) };
   });
 
   // Revoke invite (auth + ownership). Closes #57: previously unauthenticated.
@@ -333,15 +359,13 @@ export const invitesRoutes: FastifyPluginAsync = async (server) => {
     }
 
     // Authorize: the creator of the space, the invite's own creator, or a member
-    // holding MANAGE_INVITES / CREATE_INVITES on that space.
+    // holding MANAGE_INVITES on that space.
     const [space] = await db.select().from(spaces).where(eq(spaces.id, invite.spaceId)).limit(1);
     const isSpaceCreator = !!space?.creatorPubkey && space.creatorPubkey === pubkey;
     const isInviteCreator = invite.createdBy === pubkey;
     let authorized = isSpaceCreator || isInviteCreator;
     if (!authorized) {
-      const manage = await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES");
-      const create = manage.allowed ? manage : await permissionService.check(invite.spaceId, pubkey, "CREATE_INVITES");
-      authorized = manage.allowed || create.allowed;
+      authorized = (await permissionService.check(invite.spaceId, pubkey, "MANAGE_INVITES")).allowed;
     }
     if (!authorized) {
       return reply.status(403).send({ error: "Not allowed to revoke this invite", code: "FORBIDDEN" });

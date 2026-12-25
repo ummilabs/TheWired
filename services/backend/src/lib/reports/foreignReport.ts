@@ -9,12 +9,14 @@
  * relay and the accounts are not this platform's users.
  *
  * A relay-sourced report is FOREIGN when NONE of these hold:
- *  - the reporter is an app user (a name here, a device, a space, an own
- *    relay list naming this relay, or an earlier report through the app);
+ *  - the reporter is an app user (a name here, a device, a space, settings
+ *    saved by either app, an own relay list naming this relay, or an earlier
+ *    report through the app);
  *  - the target account is an app user, by the same signals;
  *  - the reported event (or addressable coordinate) is stored here, or was
  *    removed here (a tombstone);
- *  - the target account has any content on this relay.
+ *  - the target account has posted something here a person can look at (a
+ *    profile, lists or another app's data are not enough).
  *
  * HTTP reports never are: they come through the gateway from the apps. DM and
  * voice reports never are: only the apps produce them, and the wrap / room
@@ -29,7 +31,7 @@ export interface ReportFootprint {
   targetIsAppUser: boolean;
   /** The reported event id / coordinate is stored here (or tombstoned here). */
   targetEventHere: boolean;
-  /** The target account has at least one non-wrap, non-report event here. */
+  /** The target account has at least one visible post here. */
   targetHasContentHere: boolean;
 }
 
@@ -55,6 +57,9 @@ export const FOREIGN_RESOLUTION = "foreign";
 /** Resolution of a report stored closed because its reporter was over the
  *  open-report cap (config.reportsMaxOpenPerReporter). */
 export const REPORTER_LIMIT_RESOLUTION = "reporter_limit";
+/** Resolution of a report stored closed because its account was already
+ *  suspended or shadowed and nothing it names is stored here. */
+export const ALREADY_ANSWERED_RESOLUTION = "already_suspended";
 /** `resolved_by` of a report the system closed at ingest. */
 export const SYSTEM_ACTOR = "system";
 

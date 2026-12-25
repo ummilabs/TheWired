@@ -1,16 +1,19 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
+import { useRetainedState } from "../../hooks/useRetainedState";
 import { resolveRelaySet } from "../spaces/relaySet";
 import { addEvent, indexChatMessage, hideMessage, removeChatMessage, removeEvent, indexEditedMessage } from "../../store/slices/eventsSlice";
 import { selectChatMessages } from "./chatSelectors";
 import { parseChannelIdPart } from "../spaces/spaceSelectors";
 import { buildChatMessage, buildDeletionEvent, buildModDeletionEvent, buildChatEditEvent, buildPollEvent, type AttachmentMeta } from "../../lib/nostr/eventBuilder";
 import { signAndPublish, signWithAccount } from "../../lib/nostr/publish";
+import { wasRefused } from "../../lib/nostr/spaceVerdicts";
 import { relayManager } from "../../lib/nostr/relayManager";
 import { deleteEvent, putEvent } from "../../lib/db/eventStore";
 import { hostVerdict, modDeleteRefusal } from "./modDelete";
 import { removePoll } from "../../store/slices/pollsSlice";
-import { saveUserState, getUserState } from "../../lib/db/userStateStore";
+import { addRefusedPost, dropRefusedPost, type RefusedPost } from "../../store/slices/spacePostsSlice";
+import { updateUserState } from "../../lib/db/userStateStore";
 import { EVENT_KINDS, type NostrEvent } from "../../types/nostr";
 import type { PollDraft } from "../polls/PollComposer";
 import { selectIsEncryptedSpace } from "../../store/slices/spaceE2eeSlice";
@@ -22,11 +25,13 @@ const sealForSpace: typeof import("../spaces/e2ee/sealedChat").sealForSpace = as
 /** 15 minutes in seconds */
 const EDIT_WINDOW_SECONDS = 15 * 60;
 
-/** Pending optimistic messages */
+const NO_REFUSED: RefusedPost[] = [];
+
+/** A message on its way out, shown in the conversation it was written in. */
 interface PendingMessage {
   tempId: string;
   content: string;
-  status: "pending" | "confirmed" | "failed";
+  conversation: string;
 }
 
 export function useChat() {
@@ -50,13 +55,35 @@ export function useChat() {
   // End-to-end encrypted space (docs/E2EE_SPACES.md): chat goes out sealed.
   const encrypted = useAppSelector(selectIsEncryptedSpace(activeSpaceId));
 
-  const [pendingMessages, setPendingMessages] = useState<PendingMessage[]>([]);
-  const [replyTo, setReplyTo] = useState<{
+  // One view shows every channel in turn. What is being sent, answered or
+  // edited belongs to the channel it was started in, and waits there.
+  const channelKey = activeChannelId ?? activeSpaceId;
+  const conversation = `chat:${channelKey}`;
+  const [allPending, setPendingMessages] = useState<PendingMessage[]>([]);
+  const pendingMessages = useMemo(
+    () => allPending.filter((m) => m.conversation === conversation),
+    [allPending, conversation],
+  );
+  // What the space's relay refused here (lib/nostr/spaceVerdicts.ts).
+  const refusedPosts = useAppSelector((s) => (channelKey ? s.spacePosts.refused[channelKey] : undefined) ?? NO_REFUSED);
+  const [replyTo, setReplyTo] = useRetainedState<{
     eventId: string;
     pubkey: string;
-  } | null>(null);
-  const [editingMessage, setEditingMessage] = useState<{ event: NostrEvent; displayContent: string } | null>(null);
+  } | null>(`reply:${conversation}`, null);
+  const [editingMessage, setEditingMessage] = useRetainedState<{ event: NostrEvent; displayContent: string } | null>(
+    `editing:${conversation}`,
+    null,
+  );
+  // Both hold a copy of the message, which goes when the message is deleted.
+  // Before the paint: a channel opened again must not show it once more.
+  const replyGone = useAppSelector((s) => !!replyTo && !!s.events.deletedMessageIds[replyTo.eventId]);
+  const editGone = useAppSelector((s) => !!editingMessage && !!s.events.deletedMessageIds[editingMessage.event.id]);
+  useLayoutEffect(() => {
+    if (replyGone) setReplyTo(null);
+    if (editGone) setEditingMessage(null);
+  }, [replyGone, editGone, setReplyTo, setEditingMessage]);
 
+  /** Rejects when the message did not go out, so that its text is not lost. */
   const sendMessage = useCallback(
     async (content: string, mentionPubkeys?: string[], attachments?: AttachmentMeta[], emojiTags?: string[][]) => {
       if (!pubkey || !activeSpaceId || !content.trim()) return;
@@ -66,8 +93,9 @@ export function useChat() {
       // Optimistic: show immediately
       setPendingMessages((prev) => [
         ...prev,
-        { tempId, content, status: "pending" },
+        { tempId, content, conversation },
       ]);
+      setReplyTo(null);
 
       try {
         // Extract the channel-specific ID (after the "spaceId:" prefix)
@@ -120,29 +148,25 @@ export function useChat() {
           );
 
           // Add to store — index by channel composite key for per-channel scoping
-          dispatch(addEvent(signed));
-          dispatch(
-            indexChatMessage({ groupId: activeChannelId ?? activeSpaceId, eventId: signed.id }),
-          );
+          if (!wasRefused(signed.id)) {
+            dispatch(addEvent(signed));
+            dispatch(
+              indexChatMessage({ groupId: activeChannelId ?? activeSpaceId, eventId: signed.id }),
+            );
+          }
         }
-
-        // Remove pending, mark as confirmed
+      } catch (err) {
+        console.error("[chat] sendMessage failed", err);
+        // One text cannot answer two messages: then it answers none.
+        setReplyTo((now) => (now && replyTo && now.eventId !== replyTo.eventId ? null : (now ?? replyTo)));
+        throw err;
+      } finally {
         setPendingMessages((prev) =>
           prev.filter((m) => m.tempId !== tempId),
         );
-      } catch (err) {
-        console.error("[chat] sendMessage failed", err);
-        // Mark as failed
-        setPendingMessages((prev) =>
-          prev.map((m) =>
-            m.tempId === tempId ? { ...m, status: "failed" } : m,
-          ),
-        );
       }
-
-      setReplyTo(null);
     },
-    [pubkey, activeSpaceId, activeChannelId, replyTo, relayTargets, encrypted, dispatch],
+    [pubkey, activeSpaceId, activeChannelId, conversation, replyTo, setReplyTo, relayTargets, encrypted, dispatch],
   );
 
   /** Publish a NIP-88 poll into the active channel. The local pipeline pass in
@@ -175,27 +199,37 @@ export function useChat() {
     [pubkey, activeSpaceId, activeChannelId, relayTargets],
   );
 
-  const retryMessage = useCallback(
-    async (tempId: string) => {
-      const msg = pendingMessages.find((m) => m.tempId === tempId);
-      if (!msg) return;
-
-      setPendingMessages((prev) =>
-        prev.filter((m) => m.tempId !== tempId),
-      );
-      await sendMessage(msg.content);
+  /** Send something the relay refused once more: the same words, tags and
+   *  files, dated now. It may be refused again, and then it is back. */
+  const resendRefused = useCallback(
+    async (post: RefusedPost) => {
+      if (!pubkey || !activeSpaceId || !channelKey) return;
+      const { id, kind, tags, content } = post.event;
+      const unsigned = { pubkey, kind, tags, content, created_at: Math.floor(Date.now() / 1000) };
+      dispatch(dropRefusedPost(id));
+      try {
+        for (const url of relayTargets) relayManager.connect(url, "read+write");
+        await signAndPublish(
+          encrypted ? await sealForSpace(unsigned, activeSpaceId) : unsigned,
+          relayTargets.length ? relayTargets : undefined,
+        );
+      } catch (err) {
+        // Not signed, so not sent either: nothing written may get lost.
+        dispatch(addRefusedPost({ channelKey, post }));
+        throw err;
+      }
     },
-    [pendingMessages, sendMessage],
+    [pubkey, activeSpaceId, channelKey, relayTargets, encrypted, dispatch],
   );
+
+  const discardRefused = useCallback((eventId: string) => dispatch(dropRefusedPost(eventId)), [dispatch]);
 
   /** Hide a message locally (delete for me) */
   const deleteMessageForMe = useCallback(
     async (eventId: string) => {
       dispatch(hideMessage(eventId));
       // Persist to IndexedDB
-      const existing = await getUserState<Record<string, true>>("deletedMessageIds") ?? {};
-      existing[eventId] = true;
-      await saveUserState("deletedMessageIds", existing);
+      await updateUserState<Record<string, true>>("deletedMessageIds", (ids) => ({ ...ids, [eventId]: true }));
     },
     [dispatch],
   );
@@ -251,14 +285,15 @@ export function useChat() {
     [pubkey, activeSpaceId, hostRelay, relayTargets, dispatch, activeChannelId],
   );
 
-  /** Edit a chat message (within 15-min window) */
+  /** Edit a chat message (within 15-min window). Rejects when the edit did not
+   *  go out; the message is then still being edited. */
   const editMessage = useCallback(
     async (originalEvent: NostrEvent, newContent: string) => {
       if (!pubkey || !activeSpaceId) return;
 
       // Client-enforced 15-minute edit window
       const age = Math.floor(Date.now() / 1000) - originalEvent.created_at;
-      if (age > EDIT_WINDOW_SECONDS) return;
+      if (age > EDIT_WINDOW_SECONDS) throw new Error("A message can be changed for 15 minutes.");
 
       const channelIdPart = parseChannelIdPart(activeChannelId) || undefined;
       const unsigned = buildChatEditEvent(
@@ -269,25 +304,44 @@ export function useChat() {
         channelIdPart,
       );
 
-      if (encrypted) {
-        // The edit is sealed like any message; the pipeline applies it.
-        await signAndPublish(
-          await sealForSpace(unsigned, activeSpaceId),
-          relayTargets.length ? relayTargets : undefined,
-        );
-        setEditingMessage(null);
-        return;
-      }
-      const signed = await signAndPublish(unsigned, relayTargets.length ? relayTargets : undefined);
-      dispatch(addEvent(signed));
-      dispatch(indexEditedMessage({ originalId: originalEvent.id, editEventId: signed.id }));
       setEditingMessage(null);
+      try {
+        if (encrypted) {
+          // The edit is sealed like any message; the pipeline applies it.
+          await signAndPublish(
+            await sealForSpace(unsigned, activeSpaceId),
+            relayTargets.length ? relayTargets : undefined,
+          );
+          return;
+        }
+        const signed = await signAndPublish(unsigned, relayTargets.length ? relayTargets : undefined);
+        if (!wasRefused(signed.id)) {
+          dispatch(addEvent(signed));
+          dispatch(indexEditedMessage({ originalId: originalEvent.id, editEventId: signed.id }));
+        }
+      } catch (err) {
+        setEditingMessage((now) => now ?? editingMessage);
+        throw err;
+      }
     },
-    [pubkey, activeSpaceId, activeChannelId, relayTargets, encrypted, dispatch],
+    [pubkey, activeSpaceId, activeChannelId, editingMessage, setEditingMessage, relayTargets, encrypted, dispatch],
   );
 
+  // Edit goes away on time: the list does not re-render on its own, so a timer
+  // renews `canEdit` when the next own message leaves the window.
+  const [expiries, setExpiries] = useState(0);
+  useEffect(() => {
+    const now = Math.floor(Date.now() / 1000);
+    const next = messages.find(({ event }) => event.pubkey === pubkey && now - event.created_at <= EDIT_WINDOW_SECONDS);
+    if (!next) return;
+    const expiresAt = (next.event.created_at + EDIT_WINDOW_SECONDS + 1) * 1000;
+    const timer = setTimeout(() => setExpiries((n) => n + 1), expiresAt - Date.now());
+    return () => clearTimeout(timer);
+  }, [messages, pubkey, expiries]);
+
   /** Check if an event is within the edit window (chat messages only —
-   *  NIP-88 polls have no edit semantics) */
+   *  NIP-88 polls have no edit semantics). Changes with `expiries`, so rows
+   *  that memoize on it ask again. */
   const canEdit = useCallback(
     (event: NostrEvent) => {
       if (event.kind !== EVENT_KINDS.CHAT_MESSAGE) return false;
@@ -295,18 +349,21 @@ export function useChat() {
       const age = Math.floor(Date.now() / 1000) - event.created_at;
       return age <= EDIT_WINDOW_SECONDS;
     },
-    [pubkey],
+    [pubkey, expiries],
   );
 
   return {
+    conversation,
     messages,
     pendingMessages,
+    refusedPosts,
+    resendRefused,
+    discardRefused,
     replyTo,
     setReplyTo,
     sendMessage,
     sendPoll,
     relayTargets,
-    retryMessage,
     editingMessage,
     setEditingMessage,
     deleteMessageForMe,

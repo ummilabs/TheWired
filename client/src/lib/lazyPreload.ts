@@ -41,17 +41,19 @@ export interface PreloadableLoader<T> {
   preload: () => Promise<boolean>;
   /** True once the import has resolved. */
   isLoaded: () => boolean;
+  /** The module, once the import has resolved: for a render that needn't wait. */
+  peek: () => T | undefined;
 }
 
 export function preloadable<T>(load: () => Promise<T>): PreloadableLoader<T> {
   let pending: Promise<T> | null = null;
-  let loaded = false;
+  let loaded: { mod: T } | null = null;
 
   const run = (): Promise<T> => {
     if (!pending) {
       const attempt: Promise<T> = load().then(
         (mod) => {
-          loaded = true;
+          loaded = { mod };
           return mod;
         },
         (error: unknown) => {
@@ -73,7 +75,8 @@ export function preloadable<T>(load: () => Promise<T>): PreloadableLoader<T> {
       () => false,
     );
   };
-  loader.isLoaded = () => loaded;
+  loader.isLoaded = () => loaded !== null;
+  loader.peek = () => loaded?.mod;
   return loader;
 }
 

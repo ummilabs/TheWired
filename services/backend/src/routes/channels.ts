@@ -1,12 +1,14 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 import { validate, nonEmptyString, nonNegativeInt } from "../lib/validation.js";
+import { callerPubkey, requirePubkey } from "../lib/authz.js";
 import { channelService } from "../services/channelService.js";
-import { channelLayoutService } from "../services/channelLayoutService.js";
+import { MAX_CHANNELS, channelLayoutService } from "../services/channelLayoutService.js";
 import { permissionService } from "../services/permissionService.js";
 import { loadOneSpaceAccess, visibleLayout } from "../services/channelAccess.js";
 import { gateSpaceRead } from "../lib/spaceReadGate.js";
 import { notifySpaceChanged, type SpaceChange } from "../services/spaceSignalService.js";
+import { voiceModeration } from "../services/voiceModeration.js";
 import { copyAuthorityFor, sendLayoutError } from "../lib/layoutAuthority.js";
 
 const spaceIdParams = z.object({ spaceId: nonEmptyString });
@@ -47,13 +49,13 @@ const reorderBody = z.object({
 
 const layoutBody = z.object({
   baseRevision: z.number().int().min(0),
-  uncategorized: z.array(channelIdRef).max(500),
+  uncategorized: z.array(channelIdRef).max(MAX_CHANNELS),
   categories: z
     .array(
       z.object({
         id: categoryRef.optional(),
         name: z.string().max(256),
-        channelIds: z.array(channelIdRef).max(500),
+        channelIds: z.array(channelIdRef).max(MAX_CHANNELS),
       }),
     )
     // Body bound only; the service enforces the cap (and lets spaces with
@@ -74,7 +76,7 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       if (!(await gateSpaceRead(request, reply, params.spaceId, "channels"))) return;
       const [channels, access] = await Promise.all([
         channelService.listChannels(params.spaceId),
-        loadOneSpaceAccess(params.spaceId, (request as any).pubkey as string | undefined),
+        loadOneSpaceAccess(params.spaceId, callerPubkey(request) ?? undefined),
       ]);
       return { data: visibleLayout(access, channels, []).channels };
     },
@@ -91,7 +93,7 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       if (!(await gateSpaceRead(request, reply, params.spaceId, "channels"))) return;
       const [layout, access] = await Promise.all([
         channelLayoutService.getLayout(params.spaceId),
-        loadOneSpaceAccess(params.spaceId, (request as any).pubkey as string | undefined, { categories: true }),
+        loadOneSpaceAccess(params.spaceId, callerPubkey(request) ?? undefined, { categories: true }),
       ]);
       if (!layout) return reply.status(404).send({ error: "Space not found", code: "NOT_FOUND" });
       return { data: { revision: layout.revision, ...visibleLayout(access, layout.channels, layout.categories) } };
@@ -103,8 +105,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.put<{ Params: { spaceId: string } }>(
     "/:spaceId/channels/layout",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -131,8 +133,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.post<{ Params: { spaceId: string } }>(
     "/:spaceId/channels",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -157,8 +159,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.patch<{ Params: { spaceId: string; channelId: string } }>(
     "/:spaceId/channels/:channelId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(channelParams, request.params, reply);
       if (!params) return;
@@ -185,8 +187,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.delete<{ Params: { spaceId: string; channelId: string } }>(
     "/:spaceId/channels/:channelId",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(channelParams, request.params, reply);
       if (!params) return;
@@ -197,6 +199,7 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
       try {
         await channelService.deleteChannel(params.spaceId, params.channelId);
         notifySpaceChanged(params.spaceId, "channels");
+        voiceModeration.channelDeleted(params.spaceId, params.channelId);
         return { data: { success: true } };
       } catch (err) {
         if (sendLayoutError(reply, err)) return;
@@ -209,8 +212,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.post<{ Params: { spaceId: string } }>(
     "/:spaceId/channels/reorder",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(spaceIdParams, request.params, reply);
       if (!params) return;
@@ -236,8 +239,8 @@ export const channelsRoutes: FastifyPluginAsync = async (server) => {
   server.post<{ Params: { spaceId: string; channelId: string } }>(
     "/:spaceId/channels/:channelId/sync-permissions",
     async (request, reply) => {
-      const pubkey = (request as any).pubkey as string | undefined;
-      if (!pubkey) return reply.status(401).send({ error: "Authentication required", code: "UNAUTHORIZED" });
+      const pubkey = requirePubkey(request, reply);
+      if (!pubkey) return;
 
       const params = validate(channelParams, request.params, reply);
       if (!params) return;

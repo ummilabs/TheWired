@@ -5,17 +5,23 @@ import { ChatMessage } from "./ChatMessage";
 import { ChatReply } from "./ChatReply";
 import { ChatEditBanner } from "./ChatEditBanner";
 import { ChatInput } from "./ChatInput";
+import { ComposerNotice, SlowModeNotice } from "./ComposerNotice";
+import { RefusedPostRow } from "./RefusedPostRow";
 import { useChat } from "./useChat";
+import { useSlowModeEnd } from "./useSlowMode";
 import { VirtualMessageList, type VirtualMessageListHandle } from "../../components/virtual/VirtualMessageList";
 import { useUnreadDividerFade } from "../../components/chat/useUnreadDividerFade";
 import { useFileUpload } from "../../hooks/useFileUpload";
+import { useJumpHighlight } from "../../hooks/useJumpHighlight";
 import { usePlaybackBarSpacing } from "../../hooks/usePlaybackBarSpacing";
+import { useRetainedState } from "../../hooks/useRetainedState";
 import { Spinner } from "../../components/ui/Spinner";
 import { UnreadDivider } from "../../components/chat/UnreadDivider";
 import { useAppSelector, useAppDispatch } from "../../store/hooks";
 import { clearUnreadDivider } from "../../store/slices/notificationSlice";
 import { useUserPopover } from "../../features/profile/UserPopoverContext";
 import { usePermissions } from "../../features/spaces/usePermissions";
+import { filesBlock, hasRight, postingBlock, reactionsBlock, slowModeFor } from "../../features/spaces/postingLimits";
 import { parseChannelIdPart } from "../../features/spaces/spaceSelectors";
 import { canGateSpaceMedia } from "../../features/spaces/spaceType";
 import { mayModDelete } from "../../lib/nostr/mutationAuthority";
@@ -23,14 +29,16 @@ import { RichContent } from "../../components/content/RichContent";
 import { profileCache } from "../../lib/nostr/profileCache";
 import { usePollVotesSub } from "../polls/usePollVotesSub";
 import { EVENT_KINDS } from "../../types/nostr";
-import { AlertCircle, RefreshCw, Lock, ArrowDown } from "lucide-react";
+import { AlertCircle, Lock, ArrowDown } from "lucide-react";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
 
 type ChatRow =
   | { kind: "message"; key: string; view: ReturnType<typeof useChat>["messages"][number] }
+  | { kind: "refused"; key: string; post: ReturnType<typeof useChat>["refusedPosts"][number] }
   | { kind: "pending"; key: string; msg: ReturnType<typeof useChat>["pendingMessages"][number] };
 
 const chatRowKey = (row: ChatRow) => row.key;
+const reason = (err: unknown) => (err instanceof Error ? err.message : "");
 
 export function ChatView() {
   const dispatch = useAppDispatch();
@@ -51,13 +59,20 @@ export function ChatView() {
   const activeSpace = useAppSelector(
     (s) => s.spaces.list.find((sp) => sp.id === s.spaces.activeSpaceId),
   );
-  const { can, permissions } = usePermissions(activeSpaceId);
+  const { can, rights } = usePermissions(activeSpaceId);
   const isReadOnly = spaceMode === "read";
-  const permissionsLoaded = permissions.length > 0;
   const channelIdPart = parseChannelIdPart(activeChannelId);
-  const canSend = isLoggedIn && !isReadOnly && (!permissionsLoaded || can("SEND_MESSAGES", channelIdPart));
-  const canAttachFiles = !permissionsLoaded || can("ATTACH_FILES", channelIdPart);
-  const canEmbedLinks = !permissionsLoaded || can("EMBED_LINKS", channelIdPart);
+  const channel = useAppSelector((s) =>
+    s.spaces.activeSpaceId
+      ? s.spaces.channels[s.spaces.activeSpaceId]?.find((c) => c.id === channelIdPart)
+      : undefined,
+  );
+  // What the space's settings let me post here. The relay holds them; saying so
+  // here is for whoever is about to write (docs/MODERATION.md).
+  const blocked = postingBlock(rights, channel);
+  const reactionsBlocked = reactionsBlock(rights, channel);
+  const canSend = isLoggedIn && !isReadOnly && !blocked;
+  const canEmbedLinks = !rights || hasRight(rights, "EMBED_LINKS", channelIdPart);
   // End-to-end encrypted space (docs/E2EE_SPACES.md): chat needs the feature on
   // and this session to hold the space's key; attachments and polls are off.
   const encrypted = useAppSelector(selectIsEncryptedSpace(activeSpaceId));
@@ -70,24 +85,14 @@ export function ChatView() {
       : !hasSpaceKey
         ? "This space is end-to-end encrypted. Waiting for an admin to share the key with you."
         : null;
+  const filesBlocked = encrypted
+    ? "Attachments aren't available in encrypted spaces yet."
+    : filesBlock(rights, channel);
   // Deleting other members' messages: admins and the creator, plus (platform
   // spaces) any role granted MANAGE_MESSAGES here — the relay checks the same roles.
   const canModDelete = mayModDelete(activeSpace, myPubkey, can("MANAGE_MESSAGES", channelIdPart));
-  const [actionError, setActionError] = useState<string | null>(null);
-  useEffect(() => {
-    if (!actionError) return;
-    const t = setTimeout(() => setActionError(null), 6000);
-    return () => clearTimeout(t);
-  }, [actionError]);
+  const mayAttach = canSend && !filesBlocked;
   const { openUserPopover } = useUserPopover();
-
-  // File upload — owned here so dropZoneRef covers the entire chat view.
-  // ChannelPanel keeps one ChatView alive across spaces: the context key
-  // includes the space, so switching spaces drops pending attachments.
-  const upload = useFileUpload({
-    context: { kind: "space", spaceId: activeSpaceId ?? "", gateable: mediaGateable },
-    onContextChange: "drop",
-  });
   const { scrollPaddingPx } = usePlaybackBarSpacing();
 
   // Unread divider: timestamp of old lastRead for this channel
@@ -102,14 +107,17 @@ export function ChatView() {
     }
   }, [memberPubkeys]);
   const {
+    conversation,
     messages,
     pendingMessages,
+    refusedPosts,
+    resendRefused,
+    discardRefused,
     replyTo,
     setReplyTo,
     sendMessage,
     sendPoll,
     relayTargets,
-    retryMessage,
     editingMessage,
     setEditingMessage,
     deleteMessageForMe,
@@ -118,6 +126,38 @@ export function ChatView() {
     editMessage,
     canEdit,
   } = useChat();
+  const [actionError, setActionError] = useRetainedState<string | null>(`error:${conversation}`, null);
+
+  // File upload — owned here so dropZoneRef covers the entire chat view.
+  // ChannelPanel keeps one ChatView alive across channels and spaces: files
+  // stay with the conversation they were added to, like the text beside them.
+  const upload = useFileUpload({
+    context: { kind: "space", spaceId: activeSpaceId ?? "", gateable: mediaGateable },
+    onContextChange: "drop",
+    scope: conversation,
+    // A file is uploaded unencrypted the moment it is pasted or dropped.
+    divert: () => {
+      if (!mayAttach) setActionError(filesBlocked ?? blocked ?? "Files cannot be sent here.");
+      return !mayAttach;
+    },
+  });
+  const { dropZoneRef } = upload;
+
+  // Six seconds to read it, counted while it can be seen: behind Music, AI or
+  // a channel of another kind this view goes on, hidden.
+  useEffect(() => {
+    if (!actionError) return;
+    let left = 6;
+    const clock = setInterval(() => {
+      const seen = !document.hidden && dropZoneRef.current?.checkVisibility?.() !== false;
+      if (seen && --left === 0) setActionError(null);
+    }, 1000);
+    return () => clearInterval(clock);
+  }, [actionError, setActionError, dropZoneRef]);
+
+  const slowModeEnd = useSlowModeEnd(activeChannelId, slowModeFor(rights, channel), messages, myPubkey);
+  const filesInTheWay = !!filesBlocked && upload.hasAttachments;
+  const composerNotice = sealedNotice ?? blocked ?? (filesInTheWay ? `${filesBlocked} Remove them to send.` : null);
 
   // A message still sending renders its own just-uploaded space media.
   const pendingMediaContext = useMemo(
@@ -140,14 +180,15 @@ export function ChatView() {
   usePollVotesSub(pollIds, voteSubRelays);
 
   // The message list is virtualized: only the rows around the viewport are
-  // mounted. Confirmed messages and messages still sending are one list.
+  // mounted. Confirmed messages, refused ones and messages still sending are one list.
   const listRef = useRef<VirtualMessageListHandle>(null);
   const rows = useMemo<ChatRow[]>(
     () => [
       ...messages.map((view): ChatRow => ({ kind: "message", key: view.event.id, view })),
+      ...refusedPosts.map((post): ChatRow => ({ kind: "refused", key: `refused_${post.event.id}`, post })),
       ...pendingMessages.map((msg): ChatRow => ({ kind: "pending", key: msg.tempId, msg })),
     ],
-    [messages, pendingMessages],
+    [messages, refusedPosts, pendingMessages],
   );
   const hasMessages = rows.length > 0;
   // Where the reader is: at the bottom (follow new messages) or up in history
@@ -163,7 +204,7 @@ export function ChatView() {
   }, []);
 
   // Reply jump navigation state
-  const [highlightedEventId, setHighlightedEventId] = useState<string | null>(null);
+  const [highlightedEventId, highlight] = useJumpHighlight();
   const [jumpBackEventId, setJumpBackEventId] = useState<string | null>(null);
 
   const scrollToMessage = useCallback((targetEventId: string, sourceEventId?: string) => {
@@ -175,17 +216,15 @@ export function ChatView() {
       setJumpBackEventId(sourceEventId);
     }
 
-    setHighlightedEventId(targetEventId);
-    setTimeout(() => setHighlightedEventId(null), 1500);
-  }, []);
+    highlight(targetEventId);
+  }, [highlight]);
 
   const handleJumpBack = useCallback(() => {
     if (!jumpBackEventId) return;
     if (!listRef.current?.scrollToKey(jumpBackEventId)) return;
-    setHighlightedEventId(jumpBackEventId);
-    setTimeout(() => setHighlightedEventId(null), 1500);
+    highlight(jumpBackEventId);
     setJumpBackEventId(null);
-  }, [jumpBackEventId]);
+  }, [jumpBackEventId, highlight]);
 
   // Find the index of the first unread message (for divider placement)
   const unreadStartIndex = dividerTimestamp !== undefined
@@ -200,7 +239,7 @@ export function ChatView() {
   // instead (audit 2026-06-10 #52). An own send always jumps down. History
   // arriving above, edits, deletions and the divider fading move nothing.
   const followAppend = useCallback(
-    ({ atBottom, last }: { atBottom: boolean; last: ChatRow }) => atBottom || last.kind === "pending",
+    ({ atBottom, last }: { atBottom: boolean; last: ChatRow }) => atBottom || last.kind !== "message",
     [],
   );
   const handleMissedAppend = useCallback(() => setNewWhileAway(true), []);
@@ -234,22 +273,29 @@ export function ChatView() {
                 <RichContent content={msg.content} event={pendingMediaContext} layout="message" />
               </ItemBoundary>
             </div>
-            {msg.status === "pending" && <Spinner size="sm" />}
-            {msg.status === "failed" && (
-              <div className="flex items-center gap-1">
-                <AlertCircle size={14} className="text-red-400" />
-                <button
-                  onClick={() => retryMessage(msg.tempId)}
-                  className="text-xs text-red-400 hover:text-red-300"
-                >
-                  <RefreshCw size={12} />
-                </button>
-              </div>
-            )}
+            <Spinner size="sm" />
           </div>
         );
       }
-      const { event, isEdited, displayContent } = row.view;
+      if (row.kind === "refused") {
+        const { post } = row;
+        return (
+          <RefusedPostRow
+            post={post}
+            onRetry={
+              canSend && slowModeEnd === null
+                ? () => {
+                    resendRefused(post).catch((err: unknown) =>
+                      setActionError(err instanceof Error ? err.message : "Couldn't send that message."),
+                    );
+                  }
+                : undefined
+            }
+            onDiscard={() => discardRefused(post.event.id)}
+          />
+        );
+      }
+      const { event, isEdited, displayContent, editTags } = row.view;
       return (
         <div
           data-event-id={event.id}
@@ -260,13 +306,14 @@ export function ChatView() {
             <ChatMessage
               event={event}
               displayContent={displayContent}
+              editTags={editTags}
               isEdited={isEdited}
               isOwnMessage={event.pubkey === myPubkey}
               canModDelete={canModDelete}
-              canEdit={canEdit(event)}
+              canEdit={canSend && canEdit(event)}
               isMentioned={!!(myPubkey && event.pubkey !== myPubkey && event.tags.some((t) => t[0] === "p" && t[1] === myPubkey))}
               onReply={
-                isLoggedIn
+                canSend
                   ? (eventId, pubkey) => setReplyTo({ eventId, pubkey })
                   : undefined
               }
@@ -281,6 +328,8 @@ export function ChatView() {
               }}
               onEdit={(ev) => setEditingMessage({ event: ev, displayContent })}
               onJumpToMessage={(targetId) => scrollToMessage(targetId, event.id)}
+              reactionsBlocked={reactionsBlocked}
+              onError={setActionError}
             />
           </ItemBoundary>
         </div>
@@ -288,15 +337,19 @@ export function ChatView() {
     },
     [
       pendingMediaContext,
-      retryMessage,
       highlightedEventId,
       dividerEventId,
       dividerRemainingMs,
       myPubkey,
       canModDelete,
       canEdit,
-      isLoggedIn,
+      canSend,
+      slowModeEnd,
+      reactionsBlocked,
+      resendRefused,
+      discardRefused,
       setReplyTo,
+      setActionError,
       openUserPopover,
       deleteMessageForMe,
       deleteMessageForEveryone,
@@ -307,9 +360,9 @@ export function ChatView() {
   );
 
   return (
-    <div ref={upload.dropZoneRef} className="relative flex flex-1 flex-col overflow-hidden">
+    <div ref={dropZoneRef} className="relative flex flex-1 flex-col overflow-hidden">
       {/* Drag overlay — covers the entire chat view */}
-      {upload.dragOver && (
+      {upload.dragOver && mayAttach && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center border-2 border-dashed border-primary/40 bg-primary/[0.06] backdrop-blur-[1px]">
           <div className="rounded-xl bg-surface/80 px-6 py-4 text-center shadow-lg border border-primary/20">
             <p className="text-sm font-medium text-primary">Drop files to attach</p>
@@ -324,7 +377,7 @@ export function ChatView() {
         <div className="flex-1 overflow-y-auto py-2">
           <div className="flex h-full items-center justify-center">
             <p className="text-sm text-muted">
-              No messages yet. Start the conversation!
+              {blocked ? "No messages yet." : "No messages yet. Start the conversation!"}
             </p>
           </div>
         </div>
@@ -408,19 +461,24 @@ export function ChatView() {
         </div>
       ) : (
         <>
-        {sealedNotice && (
-          <div
-            role="status"
-            className="flex items-center justify-center gap-2 border-t border-border px-4 py-2 text-muted"
-          >
-            <Lock size={14} />
-            <span className="text-xs">{sealedNotice}</span>
-          </div>
+        {composerNotice ? (
+          <ComposerNotice text={composerNotice} />
+        ) : (
+          slowModeEnd !== null && !editingMessage && <SlowModeNotice until={slowModeEnd} />
         )}
         <ChatInput
-          onSend={(content, mentions, attachments, emojiTags) => sendMessage(content, mentions, attachments, emojiTags)}
+          key={conversation}
+          conversation={conversation}
+          onSend={(...message) =>
+            sendMessage(...message).catch((err: unknown) => {
+              upload.restoreAttachments(upload.attachments);
+              setActionError(`Message not sent. It is back in the message box. ${reason(err)}`);
+              throw err;
+            })
+          }
           onCreatePoll={encrypted ? undefined : sendPoll}
           disabled={!canSend || sealedNotice !== null}
+          sendBlocked={slowModeEnd !== null || filesInTheWay}
           memberPubkeys={memberPubkeys}
           spaceId={activeSpaceId}
           attachments={upload.attachments}
@@ -434,9 +492,11 @@ export function ChatView() {
           isUploading={upload.isUploading}
           hasAttachments={upload.hasAttachments}
           editingMessage={editingMessage}
-          onEditSubmit={editMessage}
+          onEditSubmit={(event, text) =>
+            editMessage(event, text).catch((err: unknown) => setActionError(`Edit not saved. ${reason(err)}`))
+          }
           onEditCancel={() => setEditingMessage(null)}
-          canAttachFiles={canAttachFiles && !encrypted}
+          canAttachFiles={!filesBlocked}
           canEmbedLinks={canEmbedLinks}
         />
         </>

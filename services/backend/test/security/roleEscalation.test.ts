@@ -26,7 +26,7 @@ import { LUNA, MARCUS, DECKARD, ZARA, JAYDEE, type TestUser } from "../helpers/t
 import { db } from "../../src/db/connection.js";
 import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
-import { spaceRoles } from "../../src/db/schema/permissions.js";
+import { spaceRoles, rolePermissions } from "../../src/db/schema/permissions.js";
 import { invites } from "../../src/db/schema/invites.js";
 import { onboardingAnswerMappings, onboardingAnswers, onboardingQuestions } from "../../src/db/schema/onboarding.js";
 import { permissionService } from "../../src/services/permissionService.js";
@@ -308,8 +308,14 @@ describe("permission checks are scoped to the space's own roles", () => {
     expect(await roleRowsFor(VICTIM, MARCUS.pubkey)).toHaveLength(1);
 
     expect(await allowed(VICTIM, MARCUS.pubkey, "MANAGE_SPACE")).toBe(false);
-    expect(await allowed(VICTIM, MARCUS.pubkey, "SEND_MESSAGES")).toBe(false);
-    expect(await roleService.getEffectivePermissions(VICTIM, MARCUS.pubkey)).toEqual([]);
+    // They are left with what a member who holds no role has: the default role's.
+    const memberRights = await db
+      .select({ permission: rolePermissions.permission })
+      .from(rolePermissions)
+      .where(eq(rolePermissions.roleId, (await defaultRole(VICTIM)).id));
+    expect((await roleService.getEffectivePermissions(VICTIM, MARCUS.pubkey)).sort()).toEqual(
+      memberRights.map((r) => r.permission).sort(),
+    );
     expect(await roleService.getMemberRoles(VICTIM, MARCUS.pubkey)).toEqual([]);
     const hierarchy = await permissionService.checkHierarchy(VICTIM, MARCUS.pubkey, LUNA.pubkey);
     expect(hierarchy.allowed).toBe(false);
@@ -404,6 +410,53 @@ describe("invite autoAssignRole", () => {
     expect(r2.statusCode).toBe(200);
     expect((await roleService.getMemberRoles(VICTIM, ZARA.pubkey)).map((r) => r.id)).toEqual([member.id]);
     expect(await allowed(VICTIM, ZARA.pubkey, "SEND_MESSAGES")).toBe(true);
+  });
+
+  it("a code that gives a role is listed only for whoever could give that role", async () => {
+    const { admin, mod, member } = await setupModerator();
+    const greeter = await server.inject({
+      method: "POST",
+      url: `/spaces/${VICTIM}/roles`,
+      headers: as(LUNA),
+      payload: { name: "Greeter", permissions: ["CREATE_INVITES", "MANAGE_INVITES"] },
+    });
+    expect(greeter.statusCode).toBe(200);
+    await addMember(VICTIM, MARCUS.pubkey, member.id);
+    await addMember(VICTIM, ZARA.pubkey, greeter.json().data.id);
+    await addMember(VICTIM, JAYDEE.pubkey, admin.id);
+    await db.insert(invites).values([
+      { code: "gives-admin", spaceId: VICTIM, createdBy: LUNA.pubkey, autoAssignRole: admin.id },
+      { code: "gives-mod", spaceId: VICTIM, createdBy: LUNA.pubkey, autoAssignRole: mod.id },
+      { code: "gives-member", spaceId: VICTIM, createdBy: LUNA.pubkey, autoAssignRole: member.id },
+      { code: "plain", spaceId: VICTIM, createdBy: LUNA.pubkey },
+      { code: "revoked", spaceId: VICTIM, createdBy: LUNA.pubkey, revoked: true },
+      { code: "marcus-own", spaceId: VICTIM, createdBy: MARCUS.pubkey },
+      { code: "zara-own", spaceId: VICTIM, createdBy: ZARA.pubkey, autoAssignRole: mod.id },
+    ]);
+
+    const listed = async (user: TestUser) => {
+      const res = await server.inject({ method: "GET", url: `/invites/space/${VICTIM}`, headers: as(user) });
+      expect(res.statusCode).toBe(200);
+      return (res.json().data as Array<{ code: string }>).map((i) => i.code).sort();
+    };
+    // Every member may create invites, and sees what they made themselves.
+    expect(await listed(MARCUS)).toEqual(["marcus-own"]);
+    // Whoever manages invites sees everyone's, short of a role above their own
+    // (their own invite stays theirs; it gives nothing when it is used).
+    expect(await listed(ZARA)).toEqual(["gives-member", "marcus-own", "plain", "zara-own"]);
+    // Only the creator mints admins, so no admin gets to read such a code.
+    expect(await listed(JAYDEE)).toEqual(["gives-member", "gives-mod", "marcus-own", "plain", "zara-own"]);
+    expect(await listed(LUNA)).toEqual(["gives-admin", "gives-member", "gives-mod", "marcus-own", "plain", "zara-own"]);
+  });
+
+  it("neither a member without an invite permission nor a stranger can list invites", async () => {
+    const { mod } = await setupModerator();
+    await db.insert(invites).values({ code: "gives-mod", spaceId: VICTIM, createdBy: LUNA.pubkey, autoAssignRole: mod.id });
+    // DECKARD's Mod role holds neither CREATE_INVITES nor MANAGE_INVITES.
+    for (const user of [DECKARD, MARCUS]) {
+      const res = await server.inject({ method: "GET", url: `/invites/space/${VICTIM}`, headers: as(user) });
+      expect(res.statusCode).toBe(403);
+    }
   });
 });
 

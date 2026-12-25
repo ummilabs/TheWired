@@ -3,6 +3,7 @@ import { useListenTogether } from "./useListenTogether";
 import { useAudioPlayer } from "@/features/music/useAudioPlayer";
 import { useAppSelector } from "@/store/hooks";
 import { useProfile } from "@/features/profile/useProfile";
+import { CoverImage } from "@/features/music/CoverImage";
 import { getTrackImage } from "@/features/music/trackImage";
 import { useResolvedArtist } from "@/features/music/useResolvedArtist";
 
@@ -36,7 +37,7 @@ export function NowPlayingStrip({ onExpand }: NowPlayingStripProps) {
     >
       {/* Album art */}
       {imageUrl ? (
-        <img
+        <CoverImage
           src={imageUrl}
           alt={currentTrack.title}
           className="h-6 w-6 rounded object-cover shrink-0"

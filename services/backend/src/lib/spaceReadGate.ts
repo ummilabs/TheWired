@@ -5,6 +5,7 @@ import { spaces } from "../db/schema/spaces.js";
 import { spaceMembers } from "../db/schema/members.js";
 import { config } from "../config.js";
 import { isPlatformAdmin } from "./authz.js";
+import { notBanned } from "../services/spaceStanding.js";
 
 /**
  * Read gate for space-scoped data (roster, roles, channels, feed sources,
@@ -27,7 +28,7 @@ export async function canReadSpace(spaceId: string, pubkey: string | undefined):
   const [member] = await db
     .select({ pubkey: spaceMembers.pubkey })
     .from(spaceMembers)
-    .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey)))
+    .where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.pubkey, pubkey), notBanned(spaceId, pubkey)))
     .limit(1);
   return !!member;
 }

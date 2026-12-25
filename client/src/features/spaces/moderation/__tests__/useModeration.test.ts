@@ -23,12 +23,19 @@ vi.mock("@/lib/api/roles", () => ({
   fetchAllMemberRoles: vi.fn().mockResolvedValue([]),
 }));
 
-const mockSignAndPublish = vi.fn().mockResolvedValue({});
-vi.mock("@/lib/nostr/publish", () => ({
-  signAndPublish: (...a: unknown[]) => mockSignAndPublish(...a),
+const mockPublishToHost = vi.fn();
+vi.mock("../../publishToHost", () => ({
+  publishToHost: (...a: unknown[]) => mockPublishToHost(...a),
+}));
+const mockReconcileKeys = vi.fn();
+vi.mock("../../e2ee/keyReconcile", () => ({
+  reconcileSpaceKeys: (...a: unknown[]) => mockReconcileKeys(...a),
 }));
 
+vi.mock("@/lib/nostr/groupSubscriptions", () => ({ switchSpaceChannel: vi.fn() }));
+
 import * as moderationApi from "@/lib/api/moderation";
+import { switchSpaceChannel } from "@/lib/nostr/groupSubscriptions";
 import { useModeration } from "../useModeration";
 import { login } from "@/store/slices/identitySlice";
 import { _resetInFlight } from "@/store/thunks/spaceMembers";
@@ -104,6 +111,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -149,6 +157,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -169,6 +178,33 @@ describe("useModeration kick/ban dual-write", () => {
     expect(state.spaces.list[0].memberPubkeys).toEqual(["pk-admin"]);
     expect(state.spaceConfig.members["space-1"].map((m) => m.pubkey)).toEqual(["pk-admin"]);
     expect(state.spaceConfig.bans["space-1"]).toHaveLength(1);
+  });
+
+  // The list is filtered here before the server's copy comes back unchanged, so
+  // nothing later would notice that the open feed still asks for the old one.
+  it("banMember has the open feed ask again, without them", async () => {
+    const notes = { id: "c-notes", spaceId: "space-1", type: "notes", label: "wall", position: 0 };
+    const store = createTestStore({
+      spaces: {
+        list: [makeSpace({ memberPubkeys: ["pk-admin", "pk-victim"] })],
+        activeSpaceId: "space-1",
+        activeChannelId: "space-1:c-notes",
+        subscriptions: {},
+        channels: { "space-1": [notes] as never },
+        channelsLoading: {},
+        categories: {},
+        layoutRevision: {},
+        layoutSupported: {},
+        pendingInvites: [],
+      },
+    });
+    const { result } = renderHook(() => useModeration("space-1", false), { wrapper: wrapper(store) });
+    await act(async () => {
+      await result.current.banMember("pk-victim", "spam");
+    });
+    expect(vi.mocked(switchSpaceChannel).mock.calls.map(([space, ...rest]) => [space.memberPubkeys, ...rest])).toEqual([
+      [["pk-admin"], "notes", "c-notes"],
+    ]);
   });
 
   it("kickMember persists the filtered roster to IndexedDB (write-through)", async () => {
@@ -195,6 +231,7 @@ describe("useModeration kick/ban dual-write", () => {
         },
         overrides: {},
         myPermissions: {},
+        myAdmin: {},
         myChannelOverrides: {},
         bans: {},
         mutes: {},
@@ -220,38 +257,56 @@ describe("useModeration kick/ban dual-write", () => {
     expect(persisted?.map((m) => m.pubkey)).toEqual(["pk-admin"]);
   });
 
-  // PROBE #40 — a nip29-native admin's Kick must publish a relay-enforced
-  // kind:9001 (not silently no-op / not call the backend API).
-  it("PROBE #40 — native kick publishes a kind:9001 remove-user, not a backend call", async () => {
-    const store = createTestStore({
-      spaces: {
-        list: [makeSpace({
-          memberPubkeys: ["pk-admin", "pk-victim"],
-          spaceType: "nip29-native",
-          groupRef: { host: "wss://relay.test.com", groupId: "space-1" } as any,
-        })],
-        activeSpaceId: null, activeChannelId: null, subscriptions: {},
-        channels: {}, categories: {}, layoutRevision: {}, layoutSupported: {}, channelsLoading: {}, pendingInvites: [],
-      },
-      spaceConfig: {
-        roles: {}, members: { "space-1": [makeMember({ pubkey: "pk-admin" }), makeMember({ pubkey: "pk-victim" })] },
-        overrides: {}, myPermissions: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
-      },
+  describe("in a nip29-native space (#40)", () => {
+    const ENCRYPTED = `e2e1-${"0".repeat(32)}`;
+
+    function nativeSpace(id: string) {
+      const store = createTestStore({
+        spaces: {
+          list: [makeSpace({
+            id,
+            memberPubkeys: ["pk-admin", "pk-victim"],
+            spaceType: "nip29-native",
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            groupRef: { host: "wss://relay.test.com", groupId: id } as any,
+          })],
+          activeSpaceId: null, activeChannelId: null, subscriptions: {},
+          channels: {}, categories: {}, layoutRevision: {}, layoutSupported: {}, channelsLoading: {}, pendingInvites: [],
+        },
+        spaceConfig: {
+          roles: {}, members: { [id]: [makeMember({ pubkey: "pk-admin" }), makeMember({ pubkey: "pk-victim" })] },
+          overrides: {}, myPermissions: {}, myAdmin: {}, myChannelOverrides: {}, bans: {}, mutes: {}, onboardingPending: {}, loading: {},
+        },
+      });
+      store.dispatch(login({ pubkey: "pk-admin", signerType: "nip07" }));
+      const { result } = renderHook(() => useModeration(id, false), { wrapper: wrapper(store) });
+      return { store, kick: () => act(() => result.current.kickMember("pk-victim")) };
+    }
+
+    it("kicks with a kind:9001 the space's relay accepts, not a backend call", async () => {
+      mockPublishToHost.mockResolvedValue({});
+      const { store, kick } = nativeSpace(ENCRYPTED);
+      await kick();
+
+      expect(mockKick).not.toHaveBeenCalled();
+      expect(mockPublishToHost).toHaveBeenCalledTimes(1);
+      const [unsigned, space] = mockPublishToHost.mock.calls[0];
+      expect(unsigned.kind).toBe(9001);
+      expect(unsigned.tags).toEqual([["h", ENCRYPTED], ["p", "pk-victim"]]);
+      expect(space.id).toBe(ENCRYPTED);
+      expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["pk-admin"]);
+      await vi.waitFor(() => expect(mockReconcileKeys).toHaveBeenCalledWith(ENCRYPTED, { exclude: ["pk-victim"] }));
     });
-    store.dispatch(login({ pubkey: "pk-admin", signerType: "nip07" }));
 
-    const { result } = renderHook(() => useModeration("space-1", false), { wrapper: wrapper(store) });
+    it("changes nothing when that relay refuses: members and keys stay as they are", async () => {
+      mockPublishToHost.mockRejectedValue(new Error("The space's relay refused: no"));
+      const { store, kick } = nativeSpace(ENCRYPTED);
+      await expect(kick()).rejects.toThrow("The space's relay refused: no");
 
-    await act(async () => { await result.current.kickMember("pk-victim"); });
-
-    // backend API NOT called; a 9001 with h + p tags WAS published
-    expect(mockKick).not.toHaveBeenCalled();
-    expect(mockSignAndPublish).toHaveBeenCalledTimes(1);
-    const [unsigned] = mockSignAndPublish.mock.calls[0];
-    expect(unsigned.kind).toBe(9001);
-    expect(unsigned.tags).toContainEqual(["h", "space-1"]);
-    expect(unsigned.tags).toContainEqual(["p", "pk-victim"]);
-    // optimistic local removal still applied
-    expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["pk-admin"]);
+      expect(store.getState().spaces.list[0].memberPubkeys).toEqual(["pk-admin", "pk-victim"]);
+      expect(store.getState().spaceConfig.members[ENCRYPTED]).toHaveLength(2);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(mockReconcileKeys).not.toHaveBeenCalled();
+    });
   });
 });

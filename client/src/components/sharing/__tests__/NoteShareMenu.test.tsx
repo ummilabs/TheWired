@@ -4,7 +4,7 @@
  * carries a ws:// dev relay.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { nip19 } from "nostr-tools";
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { NoteShareMenu } from "../NoteShareMenu";
@@ -92,6 +92,17 @@ describe("NoteShareMenu", () => {
     expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, kind: 1068 });
   });
 
+  it("copies the nostr: ref for a note posted in a space, with the space's relay", () => {
+    openMenu({ event: event({ tags: [["h", "space-1"]] }), relays: ["ws://192.168.1.4:7787"] });
+    expect(screen.queryByText("Copy note ID")).toBeNull();
+    fireEvent.click(screen.getByText("Copy link"));
+    const decoded = decodeLast("nostr:");
+    expect(decoded.type === "nevent" && decoded.data).toMatchObject({
+      id: ID,
+      relays: ["ws://192.168.1.4:7787", PUBLIC_RELAY_HINT],
+    });
+  });
+
   it("keeps a space's host relay in the note id even when it isn't public", () => {
     openMenu({ relays: ["ws://192.168.1.4:7787"] });
     fireEvent.click(screen.getByText("Copy note ID"));
@@ -104,5 +115,19 @@ describe("NoteShareMenu", () => {
     fireEvent.click(screen.getByText("Copy note ID"));
     const decoded = decodeLast("nostr:");
     expect(decoded.type === "nevent" && decoded.data).toMatchObject({ id: ID, relays: [PUBLIC_RELAY_HINT] });
+  });
+
+  it.each([
+    ["Forward to DM", "Forward to"],
+    ["Share to a space", "Share to Space"],
+  ])("%s brings its dialog, which loads then, and Escape ends the whole thing", async (item, title) => {
+    const onClose = vi.fn();
+    openMenu({ onClose });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByText(item));
+    expect(await screen.findByRole("dialog", { name: title })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onClose).toHaveBeenCalled();
   });
 });

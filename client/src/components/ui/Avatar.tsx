@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { User } from "lucide-react";
 
@@ -25,11 +26,14 @@ const iconSizes = {
 };
 
 export function Avatar({ src, alt, size = "md", className }: AvatarProps) {
-  if (src) {
+  // The picture that didn't load: a different one is still tried.
+  const [failed, setFailed] = useState<string>();
+  if (src && src !== failed) {
     return (
       <img
         src={src}
         alt={alt ?? "avatar"}
+        onError={() => setFailed(src)}
         className={cn(
           "rounded-full object-cover ring-1 ring-border",
           sizeStyles[size],

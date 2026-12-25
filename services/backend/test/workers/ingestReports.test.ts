@@ -11,12 +11,14 @@ import { eq, sql } from "drizzle-orm";
 import { finalizeEvent } from "nostr-tools";
 import { LUNA, MARCUS, SAGE, JAYDEE, ZARA } from "../helpers/testUsers.js";
 import { deleteRelayEventsByPubkey, insertRelayEvent, resetRelayModeration } from "../helpers/relayEvents.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { reports, accountDeletions } from "../../src/db/schema/reports.js";
 import { nip05Identities } from "../../src/db/schema/nip05.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
 import { config } from "../../src/config.js";
 import { reportService, FOREIGN_RESOLUTION, REPORTER_LIMIT_RESOLUTION, SYSTEM_ACTOR } from "../../src/services/reportService.js";
+import { suspendPubkey } from "../../src/services/platformModeration.js";
 import { getMeilisearchClient } from "../../src/lib/meilisearch.js";
 import { authorBlocked, planIngest, processEvent, type IngestContext } from "../../src/workers/ingestHandlers.js";
 import { accountDeletionService } from "../../src/services/accountDeletionService.js";
@@ -128,8 +130,9 @@ describe("foreign reports", () => {
     );
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     mutableConfig.adminPubkeys = [SAGE.pubkey];
+    await givePhone(SAGE.pubkey);
   });
   // relay.events is not truncated by the harness: content another file, or
   // the previous test, gave the outsiders must not shape this footprint.
@@ -184,13 +187,54 @@ describe("foreign reports", () => {
     });
   });
 
-  it("keeps a user report about an account that has published here, even when the reporter has not", async () => {
-    const reaction = finalizeEvent({ kind: 7, created_at: Math.floor(Date.now() / 1000), tags: [["e", unique()]], content: "+" }, ZARA.secretKey);
-    await insertRelayEvent(reaction);
+  it("keeps a user report about an account that has posted here, even when the reporter has not", async () => {
+    const post = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: "hi" }, ZARA.secretKey);
+    await insertRelayEvent(post);
     const ev = outsideReport("", { tags: [["p", OUTSIDE_TARGET, "spam"]] });
     await processEvent(ev, own);
     const [row] = await db.select().from(reports);
     expect(row).toMatchObject({ targetType: "user", status: "open", triage: { origin: "local", signals: ["target_content_here"] } });
+  });
+
+  // What the open queue in production was mostly made of: an account another
+  // client left a profile, lists or presence of, and not one post.
+  it("closes a report about an account whose only trace here is what every client leaves behind", async () => {
+    const at = Math.floor(Date.now() / 1000);
+    for (const [kind, tags, content] of [
+      [0, [], JSON.stringify({ name: "someone" })],
+      [3, [["p", unique()]], ""],
+      [7, [["e", unique()]], "+"],
+      [10002, [["r", "wss://nos.lol"]], ""],
+      [30078, [["d", "nym-presence"]], "{}"],
+    ] as Array<[number, string[][], string]>) {
+      await insertRelayEvent(finalizeEvent({ kind, created_at: at, tags, content }, ZARA.secretKey));
+    }
+    await processEvent(outsideReport(unique()), own);
+    const [row] = await db.select().from(reports);
+    expect(row).toMatchObject({ status: "dismissed", resolution: FOREIGN_RESOLUTION });
+    expect(await db.select().from(notificationQueue)).toHaveLength(0);
+  });
+
+  it("answers a report about an account that is already suspended, unless its post is still up", async () => {
+    // A user of ours reports it, so it is not foreign.
+    await db.insert(nip05Identities).values({ username: "jaydee", pubkey: JAYDEE.pubkey });
+    await suspendPubkey(OUTSIDE_TARGET, { actor: "cli:test" });
+    const ev = outsideReport(unique());
+    await processEvent(ev, own);
+    await processEvent(ev, own);
+    let rows = await db.select().from(reports);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      status: "actioned", resolution: "already_suspended", resolvedBy: SYSTEM_ACTOR, triage: { origin: "local" },
+    });
+    expect(rows[0].resolvedAt).not.toBeNull();
+    expect(await db.select().from(notificationQueue)).toHaveLength(0);
+
+    const post = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: "still up" }, ZARA.secretKey);
+    await insertRelayEvent(post);
+    await processEvent(outsideReport(post.id), own);
+    rows = (await db.select().from(reports)).filter((r) => r.targetEventId === post.id);
+    expect(rows).toMatchObject([{ status: "open", resolution: null }]);
   });
 
   it("keeps a report whose target is an app user, whatever the reporter is", async () => {
@@ -275,7 +319,7 @@ describe("foreign reports", () => {
       await db.update(reports).set({ status: "actioned", resolution: "remove_event" }).where(eq(reports.id, actioned.id));
 
       const dry = await reportService.triageOpenForeign({ apply: false, actor: "cli:test" });
-      expect(dry).toEqual({ checked: 3, foreign: expect.arrayContaining([foreign1.id, foreign2.id]), closed: 0 });
+      expect(dry).toEqual({ checked: 3, foreign: expect.arrayContaining([foreign1.id, foreign2.id]), answered: [], closed: 0 });
       expect(dry.foreign).toHaveLength(2);
       expect((await db.select().from(reports).where(eq(reports.status, "open"))).length).toBe(4);
 
@@ -294,7 +338,26 @@ describe("foreign reports", () => {
       expect(stillActioned).toMatchObject({ status: "actioned", resolution: "remove_event" });
 
       // Idempotent.
-      expect(await reportService.triageOpenForeign({ apply: true, actor: "cli:test" })).toEqual({ checked: 1, foreign: [], closed: 0 });
+      expect(await reportService.triageOpenForeign({ apply: true, actor: "cli:test" })).toEqual({ checked: 1, foreign: [], answered: [], closed: 0 });
+    });
+
+    it("also closes what a suspension has answered since", async () => {
+      await db.insert(nip05Identities).values({ username: "marcus", pubkey: MARCUS.pubkey });
+      // Suspended on the host, before a suspension closed the other reports.
+      await db.execute(sql`INSERT INTO relay.suspended_pubkeys (pubkey, suspended_by) VALUES (${OUTSIDE_TARGET}, 'cli:old')`);
+      suspensionService.invalidate();
+      const report = await seedOpen(MARCUS.pubkey, OUTSIDE_TARGET, unique());
+      const post = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [], content: "still up" }, ZARA.secretKey);
+      await insertRelayEvent(post);
+      const stillUp = await seedOpen(MARCUS.pubkey, OUTSIDE_TARGET, post.id);
+
+      expect(await reportService.triageOpenForeign({ apply: false, actor: "cli:test" })).toEqual({
+        checked: 2, foreign: [], answered: [report.id], closed: 0,
+      });
+      expect((await reportService.triageOpenForeign({ apply: true, actor: "cli:test" })).closed).toBe(1);
+      const byId = new Map((await db.select().from(reports)).map((r) => [r.id, r]));
+      expect(byId.get(report.id)).toMatchObject({ status: "actioned", resolution: "already_suspended", resolvedBy: "cli:test" });
+      expect(byId.get(stillUp.id)).toMatchObject({ status: "open" });
     });
 
     it("does not overwrite a report a reviewer resolved while the backfill ran", async () => {
@@ -307,7 +370,7 @@ describe("foreign reports", () => {
           return { origin: "foreign", signals: [] };
         },
       });
-      expect(result).toEqual({ checked: 1, foreign: [row.id], closed: 0 });
+      expect(result).toEqual({ checked: 1, foreign: [row.id], answered: [], closed: 0 });
       const [after] = await db.select().from(reports).where(eq(reports.id, row.id));
       expect(after).toMatchObject({ status: "actioned", resolution: "escalate" });
     });
@@ -327,6 +390,7 @@ describe("per-reporter cap at ingest", () => {
 
   beforeEach(async () => {
     mutableConfig.adminPubkeys = [SAGE.pubkey];
+    await givePhone(SAGE.pubkey);
     await db.insert(nip05Identities).values({ username: "luna", pubkey: LUNA.pubkey });
     // The reported author has no content here (relay.events outlives app.*,
     // and other files seed MARCUS rows), or the report is classed as local.

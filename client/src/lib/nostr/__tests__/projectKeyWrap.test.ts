@@ -21,6 +21,8 @@ vi.mock("@/lib/nostr/secretStore", () => ({
 import { processIncomingEvent, resetEventPipelineCaches } from "../eventPipeline";
 import { store, resetAll } from "@/store";
 import { login, setMuteList } from "@/store/slices/identitySlice";
+import { setActivePubkey } from "@/lib/db/userStateStore";
+import { flushPendingSave, loadDMState } from "@/features/dm/dmPersistence";
 import { KIND_DM_PROJECT_KEY, buildProjectKeyDMContent } from "@/features/music/sharedKey/projectKeyDM";
 import { getProjectSigner, clearProjectKeySession } from "@/features/music/sharedKey/projectKeys";
 import { projectKeySlot } from "@/features/music/sharedKey/projectKeyStore";
@@ -72,6 +74,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setActivePubkey(null);
   store.dispatch(resetAll());
 });
 
@@ -137,6 +140,21 @@ describe("project key DM through the pipeline", () => {
     keychain.clear();
     resetEventPipelineCaches();
     clearProjectKeySession();
+    await deliverKey(buildProjectKeyDMContent(coord, sk), PARTNER, w);
+    expect(keychain.has(projectKeySlot(ME, pk))).toBe(true);
+  });
+
+  it("so is one that was processed before a restart", async () => {
+    setActivePubkey(ME);
+    const w = await deliverKey(buildProjectKeyDMContent(coord, sk));
+    flushPendingSave();
+    keychain.clear();
+    store.dispatch(resetAll());
+    resetEventPipelineCaches();
+    clearProjectKeySession();
+    store.dispatch(login({ pubkey: ME, signerType: "tauri_keystore" }));
+    await loadDMState();
+    expect(store.getState().dm.processedWrapIdSet[w.id]).toBe(true);
     await deliverKey(buildProjectKeyDMContent(coord, sk), PARTNER, w);
     expect(keychain.has(projectKeySlot(ME, pk))).toBe(true);
   });

@@ -10,6 +10,8 @@
  *   ["k", "<event kind>"]                         event targets
  *   ["wrap", <gift wrap id>]                      dm targets (no e tag)
  *   ["room", <roomId>] ["space", <spaceId>]       voice targets, if known
+ *   ["space", <spaceId>]                          event and user targets: the
+ *                                                 space it was seen in
  *   ["L", "app.soot.report"]        ["l", <category>, "app.soot.report"]
  *   ["L", "app.soot.report.target"] ["l", event|user|dm|voice, "app.soot.report.target"]
  *   content = the reporter's optional note (never the reported text)
@@ -45,6 +47,10 @@ export interface ReportInput {
   targetPubkey: string | null;
   targetKind: number | null;
   targetContext: ReportTargetContext | null;
+  /** The space an event or a person was reported in, by the reporter's word.
+   *  Not stored with the report: it only finds the space whose moderators get
+   *  a copy (services/spaceReportService.ts). */
+  seenInSpace?: string;
   category: ReportCategory;
   note: string | null;
   reportEventId: string | null;
@@ -125,7 +131,7 @@ export function normalizeTarget(
   raw: RawReportTarget,
 ): Pick<
   ReportInput,
-  "targetType" | "targetEventId" | "targetCoordinate" | "targetPubkey" | "targetKind" | "targetContext"
+  "targetType" | "targetEventId" | "targetCoordinate" | "targetPubkey" | "targetKind" | "targetContext" | "seenInSpace"
 > | null {
   const pubkey = isHex64(raw.pubkey) ? raw.pubkey : null;
   const eventId = isHex64(raw.eventId) ? raw.eventId : null;
@@ -136,6 +142,8 @@ export function normalizeTarget(
       ? raw.eventKind
       : null;
   if (kind === null && coord) kind = coord.kind;
+  const spaceId = contextId(raw.spaceId);
+  const seenInSpace = spaceId ? { seenInSpace: spaceId } : {};
 
   switch (raw.target) {
     case "event":
@@ -153,6 +161,7 @@ export function normalizeTarget(
         targetPubkey: pubkey ?? coord?.pubkey ?? null,
         targetKind: kind,
         targetContext: null,
+        ...seenInSpace,
       };
     }
     case "user":
@@ -164,6 +173,7 @@ export function normalizeTarget(
         targetPubkey: pubkey,
         targetKind: null,
         targetContext: null,
+        ...seenInSpace,
       };
     case "dm": {
       // A DM report can only name the wrap: the operator cannot open it, so
@@ -181,7 +191,6 @@ export function normalizeTarget(
     }
     case "voice": {
       const roomId = contextId(raw.roomId);
-      const spaceId = contextId(raw.spaceId);
       if (!pubkey && !roomId && !spaceId) return null;
       const context: ReportTargetContext = {};
       if (roomId) context.roomId = roomId;

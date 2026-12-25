@@ -12,11 +12,12 @@
  *
  * Harness TRUNCATEs app.* between tests. Needs Postgres `thewired_test`.
  */
-import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
 import { LUNA, MARCUS, DECKARD } from "../helpers/testUsers.js";
+import { givePhone } from "../helpers/pushTargets.js";
 import { db } from "../../src/db/connection.js";
 import { reports } from "../../src/db/schema/reports.js";
 import { notificationQueue } from "../../src/db/schema/notifications.js";
@@ -262,6 +263,9 @@ describe("POST /reports — per-reporter cap", () => {
 });
 
 describe("operator notification", () => {
+  // A push is only queued for an account with somewhere to send it.
+  beforeEach(() => givePhone(DECKARD.pubkey, MARCUS.pubkey));
+
   it("pushes every admin with only the report id + category, and posts the webhook", async () => {
     mutableConfig.adminPubkeys = [DECKARD.pubkey, MARCUS.pubkey];
     mutableConfig.reportWebhookUrl = "https://hooks.example.test/report";
@@ -290,7 +294,9 @@ describe("operator notification", () => {
       expect(q.type).toBe("report");
       expect(q.url).toBe(`soot://admin/reports/${report.id}`);
       expect(q.collapseKey).toBe("report");
-      expect(JSON.parse(q.data!)).toEqual({ reportId: report.id });
+      // Which signed-in account it is for: a phone can hold several, and only
+      // an admin one can open the report.
+      expect(JSON.parse(q.data!)).toEqual({ reportId: report.id, recipient: q.pubkey });
       // Expo/APNs read the payload: no reporter, no target, no note.
       const visible = `${q.title} ${q.body} ${q.data}`;
       expect(visible).not.toContain(LUNA.pubkey);
@@ -330,6 +336,28 @@ describe("operator notification", () => {
     expect(again.report.id).toBe(report.id);
     expect(await db.select().from(notificationQueue)).toHaveLength(2);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("says what was reported: a space is not a voice room, and a message is not a post", async () => {
+    mutableConfig.adminPubkeys = [DECKARD.pubkey];
+    const targets = [
+      [{ target: "voice", spaceId: "s1" }, "a space"],
+      [{ target: "voice", spaceId: "s1", roomId: "r1", pubkey: MARCUS.pubkey }, "a voice room"],
+      [{ target: "event", eventId: EVENT_ID, eventKind: 9, pubkey: MARCUS.pubkey }, "a message in a space"],
+      [{ target: "event", eventId: "e2".repeat(32), eventKind: 1, pubkey: MARCUS.pubkey }, "a post"],
+      [{ target: "dm", wrapId: "e3".repeat(32), pubkey: MARCUS.pubkey }, "a private message"],
+    ] as const;
+    const pushedFor = async (body: object, said: string) => {
+      const { id } = (await post(body)).json().data;
+      await vi.waitFor(async () => {
+        const [sent] = await db.select().from(notificationQueue).where(eq(notificationQueue.url, `soot://admin/reports/${id}`));
+        expect(sent?.body).toBe(said);
+      });
+    };
+    for (const [target, noun] of targets) {
+      await pushedFor({ ...target, category: "illegal" }, `violence or illegal content · ${noun}`);
+    }
+    await pushedFor({ target: "user", pubkey: MARCUS.pubkey, category: "other" }, "an account");
   });
 
   it("still pushes when the webhook fails, and skips the webhook when unset", async () => {
@@ -381,7 +409,9 @@ describe("operator notification", () => {
       attempts: 0,
       sentAt: null,
     }));
-    expect(collapseGroup(rows).body).toBe("3 new reports");
+    // The newest report whole, and the ones behind it counted on their own
+    // line — the same folding every other push gets (never a bare count).
+    expect(collapseGroup(rows)).toMatchObject({ title: "new report", body: "spam · a post\n+2 more" });
     expect(collapseGroup(rows).url).toBe("soot://admin/reports/id3");
   });
 
@@ -412,6 +442,34 @@ describe("operator notification", () => {
     expect(text).not.toContain(LUNA.pubkey);
     expect(text).not.toContain("private words");
     expect(text).not.toContain("hash");
+  });
+
+  it("webhook text keeps a reported address inside its code span", async () => {
+    const text = await webhookMessage({
+      id: "abc123",
+      source: "http",
+      reporterPubkey: null,
+      reporterIpHash: null,
+      targetType: "track",
+      targetEventId: null,
+      targetCoordinate: `31683:${LUNA.pubkey}:a\`b\r\n**bold** @everyone`,
+      targetPubkey: null,
+      targetKind: 31683,
+      targetContext: null,
+      category: "spam",
+      note: null,
+      reportEventId: null,
+      status: "open",
+      resolution: null,
+      resolutionNote: null,
+      resolvedBy: null,
+      createdAt: new Date(),
+      resolvedAt: null,
+      triage: null,
+    });
+    const lines = text.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[1]).toBe(`coordinate: \`31683:${LUNA.pubkey}:a?b??**bold** @everyone\``);
   });
 });
 

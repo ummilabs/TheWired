@@ -15,7 +15,11 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { buildTestServer, closeTestServer } from "../helpers/testServer.js";
-import { LUNA, MARCUS, JAYDEE } from "../helpers/testUsers.js";
+import { LUNA, MARCUS, JAYDEE, DECKARD, type TestUser } from "../helpers/testUsers.js";
+import { eq } from "drizzle-orm";
+import { db } from "../../src/db/connection.js";
+import { invites } from "../../src/db/schema/invites.js";
+import { memberRoles, spaceMembers } from "../../src/db/schema/members.js";
 
 let server: FastifyInstance;
 
@@ -73,6 +77,67 @@ describe("PROBE #57 — invite revoke authz", () => {
     });
     expect(ok.statusCode).toBe(200);
   });
+
+  it("someone else's invite takes MANAGE_INVITES; CREATE_INVITES covers your own", async () => {
+    await createSpace("inv-own", LUNA.pubkey);
+    const roles = (await server.inject({ method: "GET", url: "/spaces/inv-own/roles" })).json().data as Array<{ id: string; isAdmin: boolean; isDefault: boolean }>;
+    await db.insert(spaceMembers).values([JAYDEE, DECKARD].map((u) => ({ spaceId: "inv-own", pubkey: u.pubkey })));
+    await db.insert(memberRoles).values([
+      { spaceId: "inv-own", pubkey: JAYDEE.pubkey, roleId: roles.find((r) => r.isDefault)!.id },
+      { spaceId: "inv-own", pubkey: DECKARD.pubkey, roleId: roles.find((r) => r.isAdmin)!.id },
+    ]);
+    await db.insert(invites).values([
+      { code: "of-luna", spaceId: "inv-own", createdBy: LUNA.pubkey },
+      { code: "of-jaydee", spaceId: "inv-own", createdBy: JAYDEE.pubkey },
+      { code: "of-jaydee-2", spaceId: "inv-own", createdBy: JAYDEE.pubkey },
+    ]);
+    const revoke = async (user: TestUser, code: string) =>
+      (await server.inject({ method: "DELETE", url: `/invites/${code}`, headers: { "x-auth-pubkey": user.pubkey } })).statusCode;
+
+    expect(await revoke(JAYDEE, "of-luna")).toBe(403);
+    expect((await db.select().from(invites).where(eq(invites.code, "of-luna")))[0]?.revoked).toBe(false);
+    expect(await revoke(JAYDEE, "of-jaydee")).toBe(200);
+    expect(await revoke(DECKARD, "of-jaydee-2")).toBe(200);
+    expect(await revoke(DECKARD, "of-luna")).toBe(200);
+  });
+
+  it("MANAGE_INVITES alone shows and revokes everyone's; a member who made none sees none", async () => {
+    await createSpace("inv-manage", LUNA.pubkey);
+    const as = (user: TestUser) => ({ "x-auth-pubkey": user.pubkey });
+    const roles = (await server.inject({ url: "/spaces/inv-manage/roles" })).json().data as Array<{ id: string; isDefault: boolean }>;
+    const member = roles.find((r) => r.isDefault)!.id;
+    const keeper = await server.inject({
+      method: "POST",
+      url: "/spaces/inv-manage/roles",
+      headers: as(LUNA),
+      payload: { name: "Keeper", permissions: ["MANAGE_INVITES"] },
+    });
+    expect(keeper.statusCode).toBe(200);
+    await db.insert(spaceMembers).values([MARCUS, JAYDEE, DECKARD].map((u) => ({ spaceId: "inv-manage", pubkey: u.pubkey })));
+    await db.insert(memberRoles).values([
+      { spaceId: "inv-manage", pubkey: MARCUS.pubkey, roleId: member },
+      { spaceId: "inv-manage", pubkey: JAYDEE.pubkey, roleId: member },
+      { spaceId: "inv-manage", pubkey: DECKARD.pubkey, roleId: keeper.json().data.id },
+    ]);
+    await db.insert(invites).values([
+      { code: "by-luna", spaceId: "inv-manage", createdBy: LUNA.pubkey },
+      { code: "by-marcus", spaceId: "inv-manage", createdBy: MARCUS.pubkey },
+    ]);
+    const listed = async (user: TestUser) => {
+      const res = await server.inject({ url: "/invites/space/inv-manage", headers: as(user) });
+      expect(res.statusCode).toBe(200);
+      return (res.json().data as Array<{ code: string }>).map((i) => i.code).sort();
+    };
+
+    expect(await listed(JAYDEE)).toEqual([]);
+    expect(await listed(MARCUS)).toEqual(["by-marcus"]);
+    expect(await listed(DECKARD)).toEqual(["by-luna", "by-marcus"]);
+    for (const code of ["by-luna", "by-marcus"]) {
+      const res = await server.inject({ method: "DELETE", url: `/invites/${code}`, headers: as(DECKARD) });
+      expect(res.statusCode).toBe(200);
+    }
+    expect(await listed(DECKARD)).toEqual([]);
+  });
 });
 
 describe("PROBE #58 — analytics authz", () => {
@@ -98,11 +163,10 @@ describe("PROBE #58 — analytics authz", () => {
   });
 });
 
-describe("push routes authz — device tokens and suppression", () => {
+describe("push routes authz — device tokens", () => {
   const TOKEN = "ExponentPushToken[authzLuna]";
-  const WRAP = "a".repeat(64);
 
-  it("rejects anonymous callers on all three routes", async () => {
+  it("rejects anonymous callers on both routes", async () => {
     const reg = await server.inject({
       method: "POST",
       url: "/push/devices",
@@ -112,12 +176,9 @@ describe("push routes authz — device tokens and suppression", () => {
 
     const del = await server.inject({ method: "DELETE", url: "/push/devices", payload: { token: TOKEN } });
     expect(del.statusCode).toBe(401);
-
-    const sup = await server.inject({ method: "POST", url: "/push/suppress", payload: { eventIds: [WRAP] } });
-    expect(sup.statusCode).toBe(401);
   });
 
-  it("scopes deletion and suppression to the caller's own pubkey", async () => {
+  it("scopes deletion to the caller's own pubkey", async () => {
     const { pushService } = await import("../../src/services/pushService.js");
     await pushService.registerDevice({ pubkey: LUNA.pubkey, provider: "expo", token: TOKEN, platform: "ios" });
 
@@ -131,16 +192,6 @@ describe("push routes authz — device tokens and suppression", () => {
     expect(del.statusCode).toBe(200);
     expect(del.json().data.removed).toBe(false);
     expect(await pushService.devicesFor(LUNA.pubkey)).toHaveLength(1);
-
-    // /push/suppress is a deprecated no-op: authenticated 200, no state.
-    const sup = await server.inject({
-      method: "POST",
-      url: "/push/suppress",
-      headers: { "x-auth-pubkey": MARCUS.pubkey },
-      payload: { eventIds: [WRAP] },
-    });
-    expect(sup.statusCode).toBe(200);
-    expect(sup.json().data.deprecated).toBe(true);
   });
 });
 

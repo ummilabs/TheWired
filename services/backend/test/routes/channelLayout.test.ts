@@ -18,6 +18,7 @@ import { LUNA, MARCUS, ZARA, DECKARD, type TestUser } from "../helpers/testUsers
 import { db } from "../../src/db/connection.js";
 import { spaceChannels, spaceChannelCategories } from "../../src/db/schema/channels.js";
 import { spaceMembers, memberRoles } from "../../src/db/schema/members.js";
+import { spaces } from "../../src/db/schema/spaces.js";
 import { spaceRoles, rolePermissions, channelOverrides, categoryOverrides } from "../../src/db/schema/permissions.js";
 import { permissionService } from "../../src/services/permissionService.js";
 import { deriveCategoryId } from "../../src/services/channelLayoutService.js";
@@ -464,6 +465,47 @@ describe("legacy channel endpoints keep working", () => {
     expect((await createChannel(LUNA, { type: "chat", label: "#general" })).statusCode).toBe(409);
     // The one-per-space feed rule still holds.
     expect((await createChannel(LUNA, { type: "notes", label: "#more-notes" })).statusCode).toBe(400);
+  });
+
+  it("`temporary` is on the channel wherever an app reads it, and an edit or a move keeps it", async () => {
+    await createSpace(LUNA);
+    const { id } = (await createChannel(LUNA, { type: "voice", label: "#pop-up", temporary: true })).json().data;
+    const temporaryIn = (channels: Array<Channel & { temporary: boolean }>) =>
+      channels.filter((c) => c.temporary).map((c) => c.id);
+    const expectMarked = async (when: string) => {
+      const mine = await server.inject({ method: "GET", url: "/spaces/my-spaces", headers: as(LUNA) });
+      const answers = {
+        "channel list": await listChannels(),
+        layout: (await getLayout()).channels,
+        "my spaces": mine.json().data[0].channels,
+      };
+      for (const [name, channels] of Object.entries(answers)) {
+        expect(temporaryIn(channels as Array<Channel & { temporary: boolean }>), `${name} ${when}`).toEqual([id]);
+      }
+    };
+    await expectMarked("after creating");
+
+    await db.update(spaces).set({ listed: true }).where(eq(spaces.id, SPACE)); // open to join
+    const joined = await server.inject({ method: "POST", url: `/spaces/${SPACE}/members/me`, headers: as(MARCUS) });
+    expect(temporaryIn(joined.json().data.channels)).toEqual([id]);
+
+    // It is set once: no field of an edit reaches it.
+    const patched = await server.inject({
+      method: "PATCH",
+      url: `/spaces/${SPACE}/channels/${id}`,
+      headers: as(LUNA),
+      payload: { label: "#stage", temporary: false },
+    });
+    expect(patched.json().data).toMatchObject({ label: "#stage", temporary: true });
+    const moved = await putLayout(
+      LUNA,
+      await docFor({
+        uncategorized: ["#general", "#random", "#lounge", "#notes"],
+        categories: [{ name: "Events", labels: ["#stage"] }],
+      }),
+    );
+    expect(moved.statusCode).toBe(200);
+    await expectMarked("after an edit and a move");
   });
 
   it("PATCH categoryId moves to the end of the target group; null moves out", async () => {
