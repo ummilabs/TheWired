@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   /** What the upload of a file waits for, and how it fails. */
   hold: {} as Record<string, Promise<void>>,
   broken: new Set<string>(),
+  /** What sending the note itself waits for. */
+  holdNote: undefined as Promise<void> | undefined,
   deleted: [] as string[],
   deletion: null as Error | null,
 }));
@@ -40,6 +42,7 @@ vi.mock("@/features/music/trackFileParser", () => ({
 }));
 vi.mock("@/lib/nostr/publish", () => ({
   signAndPublish: async (event: UnsignedEvent) => {
+    if (event.kind === 1) await h.holdNote;
     h.sent.push(event);
     return { ...event, id: `event-${h.sent.length}`, sig: "" };
   },
@@ -95,6 +98,7 @@ beforeEach(() => {
   h.uploads = [];
   h.hold = {};
   h.broken.clear();
+  h.holdNote = undefined;
   h.deleted = [];
   h.deletion = null;
   resetRetainedStateForTests();
@@ -219,5 +223,29 @@ describe("a track that went out without its post", () => {
     expect(screen.queryByText(PUBLISHED)).toBeNull();
     await act(async () => finish());
     await waitFor(() => expect(h.sent.map((e) => e.kind)).toEqual([31683, 31683, 1]));
+  });
+
+  it.each([
+    ["the next track", "two.mp3", ["one.mp3", "two.mp3"]],
+    ["the post", null, ["one.mp3"]],
+  ])("is offered again when %s fails after the composer closed", async (_, held, files) => {
+    let fail = () => {};
+    const failure = new Promise<void>((_resolve, reject) => (fail = () => reject(new Error("no"))));
+    if (held) h.hold[held] = failure;
+    else h.holdNote = failure;
+    const first = openComposer();
+    attach(...files);
+    fireEvent.click(button("Post"));
+    await screen.findByText(PUBLISHED);
+    first.unmount();
+
+    // The page that the person went to has a composer of its own
+    const second = openComposer();
+    expect(screen.queryByText(PUBLISHED)).toBeNull();
+    await act(async () => fail());
+    h.holdNote = undefined;
+    second.unmount();
+    openComposer();
+    expect(quoted(await post("At last"))).toBe(addressOf(h.sent[0]));
   });
 });

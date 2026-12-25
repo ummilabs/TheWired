@@ -336,6 +336,7 @@ export function NoteComposer({
           }),
         );
       } catch (err) {
+        tracks.noteFailed();
         setError(
           musicRefs.length > 0
             ? `The ${musicRefs.length === 1 ? "track" : "tracks"} published, but the note didn't post — try again.`

@@ -54,15 +54,27 @@ export function useNoteTracks() {
   /** Live count, so several files added in one go respect the cap. */
   const countRef = useRef(0);
   countRef.current = Math.max(countRef.current, drafts.length + posted.length);
-  /** Set while tracks publish: that goes on, and ends in a note, without the composer. */
+  /** Set from the first track until the note is out, or something failed: that
+   *  goes on without the composer. */
   const busyRef = useRef(false);
-  useEffect(
-    () => () => {
-      const left = busyRef.current ? [] : postedRef.current;
-      retain(account, LEFT_OVER, left.length > 0 ? left : undefined);
-    },
-    [account],
-  );
+  const goneRef = useRef(false);
+  useEffect(() => {
+    goneRef.current = false;
+    // What was left is with this composer now.
+    retain(account, LEFT_OVER, undefined);
+    return () => {
+      goneRef.current = true;
+      if (!busyRef.current && postedRef.current.length > 0) retain(account, LEFT_OVER, postedRef.current);
+    };
+  }, [account]);
+
+  /** It ended without a note. When the composer isn't there to try again, the
+   *  next one has the tracks that are out. */
+  const noteFailed = useCallback(() => {
+    busyRef.current = false;
+    if (goneRef.current && postedRef.current.length > 0) retain(account, LEFT_OVER, postedRef.current);
+  }, [account]);
+
   /** Drafts whose title the user typed: a late metadata read never overwrites it. */
   const editedRef = useRef(new Set<string>());
 
@@ -111,8 +123,8 @@ export function useNoteTracks() {
   /** Start over. With `keepPosted`, the next post names what is out already. */
   const reset = useCallback((keepPosted = false) => {
     const kept = keepPosted ? postedRef.current : [];
-    // The note can go out after the composer went away.
-    if (!keepPosted) retain(account, LEFT_OVER, undefined);
+    postedRef.current = kept;
+    busyRef.current = false;
     countRef.current = kept.length;
     editedRef.current.clear();
     setDrafts([]);
@@ -120,7 +132,7 @@ export function useNoteTracks() {
     setInCatalog(false);
     setNotice(null);
     setProgress(null);
-  }, [account]);
+  }, []);
 
   /** The post goes without the published tracks. They stay published. */
   const leaveOutPosted = useCallback(() => {
@@ -144,20 +156,21 @@ export function useNoteTracks() {
           setProgress(queue.length === 1 ? "Publishing track…" : `Publishing ${i + 1} of ${queue.length}…`);
           try {
             out.push(await publishNoteTrack(draft, { ...opts, inCatalog }));
-            setPublished([...out]);
+            postedRef.current = [...out];
+            setPublished(postedRef.current);
             setDrafts((prev) => prev.filter((d) => d.id !== draft.id));
           } catch (err) {
+            noteFailed();
             const reason = err instanceof Error ? err.message : "Upload failed";
             throw new NoteTrackError(reason, draft.title.trim(), out.length);
           }
         }
         return out.map((t) => buildNaddrReference(t.addressableId, APP_RELAY));
       } finally {
-        busyRef.current = false;
         setProgress(null);
       }
     },
-    [inCatalog],
+    [inCatalog, noteFailed],
   );
 
   return {
@@ -175,6 +188,7 @@ export function useNoteTracks() {
     reset,
     leaveOutPosted,
     publishAll,
+    noteFailed,
   };
 }
 
