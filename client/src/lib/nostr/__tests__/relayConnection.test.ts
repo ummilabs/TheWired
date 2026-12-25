@@ -249,7 +249,54 @@ describe("RelayConnection", () => {
       conn.subscribe("sub-1", [{ kinds: [1] }]);
       latestWs().simulateMessage(["EOSE", "sub-1"]);
 
-      expect(eoseSpy).toHaveBeenCalledWith("sub-1", "wss://test.relay");
+      expect(eoseSpy).toHaveBeenCalledWith("sub-1", "wss://test.relay", []);
+    });
+
+    it("hands over everything the relay sent for the REQ, and nothing it sent for another", () => {
+      const onEOSE = vi.fn();
+      const conn = createConn();
+      conn.setCallbacks({ onEOSE });
+      conn.connect();
+      latestWs().simulateOpen();
+      conn.subscribe("sub-1", [{ kinds: [1] }]);
+      conn.subscribe("sub-2", [{ kinds: [1] }]);
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "a" }]);
+      latestWs().simulateMessage(["EVENT", "sub-2", { id: "b" }]);
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "c" }]);
+      latestWs().simulateMessage(["EOSE", "sub-1"]);
+
+      expect(onEOSE.mock.calls).toEqual([["sub-1", "wss://test.relay", [{ id: "a" }, { id: "c" }]]]);
+    });
+
+    it("an answer that was cut off by a dropped connection is not part of the next one", () => {
+      const onEOSE = vi.fn();
+      const conn = createConn();
+      conn.setCallbacks({ onEOSE });
+      conn.connect();
+      latestWs().simulateOpen();
+      conn.subscribe("sub-1", [{ kinds: [1] }]);
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "a" }]);
+      latestWs().simulateClose();
+      vi.advanceTimersByTime(RECONNECT_WAIT_MS);
+      latestWs().simulateOpen();
+      vi.advanceTimersByTime(RECONNECT_WAIT_MS); // the REQs go out again in batches
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "b" }]);
+      latestWs().simulateMessage(["EOSE", "sub-1"]);
+
+      expect(onEOSE.mock.calls).toEqual([["sub-1", "wss://test.relay", [{ id: "b" }]]]);
+    });
+
+    it("a relay that repeats its EOSE has not answered a second time", () => {
+      const onEOSE = vi.fn();
+      const conn = createConn();
+      conn.setCallbacks({ onEOSE });
+      conn.connect();
+      latestWs().simulateOpen();
+      conn.subscribe("sub-1", [{ kinds: [1] }]);
+      latestWs().simulateMessage(["EOSE", "sub-1"]);
+      latestWs().simulateMessage(["EOSE", "sub-1"]);
+
+      expect(onEOSE.mock.calls.map(([, , answer]) => answer)).toEqual([[], undefined]);
     });
   });
 
@@ -264,8 +311,22 @@ describe("RelayConnection", () => {
       const fakeEvent = { id: "abc", pubkey: "pk", kind: 1, content: "hi", tags: [], created_at: 1000, sig: "sig" };
       latestWs().simulateMessage(["EVENT", "sub-1", fakeEvent]);
 
-      expect(eventSpy).toHaveBeenCalledWith("sub-1", fakeEvent, "wss://test.relay");
+      expect(eventSpy).toHaveBeenCalledWith("sub-1", fakeEvent, "wss://test.relay", true);
       expect(conn.getEventCount()).toBe(1);
+    });
+
+    it("tells what was published since from what the relay had", () => {
+      const onEvent = vi.fn();
+      const conn = createConn();
+      conn.setCallbacks({ onEvent });
+      conn.connect();
+      latestWs().simulateOpen();
+      conn.subscribe("sub-1", [{ kinds: [1] }]);
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "old" }]);
+      latestWs().simulateMessage(["EOSE", "sub-1"]);
+      latestWs().simulateMessage(["EVENT", "sub-1", { id: "new" }]);
+
+      expect(onEvent.mock.calls.map(([, event, , live]) => [event.id, live])).toEqual([["old", false], ["new", true]]);
     });
   });
 

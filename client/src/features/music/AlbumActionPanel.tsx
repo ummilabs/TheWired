@@ -24,7 +24,6 @@ import { buildChatMessage } from "@/lib/nostr/eventBuilder";
 import { signAndPublish, publishExisting } from "@/lib/nostr/publish";
 import { relayManager } from "@/lib/nostr/relayManager";
 import { indexSpaceFeed } from "@/store/slices/eventsSlice";
-import { trackFeedTimestamp } from "@/store/slices/feedSlice";
 import { store } from "@/store";
 import { sendDM } from "@/features/dm/dmService";
 import type { UnsignedEvent } from "@/types/nostr";
@@ -224,9 +223,7 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
       );
       const contextId = `${space.id}:${channel.id}`;
       dispatch(indexSpaceFeed({ contextId, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId, createdAt: evt.created_at }));
       dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: evt.created_at }));
     } else {
       const naddr = buildNaddrReference(album.addressableId);
       if (channel.type === "chat") {
@@ -242,10 +239,8 @@ export function AlbumActionPanel({ album, open, onClose, onEdit }: AlbumActionPa
       const allModeMusic = allChannels.filter((c) => c.type === "music" && c.feedMode !== "curated");
       for (const musicCh of allModeMusic) {
         dispatch(indexSpaceFeed({ contextId: `${space.id}:${musicCh.id}`, eventId: album.eventId }));
-        dispatch(trackFeedTimestamp({ contextId: `${space.id}:${musicCh.id}`, createdAt: evt.created_at }));
       }
       dispatch(indexSpaceFeed({ contextId: `${space.id}:music`, eventId: album.eventId }));
-      dispatch(trackFeedTimestamp({ contextId: `${space.id}:music`, createdAt: evt.created_at }));
     }
     triggerSpaceShared();
   };

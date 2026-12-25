@@ -13,10 +13,7 @@ import {
 import { persistCurrentFeedPrefs } from "./feedPrefsPersistence";
 import type { MuteEntry } from "@/store/slices/identitySlice";
 import { setMuted } from "../mutes/setMuted";
-import {
-  switchFriendsFeedChannel,
-  refreshFriendsFeed,
-} from "@/lib/nostr/groupSubscriptions";
+import { switchFriendsFeedChannel } from "@/lib/nostr/groupSubscriptions";
 
 function SectionHeader({ title }: { title: string }) {
   return (
@@ -90,12 +87,9 @@ export function FeedPrefsPanel({ channelType }: { channelType: string }) {
     (on: boolean) => {
       dispatch(setShowReposts(on));
       persistCurrentFeedPrefs();
-      // Resubscribe the live notes sub with/without kind:6; backfill a full
-      // page when enabling so existing reposts show without a manual refresh.
-      if (channelType === "notes") {
-        switchFriendsFeedChannel("notes");
-        if (on) refreshFriendsFeed("notes", true);
-      }
+      // Ask with/without kind:6 from now on. The feed fills in the reposts of
+      // the part that is loaded.
+      if (channelType === "notes") switchFriendsFeedChannel("notes");
     },
     [dispatch, channelType],
   );

@@ -24,7 +24,6 @@ import {
   ImageIcon,
   BookOpen,
   Repeat2,
-  Loader2,
   Mic2,
   Music2,
   BrainCircuit,
@@ -47,6 +46,7 @@ import { PROFILE_RELAYS } from "../../lib/nostr/constants";
 import { ProfileNoteCard } from "./NoteCard";
 import { ArticleCard } from "../longform/ArticleCard";
 import { DraftsList } from "../longform/DraftsList";
+import { LoadMoreButton } from "../spaces/LoadMoreButton";
 import { AccountMenuItems, MENU_ITEM } from "./AccountMenuItems";
 import { MutedProfile } from "./MutedProfile";
 import { NoteComposer } from "./NoteComposer";
@@ -68,6 +68,7 @@ import { useProfileSettings } from "./useProfileSettings";
 import { readProfileView, writeProfileView } from "./profileFeedViewState";
 import type { ProfileTab } from "./profileSettings";
 import type { ProfileFeedItem } from "./useProfileNotes";
+import type { FeedMeta } from "../../store/slices/feedSlice";
 import type { LongFormArticle } from "../../types/media";
 import { createLogger, shortKey } from "../../lib/debug/logger";
 import { ItemBoundary } from "@/components/ui/ErrorBoundary";
@@ -695,8 +696,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
               eoseReceived={feed.eoseReceived}
               hasMore={feed.hasMoreNotes}
               onLoadMore={feed.loadMoreNotes}
-              fetchingMore={feed.fetchingMore}
-              onFetchOlder={feed.fetchOlderFromRelay}
+              meta={feed.notesMeta}
+              onFetchOlder={feed.fetchOlderNotes}
               emptyIcon={<FileText size={32} className="text-faint" />}
               emptyText="No notes yet"
               label="notes"
@@ -711,6 +712,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreReposts}
             onLoadMore={feed.loadMoreReposts}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             emptyIcon={<Repeat2 size={32} className="text-faint" />}
             emptyText="No reposts yet"
             label="reposts"
@@ -724,6 +727,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreReplies}
             onLoadMore={feed.loadMoreReplies}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             showThreadContext
             emptyIcon={<MessageSquare size={32} className="text-faint" />}
             emptyText="No replies yet"
@@ -738,6 +743,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
             eoseReceived={feed.eoseReceived}
             hasMore={feed.hasMoreMedia}
             onLoadMore={feed.loadMoreMedia}
+            meta={feed.notesMeta}
+            onFetchOlder={feed.fetchOlderNotes}
             emptyIcon={<ImageIcon size={32} className="text-faint" />}
             emptyText="No media posts yet"
             label="media"
@@ -765,6 +772,8 @@ export function ProfilePage({ pubkey }: ProfilePageProps) {
               loading={!feed.articlesEose && feed.articles.length === 0}
               hasMore={feed.hasMoreArticles}
               onLoadMore={feed.loadMoreArticles}
+              meta={feed.articlesMeta}
+              onFetchOlder={feed.fetchOlderArticles}
               virtual={virtual}
             />
           </>
@@ -799,6 +808,24 @@ const INTRO_CARDS = 15;
 const feedItemKey = (item: ProfileFeedItem) => item.event.id;
 const articleKey = (article: LongFormArticle) => article.eventId;
 
+/** Older posts from the relays, once everything that is loaded shows. */
+interface OlderPosts {
+  meta?: FeedMeta;
+  onFetchOlder?: () => void;
+}
+
+function LoadOlder({ meta, onFetchOlder }: OlderPosts) {
+  if (!meta || meta.isRefreshing || !onFetchOlder) return null;
+  return (
+    <LoadMoreButton
+      isLoading={meta.isLoadingMore}
+      hasMore={meta.hasMore}
+      onLoadMore={onFetchOlder}
+      error={meta.loadMoreError}
+    />
+  );
+}
+
 /** Generic feed tab for Notes/Replies/Media with pagination */
 export function FeedTab({
   items,
@@ -807,7 +834,7 @@ export function FeedTab({
   showThreadContext,
   hasMore,
   onLoadMore,
-  fetchingMore,
+  meta,
   onFetchOlder,
   emptyIcon,
   emptyText,
@@ -820,13 +847,11 @@ export function FeedTab({
   showThreadContext?: boolean;
   hasMore?: boolean;
   onLoadMore?: () => void;
-  fetchingMore?: boolean;
-  onFetchOlder?: () => void;
   emptyIcon: React.ReactNode;
   emptyText: string;
   label?: string;
   virtual: FeedVirtualProps;
-}) {
+} & OlderPosts) {
   // Engagement follows the rendered range: each note is fetched once, in feed
   // order, the first time it comes into the window.
   const reportVisible = useEngagementRange(PROFILE_RELAYS, virtual.listKey);
@@ -878,6 +903,7 @@ export function FeedTab({
       <div className="flex flex-col items-center gap-3 py-12 text-center">
         {emptyIcon}
         <p className="text-sm text-muted">{emptyText}</p>
+        {meta?.hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
       </div>
     );
   }
@@ -900,24 +926,7 @@ export function FeedTab({
         onLoadMore={onLoadMore ? revealMore : undefined}
       />
 
-      {/* Fetching more from relay indicator */}
-      {fetchingMore && (
-        <div className="flex items-center justify-center gap-2 py-4 text-xs text-muted">
-          <Loader2 size={14} className="animate-spin" />
-          Loading older notes...
-        </div>
-      )}
-
-      {/* Fetch older from relay when all local items shown */}
-      {!hasMore && eoseReceived && items.length > 0 && onFetchOlder && (
-        <button
-          onClick={onFetchOlder}
-          disabled={fetchingMore}
-          className="mx-auto mt-2 rounded-lg bg-surface px-4 py-2 text-xs text-muted hover:bg-surface-hover hover:text-heading transition-colors disabled:opacity-50"
-        >
-          Load older notes
-        </button>
-      )}
+      {!hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
 
       {!eoseReceived && (
         <div className="flex justify-center py-4">
@@ -934,6 +943,8 @@ export function ReadsTab({
   loading,
   hasMore,
   onLoadMore,
+  meta,
+  onFetchOlder,
   virtual,
 }: {
   articles: LongFormArticle[];
@@ -941,7 +952,7 @@ export function ReadsTab({
   hasMore?: boolean;
   onLoadMore?: () => void;
   virtual: FeedVirtualProps;
-}) {
+} & OlderPosts) {
   const navigate = useNavigate();
 
   const renderArticle = useCallback(
@@ -975,24 +986,28 @@ export function ReadsTab({
       <div className="flex flex-col items-center gap-3 py-12 text-center">
         <BookOpen size={32} className="text-faint" />
         <p className="text-sm text-muted">No articles yet</p>
+        {meta?.hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
       </div>
     );
   }
 
   return (
-    <VirtualFeed
-      handleRef={virtual.feedRef}
-      items={articles}
-      itemKey={articleKey}
-      renderItem={renderArticle}
-      scrollParent={virtual.scrollParent}
-      listKey={virtual.listKey}
-      heightScope="profile-reads"
-      estimatedItemHeight={ARTICLE_HEIGHT_ESTIMATE}
-      gap={CARD_GAP}
-      initialAnchor={virtual.initialAnchor}
-      hasMore={hasMore}
-      onLoadMore={onLoadMore}
-    />
+    <>
+      <VirtualFeed
+        handleRef={virtual.feedRef}
+        items={articles}
+        itemKey={articleKey}
+        renderItem={renderArticle}
+        scrollParent={virtual.scrollParent}
+        listKey={virtual.listKey}
+        heightScope="profile-reads"
+        estimatedItemHeight={ARTICLE_HEIGHT_ESTIMATE}
+        gap={CARD_GAP}
+        initialAnchor={virtual.initialAnchor}
+        hasMore={hasMore}
+        onLoadMore={onLoadMore}
+      />
+      {!hasMore && <LoadOlder meta={meta} onFetchOlder={onFetchOlder} />}
+    </>
   );
 }

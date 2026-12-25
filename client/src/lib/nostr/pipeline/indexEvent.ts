@@ -10,7 +10,6 @@ import { parseTrackEvent, parsePrivateTrackEvent } from "../../../features/music
 import { parseAlbumEvent, parsePrivateAlbumEvent } from "../../../features/music/albumParser";
 import { parsePlaylistEvent } from "../../../features/music/playlistParser";
 import { parseAnnotationEvent } from "../../../features/music/annotationParser";
-import { trackFeedTimestamp } from "../../../store/slices/feedSlice";
 import { parseThreadRef, parseQuoteRef } from "../../../features/spaces/noteParser";
 import { parseVoteEvent } from "../../../features/polls/pollParser";
 import { forgetHeldProjectKey } from "../../../features/music/sharedKey/projectKeys";
@@ -77,7 +76,6 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
       // New-style: explicit channel tag → index per-channel
       const indexKey = `${hTag}:${channelTag}`;
       emit(indexChatMessage({ groupId: indexKey, eventId: event.id }));
-      emit(trackFeedTimestamp({ contextId: indexKey, createdAt: event.created_at }));
     } else {
       // Legacy: no channel tag → route to default chat channel if known
       const state = getState();
@@ -88,11 +86,9 @@ export function createEventIndexer(ctx: PipelineContext, batching: Batching, han
       if (defaultChat) {
         const indexKey = `${hTag}:${defaultChat.id}`;
         emit(indexChatMessage({ groupId: indexKey, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: indexKey, createdAt: event.created_at }));
       } else {
         // Channels not loaded yet — fall back to space-level indexing
         emit(indexChatMessage({ groupId: hTag, eventId: event.id }));
-        emit(trackFeedTimestamp({ contextId: hTag, createdAt: event.created_at }));
       }
     }
   }

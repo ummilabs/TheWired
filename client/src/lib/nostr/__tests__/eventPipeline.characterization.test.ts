@@ -487,7 +487,6 @@ describe("burst batching and flush", () => {
         "events/indexMusicTracks",
         "events/indexMusicAlbums",
         "events/indexSpaceFeeds",
-        "feed/trackFeedTimestamps",
       ]
     `);
   });
@@ -613,11 +612,9 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#1"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:ch1","eventId":"#1"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:ch1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#2"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1","eventId":"#2"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#3"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/addEvents ["event:#4"]",
@@ -639,7 +636,6 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#6"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:main","eventId":"#6"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:main","createdAt":1767225540}]",
       ]
     `);
   });
@@ -658,7 +654,6 @@ describe("indexEvent routing, kind by kind", () => {
         "dispatch events/addEvents ["event:#2"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexChatMessages [{"groupId":"space1:ch1","eventId":"#2"}]",
-        "dispatch feed/trackFeedTimestamps [{"contextId":"space1:ch1","createdAt":1767225540}]",
         "dispatch events/addEvents ["event:#1"]",
         "dispatch relays/incrementCounts {"local":1}",
         "dispatch events/indexNotes [{"pubkey":"#b0b","eventId":"#1"}]",
