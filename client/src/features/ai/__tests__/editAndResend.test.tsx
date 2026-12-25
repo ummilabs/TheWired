@@ -5,6 +5,10 @@ import userEvent from "@testing-library/user-event";
 import type { AIMessage, PendingWrite, PendingWriteStatus } from "@/types/ai";
 
 vi.mock("../engine/streamRunner", () => ({ runTurn: vi.fn(async () => {}), stopTurn: vi.fn() }));
+vi.mock("../engine/sendCheck", async (original) => ({
+  ...(await original<typeof import("../engine/sendCheck")>()),
+  clearToSend: vi.fn(),
+}));
 
 import { renderWithProviders } from "@/__tests__/helpers/renderWithProviders";
 import { resetRetainedStateForTests } from "@/hooks/useRetainedState";
@@ -15,14 +19,20 @@ import {
   addArtifact,
   addMessage,
   addPendingWrite,
+  evictConversationMessages,
+  failAssistantMessage,
   startAssistantMessage,
   endTurn,
+  removeProviderConfig,
   upsertConversation,
+  upsertProviderConfig,
 } from "@/store/slices/aiSlice";
 import { login } from "@/store/slices/identitySlice";
+import { AIComposer } from "../AIComposer";
 import { AIMessageBubble } from "../AIMessageBubble";
 import { buildSelectionContext } from "../context/aiContext";
-import { resendUserMessage } from "../conversationActions";
+import { hydrateConversation, regenerateLastTurn, resendUserMessage } from "../conversationActions";
+import { clearToSend } from "../engine/sendCheck";
 import { runTurn } from "../engine/streamRunner";
 
 const ME = "a".repeat(64);
@@ -83,11 +93,21 @@ async function draft(id: string, answer: string, status: PendingWriteStatus): Pr
   await putPendingWrite(write, ME);
 }
 
+const onDisk = async () => said(await getMessagesForConversation(chat));
+
+const PROBLEM = "The provider this chat uses is no longer set up.";
+/** The next check finds that the chat can't be answered. */
+const cannotBeAnswered = () => vi.mocked(clearToSend).mockResolvedValueOnce({ problem: PROBLEM });
+
 beforeEach(async () => {
   vi.mocked(runTurn).mockClear();
+  vi.mocked(clearToSend).mockReset().mockResolvedValue({ provider: {} as never });
   resetRetainedStateForTests();
   store.dispatch(resetAll());
   store.dispatch(login({ pubkey: ME, signerType: "nip07" }));
+  store.dispatch(
+    upsertProviderConfig({ id: "p", kind: "openai-compat", label: "Ollama", baseUrl: "http://localhost:11434/v1", keyRequired: false }),
+  );
   await conversation();
 });
 
@@ -100,7 +120,7 @@ describe("sending a message again with new words", () => {
 
     const now = ["user: first question", "assistant: first answer", "user: better question"];
     expect(said(inStore())).toEqual(now);
-    await waitFor(async () => expect(said(await getMessagesForConversation(chat))).toEqual(now));
+    await waitFor(async () => expect(await onDisk()).toEqual(now));
     expect(store.getState().ai.artifacts).toEqual({});
     expect(runTurn).toHaveBeenCalledExactlyOnceWith(chat);
   });
@@ -139,11 +159,62 @@ describe("sending a message again with new words", () => {
   });
 });
 
+describe("while the chat can't be answered", () => {
+  it.each([
+    ["sending a message again", () => resendUserMessage(message("q1"), "better question")],
+    ["asking for the last answer again", () => regenerateLastTurn(chat)],
+  ])("%s takes nothing away, and says why", async (_what, act) => {
+    await draft("open", "a2", "pending");
+    const before = said(inStore());
+    cannotBeAnswered();
+    expect(await act()).toBe(PROBLEM);
+    expect(said(inStore())).toEqual(before);
+    expect(await onDisk()).toEqual(before);
+    expect(store.getState().ai.pendingWriteIdsByConversation[chat]).toHaveLength(1);
+    expect(runTurn).not.toHaveBeenCalled();
+
+    // Once it can, it does.
+    expect(await act()).toBeNull();
+    expect(runTurn).toHaveBeenCalledExactlyOnceWith(chat);
+  });
+
+  it("nothing is taken away either when the chat was left during the check", async () => {
+    const before = said(inStore());
+    for (const act of [() => regenerateLastTurn(chat), () => resendUserMessage(message("q2"), "better question")]) {
+      // The check can wait for an answer from the person.
+      vi.mocked(clearToSend).mockImplementationOnce(async () => {
+        store.dispatch(evictConversationMessages(chat));
+        return { provider: {} as never };
+      });
+      expect(await act()).toEqual(expect.any(String));
+      expect(await onDisk()).toEqual(before);
+      expect(runTurn).not.toHaveBeenCalled();
+      await hydrateConversation(chat);
+    }
+  });
+
+  it("an answer without a word in it is no loss: the next one tells what is wrong", async () => {
+    store.dispatch(startAssistantMessage({ conversationId: chat, messageId: `${chat}-a3`, createdAt: 99 }));
+    store.dispatch(failAssistantMessage({ conversationId: chat, messageId: `${chat}-a3`, error: PROBLEM }));
+    store.dispatch(endTurn(chat));
+    cannotBeAnswered();
+    expect(await regenerateLastTurn(chat)).toBeNull();
+    expect(message("a3")).toBeUndefined();
+    expect(runTurn).toHaveBeenCalledOnce();
+  });
+});
+
 describe("the edit box on a message", () => {
   const show = (id: string) =>
-    renderWithProviders(<AIMessageBubble messageId={`${chat}-${id}`} conversationId={chat} isLast={false} />, {
-      store: store as never,
-    });
+    renderWithProviders(
+      <>
+        <AIMessageBubble messageId={`${chat}-${id}`} conversationId={chat} isLast={id === "a2"} />
+        <AIComposer conversationId={chat} />
+      </>,
+      { store: store as never },
+    );
+  const messageBox = () => screen.getByPlaceholderText("Ask anything…");
+  const SEND = { name: "Send" };
   const EDIT = { name: "Edit and send again" };
   const box = () => screen.queryByRole<HTMLTextAreaElement>("textbox", { name: "Edit your message" });
 
@@ -157,6 +228,48 @@ describe("the edit box on a message", () => {
     await user.keyboard(", please{Shift>}{Enter}{/Shift}now{Enter}");
     expect(said(lastOne())).toEqual(["user: second question, please\nnow"]);
     expect(runTurn).toHaveBeenCalledOnce();
+    // The box is gone; the next words go into the message box.
+    expect(messageBox()).toHaveFocus();
+  });
+
+  it("stays open with the words in it, and says why, when it could not be sent", async () => {
+    const user = userEvent.setup();
+    show("q2");
+    await user.click(screen.getByRole("button", EDIT));
+    await user.keyboard(", please");
+    cannotBeAnswered();
+    await user.click(screen.getByRole("button", SEND));
+    expect(await screen.findByRole("alert")).toHaveTextContent(PROBLEM);
+    expect(box()).toHaveValue("second question, please");
+    expect(box()).toHaveFocus();
+    expect(runTurn).not.toHaveBeenCalled();
+
+    await user.keyboard("{Enter}");
+    expect(said(lastOne())).toEqual(["user: second question, please"]);
+  });
+
+  it("cannot be sent without a provider, like the message box", async () => {
+    store.dispatch(removeProviderConfig("p"));
+    const user = userEvent.setup();
+    show("q2");
+    await user.click(screen.getByRole("button", EDIT));
+    expect(screen.getByRole("button", SEND)).toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(box()).not.toBeNull();
+    expect(clearToSend).not.toHaveBeenCalled();
+  });
+
+  it("is not needed to ask again: Regenerate says why it can't, and keeps the answer", async () => {
+    const user = userEvent.setup();
+    show("a2");
+    cannotBeAnswered();
+    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(PROBLEM);
+    expect(screen.getByText("second answer")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Regenerate" }));
+    expect(said(lastOne())).toEqual(["user: second question"]);
+    expect(messageBox()).toHaveFocus();
   });
 
   it("closes on Escape, changes nothing, and gives the focus back", async () => {
@@ -186,13 +299,13 @@ describe("the edit box on a message", () => {
     show("q1");
     await user.click(screen.getByRole("button", EDIT));
     store.dispatch(startAssistantMessage({ conversationId: chat, messageId: `${chat}-a3`, createdAt: 99 }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", SEND)).toBeDisabled());
     await user.type(box()!, "{Enter}");
     expect(box()).not.toBeNull();
     expect(runTurn).not.toHaveBeenCalled();
 
     store.dispatch(endTurn(chat));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole("button", SEND)).toBeEnabled());
   });
 
   it("is not offered on an answer", () => {

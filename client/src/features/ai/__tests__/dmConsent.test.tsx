@@ -57,6 +57,8 @@ import { setDefaultModelPref } from "../aiPrefsActions";
 import {
   createConversation,
   hydrateConversation,
+  regenerateLastTurn,
+  resendUserMessage,
   sendUserMessage,
   setConversationModelEverywhere,
 } from "../conversationActions";
@@ -232,6 +234,45 @@ describe("before direct messages go to a model on another computer", () => {
     expect(reads(chat).slice(-1)).toEqual(["fine"]);
   });
 
+  it("it asks before the last answer is asked for again, and keeps it after a no", async () => {
+    await signIn();
+    const chat = await answeredHere();
+    setConversationModelEverywhere(chat, "cloud", "big");
+
+    const refused = regenerateLastTurn(chat);
+    await answer("Cancel");
+    expect(await refused).toEqual(NOT_SENT);
+    expect(reads(chat)).toEqual(["Summarize", "fine"]);
+    expect(left()).toEqual([]);
+
+    const old = messages(chat)[1].id;
+    const allowed = regenerateLastTurn(chat);
+    await answer("Allow for this session");
+    expect(await allowed).toBeNull();
+    await finished();
+    expect(reads(chat)).toEqual(["Summarize", "fine"]);
+    expect(messages(chat)[1].id).not.toBe(old);
+    expect(left()).toHaveLength(1);
+  });
+
+  it("it asks before an edited question is sent, and keeps the chat as it was after a no", async () => {
+    await signIn();
+    const chat = await answeredHere();
+    setConversationModelEverywhere(chat, "cloud", "big");
+
+    const refused = resendUserMessage(messages(chat)[0], "Shorter");
+    await answer("Cancel");
+    expect(await refused).toEqual(NOT_SENT);
+    expect(reads(chat)).toEqual(["Summarize", "fine"]);
+    expect(left()).toEqual([]);
+
+    void resendUserMessage(messages(chat)[0], "Shorter");
+    await answer("Allow for this session");
+    await waitFor(() => expect(left()).toHaveLength(1));
+    await finished();
+    expect(reads(chat)).toEqual(["Shorter", "fine"]);
+  });
+
   it("it looks at each request of an answer: older messages can be loaded in between", async () => {
     await signIn();
     const chat = await answeredHere();
@@ -252,6 +293,19 @@ describe("before direct messages go to a model on another computer", () => {
     expect(net.sent.map((r) => r.host)).toEqual([OLLAMA_HOST, "openrouter.example"]);
     expect(left()).toEqual([]);
     expect(reads(chat).slice(-1)).toEqual([NOT_SENT]);
+  });
+
+  it("it does not ask when the edit takes them out of the chat", async () => {
+    await signIn();
+    const chat = chatWith("ollama", "llama3.2:latest");
+    await sendUserMessage(chat, "hello");
+    await sendUserMessage(chat, "Summarize", await click());
+    setConversationModelEverywhere(chat, "cloud", "big");
+    expect(await resendUserMessage(messages(chat)[0], "hi")).toBeNull();
+    await finished();
+    expect(reads(chat)).toEqual(["hi", "fine"]);
+    expect(question()).toBeNull();
+    expect(left()).toEqual([]);
   });
 
   it("another computer on the same network is another computer", async () => {
@@ -362,10 +416,14 @@ describe("the question itself", () => {
 
   it("ends with the account, as a no", async () => {
     const shell = await signIn();
+    const chat = await answeredHere();
+    setConversationModelEverywhere(chat, "cloud", "big");
+    const edited = resendUserMessage(messages(chat)[0], "Shorter");
     void sendUserMessage(chatWith("cloud", "big"), "Summarize", await click());
     await screen.findByTestId("dm-ai-consent");
     // Logging out and switching accounts take the shell away.
     shell.unmount();
+    expect(await edited).toEqual(NOT_SENT);
     await finished();
     expect(left()).toEqual([]);
 

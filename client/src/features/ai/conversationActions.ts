@@ -30,6 +30,7 @@ import {
 import { deletePendingWrite, loadPendingWritesForAccount } from "@/lib/db/aiPendingWriteStore";
 import type { AIContext, AIConversation, AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
+import { chatMessages, chatTarget, clearToSend } from "./engine/sendCheck";
 import { runTurn, stopTurn } from "./engine/streamRunner";
 import { syncArtifactsForMessage } from "./artifacts/artifactSync";
 
@@ -187,34 +188,60 @@ export async function deleteConversationEverywhere(id: string): Promise<void> {
   await dbDeleteConversation(id);
 }
 
-/** Drop the last assistant message and re-run the turn. */
-export async function regenerateLastTurn(conversationId: string): Promise<void> {
-  const state = store.getState();
-  const ids = state.ai.messagesByConversation[conversationId] ?? [];
-  if (ids.length === 0) return;
-  const lastId = ids[ids.length - 1];
-  const last = state.ai.messages.entities[lastId];
-  if (last?.role === "assistant") {
-    store.dispatch(removeMessage({ conversationId, messageId: lastId }));
-    void dbDeleteMessage(lastId);
+/**
+ * Why a question that carries these messages can't be answered now; null when it
+ * can. For actions that take something away before they send.
+ */
+async function whyNotAnswered(conversationId: string, messages: AIMessage[]): Promise<string | null> {
+  const chat = store.getState().ai.conversations.entities[conversationId];
+  const cleared = await clearToSend(chat ? chatTarget(chat) : null, messages);
+  if ("problem" in cleared) return cleared.problem;
+  // The check may have waited for the person. By now the chat can be closed or
+  // deleted, or an answer be on its way: it writes into the messages that would go.
+  const { ai } = store.getState();
+  if (!messages.every((m) => ai.messages.entities[m.id])) return "This chat is no longer open.";
+  if (ai.streamingByConversation[conversationId]) return "Wait until the answer is finished.";
+  return null;
+}
+
+/**
+ * Answer the last question once more. The old answer goes only when there can be
+ * a new one: if there can't, this resolves to the reason.
+ */
+export async function regenerateLastTurn(conversationId: string): Promise<string | null> {
+  const messages = chatMessages(conversationId);
+  const last = messages[messages.length - 1];
+  if (!last) return null;
+  if (last.role === "assistant") {
+    // One without any content is no loss, and the turn itself says what is wrong.
+    const problem = isJunkAssistantBubble(last) ? null : await whyNotAnswered(conversationId, messages);
+    if (problem) return problem;
+    store.dispatch(removeMessage({ conversationId, messageId: last.id }));
+    void dbDeleteMessage(last.id);
   }
-  await runTurn(conversationId);
+  void runTurn(conversationId);
+  return null;
 }
 
 /**
  * Send a message again with new words. The message and everything after it are
  * replaced, with the drafts that were proposed there. A draft that is out, or on
  * its way, stays listed: it cannot be taken back.
+ *
+ * Nothing goes before it is clear that there can be an answer: if there can't,
+ * this resolves to the reason.
  */
-export async function resendUserMessage(message: AIMessage, text: string): Promise<void> {
-  const { ai } = store.getState();
+export async function resendUserMessage(message: AIMessage, text: string): Promise<string | null> {
+  if (!text.trim()) return "Write something first.";
   const { conversationId } = message;
-  const ids = ai.messagesByConversation[conversationId] ?? [];
-  const from = ids.indexOf(message.id);
-  // A running turn still writes into the messages that would go.
-  if (from < 0 || !text.trim() || ai.streamingByConversation[conversationId]) return;
+  const messages = chatMessages(conversationId);
+  const before = messages.slice(0, messages.findIndex((m) => m.id === message.id));
+  const problem = await whyNotAnswered(conversationId, [...before, message]);
+  if (problem) return problem;
 
-  const replaced = ids.slice(from);
+  const { ai } = store.getState();
+  const ids = ai.messagesByConversation[conversationId] ?? [];
+  const replaced = ids.slice(ids.indexOf(message.id));
   for (const id of ai.pendingWriteIdsByConversation[conversationId] ?? []) {
     const { messageId, status } = ai.pendingWrites[id];
     if (!replaced.includes(messageId) || status === "publishing" || status === "done") continue;
@@ -225,7 +252,8 @@ export async function resendUserMessage(message: AIMessage, text: string): Promi
     store.dispatch(removeMessage({ conversationId, messageId }));
     void dbDeleteMessage(messageId);
   }
-  await sendUserMessage(conversationId, text, message.context);
+  void sendUserMessage(conversationId, text, message.context);
+  return null;
 }
 
 export async function renameConversationEverywhere(

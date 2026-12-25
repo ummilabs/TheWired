@@ -23,6 +23,7 @@ import { ArtifactChip } from "./artifacts/ArtifactChip";
 import { artifactId } from "./artifacts/artifactSync";
 import { parseArtifactSegments } from "./artifacts/parseArtifacts";
 import { AIPublishMenu } from "./publish/AIPublishMenu";
+import { focusComposer } from "./composerFocus";
 import { regenerateLastTurn } from "./conversationActions";
 import { ErrorBoundary } from "@/components/ui/ErrorBoundary";
 
@@ -222,31 +223,46 @@ function MessageFooter({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
+  // Why there can't be another answer now. This one stays.
+  const [problem, setProblem] = useState<string | null>(null);
+  const regenerate = async () => {
+    const reason = await regenerateLastTurn(conversationId);
+    setProblem(reason);
+    // The button went with the old answer.
+    if (!reason) focusComposer();
+  };
 
   return (
-    <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
-      <span className="tabular-nums" title="When this reply was generated">
-        {time}
-      </span>
-      <button
-        onClick={copy}
-        className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
-        title="Copy"
-      >
-        {copied ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
-      </button>
-      {isLast && (
+    <>
+      <div className="mt-1 flex items-center gap-1.5 px-1 text-[11px] text-muted opacity-60 transition-opacity group-hover:opacity-100">
+        <span className="tabular-nums" title="When this reply was generated">
+          {time}
+        </span>
         <button
-          onClick={() => void regenerateLastTurn(conversationId)}
+          onClick={copy}
           className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
-          title="Regenerate"
+          title="Copy"
         >
-          <RotateCcw size={12} />
+          {copied ? <Check size={12} className="text-green-400" /> : <Copy size={12} />}
         </button>
+        {isLast && (
+          <button
+            onClick={() => void regenerate()}
+            className="flex items-center gap-1 rounded p-0.5 transition-colors hover:text-heading"
+            title="Regenerate"
+          >
+            <RotateCcw size={12} />
+          </button>
+        )}
+        {text && <AIPublishMenu text={text} />}
+        {showStats && <TokenStats message={message} />}
+      </div>
+      {isLast && problem && (
+        <p role="alert" className="mt-1 px-1 text-xs text-red-400">
+          {problem}
+        </p>
       )}
-      {text && <AIPublishMenu text={text} />}
-      {showStats && <TokenStats message={message} />}
-    </div>
+    </>
   );
 }
 

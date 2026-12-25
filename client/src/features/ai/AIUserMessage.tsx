@@ -1,12 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Pencil } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { useAutoResize } from "@/hooks/useAutoResize";
 import { useRetainedState } from "@/hooks/useRetainedState";
 import { cn } from "@/lib/utils";
+import { useAppSelector } from "@/store/hooks";
 import type { AIMessage } from "@/types/ai";
 import { partsToText } from "./engine/buildEngineMessages";
 import { AIContextChip } from "./context/AIContextChip";
+import { focusComposer } from "./composerFocus";
 import { resendUserMessage } from "./conversationActions";
 
 /** A message the person wrote. They can change it and send it again, which
@@ -32,14 +34,28 @@ export function AIUserMessage({ message, turnInFlight }: { message: AIMessage; t
   }, [editing]);
   const change = (to: string | null) => {
     moveFocus.current = true;
+    setProblem(null);
     setDraft(to);
   };
 
-  const canSend = !turnInFlight && !!draft?.trim();
-  const send = () => {
+  const hasProviders = useAppSelector((s) => Object.keys(s.ai.providers).length > 0);
+  const [sending, setSending] = useState(false);
+  // Why it could not be sent. The box stays open then, with the words in it.
+  const [problem, setProblem] = useState<string | null>(null);
+  const canSend = hasProviders && !turnInFlight && !sending && !!draft?.trim();
+  const send = async () => {
     if (!canSend || draft === null) return;
+    setSending(true);
+    const reason = await resendUserMessage(message, draft);
+    setSending(false);
+    setProblem(reason);
+    if (reason) {
+      boxRef.current?.focus();
+      return;
+    }
     setDraft(null);
-    void resendUserMessage(message, draft);
+    // This row is gone now, and the focus was in it.
+    focusComposer();
   };
 
   return (
@@ -65,7 +81,7 @@ export function AIUserMessage({ message, turnInFlight }: { message: AIMessage; t
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    send();
+                    void send();
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     change(null);
@@ -74,12 +90,17 @@ export function AIUserMessage({ message, turnInFlight }: { message: AIMessage; t
                 rows={1}
                 className="block w-full resize-none bg-transparent text-body outline-none"
               />
+              {problem && (
+                <p role="alert" className="mt-2 text-xs text-red-400">
+                  {problem}
+                </p>
+              )}
               <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
                 <span className="mr-auto text-[11px] text-muted">Everything after this message is replaced.</span>
                 <Button size="sm" variant="ghost" onClick={() => change(null)}>
                   Cancel
                 </Button>
-                <Button size="sm" onClick={send} disabled={!canSend}>
+                <Button size="sm" onClick={() => void send()} disabled={!canSend}>
                   Send
                 </Button>
               </div>
