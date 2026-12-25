@@ -127,7 +127,7 @@ describe("NwcClient request/response (mock relay)", () => {
       result_type: "pay_invoice",
       result: { preimage, fees_paid: 1 },
     });
-    await expect(client.payInvoice(bolt11)).resolves.toBe(true);
+    await expect(client.payInvoice(bolt11)).resolves.toBe("proven");
   });
 
   it("returns a decrypted balance", async () => {

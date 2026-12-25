@@ -11,9 +11,9 @@ import { commentLimit, commentTooLong, resolveZapEndpoint } from "../../lib/ligh
 import { useWallet } from "./useWallet";
 import { resolveZapTarget } from "./zapTarget";
 import {
+  canDeny,
   canRetry,
   checkZap,
-  isBusy,
   retryZap,
   startZap,
   watchZap,
@@ -134,7 +134,7 @@ function ZapModalInner({
           <UnconfirmedZap
             payment={payment}
             now={now}
-            wallet={wallets[payment.walletId]?.label ?? "Your wallet"}
+            wallet={wallets[payment.open.walletId]?.label ?? "Your wallet"}
             onCheck={() => void checkZap(key)}
             onRetry={() => void retryZap(key)}
             onNotPaid={() => zapWasNotPaid(key)}
@@ -395,7 +395,8 @@ function ZapProgress({ payment }: { payment: ZapPayment }) {
 /**
  * The wallet was told to pay and what came of it is not known. Trying again is safe, since
  * it pays the same invoice. Another one can be paid when that has run out and the person
- * has said, after a look into their wallet, that it was not paid.
+ * has said, after a look into their wallet, that it was not paid. Of several wallets that
+ * may have paid it, one is asked about after the other.
  */
 function UnconfirmedZap({
   payment,
@@ -413,7 +414,7 @@ function UnconfirmedZap({
   onNotPaid: () => void;
 }) {
   const { checking } = payment;
-  const busy = isBusy(payment, now);
+  const deny = canDeny(payment, now);
   const retry = canRetry(payment, now);
   return (
     <div className="space-y-3">
@@ -422,30 +423,30 @@ function UnconfirmedZap({
           {wallet} has not confirmed this zap of {payment.amountSats.toLocaleString()} sats.
           It may still have gone through.
         </p>
-        <p className="mt-1 text-xs text-muted">{payment.reason}</p>
+        <p className="mt-1 text-xs text-muted">{payment.open.reason}</p>
       </div>
       <Button className="w-full gap-2" disabled={checking} onClick={onCheck}>
         <RefreshCw size={16} className={checking ? "animate-spin" : undefined} />
         {checking ? "Asking your wallet…" : "Check again"}
       </Button>
-      {!busy && (
-        <div className="flex gap-2">
-          {retry && (
-            <Button variant="secondary" className="flex-1" disabled={checking} onClick={onRetry}>
-              Try again
-            </Button>
-          )}
+      <div className="flex gap-2 empty:hidden">
+        {retry && (
+          <Button variant="secondary" className="flex-1" disabled={checking} onClick={onRetry}>
+            Try again
+          </Button>
+        )}
+        {deny && (
           <Button variant="secondary" className="flex-1" disabled={checking} onClick={onNotPaid}>
             It was not paid
           </Button>
-        </div>
-      )}
+        )}
+      </div>
       <p className="text-xs text-muted">
-        {busy
-          ? "Don't send it again yet. Your wallet can still pay it."
-          : retry
-            ? "Trying again pays the same invoice, and an invoice can't be paid twice."
-            : "Look in your wallet before you say so. If the zap did go through, sending it again pays twice."}
+        {retry
+          ? "Trying again pays the same invoice, and an invoice can't be paid twice."
+          : deny
+            ? "Look in your wallet before you say so. If the zap did go through, sending it again pays twice."
+            : "Don't send it again yet. Your wallet can still pay it."}
       </p>
     </div>
   );

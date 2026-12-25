@@ -30,6 +30,7 @@ import {
   reconnectWallet,
   removeWallet,
   resetWalletManager,
+  type Told,
 } from "../walletManager";
 
 const ALICE = "a".repeat(64);
@@ -247,11 +248,22 @@ describe("payments", () => {
     };
   }
 
-  async function pay(again = false) {
-    const paying = payInvoice("w1", bolt11, 21_000, again);
+  /** What is known of an earlier try. */
+  const before = (state: Told["state"], more?: Partial<Told>): Told => ({
+    walletId: "w1",
+    state,
+    reason: "before",
+    ...more,
+  });
+  const FAILED = { walletId: "w1", state: "failed", reason: "in its words", said: "failed" };
+  const SENT = { state: "paid", reason: "" };
+
+  async function pay(...told: Told[]) {
+    const paying = payInvoice("w1", bolt11, 21_000, told);
     await pass(3 * 60_000);
     return paying;
   }
+  const check = (last: Told) => checkPayment(last, bolt11);
   const lookups = () => wallet.requests.filter((r) => r.method === "lookup_invoice");
   /** What is known about whether the wallet is still sending. */
   const sending = (result: object) => (result as { sending?: boolean }).sending;
@@ -264,7 +276,7 @@ describe("payments", () => {
 
   it("the wallet proves it: paid, without a question", async () => {
     wallets(PAID, "silence");
-    expect(await pay()).toEqual({ state: "paid" });
+    expect(await pay()).toEqual(SENT);
     expect(lookups()).toHaveLength(0);
   });
 
@@ -293,18 +305,30 @@ describe("payments", () => {
   });
 
   describe("a result that proves nothing", () => {
-    it.each([
-      ["no preimage, as from cashu.me", {}],
-      ["an empty one, as from Zeus while it is still sending", { preimage: "" }],
+    const NOTHING: [string, object][] = [
+      ["an empty preimage, as from Zeus while it is still sending", { preimage: "" }],
       ["zeros", { preimage: ZEROS }],
       ["that of another payment", { preimage: makeInvoice().preimage }],
-    ])("(%s) is looked up", async (_name, result) => {
+    ];
+    const CLAIMED: [string, object] = ["no preimage, as from cashu.me", {}];
+
+    it.each([CLAIMED, ...NOTHING])("(%s) is looked up", async (_name, result) => {
       wallets({ result }, record("pending"));
-      expect(await pay()).toEqual({ state: "unknown", reason: STILL_SENDING, sending: true });
+      expect(await pay()).toMatchObject({ state: "unknown", reason: STILL_SENDING, sending: true });
       wallets({ result }, record("settled"));
-      expect(await pay()).toEqual({ state: "paid" });
+      expect(await pay()).toEqual(SENT);
+    });
+
+    it.each(NOTHING)("(%s) says nothing: the records do", async (_name, result) => {
+      wallets({ result }, NO_RECORD);
+      expect(await pay()).toMatchObject({ state: "unknown", said: undefined, sending: false });
       wallets({ result }, record("failed"));
       expect(await pay()).toMatchObject({ state: "failed" });
+    });
+
+    it("settles nothing when the records contradict it", async () => {
+      wallets({ result: {} }, record("failed"));
+      expect(await pay()).toMatchObject({ state: "unknown", said: "paid" });
     });
 
     it.each([
@@ -315,7 +339,7 @@ describe("payments", () => {
       ["has a record of another payment", { result: { type: "outgoing", invoice: makeInvoice().bolt11 } } as Answer],
     ])("stands when the wallet %s: paid", async (_name, lookup) => {
       wallets({ result: {} }, lookup);
-      expect(await pay()).toEqual({ state: "paid" });
+      expect(await pay()).toEqual(SENT);
     });
 
     it.each([
@@ -330,9 +354,9 @@ describe("payments", () => {
   });
 
   it.each([
-    ["it is paid", record("settled"), { state: "paid" }],
-    ["it failed", record("failed"), { state: "failed", reason: "in its words" }],
-    ["there is no record of it", NO_RECORD, { state: "failed", reason: "in its words" }],
+    ["it is paid", record("settled"), SENT],
+    ["it failed", record("failed"), FAILED],
+    ["there is no record of it", NO_RECORD, FAILED],
     ["it is still on its way", record("pending"), { state: "unknown", reason: STILL_SENDING, sending: true }],
     [
       "neither",
@@ -347,23 +371,33 @@ describe("payments", () => {
     ["nothing at all", "silence" as Answer, { state: "unknown", reason: "in its words", said: "failed" }],
   ])("PAYMENT_FAILED, then the records say: %s", async (_name, lookup, expected) => {
     wallets(says("PAYMENT_FAILED"), lookup);
-    expect(await pay()).toEqual(expected);
+    expect(await pay()).toMatchObject(expected);
   });
 
+  it.each(["timeout, payment still in progress", "payment is in transition", "still in flight", "HTLC pending"])(
+    'PAYMENT_FAILED with "%s" is no failure: only the records can say so',
+    async (message) => {
+      wallets(says("PAYMENT_FAILED", message), NO_RECORD);
+      expect(await pay()).toMatchObject({ state: "unknown", reason: message, said: undefined });
+      wallets(says("PAYMENT_FAILED", message), record("failed"));
+      expect(await pay()).toMatchObject({ state: "failed" });
+    },
+  );
+
   it.each([
-    ["it is paid after all", record("settled"), { state: "paid" }],
-    ["it failed", record("failed"), { state: "failed", reason: "in its words" }],
+    ["it is paid after all", record("settled"), SENT],
+    ["it failed", record("failed"), FAILED],
     ["there is no record of it", NO_RECORD, { state: "unknown", reason: "in its words", sending: false }],
     ["it is still on its way", record("pending"), { state: "unknown", reason: STILL_SENDING, sending: true }],
     ["neither", record("expired"), { state: "unknown", reason: "in its words", sending: false }],
     ["nothing at all", "silence" as Answer, { state: "unknown", reason: "in its words" }],
   ])("an error that settles nothing, then the records say: %s", async (_name, lookup, expected) => {
     wallets(says("INTERNAL"), lookup);
-    expect(await pay()).toEqual(expected);
+    expect(await pay()).toMatchObject(expected);
   });
 
   it.each([
-    ["it is paid", record("settled"), { state: "paid" }],
+    ["it is paid", record("settled"), SENT],
     ["it failed", record("failed"), { state: "failed", reason: "Your wallet says that this payment failed." }],
     ["there is no record of it", NO_RECORD, { state: "unknown", sending: false }],
     ["it is still on its way", record("pending"), { state: "unknown", reason: STILL_SENDING, sending: true }],
@@ -394,8 +428,11 @@ describe("payments", () => {
     expect(entry("w1").status).toBe("connected");
   });
 
-  it("tells until when a payment without an answer can still be carried out", async () => {
-    wallets("silence", NO_RECORD);
+  it.each([
+    ["has no record", NO_RECORD],
+    ["says that the invoice is not paid yet", { result: { state: "pending" } }],
+  ])("tells until when a payment without an answer can still be carried out: it %s", async (_name, lookup) => {
+    wallets("silence", lookup);
     const paying = payInvoice("w1", bolt11, 21_000);
     await pass(1_000);
     wallet.drop();
@@ -417,13 +454,22 @@ describe("payments", () => {
     await pass(1_000);
     wallet.drop();
     await pass(1_000);
-    expect(await paying).toEqual({ state: "paid" });
+    expect(await paying).toEqual(SENT);
     expect(wallet.paid()).toHaveLength(1);
   });
 
   it("an invoice that was paid before it was tried was not paid by this", async () => {
     wallets(says("OTHER", "invoice is already paid"), NO_RECORD);
     expect(await pay()).toMatchObject({ state: "unknown", reason: "invoice is already paid" });
+  });
+
+  it("a first try without an answer has failed when the records say so", async () => {
+    wallets("silence", record("failed"));
+    const paying = payInvoice("w1", bolt11, 21_000);
+    await pass(1_000);
+    wallet.drop();
+    await pass(1_000);
+    expect(await paying).toMatchObject({ state: "failed" });
   });
 
   describe("the same invoice once more", () => {
@@ -433,12 +479,17 @@ describe("payments", () => {
       "Payment already paid.", // LNbits
       "Internal invoice already paid.",
       "ALREADY_PAID",
-    ])('"%s" means that it is paid', async (message) => {
-      for (const code of ["INTERNAL", "OTHER", "PAYMENT_FAILED"]) {
-        wallets(says(code, message), "silence");
-        expect(await pay(true)).toEqual({ state: "paid" });
+    ])('"%s" means that it is paid, unless the records say otherwise', async (message) => {
+      for (const code of ["INTERNAL", "OTHER", "PAYMENT_FAILED", "RESTRICTED"]) {
+        for (const lookup of [NO_RECORD, says("NOT_IMPLEMENTED")]) {
+          wallets(says(code, message), lookup);
+          expect(await pay(before("unknown"))).toEqual(SENT);
+        }
+        for (const lookup of [record("pending"), record("failed"), record("expired"), "silence"] as const) {
+          wallets(says(code, message), lookup);
+          expect(await pay(before("failed"))).toMatchObject({ state: "unknown" });
+        }
       }
-      expect(lookups()).toHaveLength(0);
     });
 
     it.each([
@@ -447,50 +498,136 @@ describe("payments", () => {
       "payment already exists",
       "invoice is already being paid",
       "this invoice has expired",
+      "Invoice already paid or payment in progress", // Electrum
     ])('"%s" does not', async (message) => {
-      wallets(says("INTERNAL", message), "silence");
-      expect(await pay(true)).toMatchObject({ state: "unknown", reason: message });
+      wallets(says("INTERNAL", message), NO_RECORD);
+      expect(await pay(before("failed"))).toMatchObject({ state: "unknown", reason: message });
       wallets(says("INTERNAL", message), record("pending"));
-      expect(await pay(true)).toMatchObject({ state: "unknown", sending: true });
+      expect(await pay(before("failed"))).toMatchObject({ state: "unknown", sending: true });
+    });
+
+    it("counts as such when it was another wallet that had it before", async () => {
+      wallets(says("INTERNAL", "already paid"), NO_RECORD);
+      expect(await pay(before("failed", { walletId: "w2" }))).toEqual(SENT);
     });
 
     it("a wallet that is out of money may be so because the first try went through", async () => {
       wallets(says("INSUFFICIENT_BALANCE"), record("settled"));
-      expect(await pay(true)).toEqual({ state: "paid" });
+      expect(await pay(before("unknown"))).toEqual(SENT);
       wallets(says("INSUFFICIENT_BALANCE"), record("pending"));
-      expect(await pay(true)).toMatchObject({ state: "unknown", sending: true });
+      expect(await pay(before("unknown"))).toMatchObject({ state: "unknown", sending: true });
       wallets(says("INSUFFICIENT_BALANCE"), record("failed"));
-      expect(await pay(true)).toEqual({ state: "failed", reason: "in its words" });
+      expect(await pay(before("unknown"))).toEqual(FAILED);
     });
 
     it.each([
       ["no record", NO_RECORD],
       ["neither", record("expired")],
       ["nothing", "silence" as Answer],
-    ])("a refusal speaks for this request alone when the records say: %s", async (_name, lookup) => {
+    ])("a refusal changes nothing about the first try when the records say: %s", async (_name, lookup) => {
       wallets(says("INSUFFICIENT_BALANCE"), lookup);
-      expect(await pay(true)).toEqual({ state: "refused", reason: "in its words" });
+      for (const last of [before("unknown", { said: "paid" }), before("failed", { seen: true })]) {
+        expect(await pay(last)).toEqual({ ...last, reason: "in its words" });
+      }
+    });
+
+    it("nor does a request that never reached the wallet", async () => {
+      const last = before("unknown", { sending: "perhaps" });
+      wallet.refusal = "rate-limited";
+      expect(await pay(last)).toMatchObject({ ...last, reason: expect.stringContaining("rate-limited") });
+      await removeWallet("w1");
+      expect(await pay(last)).toMatchObject({ ...last, reason: "Selected wallet isn't connected." });
+    });
+
+    it("a wallet that is told for the first time has a refusal of its own", async () => {
+      wallets(says("INSUFFICIENT_BALANCE"), "silence");
+      expect(await pay(before("failed", { walletId: "w2" }))).toEqual({ state: "refused", reason: "in its words" });
+      expect(lookups()).toHaveLength(0);
+    });
+
+    it("PAYMENT_FAILED ends a try before it only when that had failed as well", async () => {
+      wallets(says("PAYMENT_FAILED"), NO_RECORD);
+      expect(await pay(before("failed"))).toEqual(FAILED);
+      expect(await pay(before("unknown"))).toMatchObject({ state: "unknown", said: undefined });
+      wallets(says("PAYMENT_FAILED"), record("failed"));
+      expect(await pay(before("unknown"))).toEqual(FAILED);
+    });
+
+    it.each(["w1", "w2"])("without an answer, a record that says failed can be that of a try before it (%s)", async (walletId) => {
+      wallets("silence", record("failed"));
+      const paying = payInvoice("w1", bolt11, 21_000, [before("failed", { walletId })]);
+      await pass(1_000);
+      wallet.drop();
+      await pass(1_000);
+      const open = (await paying) as Told;
+      expect(open).toMatchObject({ walletId: "w1", state: "unknown" });
+      expect(await check(open)).toEqual(open);
+      // Nor is it known which of them the wallet was sending in between.
+      wallets("silence", record("pending"));
+      const sending = (await check(open)) as Told;
+      wallets("silence", record("failed"));
+      expect(await check(sending)).toMatchObject({ state: "unknown", sending: false });
+      // From here on the wallet does not take the request up any more.
+      await pass(open.openUntil! - Date.now());
+      expect(await check(open)).toMatchObject({ state: "failed" });
     });
   });
 
   describe("a later check", () => {
     it("goes by what the wallet said when it was told to pay", async () => {
       wallets("silence", NO_RECORD);
-      await expect(checkPayment("w1", bolt11, "failed")).resolves.toMatchObject({ state: "failed" });
-      await expect(checkPayment("w1", bolt11, "paid")).resolves.toEqual({ state: "paid" });
+      expect(await check(before("unknown", { said: "failed" }))).toMatchObject({ state: "failed" });
+      expect(await check(before("unknown", { said: "paid" }))).toEqual(SENT);
       // It said nothing: "no record" leaves it open. Some wallets keep none of payments.
-      await expect(checkPayment("w1", bolt11)).resolves.toMatchObject({ state: "unknown" });
+      expect(await check(before("unknown"))).toMatchObject({ state: "unknown" });
     });
 
     it("no longer does once the wallet was seen sending after that", async () => {
       wallets(says("PAYMENT_FAILED"), record("pending"));
-      expect(await pay()).toEqual({ state: "unknown", reason: STILL_SENDING, sending: true });
+      const open = (await pay()) as Told;
+      wallets("silence", NO_RECORD);
+      expect(await check(open)).toMatchObject({ state: "unknown", said: undefined });
+    });
+
+    it("takes back a failure only when the records say more", async () => {
+      const last = before("failed", { said: "failed" });
+      for (const lookup of [NO_RECORD, record("failed"), record("expired"), says("NOT_IMPLEMENTED")]) {
+        wallets("silence", lookup);
+        expect(await check(last)).toBe(last);
+      }
+      wallets("silence", record("settled"));
+      expect(await check(last)).toEqual(SENT);
+      wallets("silence", record("pending"));
+      expect(await check(last)).toMatchObject({ state: "unknown", sending: true });
+    });
+
+    it("holds the wallet's own failure for open when it can't be asked, and not the person's", async () => {
+      wallet.reachable = false;
+      wallet.drop();
+      const theirs = before("failed", { seen: true });
+      expect(await check(theirs)).toBe(theirs);
+      const open = (await check(before("failed", { said: "failed" }))) as Told;
+      expect(open).toMatchObject({ state: "unknown", reason: "Couldn't reach your wallet's relay." });
+      // Its word stands again when it is back and knows nothing new.
+      wallet.reachable = true;
+      wallets("silence", NO_RECORD);
+      expect(await check(open)).toMatchObject({ state: "failed" });
+    });
+
+    it.each([true, "perhaps"] as const)("keeps its last word on whether it is sending (%s) until it has another", async (sending) => {
+      const last = before("unknown", { sending });
+      wallet.reachable = false;
+      wallet.drop();
+      expect(await check(last)).toMatchObject({ state: "unknown", sending });
+      wallet.reachable = true;
+      wallets("silence", record("expired"));
+      expect(await check(last)).toMatchObject({ state: "unknown", sending: false });
     });
 
     it("knows that a wallet which was removed is not sending any more", async () => {
       await removeWallet("w1");
-      await expect(checkPayment("w1", bolt11)).resolves.toMatchObject({ state: "unknown", sending: false });
-      await expect(payInvoice("w1", bolt11, 1)).resolves.toMatchObject({ state: "refused" });
+      expect(await check(before("unknown", { sending: true }))).toMatchObject({ state: "unknown", sending: false });
+      expect(await payInvoice("w1", bolt11, 1)).toMatchObject({ state: "refused" });
     });
 
     it("waits for the wallets that are still being read after a login", async () => {
@@ -498,19 +635,17 @@ describe("payments", () => {
       let unlock = () => {};
       vault.gate = new Promise((resolve) => (unlock = resolve));
       void loadWalletsForAccount(ALICE);
-      const checking = checkPayment("w1", bolt11);
+      const checking = check(before("unknown"));
       await pass(1_000);
       unlock();
       await pass(1_000);
-      await expect(checking).resolves.toEqual({ state: "paid" });
+      expect(await checking).toEqual(SENT);
     });
 
     it("does not take a wallet for removed when the keychain could not be read", async () => {
       vault.broken = true;
       await loadWalletsForAccount(ALICE).catch(() => {});
-      const result = await checkPayment("w1", bolt11);
-      expect(result).toMatchObject({ state: "unknown" });
-      expect(sending(result)).toBeUndefined();
+      expect(await check(before("unknown", { sending: true }))).toMatchObject({ state: "unknown", sending: true });
     });
   });
 });

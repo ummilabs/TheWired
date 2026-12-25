@@ -74,15 +74,33 @@ export class NwcError extends Error {
 }
 
 /**
+ * What a wallet's result for a payment proves.
+ * - `proven`: the preimage of the invoice is in it.
+ * - `claimed`: there is no preimage at all. cashu.me answers so for a payment that it made.
+ * - `open`: an empty one, zeros or another one. Zeus answers `{"preimage":""}` for a payment
+ *   that is still under way.
+ */
+export type PayAnswer = "proven" | "claimed" | "open";
+
+/**
  * What a wallet's records say about an invoice it was asked to pay. Only `paid` and
  * `failed` settle it.
+ * - `unpaid`: "pending", without a word on whether it is a payment. Electrum says that of an
+ *   invoice it never saw.
  * - `unclear`: a state that leaves it open. `expired` is one: Alby Hub says it of a payment
  *   that is still under way when the invoice runs out.
  * - `silent`: it does not say. The record has no state or is not about this invoice
  *   (cashu.me's), or there is no way to ask.
  * - `not-found`: no record. Some wallets only keep one of invoices they issued themselves.
  */
-export type InvoiceState = "paid" | "failed" | "pending" | "unclear" | "silent" | "not-found";
+export type InvoiceState =
+  | "paid"
+  | "failed"
+  | "pending"
+  | "unpaid"
+  | "unclear"
+  | "silent"
+  | "not-found";
 
 /**
  * Parse a `nostr+walletconnect://` URI into its parts. Not with `URL`: its error can
@@ -448,16 +466,14 @@ export class NwcClient {
     return this.call<{ balance: number }>("get_balance");
   }
 
-  /**
-   * Resolves when the wallet answers with a result, to whether that proves the payment.
-   * It has to be looked up otherwise: cashu.me says `{}` for one that it made, and Zeus
-   * `{"preimage":""}` for one still under way. See `NwcOutcome` for the rest.
-   */
-  async payInvoice(invoice: string, amountMsat?: number): Promise<boolean> {
+  /** Resolves when the wallet answers with a result. Unless that is `proven`, the payment
+   *  has to be looked up. See `NwcOutcome` for the rest. */
+  async payInvoice(invoice: string, amountMsat?: number): Promise<PayAnswer> {
     const params: Record<string, unknown> = { invoice };
     if (amountMsat !== undefined) params.amount = amountMsat;
-    const { preimage } = await this.call<{ preimage?: string }>("pay_invoice", params);
-    return isPreimage(preimage, invoice);
+    const { preimage } = await this.call<{ preimage?: unknown }>("pay_invoice", params);
+    if (preimage === undefined) return "claimed";
+    return isPreimage(preimage, invoice) ? "proven" : "open";
   }
 
   /** Ask the wallet what became of an invoice. Rejects when no answer comes. */
@@ -477,6 +493,7 @@ export class NwcClient {
     // made: of an invoice it issued itself it has known the preimage from the start.
     if (!state) return type === "outgoing" && isPreimage(preimage, invoice) ? "paid" : "silent";
     if (state === "settled") return "paid";
+    if (state === "pending" && !type) return "unpaid";
     return type !== "incoming" && (state === "failed" || state === "pending") ? state : "unclear";
   }
 

@@ -183,7 +183,7 @@ describe("a connection that went quiet", () => {
     await pass(4_000);
     wallet.dead = false; // a new connection gets through
     await pass(2_000);
-    await expect(paying).resolves.toBe(true);
+    await expect(paying).resolves.toBe("proven");
     expect(wallet.sockets).toHaveLength(2);
     expect(wallet.openSockets).toHaveLength(1);
     expect(wallet.paid()).toHaveLength(1);
@@ -302,15 +302,16 @@ describe("what is known about a payment that brought no result", () => {
   );
 
   it.each([
-    ["the preimage of the invoice", { preimage }, true],
-    ["another one", { preimage: makeInvoice().preimage }, false],
-    ["an empty one, as Zeus does while it is still sending", { preimage: "" }, false],
-    ["zeros", { preimage: ZEROS }, false],
-    ["nothing, as cashu.me does", {}, false],
-  ])("a result with %s", async (_name, result, proves) => {
+    ["the preimage of the invoice", { preimage }, "proven"],
+    ["another one", { preimage: makeInvoice().preimage }, "open"],
+    ["an empty one, as Zeus does while it is still sending", { preimage: "" }, "open"],
+    ["zeros", { preimage: ZEROS }, "open"],
+    ["null", { preimage: null }, "open"],
+    ["none, as cashu.me does", {}, "claimed"],
+  ])("a result with %s", async (_name, result, answer) => {
     const client = connect();
     wallet.answer = () => ({ result });
-    await expect(client.payInvoice(bolt11)).resolves.toBe(proves);
+    await expect(client.payInvoice(bolt11)).resolves.toBe(answer);
   });
 });
 
@@ -373,6 +374,8 @@ describe("lookupInvoice", () => {
     [{ type: "outgoing", state: "pending" }, "pending"],
     // Paid from one person to another in the same wallet: the record can be the invoice's.
     [{ type: "incoming", state: "settled" }, "paid"],
+    // Electrum, of an invoice that it never saw.
+    [{ state: "pending" }, "unpaid"],
   ])("goes by the state: %j is %s", async (result, state) => {
     expect(await lookup(result)).toBe(state);
   });
